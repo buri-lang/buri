@@ -12033,6 +12033,12 @@ match         611302246     1865847841      615665934      615666118       0.328
 - Rewriting maps' `hasSlot` as `(bitmap & bit) != 0` took its stencil count
   down 2.1% on top of the `core/bits` change, but `-O1` and release rose
   0.37%, so it isn't in. `== bit` does the same.
+- A lookup down a tree that answers a number out of its leaf borrows each
+  node. Copying the number out used to count as keeping a piece of the node,
+  so the lookup retained each child and released its parent. `core/map`'s
+  `find` also matches its index read directly, so its child is a piece of the
+  node. maps' stencil count went from 1017.6M to 895.7M and `-O1` from 684.8M
+  to 614.7M, 1.486 to 1.457 times `-O1`.
 
 This work may not make dev codegen dearer. The register work above cost
 codegen about 15 instructions a line on `ci`. That was paid back, and more,
