@@ -643,8 +643,9 @@ unsafe fn trim_into(
         BuriStr::empty()
     } else {
         // SAFETY: `base` is the block this view lives in, and a view handed
-        // out is owned by its receiver (`lib.rs` §3).
-        unsafe { buri_rt_incref(base) };
+        // out is owned by its receiver (`lib.rs` §3). Taken through
+        // `incref_by`, whose heap check and atomic count are out of line.
+        unsafe { crate::memory::incref_by(base, 1) };
         BuriStr {
             base,
             ptr: rest.as_ptr(),

@@ -92,3 +92,33 @@ fn a_trim_tests_each_space_byte_against_a_word_of_bits() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// What one step of [`TRIMS`] costs on the copy-and-patch backend once the
+/// view's reference is taken without the heap check and the atomic count
+/// inlined. It measured 135 before and 125 after; the bound sits halfway, so
+/// the old code fails it by 10 million instructions over [`TRIM_STEPS`],
+/// where two runs differ by well under a million.
+const REFERENCE_BOUND: f64 = 130.0;
+
+/// **A trim takes its view's reference on a short path.** A shipped program's
+/// count is one byte compare, the block's flags and the add. The heap check
+/// and the atomic count of a shared block are out of line, so the trim saves
+/// no registers for them.
+#[test]
+fn a_trim_takes_its_reference_on_a_short_path() {
+    let (fewer, more) = TRIM_STEPS;
+    let steps = more - fewer;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("trims-reference", TRIMS);
+        let n = steps_cost(backend, &binary, TRIM_STEPS, |k| format!("{}\n", k * 6));
+        let each = n.map(|n| n as f64 / steps as f64);
+        eprintln!("{backend}: {each:?} instructions a step");
+        if backend == "stencil" && each.is_some_and(|e| e > REFERENCE_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions a step, over {REFERENCE_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

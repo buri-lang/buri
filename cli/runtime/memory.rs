@@ -2649,12 +2649,38 @@ unsafe fn free_block(p: *mut u8, mode: HeapCheck) {
 ///
 /// # Safety
 /// As [`buri_rt_incref`].
+#[inline(always)]
 pub(crate) unsafe fn incref_by(p: *mut u8, n: u64) {
-    if p.is_null() || n == 0 {
+    if p.is_null() {
         return;
     }
     // SAFETY: the caller promises a live payload pointer, and a quarantined
     // block's header is readable too.
+    unsafe {
+        let h = header(p);
+        // A shipped program's unshared block, which is what programs count
+        // today: one byte compare, the block's flags and the count. The heap
+        // check and the atomic count are out of line, so a runtime function
+        // this is inlined into carries neither.
+        if heap_check_off() && !is_shared(h) {
+            (*h).rc = (*h).rc.saturating_add(n);
+        } else {
+            incref_slow(p, n);
+        }
+    }
+}
+
+/// [`incref_by`] under the heap check or on a shared block.
+///
+/// # Safety
+/// As [`buri_rt_incref`], with `p` not null.
+#[cold]
+#[inline(never)]
+unsafe fn incref_slow(p: *mut u8, n: u64) {
+    if n == 0 {
+        return;
+    }
+    // SAFETY: as [`incref_by`].
     if unsafe { is_quarantined(p) } {
         heap_use_after_free(b"incref");
     }
