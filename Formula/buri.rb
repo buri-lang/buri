@@ -22,23 +22,23 @@ class Buri < Formula
   homepage REPO
   license "MIT"
 
-  version "0.3.59" # nightly:version
+  version "0.3.60" # nightly:version
 
   on_macos do
     on_arm do
       url "#{REPO}/releases/download/v#{version}/buri-#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "dbbd5c933b6c66c7ae8500ab0b6bcb23b85cdbe6f384bba640fcc5483b59ce63" # nightly:sha256:aarch64-apple-darwin
+      sha256 "7be61ef7803bb09302e1979f3642c037fa2092448067634d82cfdc210ce945e8" # nightly:sha256:aarch64-apple-darwin
     end
   end
 
   on_linux do
     on_arm do
       url "#{REPO}/releases/download/v#{version}/buri-#{version}-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "b0bb23b310a52833fd21e80240f695380f166af40f2447a6f9e9b664debd192c" # nightly:sha256:aarch64-unknown-linux-musl
+      sha256 "33c512e07a6392060fff86ae2e7c9c6a5c05d4ed3ddf5d2f9fae57836f939ed8" # nightly:sha256:aarch64-unknown-linux-musl
     end
     on_intel do
       url "#{REPO}/releases/download/v#{version}/buri-#{version}-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "4a54ceaee87909c23b7c133eb17c652133dedae60552543430ac6a7f05042cee" # nightly:sha256:x86_64-unknown-linux-musl
+      sha256 "e4d05126749c2d4211a2d179ed1dfc4da61bf16f69de9d203d45577f7a593d3e" # nightly:sha256:x86_64-unknown-linux-musl
     end
   end
 
