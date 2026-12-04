@@ -3365,7 +3365,9 @@ impl<'a> Jit<'a> {
                         }
                         _ => None,
                     };
-                    if let Some(at) = at.filter(|_| pure(e + 1, end + 1)) {
+                    // Read by the terminator (`end == last`), the answer stays
+                    // out of the callee's frame.
+                    if let Some(at) = at.filter(|_| end < last && pure(e + 1, end + 1)) {
                         let at = ent(&shift, e, 0) + at;
                         *pin.get_mut(d) = Some(frame_size + at);
                         shift.get_mut(j).into_iter().for_each(|s| *s = at - RET);

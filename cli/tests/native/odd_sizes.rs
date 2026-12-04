@@ -612,6 +612,63 @@ test "a record passed alongside another call's answer" {
     );
 }
 
+/// A call's answer passed to the next call and then branched on, in a block
+/// that does arithmetic before both calls, with callees that call each other.
+/// The compiler crashed building it.
+#[test]
+fn an_answer_passed_on_and_then_branched_on_reads_right() {
+    passes(
+        "answer-passed-then-branched",
+        r#"from "core/testing/assert" import * as assert;
+
+fn big(x: Int): Bool {
+    if (x <= 0) {
+        false
+    } else if (x > 100) {
+        true
+    } else {
+        small(x - 7)
+    }
+}
+
+fn small(x: Int): Bool {
+    big(x - 1)
+}
+
+fn pick(b: Bool, x: Int): Int {
+    if (x > 1000) {
+        again(b, x - 1000)
+    } else {
+        let base = if (b) { 1 } else { 2 };
+        base + x * 3
+    }
+}
+
+fn again(b: Bool, x: Int): Int {
+    pick(b, x) + 1
+}
+
+fn both(x: Int): Int {
+    let d = big(x + 1);
+    let y = pick(d, x);
+    if (d) {
+        y * 2
+    } else {
+        y + 1
+    }
+}
+
+test "an answer passed on and branched on" {
+    assert.equal(both(5), 18);
+    assert.equal(both(205), 1232);
+    assert.equal(both(5005), 42);
+    assert.equal(both(-3), -6);
+}
+"#,
+        1,
+    );
+}
+
 /// One call's answer passed straight to another, at every width: nested three
 /// deep, beside arguments built before and after it, to a closure and from
 /// one, from a callee handed constants and strings it drops, and down a
