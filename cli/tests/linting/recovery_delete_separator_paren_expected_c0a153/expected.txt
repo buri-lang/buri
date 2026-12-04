@@ -1,7 +1,0 @@
-error: a function parameter ends with `,` [missing-comma]
-  --> lib/recovery_delete_separator_paren_expected_c0a153/main.buri:29:27
-   |
-29 | fn tally<C: Stdout>(ctx: C label: Str): Result<(), IoError> {
-   |                           ^
-   |
-   = fix: write `,` here

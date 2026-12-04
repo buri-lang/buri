@@ -1,6 +1,7 @@
 //! `lint --fix` refusing a file's edits: two fixes claiming the same bytes,
 //! a remembered fix whose range no longer fits the file, one whose result
-//! would not parse, and a file that can't be written.
+//! would not parse, a type parameter beside a comment, and a file that can't
+//! be written.
 //!
 //! Each refusal leaves the file exactly as it was.
 use crate::harness::*;
@@ -182,6 +183,47 @@ fn a_fix_that_cannot_be_written_is_named_and_the_file_is_left_alone() {
         .says("[missing-dependency]");
     let after: Vec<String> = files.iter().map(|f| scratch.read(f)).collect();
     assert_eq!(after, before);
+}
+
+/// Neither `ctx` is read, and deleting it means deleting its type parameter,
+/// which a comment sits beside: after it in `after`, before it in `before`.
+/// Laid out as `buri format` never would, so it is here and not in a corpus.
+const NOTED: &str = r#"from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+fn after<C: Allocator /* the heap */>(ctx: C, x: Int): Int {
+    x
+}
+
+fn before<T, /* the heap */ C: Allocator>(ctx: C, xs: [T]): Int {
+    xs.length()
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    io.println(ctx, "${after(ctx, 1) + before(ctx, [2])}").mapErr(fn(_e) => "no stdout")
+}
+"#;
+
+/// A comment beside the type parameter is not the fix's to delete or keep, so
+/// both findings stand and the file is left alone.
+#[test]
+fn a_context_type_parameter_beside_a_comment_is_left_with_its_finding() {
+    let scratch = Scratch::repo("fix-refusals-noted");
+    scratch.write("cmd/app/BUILD.buri", BUILD);
+    scratch.write("cmd/app/main.buri", NOTED);
+    scratch
+        .run(&["lint", "//...", "--fix"])
+        .exits(1)
+        .says("fn after<C: Allocator /* the heap */>(ctx: C, x: Int): Int {")
+        .says("fn before<T, /* the heap */ C: Allocator>(ctx: C, xs: [T]): Int {")
+        .says("[unused-context]")
+        .says("nothing to fix");
+    assert_eq!(scratch.read("cmd/app/main.buri"), NOTED);
 }
 
 /// The same with only `main.buri` read-only: the build file is still fixed and

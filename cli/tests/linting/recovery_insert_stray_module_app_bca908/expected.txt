@@ -1,0 +1,65 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:12:36
+   |
+12 | fn total<T: Ordered, C: Allocator>(ctx: C, xs: [T]): Int {
+   |                                    ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:17:27
+   |
+17 | fn count<C: Allocator, T>(ctx: C, xs: [T]): Int {
+   |                           ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:22:24
+   |
+22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:28:25
+   |
+28 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: expected `(`, found `?` [unexpected-token]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:33:43
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn? (C) => Int {
+   |                                           ^
+   |
+   = expected: `(`
+   = actual: `?`
+   = fix: write `(` here
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:38:24
+   |
+38 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:48:11
+   |
+48 | fn scoped(ctx: Scope, x: Int): Int {
+   |           ^^^^^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: there is nothing named `later` in scope [unknown-name]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:65:11
+   |
+65 |         + later(ctx, 7)(ctx)
+   |           ^^^^^
+   |
+   = did you mean `either`?
+   = fix: if you meant `either`, use that; if not, a name is in scope only from this module's own declarations and its imports

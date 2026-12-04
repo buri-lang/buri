@@ -1,0 +1,52 @@
+error: this array type is missing its closing `]` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:17:19
+   |
+17 | fn count<T>(xs: [T): Int {
+   |                   ^
+   |
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:17:17
+   |
+17 | fn count<T>(xs: [T): Int {
+   |                 ^ opened here
+   |
+   = fix: write `]` here
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:22:24
+   |
+22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:28:25
+   |
+28 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:33:24
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:38:24
+   |
+38 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_paren_expected_ab7dd4/main.buri:52:10
+   |
+52 | fn scope(ctx: Scope): Int {
+   |          ^^^^^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site

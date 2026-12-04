@@ -3501,7 +3501,7 @@ fn check_unused_contexts(
             param: param.span,
             func: fid,
             index,
-            generic: context_type(lexes, info, body, index),
+            generic: context_type(lexes, info, body, param, index),
         });
     }
     let mut edits = context_edits(session, analysis, unchecked, target, &found);
@@ -3544,21 +3544,20 @@ enum Generic {
     Shared,
 }
 
-/// [`Generic`] for the `index`th parameter of a function.
+/// [`Generic`] for `param`, the `index`th parameter of a function.
 fn context_type(
     lexes: &Lexes<'_>,
     info: &crate::compiler::semantics::types::FnInfo,
     body: &typed::Body,
+    param: &crate::compiler::semantics::types::ParamInfo,
     index: usize,
 ) -> Generic {
     use crate::compiler::semantics::types::TyKind;
-    let Some(param) = info.params.get(index) else {
-        return Generic::None;
+    let found = match param.ty.kind() {
+        TyKind::Param(gi) => info.generics.get(*gi as usize).map(|g| (gi, g)),
+        _ => None,
     };
-    let TyKind::Param(gi) = param.ty.kind() else {
-        return Generic::None;
-    };
-    let Some(generic) = info.generics.get(*gi as usize) else {
+    let Some((gi, generic)) = found else {
         return Generic::None;
     };
     let elsewhere = mentions_param(&info.ret, *gi)

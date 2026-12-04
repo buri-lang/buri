@@ -1,0 +1,65 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:12:36
+   |
+12 | fn total<T: Ordered, C: Allocator>(ctx: C, xs: [T]): Int {
+   |                                    ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:17:27
+   |
+17 | fn count<C: Allocator, T>(ctx: C, xs: [T]): Int {
+   |                           ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:22:24
+   |
+22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:28:25
+   |
+28 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:33:24
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:38:24
+   |
+38 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:48:11
+   |
+48 | fn scoped(ctx: Scope, x: Int): Int {
+   |           ^^^^^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: expected `=>`, found `extra` [unexpected-token]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:64:33
+   |
+64 |         + either(ctx, fn(_c, n) extra => n, 5)
+   |                                 ^^^^^
+   |
+   = expected: `=>`
+   = actual: `extra`
+   = fix: write `=>` here

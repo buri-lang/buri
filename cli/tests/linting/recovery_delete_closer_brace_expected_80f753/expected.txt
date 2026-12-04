@@ -1,0 +1,21 @@
+error: expected an identifier, found `0` [unexpected-token]
+  --> lib/recovery_delete_closer_brace_expected_80f753/main.buri:24:25
+   |
+24 |     if (none.isSome() { 0 } else { x }
+   |                         ^
+   |
+   = expected: an identifier
+   = actual: `0`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+error: this function body is missing its closing `}` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_expected_80f753/main.buri:69:1
+   |
+69 | 
+   | ^
+   |
+  --> lib/recovery_delete_closer_brace_expected_80f753/main.buri:22:45
+   |
+22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                                             ^ opened here
+   |
+   = fix: write `}` here

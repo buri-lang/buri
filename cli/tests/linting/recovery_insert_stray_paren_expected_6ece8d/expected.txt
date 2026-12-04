@@ -1,0 +1,49 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_6ece8d/main.buri:22:24
+   |
+22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: expected a type, found `@` [unexpected-token]
+  --> lib/recovery_insert_stray_paren_expected_6ece8d/main.buri:28:54
+   |
+28 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => @ Int, x: Int): Int {
+   |                                                      ^
+   |
+   = expected: a type
+   = actual: `@`
+   = fix: name a type here, as in `Int` or `[Str]`
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_6ece8d/main.buri:33:24
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_6ece8d/main.buri:38:24
+   |
+38 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_6ece8d/main.buri:52:10
+   |
+52 | fn scope(ctx: Scope): Int {
+   |          ^^^^^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: there is nothing named `either` in scope [unknown-name]
+  --> lib/recovery_insert_stray_paren_expected_6ece8d/main.buri:64:11
+   |
+64 |         + either(ctx, fn(_c, n) => n, 5)
+   |           ^^^^^^
+   |
+   = did you mean `later`?
+   = fix: if you meant `later`, use that; if not, a name is in scope only from this module's own declarations and its imports
