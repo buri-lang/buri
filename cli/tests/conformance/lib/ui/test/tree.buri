@@ -8727,6 +8727,87 @@ test "a pointer press does not reach an element the pointer passes through" {
     assert.equal(log.recorded(), []);
 }
 
+test "an element that only hears moves does not hold a press" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                ui.stack({
+                    styles: [],
+                    children: [ui.text({ content: .Const("Pad") })],
+                    onPointerMove: .Some(fn(c, at) => {
+                        sawPointer(c, log, "Pad", "move", at)
+                    }),
+                }),
+                plainBox("Elsewhere"),
+            ],
+        }),
+    );
+    let _ = page.pointerDown("Pad", 1.0, 1.0);
+    let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
+    let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+    let _ = page.pointerMove("Pad", 4.0, 4.0);
+    assert.equal(log.recorded(), ["Pad move 4.0,4.0 4.0,4.0 -"]);
+}
+
+test "a press on a button inside an element that hears presses is not held by the element" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                pointerPad(log, "Row", [
+                    ui.button({ label: .Const("Go"), styles: [], onPress: .None }),
+                ]),
+                plainBox("Elsewhere"),
+            ],
+        }),
+    );
+    let _ = page.pointerDown("Go", 1.0, 1.0);
+    let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
+    let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+    assert.equal(log.recorded(), ["Row down 1.0,1.0 1.0,1.0 -"]);
+}
+
+test "a press on a link inside an element that hears presses is not held by the element" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                pointerPad(log, "Row", [
+                    ui.link({
+                        dest: .Const("/away"),
+                        children: [ui.text({ content: .Const("Away") })],
+                        styles: [],
+                    }),
+                ]),
+                plainBox("Elsewhere"),
+            ],
+        }),
+    );
+    let _ = page.pointerDown("Away", 1.0, 1.0);
+    let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
+    let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+    assert.equal(log.recorded(), ["Row down 1.0,1.0 1.0,1.0 -"]);
+}
+
 /// Presses, moves and releases the pointer on the element named `name`.
 fn pressMoveRelease(page: Rendered, name: Str): () {
     let _ = page.pointerDown(name, 1.0, 1.0);

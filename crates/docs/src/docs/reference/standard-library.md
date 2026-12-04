@@ -1213,9 +1213,11 @@ generic `onTap`: activating something is a `button`'s or a `link`'s job.
 `pressOutside(label)` presses the scrim around an open `dialog`.
 
 `onPointerDown`, `onPointerMove` and `onPointerUp` are how a row is dragged and
-dropped. Each takes `fn(C, PointerAt) => ()`. The press captures the pointer, so
-the moves and the release reach the pressed element after the pointer leaves
-it. `PointerAt` is the position against the element (`x`, `y`) and the viewport
+dropped. Each takes `fn(C, PointerAt) => ()`. A press on an element with
+`onPointerDown` or `onPointerUp` captures the pointer, so the moves and the
+release reach it after the pointer leaves it. `onPointerMove` alone captures
+nothing, and a press on a control inside the element, such as a button or a
+field's text, stays the control's. `PointerAt` is the position against the element (`x`, `y`) and the viewport
 (`viewportX`, `viewportY`), and `overRow`: the key of the row under the pointer,
 in the `each` the element is a row of, looking through the element's own row.
 `platform/effect/testing`'s `drag(label, to)`, `pointerDown`, `pointerMove` and `pointerUp`

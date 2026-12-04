@@ -260,8 +260,14 @@ struct Events<C> {
     /// The pointer pressed on this element. The element captures the pointer
     /// (`setPointerCapture`), so the moves and the release that follow reach it
     /// even once the pointer has left it, which is what keeps a drag alive.
+    /// The innermost element with `onPointerDown` or `onPointerUp` takes the
+    /// capture, but not from a control inside it: a press on a button, a link
+    /// or a field's text stays the control's, so it still clicks, follows,
+    /// moves the caret and drag-selects.
     onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Hearing moves alone takes no capture, so following the pointer over a
+    /// field leaves its presses alone.
     onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the
     /// press. The capture ends here.
@@ -520,6 +526,8 @@ struct Stack<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -703,6 +711,8 @@ struct Button<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -808,6 +818,8 @@ export struct Link<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -876,6 +888,8 @@ struct Image<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1099,6 +1113,8 @@ struct Field<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1189,6 +1205,8 @@ struct Slider<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1273,6 +1291,8 @@ struct Toggle<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1336,6 +1356,8 @@ struct Form<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1414,6 +1436,8 @@ struct Dialog<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1501,6 +1525,8 @@ struct Picker<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1607,6 +1633,8 @@ struct FilePicker<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1757,6 +1785,8 @@ struct Progress<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1829,6 +1859,8 @@ struct Disclosure<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
@@ -1895,6 +1927,8 @@ struct Tooltip<C> {
     export onPressOutside: Option<fn(C) => ()>,
     /// The pointer pressed on this element. It captures the pointer, so the
     /// moves and the release that follow reach this element wherever they land.
+    /// A press on a control inside it, such as a button or a field's text, stays
+    /// the control's.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
     /// The pointer moved over this element, or anywhere while it holds the press.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,

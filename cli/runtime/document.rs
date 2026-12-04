@@ -2560,8 +2560,9 @@ unsafe fn pointer_target(handle: i64, ptr: *const u8, len: u64) -> usize {
 }
 
 /// `Rendered.pointerDown(label, x, y)` — press the element `label` names: an
-/// overlay watching for a press outside sees it, the nearest element with a
-/// pointer handler captures the pointer, and the press bubbles from the target.
+/// overlay watching for a press outside sees it, the nearest element hearing
+/// the press or the release captures the pointer, and the press bubbles from
+/// the target.
 ///
 /// # Safety
 /// `label` is a readable UTF-8 range, or null with a zero length.
@@ -2593,15 +2594,25 @@ pub unsafe extern "C" fn buri_rt_host_testing_rendered_pointer_down(
     for node in outside {
         crate::ui::fire(node, handle);
     }
+    // The nearest element that hears the press or the release captures the
+    // pointer, unless the press is on a control inside it, which owns its
+    // press — the JavaScript `$tree_events`.
     with_doc(handle, |doc| {
         let mut at = Some(target);
         doc.capture = None;
         while let Some(i) = at {
-            if doc.records[i].pointer.iter().any(|&h| h >= 0) {
+            let record = &doc.records[i];
+            if record.pointer[0] >= 0 || record.pointer[2] >= 0 {
                 doc.capture = Some(i);
                 break;
             }
-            at = doc.records[i].parent;
+            if matches!(
+                record.name.as_str(),
+                "a" | "button" | "input" | "label" | "select" | "summary" | "textarea"
+            ) {
+                break;
+            }
+            at = record.parent;
         }
     });
     fire_pointer(handle, 0, target, target, x, y);

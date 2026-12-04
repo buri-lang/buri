@@ -6581,12 +6581,22 @@ function $tree_events(ctx, element, events) {
   const onPointerMove = events[6];
   const onPointerUp = events[7];
   if (onPointerDown !== undefined || onPointerMove !== undefined || onPointerUp !== undefined) {
-    // The innermost element with a pointer handler captures the pointer, so the
-    // moves and the release reach it after the pointer leaves it — a drag
-    // outrunning its row keeps going. The press bubbles on to the handlers
-    // around it, which the event's mark keeps from taking the capture over.
+    // The innermost element that hears the press or the release captures the
+    // pointer, so the moves and the release reach it after the pointer leaves
+    // it — a drag outrunning its row keeps going. The press bubbles on to the
+    // handlers around it, which the event's mark keeps from taking the capture
+    // over. Hearing only moves takes no capture: following the pointer needs
+    // no press. Nor does a press on a control inside the element, which
+    // owns its press: a capture would take the button's click, the link's
+    // follow, and the text field's caret and drag selection.
+    const holds = onPointerDown !== undefined || onPointerUp !== undefined;
     $dom_listen(element, "pointerdown", (event) => {
-      if (event.$captured !== true && element.setPointerCapture !== undefined) {
+      if (
+        holds &&
+        event.$captured !== true &&
+        element.setPointerCapture !== undefined &&
+        !$tree_inControl(element, event.target)
+      ) {
         event.$captured = true;
         element.setPointerCapture(event.pointerId);
       }
@@ -6605,6 +6615,18 @@ function $tree_events(ctx, element, events) {
       );
     }
   }
+}
+
+// The elements that act on a press of their own: activating, following,
+// toggling, or putting a caret in their text.
+const $TREE_CONTROLS = { A: true, BUTTON: true, INPUT: true, LABEL: true, SELECT: true, SUMMARY: true, TEXTAREA: true };
+
+// Whether `target` is in a control inside `element`, not counting `element`.
+function $tree_inControl(element, target) {
+  for (let at = target; at !== null && at !== undefined && at !== element; at = at.parentNode) {
+    if ($TREE_CONTROLS[at.nodeName] === true || at.isContentEditable === true) return true;
+  }
+  return false;
 }
 
 // A `PointerAt`: the pointer against `element`'s box and against the viewport,
@@ -9883,13 +9905,16 @@ function $host_testing_Rendered_pointerDown(self, label, x, y) {
   for (const entry of doc.outside) {
     if (entry.alive && !$scene_within(doc, entry.elem, target)) entry.fire();
   }
-  // The nearest element with a pointer handler captures the pointer.
+  // The nearest element that hears the press or the release captures the
+  // pointer, unless the press is on a control inside it, as `$tree_events`.
   doc.capture = -1;
   for (let at = target; at !== null && at !== undefined; at = doc.records[at].parent) {
-    if (doc.records[at].pointer.some((h) => h !== null)) {
+    const record = doc.records[at];
+    if (record.pointer[0] !== null || record.pointer[2] !== null) {
       doc.capture = at;
       break;
     }
+    if ($TREE_CONTROLS[record.name.toUpperCase()] === true) break;
   }
   $scene_firePointer(doc, 0, target, target, x, y);
   return 0;

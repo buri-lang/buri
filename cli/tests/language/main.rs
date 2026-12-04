@@ -73,6 +73,7 @@ mod named_types;
 mod page_focus;
 mod page_output;
 mod page_pin_containing_box;
+mod page_pointer_capture;
 mod page_served_contexts;
 mod page_table_children;
 mod page_texts;

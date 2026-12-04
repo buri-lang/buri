@@ -19,6 +19,11 @@
 ///  * `labelled(label)`, the element whose `aria-label` is `label`, or `null`;
 ///  * `fire(target, type, fields)`, which dispatches `type` at `target` as the
 ///    event a browser fires for it and answers the event;
+///  * `pointerPress(target, { at, moves })`, a press, the moves while it is
+///    held and the release, routed by pointer capture as Chromium routes
+///    them, then the click on what holds both the press and the release,
+///    with the focus, caret and drag selection a press in a text control
+///    makes, none of which happy-dom models;
 ///  * `press(key)`, a keydown at the focused element and, when no listener
 ///    cancelled it, the key's default action — Escape cancels a dialog, Enter
 ///    and Space click a button, Space a checkbox or a radio, the arrows move a
@@ -122,6 +127,7 @@ const FIRED = {
   pointerleave: [PointerEvent, false, false],
   mousedown: [MouseEvent, true, true],
   mouseup: [MouseEvent, true, true],
+  mousemove: [MouseEvent, true, true],
   mouseenter: [MouseEvent, false, false],
   mouseleave: [MouseEvent, false, false],
   keydown: [KeyboardEvent, true, true],
@@ -136,6 +142,88 @@ function fire(target, type, fields = {}) {
   const event = new Interface(type, { bubbles, cancelable, composed: true, ...fields });
   target.dispatchEvent(event);
   return event;
+}
+
+// The element holding each pointer's capture. happy-dom records a capture on
+// the element but routes no event by it, so `pointerPress` routes by this.
+const captures = new Map();
+{
+  const take = Element.prototype.setPointerCapture;
+  const release = Element.prototype.releasePointerCapture;
+  Element.prototype.setPointerCapture = function (id) {
+    take.call(this, id);
+    captures.set(id, this);
+  };
+  Element.prototype.releasePointerCapture = function (id) {
+    release.call(this, id);
+    if (captures.get(id) === this) captures.delete(id);
+  };
+}
+
+// The text controls a press puts a caret in.
+const isTextControl = (at) =>
+  at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && [...CARET_FIELDS, "email", "number"].includes(at.type));
+
+// Sets `control`'s selection the way a reader's pointer does, without the
+// `select` happy-dom fires for every `setSelectionRange`.
+function selectByPointer(control, start, end) {
+  const quiet = (event) => event.stopImmediatePropagation();
+  window.addEventListener("select", quiet, { capture: true });
+  try {
+    control.setSelectionRange(start, end);
+  } finally {
+    window.removeEventListener("select", quiet, { capture: true });
+  }
+}
+
+// A press of the primary button as Chromium delivers it, which happy-dom has
+// no model of:
+//
+//  * `pointerdown` and `mousedown` on `target`. Unless a listener cancelled
+//    the `mousedown`, the focus moves to the nearest element around `target`
+//    that can take it, and a press in a text control puts the caret at
+//    offset `at`, which fires no `select`.
+//  * For each `[element, offset]` of `moves`, a `pointermove` and a
+//    `mousemove` on the element holding the capture, or else on `element`.
+//    When the move reaches the text control the press began in, the
+//    selection runs from `at` to `offset`. A move delivered elsewhere selects
+//    nothing.
+//  * `pointerup` and `mouseup` on the element holding the capture, or else on
+//    what the pointer is over by then. The release ends the capture. When the
+//    moves selected text, its control fires `select`.
+//  * `click` on the nearest element holding both what was pressed and what
+//    the release reached, so a capture taken by an element around a button
+//    takes the button's click.
+function pointerPress(target, { at, moves = [] } = {}) {
+  const pointer = { pointerId: 1, button: 0, isPrimary: true, pointerType: "mouse" };
+  captures.delete(1);
+  fire(target, "pointerdown", pointer);
+  const down = fire(target, "mousedown", { button: 0 });
+  const text = isTextControl(target) ? target : null;
+  if (!down.defaultPrevented) {
+    target.closest("a[href], button, input, select, summary, textarea, [tabindex]")?.focus();
+    if (text !== null && at !== undefined) selectByPointer(text, at, at);
+  }
+  let over = target;
+  let selected = false;
+  for (const [element, offset] of moves) {
+    over = element;
+    const reached = captures.get(1) ?? element;
+    fire(reached, "pointermove", pointer);
+    fire(reached, "mousemove", { button: 0 });
+    if (text !== null && reached === text && at !== undefined && offset !== undefined) {
+      selectByPointer(text, Math.min(at, offset), Math.max(at, offset));
+      selected = text.selectionStart !== text.selectionEnd;
+    }
+  }
+  const released = captures.get(1) ?? over;
+  captures.delete(1);
+  fire(released, "pointerup", pointer);
+  fire(released, "mouseup", { button: 0 });
+  if (selected) text.dispatchEvent(new Event("select", { bubbles: true }));
+  let clicked = released;
+  while (clicked !== null && !clicked.contains(target)) clicked = clicked.parentElement;
+  if (clicked !== null) clicked.click();
 }
 
 // A keydown where the focus is (the body when nothing has it), then, unless a

@@ -296,9 +296,11 @@ impl Rendered {
     /// An element's name is its label, or else its text, the way `follow`
     /// names a link; the innermost element with that name is the one pressed.
     /// The press bubbles: every element from there out to the root that has an
-    /// `onPointerDown` runs it. The nearest one with any pointer handler
-    /// captures the pointer, so `pointerMove` and `pointerUp` reach it until the
-    /// release, wherever they land. The press also reaches `onPressOutside`.
+    /// `onPointerDown` runs it. The nearest one with `onPointerDown` or
+    /// `onPointerUp` captures the pointer, so `pointerMove` and `pointerUp`
+    /// reach it until the release, wherever they land. A press on a control
+    /// inside that element, such as a button or a field, takes no capture. The
+    /// press also reaches `onPressOutside`.
     ///
     /// A headless document has no layout, so every element sits at the
     /// viewport's origin: a handler's `x` and `viewportX` are both `x`. An
