@@ -637,11 +637,7 @@ impl<'a> Jit<'a> {
                     return;
                 }
                 let (_, w, _) = self.list_elem(prog, *ty);
-                let reg = match li {
-                    Loc::Reg(r) => Some(r),
-                    _ => None,
-                };
-                self.elem_load(st.at(*dest), st.at(*array), st.at(*index), reg, w);
+                self.elem_load(st.at(*dest), st.at(*array), st.at(*index), li.reg(), w);
             }
             Inst::ArrayLen { dest, array } => {
                 // `[T]` is `{ ptr, len }`, and the length is O(1) by §4.
@@ -694,11 +690,7 @@ impl<'a> Jit<'a> {
                 }
                 let (_, w, _) = self.list_elem(prog, *ty);
                 // `reads_register` lets any element's index be a register.
-                let reg = match li {
-                    Loc::Reg(r) => Some(r),
-                    _ => None,
-                };
-                self.elem_store(st.at(*value), st.at(*array), st.at(*index), reg, w);
+                self.elem_store(st.at(*value), st.at(*array), st.at(*index), li.reg(), w);
             }
             // `elemalloc` zeroes the block, so the elements past `len` are the
             // spare slots the drop glue skips, and the block is kept.

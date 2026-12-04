@@ -33,6 +33,15 @@ impl Loc {
             Loc::Reg(r) => r.tag(),
         }
     }
+
+    /// The register, where this location is one.
+    pub fn reg(self) -> Option<Reg> {
+        if let Loc::Reg(r) = self {
+            Some(r)
+        } else {
+            None
+        }
+    }
 }
 
 /// One of the [`CPS_REGISTER_COUNT`] CPS registers. Integers and floats each
