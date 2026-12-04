@@ -159,3 +159,122 @@ fn a_descent_that_answers_a_number_retains_no_node() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Lookups whose answers outlive the lookup: a name read out of a leaf and
+/// returned, a map's string values kept in a list, a pair of a number and a
+/// name, a record of numbers stored, and a node handed back whole after a
+/// number was read out of it. Two closures capture a looked-up name and the
+/// node. `main` prints each, and the heap check fails the run on a leak or a
+/// double release.
+const ESCAPES: &str = r#"
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Point { x: Int, y: Int }
+
+enum Tree {
+  Leaf(Str, Int, Point),
+  Branch([Tree]),
+}
+
+fn number(t: Tree, at: Int): Option<Int> {
+  match (t) {
+    .Leaf(_name, v, _p) => .Some(v),
+    .Branch(children) => match (children[at]) {
+      .None => .None,
+      .Some(child) => number(child, 0),
+    },
+  }
+}
+
+fn name(t: Tree, at: Int): Option<Str> {
+  match (t) {
+    .Leaf(n, _v, _p) => .Some(n),
+    .Branch(children) => match (children[at]) {
+      .None => .None,
+      .Some(child) => name(child, 0),
+    },
+  }
+}
+
+fn both(t: Tree, at: Int): Option<(Int, Str)> {
+  match (t) {
+    .Leaf(n, v, _p) => .Some((v, n)),
+    .Branch(children) => match (children[at]) {
+      .None => .None,
+      .Some(child) => both(child, 0),
+    },
+  }
+}
+
+fn point(t: Tree, at: Int): Option<Point> {
+  match (t) {
+    .Leaf(_n, _v, p) => .Some(p),
+    .Branch(children) => match (children[at]) {
+      .None => .None,
+      .Some(child) => point(child, 0),
+    },
+  }
+}
+
+fn numberAndNode(t: Tree): (Int, Tree) {
+  let v = number(t, 1).withDefault(-1);
+  (v, t)
+}
+
+fn leaf<C: Allocator>(ctx: C, i: Int): Tree {
+  .Leaf(str.format(ctx, "n${i}"), i, Point { x: i, y: i * 2 })
+}
+
+fn values<C: Allocator>(ctx: C, m: Map<Str, Str>, keys: [Str], i: Int, acc: [Str]): [Str] {
+  match (keys[i]) {
+    .None => acc,
+    .Some(k) => values(ctx, m, keys, i + 1, acc.push(ctx, m.get(k).withDefault("?"))),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let inner = [leaf(ctx, 1), leaf(ctx, 2)];
+  let t = Tree.Branch([leaf(ctx, 0), Tree.Branch(inner), leaf(ctx, 3)]);
+  let n = name(t, 1).withDefault("none");
+  let pair = both(t, 2).withDefault((-1, "none"));
+  let origin = Point { x: 0, y: 0 };
+  let points = [point(t, 0).withDefault(origin), point(t, 1).withDefault(origin)];
+  let (v, back) = numberAndNode(t);
+  let again = name(back, 0).withDefault("none");
+  let a = str.format(ctx, "a${v}");
+  let b = str.format(ctx, "b${v}");
+  let m = map.empty<Str, Str>().insert(ctx, a, str.format(ctx, "x${pair.0}")).insert(ctx, b, n);
+  let kept = values(ctx, m, [a, b], 0, []);
+  let total = points.fold(fn(acc, p) => acc + p.x + p.y, 0);
+  let first = kept[0].withDefault("");
+  let second = kept[1].withDefault("");
+  let missing = number(t, 9).withDefault(-1);
+  let tag = name(t, 2).withDefault("none");
+  let pick = fn(i: Int) => if (i > 0) { tag } else { "none" };
+  let look = fn(i: Int) => name(back, i).withDefault("none");
+  io.println(ctx, "${n} ${pair.0} ${pair.1} ${total} ${v} ${again} ${first} ${second} ${missing} ${pick(1)} ${look(1)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// A lookup's answer survives the lookup whatever it is: a counted name, a
+/// pair holding one, a record of numbers, the node itself handed back, or a
+/// closure that captured either.
+#[test]
+fn a_lookup_answer_outlives_the_lookup() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("descents-escapes", ESCAPES);
+        let r = ran_command(heap_checked(&mut Command::new(&binary)));
+        assert_eq!(r.status, 0, "{backend}: {}", r.stderr);
+        assert_eq!(
+            r.stdout, "n1 3 n3 3 1 n0 x3 n1 -1 n3 n1\n",
+            "{backend}: {}",
+            r.stderr
+        );
+    }
+}
