@@ -507,6 +507,10 @@ mod answer_slots;
 // an element costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod element_releases;
+// Lists whose element size is no power of two, released: what the program
+// prints and what a step costs, counted, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod list_ends;
 // Wrapping arithmetic on a constant: what the program prints and what a step
 // costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

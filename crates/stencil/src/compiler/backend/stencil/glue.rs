@@ -925,7 +925,8 @@ impl Jit<'_> {
     /// The count is `cap / stride`, and `cap` is the second header word
     /// (VALUE-MODEL.md §2) — which is what makes a drop glue taking only a
     /// pointer enough for a whole list. `llvm/emit.rs::elems_glue`
-    /// reads the same word and divides by the same stride. Headroom past the
+    /// reads the same word and divides by the same stride; here the end is
+    /// found without a divide (below). Headroom past the
     /// last element is zeroed and skipped ([`Jit::unless_spare`]).
     ///
     /// Bit 63 of the word is the reserved multi-threaded mark
@@ -972,31 +973,32 @@ impl Jit<'_> {
             ],
         );
         self.ptr_load(G_COUNT, G_SPARE, 0, 8);
-        // The bytes the block's whole elements fill: `cap` less any part of a
-        // stride past the last one. A power-of-two stride rounds down with the
-        // same mask that clears bit 63.
-        let and = |mask: u64| {
-            [
-                Lit::D.of(u64::from(G_COUNT)),
-                Lit::A.of(u64::from(G_COUNT)),
-                Word::K.lit(mask),
-                Jump::Cont.to(V::Fall),
-            ]
+        // The loop's end: past it, no whole element starts. A power-of-two
+        // stride rounds `cap` down with the same mask that clears bit 63.
+        // Any other drops `stride - 1` bytes instead of a divide and a
+        // multiply: an element at `p` is whole when `p + stride <= cap_end`,
+        // that is `p < cap_end - (stride - 1)`. A `cap` under `stride - 1`
+        // ends below the block's pointer, so the loop takes no step.
+        let fi = |key: &'static str, k: u64| {
+            (
+                key,
+                [
+                    Lit::D.of(u64::from(G_COUNT)),
+                    Lit::A.of(u64::from(G_COUNT)),
+                    Word::K.lit(k),
+                    Jump::Cont.to(V::Fall),
+                ],
+            )
         };
         if stride.is_power_of_two() {
-            self.emit("bin/and/u64/fi/f", &and(CAP_MASK & !u64::from(stride - 1)));
+            let (key, args) = fi("bin/and/u64/fi/f", CAP_MASK & !u64::from(stride - 1));
+            self.emit(key, &args);
         } else {
-            self.emit("bin/and/u64/fi/f", &and(CAP_MASK));
-            for key in ["bin/div/u64/fi/f", "bin/mul/u64/fi/f"] {
-                self.emit(
-                    key,
-                    &[
-                        Lit::D.of(u64::from(G_COUNT)),
-                        Lit::A.of(u64::from(G_COUNT)),
-                        Word::K.lit(u64::from(stride)),
-                        Jump::Cont.to(V::Fall),
-                    ],
-                );
+            for (key, args) in [
+                fi("bin/and/u64/fi/f", CAP_MASK),
+                fi("bin/sub/u64/fi/f", u64::from(stride - 1)),
+            ] {
+                self.emit(key, &args);
             }
         }
         self.emit(
