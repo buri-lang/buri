@@ -603,3 +603,229 @@ test "a capturing closure" {
 "#;
     crate::odd_sizes::passes("loop-closure-env", test, 1);
 }
+
+/// **A loop reads and writes elements of every width at an index it keeps in
+/// a register**: lists of 8-, 16- and 32-bit integers, `Float`s, `Bool`s and
+/// records of 3, 12, 16, 24 and 72 bytes, each walked by a loop of the
+/// program's own, and filtered, mapped and sorted by loops that read and write
+/// their elements at a loop's index.
+#[test]
+fn a_loop_indexes_elements_of_every_width_from_a_register() {
+    let test = r#"
+from "core/list" import * as list;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct B3 { a: I8, b: Bool, c: I8 }
+struct W12 { k: Int, j: I32 }
+struct P { x: Int, y: Int }
+struct T { x: Int, y: Int, z: Int }
+struct N { a: T, b: T, c: T }
+
+fn next(acc: Int, x: Int): Int {
+    (acc * 31 + x + 3000000) % 1000003
+}
+
+fn bytes(xs: [I8], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(x) => bytes(xs, i + 1, next(acc, x.toI64())), .None => acc }
+}
+
+fn shorts(xs: [I16], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(x) => shorts(xs, i + 1, next(acc, x.toI64())), .None => acc }
+}
+
+fn words(xs: [I32], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(x) => words(xs, i + 1, next(acc, x.toI64())), .None => acc }
+}
+
+fn floats(xs: [Float], i: Int, acc: Float): Float {
+    match (xs.get(i)) { .Some(x) => floats(xs, i + 1, acc * 0.5 + x), .None => acc }
+}
+
+fn bools(xs: [Bool], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(x) => bools(xs, i + 1, if (x) { acc * 2 + 1 } else { acc * 2 }), .None => acc }
+}
+
+fn threes(xs: [B3], i: Int, acc: Int): Int {
+    match (xs.get(i)) {
+        .Some(r) => {
+            let b = if (r.b) { 1 } else { 0 };
+            threes(xs, i + 1, next(acc, r.a.toI64() - r.c.toI64() + b))
+        },
+        .None => acc,
+    }
+}
+
+fn twelves(xs: [W12], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(r) => twelves(xs, i + 1, next(acc, r.k - r.j.toI64())), .None => acc }
+}
+
+fn pairs(xs: [P], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(p) => pairs(xs, i + 1, next(acc, p.x - p.y)), .None => acc }
+}
+
+fn triples(xs: [T], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(t) => triples(xs, i + 1, next(acc, t.x - t.y + t.z)), .None => acc }
+}
+
+fn nines(xs: [N], i: Int, acc: Int): Int {
+    match (xs.get(i)) { .Some(n) => nines(xs, i + 1, next(acc, n.a.x - n.b.y + n.c.z)), .None => acc }
+}
+
+test "every width" {
+    let ctx = context { Allocator: alloc() };
+    let ks = list.range(ctx, 0, 40).map(ctx, fn(i) => (i * 37) % 41 - 20);
+    let i8s: [I8] = ks.map(ctx, fn(k) => (k * 6).toI8().withDefault(0)).filter(ctx, fn(x) => x != 0).sort(ctx);
+    let i16s: [I16] = ks.map(ctx, fn(k) => (k * 1500).toI16().withDefault(0)).filter(ctx, fn(x) => x != 0).sort(ctx);
+    let i32s: [I32] = ks.map(ctx, fn(k) => (k * 100000).toI32().withDefault(0)).filter(ctx, fn(x) => x != 0).sort(ctx);
+    let fs: [Float] = ks.map(ctx, fn(k) => k.toF64() * 0.25).filter(ctx, fn(x) => x != 0.0).sort(ctx);
+    let bs: [Bool] = ks.map(ctx, fn(k) => k % 3 == 0);
+    let b3s = ks
+        .map(ctx, fn(k) => B3 { a: k.toI8().withDefault(0), b: k > 0, c: (k * 2).toI8().withDefault(0) })
+        .filter(ctx, fn(r) => r.a != 0)
+        .sortBy(ctx, fn(p, q) => p.a.compare(q.a));
+    let w12s = ks
+        .map(ctx, fn(k) => W12 { k: k * 9, j: k.toI32().withDefault(0) })
+        .filter(ctx, fn(r) => r.k != 0)
+        .sortBy(ctx, fn(p, q) => p.k.compare(q.k));
+    let ps = ks
+        .map(ctx, fn(k) => P { x: k, y: k * k })
+        .filter(ctx, fn(p) => p.x % 2 == 0)
+        .sortBy(ctx, fn(p, q) => p.x.compare(q.x));
+    let ts = ks
+        .map(ctx, fn(k) => T { x: k, y: k * 3, z: 1 - k })
+        .filter(ctx, fn(t) => t.x > -10)
+        .sortBy(ctx, fn(p, q) => q.x.compare(p.x));
+    let ns = ks
+        .map(ctx, fn(k) => N { a: T { x: k, y: 0, z: 0 }, b: T { x: 0, y: k * 2, z: 0 }, c: T { x: 0, y: 0, z: 5 } })
+        .filter(ctx, fn(n) => n.a.x < 10)
+        .sortBy(ctx, fn(p, q) => p.a.x.compare(q.a.x));
+    assert.equal(bytes(i8s, 0, 0), BYTES);
+    assert.equal(shorts(i16s, 0, 0), SHORTS);
+    assert.equal(words(i32s, 0, 0), WORDS);
+    assert.equal(floats(fs, 0, 0.0), FLOATS);
+    assert.equal(bools(bs, 0, 0), BOOLS);
+    assert.equal(threes(b3s, 0, 0), THREES);
+    assert.equal(twelves(w12s, 0, 0), TWELVES);
+    assert.equal(pairs(ps, 0, 0), PAIRS);
+    assert.equal(triples(ts, 0, 0), TRIPLES);
+    assert.equal(nines(ns, 0, 0), NINES);
+}
+"#;
+    let ks: Vec<i64> = (0..40).map(|i| (i * 37) % 41 - 20).collect();
+    let fold = |xs: &[i64]| {
+        xs.iter()
+            .fold(0, |acc, x| (acc * 31 + x + 3_000_000) % 1_000_003)
+    };
+    // The keys picked by `keep`, ordered by `by`.
+    let picked = |keep: fn(i64) -> bool, by: fn(&i64) -> i64| {
+        let mut xs: Vec<i64> = ks.iter().copied().filter(|k| keep(*k)).collect();
+        xs.sort_by_key(by);
+        xs
+    };
+    let nonzero = picked(|k| k != 0, |k| *k);
+    let times = |m: i64| fold(&nonzero.iter().map(|k| k * m).collect::<Vec<_>>());
+    let floats = nonzero
+        .iter()
+        .fold(0.0, |acc, k| acc * 0.5 + *k as f64 * 0.25);
+    let bools = ks.iter().fold(0, |acc, k| acc * 2 + i64::from(k % 3 == 0));
+    let mapped = |xs: Vec<i64>, f: fn(i64) -> i64| fold(&xs.into_iter().map(f).collect::<Vec<_>>());
+    let answers = [
+        ("BYTES", times(6).to_string()),
+        ("SHORTS", times(1500).to_string()),
+        ("WORDS", times(100_000).to_string()),
+        ("FLOATS", format!("{floats:?}")),
+        ("BOOLS", bools.to_string()),
+        (
+            "THREES",
+            mapped(nonzero.clone(), |k| -k + i64::from(k > 0)).to_string(),
+        ),
+        ("TWELVES", mapped(nonzero.clone(), |k| 8 * k).to_string()),
+        (
+            "PAIRS",
+            mapped(picked(|k| k % 2 == 0, |k| *k), |k| k - k * k).to_string(),
+        ),
+        (
+            "TRIPLES",
+            mapped(picked(|k| k > -10, |k| -k), |k| 1 - 3 * k).to_string(),
+        ),
+        (
+            "NINES",
+            mapped(picked(|k| k < 10, |k| *k), |k| 5 - k).to_string(),
+        ),
+    ];
+    let test = answers
+        .iter()
+        .fold(test.to_string(), |t, (k, v)| t.replace(k, v));
+    crate::odd_sizes::passes("loop-element-widths", &test, 1);
+}
+
+/// `main` takes a count `n` and runs a loop over a list of 1,000 two-field
+/// records `n / 1000` times, each step reading one at the loop's index, then
+/// prints what they add up to.
+const RECORD_INDEX: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct P { x: Int, y: Int }
+
+fn sweep(xs: [P], i: Int, acc: Int): Int {
+  match (xs.get(i)) { .Some(p) => sweep(xs, i + 1, acc + p.x - p.y), .None => acc }
+}
+
+fn rounds(xs: [P], k: Int, acc: Int): Int {
+  if (k == 0) { acc } else { rounds(xs, k - 1, acc + sweep(xs, 0, 0)) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let xs = list.range(ctx, 0, 1000).map(ctx, fn(k) => P { x: k * 3, y: k });
+  io.println(ctx, "${rounds(xs, n / 1000, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`RECORD_INDEX`] prints after `n` steps.
+fn record_index_answer(n: u64) -> String {
+    format!("{}\n", n / 1000 * 999_000)
+}
+
+/// **A loop reads a record element at an index it keeps in a register.** The
+/// copy-and-patch backend kept the index of any element but an `Int` in its
+/// frame slot, so the loop wrote it there each step to read the element. Now
+/// the element's copy reads the index from the register. In instructions a
+/// step on copy-and-patch: 22.0 on macOS, now 19.0. The bound is 20.5,
+/// halfway, many times the noise of a difference of 30 million steps, which
+/// is under 0.001 a step.
+#[test]
+fn a_loop_reads_a_record_element_at_an_index_in_a_register() {
+    let (fewer, more) = READ_AFTER_STEPS;
+    let steps = more - fewer;
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("loop-record-index-steps", RECORD_INDEX);
+        let n = crate::collection_costs::steps_cost(
+            backend,
+            &binary,
+            READ_AFTER_STEPS,
+            record_index_answer,
+        );
+        // In tenths of an instruction a step.
+        let tenths = n.map(|n| n * 10 / steps);
+        eprintln!("{backend}: {tenths:?} tenths of an instruction a step");
+        if backend == "stencil" {
+            if let Some(tenths) = tenths {
+                assert!(
+                    tenths < RECORD_INDEX_BOUND_TENTHS,
+                    "{backend}: {tenths} tenths of an instruction a step"
+                );
+            }
+        }
+    }
+}
+
+/// See [`a_loop_reads_a_record_element_at_an_index_in_a_register`].
+const RECORD_INDEX_BOUND_TENTHS: u64 = 205;

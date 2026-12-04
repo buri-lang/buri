@@ -622,10 +622,8 @@ impl<'a> Jit<'a> {
                 index,
             } => {
                 let (li, ld) = (st.loc(*index), st.home(*dest));
-                // `reads_register` lets only an `Int` element's index or
-                // destination be a register. Any other element's index may
-                // still be in one inside a loop, and its frame slot is kept in
-                // step for reads like this one.
+                // `reads_register` lets any element's index be a register, and
+                // only an `Int` element's destination.
                 if code.ty_of(*dest) == ir::Type::I64 && (li != Loc::Frame || ld != Loc::Frame) {
                     self.emit(
                         &key!["eload/8/", li.tag(), ld.tag()],
@@ -639,7 +637,11 @@ impl<'a> Jit<'a> {
                     return;
                 }
                 let (_, w, _) = self.list_elem(prog, *ty);
-                self.elem_load(st.at(*dest), st.at(*array), st.at(*index), w);
+                let reg = match li {
+                    Loc::Reg(r) => Some(r),
+                    _ => None,
+                };
+                self.elem_load(st.at(*dest), st.at(*array), st.at(*index), reg, w);
             }
             Inst::ArrayLen { dest, array } => {
                 // `[T]` is `{ ptr, len }`, and the length is O(1) by §4.
@@ -691,17 +693,12 @@ impl<'a> Jit<'a> {
                     return;
                 }
                 let (_, w, _) = self.list_elem(prog, *ty);
-                // `reads_register` lets any element's index be a register,
-                // which the frame-to-element copy takes from scratch.
-                let mut at = st.at(*index);
-                if let Loc::Reg(r) = li {
-                    at = st.scratch;
-                    self.emit(
-                        &key!["stw/r", r],
-                        &[Lit::D.of(u64::from(at)), Jump::Cont.to(V::Fall)],
-                    );
-                }
-                self.elem_store(st.at(*value), st.at(*array), at, w);
+                // `reads_register` lets any element's index be a register.
+                let reg = match li {
+                    Loc::Reg(r) => Some(r),
+                    _ => None,
+                };
+                self.elem_store(st.at(*value), st.at(*array), st.at(*index), reg, w);
             }
             // `elemalloc` zeroes the block, so the elements past `len` are the
             // spare slots the drop glue skips, and the block is kept.

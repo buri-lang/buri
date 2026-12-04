@@ -5039,8 +5039,7 @@ fn keeps_callee_frame(i: &ir::Inst, routes: &super::route::Routes<'_>) -> bool {
 }
 
 /// Whether `i` can read its operand `o` from a CPS register: an arithmetic
-/// operand, an `Int` element's index, any element's index a store writes, or
-/// the `Int` an element is set to.
+/// operand, any element's index, or the `Int` an element is set to.
 fn reads_register(code: &ir::Code, i: &ir::Inst, o: ir::ValueId) -> bool {
     match i {
         ir::Inst::Unary {
@@ -5049,7 +5048,7 @@ fn reads_register(code: &ir::Code, i: &ir::Inst, o: ir::ValueId) -> bool {
         } => false,
         ir::Inst::Binary { .. } | ir::Inst::Unary { .. } => true,
         // An array is never its own index or element.
-        ir::Inst::ArrayGet { dest, index, .. } => o == *index && code.ty_of(*dest) == ir::Type::I64,
+        ir::Inst::ArrayGet { index, .. } => o == *index,
         ir::Inst::ArraySet {
             array,
             index,

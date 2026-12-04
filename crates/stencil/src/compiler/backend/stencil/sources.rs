@@ -791,6 +791,53 @@ fn moves(o: &mut Out) {
             );
         }
     }
+    // Any other element whose index is in a CPS register: a loop's index,
+    // reading or writing a record or a narrow element. Eight bytes is
+    // `eload/8/{r}f` and `estore/8/{r}f` above; any width with no fixed
+    // stencil is `eload/n/{r}` and `estore/n/{r}`, its size a hole.
+    for r in Reg::ALL {
+        let i = read(U64, Loc::Reg(r), "B");
+        for (n, ty) in [(1u32, "uint8_t"), (2, "uint16_t"), (4, "uint32_t")] {
+            o.push(
+                &format!("eloadz/{n}/{}", r.tag()),
+                format!(
+                    "void $NAME(ARGS) {{ AT(uint64_t, _JIT_D) = (uint64_t)*(const {ty} *)\
+                     (AT(uint64_t, _JIT_A) + {i} * {n}); TAIL; }}"
+                ),
+            );
+        }
+        for n in ELEM_WIDTHS.into_iter().filter(|n| *n != 8) {
+            o.push(
+                &format!("eload/{n}/{}", r.tag()),
+                format!(
+                    "void $NAME(ARGS) {{ memcpy((char *)fp + OFF(_JIT_D), \
+                     (const char *)(AT(uint64_t, _JIT_A) + {i} * {n}), {n}); TAIL; }}"
+                ),
+            );
+            o.push(
+                &format!("estore/{n}/{}", r.tag()),
+                format!(
+                    "void $NAME(ARGS) {{ memcpy((char *)(AT(uint64_t, _JIT_A) + {i} * {n}), \
+                     (const char *)fp + OFF(_JIT_D), {n}); TAIL; }}"
+                ),
+            );
+        }
+        o.push(
+            &format!("eload/n/{}", r.tag()),
+            format!(
+                "void $NAME(ARGS) {{ copy_n((char *)fp + OFF(_JIT_D), \
+                 (const char *)(AT(uint64_t, _JIT_A) + {i} * OFF(_JIT_N)), \
+                 OFF(_JIT_N)); TAIL; }}"
+            ),
+        );
+        o.push(
+            &format!("estore/n/{}", r.tag()),
+            format!(
+                "void $NAME(ARGS) {{ copy_n((char *)(AT(uint64_t, _JIT_A) + {i} * OFF(_JIT_N)), \
+                 (const char *)fp + OFF(_JIT_D), OFF(_JIT_N)); TAIL; }}"
+            ),
+        );
+    }
     // A record built straight into its element (`Jit::make_into`): `r2` takes
     // the element's address, the stride a hole, and each word of a field is
     // stored through it at the field's offset.

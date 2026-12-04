@@ -12,7 +12,7 @@
               already sized, or an offset inside one value's layout"
 )]
 
-use super::abi::{Jump, Lit, Word};
+use super::abi::{Jump, Lit, Reg, Word};
 use super::jit::{Jit, Key, V};
 use crate::compiler::middle::ir;
 
@@ -78,19 +78,19 @@ impl Jit<'_> {
     }
 
     /// `frame[dst] = *(base + i * bytes)`, `bytes` wide: an element, whose
-    /// stride is its size.
+    /// stride is its size. The index is `frame[i]`, or the CPS register `reg`.
     ///
     /// `dst` may share bytes with `base` or `i`: each stencil reads both
     /// before it writes, and nothing here writes `dst` before that.
-    pub(crate) fn elem_load(&mut self, dst: u32, base: u32, i: u32, bytes: u32) {
+    pub(crate) fn elem_load(&mut self, dst: u32, base: u32, i: u32, reg: Option<Reg>, bytes: u32) {
         // An element narrower than a frame word has to arrive **zero-extended**
         // into a whole one; see `sources.rs`'s `eloadz` family for why.
-        let zk = key!["eloadz/", bytes];
+        let zk = indexed("eloadz/", bytes, reg);
         if self.has(&zk) {
             self.elem_op(zk, dst, base, i, bytes);
             return;
         }
-        self.elem_op(self.elem_key("eload/", bytes), dst, base, i, bytes);
+        self.elem_op(self.elem_key("eload/", bytes, reg), dst, base, i, bytes);
         // 3, 5, 6, 7 bytes: no zero-extending twin, so the bytes land in the
         // word's low half and the rest is masked off after. Clearing the word
         // first would clear a `base` or `i` that shares it.
@@ -107,18 +107,22 @@ impl Jit<'_> {
         }
     }
 
-    /// `*(base + i * bytes) = frame[src]`, `bytes` wide.
-    pub(crate) fn elem_store(&mut self, src: u32, base: u32, i: u32, bytes: u32) {
-        self.elem_op(self.elem_key("estore/", bytes), src, base, i, bytes);
+    /// `*(base + i * bytes) = frame[src]`, `bytes` wide, the index as
+    /// [`Jit::elem_load`]'s.
+    pub(crate) fn elem_store(&mut self, src: u32, base: u32, i: u32, reg: Option<Reg>, bytes: u32) {
+        self.elem_op(self.elem_key("estore/", bytes, reg), src, base, i, bytes);
     }
 
-    /// `{family}{bytes}`, or `{family}n` for a width with no fixed stencil.
-    fn elem_key(&self, family: &str, bytes: u32) -> Key {
-        let fixed = key![family, bytes];
+    /// The fixed stencil for `bytes`, or the `n` one, whose size is a hole.
+    fn elem_key(&self, family: &str, bytes: u32, reg: Option<Reg>) -> Key {
+        let fixed = indexed(family, bytes, reg);
         if self.has(&fixed) {
             fixed
         } else {
-            key![family, "n"]
+            match reg {
+                Some(r) => key![family, "n/r", r],
+                None => key![family, "n"],
+            }
         }
     }
 
@@ -133,5 +137,16 @@ impl Jit<'_> {
                 Jump::Cont.to(V::Fall),
             ],
         );
+    }
+}
+
+/// `{family}{bytes}`, with the index in the frame, or `{family}{bytes}/{reg}`
+/// with it in a register. Eight bytes from a register is the `Int` element's
+/// own stencil, `{family}8/{reg}f`, which copies the same word.
+fn indexed(family: &str, bytes: u32, reg: Option<Reg>) -> Key {
+    match reg {
+        None => key![family, bytes],
+        Some(r) if bytes == 8 => key![family, bytes, "/r", r, "f"],
+        Some(r) => key![family, bytes, "/r", r],
     }
 }
