@@ -899,12 +899,13 @@ fn moves(o: &mut Out) {
     // not `10xxxxxx`, counted here a word at a time. It makes no call, so it
     // passes the CPS registers through and a loop that asks a length keeps its
     // variables in them. A call on the second path alone made clang for Linux
-    // save registers on both.
+    // save registers on both. The hint is at 0.9, as `strcat`'s is, or Apple's
+    // clang splits the count into a `.cold.1` function.
     o.push(
         "strlen",
         "void $NAME(ARGS) { uint64_t n = AT(uint64_t, _JIT_A), \
          m = n & 0x7FFFFFFFFFFFFFFFull; \
-         if (__builtin_expect((int64_t)n >= 0, 0)) { \
+         if (__builtin_expect_with_probability((int64_t)n >= 0, 0, 0.9)) { \
            const unsigned char *p = (const unsigned char *)(uintptr_t)AT(uint64_t, _JIT_B); \
            uint64_t rest = 0, i = 0; \
            _Pragma(\"clang loop vectorize(disable) interleave(disable)\") \
