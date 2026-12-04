@@ -511,6 +511,10 @@ mod element_releases;
 // prints and what a step costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod list_ends;
+// A loop that calls out beside one in registers: what the program prints and
+// what an element costs, counted, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod loop_temps;
 // Wrapping arithmetic on a constant: what the program prints and what a step
 // costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

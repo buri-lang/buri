@@ -1565,6 +1565,10 @@ struct Loops {
     /// [`join_feeds`]'s: each value that takes a loop variable's register
     /// on its way back to the header, as `(value, variable)`.
     joins: Vec<(ir::ValueId, ir::ValueId)>,
+    /// How many integer and floating registers each region's variables
+    /// took, region `n` at `n - 1`: the ones [`Jit::regalloc`] leaves alone
+    /// in that region's blocks.
+    taken: Vec<(usize, usize)>,
 }
 
 impl Loops {
@@ -1779,7 +1783,7 @@ impl<'a> Jit<'a> {
                 st.cross = code.per_value_in(&mut st.cross, 0);
                 st.region = code.per_block_in(&mut st.region, 0);
                 self.mark_calls(prog, code, &st.uses);
-                let taken = self.promote(
+                self.promote(
                     code,
                     &opnd,
                     &st.uses,
@@ -1789,7 +1793,7 @@ impl<'a> Jit<'a> {
                     &mut st.region,
                     &mut st.spills,
                 );
-                self.regalloc(code, &mut st.reg, taken, &st.uses, &opnd);
+                self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
                 self.bufs.opnd = opnd;
                 self.constants(prog, code, &st.uses, &mut st.constants, &mut st.imm);
                 st.blk = Labels::for_code(&mut st.blk, code);
@@ -3677,8 +3681,10 @@ impl<'a> Jit<'a> {
     /// block past the region, after a call in between had already taken the
     /// register.
     ///
-    /// Answers how many integer and floating registers the promotion took, so
-    /// that the paper's own expression-temporary allocator can have the rest.
+    /// Leaves how many integer and floating registers each region took in
+    /// [`Loops::taken`], so that the paper's own expression-temporary
+    /// allocator can have the rest there, and all of them outside every
+    /// region: no variable is live outside its own.
     #[allow(
         clippy::too_many_arguments,
         reason = "the tables `function` already built, and the ones this fills"
@@ -3693,7 +3699,7 @@ impl<'a> Jit<'a> {
         cross: &mut ir::PerValue<u32>,
         region: &mut ir::PerBlock<u32>,
         spills: &mut Vec<(ir::BlockId, ir::ValueId)>,
-    ) -> (usize, usize) {
+    ) {
         let Bufs {
             loops, vars, calls, ..
         } = &mut self.bufs;
@@ -3773,7 +3779,7 @@ impl<'a> Jit<'a> {
         &mut self,
         code: &ir::Code,
         out: &mut ir::PerValue<Option<Reg>>,
-        taken: (usize, usize),
+        region: &ir::PerBlock<u32>,
         total: &ir::PerValue<u32>,
         opnd: &Operands,
     ) {
@@ -3788,12 +3794,12 @@ impl<'a> Jit<'a> {
         // the block it describes, so moving to the next block resets nothing.
         let mut uses = code.per_value_in(&mut self.bufs.block_uses, BlockUses::default());
         let calls = std::mem::take(&mut self.bufs.calls);
+        let taken = std::mem::take(&mut self.bufs.loops.taken);
         let mut at = 0;
         // The registers cross-block promotion took are not the local
-        // allocator's to hand out.
-        let register_count = super::abi::CPS_REGISTER_COUNT;
-        let mut busy: Vec<Option<Held>> = vec![None; register_count];
-        let mut busyf: Vec<Option<Held>> = vec![None; register_count];
+        // allocator's to hand out in their region's blocks.
+        let mut busy = [None::<Held>; super::abi::CPS_REGISTER_COUNT];
+        let mut busyf = busy;
         for (bi, block) in code.iter() {
             let n = block.insts.len();
             // Where the barriers are: [`Jit::mark_calls`]'s instructions,
@@ -3811,17 +3817,21 @@ impl<'a> Jit<'a> {
             // The uses of `v` in this block, if it has any.
             let used = |v: ir::ValueId| Some(*uses.get(v)).filter(|u| u.block == Some(bi));
 
+            let (base, basef) = region
+                .get(bi)
+                .checked_sub(1)
+                .and_then(|n| taken.get(n as usize))
+                .copied()
+                .unwrap_or_default();
             for (r, b) in busy.iter_mut().enumerate() {
-                *b = (r < taken.0).then_some(Held::Promoted);
+                *b = (r < base).then_some(Held::Promoted);
             }
             for (r, b) in busyf.iter_mut().enumerate() {
-                *b = (r < taken.1).then_some(Held::Promoted);
+                *b = (r < basef).then_some(Held::Promoted);
             }
-            let (base, basef) = (taken.0, taken.1);
             for (k, i) in block.insts.iter().enumerate() {
                 // Free every register whose value was last used here.
-                for (slot, b) in busy.iter_mut().chain(busyf.iter_mut()).enumerate() {
-                    let _ = slot;
+                for b in busy.iter_mut().chain(busyf.iter_mut()) {
                     if let Some(held) = *b {
                         let Held::Value(v) = held else {
                             continue; // a promoted register, not this pass's
@@ -3908,7 +3918,6 @@ impl<'a> Jit<'a> {
                     continue;
                 }
                 let file = if float { &mut busyf } else { &mut busy };
-                let _ = (base, basef);
                 if let Some((r, b)) = Reg::ALL
                     .iter()
                     .zip(file.iter_mut())
@@ -3921,6 +3930,7 @@ impl<'a> Jit<'a> {
         }
         self.bufs.block_uses = uses;
         self.bufs.calls = calls;
+        self.bufs.loops.taken = taken;
     }
 
     /// Which `Inst::Const`s never need a frame slot, because every use of them
@@ -4687,9 +4697,10 @@ fn promote(
     cross: &mut ir::PerValue<u32>,
     region: &mut ir::PerBlock<u32>,
     spills: &mut Vec<(ir::BlockId, ir::ValueId)>,
-) -> (usize, usize) {
+) {
     let Reads { code, opnd, uses } = tables;
     spills.clear();
+    loops_buf.taken.clear();
     // Every register but the last: one has to be left for the expression
     // temporaries the paper's own allocator keeps there, or the arithmetic
     // inside the loop loses more than the loop variable gains.
@@ -4702,7 +4713,7 @@ fn promote(
             .any(|t| t.block <= p && !code.get(t.block).params.is_empty())
     });
     if !back_edge {
-        return (0, 0);
+        return;
     }
     let mut loops = std::mem::take(loops_buf);
     loops.promotable(code, calls);
@@ -4724,7 +4735,7 @@ fn promote(
     if headers.is_empty() {
         loops.headers = headers;
         *loops_buf = loops;
-        return (0, 0);
+        return;
     }
     let body: &ir::PerBlock<u32> = region;
     let init = Var {
@@ -4820,7 +4831,6 @@ fn promote(
 
     // Each region numbers its registers from the first: none is live
     // outside its own region, so two regions never meet in one.
-    let (mut ri, mut rf) = (0usize, 0usize);
     for (n, h) in (1u32..).zip(headers.iter()) {
         let (mut ki, mut kf) = (0usize, 0usize);
         for p in &code.get(*h).params {
@@ -4849,8 +4859,7 @@ fn promote(
             *wt.get_mut(*p) = !v.reg_ok;
             *k += 1;
         }
-        ri = ri.max(ki);
-        rf = rf.max(kf);
+        loops.taken.push((ki, kf));
     }
     for (v, p) in &joins {
         if let Some(r) = *out.get(*p) {
@@ -4923,7 +4932,6 @@ fn promote(
     loops.headers = headers;
     loops.joins = joins;
     *loops_buf = loops;
-    (ri, rf)
 }
 
 /// The values that can take loop variable `p`'s register where block `j`
