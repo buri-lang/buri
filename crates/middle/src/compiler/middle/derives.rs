@@ -3478,6 +3478,11 @@ impl Generator {
         if prim && op != Op::Compare {
             return self.leaf(op, desc, args);
         }
+        // `()`'s hash writes the accumulator once and the value not at all, so
+        // it takes any operands too, rather than a call per `()` field.
+        if unit && op == Op::Hash {
+            return self.leaf(op, desc, args);
+        }
         // Otherwise it's inlined only over operands that may be written any
         // number of times, which are cheap to copy.
         if (prim || unit) && args.iter().all(Generator::duplicable) {
