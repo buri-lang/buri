@@ -7,7 +7,7 @@ cli/build                        1780/1782   99.89%       12171/12484   97.49%
 cli/documentation                  485/486   99.79%         2784/2854   97.55%
 cli/format                           98/98  100.00%           377/378   99.74%
 cli/language_server              1239/1246   99.44%         7971/8129   98.06%
-cli/lint                           572/572  100.00%         2981/3006   99.17%
+cli/lint                           608/608  100.00%         3072/3097   99.19%
 cli/other                          611/616   99.19%         3594/3713   96.80%
 cli/run                              58/58  100.00%           327/338   96.75%
 cli/serve+watch                      68/68  100.00%           379/398   95.23%
@@ -18,13 +18,13 @@ crates/docs                        246/246  100.00%           816/916   89.08%
 crates/hash                          18/18  100.00%           241/294   81.97%
 crates/js                        1094/1114   98.20%         5731/5976   95.90%
 crates/llvm                        562/562  100.00%         7728/7922   97.55%
-crates/middle                    2732/2756   99.13%       19074/19635   97.14%
+crates/middle                    2732/2756   99.13%       19077/19637   97.15%
 crates/project                   1338/1340   99.85%         6359/6519   97.55%
-crates/semantics                 2310/2310  100.00%       14471/14757   98.06%
+crates/semantics                 2318/2318  100.00%       14508/14794   98.07%
 crates/stdlib                        12/12  100.00%           134/158   84.81%
 crates/stencil                   1438/1444   99.58%        9558/10078   94.84%
 crates/syntax                    1284/1284  100.00%         6984/7145   97.75%
-total                          16764/16842   99.54%     108004/111199   97.13%
+total                          16808/16886   99.54%     108135/111329   97.13%
 
 cli/src                           branches                      lines         
 build                            1780/1782   99.89%       12171/12484   97.49%
@@ -36,7 +36,7 @@ commands/format                      98/98  100.00%           377/378   99.74%
 commands/generate                    30/30  100.00%           237/238   99.58%
 commands/init                        26/26  100.00%           109/112   97.32%
 commands/interrupt                     1/2   50.00%             16/21   76.19%
-commands/lint                      544/544  100.00%         2585/2604   99.27%
+commands/lint                      580/580  100.00%         2676/2695   99.29%
 commands/lint_cache                  28/28  100.00%           396/402   98.51%
 commands/mod                         20/20  100.00%           276/281   98.22%
 commands/query                       38/38  100.00%           124/125   99.20%
@@ -58,8 +58,8 @@ uncovered          branches           file
        18           526/544   96.69%  crates/js/src/compiler/backend/js/javascript.rs
        10           472/482   97.93%  cli/src/commands/test.rs
         8           186/194   95.88%  crates/middle/src/compiler/middle/monomorphize.rs
-        5           707/712   99.30%  crates/middle/src/compiler/middle/rc.rs
-        4           234/238   98.32%  crates/middle/src/compiler/middle/derives.rs
+        5           703/708   99.29%  crates/middle/src/compiler/middle/rc.rs
+        4           238/242   98.35%  crates/middle/src/compiler/middle/derives.rs
         3           157/160   98.12%  cli/src/language_server/mod.rs
         3             45/48   93.75%  crates/middle/src/compiler/middle/coverage/derived.rs
         3           105/108   97.22%  crates/middle/src/compiler/middle/monomorphize/hand_written.rs

@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 16764 16842 99.54%
+total 16808 16886 99.54%
 area cli/build 1780 1782 99.89%
 area cli/documentation 485 486 99.79%
 area cli/format 94 94 100.00%
@@ -57,7 +57,7 @@ area crates/syntax 1268 1268 100.00%
 30 30 cli/src/commands/generate.rs
 26 26 cli/src/commands/init.rs
 1 2 cli/src/commands/interrupt.rs
-544 544 cli/src/commands/lint.rs
+580 580 cli/src/commands/lint.rs
 28 28 cli/src/commands/lint_cache.rs
 20 20 cli/src/commands/mod.rs
 38 38 cli/src/commands/query.rs
@@ -145,7 +145,7 @@ area crates/syntax 1268 1268 100.00%
 138 138 crates/middle/src/compiler/middle/coverage/mod.rs
 18 18 crates/middle/src/compiler/middle/dce.rs
 40 40 crates/middle/src/compiler/middle/decision.rs
-234 238 crates/middle/src/compiler/middle/derives.rs
+238 242 crates/middle/src/compiler/middle/derives.rs
 36 36 crates/middle/src/compiler/middle/edge_values.rs
 0 0 crates/middle/src/compiler/middle/fingerprint.rs
 6 6 crates/middle/src/compiler/middle/flags.rs
@@ -164,7 +164,7 @@ area crates/syntax 1268 1268 100.00%
 52 52 crates/middle/src/compiler/middle/monomorphize/narrow.rs
 116 116 crates/middle/src/compiler/middle/monomorphize/upsert.rs
 62 62 crates/middle/src/compiler/middle/pairs.rs
-707 712 crates/middle/src/compiler/middle/rc.rs
+703 708 crates/middle/src/compiler/middle/rc.rs
 100 100 crates/middle/src/compiler/middle/slices.rs
 18 18 crates/middle/src/compiler/middle/steps.rs
 40 40 crates/middle/src/compiler/middle/tail_calls.rs
@@ -191,7 +191,7 @@ area crates/syntax 1268 1268 100.00%
 84 84 crates/semantics/src/compiler/semantics/exhaustiveness.rs
 426 426 crates/semantics/src/compiler/semantics/expressions.rs
 50 50 crates/semantics/src/compiler/semantics/icons.rs
-242 242 crates/semantics/src/compiler/semantics/inference.rs
+250 250 crates/semantics/src/compiler/semantics/inference.rs
 4 4 crates/semantics/src/compiler/semantics/intern.rs
 6 6 crates/semantics/src/compiler/semantics/layered.rs
 2 2 crates/semantics/src/compiler/semantics/name.rs
