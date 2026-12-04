@@ -1,0 +1,68 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:21:24
+   |
+21 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:27:25
+   |
+27 | fn either<C: Allocator>(ctx: C, other: extra fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: there is no type `extra` [unknown-type]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:27:40
+   |
+27 | fn either<C: Allocator>(ctx: C, other: extra fn(C, Int) => Int, x: Int): Int {
+   |                                        ^^^^^
+   |
+   = fix: declare it, import it, or correct the spelling
+error: this parameter list is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:27:46
+   |
+27 | fn either<C: Allocator>(ctx: C, other: extra fn(C, Int) => Int, x: Int): Int {
+   |                                              ^^
+   |
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:27:24
+   |
+27 | fn either<C: Allocator>(ctx: C, other: extra fn(C, Int) => Int, x: Int): Int {
+   |                        ^ opened here
+   |
+   = fix: write `)` here
+error: there is nothing named `x` in scope [unknown-name]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:28:5
+   |
+28 |     x
+   |     ^
+   |
+   = did you mean `ctx`?
+   = fix: if you meant `ctx`, use that; if not, a name is in scope only from this module's own declarations and its imports
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:32:24
+   |
+32 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:37:24
+   |
+37 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: `either` takes 2 arguments, but 3 were given [argument-count]
+  --> lib/recovery_insert_stray_paren_expected_c97e0c/main.buri:53:11
+   |
+53 |         + either(ctx, fn(_c, n) => n, 5)
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 2
+   = actual: 3
+   = fix: pass `either` the following arguments: either<C: Allocator>(ctx: C, other: extra)

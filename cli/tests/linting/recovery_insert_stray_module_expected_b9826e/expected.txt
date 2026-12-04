@@ -1,0 +1,41 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_expected_b9826e/main.buri:21:24
+   |
+21 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_expected_b9826e/main.buri:27:25
+   |
+27 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: expected a function body, found `(` [unexpected-token]
+  --> lib/recovery_insert_stray_module_expected_b9826e/main.buri:32:49
+   |
+32 | fn later<C: Allocator>(ctx: C, x: Int): fnextra (C) => Int {
+   |                                                 ^
+   |
+   = expected: a function body
+   = actual: `(`
+   = fix: write `{ ... }` after the return type
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_expected_b9826e/main.buri:37:24
+   |
+37 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: there is nothing named `later` in scope [unknown-name]
+  --> lib/recovery_insert_stray_module_expected_b9826e/main.buri:54:11
+   |
+54 |         + later(ctx, 7)(ctx)
+   |           ^^^^^
+   |
+   = did you mean `either`?
+   = fix: if you meant `either`, use that; if not, a name is in scope only from this module's own declarations and its imports

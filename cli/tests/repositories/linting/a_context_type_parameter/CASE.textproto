@@ -1,0 +1,21 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "unused-context's fix and the context's type parameter: deleted with the parameter when nothing else names it, from either end of the list, and the finding left alone when the body, another parameter or a call's type arguments name it"
+
+run {
+  args: ["lint", "//...", "--fix"]
+  exit: 1
+  golden: "fix.txt"
+}
+
+file {
+  path: "cmd/app/main.buri"
+  golden: "main.buri"
+}
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "run.txt"
+}

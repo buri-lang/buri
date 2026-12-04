@@ -3457,7 +3457,7 @@ fn check_unused_contexts(
     let mine = editable_modules_of(analysis, target.package);
     let mut compiled: std::collections::BTreeMap<ModuleId, bool> =
         std::collections::BTreeMap::new();
-    let mut found: Vec<(Span, FnId, usize)> = Vec::new();
+    let mut found: Vec<Unused> = Vec::new();
     for (fid, body) in analysis.bodies_of(&mine) {
         let info = analysis.checked.tables.fn_info(fid);
         if info.impl_of.is_some() {
@@ -3497,18 +3497,103 @@ fn check_unused_contexts(
         if used {
             continue;
         }
-        found.push((param.span, fid, index));
+        found.push(Unused {
+            param: param.span,
+            func: fid,
+            index,
+            generic: context_type(lexes, info, body, index),
+        });
     }
     let mut edits = context_edits(session, analysis, unchecked, target, &found);
     // `bodies` is a map, so the order findings are met in is not the order they
     // are written in. Sorting here makes one run's report the same as the next.
-    found.sort_by_key(|(span, _, _)| (span.file.0, span.start));
-    for (span, fid, _) in found {
+    found.sort_by_key(|u| (u.param.file.0, u.param.start));
+    for Unused {
+        param: span,
+        func: fid,
+        ..
+    } in found
+    {
         let mut d = Diagnostic::templated("unused-context", span);
         for e in edits.remove(&fid).unwrap_or_default() {
             d = d.with_edit(e.at, &e.replacement);
         }
         diagnostics.push(d);
+    }
+}
+
+/// A `ctx` parameter the body never reads, as `unused-context` found it.
+struct Unused {
+    param: Span,
+    func: FnId,
+    /// The parameter's position, which is the argument's at every call.
+    index: usize,
+    generic: Generic,
+}
+
+/// What becomes of the `ctx` parameter's type parameter once the parameter
+/// goes.
+enum Generic {
+    /// The parameter's type is not one of the function's type parameters.
+    None,
+    /// Nothing else names it, so it goes too: left behind, a call would have
+    /// nothing to determine it, and `()` is no context.
+    Drop(Span),
+    /// Something else names it, so deleting the parameter may leave calls with
+    /// nothing to determine it. The finding stands with nothing applied.
+    Shared,
+}
+
+/// [`Generic`] for the `index`th parameter of a function.
+fn context_type(
+    lexes: &Lexes<'_>,
+    info: &crate::compiler::semantics::types::FnInfo,
+    body: &typed::Body,
+    index: usize,
+) -> Generic {
+    use crate::compiler::semantics::types::TyKind;
+    let Some(param) = info.params.get(index) else {
+        return Generic::None;
+    };
+    let TyKind::Param(gi) = param.ty.kind() else {
+        return Generic::None;
+    };
+    let Some(generic) = info.generics.get(*gi as usize) else {
+        return Generic::None;
+    };
+    let elsewhere = mentions_param(&info.ret, *gi)
+        || info
+            .params
+            .iter()
+            .enumerate()
+            .any(|(i, p)| i != index && mentions_param(&p.ty, *gi));
+    // A body names a type parameter only in text: an annotation, or type
+    // arguments.
+    // Only the declaration's own tokens, found by halving: a file of a thousand
+    // findings scanned whole for each was quadratic.
+    let lexed = lexes.of(info.span.file);
+    let extent = extent_of(info, body);
+    let (mut first, mut past) = (0, lexed.tokens.len());
+    while first < past {
+        let mid = (first + past) / 2;
+        if lexed.tokens.span(mid).start < extent.start {
+            first = mid + 1;
+        } else {
+            past = mid;
+        }
+    }
+    let named = (first..lexed.tokens.len())
+        .take_while(|i| lexed.tokens.span(*i).end <= extent.end)
+        .any(|i| {
+            let at = lexed.tokens.span(i);
+            !(at.start >= generic.span.start && at.end <= generic.span.end)
+                && !(at.start >= param.span.start && at.end <= param.span.end)
+                && lexed.tokens.text(i) == generic.name
+        });
+    if elsewhere || named {
+        Generic::Shared
+    } else {
+        Generic::Drop(generic.span)
     }
 }
 
@@ -3614,7 +3699,7 @@ fn context_edits(
     analysis: &Part<'_>,
     unchecked: &Unchecked,
     target: TargetId,
-    found: &[(Span, FnId, usize)],
+    found: &[Unused],
 ) -> std::collections::BTreeMap<FnId, Vec<crate::diagnostics::Edit>> {
     let own = target.package;
     let tables = &analysis.checked.tables;
@@ -3631,15 +3716,30 @@ fn context_edits(
     // the edits so far, starting with the declaration's own.
     let mut wanted: std::collections::BTreeMap<FnId, (usize, Vec<crate::diagnostics::Edit>)> =
         std::collections::BTreeMap::new();
-    for (param, func, index) in found {
-        let info = tables.fn_info(*func);
+    // The functions whose type parameter goes too, so a call that writes type
+    // arguments would be left with one too many.
+    let mut typed_calls: BTreeSet<FnId> = BTreeSet::new();
+    for unused in found {
+        let info = tables.fn_info(unused.func);
         if published.contains(info.name.as_str()) {
             continue;
         }
-        let Some(declaration) = dropped_from_list(session, *param) else {
+        let Some(declaration) = dropped_from_list(session, unused.param) else {
             continue;
         };
-        wanted.insert(*func, (*index, vec![declaration]));
+        let mut edits = vec![declaration];
+        match unused.generic {
+            Generic::None => {}
+            Generic::Shared => continue,
+            Generic::Drop(at) => {
+                let Some(generic) = dropped_from_generics(session, at) else {
+                    continue;
+                };
+                edits.push(generic);
+                typed_calls.insert(unused.func);
+            }
+        }
+        wanted.insert(unused.func, (unused.index, edits));
     }
     if wanted.is_empty() {
         return out;
@@ -3661,10 +3761,14 @@ fn context_edits(
                     let Some((index, edits)) = wanted.get_mut(&callee.id) else {
                         return;
                     };
-                    match args
-                        .get(*index)
-                        .and_then(|a| dropped_from_list(session, a.span))
+                    let arg = args.get(*index);
+                    if typed_calls.contains(&callee.id)
+                        && arg.is_some_and(|a| writes_type_arguments(session, e.span, a.span))
                     {
+                        refused.insert(callee.id);
+                        return;
+                    }
+                    match arg.and_then(|a| dropped_from_list(session, a.span)) {
                         Some(edit) => edits.push(edit),
                         None => {
                             refused.insert(callee.id);
@@ -3790,6 +3894,44 @@ fn dropped_from_list(session: &Session, at: Span) -> Option<crate::diagnostics::
         return Some(deletion(at, start, end));
     }
     None
+}
+
+/// One type parameter and the separator that goes with it, or the whole `<...>`
+/// when it is the only one. `None` past anything but whitespace, as
+/// [`dropped_from_list`].
+fn dropped_from_generics(session: &Session, at: Span) -> Option<crate::diagnostics::Edit> {
+    let text = session.map.text(at.file);
+    let (start, end) = (at.start as usize, at.end as usize);
+    let after = text.get(end..)?;
+    let ahead = after.len() - after.trim_start().len();
+    let next = after.get(ahead..)?.chars().next()?;
+    if next == ',' {
+        let past = after.get(ahead + 1..)?;
+        let gap = past.len() - past.trim_start().len();
+        return Some(deletion(at, start, end + ahead + 1 + gap));
+    }
+    if next != '>' {
+        return None;
+    }
+    let behind = text.get(..start)?.trim_end();
+    if behind.ends_with(',') {
+        return Some(deletion(at, behind.len() - 1, end));
+    }
+    if behind.ends_with('<') {
+        return Some(deletion(at, behind.len() - 1, end + ahead + 1));
+    }
+    None
+}
+
+/// Whether a call writes type arguments: a `<` between where the call starts
+/// and its `ctx` argument. A `<` in an earlier argument counts too, which only
+/// ever refuses a fix.
+fn writes_type_arguments(session: &Session, call: Span, arg: Span) -> bool {
+    session
+        .map
+        .text(call.file)
+        .get(call.start as usize..arg.start as usize)
+        .is_some_and(|t| t.contains('<'))
 }
 
 /// A deletion of `from..to` in the file `at` names.

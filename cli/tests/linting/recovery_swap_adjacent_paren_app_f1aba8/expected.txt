@@ -1,0 +1,57 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:11:36
+   |
+11 | fn total<T: Ordered, C: Allocator>(ctx: C, xs: [T]): Int {
+   |                                    ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:16:27
+   |
+16 | fn count<C: Allocator, T>(ctx: C, xs: [T]): Int {
+   |                           ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:21:24
+   |
+21 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:27:25
+   |
+27 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:32:24
+   |
+32 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:37:24
+   |
+37 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: expected an expression, found `,` [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_app_f1aba8/main.buri:51:22
+   |
+51 |         + count(ctx[ ,3])
+   |                      ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> lib/recovery_insert_stray_brace_expected_815134/main.buri:47:13
+   |
+47 |     let _ = , io
+   |             ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

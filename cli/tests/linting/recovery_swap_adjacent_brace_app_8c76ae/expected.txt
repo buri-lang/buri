@@ -1,0 +1,78 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:11:36
+   |
+11 | fn total<T: Ordered, C: Allocator>(ctx: C, xs: [T]): Int {
+   |                                    ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:16:27
+   |
+16 | fn count<C: Allocator, T>(ctx: C, xs: [T]): Int {
+   |                           ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:21:24
+   |
+21 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:27:25
+   |
+27 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:32:24
+   |
+32 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:37:24
+   |
+37 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:51:26
+   |
+51 |         + count(ctx, [3])
+   |                          ^
+   |
+   = fix: write `;` here
+error: an expression statement is legal only in a test source [statement-outside-test]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:52:9
+   |
+52 |         spare +(ctx, 4)
+   |         ^^^^^^^^^^^^^^^
+   |
+   = a block is `let`s followed by a result expression
+   = fix: bind it: `let _ = ...;`, or make it the block's result expression
+error: `fn(_, I64) => I64` does not implement `Add` [missing-impl]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:52:9
+   |
+52 |         spare +(ctx, 4)
+   |         ^^^^^^^^^^^^^^^
+   |
+   = fix: bound the type parameter with `Add`, so the method is available
+error: expected `fn(_, I64) => I64`, found `(a context, Int)` [type-mismatch]
+  --> lib/recovery_swap_adjacent_brace_app_8c76ae/main.buri:52:16
+   |
+52 |         spare +(ctx, 4)
+   |                ^^^^^^^^ the left operand's type is `fn(_, I64) => I64`
+   |
+   = expected: `fn(_, I64) => I64`
+   = actual: `(a context, Int)`

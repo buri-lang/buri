@@ -1,0 +1,9 @@
+error: expected `:`, found `Result` [unexpected-token]
+  --> lib/recovery_swap_adjacent_module_expected_33393f/main.buri:38:31
+   |
+38 | export fn main(host: NodeHost)Result :<(), Str> {
+   |                               ^^^^^^
+   |
+   = expected: `:`
+   = actual: `Result`
+   = fix: write `:` here

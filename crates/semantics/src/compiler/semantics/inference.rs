@@ -726,7 +726,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // After the checks above, never before: they read an unbound variable
         // as "not yet known" and would report a type the body never wrote.
         self.subst.default_unconstrained();
-        self.check_undetermined_bounds(undetermined);
+        self.check_undetermined_bounds(undetermined, &expr);
         self.retract_from_broken_blocks();
         let mut expr = expr;
         self.resolve_expr(&mut expr);
@@ -1421,11 +1421,20 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// satisfies it. Asked here, at the call, because the generic body that
     /// relies on the bound is the wrong place to learn it fails.
     ///
-    /// Not after a mistake in this body: a broken argument determines nothing,
-    /// and its own error is the one to fix.
-    fn check_undetermined_bounds(&mut self, undetermined: Vec<(Ty, TraitId, Span)>) {
-        let items = self.c.diags.items.get(self.mark..).unwrap_or_default();
-        if items.iter().any(Diagnostic::is_error) {
+    /// Not in a body that holds a mistake, reported or skipped by the parser: a
+    /// broken argument determines nothing, and its own error is the one to fix.
+    fn check_undetermined_bounds(
+        &mut self,
+        undetermined: Vec<(Ty, TraitId, Span)>,
+        expr: &typed::Expr,
+    ) {
+        if undetermined.is_empty() {
+            return;
+        }
+        let reported = self.c.diags.items.get(self.mark..).unwrap_or_default();
+        let mut broken = reported.iter().any(Diagnostic::is_error);
+        typed::walk(expr, &mut |e| broken |= e.ty.is_error());
+        if broken {
             return;
         }
         for (ty, tr, span) in undetermined {

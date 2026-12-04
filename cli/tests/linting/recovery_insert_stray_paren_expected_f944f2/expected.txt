@@ -1,0 +1,23 @@
+error: `println` takes 2 arguments, but 3 were given [argument-count]
+  --> lib/recovery_insert_stray_paren_expected_f944f2/main.buri:24:5
+   |
+24 |     io.println(ctx, extra "-- ${label}")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 2
+   = actual: 3
+   = fix: pass `println` the following arguments: println<C: Stdout>(ctx: C, text: Template)
+error: there is nothing named `extra` in scope [unknown-name]
+  --> lib/recovery_insert_stray_paren_expected_f944f2/main.buri:24:21
+   |
+24 |     io.println(ctx, extra "-- ${label}")
+   |                     ^^^^^
+   |
+   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_paren_expected_f944f2/main.buri:24:26
+   |
+24 |     io.println(ctx, extra "-- ${label}")
+   |                          ^
+   |
+   = fix: write `,` here

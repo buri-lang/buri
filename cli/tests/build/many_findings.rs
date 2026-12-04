@@ -337,10 +337,7 @@ fn lint_fix_removes_a_thousand_unused_contexts_and_the_program_still_runs() {
                 format!("p{i}(ctx, {i})"),
             )
         } else {
-            (
-                format!("fn p{i}<C: Allocator>(x: Int): Int {{"),
-                format!("p{i}({i})"),
-            )
+            (format!("fn p{i}(x: Int): Int {{"), format!("p{i}({i})"))
         };
         assert!(
             source.contains(&format!("{head}\n")),

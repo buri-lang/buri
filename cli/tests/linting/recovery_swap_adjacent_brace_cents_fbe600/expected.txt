@@ -1,9 +1,0 @@
-error: expected `else`, found a string literal [unexpected-token]
- --> lib/recovery_swap_adjacent_brace_cents_fbe600/lib.buri:6:21
-  |
-6 |     if (n == 0) { } "zero" else { "some" }
-  |                     ^^^^^^
-  |
-  = expected: `else`
-  = actual: a string literal
-  = fix: delete it — the `else` branch follows

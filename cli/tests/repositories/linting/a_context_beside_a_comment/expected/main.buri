@@ -16,7 +16,7 @@ struct Label {
 }
 
 impl Label {
-    fn width<C: Allocator>(self): Int {
+    fn width(self): Int {
         self.text.length()
     }
 
@@ -36,7 +36,7 @@ fn breadth<C: Allocator>(ctx: C, label: Label): Int {
     label.text.length()
 }
 
-fn length<C: Allocator>(label: Label): Int {
+fn length(label: Label): Int {
     label.text.length()
 }
 

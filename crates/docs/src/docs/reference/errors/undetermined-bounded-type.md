@@ -31,12 +31,14 @@ the type:
 # trait Size {
 #     fn size(self): Int;
 # }
+#
 # fn sized<T: Size>(x: Option<T>): Int {
 #     match (x) {
 #         .Some(v) => v.size(),
 #         .None => 0,
 #     }
 # }
+#
 struct Box(Int);
 
 impl Size for Box {

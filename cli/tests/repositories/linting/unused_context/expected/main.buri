@@ -13,7 +13,7 @@ from "platform/effect" import { Allocator, IoError, Stdout };
 /// The finding. A label's width is its length; nothing here touches the world,
 /// and `--fix` takes the parameter out and the argument at the call site with
 /// it.
-fn width<C: Allocator>(label: Str): Int {
+fn width(label: Str): Int {
     label.length()
 }
 

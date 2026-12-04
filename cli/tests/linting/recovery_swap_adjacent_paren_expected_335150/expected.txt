@@ -1,0 +1,16 @@
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_swap_adjacent_paren_expected_335150/main.buri:29:19
+   |
+29 |     str.format(ctx"== ${ ,label} ==")
+   |                   ^
+   |
+   = fix: write `,` here
+error: expected an expression, found `,` [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_expected_335150/main.buri:29:26
+   |
+29 |     str.format(ctx"== ${ ,label} ==")
+   |                          ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

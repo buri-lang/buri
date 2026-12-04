@@ -10,7 +10,7 @@ from "platform/effect/testing" import { alloc };
 from "//lib/money" import { Cents, fromCents };
 from "//lib/money/testing" import { fakeCents };
 
-fn width<C: Allocator>(label: Str): Int {
+fn width(label: Str): Int {
     label.length()
 }
 

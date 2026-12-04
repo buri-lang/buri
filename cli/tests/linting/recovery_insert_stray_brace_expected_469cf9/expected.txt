@@ -1,0 +1,9 @@
+error: expected `;`, found `??` [unexpected-token]
+  --> lib/recovery_insert_stray_brace_expected_469cf9/main.buri:49:64
+   |
+49 |         .mapErr(fn(_e) => "could not write to standard output")?? ;
+   |                                                                ^^
+   |
+   = expected: `;`
+   = actual: `??`
+   = fix: write `;` here

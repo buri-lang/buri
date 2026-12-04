@@ -1,0 +1,9 @@
+error: expected `=`, found a string literal [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_expected_f3ca4f/main.buri:43:15
+   |
+43 |     let label "ledger" =;
+   |               ^^^^^^^^
+   |
+   = expected: `=`
+   = actual: a string literal
+   = fix: write `=` here

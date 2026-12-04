@@ -1,0 +1,59 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:21:24
+   |
+21 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:27:25
+   |
+27 | fn either<C: Allocator>(ctx: C, other: fn(C, Int) => Int, x: Int): Int {
+   |                         ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:32:24
+   |
+32 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:37:24
+   |
+37 | fn typed<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: expected `I64`, found `fn(a context) => I64` [type-mismatch]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:54:11
+   |
+54 |         + later(ctx, 7(ctx)
+   |           ^^^^^^^^^^^^^^^^^ the left operand's type is `I64`
+   |
+   = expected: `I64`
+   = actual: `fn(a context) => I64`
+error: `Int` is not callable [not-callable]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:54:22
+   |
+54 |         + later(ctx, 7(ctx)
+   |                      ^
+   |
+   = fix: call a function, a lambda, or a field holding one — `(x.f)(...)` for a field
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:55:24
+   |
+55 |         + twice(ctx, 6);
+   |                        ^
+   |
+  --> lib/recovery_delete_closer_brace_expected_5ff01a/main.buri:54:16
+   |
+54 |         + later(ctx, 7(ctx)
+   |                ^ opened here
+   |
+   = fix: write `)` here

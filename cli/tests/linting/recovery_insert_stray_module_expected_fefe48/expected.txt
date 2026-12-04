@@ -1,0 +1,16 @@
+error: expected `;`, found `@` [unexpected-token]
+  --> lib/recovery_insert_stray_module_expected_fefe48/main.buri:10:32
+   |
+10 | from "node" import { NodeHost }@ ;
+   |                                ^
+   |
+   = expected: `;`
+   = actual: `@`
+   = fix: write `;` here
+error: there is no type `NodeHost` [unknown-type]
+  --> lib/recovery_insert_stray_module_expected_fefe48/main.buri:38:22
+   |
+38 | export fn main(host: NodeHost): Result<(), Str> {
+   |                      ^^^^^^^^
+   |
+   = fix: declare it, import it, or correct the spelling

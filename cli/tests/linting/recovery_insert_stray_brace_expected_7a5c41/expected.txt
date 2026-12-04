@@ -1,0 +1,22 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_insert_stray_brace_expected_7a5c41/main.buri:43:25
+   |
+43 |     let label = "ledger"extra ;
+   |                         ^
+   |
+   = fix: write `;` here
+error: an expression statement is legal only in a test source [statement-outside-test]
+  --> lib/recovery_insert_stray_brace_expected_7a5c41/main.buri:43:25
+   |
+43 |     let label = "ledger"extra ;
+   |                         ^^^^^^^
+   |
+   = a block is `let`s followed by a result expression
+   = fix: bind it: `let _ = ...;`, or make it the block's result expression
+error: there is nothing named `extra` in scope [unknown-name]
+  --> lib/recovery_insert_stray_brace_expected_7a5c41/main.buri:43:25
+   |
+43 |     let label = "ledger"extra ;
+   |                         ^^^^^
+   |
+   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports

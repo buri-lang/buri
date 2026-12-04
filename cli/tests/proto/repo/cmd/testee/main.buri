@@ -74,7 +74,7 @@ fn readFrame<C: Allocator + Stdin>(ctx: C): Option<[U8]> {
     }
 }
 
-fn littleEndian32<C: Allocator>(n: Int): [U8] {
+fn littleEndian32(n: Int): [U8] {
     proto.le32(n)
 }
 

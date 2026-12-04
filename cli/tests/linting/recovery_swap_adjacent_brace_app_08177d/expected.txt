@@ -1,9 +1,0 @@
-error: expected an expression, found `/` [unexpected-token]
-   --> lib/recovery_swap_adjacent_brace_app_08177d/main.buri:134:19
-    |
-134 |     let loyalty = / gross 20;
-    |                   ^
-    |
-    = expected: an expression
-    = actual: `/`
-    = fix: write a value here

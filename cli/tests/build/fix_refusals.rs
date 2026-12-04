@@ -143,9 +143,12 @@ fn a_remembered_fix_inside_a_character_is_refused() {
         .says("has an edit at offset 7, which is inside a character, so none were applied");
 }
 
+/// The damage takes the `(` with the parameter, and stops short of the type
+/// parameter the same fix deletes, so the two edits don't overlap.
 #[test]
 fn a_remembered_fix_whose_result_would_not_parse_is_refused() {
-    let (_scratch, run) = fix_with_damaged_range("fix-refusals-unparsable", |_, end| (0, end));
+    let (_scratch, run) =
+        fix_with_damaged_range("fix-refusals-unparsable", |start, end| (start - 1, end));
     run.exits(1)
         .says("warning: fixing cmd/app/main.buri would not parse, so it was left alone");
 }
