@@ -2797,7 +2797,11 @@ impl<'a> Jit<'a> {
                                 | ir::Inst::Unary { .. }
                         )
                     ) && def.is_some_and(|i| keeps_callee_frame(i, self.routes));
-                    if !loads {
+                    // A runtime row's answer, which `rt_call` writes only
+                    // where its result lives: here the field's own bytes, so
+                    // the copy into the aggregate is gone.
+                    let row = def.is_some_and(|i| self.row_call(prog, i));
+                    if !loads && !row {
                         continue;
                     }
                     let touches = |x: &ir::Inst| {
@@ -4014,6 +4018,18 @@ impl<'a> Jit<'a> {
             } => Some((key!["bits/shl/", width, "/k"], *args.first()?)),
             _ => None,
         }
+    }
+
+    /// Whether `i` calls a runtime row, which `emit.rs::call` emits as
+    /// `rt_call`.
+    fn row_call(&self, prog: &ir::Program, i: &ir::Inst) -> bool {
+        let ir::Inst::Call { func, .. } = i else {
+            return false;
+        };
+        let ir::Body::Runtime(r) = &prog.funcs.get(*func).body else {
+            return false;
+        };
+        matches!(self.routes.bodies.get(r.key), super::route::Body::Row(_))
     }
 
     /// Fusions the terminator can absorb.
