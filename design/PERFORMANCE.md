@@ -12039,6 +12039,15 @@ match         611302246     1865847841      615665934      615666118       0.328
   `find` also matches its index read directly, so its child is a piece of the
   node. maps' stencil count went from 1017.6M to 895.7M and `-O1` from 684.8M
   to 614.7M, 1.486 to 1.457 times `-O1`.
+- On `linux-arm64`, every `decref` stencil saved and restored `x30` and `x19`
+  on the path that frees nothing. Without LSE, clang writes the atomic
+  decrement as an `ldaxr`/`stlxr` loop, and a loop in the function stops it
+  moving the saves onto the dying path. The loop is now one `asm` statement
+  (`count_sub_acq_rel`). Apple's clang uses LSE and was already right. On the
+  arm64 VM, stencil counts fell: lists 1008.6M to 979.2M (1.818 to 1.765
+  times `-O1`), kvstore 809.8M to 788.7M, strings 1326.9M to 1307.1M, tree
+  927.4M to 922.1M, maps 895.7M to 890.8M and floats 480.0M to 477.0M. Sort,
+  match and every other level are unchanged.
 
 This work may not make dev codegen dearer. The register work above cost
 codegen about 15 instructions a line on `ci`. That was paid back, and more,

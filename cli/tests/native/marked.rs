@@ -572,3 +572,102 @@ export fn main(host: NativeHost): Result<(), Str> {{
         }
     }
 }
+
+/// Records holding names, shared by eight scope tasks that each keep some of
+/// them in a list of their own and drop it, beside the body doing the same.
+/// Half the names are long enough to live in blocks of their own; the rest
+/// are short and hold none.
+///
+/// Every count here is atomic, since sharing began before the tasks ran, and
+/// whichever task lets a name go last frees it. Each task must see every name
+/// it kept, and the heap check fails the run on a leak or a double free.
+#[test]
+fn records_shared_by_tasks_that_each_keep_and_drop_some_are_freed_once() {
+    let source = r#"
+from "core/actor" import * as actor;
+from "core/actor" import { Actor, Address, Stepped };
+from "platform/effect" import { Allocator, Stdout, Tasks };
+from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "core/tasks" import * as tasks;
+from "core/tasks" import { Scope };
+
+struct P { x: Int, name: Str }
+
+enum Note {
+  Kept(Int),
+  Get,
+}
+
+fn notes<C: Allocator + Tasks>(): Actor<C, [Int], Note, [Int]> {
+  Actor {
+    state: [],
+    step: fn(c, held, message) => {
+      match (message) {
+        .Kept(n) => Stepped { state: held.push(c, n), answer: [] },
+        .Get => Stepped { state: held, answer: held },
+      }
+    },
+  }
+}
+
+fn named<C: Allocator>(ctx: C, i: Int): P {
+  if (i % 2 == 0) {
+    P { x: i, name: str.format(ctx, "a name long enough for a block of its own, ${i}") }
+  } else {
+    P { x: i, name: str.fromInt(ctx, i) }
+  }
+}
+
+fn letters(ps: [P]): Int {
+  ps.fold(fn(a, p) => a + p.name.length(), 0)
+}
+
+fn spawning<C: Allocator + Tasks>(
+  ctx: C,
+  here: Scope,
+  kept: Address<C, [Int], Note, [Int]>,
+  ps: [P],
+  i: Int,
+): () {
+  if (i == 0) {
+    ()
+  } else {
+    let _ = tasks.spawn(ctx, here, fn(c) => {
+      let mine = ps.filter(c, fn(p) => p.x % (i + 1) == 0);
+      let _ = kept.sendMessage(c, .Kept(letters(mine))).ignore();
+      ()
+    });
+    spawning(ctx, here, kept, ps, i - 1)
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Tasks: host.tasks };
+  let kept = actor.start(ctx, notes());
+  let ps = list.range(ctx, 0, 200).mapCtx(ctx, fn(c, i) => named(c, i));
+  let body = tasks.scope(ctx, fn(c, here) => {
+    let _ = spawning(c, here, kept, ps, 8);
+    letters(ps.filter(c, fn(p) => p.x % 3 == 1))
+  });
+  let all = match (kept.sendMessage(ctx, .Get)) {
+    .Ok(held) => held,
+    .Err(_gone) => [],
+  };
+  let _ = kept.stop(ctx).ignore();
+  let sum = all.fold(fn(a, n) => a + n, 0);
+  let _ = io.println(ctx, "tasks ${all.length()} letters ${sum} body ${body}").ignore();
+  .Ok(())
+}
+"#;
+    for (backend, r) in run_each("marked-records-dropped", source) {
+        assert_eq!(
+            r.stdout, "tasks 8 letters 13366 body 1584\n",
+            "{backend}: {}",
+            r.stderr
+        );
+        assert_eq!(r.status, 0, "{backend}: {}", r.stderr);
+    }
+}

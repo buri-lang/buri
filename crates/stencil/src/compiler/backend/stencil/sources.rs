@@ -455,6 +455,24 @@ static inline float u64_f32(uint64_t m) {
   return (float)(double)((m - low) | ((uint64_t)(low != 0) << s));
 }
 H64(_JIT_K)
+// A count's atomic decrement, answering the count before it. Without LSE
+// (`linux-arm64`'s baseline, armv8.0), clang expands `__atomic_fetch_sub` into
+// an `ldaxr`/`stlxr` loop, and a loop in the function stops clang moving the
+// saves of a `decref` stencil onto its dying path: every `decref` then saved
+// and restored `x30` and `x19` on the path that frees nothing. Written as one
+// `asm` statement, the loop is the same instructions with the same ordering,
+// acquire and release, and clang sees no loop. With LSE (Apple's arm64) and on
+// x86-64, the decrement is one instruction and stays the builtin.
+static inline uint64_t count_sub_acq_rel(uint64_t *rc, uint64_t d) {
+#if defined(__aarch64__) && !defined(__ARM_FEATURE_ATOMICS)
+  uint64_t old, next; uint32_t failed;
+  __asm__ volatile("1: ldaxr %0, [%3]\n\tsub %1, %0, %4\n\tstlxr %w2, %1, [%3]\n\tcbnz %w2, 1b"
+                   : "=&r"(old), "=&r"(next), "=&r"(failed) : "r"(rc), "r"(d) : "memory");
+  return old;
+#else
+  return __atomic_fetch_sub(rc, d, __ATOMIC_ACQ_REL);
+#endif
+}
 // The two types a frame slot holds in *sixteen* bytes. Read and written with
 // `memcpy` rather than a cast, because a frame slot is only eight-aligned and a
 // `__int128` load asks for sixteen.
@@ -2016,7 +2034,8 @@ fn memory_counts(o: &mut Out, suffix: &str, marked: &str) {
         // live-block counters.
         //
         // A surviving block returns before anything is called, so clang saves
-        // callee-saved registers on the dying path only. The glue is called
+        // callee-saved registers on the dying path only, provided the atomic
+        // arm has no loop (`count_sub_acq_rel`). The glue is called
         // from `buri_rt_drop` rather than from here: a call here keeps `p`
         // live across it, and that puts the saves back on every path.
         //
@@ -2043,7 +2062,7 @@ fn memory_counts(o: &mut Out, suffix: &str, marked: &str) {
                  uint64_t *rc = (uint64_t *)(p - 16); int dies; \
                  if (__builtin_expect_with_probability({marked}, 0, 0.9)) {{ \
                  uint64_t v = __atomic_load_n(rc, __ATOMIC_RELAXED); \
-                 dies = __atomic_fetch_sub(rc, (uint64_t)(v != (uint64_t)-1), __ATOMIC_ACQ_REL) == 1; \
+                 dies = count_sub_acq_rel(rc, (uint64_t)(v != (uint64_t)-1)) == 1; \
                  }} else {{ uint64_t v = *rc; \
                  if (v > 1 && v != (uint64_t)-1) {{ *rc = v - 1; TAIL0; }} \
                  dies = v != (uint64_t)-1; }} \
