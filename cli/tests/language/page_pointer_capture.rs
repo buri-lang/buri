@@ -4,7 +4,9 @@
 //! which happy-dom leaves out, so each test here drives the page with
 //! `pointerPress` from `harness::browser`, which routes them as Chromium does.
 //! A control inside an element with pointer handlers, or under its own, still
-//! gets its click, its caret and its drag selection (#374, #376).
+//! gets its click, its caret and its drag selection (#374, #376), and a drag
+//! from a button or a link inside an element that hears presses reaches that
+//! element, as a drag handle's does.
 
 use super::pages::drive;
 
@@ -288,4 +290,144 @@ fn an_element_that_hears_presses_holds_a_press_that_leaves_it() {
         ),
     );
     assert_eq!(printed, "said:down moves:3 sel:0,0\n");
+}
+
+/// Two boxes side by side, as `pads` lays them out: a row holding `handle`,
+/// which says "down" when pressed, counts its moves and says "up" when
+/// released, and "Elsewhere".
+fn handle_row(handle: &str) -> String {
+    format!(
+        r#"ui.stack({{
+                    styles: [],
+                    children: [
+                        ui.stack({{
+                            styles: [],
+                            children: [{handle}],
+                            onPointerDown: .Some(fn(c, _p) => said.set(c, "down")),
+                            onPointerMove: .Some(fn(c, _p) => moves.update(c, fn(n) => n + 1)),
+                            onPointerUp: .Some(fn(c, _p) => said.set(c, "up")),
+                        }}),
+                        ui.stack({{ styles: [], children: [ui.text({{ content: .Const("Elsewhere") }})] }}),
+                    ],
+                }})"#
+    )
+}
+
+/// Drags the row `handle_row` lays out from `handle`, an expression for the
+/// element pressed, over the handle and then twice over "Elsewhere".
+fn drag_from(handle: &str) -> String {
+    format!(
+        "{PADS}const handle = {handle};\npointerPress(handle, {{ moves: [[handle], [elsewhere], [elsewhere]] }});\nconsole.log(said());"
+    )
+}
+
+#[test]
+fn a_row_dragged_by_a_button_handle_holds_the_drag() {
+    let printed = run(
+        "drag-button",
+        &handle_row(GO),
+        &drag_from(r#"labelled("Go")"#),
+    );
+    // The release ends the drag on the row, and the button is not pressed.
+    assert_eq!(printed, "said:up moves:3 sel:0,0\n");
+}
+
+#[test]
+fn a_row_dragged_by_a_button_handle_straight_off_the_row_holds_the_drag() {
+    let printed = run(
+        "drag-button-off",
+        &handle_row(GO),
+        &format!(
+            "{PADS}pointerPress(labelled(\"Go\"), {{ moves: [[elsewhere], [elsewhere]] }});\nconsole.log(said());"
+        ),
+    );
+    assert_eq!(printed, "said:up moves:2 sel:0,0\n");
+}
+
+#[test]
+fn a_row_dragged_by_a_button_handle_that_does_nothing_holds_the_drag() {
+    let handle = r#"ui.button({ label: .Const("Reorder"), styles: [], onPress: .None })"#;
+    let printed = run(
+        "drag-button-inert",
+        &handle_row(handle),
+        &drag_from(r#"labelled("Reorder")"#),
+    );
+    assert_eq!(printed, "said:up moves:3 sel:0,0\n");
+}
+
+#[test]
+fn a_button_handle_with_its_own_pointer_handler_holds_the_drag_and_is_pressed() {
+    let handle = r#"ui.button({
+                                label: .Const("Go"),
+                                styles: [],
+                                onPress: .Some(fn(c) => said.set(c, "pressed")),
+                                onPointerDown: .Some(fn(c, _p) => moves.update(c, fn(n) => n + 100)),
+                            })"#;
+    let printed = run(
+        "drag-button-own",
+        &handle_row(handle),
+        &drag_from(r#"labelled("Go")"#),
+    );
+    // The button holds its own press, so the release and the click are its,
+    // and the row hears the moves and the release as they bubble.
+    assert_eq!(printed, "said:pressed moves:103 sel:0,0\n");
+}
+
+/// A link to "/away" that says where it went when followed, with `handlers`
+/// after its other properties.
+fn away(handlers: &str) -> String {
+    format!(
+        r#"ui.link({{
+                                dest: .Const("/away"),
+                                children: [ui.text({{ content: .Const("Away") }})],
+                                styles: [],
+                                onFollow: .Some(fn(c, dest) => said.set(c, dest)),
+                                {handlers}
+                            }})"#
+    )
+}
+
+#[test]
+fn a_row_dragged_by_a_link_handle_holds_the_drag_and_the_link_is_not_followed() {
+    let printed = run(
+        "drag-link",
+        &handle_row(&away("")),
+        &drag_from(r#"document.querySelector("a")"#),
+    );
+    assert_eq!(printed, "said:up moves:3 sel:0,0\n");
+}
+
+#[test]
+fn a_link_handle_with_its_own_pointer_handler_holds_the_drag_and_is_followed() {
+    let handle = away("onPointerDown: .Some(fn(c, _p) => moves.update(c, fn(n) => n + 100)),");
+    let printed = run(
+        "drag-link-own",
+        &handle_row(&handle),
+        &drag_from(r#"document.querySelector("a")"#),
+    );
+    assert_eq!(printed, "said:/away moves:103 sel:0,0\n");
+}
+
+/// Presses the field in the row at offset 5, then drags over the field to 7,
+/// over "Elsewhere", and back over the field to 10.
+const DRAG_FIELD: &str = r#"const [pad, elsewhere] = body.firstChild.firstChild.children;
+const text = document.querySelector("textarea");
+pointerPress(text, { at: 5, moves: [[text, 7], [elsewhere], [text, 10]] });
+console.log(said());"#;
+
+#[test]
+fn a_field_handle_keeps_its_drag_selection_inside_a_row_that_hears_presses() {
+    let printed = run("drag-field", &handle_row(&field("")), DRAG_FIELD);
+    // The field's text is selected, and the row hears only the moves over it.
+    assert_eq!(printed, "said:up moves:2 sel:5,10\n");
+}
+
+#[test]
+fn a_field_handle_with_its_own_pointer_handler_keeps_its_drag_selection() {
+    let printed = run(
+        "drag-field-own",
+        &handle_row(&field("onPointerDown: .Some(fn(_c, _p) => ()),")),
+        DRAG_FIELD,
+    );
+    assert_eq!(printed, "said:up moves:2 sel:5,10\n");
 }

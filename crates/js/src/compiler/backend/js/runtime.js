@@ -6581,34 +6581,33 @@ function $tree_events(ctx, element, events) {
   const onPointerMove = events[6];
   const onPointerUp = events[7];
   if (onPointerDown !== undefined || onPointerMove !== undefined || onPointerUp !== undefined) {
-    // The innermost element that hears the press or the release captures the
+    // The innermost element that hears the press or the release holds the
     // pointer, so the moves and the release reach it after the pointer leaves
     // it — a drag outrunning its row keeps going. The press bubbles on to the
-    // handlers around it, which the event's mark keeps from taking the capture
-    // over. Hearing only moves takes no capture: following the pointer needs
-    // no press. Nor does a press on a control inside the element, which
-    // owns its press: a capture would take the button's click, the link's
-    // follow, and the text field's caret and drag selection.
+    // handlers around it, which the event's mark keeps from taking the hold
+    // over. Hearing only moves holds nothing: following the pointer needs no
+    // press. A press on a control inside the element is the control's until
+    // the pointer moves, so a press and release still clicks the button,
+    // follows the link and opens the picker. Then a drag from it reaches the
+    // element, as a drag handle's does, but a field keeps the drag for its
+    // selection, as a slider does for its thumb.
     const holds = onPointerDown !== undefined || onPointerUp !== undefined;
+    const moved =
+      onPointerMove === undefined
+        ? undefined
+        : (event) => $ui_flush(() => onPointerMove($taskApart(ctx), $tree_pointerAt(element, event)));
     $dom_listen(element, "pointerdown", (event) => {
-      if (
-        holds &&
-        event.$captured !== true &&
-        element.setPointerCapture !== undefined &&
-        !$tree_inControl(element, event.target)
-      ) {
+      if (holds && event.$captured !== true && element.setPointerCapture !== undefined) {
         event.$captured = true;
-        element.setPointerCapture(event.pointerId);
+        const control = $tree_controlIn(element, event.target);
+        if (control === null) element.setPointerCapture(event.pointerId);
+        else if (!$tree_keepsDrag(control)) $tree_holdOnMove(element, event.pointerId, moved);
       }
       if (onPointerDown !== undefined) {
         $ui_flush(() => onPointerDown($taskApart(ctx), $tree_pointerAt(element, event)));
       }
     });
-    if (onPointerMove !== undefined) {
-      $dom_listen(element, "pointermove", (event) =>
-        $ui_flush(() => onPointerMove($taskApart(ctx), $tree_pointerAt(element, event))),
-      );
-    }
+    if (moved !== undefined) $dom_listen(element, "pointermove", moved);
     if (onPointerUp !== undefined) {
       $dom_listen(element, "pointerup", (event) =>
         $ui_flush(() => onPointerUp($taskApart(ctx), $tree_pointerAt(element, event))),
@@ -6621,12 +6620,47 @@ function $tree_events(ctx, element, events) {
 // toggling, or putting a caret in their text.
 const $TREE_CONTROLS = { A: true, BUTTON: true, INPUT: true, LABEL: true, SELECT: true, SUMMARY: true, TEXTAREA: true };
 
-// Whether `target` is in a control inside `element`, not counting `element`.
-function $tree_inControl(element, target) {
+// The kinds of `input` a drag acts on: text it selects, or a slider's thumb.
+const $TREE_DRAGGED = { text: true, password: true, email: true, number: true, search: true, range: true };
+
+// The innermost control inside `element` that `target` is in, not counting
+// `element`, or null.
+function $tree_controlIn(element, target) {
   for (let at = target; at !== null && at !== undefined && at !== element; at = at.parentNode) {
-    if ($TREE_CONTROLS[at.nodeName] === true || at.isContentEditable === true) return true;
+    if ($TREE_CONTROLS[at.nodeName] === true || at.isContentEditable === true) return at;
   }
-  return false;
+  return null;
+}
+
+// Whether a press on `control` stays its own when the pointer moves.
+function $tree_keepsDrag(control) {
+  return (
+    control.nodeName === "TEXTAREA" ||
+    control.isContentEditable === true ||
+    (control.nodeName === "INPUT" && $TREE_DRAGGED[control.type] === true)
+  );
+}
+
+// Holds pointer `id` for `element` from its first move until its release. The
+// first move reaches `moved`, the element's move handler if it has one,
+// wherever the pointer has gone; the rest reach it by the capture.
+function $tree_holdOnMove(element, id, moved) {
+  const doc = element.ownerDocument;
+  const end = (event) => {
+    if (event.pointerId !== id) return;
+    doc.removeEventListener("pointermove", move, true);
+    doc.removeEventListener("pointerup", end, true);
+    doc.removeEventListener("pointercancel", end, true);
+  };
+  const move = (event) => {
+    if (event.pointerId !== id) return;
+    end(event);
+    element.setPointerCapture(id);
+    if (moved !== undefined && !$dom_within(element, event.target)) moved(event);
+  };
+  doc.addEventListener("pointermove", move, true);
+  doc.addEventListener("pointerup", end, true);
+  doc.addEventListener("pointercancel", end, true);
 }
 
 // A `PointerAt`: the pointer against `element`'s box and against the viewport,
@@ -8076,6 +8110,9 @@ function $scene_open(ctx) {
     offer: { name: "", type: "", content: [] },
     // The element holding the pointer since a `pointerDown`, or -1.
     capture: -1,
+    // The element that takes the pointer at the first move, after a press on a
+    // control inside it that hands a drag over, or -1.
+    pending: -1,
     // What the pointer handler being fired reads back: where the pointer is and
     // the row under it (undefined for none).
     pointer: { x: 0, y: 0, row: undefined },
@@ -9905,16 +9942,23 @@ function $host_testing_Rendered_pointerDown(self, label, x, y) {
   for (const entry of doc.outside) {
     if (entry.alive && !$scene_within(doc, entry.elem, target)) entry.fire();
   }
-  // The nearest element that hears the press or the release captures the
-  // pointer, unless the press is on a control inside it, as `$tree_events`.
+  // The nearest element that hears the press or the release holds the
+  // pointer. A press on a control inside it is the control's until the pointer
+  // moves, when a field keeps it and any other control hands it over, as
+  // `$tree_events`.
   doc.capture = -1;
+  doc.pending = -1;
+  let keeps;
   for (let at = target; at !== null && at !== undefined; at = doc.records[at].parent) {
     const record = doc.records[at];
     if (record.pointer[0] !== null || record.pointer[2] !== null) {
-      doc.capture = at;
+      if (keeps === undefined) doc.capture = at;
+      else if (!keeps) doc.pending = at;
       break;
     }
-    if ($TREE_CONTROLS[record.name.toUpperCase()] === true) break;
+    if (keeps === undefined && $TREE_CONTROLS[record.name.toUpperCase()] === true) {
+      keeps = record.name === "textarea" || (record.name === "input" && $scene_declValue(record.body, "field") !== undefined);
+    }
   }
   $scene_firePointer(doc, 0, target, target, x, y);
   return 0;
@@ -9932,6 +9976,10 @@ function $host_testing_Rendered_pointerMove(self, label, x, y) {
   const doc = $scene_of(self);
   const over = $scene_pointerTarget(doc, label);
   $scene_hover(doc, over);
+  if (doc.pending >= 0) {
+    doc.capture = doc.pending;
+    doc.pending = -1;
+  }
   const target = $scene_pointerRoute(doc, over);
   if (target >= 0) $scene_firePointer(doc, 1, target, over, x, y);
   return 0;
@@ -9943,6 +9991,7 @@ function $host_testing_Rendered_pointerUp(self, label, x, y) {
   $scene_hover(doc, over);
   const target = $scene_pointerRoute(doc, over);
   doc.capture = -1;
+  doc.pending = -1;
   if (target >= 0) $scene_firePointer(doc, 2, target, over, x, y);
   return 0;
 }

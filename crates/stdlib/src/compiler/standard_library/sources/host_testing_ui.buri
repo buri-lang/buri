@@ -299,8 +299,9 @@ impl Rendered {
     /// `onPointerDown` runs it. The nearest one with `onPointerDown` or
     /// `onPointerUp` captures the pointer, so `pointerMove` and `pointerUp`
     /// reach it until the release, wherever they land. A press on a control
-    /// inside that element, such as a button or a field, takes no capture. The
-    /// press also reaches `onPressOutside`.
+    /// inside that element, such as a button, captures at the first
+    /// `pointerMove` instead, and one on a field never does. The press also
+    /// reaches `onPressOutside`.
     ///
     /// A headless document has no layout, so every element sits at the
     /// viewport's origin: a handler's `x` and `viewportX` are both `x`. An

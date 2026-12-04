@@ -1216,8 +1216,9 @@ generic `onTap`: activating something is a `button`'s or a `link`'s job.
 dropped. Each takes `fn(C, PointerAt) => ()`. A press on an element with
 `onPointerDown` or `onPointerUp` captures the pointer, so the moves and the
 release reach it after the pointer leaves it. `onPointerMove` alone captures
-nothing, and a press on a control inside the element, such as a button or a
-field's text, stays the control's. `PointerAt` is the position against the element (`x`, `y`) and the viewport
+nothing. A press on a button or a link inside the element captures at its first
+move, so it still clicks when pressed without moving and drags the element when
+moved. A press in a field never captures, so it keeps its caret and selection. `PointerAt` is the position against the element (`x`, `y`) and the viewport
 (`viewportX`, `viewportY`), and `overRow`: the key of the row under the pointer,
 in the `each` the element is a row of, looking through the element's own row.
 `platform/effect/testing`'s `drag(label, to)`, `pointerDown`, `pointerMove` and `pointerUp`

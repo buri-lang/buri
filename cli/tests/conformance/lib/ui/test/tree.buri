@@ -8756,7 +8756,33 @@ test "an element that only hears moves does not hold a press" {
     assert.equal(log.recorded(), ["Pad move 4.0,4.0 4.0,4.0 -"]);
 }
 
-test "a press on a button inside an element that hears presses is not held by the element" {
+/// The row "Row", logging its pointer handlers, holding `handle`, beside a
+/// plain box "Elsewhere".
+fn handleRow<C: Allocator>(log: Recorder, handle: Node<C>): Node<C> {
+    ui.stack({
+        styles: [],
+        children: [pointerPad(log, "Row", [handle]), plainBox("Elsewhere")],
+    })
+}
+
+/// Presses the element named `handle`, moves straight to "Elsewhere" and
+/// releases there.
+fn dragOff(page: Rendered, handle: Str): () {
+    let _ = page.pointerDown(handle, 1.0, 1.0);
+    let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
+    let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+}
+
+/// What "Row" hears when `dragOff` drags it by its handle: all of it.
+fn heldDrag(): [Str] {
+    [
+        "Row down 1.0,1.0 1.0,1.0 -",
+        "Row move 2.0,2.0 2.0,2.0 -",
+        "Row up 3.0,3.0 3.0,3.0 -",
+    ]
+}
+
+test "a row dragged by a button inside it holds the drag once the pointer moves" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
@@ -8764,23 +8790,50 @@ test "a press on a button inside an element that hears presses is not held by th
     let log = recorder();
     let page = render(
         ctx,
-        ui.stack({
-            styles: [],
-            children: [
-                pointerPad(log, "Row", [
-                    ui.button({ label: .Const("Go"), styles: [], onPress: .None }),
-                ]),
-                plainBox("Elsewhere"),
-            ],
-        }),
+        handleRow(log, ui.button({ label: .Const("Go"), styles: [], onPress: .None })),
+    );
+    dragOff(page, "Go");
+    assert.equal(log.recorded(), heldDrag());
+}
+
+test "a row dragged by a button that moves over the button first holds the drag" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        handleRow(log, ui.button({ label: .Const("Go"), styles: [], onPress: .None })),
     );
     let _ = page.pointerDown("Go", 1.0, 1.0);
-    let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
-    let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+    let _ = page.pointerMove("Go", 2.0, 2.0);
+    let _ = page.pointerMove("Elsewhere", 3.0, 3.0);
+    let _ = page.pointerUp("Elsewhere", 4.0, 4.0);
+    assert.equal(log.recorded(), [
+        "Row down 1.0,1.0 1.0,1.0 -",
+        "Row move 2.0,2.0 2.0,2.0 -",
+        "Row move 3.0,3.0 3.0,3.0 -",
+        "Row up 4.0,4.0 4.0,4.0 -",
+    ]);
+}
+
+test "a press on a button released without a move is not held by the row around it" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        handleRow(log, ui.button({ label: .Const("Go"), styles: [], onPress: .None })),
+    );
+    let _ = page.pointerDown("Go", 1.0, 1.0);
+    let _ = page.pointerUp("Elsewhere", 2.0, 2.0);
     assert.equal(log.recorded(), ["Row down 1.0,1.0 1.0,1.0 -"]);
 }
 
-test "a press on a link inside an element that hears presses is not held by the element" {
+test "a button with its own pointer handler holds the drag of the row around it" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
@@ -8788,24 +8841,123 @@ test "a press on a link inside an element that hears presses is not held by the 
     let log = recorder();
     let page = render(
         ctx,
-        ui.stack({
-            styles: [],
-            children: [
-                pointerPad(log, "Row", [
-                    ui.link({
-                        dest: .Const("/away"),
-                        children: [ui.text({ content: .Const("Away") })],
-                        styles: [],
-                    }),
-                ]),
-                plainBox("Elsewhere"),
-            ],
-        }),
+        handleRow(
+            log,
+            ui.button({
+                label: .Const("Go"),
+                styles: [],
+                onPress: .None,
+                onPointerDown: .Some(fn(c, at) => sawPointer(c, log, "Go", "down", at)),
+            }),
+        ),
     );
-    let _ = page.pointerDown("Away", 1.0, 1.0);
-    let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
-    let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+    dragOff(page, "Go");
+    assert.equal(log.recorded(), [
+        "Go down 1.0,1.0 1.0,1.0 -",
+        "Row down 1.0,1.0 1.0,1.0 -",
+        "Row move 2.0,2.0 2.0,2.0 -",
+        "Row up 3.0,3.0 3.0,3.0 -",
+    ]);
+}
+
+test "a row dragged by a link inside it holds the drag once the pointer moves" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        handleRow(
+            log,
+            ui.link({
+                dest: .Const("/away"),
+                children: [ui.text({ content: .Const("Away") })],
+                styles: [],
+            }),
+        ),
+    );
+    dragOff(page, "Away");
+    assert.equal(log.recorded(), heldDrag());
+}
+
+test "a link with its own pointer handler holds the drag of the row around it" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        handleRow(
+            log,
+            ui.link({
+                dest: .Const("/away"),
+                children: [ui.text({ content: .Const("Away") })],
+                styles: [],
+                onPointerDown: .Some(fn(c, at) => {
+                    sawPointer(c, log, "Away", "down", at)
+                }),
+            }),
+        ),
+    );
+    dragOff(page, "Away");
+    assert.equal(log.recorded(), [
+        "Away down 1.0,1.0 1.0,1.0 -",
+        "Row down 1.0,1.0 1.0,1.0 -",
+        "Row move 2.0,2.0 2.0,2.0 -",
+        "Row up 3.0,3.0 3.0,3.0 -",
+    ]);
+}
+
+test "a field inside a row that hears presses keeps a press that moves off it" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        handleRow(
+            log,
+            ui.field({
+                label: .Const("Note"),
+                kind: .Text,
+                value: signal(ctx, "words"),
+                styles: [],
+            }),
+        ),
+    );
+    dragOff(page, "words");
     assert.equal(log.recorded(), ["Row down 1.0,1.0 1.0,1.0 -"]);
+}
+
+test "a field with its own pointer handler keeps a press that moves off it" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let log = recorder();
+    let page = render(
+        ctx,
+        handleRow(
+            log,
+            ui.field({
+                label: .Const("Note"),
+                kind: .Text,
+                value: signal(ctx, "words"),
+                styles: [],
+                onPointerDown: .Some(fn(c, at) => {
+                    sawPointer(c, log, "Note", "down", at)
+                }),
+            }),
+        ),
+    );
+    dragOff(page, "words");
+    assert.equal(log.recorded(), [
+        "Note down 1.0,1.0 1.0,1.0 -",
+        "Row down 1.0,1.0 1.0,1.0 -",
+    ]);
 }
 
 /// Presses, moves and releases the pointer on the element named `name`.

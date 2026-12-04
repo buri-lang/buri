@@ -290,6 +290,9 @@ struct Document {
     offer: Offer,
     /// The element holding the pointer since a `pointerDown`.
     capture: Option<usize>,
+    /// The element that takes the pointer at the first move, after a press on
+    /// a control inside it that hands a drag over.
+    pending: Option<usize>,
     /// What the pointer handler being fired reads back.
     pointer: Pointer,
     /// The element the pointer is over: the last one a pointer method named.
@@ -341,6 +344,7 @@ impl Document {
             outside: Vec::new(),
             offer: Offer::default(),
             capture: None,
+            pending: None,
             pointer: Pointer::default(),
             hovered: None,
             focused: None,
@@ -2561,8 +2565,8 @@ unsafe fn pointer_target(handle: i64, ptr: *const u8, len: u64) -> usize {
 
 /// `Rendered.pointerDown(label, x, y)` — press the element `label` names: an
 /// overlay watching for a press outside sees it, the nearest element hearing
-/// the press or the release captures the pointer, and the press bubbles from
-/// the target.
+/// the press or the release holds the pointer, and the press bubbles from the
+/// target.
 ///
 /// # Safety
 /// `label` is a readable UTF-8 range, or null with a zero length.
@@ -2594,28 +2598,43 @@ pub unsafe extern "C" fn buri_rt_host_testing_rendered_pointer_down(
     for node in outside {
         crate::ui::fire(node, handle);
     }
-    // The nearest element that hears the press or the release captures the
-    // pointer, unless the press is on a control inside it, which owns its
-    // press — the JavaScript `$tree_events`.
+    // The nearest element that hears the press or the release holds the
+    // pointer. A press on a control inside it is the control's until the
+    // pointer moves, when a field keeps it for its drag selection and any
+    // other control hands it over — the JavaScript `$tree_events`.
     with_doc(handle, |doc| {
         let mut at = Some(target);
+        let mut control: Option<bool> = None;
         doc.capture = None;
+        doc.pending = None;
         while let Some(i) = at {
             let record = &doc.records[i];
             if record.pointer[0] >= 0 || record.pointer[2] >= 0 {
-                doc.capture = Some(i);
+                match control {
+                    None => doc.capture = Some(i),
+                    Some(keeps) => doc.pending = (!keeps).then_some(i),
+                }
                 break;
             }
-            if matches!(
-                record.name.as_str(),
-                "a" | "button" | "input" | "label" | "select" | "summary" | "textarea"
-            ) {
-                break;
+            if control.is_none()
+                && matches!(
+                    record.name.as_str(),
+                    "a" | "button" | "input" | "label" | "select" | "summary" | "textarea"
+                )
+            {
+                control = Some(keeps_drag(record));
             }
             at = record.parent;
         }
     });
     fire_pointer(handle, 0, target, target, x, y);
+}
+
+/// Whether a press on the control `record` stays its own when the pointer
+/// moves: a field's text, which a drag selects, and a slider's thumb.
+fn keeps_drag(record: &Record) -> bool {
+    record.name == "textarea"
+        || (record.name == "input" && decl_value(&record.body, "field").is_some())
 }
 
 /// Where a move or a release goes: the element holding the capture while it is
@@ -2628,7 +2647,9 @@ fn pointer_route(doc: &Document, over: usize) -> Option<usize> {
 }
 
 /// `Rendered.pointerMove(over, x, y)` — move the pointer over the element `over`
-/// names; the move reaches the capturing element while a press is held.
+/// names; the move reaches the capturing element while a press is held, and
+/// the first move after a press on a control hands it to the element waiting
+/// for it.
 ///
 /// # Safety
 /// `over` is a readable UTF-8 range, or null with a zero length.
@@ -2644,7 +2665,13 @@ pub unsafe extern "C" fn buri_rt_host_testing_rendered_pointer_move(
     // SAFETY: forwarded to the caller's promise.
     let over = unsafe { pointer_target(handle, ptr, len) };
     hover(handle, over);
-    if let Some(target) = with_doc(handle, |doc| pointer_route(doc, over)).flatten() {
+    let target = with_doc(handle, |doc| {
+        if let Some(waiting) = doc.pending.take() {
+            doc.capture = Some(waiting);
+        }
+        pointer_route(doc, over)
+    });
+    if let Some(target) = target.flatten() {
         fire_pointer(handle, 1, target, over, x, y);
     }
 }
@@ -2669,6 +2696,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_rendered_pointer_up(
     let target = with_doc(handle, |doc| {
         let target = pointer_route(doc, over);
         doc.capture = None;
+        doc.pending = None;
         target
     })
     .flatten();

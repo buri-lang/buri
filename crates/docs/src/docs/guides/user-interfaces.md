@@ -1503,8 +1503,10 @@ test "a row dropped onto another takes its place" {
 The press captures the pointer, the way `setPointerCapture` does, so the moves
 and the release reach the pressed element even once the pointer outruns it.
 Only `onPointerDown` and `onPointerUp` capture: `onPointerMove` alone just
-follows the pointer. A press on a control inside the element, such as a button
-or a field's text, stays the control's, so it still clicks and selects.
+follows the pointer. A press on a button or a link inside the element captures
+at its first move, so a button works as a drag handle and still clicks when
+pressed without moving. A field never hands its press over, so it keeps its
+caret and drag selection.
 `PointerAt` has the position against the element (`x`, `y`) and against the
 viewport (`viewportX`, `viewportY`). It also has `overRow`: the key of the row
 under the pointer, in the `each` the element is a row of. So a drop reads as
