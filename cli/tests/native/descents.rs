@@ -145,7 +145,7 @@ fn a_descent_that_answers_a_number_retains_no_node() {
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         for (mode, before, after) in COSTS {
-            let binary = build(&format!("descents-{mode}"), &lookups(mode));
+            let binary = build(&format!("descents-cost-{mode}"), &lookups(mode));
             let n = steps_cost(backend, &binary, STEPS, summed);
             let each = n.map(|n| n as f64 / steps as f64);
             eprintln!("{backend} {mode}: {each:?} instructions a lookup");
