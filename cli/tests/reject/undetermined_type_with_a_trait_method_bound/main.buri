@@ -1,0 +1,29 @@
+// EXPECT: nothing determines a type that must satisfy `Size`
+trait Size {
+    fn size(self): Int;
+}
+
+trait Measure {
+    fn measure<T: Size>(self, x: Option<T>): Int;
+}
+
+struct Scale {
+    factor: Int,
+}
+
+impl Measure for Scale {
+    fn measure<T: Size>(self, x: Option<T>): Int {
+        match (x) {
+            .Some(v) => v.size() * self.factor,
+            .None => 0,
+        }
+    }
+}
+
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let scale = Scale { factor: 2 };
+    let _ = scale.measure(.None);
+    .Ok(())
+}

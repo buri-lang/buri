@@ -1,0 +1,28 @@
+// EXPECT: nothing determines a type that must satisfy `Size`
+trait Size {
+    fn size(self): Int;
+}
+
+struct Holder<T> {
+    value: Option<T>,
+}
+
+impl<T: Size> Size for Holder<T> {
+    fn size(self): Int {
+        match (self.value) {
+            .Some(v) => v.size(),
+            .None => 0,
+        }
+    }
+}
+
+fn sized<T: Size>(x: T): Int {
+    x.size()
+}
+
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let _ = sized(Holder { value: .None });
+    .Ok(())
+}

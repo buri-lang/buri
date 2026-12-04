@@ -491,3 +491,15 @@ test "a generic function over a list of a generic type" {
     );
     assert.none(largest(list.empty<Boxed<Int>>()).map(fn(b) => b.0));
 }
+
+// -----------------------------------------------------------------------------
+// A type nothing determines
+// -----------------------------------------------------------------------------
+
+fn sameOptions<T: Equal>(a: Option<T>, b: Option<T>): Bool {
+    a == b
+}
+
+test "a type nothing determines is (), which satisfies an Equal bound" {
+    assert.isTrue(sameOptions(.None, .None));
+}

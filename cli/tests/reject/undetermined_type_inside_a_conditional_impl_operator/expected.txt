@@ -1,0 +1,26 @@
+error: nothing determines a type that must satisfy `Add` [undetermined-bounded-type]
+  --> cmd/undetermined_type_inside_a_conditional_impl_operator/main.buri:22:13
+   |
+22 |     let _ = Holder { value: .None } + Holder { value: .None };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ nothing here says which type this is
+   |
+   = a type nothing determines is `()`, and `Holder<()>` doesn't satisfy `Add`
+   = fix: write the type arguments out, as in `f<Int>(x)`, or annotate the value that should say it
+
+     .None says nothing about T, so T is (), and () isn't a Size. Name the type:
+
+       struct Box(Int);
+
+       impl Size for Box {
+           fn size(self): Int {
+               self.0
+           }
+       }
+
+       fn none(): Int {
+           sized<Box>(.None)
+       }
+
+     A bound () satisfies needs no type named. () is Equal, Ordered, Show, Hash,
+     ToJson and FromJson.
+

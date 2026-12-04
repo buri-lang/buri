@@ -1,0 +1,21 @@
+// EXPECT: there is nothing named `missing` in scope
+//
+// The argument's own mistake is the one reported: a type left undetermined
+// because the argument is broken says nothing more.
+trait Size {
+    fn size(self): Int;
+}
+
+fn sized<T: Size>(x: Option<T>): Int {
+    match (x) {
+        .Some(v) => v.size(),
+        .None => 0,
+    }
+}
+
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let _ = sized(missing);
+    .Ok(())
+}

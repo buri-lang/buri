@@ -1,0 +1,37 @@
+// EXPECT: nothing determines a type that must satisfy `Clock`
+from "core/time" import * as time;
+from "node" import { NodeHost };
+from "platform/effect" import { Clock };
+
+struct Delayed<C>(Option<C>);
+
+impl<C: Clock> Clock for Delayed<C> {
+    fn nowMilliseconds(self): I64 {
+        match (self.0) {
+            .Some(c) => c.nowMilliseconds() + 1000,
+            .None => 0,
+        }
+    }
+
+    fn sleepMilliseconds(self, milliseconds: Int): () {
+        match (self.0) {
+            .Some(c) => c.sleepMilliseconds(milliseconds),
+            .None => (),
+        }
+    }
+
+    fn monotonicNanoseconds(self): I64 {
+        match (self.0) {
+            .Some(c) => c.monotonicNanoseconds(),
+            .None => 0,
+        }
+    }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context {
+        Clock: Delayed(.None),
+    };
+    let _ = time.now(ctx);
+    .Ok(())
+}

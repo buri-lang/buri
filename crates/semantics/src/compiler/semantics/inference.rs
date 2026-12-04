@@ -719,14 +719,15 @@ impl<'a, 'b> Infer<'a, 'b> {
         crate::profile::work(crate::profile::Work::BodiesChecked, 1);
         // Only if nothing constrains a literal does the default apply.
         self.subst.default_numerics(&self.c.tables);
-        self.discharge_obligations();
+        let undetermined = self.discharge_obligations();
         self.check_literal_ranges();
         self.check_template_holes();
         self.check_erased_calls();
-        self.retract_from_broken_blocks();
         // After the checks above, never before: they read an unbound variable
         // as "not yet known" and would report a type the body never wrote.
         self.subst.default_unconstrained();
+        self.check_undetermined_bounds(undetermined);
+        self.retract_from_broken_blocks();
         let mut expr = expr;
         self.resolve_expr(&mut expr);
         let mut locals = std::mem::take(&mut self.locals);
@@ -1259,11 +1260,18 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     // -- obligations --------------------------------------------------------
 
-    fn discharge_obligations(&mut self) {
+    /// Reports every obligation the body's types fail, and answers the ones
+    /// that hold only because a type in them is still undetermined, for
+    /// [`Infer::check_undetermined_bounds`] to ask again once it is `()`.
+    fn discharge_obligations(&mut self) -> Vec<(Ty, TraitId, Span)> {
+        let mut undetermined = Vec::new();
         let mut obligations = std::mem::take(&mut self.obligations);
         for (ty, tr, span) in obligations.drain(..) {
             let ty = self.subst.resolve(&ty);
             if self.satisfies(&ty, tr) {
+                if mentions_var(&ty) {
+                    undetermined.push((ty, tr, span));
+                }
                 continue;
             }
             let trait_name = self.c.tables.trait_(tr).name.clone();
@@ -1406,6 +1414,31 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
         // Kept for the next body. Discharging adds no obligation of its own.
         self.obligations = obligations;
+        undetermined
+    }
+
+    /// A type nothing determines is `()`, and a bound on it holds only if `()`
+    /// satisfies it. Asked here, at the call, because the generic body that
+    /// relies on the bound is the wrong place to learn it fails.
+    ///
+    /// Not after a mistake in this body: a broken argument determines nothing,
+    /// and its own error is the one to fix.
+    fn check_undetermined_bounds(&mut self, undetermined: Vec<(Ty, TraitId, Span)>) {
+        let items = self.c.diags.items.get(self.mark..).unwrap_or_default();
+        if items.iter().any(Diagnostic::is_error) {
+            return;
+        }
+        for (ty, tr, span) in undetermined {
+            let ty = self.subst.resolve(&ty);
+            if self.satisfies(&ty, tr) {
+                continue;
+            }
+            let shown = self.show_ty(&ty);
+            let trait_name = self.c.tables.trait_(tr).name.clone();
+            self.templated("undetermined-bounded-type", span)
+                .bind("type", shown)
+                .bind("trait", trait_name);
+        }
     }
 
     /// Records that this body relied on `Ty::Param(param): tr`.

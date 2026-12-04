@@ -1,0 +1,26 @@
+error: nothing determines a type that must satisfy `Size` [undetermined-bounded-type]
+  --> cmd/undetermined_type_with_a_trait_method_bound/main.buri:27:13
+   |
+27 |     let _ = scale.measure(.None);
+   |             ^^^^^^^^^^^^^^^^^^^^ nothing here says which type this is
+   |
+   = a type nothing determines is `()`, and `()` doesn't satisfy `Size`
+   = fix: write the type arguments out, as in `f<Int>(x)`, or annotate the value that should say it
+
+     .None says nothing about T, so T is (), and () isn't a Size. Name the type:
+
+       struct Box(Int);
+
+       impl Size for Box {
+           fn size(self): Int {
+               self.0
+           }
+       }
+
+       fn none(): Int {
+           sized<Box>(.None)
+       }
+
+     A bound () satisfies needs no type named. () is Equal, Ordered, Show, Hash,
+     ToJson and FromJson.
+

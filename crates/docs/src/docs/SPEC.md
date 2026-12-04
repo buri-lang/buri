@@ -836,6 +836,10 @@ fn report<T: Ordered + Show, C: Allocator>(ctx: C, xs: [T]): Str;
 A generic body may call only the bounds' methods, like `x.compare(y)`. Pass any
 other operation as a function: `sortBy(xs, cmp)`.
 
+A type argument nothing determines, like `T` in `sized(.None)`, is `()`, and
+`()` must satisfy the bounds too. Where it doesn't, the call is
+`undetermined-bounded-type`; write the type out: `sized<Box>(.None)`.
+
 A generic function that calls itself at bigger type arguments, like
 `nest(Option.Some(x))` inside `nest<T>`, is the `endless-function` error: it
 would need endless instantiations. A trait method counts as a call to the

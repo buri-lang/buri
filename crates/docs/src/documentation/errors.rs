@@ -1068,6 +1068,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["build/build-files"]
     ),
     e!("underivable-field", "A derived trait holds for every field"),
+    e!(
+        "undetermined-bounded-type",
+        "A type with a bound is determined"
+    ),
     e!("undetermined-type", "A call resolves to a concrete type"),
     e!(
         "unexpected-character",

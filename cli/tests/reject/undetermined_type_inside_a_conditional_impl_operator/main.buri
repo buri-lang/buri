@@ -1,0 +1,24 @@
+// EXPECT: nothing determines a type that must satisfy `Add`
+trait Size {
+    fn size(self): Int;
+}
+
+struct Holder<T> {
+    value: Option<T>,
+}
+
+impl<T: Size> Add for Holder<T> {
+    fn add(self, other: Holder<T>): Holder<T> {
+        match (self.value) {
+            .Some(v) => if (v.size() > 0) { self } else { other },
+            .None => other,
+        }
+    }
+}
+
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let _ = Holder { value: .None } + Holder { value: .None };
+    .Ok(())
+}
