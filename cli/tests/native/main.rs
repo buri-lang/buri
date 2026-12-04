@@ -331,6 +331,9 @@ mod hand_written_impls;
 // parameter, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod generic_context_binding;
+// A derived `Hash` over a value holding `()`, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod unit_hashes;
 // A `?` whose payload goes straight to a reader (#276): a method's receiver, a
 // field, an index, an argument, a scrutinee, under the heap check, on every
 // backend built in and on JavaScript.
