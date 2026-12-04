@@ -3511,6 +3511,12 @@ impl Reset {
             out.push_str(&format!(
                 ":where(input:not([type=checkbox]),textarea){{{CONTROL_RESET}}}\n"
             ));
+            // A browser draws a grip in a textarea's corner and lets a reader
+            // drag the box to another size, which `appearance:none` leaves in
+            // place. The painter draws no grip, and a dragged field leaves
+            // what is laid out with it behind (#375), so neither renderer has
+            // one: the field is the size its styles give it.
+            out.push_str(":where(textarea){resize:none}\n");
             // A range is the other control that draws itself. The line above
             // has already taken a browser's own slider away, so these put back
             // one this vocabulary can paint: a track twelve lines wide and one

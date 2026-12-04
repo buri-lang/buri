@@ -1325,6 +1325,29 @@ fn a_field_clips_its_value_to_its_editor() {
     assert_eq!(narrow, ["narrow: red at 0,0 100x40"; 2]);
 }
 
+/// The `resize` a browser gives `a_field_clips_its_value_to_its_editor`'s
+/// textareas (#375): none, so a browser draws no grip in the corner, as the
+/// painter draws none, and a reader can't drag a field away from what is laid
+/// out with it.
+#[test]
+fn a_textarea_has_no_resize_grip() {
+    let case = tests_dir().join("repositories/ui/a_field_clips_its_value_to_its_editor");
+    let shown: Vec<String> = crate::harness::web_pages::computed(&case, "resize", "")
+        .iter()
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(name, values)| format!("{name}: {values}"))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "multiline: textarea=none",
+            "tall: textarea=none",
+            "padded-area: textarea=none",
+            "narrow: textarea=none",
+        ]
+    );
+}
+
 /// Where a browser lays out the boxes of
 /// `a_wrapping_column_breaks_only_against_a_definite_height` (#162): each
 /// scene where its twin puts them. A column that wraps breaks into a second
