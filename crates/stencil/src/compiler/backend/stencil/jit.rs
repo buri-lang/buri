@@ -3737,6 +3737,14 @@ impl<'a> Jit<'a> {
                 }
                 _ => false,
             },
+            // `str.length`, which `emit.rs::call` emits as the `strlen`
+            // stencil, whose runtime call keeps the CPS registers.
+            ir::Inst::Call { func, .. } => match &prog.funcs.get(*func).body {
+                ir::Body::Runtime(r) => {
+                    !matches!(self.routes.bodies.get(r.key), super::route::Body::StrLength)
+                }
+                _ => true,
+            },
             _ => is_barrier(i),
         }
     }

@@ -895,13 +895,27 @@ fn moves(o: &mut Out) {
     }
     // `str.length` (`emit.rs::call`), with `A` the `Str`'s length word and `B`
     // its pointer word: the byte count where the ASCII flag, bit 63, is set,
-    // and the runtime's scalar count only where it is not.
+    // and otherwise the bytes that start a scalar, which are the ones that are
+    // not `10xxxxxx`, counted here a word at a time. It makes no call, so it
+    // passes the CPS registers through and a loop that asks a length keeps its
+    // variables in them. A call on the second path alone made clang for Linux
+    // save registers on both.
     o.push(
         "strlen",
-        "void $NAME(ARGS0) { uint64_t n = AT(uint64_t, _JIT_A); \
-         AT(uint64_t, _JIT_D) = __builtin_expect((int64_t)n < 0, 1) \
-         ? n & 0x7FFFFFFFFFFFFFFFull : buri_rt_str_scalar_len(AT(uint64_t, _JIT_B), n); \
-         TAIL0; }"
+        "void $NAME(ARGS) { uint64_t n = AT(uint64_t, _JIT_A), \
+         m = n & 0x7FFFFFFFFFFFFFFFull; \
+         if (__builtin_expect((int64_t)n >= 0, 0)) { \
+           const unsigned char *p = (const unsigned char *)(uintptr_t)AT(uint64_t, _JIT_B); \
+           uint64_t rest = 0, i = 0; \
+           _Pragma(\"clang loop vectorize(disable) interleave(disable)\") \
+           for (; i + 8 <= m; i += 8) { uint64_t w; memcpy(&w, p + i, 8); \
+             rest += (((w >> 7) & ~(w >> 6) & 0x0101010101010101ull) \
+               * 0x0101010101010101ull) >> 56; } \
+           _Pragma(\"clang loop vectorize(disable) interleave(disable) unroll(disable)\") \
+           for (; i < m; i++) rest += (p[i] & 0xC0) == 0x80; \
+           m -= rest; \
+         } \
+         AT(uint64_t, _JIT_D) = m; TAIL; }"
             .into(),
     );
     // `str.concat` of a literal and a string (`rtcall.rs::str_concat`), with

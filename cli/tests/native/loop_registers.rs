@@ -829,3 +829,136 @@ fn a_loop_reads_a_record_element_at_an_index_in_a_register() {
 
 /// See [`a_loop_reads_a_record_element_at_an_index_in_a_register`].
 const RECORD_INDEX_BOUND_TENTHS: u64 = 205;
+
+/// The texts [`a_loop_that_asks_lengths_keeps_its_variables`] walks: ASCII,
+/// whose length is read straight out of the text, and text with accents, CJK
+/// and emoji, shorter and longer than a word, whose scalars are counted.
+const TEXTS: [&str; 10] = [
+    "héllo",
+    "ünïcödé text with ✓ marks, 日本語 and 🎉 at the end",
+    "a longer line of plain ascii text",
+    "abc",
+    "日本語",
+    "",
+    "naïve café",
+    "x",
+    "🎉🎉",
+    "plain ascii",
+];
+
+/// **A loop that asks each text's length keeps its variables**: an `Int`
+/// index and total and a `Float`, read after each length of ASCII and
+/// non-ASCII text, whose scalars are counted.
+#[test]
+fn a_loop_that_asks_lengths_keeps_its_variables() {
+    let list = TEXTS.map(|t| format!("\"{t}\"")).join(", ");
+    let test = r#"
+from "core/testing/assert" import * as assert;
+
+fn total(xs: [Str], i: Int, acc: Int, x: Float): Float {
+    match (xs.get(i)) {
+        .Some(s) => total(xs, i + 1, acc + s.length() * (i + 1), x * 0.5 + s.length().toF64()),
+        .None => acc.toF64() + x,
+    }
+}
+
+fn longest(xs: [Str], i: Int, best: Int, at: Int): Int {
+    match (xs.get(i)) {
+        .Some(s) => if (s.length() > best) { longest(xs, i + 1, s.length(), i) } else { longest(xs, i + 1, best, at) },
+        .None => best * 100 + at,
+    }
+}
+
+test "lengths" {
+    let xs = [TEXTS];
+    assert.equal(total(xs, 0, 0, 0.0), TOTAL);
+    assert.equal(longest(xs, 0, -1, -1), LONGEST);
+}
+"#;
+    let lengths: Vec<i64> = TEXTS.iter().map(|t| t.chars().count() as i64).collect();
+    let (acc, x) = lengths
+        .iter()
+        .enumerate()
+        .fold((0, 0.0), |(acc, x), (i, n)| {
+            (acc + n * (i as i64 + 1), x * 0.5 + *n as f64)
+        });
+    let total = acc as f64 + x;
+    let (best, at) =
+        lengths.iter().enumerate().fold(
+            (-1, -1),
+            |(b, a), (i, n)| if *n > b { (*n, i as i64) } else { (b, a) },
+        );
+    let test = test
+        .replace("TEXTS", &list)
+        .replace("TOTAL", &format!("{total:?}"))
+        .replace("LONGEST", &(best * 100 + at).to_string());
+    crate::odd_sizes::passes("loop-text-lengths", &test, 1);
+}
+
+/// `main` takes a count `n` and runs a loop over a list of 1,000 ASCII texts
+/// `n / 1000` times, each step adding one's length, then prints the total.
+const TEXT_LENGTHS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn sweep(xs: [Str], i: Int, acc: Int): Int {
+  match (xs.get(i)) { .Some(s) => sweep(xs, i + 1, acc + s.length()), .None => acc }
+}
+
+fn rounds(xs: [Str], k: Int, acc: Int): Int {
+  if (k == 0) { acc } else { rounds(xs, k - 1, acc + sweep(xs, 0, 0)) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let xs = list.range(ctx, 0, 1000).map(ctx, fn(k) => if (k % 2 == 0) { "ab" } else { "xyz" });
+  io.println(ctx, "${rounds(xs, n / 1000, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`TEXT_LENGTHS`] prints after `n` steps: each round, 500 texts of two
+/// bytes and 500 of three.
+fn text_lengths_answer(n: u64) -> String {
+    format!("{}\n", n / 1000 * 2500)
+}
+
+/// **A loop that asks a text's length keeps its variables in registers.** The
+/// copy-and-patch backend took the length's runtime call, made only for
+/// non-ASCII text, for one that clobbers every register, so the loop kept its
+/// variables in their frame slots. Now the length counts the scalars itself
+/// and passes the registers through. In instructions a step on
+/// copy-and-patch: 32.0 on macOS, now 25.0. The bound is 28.5, halfway, many
+/// times the noise of a difference of 30 million steps, which is under 0.001
+/// a step.
+#[test]
+fn a_loop_that_asks_a_texts_length_keeps_its_variables_in_registers() {
+    let (fewer, more) = READ_AFTER_STEPS;
+    let steps = more - fewer;
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("loop-text-length-steps", TEXT_LENGTHS);
+        let n = crate::collection_costs::steps_cost(
+            backend,
+            &binary,
+            READ_AFTER_STEPS,
+            text_lengths_answer,
+        );
+        // In tenths of an instruction a step.
+        let tenths = n.map(|n| n * 10 / steps);
+        eprintln!("{backend}: {tenths:?} tenths of an instruction a step");
+        if backend == "stencil" {
+            if let Some(tenths) = tenths {
+                assert!(
+                    tenths < TEXT_LENGTHS_BOUND_TENTHS,
+                    "{backend}: {tenths} tenths of an instruction a step"
+                );
+            }
+        }
+    }
+}
+
+/// See [`a_loop_that_asks_a_texts_length_keeps_its_variables_in_registers`].
+const TEXT_LENGTHS_BOUND_TENTHS: u64 = 285;

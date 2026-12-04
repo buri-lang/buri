@@ -1674,7 +1674,7 @@ impl<'a> Jit<'a> {
                         Lit::A.of(u64::from(s + STR_LEN)),
                         Lit::B.of(u64::from(s + STR_PTR)),
                         Lit::D.of(u64::from(st.at(dest))),
-                        Jump::Cont0.to(V::Fall),
+                        Jump::Cont.to(V::Fall),
                     ],
                 );
             }
@@ -2755,7 +2755,7 @@ impl<'a> Jit<'a> {
                     Lit::A.of(u64::from(p(0) + STR_LEN)),
                     Lit::B.of(u64::from(p(0) + STR_PTR)),
                     Lit::D.of(u64::from(ret0)),
-                    Jump::Cont0.to(V::Fall),
+                    Jump::Cont.to(V::Fall),
                 ],
             ),
             // The test allocator, as a runtime-supplied body rather than as an
