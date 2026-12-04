@@ -335,14 +335,18 @@ impl<'k> From<&'k Key> for KeyArg<'k> {
 }
 
 /// Library indices of the literal keys a worker has emitted, by the literal's
-/// address: direct-mapped, so a collision costs one more index lookup.
+/// address: open addressing, so each literal asks the library once however
+/// the linker laid the literals out.
 struct Literals {
     /// The library the indices are into.
     lib: *const Library,
-    slots: [(usize, usize, u32); LITERAL_SLOTS],
+    /// `(address, length, index)`, or zeros for an empty slot.
+    slots: [(usize, u32, u32); LITERAL_SLOTS],
 }
 
-const LITERAL_SLOTS: usize = 256;
+/// Several times the literal keys the emitter has, so probes stay short.
+const LITERAL_SLOTS: usize = 1 << LITERAL_BITS;
+const LITERAL_BITS: u32 = 10;
 
 impl Default for Literals {
     fn default() -> Literals {
@@ -354,12 +358,14 @@ impl Default for Literals {
 }
 
 impl Literals {
+    /// The literals sit a few bytes apart, so the multiply spreads them.
     fn slot(key: &'static str) -> usize {
-        let a = key.as_ptr() as usize;
-        (a ^ (a >> 7) ^ (a >> 14)) % LITERAL_SLOTS
+        let a = key.as_ptr() as u64;
+        (a.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - LITERAL_BITS)) as usize
     }
 
-    /// `key`'s index in `lib`, asking the library the first time.
+    /// `key`'s index in `lib`, asking the library the first time. A full
+    /// table, which takes more literals than the emitter has, overwrites.
     fn at(&mut self, lib: &Library, key: &'static str) -> Option<usize> {
         if !std::ptr::eq(self.lib, lib) {
             *self = Literals {
@@ -367,8 +373,17 @@ impl Literals {
                 ..Literals::default()
             };
         }
-        let id = (key.as_ptr() as usize, key.len());
-        let slot = self.slots.get_mut(Literals::slot(key))?;
+        let id = (key.as_ptr() as usize, key.len() as u32);
+        let home = Literals::slot(key);
+        let at = (0..LITERAL_SLOTS)
+            .map(|k| (home + k) % LITERAL_SLOTS)
+            .find(|a| {
+                self.slots
+                    .get(*a)
+                    .is_some_and(|s| s.0 == 0 || (s.0, s.1) == id)
+            })
+            .unwrap_or(home);
+        let slot = self.slots.get_mut(at)?;
         if (slot.0, slot.1) == id {
             return Some(slot.2 as usize);
         }
@@ -613,7 +628,8 @@ struct Bufs {
     last: ir::PerValue<(u32, u32)>,
     touched: Vec<Option<usize>>,
     opnd: Operands,
-    literals: Literals,
+    /// Boxed, as the scratch that holds these moves in and out of every part.
+    literals: Box<Literals>,
     loops: Loops,
     grown: ir::PerValue<bool>,
     /// [`Jit::promote`]'s facts about each value.
@@ -5311,6 +5327,29 @@ pub fn symbol_of(prog: &ir::Program, f: FuncIdx) -> &str {
 mod tests {
     use super::*;
     use crate::compiler::semantics::types::Prim;
+
+    /// **A literal whose slot another literal holds is still cached.** It
+    /// takes the next free slot and leaves the other one where it was.
+    #[test]
+    fn a_literal_whose_slot_is_taken_takes_the_next_one() {
+        let Some(lib) = StencilTarget::ALL
+            .into_iter()
+            .find_map(|t| super::super::load(t).ok())
+        else {
+            panic!("no stencil library was built");
+        };
+        let key: &'static str = "ret";
+        let home = Literals::slot(key);
+        let mut literals = Literals {
+            lib,
+            ..Literals::default()
+        };
+        literals.slots[home] = (1, 1, 7);
+        assert_eq!(literals.at(lib, key), lib.at(key).map(|(i, _)| i));
+        assert_eq!(literals.slots[home], (1, 1, 7));
+        let next = literals.slots[(home + 1) % LITERAL_SLOTS];
+        assert_eq!((next.0, next.1), (key.as_ptr() as usize, 3));
+    }
 
     fn bin(
         code: &mut ir::Code,
