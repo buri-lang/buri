@@ -1,12 +1,13 @@
-//! Lists whose element size is no power of two, released natively, on every
-//! native backend built in: each element released once at every length and
-//! headroom, and what releasing a small list costs, counted rather than
-//! timed.
+//! Lists released natively, on every native backend built in, at element
+//! sizes that are and are not a power of two: each element released once at
+//! every length and headroom, and what releasing a small list costs, counted
+//! rather than timed.
 
 use crate::collection_costs::steps_cost;
 
 /// `main` takes `lengths` and a count, or a count alone. `lengths` builds
-/// lists of `Str` (24 bytes an element), of `Two` (48) and of `Odd` (88) by
+/// lists of `Str` (24 bytes an element), of `Two` (48), of `Odd` (88) and of
+/// `Four` (32) by
 /// pushing, so most have headroom past their last element, at every length
 /// up to the count, and prints each one's length and last element. A count
 /// alone builds and drops a two-element `[Str]` that many times and prints
@@ -22,6 +23,8 @@ from "platform/effect" import { Allocator, Environment, Stdout };
 struct Two { a: Str, b: Str }
 
 struct Odd { a: Str, n: Int, b: Str, m: Int, c: Str }
+
+struct Four { a: Str, n: Int }
 
 fn strs<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Str]): [Str] {
   if (i >= n) { acc } else { strs(ctx, i + 1, n, acc.push(ctx, str.fromInt(ctx, 1000000 + i))) }
@@ -51,6 +54,10 @@ fn odds<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Odd]): [Odd] {
   }
 }
 
+fn fours<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Four]): [Four] {
+  if (i >= n) { acc } else { fours(ctx, i + 1, n, acc.push(ctx, Four { a: str.fromInt(ctx, 7000000 + i), n: i * 3 })) }
+}
+
 fn lengths<C: Allocator>(ctx: C, n: Int, k: Int, acc: Str): Str {
   if (n > k) {
     acc
@@ -58,12 +65,13 @@ fn lengths<C: Allocator>(ctx: C, n: Int, k: Int, acc: Str): Str {
     let s = strs(ctx, 0, n, []);
     let t = twos(ctx, 0, n, []);
     let o = odds(ctx, 0, n, []);
-    let last = match ((s.last(), t.last(), o.last())) {
-      (.Some(x), .Some(y), .Some(z)) =>
-        str.format(ctx, "${x} ${y.a} ${y.b} ${z.a} ${z.n} ${z.b} ${z.m} ${z.c}"),
+    let f = fours(ctx, 0, n, []);
+    let last = match ((s.last(), t.last(), o.last(), f.last())) {
+      (.Some(x), .Some(y), .Some(z), .Some(w)) =>
+        str.format(ctx, "${x} ${y.a} ${y.b} ${z.a} ${z.n} ${z.b} ${z.m} ${z.c} ${w.a} ${w.n}"),
       _ => "-",
     };
-    let line = str.format(ctx, "${s.length()} ${t.length()} ${o.length()} ${last}\n");
+    let line = str.format(ctx, "${s.length()} ${t.length()} ${o.length()} ${f.length()} ${last}\n");
     lengths(ctx, n + 1, k, acc.concat(ctx, line))
   }
 }
@@ -91,24 +99,26 @@ fn lengths(k: u64) -> String {
         .map(|n| {
             let last = match n.checked_sub(1) {
                 Some(i) => format!(
-                    "{} {} {} {} {i} {} {} {}",
+                    "{} {} {} {} {i} {} {} {} {} {}",
                     1_000_000 + i,
                     2_000_000 + i,
                     3_000_000 + i,
                     4_000_000 + i,
                     5_000_000 + i,
                     i * 2,
-                    6_000_000 + i
+                    6_000_000 + i,
+                    7_000_000 + i,
+                    i * 3
                 ),
                 None => "-".to_string(),
             };
-            format!("{n} {n} {n} {last}\n")
+            format!("{n} {n} {n} {n} {last}\n")
         })
         .collect()
 }
 
 /// **A list releases each element once, whatever its element size and
-/// headroom.** Lists of 24-, 48- and 88-byte elements, pushed to every
+/// headroom.** Lists of 24-, 32-, 48- and 88-byte elements, pushed to every
 /// length up to 40, so the block's capacity ends anywhere from on the last
 /// element to well past it. Under the heap check, which fails on an element
 /// left unreleased or a block released twice.
@@ -129,18 +139,22 @@ const STEPS: (u64, u64) = (2_000, 1_002_000);
 
 /// What building and releasing a two-element `[Str]` costs on the
 /// copy-and-patch backend, in instructions a step. It measured 307.1 when the
-/// release divided and multiplied by the element size, and 302.1 without. The
-/// bound sits halfway, so the old code fails it by 2.5 million instructions,
-/// where three runs differ by under 0.1 million.
-const STEP_BOUND: f64 = 304.6;
+/// release divided and multiplied by the element size, 302.1 without, and
+/// 270.1 once the release kept its place and its end in registers rather
+/// than in a frame. The bound sits 1.5 above, where three runs differ by
+/// under 0.1, and a divide and a multiply in place of the subtraction would
+/// add at least two.
+const STEP_BOUND: f64 = 271.6;
 
-/// **A list of elements whose size is no power of two finds its end without
-/// a divide.** The release took the block's capacity, divided it by the
-/// element size and multiplied it back to round it down to whole elements.
-/// It now stops where no whole element starts: the capacity less one byte
-/// short of an element.
+/// **A list's release finds its end without a divide and walks it without a
+/// frame.** The release took the block's capacity, divided it by the element
+/// size and multiplied it back to round it down to whole elements. It now
+/// stops where no whole element starts: the capacity less one byte short of
+/// an element. And it kept the element's address and the end in a frame it
+/// made for itself, storing and loading both at every element; they are now
+/// in registers, and the element's address is what each count reads through.
 #[test]
-fn a_list_finds_its_end_without_a_divide() {
+fn a_list_is_released_without_a_divide_or_a_frame() {
     let (fewer, more) = STEPS;
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {

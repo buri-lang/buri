@@ -70,7 +70,7 @@
 )]
 
 use super::abi::{Jump, Lit, StencilTarget, Word};
-use super::asm::{Asm, RAX, RCX, RDI, RDX, RSI, RSP, SP, X86};
+use super::asm::{Asm, HS, LO, RAX, RBX, RCX, RDI, RDX, RSI, RSP, SP, X86};
 use super::jit::{Fn2, FrameSig, Jit, Label, RET, V};
 use super::region::Emitted;
 use super::rtcall::Src;
@@ -944,6 +944,9 @@ impl Jit<'_> {
     /// ([`Jit::unless_spare_in_place`]) and handed to its type's glue through a
     /// pointer, which walks it in place.
     ///
+    /// A retain or a release of an element that counts only block pointers at
+    /// fixed offsets runs with no frame at all ([`Jit::frameless_elems`]).
+    ///
     /// A retain or a release of any other element is tested where it is too,
     /// and walked through its address ([`Jit::walk_through`]), which reads
     /// only the words it counts or tests. That walk reads through `G_PTR`, so
@@ -957,6 +960,12 @@ impl Jit<'_> {
         let through = !wide && op != Op::Copy;
         // A copy's frame holds a whole *stride*, padding and all, because
         // [`Jit::unless_spare`] reads every byte of the slot.
+        if through {
+            let mut blocks = Vec::new();
+            if self.flat_blocks(&ty, Words::ZERO, 0, &mut blocks) {
+                return self.frameless_elems(stride, &blocks, op);
+            }
+        }
         let window = if wide || through { 8 } else { round8(stride) };
         let frame = frame_for(window);
         self.glue_stub(frame);
@@ -1025,13 +1034,7 @@ impl Jit<'_> {
         let here = self.region.code_addr();
         st.place(body, here);
         if through {
-            // Where all the walk counts is block pointers, each count tests
-            // its own for null, so an all-zero element is already a walk that
-            // does nothing.
-            let mut blocks = Vec::new();
-            if !self.flat_blocks(&ty, Words::ZERO, 0, &mut blocks) {
-                self.unless_spare_in_place(G_PTR, stride, next);
-            }
+            self.unless_spare_in_place(G_PTR, stride, next);
             self.walk_through(&mut st, &ty, Words::ZERO, op, 0);
         } else if wide {
             self.unless_spare_in_place(G_INDEX, stride, next);
@@ -1063,6 +1066,102 @@ impl Jit<'_> {
         let here = self.region.code_addr();
         st.place(done, here);
         self.emit("ret", &[]);
+        self.resolve_helper_blocks(base, &st);
+    }
+
+    /// [`Jit::elems_glue`]'s retain or release of a list whose elements count
+    /// only block pointers at fixed offsets ([`Jit::flat_blocks`]), with no
+    /// frame, as [`Jit::frameless_glue`] does for one value: the element's
+    /// address is the frame pointer each count stencil reads its blocks
+    /// through, and the end is in a callee-saved register, `x20` or `rbx`,
+    /// which every stencil and every runtime call keeps. So a step is the
+    /// counts, an add, a compare and a branch, and nothing is stored. An
+    /// all-zero element is a walk that does nothing, since each count tests
+    /// its own pointer for null.
+    ///
+    /// The end is [`Jit::elems_glue`]'s. The register is saved on the machine
+    /// stack beside a second word that keeps the stack as aligned as it was
+    /// at the call, so a count stencil that calls out finds it as a C function
+    /// would, and `x30` needs no saving: a stencil that calls out keeps it.
+    fn frameless_elems(&mut self, stride: u32, blocks: &[(Words, Contents)], op: Op) {
+        let mut st = self.glue_frame(0, 0);
+        let base = self.fixups_len();
+        let (body, done) = (st.label(), st.label());
+        // The mask keeps the bits under the flags, less a power-of-two
+        // stride's low bits; the subtraction does the same for any other.
+        let ones = CAP_MASK.trailing_ones();
+        let (lo, less) = if stride.is_power_of_two() {
+            (stride.trailing_zeros(), 0)
+        } else {
+            (0, stride - 1)
+        };
+        let start = self.region.code_addr();
+        let (bytes, skip) = if self.target.is_arm64() {
+            let mut a = Asm::new();
+            a.str_pre16(20, SP);
+            a.ldur_below(9, 0, 8);
+            a.and_ones(9, 9, lo, ones - lo);
+            if less > 0 {
+                a.sub_imm(9, 9, less);
+            }
+            a.add_reg(20, 0, 9);
+            a.cmp_reg(0, 20);
+            let skip = a.b_cond(HS);
+            (a.finish().0, skip.at())
+        } else {
+            let mut a = X86::new();
+            a.push(RBX);
+            a.push(RBX);
+            a.ldr(RAX, RDI, 8u32.wrapping_neg());
+            a.mov_imm(RDX, CAP_MASK >> lo << lo);
+            a.and_reg(RAX, RDX);
+            if less > 0 {
+                a.sub_imm(RAX, less);
+            }
+            a.mov_reg(RBX, RDI);
+            a.add_reg(RBX, RAX);
+            a.cmp_reg(RDI, RBX);
+            let skip = a.jae();
+            (a.finish().0, skip.at())
+        };
+        self.region.put(&bytes);
+        self.cond_to(start + skip, done);
+        let here = self.region.code_addr();
+        st.place(body, here);
+        for (at, glue) in blocks {
+            self.block_op(&mut st, at.bytes(), None, glue, op);
+        }
+        let start = self.region.code_addr();
+        let (bytes, back) = if self.target.is_arm64() {
+            let mut a = Asm::new();
+            a.add_imm(0, 0, stride);
+            a.cmp_reg(0, 20);
+            let back = a.b_cond(LO);
+            (a.finish().0, back.at())
+        } else {
+            let mut a = X86::new();
+            a.add_imm(RDI, stride);
+            a.cmp_reg(RDI, RBX);
+            let back = a.jb();
+            (a.finish().0, back.at())
+        };
+        self.region.put(&bytes);
+        self.cond_to(start + back, body);
+        let here = self.region.code_addr();
+        st.place(done, here);
+        let bytes = if self.target.is_arm64() {
+            let mut a = Asm::new();
+            a.ldr_post16(20, SP);
+            a.ret();
+            a.finish().0
+        } else {
+            let mut a = X86::new();
+            a.pop(RBX);
+            a.pop(RBX);
+            a.ret();
+            a.finish().0
+        };
+        self.region.put(&bytes);
         self.resolve_helper_blocks(base, &st);
     }
 

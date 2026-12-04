@@ -363,6 +363,107 @@ fn closures_case() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// A program that builds a list of 24-byte elements and one of 32-byte
+/// elements, each holding a text, prints their lengths and last elements,
+/// and releases both.
+const RELEASES_PROGRAM: &str = r#"from "platform/effect" import { Allocator, Stdout };
+from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/str" import * as str;
+
+struct Four { a: Str, n: Int }
+
+fn strs<C: Allocator>(ctx: C, i: Int, acc: [Str]): [Str] {
+    if (i >= 5) { acc } else { strs(ctx, i + 1, acc.push(ctx, str.fromInt(ctx, 1000000 + i))) }
+}
+
+fn fours<C: Allocator>(ctx: C, i: Int, acc: [Four]): [Four] {
+    if (i >= 5) { acc } else { fours(ctx, i + 1, acc.push(ctx, Four { a: str.fromInt(ctx, 7000000 + i), n: i * 3 })) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let s = strs(ctx, 0, []);
+    let f = fours(ctx, 0, []);
+    let last = match ((s.last(), f.last())) {
+        (.Some(x), .Some(w)) => str.format(ctx, "${x} ${w.a} ${w.n}"),
+        _ => "-",
+    };
+    io.println(ctx, str.format(ctx, "${s.length()} ${f.length()} ${last}"))
+        .mapErr(fn(_e) => "could not write to standard output")
+}
+"#;
+
+/// Lists of texts, of an element size that is a power of two and of one
+/// that is not, cross-build to an x86-64 Linux executable that prints them
+/// and releases them.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[test]
+fn lists_of_texts_cross_build_for_linux_x86_64() {
+    releases_case();
+}
+
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    ignore = "not run here: needs an x86_64 Linux host"
+)]
+#[test]
+fn lists_of_texts_cross_build_for_linux_x86_64_runs() {
+    releases_case();
+}
+
+fn releases_case() {
+    require_cross();
+    crate::sweep::claim("cross-releases", "releases");
+    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cross-releases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let repo = scratch.join("repo");
+    let files = [
+        ("REPO.buri", ""),
+        (
+            "cmd/hello/BUILD.buri",
+            "binary {\n    outputs: [\n        { platform: \"native\", variant: \"linux-x86_64\" },\n    ]\n}\n",
+        ),
+        ("cmd/hello/main.buri", RELEASES_PROGRAM),
+    ];
+    for (path, text) in files {
+        let path = repo.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("create a directory");
+        std::fs::write(path, text).expect("write a file");
+    }
+    let home = crate::sweep::kept::shared_cross_home();
+    crate::sweep::kept::warm_cross_runtime();
+
+    let out = buri(&repo, home)
+        .args(["build", "//cmd/hello", "--output=native/linux-x86_64"])
+        .capped_output()
+        .expect("run buri build");
+    assert!(
+        out.status.success(),
+        "the cross build of lists failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let artifact = repo.join(".buri/out/native/linux-x86_64/cmd/hello/hello");
+    let bytes = std::fs::read(&artifact).expect("the cross-built artifact");
+    assert!(
+        is_linux_x86_64_pie(&bytes),
+        "the artifact is not a 64-bit x86-64 static-PIE ELF"
+    );
+    if RUNS_HERE {
+        assert_eq!(
+            run_here(&artifact).trim(),
+            "5 5 1000004 7000004 12",
+            "the lists printed the wrong thing"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// Runs `artifact` on this host and answers its standard output.
 fn run_here(artifact: &Path) -> String {
     let out = Command::new(artifact)

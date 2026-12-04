@@ -226,6 +226,9 @@ const LDP_FP_LR_POST: u32 = 0xa8c1_7bfd;
 /// The stack pointer and the zero register share encoding 31; which one an
 /// instruction means is fixed by the instruction.
 pub const SP: u32 = 31;
+/// The `b.cond` conditions [`Asm::b_cond`] takes: unsigned `>=` and `<`.
+pub const HS: u32 = 2;
+pub const LO: u32 = 3;
 const ZR: u32 = 31;
 
 impl Default for Asm {
@@ -297,6 +300,33 @@ impl Asm {
     /// guard ([`install_guard`]).
     pub fn add_reg(&mut self, rd: u32, rn: u32, rm: u32) {
         self.word(ADD_X_SHIFTED | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31));
+    }
+
+    /// `and xd, xn, #mask` where the mask is `ones` ones from bit `lo` up,
+    /// the one shape of arm64's bitmask immediate this file needs: `N = 1`
+    /// is a 64-bit element, `imms` the run's length less one, and `immr` the
+    /// right rotation that lands its lowest one on bit `lo`. `ones` is 1 to
+    /// 63 and `lo + ones` at most 64.
+    pub fn and_ones(&mut self, rd: u32, rn: u32, lo: u32, ones: u32) {
+        let (immr, imms) = ((64 - lo) & 63, ones - 1);
+        self.word(0x9240_0000 | (immr << 16) | (imms << 10) | ((rn & 31) << 5) | (rd & 31));
+    }
+
+    /// `cmp xn, xm`, which arm64 spells `subs xzr, xn, xm`.
+    pub fn cmp_reg(&mut self, rn: u32, rm: u32) {
+        self.word(0xeb00_0000 | ((rm & 31) << 16) | ((rn & 31) << 5) | ZR);
+    }
+
+    /// `b.cond <later>`, with arm64's condition number (`HS` is 2, `LO` 3).
+    pub fn b_cond(&mut self, cond: u32) -> Patch {
+        self.cond(0x5400_0000, cond & 15)
+    }
+
+    /// `ldur xt, [xn, #-off]`: a word below the base, which the scaled
+    /// unsigned-offset `ldr` cannot name. `off` is under 256.
+    pub fn ldur_below(&mut self, rt: u32, rn: u32, off: u32) {
+        let imm9 = 0u32.wrapping_sub(off) & 0x1ff;
+        self.word(0xf840_0000 | (imm9 << 12) | ((rn & 31) << 5) | (rt & 31));
     }
 
     /// `sub xd, xn, #imm`, unshifted, so `imm` must fit twelve bits.
@@ -533,6 +563,7 @@ pub struct Gpr(u8);
 pub const RAX: Gpr = Gpr(0);
 pub const RCX: Gpr = Gpr(1);
 pub const RDX: Gpr = Gpr(2);
+pub const RBX: Gpr = Gpr(3);
 pub const RSP: Gpr = Gpr(4);
 pub const RSI: Gpr = Gpr(6);
 pub const RDI: Gpr = Gpr(7);
@@ -584,6 +615,36 @@ impl X86 {
 
     pub fn ret(&mut self) {
         self.put(&[0xc3]);
+    }
+
+    /// `push r` and `pop r`, for a callee-saved register a body keeps a value
+    /// in across the stencils it runs.
+    pub fn push(&mut self, r: Gpr) {
+        self.put(&[0x50 + r.0]);
+    }
+
+    pub fn pop(&mut self, r: Gpr) {
+        self.put(&[0x58 + r.0]);
+    }
+
+    /// `add rd, rs`.
+    pub fn add_reg(&mut self, rd: Gpr, rs: Gpr) {
+        self.put(&[REX_W, 0x01, modrm_rr(rs.0, rd)]);
+    }
+
+    /// `cmp rd, rs`: the flags of `rd - rs`.
+    pub fn cmp_reg(&mut self, rd: Gpr, rs: Gpr) {
+        self.put(&[REX_W, 0x39, modrm_rr(rs.0, rd)]);
+    }
+
+    /// `jae <later>` and `jb <later>`: the unsigned `>=` and `<` of the flags
+    /// a [`X86::cmp_reg`] left.
+    pub fn jae(&mut self) -> Patch32 {
+        self.jcc(0x83)
+    }
+
+    pub fn jb(&mut self) -> Patch32 {
+        self.jcc(0x82)
     }
 
     /// `mov rd, #imm`.
@@ -1393,6 +1454,44 @@ mod tests {
             store & 31,
             arg_reg_a64(task_thread::OUT),
             "the door saved the wrong register"
+        );
+    }
+
+    /// **A list release's loop head and step encode as llvm-mc encodes
+    /// them**: the `cap` masks for 1- and 8-byte strides, the compare, both
+    /// conditions, the load below the payload and the end's add. The words are
+    /// `llvm-mc -triple=aarch64 -show-encoding`'s.
+    #[test]
+    fn the_list_release_loop_encodes_as_the_assembler_does() {
+        let mut a = Asm::new();
+        a.and_ones(9, 9, 0, 61);
+        a.and_ones(9, 9, 3, 58);
+        a.cmp_reg(0, 20);
+        let hs = a.b_cond(HS);
+        let lo = a.b_cond(LO);
+        a.ldur_below(9, 0, 8);
+        a.add_reg(20, 0, 9);
+        assert_eq!((hs.at(), lo.at()), (12, 16));
+        assert_eq!(
+            words(a),
+            [
+                0x9240_f129,
+                0x927d_e529,
+                0xeb14_001f,
+                0x5400_0002,
+                0x5400_0003,
+                0xf85f_8009,
+                0x8b09_0014
+            ]
+        );
+        let mut x = X86::new();
+        x.push(RBX);
+        x.add_reg(RBX, RAX);
+        x.cmp_reg(RDI, RBX);
+        x.pop(RBX);
+        assert_eq!(
+            x.finish().0,
+            [0x53, 0x48, 0x01, 0xc3, 0x48, 0x39, 0xdf, 0x5b]
         );
     }
 
