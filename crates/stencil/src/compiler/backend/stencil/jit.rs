@@ -2564,13 +2564,17 @@ impl<'a> Jit<'a> {
         for (v, off) in code.entry().params.iter().zip(&frame.params) {
             *pin.get_mut(*v) = Some(*off);
         }
-        let mut width = code.per_value_in(&mut self.bufs.width, 0);
-        for (v, w) in width.iter_mut() {
-            *w = self.slot_bytes(prog, code.ty_of(v));
-        }
         let mut uf = code.per_value_from(&mut self.bufs.uf, |v| v);
         {
             self.coalesce(code, order, &mut uf, &mut pin, uses, opnd);
+        }
+        // Each value's width, and each class's: the widest of its values.
+        let mut width = code.per_value_in(&mut self.bufs.width, 0);
+        let mut wide = code.per_value_in(&mut self.bufs.wide, 0);
+        for (v, w) in width.iter_mut() {
+            *w = self.slot_bytes(prog, code.ty_of(v));
+            let x = wide.get_mut(find(&uf, v));
+            *x = (*x).max(*w);
         }
         self.pin_call_values(prog, code, &uf, &mut pin, frame.size, &width, uses, opnd);
         // One slot per class: the pinned offset when the class holds a
@@ -2582,19 +2586,32 @@ impl<'a> Jit<'a> {
             // `coalesce` never merges two classes pinned at different offsets.
             *of_root.get_mut(find(&uf, v)) = Some(p);
         }
-        let mut wide = code.per_value_in(&mut self.bufs.wide, 0);
-        for (v, w) in width.iter() {
-            let x = wide.get_mut(find(&uf, v));
-            *x = (*x).max(*w);
-        }
+        // A class a multiple of sixteen bytes wide sits at a multiple of
+        // sixteen, the scale of the `ldr q`/`ldp q` that copy it. The next
+        // one-word class takes the skipped word, `gap` (zero for none).
+        let mut gap = 0;
         *slot = code.per_value_in(slot, 0);
         for (v, s) in slot.iter_mut() {
             let r = find(&uf, v);
             let off = match *of_root.get(r) {
                 Some(o) => o,
                 None => {
-                    let o = at;
-                    at += *wide.get(r);
+                    let w = *wide.get(r);
+                    let o = if w == 8 {
+                        if gap == 0 {
+                            at += 8;
+                            at - 8
+                        } else {
+                            std::mem::take(&mut gap)
+                        }
+                    } else {
+                        if w.is_multiple_of(16) && !at.is_multiple_of(16) {
+                            gap = at;
+                            at += 8;
+                        }
+                        at += w;
+                        at - w
+                    };
                     *of_root.get_mut(r) = Some(o);
                     o
                 }
