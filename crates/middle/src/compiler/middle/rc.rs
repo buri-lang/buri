@@ -1803,18 +1803,10 @@ fn collect_consuming<'e>(
     // over is moved into the growth instead, as below. And taking a block, an
     // `if` or a `match` takes what it answers: the inliner turns
     // `add(ctx, add(ctx, acc))` into a `let` of a block whose tail is a push.
-    //
-    // A local with no count is never taken, for the tail rule's reason below:
-    // `.Some(v)` with `v` a number bound out of `n` copies the number and
-    // keeps nothing of `n`, so `n` stays lent and a descent that answers it
-    // borrows each node rather than retaining it. Not under `sharing`, as
-    // above.
     let consume_one =
         |e: &Expr, out: &mut HashSet<LocalId>, counted: &mut dyn Counted| match &e.kind {
             ExprKind::Local(l) => {
-                if pieces.is_none() || counted.counted(&e.ty) != Answer::No {
-                    out.insert(*l);
-                }
+                out.insert(*l);
             }
             ExprKind::Field { .. } | ExprKind::TupleIndex { .. } if pieces.is_some() => {
                 if let Some(root) = field_root(e) {

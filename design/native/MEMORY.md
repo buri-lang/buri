@@ -387,9 +387,6 @@ has no mutation at all. The paper is linked from
 - A parameter is **owned** otherwise, and the caller transfers a count. Handing
   on a counted field of it — `nl(ctx, acc.0)` — counts as passing it on: the
   field is taken, so the whole is (§5.3, "Keeping the count at one").
-- A value with no count is never taken. `.Some(v)`, with `v` a number bound
-  out of the parameter, copies the number and keeps nothing of it, so a tree
-  lookup that answers one borrows every node on the way down.
 
 The analysis is a fixpoint over the call graph, which is exact
 (`monomorphize.rs`), so the answer is a fact rather than the conservative

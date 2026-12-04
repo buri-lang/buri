@@ -444,9 +444,8 @@ mod small_ints;
 // backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod templates;
-// A lookup down a tree and a map that answers a number out of its leaf: what
-// it prints and what it costs, counted rather than timed, on every backend
-// built in.
+// Lookups down a tree and a map, and lookup answers that outlive the lookup:
+// what they print, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod descents;
 // Short lists built by pushes: what each holds at every length, beside lists

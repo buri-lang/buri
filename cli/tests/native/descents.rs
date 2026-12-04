@@ -1,8 +1,6 @@
-//! A lookup that walks down a tree and answers a number out of the leaf it
-//! finds, natively, on every native backend built in: what the program prints,
-//! and what a lookup costs, counted rather than timed.
+//! Lookups down a tree and a map, and lookup answers that outlive the lookup,
+//! natively, on every native backend built in: what the programs print.
 
-use crate::collection_costs::steps_cost;
 use crate::shared::{heap_checked, ran_command};
 use std::process::Command;
 
@@ -120,44 +118,6 @@ fn a_lookup_finds_every_leaf_down_a_tree_and_a_map() {
             }
         }
     }
-}
-
-/// The two counts of steps the bounds are measured between, wide enough that
-/// the difference runs to hundreds of millions of instructions.
-const STEPS: (u64, u64) = (100_000, 1_100_000);
-
-/// A lookup's cost on the copy-and-patch backend, in instructions, as
-/// `(mode, before, after)` (Apple M-series, lowest of three).
-const COSTS: [(&str, f64, f64); 2] = [("tree", 395.4, 261.4), ("map", 516.1, 371.9)];
-
-/// **A descent that answers a number out of its leaf borrows every node on the
-/// way down.** Copying the number out keeps nothing of the leaf, so each node
-/// is lent to the step below and none is retained and released. Before, the
-/// `.Some(v)` arm counted as keeping a piece of the node, so the descent owned
-/// each node: it retained the child and released the parent at every level.
-/// Each bound sits halfway, so either side of it is about 70 instructions a
-/// lookup, 70 million over [`STEPS`], where two runs differ by well under a
-/// million.
-#[test]
-fn a_descent_that_answers_a_number_retains_no_node() {
-    let (fewer, more) = STEPS;
-    let steps = more - fewer;
-    let mut failures = Vec::new();
-    for (backend, build) in crate::e2e::probed_backends() {
-        for (mode, before, after) in COSTS {
-            let binary = build(&format!("descents-cost-{mode}"), &lookups(mode));
-            let n = steps_cost(backend, &binary, STEPS, summed);
-            let each = n.map(|n| n as f64 / steps as f64);
-            eprintln!("{backend} {mode}: {each:?} instructions a lookup");
-            let bound = before - (before - after) / 2.0;
-            if backend == "stencil" && each.is_some_and(|e| e > bound) {
-                failures.push(format!(
-                    "{backend} {mode}: {each:?} instructions a lookup, over {bound}"
-                ));
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Lookups whose answers outlive the lookup: a name read out of a leaf and

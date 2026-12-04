@@ -202,15 +202,12 @@ fn find<K: Equal, V>(n: Node<K, V>, shifted: U64, key: K): Option<V> {
         .Collision(_h, ks, vs) => vs.get(positionOf(ks, key, 0)),
         .Branch(bitmap, children) => {
             let bit = bitOf(chunkOf(shifted));
-            // Matched straight off the index read, so `child` is a piece of
-            // `n` and the descent borrows each node rather than retaining it.
-            // A missing slot reads past the end, which is `.None`.
-            let at = if (hasSlot(bitmap, bit)) {
-                indexOf(bitmap, bit)
+            let found = if (hasSlot(bitmap, bit)) {
+                children.get(indexOf(bitmap, bit))
             } else {
-                children.length()
+                .None
             };
-            match (children[at]) {
+            match (found) {
                 .None => .None,
                 .Some(child) => find(child, below(shifted), key),
             }
