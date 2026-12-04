@@ -1562,6 +1562,9 @@ struct Loops {
     /// order.
     headers: Vec<ir::BlockId>,
     outside: Vec<(ir::ValueId, ir::BlockId)>,
+    /// [`join_feeds`]'s: each value that takes a loop variable's register
+    /// on its way back to the header, as `(value, variable)`.
+    joins: Vec<(ir::ValueId, ir::ValueId)>,
 }
 
 impl Loops {
@@ -4719,6 +4722,29 @@ fn promote(
             vars.get_mut(*p).owner = n;
         }
     }
+    // A join inside a loop that hands its parameter straight back to the
+    // header, as a `filter`'s does with the count it keeps, can hold that
+    // parameter in the loop variable's own register.
+    let mut joins = std::mem::take(&mut loops.joins);
+    joins.clear();
+    for (j, b) in code.iter() {
+        let Some(h) = body
+            .get(j)
+            .checked_sub(1)
+            .and_then(|k| headers.get(k as usize))
+        else {
+            continue;
+        };
+        let ir::Term::Jump(t) = &b.term else { continue };
+        if t.block != *h {
+            continue;
+        }
+        for (p, q) in code.get(*h).params.iter().zip(t.args.iter()) {
+            if let Some(at) = b.params.iter().position(|x| x == q) {
+                join_feeds(&loops.preds, tables, (j, at), *q, *p, &mut joins);
+            }
+        }
+    }
 
     // Where every value is used, and whether every one of those uses can
     // read a register: one inside the value's own region.
@@ -4754,15 +4780,17 @@ fn promote(
         }
         // An edge argument is a register use only when it lands in the same
         // register it already sits in, which the edge emitter turns into
-        // nothing at all: a loop variable handed back to its own header.
+        // nothing at all: a loop variable handed back to its own header, or
+        // to a join that hands it on there in that register.
         for t in b.term.targets() {
             for (p, a) in code.get(t.block).params.iter().zip(t.args.iter()) {
                 let own = vars.get(*p).owner != 0;
+                let same = (*p == *a && own) || joins.contains(&(*p, *a));
                 let v = vars.get_mut(*a);
                 let ours = inside != 0 && v.owner == inside;
-                v.slot_inside |= ours && !(*p == *a && own);
+                v.slot_inside |= ours && !same;
                 v.outside |= !ours;
-                v.reg_ok &= *p == *a && own;
+                v.reg_ok &= same;
                 if v.owner != 0 && !ours {
                     outside.push((*a, bi));
                 }
@@ -4806,6 +4834,13 @@ fn promote(
         ri = ri.max(ki);
         rf = rf.max(kf);
     }
+    for (v, p) in &joins {
+        if let Some(r) = *out.get(*p) {
+            *out.get_mut(*v) = Some(r);
+            *cross.get_mut(*v) = *cross.get(*p);
+            *wt.get_mut(*v) = false;
+        }
+    }
     // The value the back edge hands the parameter belongs in the parameter's
     // own register, or the loop-carried chain still goes through memory:
     // `add x8, x2, #2 ; str x8, [fp] ; ldr x2, [fp]` instead of
@@ -4842,40 +4877,9 @@ fn promote(
                 }
                 // `a` has `p`'s type (`ir::verify`), so it reads the same
                 // register file.
-                // Defined in this block by something with a register
-                // result, and nothing after it may read the register the
-                // definition is about to overwrite.
-                let Some(di) = b.insts.iter().position(|i| i.results().contains(a)) else {
+                let Some(di) = next_value(tables, bi, *a) else {
                     continue;
                 };
-                // Read nowhere but here: by this edge alone, or by
-                // instructions after it in this block that take a
-                // register, as the loop's own test of `i + 1` does. A read
-                // anywhere else would find the slot, which nothing writes.
-                let mut here = 0;
-                for (k, i) in b.insts.iter().enumerate().skip(di + 1) {
-                    let n = opnd.inst(bi, k).iter().filter(|o| **o == *a).count() as u32;
-                    if n != 0 && !reads_register(code, i, *a) {
-                        here = u32::MAX;
-                        break;
-                    }
-                    here += n;
-                }
-                if here.saturating_add(1) != *uses.get(*a) {
-                    continue;
-                }
-                if !matches!(
-                    b.insts.get(di),
-                    Some(ir::Inst::Binary { .. } | ir::Inst::Unary { .. })
-                ) || matches!(
-                    b.insts.get(di),
-                    Some(ir::Inst::Unary {
-                        op: ir::UnOp::FromBool,
-                        ..
-                    })
-                ) {
-                    continue;
-                }
                 // The rows past `a`'s definition, the terminator's with its
                 // edges' arguments. The hand-over itself, `a` at `p` in `t`,
                 // reads no register: `a` has none yet. A register of the
@@ -4899,8 +4903,88 @@ fn promote(
     spills.sort_unstable();
     *vars_buf = vars;
     loops.headers = headers;
+    loops.joins = joins;
     *loops_buf = loops;
     (ri, rf)
+}
+
+/// The values that can take loop variable `p`'s register where block `j`
+/// jumps to `p`'s header and hands it its parameter `q`, the `at`th, as `p`:
+/// `q` itself and what each edge into `j` passes it, pushed to `joins` as
+/// `(value, p)`, or nothing when one of them cannot.
+///
+/// From the edge into `j` on, `p`'s register holds `q`, so nothing in `j`
+/// may read `p`, and the jump alone reads `q`. An edge that passes `p` leaves
+/// the register as it is. Any other passes a [`next_value`] of its block,
+/// past which the block reads `p` nowhere, and the block only jumps to `j`:
+/// as `promote` hands a loop's next value to its header in the register it
+/// is meant for.
+fn join_feeds(
+    preds: &Lists<ir::BlockId>,
+    tables: Reads<'_>,
+    (j, at): (ir::BlockId, usize),
+    q: ir::ValueId,
+    p: ir::ValueId,
+    joins: &mut Vec<(ir::ValueId, ir::ValueId)>,
+) {
+    let Reads { code, opnd, uses } = tables;
+    let reads_p = |b: ir::BlockId, from: usize| {
+        (from..=code.get(b).insts.len()).any(|k| opnd.inst(b, k).contains(&p))
+    };
+    if *uses.get(q) != 1 || reads_p(j, 0) {
+        return;
+    }
+    let start = joins.len();
+    joins.push((q, p));
+    for s in preds.of(Node::Block(j)) {
+        let sb = code.get(*s);
+        let args = sb.term.targets().filter(|t| t.block == j);
+        for a in args.filter_map(|t| t.args.get(at).copied()) {
+            if a == p {
+                continue;
+            }
+            let ok = matches!(sb.term, ir::Term::Jump(_))
+                && next_value(tables, *s, a).is_some_and(|di| !reads_p(*s, di + 1));
+            if !ok {
+                joins.truncate(start);
+                return;
+            }
+            joins.push((a, p));
+        }
+    }
+}
+
+/// Where block `bi` defines `a` as a value an edge can hand on in a register:
+/// by arithmetic with a register result, and read nowhere but by that edge
+/// and by instructions after it in the block that take a register, as the
+/// loop's own test of `i + 1` does. A read anywhere else would find the slot,
+/// which nothing writes.
+fn next_value(tables: Reads<'_>, bi: ir::BlockId, a: ir::ValueId) -> Option<usize> {
+    let Reads { code, opnd, uses } = tables;
+    let b = code.get(bi);
+    let di = b.insts.iter().position(|i| i.results().contains(&a))?;
+    let mut here = 0;
+    for (k, i) in b.insts.iter().enumerate().skip(di + 1) {
+        let n = opnd.inst(bi, k).iter().filter(|o| **o == a).count() as u32;
+        if n != 0 && !reads_register(code, i, a) {
+            here = u32::MAX;
+            break;
+        }
+        here += n;
+    }
+    if here.saturating_add(1) != *uses.get(a) {
+        return None;
+    }
+    let def = b.insts.get(di);
+    let arith = matches!(def, Some(ir::Inst::Binary { .. } | ir::Inst::Unary { .. }))
+        && !matches!(
+            def,
+            Some(ir::Inst::Unary {
+                op: ir::UnOp::FromBool,
+                ..
+            })
+        );
+    arith.then_some(di)
 }
 
 /// The loop variables of region `n`, headed by `h`, that are read outside the

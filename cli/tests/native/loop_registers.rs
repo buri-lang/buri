@@ -962,3 +962,221 @@ fn a_loop_that_asks_a_texts_length_keeps_its_variables_in_registers() {
 
 /// See [`a_loop_that_asks_a_texts_length_keeps_its_variables_in_registers`].
 const TEXT_LENGTHS_BOUND_TENTHS: u64 = 285;
+
+/// **A loop that chooses its next value at a join reads the right one**: a
+/// filter of records holding a text, counts and float totals chosen by an `if` and handed straight back,
+/// a join that reads the old value too, one that swaps two variables, one
+/// that hands the old value on both ways, one whose choice is read twice, and
+/// one choosing a value read out of a list.
+#[test]
+fn a_loop_choosing_its_next_value_at_a_join_reads_the_right_one() {
+    let test = r#"
+from "core/list" import * as list;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+fn count(xs: [Int], i: Int, k: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => count(xs, i + 1, if (x % 3 != 0) { k + 1 } else { k }),
+        .None => k,
+    }
+}
+
+fn both(xs: [Int], i: Int, k: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => both(xs, i + 1, if (x % 2 == 0) { k + x } else { k * 3 % 1000003 }),
+        .None => k,
+    }
+}
+
+fn floats(xs: [Int], i: Int, t: Float): Float {
+    match (xs.get(i)) {
+        .Some(x) => floats(xs, i + 1, if (x % 5 == 1) { t * 0.5 + x.toF64() } else { t }),
+        .None => t,
+    }
+}
+
+fn reread(xs: [Int], i: Int, k: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => {
+            let j = if (x % 3 == 0) { k + 1 } else { k };
+            reread(xs, i + 1, (j + k) % 1000003)
+        },
+        .None => k,
+    }
+}
+
+fn swap(xs: [Int], i: Int, a: Int, b: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => swap(xs, i + 1, if (x % 2 == 0) { b + 1 } else { b }, a),
+        .None => a * 1000 + b,
+    }
+}
+
+fn twice(xs: [Int], i: Int, k: Int, acc: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => {
+            let j = if (x % 3 == 0) { k + 1 } else { k };
+            twice(xs, i + 1, j, acc + j)
+        },
+        .None => acc,
+    }
+}
+
+fn reset(xs: [Int], i: Int, k: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => reset(xs, i + 1, match (xs.get(x)) { .Some(y) => y, .None => k + x }),
+        .None => k,
+    }
+}
+
+fn same(xs: [Int], i: Int, k: Int): Int {
+    match (xs.get(i)) {
+        .Some(x) => same(xs, i + 1, if (x > 100) { k } else { k }),
+        .None => k + i,
+    }
+}
+
+struct P { x: Int, name: Str }
+
+test "joins" {
+    let ctx = context { Allocator: alloc() };
+    let xs = list.range(ctx, 0, 300).map(ctx, fn(i) => (i * 7919) % 307);
+    let ps = xs.map(ctx, fn(x) => P { x: x, name: if (x % 2 == 0) { "even" } else { "odd" } });
+    let kept = ps.filter(ctx, fn(p) => p.x % 3 != 0);
+    assert.equal(kept.length(), KEPT);
+    assert.equal(kept.get(0).map(fn(p) => p.x).withDefault(-1), HEAD);
+    assert.equal(kept.get(KEPT - 1).map(fn(p) => p.x).withDefault(-1), TAIL);
+    assert.equal(kept.get(KEPT - 1).map(fn(p) => p.name).withDefault(""), LAST_NAME);
+    assert.equal(count(xs, 0, 0), KEPT);
+    assert.equal(both(xs, 0, 1), BOTH);
+    assert.equal(floats(xs, 0, 0.0), FLOATS);
+    assert.equal(reread(xs, 0, 0), REREAD);
+    assert.equal(swap(xs, 0, 0, 0), SWAP);
+    assert.equal(same(xs, 0, 7), 307);
+    assert.equal(twice(xs, 0, 0, 0), TWICE);
+    assert.equal(reset(xs, 0, 0), RESET);
+}
+"#;
+    let xs: Vec<i64> = (0..300).map(|i| (i * 7919) % 307).collect();
+    let kept: Vec<i64> = xs.iter().copied().filter(|x| x % 3 != 0).collect();
+    let both = xs.iter().fold(
+        1i64,
+        |k, x| if x % 2 == 0 { k + x } else { k * 3 % 1_000_003 },
+    );
+    let floats = xs.iter().fold(
+        0.0f64,
+        |t, x| {
+            if x % 5 == 1 {
+                t * 0.5 + *x as f64
+            } else {
+                t
+            }
+        },
+    );
+    let reread = xs.iter().fold(0i64, |k, x| {
+        let j = if x % 3 == 0 { k + 1 } else { k };
+        (j + k) % 1_000_003
+    });
+    let (a, b) = xs.iter().fold((0i64, 0i64), |(a, b), x| {
+        (if x % 2 == 0 { b + 1 } else { b }, a)
+    });
+    let (_, twice) = xs.iter().fold((0i64, 0i64), |(k, acc), x| {
+        let j = if x % 3 == 0 { k + 1 } else { k };
+        (j, acc + j)
+    });
+    let reset = xs.iter().fold(0i64, |k, x| match xs.get(*x as usize) {
+        Some(y) => *y,
+        None => k + x,
+    });
+    let test = test
+        .replace("KEPT", &kept.len().to_string())
+        .replace("HEAD", &kept[0].to_string())
+        .replace("TAIL", &kept[kept.len() - 1].to_string())
+        .replace(
+            "LAST_NAME",
+            if kept[kept.len() - 1] % 2 == 0 {
+                "\"even\""
+            } else {
+                "\"odd\""
+            },
+        )
+        .replace("BOTH", &both.to_string())
+        .replace("FLOATS", &format!("{floats:?}"))
+        .replace("REREAD", &reread.to_string())
+        .replace("SWAP", &(a * 1000 + b).to_string())
+        .replace("TWICE", &twice.to_string())
+        .replace("RESET", &reset.to_string());
+    crate::odd_sizes::passes("loop-join-values", &test, 1);
+}
+
+/// `main` takes a count `n` and filters a list of 1,000 records holding a
+/// text `n / 1000` times, then prints how many it kept and the last one's
+/// number, added up over the rounds.
+const FILTER_STEPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct P { x: Int, name: Str }
+
+fn rounds<C: Allocator>(ctx: C, ps: [P], k: Int, acc: Int): Int {
+  if (k == 0) {
+    acc
+  } else {
+    let kept = ps.filter(ctx, fn(p) => p.x % 3 != 0);
+    rounds(ctx, ps, k - 1, acc + kept.length() + kept.last().map(fn(p) => p.x).withDefault(0))
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let ps = list.range(ctx, 0, 1000).map(ctx, fn(i) => P { x: i, name: if (i % 2 == 0) { "even" } else { "odd" } });
+  io.println(ctx, "${rounds(ctx, ps, n / 1000, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`FILTER_STEPS`] prints after `n` steps: 666 kept a round, the last
+/// of them 998.
+fn filter_steps_answer(n: u64) -> String {
+    format!("{}\n", n / 1000 * (666 + 998))
+}
+
+/// **A filter keeps the count of what it kept in a register.** The
+/// copy-and-patch backend kept the count a `filter` chooses at its join in a
+/// frame slot, so each step stored it there and loaded it back. Now the join
+/// takes the count's own register. In instructions a step on copy-and-patch:
+/// 40.5 on macOS, now 38.8. The bound is 39.7, halfway, many times the
+/// noise of a difference of 30 million steps, which is under 0.001 a step.
+#[test]
+fn a_filter_keeps_its_count_in_a_register() {
+    let (fewer, more) = READ_AFTER_STEPS;
+    let steps = more - fewer;
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("loop-filter-steps", FILTER_STEPS);
+        let n = crate::collection_costs::steps_cost(
+            backend,
+            &binary,
+            READ_AFTER_STEPS,
+            filter_steps_answer,
+        );
+        // In tenths of an instruction a step.
+        let tenths = n.map(|n| n * 10 / steps);
+        eprintln!("{backend}: {tenths:?} tenths of an instruction a step");
+        if backend == "stencil" {
+            if let Some(tenths) = tenths {
+                assert!(
+                    tenths < FILTER_BOUND_TENTHS,
+                    "{backend}: {tenths} tenths of an instruction a step"
+                );
+            }
+        }
+    }
+}
+
+/// See [`a_filter_keeps_its_count_in_a_register`].
+const FILTER_BOUND_TENTHS: u64 = 397;
