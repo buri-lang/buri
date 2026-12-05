@@ -11554,9 +11554,12 @@ ci check instructions                         4301.8     4293.9
 A string literal, a template's text and a string pattern held a `String`,
 and an intrinsic call held its name as one. Monomorphization copies a
 generic body once per instance, and each copy allocated every string again.
-They now hold an interned `Name`, which copies as a pointer. A trait call's
-type arguments became a boxed slice, so a node shrank from 96 to 88 bytes,
-and `typed.rs` asserts that bound. Parse rows didn't move.
+They now hold an interned `Name`, which copies as a pointer. The type
+arguments of an intrinsic and of a trait call became boxed slices, so a node
+shrank from 96 to 88 bytes, and `typed.rs` asserts that bound. Keeping the
+intrinsic's list a `Vec` lost the codegen gain and raised `monorepo-ci`
+check by 1.1%, most likely because `ExprKind` then keeps its variant in a
+niche. Parse rows didn't move.
 `native::strings_copied_into_each_instance_agree` checks literals, escapes,
 template text, string patterns and derived `Show` across instances on every
 backend. It's step 1 of the flat typed tree in

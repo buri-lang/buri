@@ -463,10 +463,7 @@ fn collect(program: &Program, out: &mut Derives) -> Found {
                 prims.entry(prim.prim()).or_insert(a.ty);
             }
             ExprKind::Intrinsic { name, args, .. } => {
-                let Some(op) = Op::all()
-                    .into_iter()
-                    .find(|o| o.intrinsic() == name.as_str())
-                else {
+                let Some(op) = Op::all().into_iter().find(|o| *name == o.intrinsic()) else {
                     return;
                 };
                 uses = true;
@@ -2269,7 +2266,7 @@ impl Generator {
         let parts = merged
             .into_iter()
             .map(|p| match p {
-                Part::Text(t) => TemplatePart::Text(t.into()),
+                Part::Text(t) => TemplatePart::Text(t.as_str().into()),
                 Part::Str(e) => TemplatePart::Hole(e),
             })
             .collect();
@@ -3766,9 +3763,7 @@ fn rewrite_expr(
     });
     let replacement = match &e.kind {
         ExprKind::Intrinsic { name, args, .. } => {
-            let op = Op::all()
-                .into_iter()
-                .find(|o| o.intrinsic() == name.as_str());
+            let op = Op::all().into_iter().find(|o| *name == o.intrinsic());
             match (op, descriptor_arg(args)) {
                 (Some(op), Some(d)) => routed.get(&(op, d)).map(|f| {
                     let mut values: Vec<Expr> = args.iter().take(op.values()).cloned().collect();

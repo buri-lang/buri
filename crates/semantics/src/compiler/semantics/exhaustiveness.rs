@@ -32,7 +32,6 @@
 //! see, and the two never fire on the same arm.
 
 use crate::compiler::semantics::inference::Infer;
-use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{self, PatKind, Pattern};
 use crate::compiler::semantics::types::{Prim, StructForm, Ty, TyConId, TyDef, TyKind, VariantId};
 use crate::diagnostics::{Diagnostic, Span};
@@ -75,7 +74,7 @@ enum LitValue {
     /// The bit pattern, so equality is total and `-0.0` and `0.0` agree the
     /// way the emitted comparison does.
     Float(u64),
-    Str(Name),
+    Str(crate::compiler::semantics::name::Name),
     Char(char),
 }
 

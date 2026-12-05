@@ -68,9 +68,11 @@ pub struct Body {
 
 /// A node of a checked or monomorphized body.
 ///
-/// Its text is interned (`Name`) and a trait call's type arguments are a
-/// boxed slice, so copying a body allocates no string and a node is at most
-/// 88 bytes. Monomorphization copies every generic body once per instance.
+/// Its text is interned (`Name`), and the type arguments of an intrinsic and
+/// of a trait call are boxed slices. Copying a body then allocates no string,
+/// and a node is at most 88 bytes. Monomorphization copies every generic body
+/// once per instance. With the intrinsic's list a `Vec`, check rose about 1%,
+/// most likely because `ExprKind` then keeps its variant in a niche.
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
