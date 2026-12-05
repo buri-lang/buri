@@ -810,23 +810,40 @@ fn note_use(uses: &mut ir::PerValue<BlockUses>, block: ir::BlockId, o: ir::Value
     }
 }
 
-/// The offset of a fresh slot `w` bytes wide, from `at` on.
+/// [`Jit::slots`]' fresh slots laid out again from `at` on, each class at the
+/// end of the one before, and where they end.
 ///
-/// Aligned, a class a multiple of sixteen bytes wide sits at a multiple of
-/// sixteen, the scale of the `ldr q`/`ldp q` that copy it, and the next
-/// one-word class takes the word it skipped last, `gap` (zero for none).
-/// A word skipped before that is lost, so aligned slots can end past their
-/// widths' sum; unaligned, they end at it.
-fn place(at: &mut u32, gap: &mut u32, w: u32, align: bool) -> u32 {
-    if w == 8 && *gap != 0 {
-        return std::mem::take(gap);
+/// Out of line and cold: only a frame whose aligned slots would run into the
+/// scratch comes here.
+#[cold]
+#[inline(never)]
+fn unaligned_slots(
+    code: &ir::Code,
+    uf: &ir::PerValue<ir::ValueId>,
+    pin: &ir::PerValue<Option<u32>>,
+    wide: &ir::PerValue<u32>,
+    of_root: &mut ir::PerValue<Option<u32>>,
+    slot: &mut ir::PerValue<u32>,
+    mut at: u32,
+) -> u32 {
+    *of_root = code.per_value_in(of_root, None);
+    for (v, pinned) in pin.iter() {
+        let Some(p) = *pinned else { continue };
+        *of_root.get_mut(find(uf, v)) = Some(p);
     }
-    if align && w.is_multiple_of(16) && !at.is_multiple_of(16) {
-        *gap = *at;
-        *at += 8;
+    for (v, s) in slot.iter_mut() {
+        let r = find(uf, v);
+        *s = match *of_root.get(r) {
+            Some(o) => o,
+            None => {
+                at += *wide.get(r);
+                let o = at - *wide.get(r);
+                *of_root.get_mut(r) = Some(o);
+                o
+            }
+        };
     }
-    *at += w;
-    *at - w
+    at
 }
 
 /// The representative of `v`'s slot class.
@@ -2597,37 +2614,53 @@ impl<'a> Jit<'a> {
         }
         self.pin_call_values(prog, code, &uf, &mut pin, frame.size, &width, uses, opnd);
         // One slot per class: the pinned offset when the class holds a
-        // parameter or a return value, a fresh one otherwise. Aligned, the
-        // slots can take more than `frame_sigs` counted ([`place`]): where
-        // they would run into the scratch, they are laid out unaligned.
-        let end = frame.size - SCRATCH_WORDS as u32 * 8;
+        // parameter or a return value, a fresh one otherwise.
         let mut at = frame.param_end;
-        let mut of_root = std::mem::take(&mut self.bufs.of_root);
-        for align in [true, false] {
-            of_root = code.per_value_in(&mut of_root, None);
-            for (v, pinned) in pin.iter() {
-                let Some(p) = *pinned else { continue };
-                // `coalesce` never merges two classes pinned at different offsets.
-                *of_root.get_mut(find(&uf, v)) = Some(p);
-            }
-            at = frame.param_end;
-            let mut gap = 0;
-            *slot = code.per_value_in(slot, 0);
-            for (v, s) in slot.iter_mut() {
-                let r = find(&uf, v);
-                let off = match *of_root.get(r) {
-                    Some(o) => o,
-                    None => {
-                        let o = place(&mut at, &mut gap, *wide.get(r), align);
-                        *of_root.get_mut(r) = Some(o);
-                        o
-                    }
-                };
-                *s = off;
-            }
-            if at <= end {
-                break;
-            }
+        let mut of_root = code.per_value_in(&mut self.bufs.of_root, None);
+        for (v, pinned) in pin.iter() {
+            let Some(p) = *pinned else { continue };
+            // `coalesce` never merges two classes pinned at different offsets.
+            *of_root.get_mut(find(&uf, v)) = Some(p);
+        }
+        // A class a multiple of sixteen bytes wide sits at a multiple of
+        // sixteen, the scale of the `ldr q`/`ldp q` that copy it. The next
+        // one-word class takes the skipped word, `gap` (zero for none).
+        let mut gap = 0;
+        *slot = code.per_value_in(slot, 0);
+        for (v, s) in slot.iter_mut() {
+            let r = find(&uf, v);
+            let off = match *of_root.get(r) {
+                Some(o) => o,
+                None => {
+                    let w = *wide.get(r);
+                    let o = if w == 8 {
+                        if gap == 0 {
+                            at += 8;
+                            at - 8
+                        } else {
+                            std::mem::take(&mut gap)
+                        }
+                    } else {
+                        if w.is_multiple_of(16) && !at.is_multiple_of(16) {
+                            gap = at;
+                            at += 8;
+                        }
+                        at += w;
+                        at - w
+                    };
+                    *of_root.get_mut(r) = Some(o);
+                    o
+                }
+            };
+            *s = off;
+        }
+        // A word skipped before the last one is lost, so aligned slots can
+        // end past what `frame_sigs` counted: classes of three words and two
+        // in turn lose a word each time. Where they would run into the
+        // scratch, they are laid out again unaligned, which ends at the
+        // widths' sum.
+        if at > frame.size - SCRATCH_WORDS as u32 * 8 {
+            at = unaligned_slots(code, &uf, &pin, &wide, &mut of_root, slot, frame.param_end);
         }
         let parts = self.alias_parts(prog, code, &uf, &pin, &width, slot, uses, opnd);
         self.forward_fields(prog, code, &uf, &pin, &width, slot, uses, opnd, parts, at);
