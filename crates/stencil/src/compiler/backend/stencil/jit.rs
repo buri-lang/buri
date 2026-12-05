@@ -810,6 +810,25 @@ fn note_use(uses: &mut ir::PerValue<BlockUses>, block: ir::BlockId, o: ir::Value
     }
 }
 
+/// The offset of a fresh slot `w` bytes wide, from `at` on.
+///
+/// Aligned, a class a multiple of sixteen bytes wide sits at a multiple of
+/// sixteen, the scale of the `ldr q`/`ldp q` that copy it, and the next
+/// one-word class takes the word it skipped last, `gap` (zero for none).
+/// A word skipped before that is lost, so aligned slots can end past their
+/// widths' sum; unaligned, they end at it.
+fn place(at: &mut u32, gap: &mut u32, w: u32, align: bool) -> u32 {
+    if w == 8 && *gap != 0 {
+        return std::mem::take(gap);
+    }
+    if align && w.is_multiple_of(16) && !at.is_multiple_of(16) {
+        *gap = *at;
+        *at += 8;
+    }
+    *at += w;
+    *at - w
+}
+
 /// The representative of `v`'s slot class.
 ///
 /// `uf` starts as the identity and [`Jit::coalesce`] only ever points a value
@@ -2578,45 +2597,37 @@ impl<'a> Jit<'a> {
         }
         self.pin_call_values(prog, code, &uf, &mut pin, frame.size, &width, uses, opnd);
         // One slot per class: the pinned offset when the class holds a
-        // parameter or a return value, a fresh one otherwise.
+        // parameter or a return value, a fresh one otherwise. Aligned, the
+        // slots can take more than `frame_sigs` counted ([`place`]): where
+        // they would run into the scratch, they are laid out unaligned.
+        let end = frame.size - SCRATCH_WORDS as u32 * 8;
         let mut at = frame.param_end;
-        let mut of_root = code.per_value_in(&mut self.bufs.of_root, None);
-        for (v, pinned) in pin.iter() {
-            let Some(p) = *pinned else { continue };
-            // `coalesce` never merges two classes pinned at different offsets.
-            *of_root.get_mut(find(&uf, v)) = Some(p);
-        }
-        // A class a multiple of sixteen bytes wide sits at a multiple of
-        // sixteen, the scale of the `ldr q`/`ldp q` that copy it. The next
-        // one-word class takes the skipped word, `gap` (zero for none).
-        let mut gap = 0;
-        *slot = code.per_value_in(slot, 0);
-        for (v, s) in slot.iter_mut() {
-            let r = find(&uf, v);
-            let off = match *of_root.get(r) {
-                Some(o) => o,
-                None => {
-                    let w = *wide.get(r);
-                    let o = if w == 8 {
-                        if gap == 0 {
-                            at += 8;
-                            at - 8
-                        } else {
-                            std::mem::take(&mut gap)
-                        }
-                    } else {
-                        if w.is_multiple_of(16) && !at.is_multiple_of(16) {
-                            gap = at;
-                            at += 8;
-                        }
-                        at += w;
-                        at - w
-                    };
-                    *of_root.get_mut(r) = Some(o);
-                    o
-                }
-            };
-            *s = off;
+        let mut of_root = std::mem::take(&mut self.bufs.of_root);
+        for align in [true, false] {
+            of_root = code.per_value_in(&mut of_root, None);
+            for (v, pinned) in pin.iter() {
+                let Some(p) = *pinned else { continue };
+                // `coalesce` never merges two classes pinned at different offsets.
+                *of_root.get_mut(find(&uf, v)) = Some(p);
+            }
+            at = frame.param_end;
+            let mut gap = 0;
+            *slot = code.per_value_in(slot, 0);
+            for (v, s) in slot.iter_mut() {
+                let r = find(&uf, v);
+                let off = match *of_root.get(r) {
+                    Some(o) => o,
+                    None => {
+                        let o = place(&mut at, &mut gap, *wide.get(r), align);
+                        *of_root.get_mut(r) = Some(o);
+                        o
+                    }
+                };
+                *s = off;
+            }
+            if at <= end {
+                break;
+            }
         }
         let parts = self.alias_parts(prog, code, &uf, &pin, &width, slot, uses, opnd);
         self.forward_fields(prog, code, &uf, &pin, &width, slot, uses, opnd, parts, at);
@@ -5344,6 +5355,28 @@ pub fn symbol_of(prog: &ir::Program, f: FuncIdx) -> &str {
 mod tests {
     use super::*;
     use crate::compiler::semantics::types::Prim;
+
+    /// **Aligned slots can take more than their widths; unaligned ones
+    /// cannot.** Classes of three words and two words in turn each skip a
+    /// word, and only the last skipped word waits for a one-word class.
+    #[test]
+    fn only_unaligned_slots_end_at_their_widths_sum() {
+        let widths = [24, 16, 24, 16, 24, 16];
+        for (align, end, sixteens) in [
+            (true, 8 + 120 + 16, [32, 80, 128]),
+            (false, 8 + 120, [32, 72, 112]),
+        ] {
+            let (mut at, mut gap) = (8, 0);
+            let mut at16 = Vec::new();
+            for w in widths {
+                let o = place(&mut at, &mut gap, w, align);
+                if w == 16 {
+                    at16.push(o);
+                }
+            }
+            assert_eq!((at, at16), (end, sixteens.to_vec()));
+        }
+    }
 
     /// **A literal whose slot another literal holds is still cached.** It
     /// takes the next free slot and leaves the other one where it was.
