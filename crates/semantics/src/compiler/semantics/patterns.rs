@@ -7,6 +7,7 @@
 //! `Foo`, never by what `Foo` means (SPEC 7.2).
 
 use crate::compiler::semantics::inference::{Infer, LitCheck, OrScope};
+use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::resolve::Sym;
 use crate::compiler::semantics::typed;
 use crate::compiler::semantics::types::*;
@@ -73,7 +74,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             P::LitStr { value, .. } => {
                 let s = self.prim(Prim::Str);
                 self.unify_at(span, &s, &ty, "the scrutinee");
-                typed::PatKind::Str(value.into())
+                typed::PatKind::Str(Name::new(value))
             }
             P::LitChar { value, .. } => {
                 let c = self.prim(Prim::Char);

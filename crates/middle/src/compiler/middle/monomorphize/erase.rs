@@ -377,9 +377,10 @@ impl Monomorphizer<'_> {
                 targs.iter().for_each(|t| rule_out(t, facts));
             }
             ExprKind::FnRef(callee) => callee.targs.iter().for_each(|t| rule_out(t, facts)),
-            ExprKind::StructLit { targs, .. }
-            | ExprKind::EnumLit { targs, .. }
-            | ExprKind::Intrinsic { targs, .. } => targs.iter().for_each(|t| rule_out(t, facts)),
+            ExprKind::StructLit { targs, .. } | ExprKind::EnumLit { targs, .. } => {
+                targs.iter().for_each(|t| rule_out(t, facts))
+            }
+            ExprKind::Intrinsic { targs, .. } => targs.iter().for_each(|t| rule_out(t, facts)),
             ExprKind::Array { elem, .. } | ExprKind::Index { elem, .. } => rule_out(elem, facts),
             ExprKind::Lambda { captures, .. } => {
                 // A callback may be captured, since a function value's layout

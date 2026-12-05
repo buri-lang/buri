@@ -329,7 +329,7 @@ fn prim_to_json_body(f: &mut Func) {
     let name = Name::new("derivePrimJson");
     let body = ExprKind::Intrinsic {
         name,
-        targs: vec![ty],
+        targs: Box::new([ty]),
         args: vec![x],
     };
     let ret = f.ret;
@@ -463,7 +463,10 @@ fn collect(program: &Program, out: &mut Derives) -> Found {
                 prims.entry(prim.prim()).or_insert(a.ty);
             }
             ExprKind::Intrinsic { name, args, .. } => {
-                let Some(op) = Op::all().into_iter().find(|o| *name == o.intrinsic()) else {
+                let Some(op) = Op::all()
+                    .into_iter()
+                    .find(|o| o.intrinsic() == name.as_str())
+                else {
                     return;
                 };
                 uses = true;
@@ -1183,7 +1186,7 @@ impl Generator {
         Expr::new(
             ExprKind::Intrinsic {
                 name: name.into(),
-                targs,
+                targs: targs.into(),
                 args,
             },
             ret,
@@ -2266,7 +2269,7 @@ impl Generator {
         let parts = merged
             .into_iter()
             .map(|p| match p {
-                Part::Text(t) => TemplatePart::Text(t.as_str().into()),
+                Part::Text(t) => TemplatePart::Text(t.into()),
                 Part::Str(e) => TemplatePart::Hole(e),
             })
             .collect();
@@ -3695,7 +3698,7 @@ fn reporter_body(f: &mut Func, key: &str, show: FuncIdx) {
             let fail = Expr::new(
                 ExprKind::Intrinsic {
                     name: Name::new(REPORT_SHOWN),
-                    targs: Vec::new(),
+                    targs: Box::default(),
                     args: vec![local(f, 1)?, shown(f, 2, &str_ty)?, shown(f, 3, &str_ty)?],
                 },
                 f.ret,
@@ -3719,7 +3722,7 @@ fn reporter_body(f: &mut Func, key: &str, show: FuncIdx) {
             Some(Expr::new(
                 ExprKind::Intrinsic {
                     name: Name::new(EXPECTED_SHOWN),
-                    targs: Vec::new(),
+                    targs: Box::default(),
                     args: vec![local(f, 0)?, shown(f, 1, &str_ty)?],
                 },
                 f.ret,
@@ -3763,7 +3766,9 @@ fn rewrite_expr(
     });
     let replacement = match &e.kind {
         ExprKind::Intrinsic { name, args, .. } => {
-            let op = Op::all().into_iter().find(|o| *name == o.intrinsic());
+            let op = Op::all()
+                .into_iter()
+                .find(|o| o.intrinsic() == name.as_str());
             match (op, descriptor_arg(args)) {
                 (Some(op), Some(d)) => routed.get(&(op, d)).map(|f| {
                     let mut values: Vec<Expr> = args.iter().take(op.values()).cloned().collect();

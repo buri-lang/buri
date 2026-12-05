@@ -301,7 +301,7 @@ impl Monomorphizer<'_> {
         let shown = Expr::new(
             ExprKind::Intrinsic {
                 name: shown_key.into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args,
             },
             ret,
@@ -899,14 +899,14 @@ impl Monomorphizer<'_> {
                 } else {
                     (format!("{name}("), ")")
                 };
-                let mut out = vec![TemplatePart::Text(open.as_str().into())];
+                let mut out = vec![TemplatePart::Text(open.into())];
                 for (k, (p, x)) in parts.iter().zip(a).enumerate() {
                     if k > 0 {
                         out.push(TemplatePart::Text(", ".into()));
                     }
                     // A tuple is never a record.
                     if record {
-                        out.push(TemplatePart::Text(format!("{}: ", p.name).as_str().into()));
+                        out.push(TemplatePart::Text(format!("{}: ", p.name).into()));
                     }
                     out.push(TemplatePart::Hole(self.component(d, p.ty, vec![x])));
                 }

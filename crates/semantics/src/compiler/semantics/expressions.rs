@@ -8,6 +8,7 @@
 use crate::build::buildfile::nearest;
 use crate::compiler::modules::Role;
 use crate::compiler::semantics::inference::{Infer, LitCheck};
+use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::resolve::{Checker, Sym};
 use crate::compiler::semantics::typed;
 use crate::compiler::semantics::types::*;
@@ -410,7 +411,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             }
             V::Str { value, span } => {
                 let ty = self.prim(Prim::Str);
-                typed::Expr::new(typed::ExprKind::Str(value.into()), ty, span)
+                typed::Expr::new(typed::ExprKind::Str(Name::new(value)), ty, span)
             }
             V::Char { value, span } => {
                 let ty = self.prim(Prim::Char);
@@ -3411,7 +3412,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let mut out = Vec::new();
         for p in parts {
             match self.tree().part(*p) {
-                PartView::Text(t) => out.push(typed::TemplatePart::Text(t.into())),
+                PartView::Text(t) => out.push(typed::TemplatePart::Text(Name::new(t))),
                 PartView::Hole(e) => {
                     let checked = self.check_expr(e, None);
                     // Deferred: a hole holding `1 + 1` has an unresolved

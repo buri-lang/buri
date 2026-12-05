@@ -581,7 +581,7 @@ impl Shadows<'_> {
                 Some(Expr::new(
                     ExprKind::Intrinsic {
                         name: "structuralEq".into(),
-                        targs: Vec::new(),
+                        targs: Box::default(),
                         args: vec![x, y, index],
                     },
                     self.bool_ty,
@@ -599,7 +599,7 @@ impl Shadows<'_> {
                 let compared = Expr::new(
                     ExprKind::Intrinsic {
                         name: "structuralCompare".into(),
-                        targs: Vec::new(),
+                        targs: Box::default(),
                         args: vec![x, y, index],
                     },
                     order,
@@ -691,7 +691,7 @@ impl Body {
         let hit = Expr::new(
             ExprKind::Intrinsic {
                 name: super::HIT.into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: vec![arg],
             },
             Ty::UNIT,
