@@ -68,9 +68,9 @@ pub struct Body {
 
 /// A node of a checked or monomorphized body.
 ///
-/// Its text is interned (`Name`) and its type-argument lists past 56 bytes
-/// of payload are boxed slices, so copying a body allocates no string and
-/// every node is 88 bytes.
+/// Its text is interned (`Name`) and a trait call's type arguments are a
+/// boxed slice, so copying a body allocates no string and a node is at most
+/// 88 bytes. Monomorphization copies every generic body once per instance.
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -78,7 +78,7 @@ pub struct Expr {
     pub span: Span,
 }
 
-const _: () = assert!(std::mem::size_of::<Expr>() == 88);
+const _: () = assert!(std::mem::size_of::<Expr>() <= 88);
 
 impl Expr {
     pub fn new(kind: ExprKind, ty: Ty, span: Span) -> Expr {

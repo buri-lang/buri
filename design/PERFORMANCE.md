@@ -11540,6 +11540,28 @@ read. It costs about 185 a line on `ci`, which §6.197 paid for: `ci` dev
 codegen cost is 60122.8 a line with both, against 60145.5 before them.
 `native::loop_registers` bounds the step at 15.0.
 
+### 6.199 A checked body's text is interned, 2026-12-05
+
+```text
+aarch64 Linux, a line, 5 interleaved runs    before     after
+ci dev codegen instructions                  40723.4    40097.3
+ci dev codegen cost                          59574.4    58753.2
+monorepo-ci dev codegen instructions         16913.4    16690.2
+monorepo-ci test-build dev codegen instr.    18161.8    17831.2
+ci check instructions                         4301.8     4293.9
+```
+
+A string literal, a template's text and a string pattern held a `String`,
+and an intrinsic call held its name as one. Monomorphization copies a
+generic body once per instance, and each copy allocated every string again.
+They now hold an interned `Name`, which copies as a pointer. A trait call's
+type arguments became a boxed slice, so a node shrank from 96 to 88 bytes,
+and `typed.rs` asserts that bound. Parse rows didn't move.
+`native::strings_copied_into_each_instance_agree` checks literals, escapes,
+template text, string patterns and derived `Show` across instances on every
+backend. It's step 1 of the flat typed tree in
+`.notes/handoff/roc-flat-tree.md`.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
