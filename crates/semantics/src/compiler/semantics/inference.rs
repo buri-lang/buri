@@ -797,16 +797,13 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.resolve_all(targs);
                 args.iter_mut().for_each(|a| self.resolve_expr(a));
             }
-            typed::ExprKind::Intrinsic { targs, args, .. } => {
-                self.resolve_all(targs);
-                args.iter_mut().for_each(|a| self.resolve_expr(a));
-            }
             typed::ExprKind::StructLit {
                 targs,
                 fields: args,
                 ..
             }
-            | typed::ExprKind::EnumLit { targs, args, .. } => {
+            | typed::ExprKind::EnumLit { targs, args, .. }
+            | typed::ExprKind::Intrinsic { targs, args, .. } => {
                 self.resolve_all(targs);
                 args.iter_mut().for_each(|a| self.resolve_expr(a));
             }

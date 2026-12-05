@@ -463,7 +463,7 @@ fn an_inline_intrinsic_node_seeds_the_column() {
     let node = Expr::new(
         ExprKind::Intrinsic {
             name: "host.HostNetwork.fetch".into(),
-            targs: Box::default(),
+            targs: Vec::new(),
             args: Vec::new(),
         },
         Ty::UNIT,

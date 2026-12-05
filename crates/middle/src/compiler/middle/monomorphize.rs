@@ -1660,7 +1660,7 @@ impl Monomorphizer<'_> {
         typed::Expr::new(
             ExprKind::Intrinsic {
                 name: Name::new(name),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: vec![typed::Expr::new(
                     ExprKind::Int(typed::Magnitude::new(index as u128), false),
                     self.tables().prim(Prim::I64),
@@ -2773,7 +2773,7 @@ impl Monomorphizer<'_> {
         typed::TemplatePart::Hole(typed::Expr::new(
             ExprKind::Intrinsic {
                 name: "structuralShow".into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: vec![h, desc_arg],
             },
             str_ty,
@@ -2810,12 +2810,12 @@ impl Monomorphizer<'_> {
         match (name.as_str(), method) {
             ("Equal", _) => ExprKind::Intrinsic {
                 name: "structuralEq".into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: all,
             },
             ("Ordered", _) => ExprKind::Intrinsic {
                 name: "structuralCompare".into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: all,
             },
             // `show` and `toJson` each take a context they do not use here:
@@ -2823,17 +2823,17 @@ impl Monomorphizer<'_> {
             // the intrinsic sees value and descriptor only.
             ("Show", _) => ExprKind::Intrinsic {
                 name: "structuralShow".into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: value_and_descriptor(&all),
             },
             ("ToJson", _) => ExprKind::Intrinsic {
                 name: "structuralToJson".into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: value_and_descriptor(&all),
             },
             ("Hash", _) => ExprKind::Intrinsic {
                 name: "structuralHash".into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: all,
             },
             // The operator traits derived on a newtype: apply the operation to

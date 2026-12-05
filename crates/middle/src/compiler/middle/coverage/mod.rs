@@ -1011,7 +1011,7 @@ impl Branches<'_> {
         let hit = Expr::new(
             ExprKind::Intrinsic {
                 name: HIT.into(),
-                targs: Box::default(),
+                targs: Vec::new(),
                 args: vec![key],
             },
             Ty::UNIT,
@@ -1481,7 +1481,7 @@ fn hit(key: u64, i64_ty: &Ty, span: Span) -> Expr {
     Expr::new(
         ExprKind::Intrinsic {
             name: HIT.into(),
-            targs: Box::default(),
+            targs: Vec::new(),
             args: vec![arg],
         },
         Ty::UNIT,

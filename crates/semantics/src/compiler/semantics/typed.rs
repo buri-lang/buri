@@ -408,7 +408,7 @@ pub enum ExprKind {
     /// produces these.
     Intrinsic {
         name: Name,
-        targs: Box<[Ty]>,
+        targs: Vec<Ty>,
         args: Vec<Expr>,
     },
 

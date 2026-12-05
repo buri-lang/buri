@@ -219,10 +219,7 @@ fn remaining(program: &Program) -> Vec<String> {
         let Some(body) = f.body() else { continue };
         typed::walk(body, &mut |e| {
             if let ExprKind::Intrinsic { name, .. } = &e.kind {
-                if Op::all()
-                    .into_iter()
-                    .any(|o| o.intrinsic() == name.as_str())
-                {
+                if Op::all().into_iter().any(|o| *name == o.intrinsic()) {
                     out.push(name.to_string());
                 }
             }
