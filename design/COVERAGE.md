@@ -264,11 +264,11 @@ nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --against-ci  #
 ```
 
 `--against-ci` runs this host's shard, merges it with the other platforms'
-shards from the newest green CI run on main, and gates as CI's `coverage` job
-does. `--run=<id>` picks another run. The shards download once, into
-`target/coverage/ci/<id>`. Main's runs skip every job for a tree that passed
-in its `land/*` pull request, so the newest shards are that pull request
-run's: pass its id as `--run`.
+shards from the newest CI run whose coverage passed, of a commit `HEAD`
+contains, and gates as CI's `coverage` job does. Main's runs skip coverage for
+a tree its `land/*` pull request passed, so that's usually the pull request
+run of main's commit. `--run=<id>` picks another run. The shards download
+once, into `target/coverage/ci/<id>`.
 
 Those shards measured the green run's commit, so:
 

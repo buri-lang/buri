@@ -1,6 +1,7 @@
 //! `--against-ci`: this host's shard merged with the other platforms' shards
-//! from the newest CI run on main whose `coverage` job passed, and gated as
-//! CI's `coverage` job gates. So a drop only this host's tests show is caught before it lands.
+//! from the newest CI run of a commit `HEAD` contains whose `coverage` job
+//! passed, and gated as CI's `coverage` job gates. So a drop only this host's
+//! tests show is caught before it lands.
 //!
 //! The other shards measured that run's commit. Each of their lines moves to
 //! where `git diff` from that commit puts it, and a line the diff changed is
@@ -178,9 +179,11 @@ fn git(root: &Path) -> Command {
     git
 }
 
-/// Run `id` and its commit, or else the newest CI run on main whose
-/// `coverage` job passed. Another job failing doesn't make its shards wrong,
-/// and the baseline may already hold what they measured.
+/// Run `id` and its commit, or else the newest CI run whose `coverage` job
+/// passed, of a commit `HEAD` contains. Another job failing doesn't make its
+/// shards wrong, and the baseline may already hold what they measured. Main's
+/// runs skip coverage for a tree its `land/*` pull request run passed, so
+/// that's usually the pull request run of main's commit.
 fn green_run(root: &Path, id: Option<&str>) -> (String, String) {
     let gh = || {
         let mut gh = Command::new("gh");
@@ -196,12 +199,10 @@ fn green_run(root: &Path, id: Option<&str>) -> (String, String) {
             "list",
             "--workflow",
             "ci.yml",
-            "--branch",
-            "main",
             "--status",
             "completed",
             "--limit",
-            "20",
+            "40",
             "--json",
             "databaseId,headSha",
             "--jq",
@@ -212,13 +213,20 @@ fn green_run(root: &Path, id: Option<&str>) -> (String, String) {
         let jq = "[.jobs[] | select(.name == \"coverage\") | .conclusion] | first";
         output(gh().args(["view", id, "--json", "jobs", "--jq", jq])).trim() == "success"
     };
+    let contained = |commit: &str| {
+        git(root)
+            .args(["merge-base", "--is-ancestor", commit, "HEAD"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
     let (id, commit) = found
         .lines()
         .filter_map(|line| line.trim().split_once(' '))
-        .find(|(run, _)| id.is_some() || coverage_passed(run))
+        .find(|(run, commit)| id.is_some() || (contained(commit) && coverage_passed(run)))
         .unwrap_or_else(|| {
             panic!(
-                "no CI run on main whose coverage passed: `{}`",
+                "no CI run of a commit HEAD contains whose coverage passed: `{}`",
                 found.trim()
             )
         });

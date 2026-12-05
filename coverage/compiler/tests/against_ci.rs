@@ -1,7 +1,8 @@
 //! `--against-ci` on a measured shard: the other platforms' shards come from a
 //! `gh` that hands out the newest run's whose coverage passed, and the diff
-//! from that run's commit moves their lines. Run 8 is the newest, and its
-//! coverage failed unless a test says it passed; run 7's passed.
+//! from that run's commit moves their lines. Runs 8 and 7 are main's, of its
+//! one commit. Run 8 is the newest, and its coverage failed unless a test
+//! says it passed; run 7's passed.
 
 #![allow(
     clippy::unwrap_used,
@@ -52,11 +53,15 @@ impl Repo {
         std::fs::create_dir_all(gh.parent().unwrap()).unwrap();
         let green = repo.root.join("green");
         std::fs::write(
+            repo.root.join("runs"),
+            format!("8 {c} main\n7 {c} main\n", c = commit.trim()),
+        )
+        .unwrap();
+        std::fs::write(
             &gh,
             format!(
-                "#!/bin/sh\ncase \"$2\" in\n  list) echo \"8 {c}\"; echo \"7 {c}\" ;;\n  view) if [ \"$3\" = 7 ] || [ -e passed-$3 ]; then echo success; else echo failure; fi ;;\n  download) cp -R {}/. \"$7\" ;;\nesac\n",
+                "#!/bin/sh\ncase \"$2\" in\n  list) case \" $* \" in *\" --branch main \"*) grep ' main$' runs ;; *) cat runs ;; esac | cut -d' ' -f1,2 ;;\n  view) if [ \"$3\" = 7 ] || [ -e passed-$3 ]; then echo success; else echo failure; fi ;;\n  download) cp -R {}/. \"$7\" ;;\nesac\n",
                 green.display(),
-                c = commit.trim(),
             ),
         )
         .unwrap();
@@ -64,6 +69,25 @@ impl Repo {
         std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
         std::fs::set_permissions(&gh, mode).unwrap();
         repo
+    }
+
+    /// A completed CI run `id` of `commit`, on `branch`, newer than the rest.
+    fn ci_run(&self, id: u32, commit: &str, branch: &str) {
+        let runs = self.root.join("runs");
+        let older = std::fs::read_to_string(&runs).unwrap();
+        std::fs::write(runs, format!("{id} {commit} {branch}\n{older}")).unwrap();
+    }
+
+    /// A commit adding `file` on `HEAD`; `HEAD` moves to it when `checked_out`.
+    fn commit(&self, file: &str, checked_out: bool) -> String {
+        std::fs::write(self.root.join(file), file).unwrap();
+        self.git(&["add", file]);
+        let tree = String::from_utf8(self.git(&["write-tree"]).stdout).unwrap();
+        let out = self.git(&["commit-tree", tree.trim(), "-p", "HEAD", "-m", file]);
+        let commit = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        let to = if checked_out { commit.as_str() } else { "HEAD" };
+        self.git(&["reset", "-q", to]);
+        commit
     }
 
     fn git(&self, args: &[&str]) -> Output {
@@ -206,6 +230,27 @@ fn the_newest_run_whose_coverage_passed_is_the_one_taken() {
     assert!(out.status.success(), "{}", text(&out));
     assert!(
         text(&out).contains("against CI run 8, of "),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn the_pull_request_run_of_mains_tree_is_taken_when_mains_own_run_skipped_coverage() {
+    let repo = Repo::new("pull-request");
+    let abandoned = repo.commit("abandoned", false);
+    let landed = repo.commit("landed", true);
+    // Main's run of `landed` skipped coverage: its pull request run had
+    // passed that tree. A pull request that never landed passed after it.
+    repo.ci_run(9, &landed, "land/landed");
+    repo.ci_run(10, &landed, "main");
+    repo.ci_run(11, &abandoned, "land/abandoned");
+    std::fs::write(repo.root.join("passed-9"), "").unwrap();
+    std::fs::write(repo.root.join("passed-11"), "").unwrap();
+    let out = repo.against_ci(&[(3, 0, 1), (5, 0, 0)]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains(&format!("against CI run 9, of {landed}")),
         "{}",
         text(&out)
     );
