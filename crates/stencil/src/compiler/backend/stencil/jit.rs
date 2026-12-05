@@ -470,6 +470,9 @@ pub struct Jit<'a> {
     /// [`Jit::enum_layout`]'s answers, by the enum's type id, for the same
     /// reason.
     by_enum: Vec<Option<std::rc::Rc<EnumLayout>>>,
+    /// [`Jit::slot_code`]'s answers for aggregates, by the type id: 0 not
+    /// asked yet.
+    slot_codes: Vec<u32>,
     /// Each helper's symbol, and whether it is program-wide
     /// ([`super::glue::shared_symbol`]) rather than this part's own.
     helper_names: Vec<(String, bool)>,
@@ -810,6 +813,9 @@ fn note_use(uses: &mut ir::PerValue<BlockUses>, block: ir::BlockId, o: ir::Value
     }
 }
 
+/// The low bits of [`Jit::slot_code`] that say where a slot starts.
+const SLOT_PHASE: u32 = 7;
+
 /// [`Jit::slots`]' fresh slots laid out again from `at` on, each class at the
 /// end of the one before, and where they end.
 ///
@@ -836,8 +842,9 @@ fn unaligned_slots(
         *s = match *of_root.get(r) {
             Some(o) => o,
             None => {
-                at += *wide.get(r);
-                let o = at - *wide.get(r);
+                let w = *wide.get(r) & !SLOT_PHASE;
+                at += w;
+                let o = at - w;
                 *of_root.get_mut(r) = Some(o);
                 o
             }
@@ -899,6 +906,7 @@ impl<'a> Jit<'a> {
             helper_ix: HashMap::default(),
             by_type: Vec::new(),
             by_enum: Vec::new(),
+            slot_codes: Vec::new(),
             helper_names: Vec::new(),
             syms: Vec::new(),
             runtime_syms: HashMap::default(),
@@ -1091,6 +1099,52 @@ impl<'a> Jit<'a> {
         l
     }
 
+    /// A frame slot's bytes, a multiple of eight, with where the slot should
+    /// start in its low bits ([`SLOT_PHASE`]): 0 anywhere, 1 at a multiple of
+    /// sixteen, 2 eight past one. A class a multiple of sixteen bytes wide
+    /// starts at a multiple of sixteen, the scale of the `ldr q`/`str q` that
+    /// copy it, and a record so that its first field a multiple of sixteen
+    /// bytes wide does, or anywhere when it has none.
+    #[inline]
+    fn slot_code(&mut self, prog: &ir::Program, t: ir::Type) -> u32 {
+        let ir::Type::Agg(a) = t else {
+            return if t == ir::Type::I128 { 16 | 1 } else { 8 };
+        };
+        match self.slot_codes.get(a.id().index()) {
+            Some(&k @ 1..) => k,
+            _ => self.new_slot_code(prog, a),
+        }
+    }
+
+    /// [`Jit::slot_code`] of an aggregate not asked about yet.
+    #[inline(never)]
+    fn new_slot_code(&mut self, prog: &ir::Program, a: ir::Agg) -> u32 {
+        let i = a.id().index();
+        let l = self.layout_of(prog, a.id());
+        let w = round8(l.size).max(8);
+        let phase = match a {
+            ir::Agg::Record(r) if w > 8 => {
+                let owner = prog.type_info(r.id()).ty;
+                let mut found = 0;
+                for (ty, at) in prog.types.fields(r).iter().zip(l.fields.iter()) {
+                    let fw = self.layouts.shared(ty).size;
+                    if fw != 0 && fw.is_multiple_of(16) && !self.boxes(&owner, ty) {
+                        found = 1 + (16 - at.bytes() % 16) % 16 / 8;
+                        break;
+                    }
+                }
+                found
+            }
+            _ => u32::from(w.is_multiple_of(16)),
+        };
+        self.slot_codes.resize(self.slot_codes.len().max(i + 1), 0);
+        self.slot_codes
+            .get_mut(i)
+            .into_iter()
+            .for_each(|k| *k = w | phase);
+        w | phase
+    }
+
     /// [`Jit::layout_of`], shared.
     pub(crate) fn layout_id_shared(
         &mut self,
@@ -1166,7 +1220,7 @@ impl<'a> Jit<'a> {
 
     /// Bytes a value of this IR type occupies in a frame.
     fn slot_bytes(&mut self, prog: &ir::Program, t: ir::Type) -> u32 {
-        round8(self.width(prog, t)).max(8)
+        self.slot_code(prog, t) & !SLOT_PHASE
     }
 
     /// The per-part tables, sized from the program.
@@ -1180,6 +1234,7 @@ impl<'a> Jit<'a> {
         self.entries = prog.funcs.map(|_| 0);
         self.by_type.clear();
         self.by_enum.clear();
+        self.slot_codes.clear();
     }
 }
 
@@ -2608,9 +2663,10 @@ impl<'a> Jit<'a> {
         let mut width = code.per_value_in(&mut self.bufs.width, 0);
         let mut wide = code.per_value_in(&mut self.bufs.wide, 0);
         for (v, w) in width.iter_mut() {
-            *w = self.slot_bytes(prog, code.ty_of(v));
+            let c = self.slot_code(prog, code.ty_of(v));
+            *w = c & !SLOT_PHASE;
             let x = wide.get_mut(find(&uf, v));
-            *x = (*x).max(*w);
+            *x = (*x).max(c);
         }
         self.pin_call_values(prog, code, &uf, &mut pin, frame.size, &width, uses, opnd);
         // One slot per class: the pinned offset when the class holds a
@@ -2622,9 +2678,9 @@ impl<'a> Jit<'a> {
             // `coalesce` never merges two classes pinned at different offsets.
             *of_root.get_mut(find(&uf, v)) = Some(p);
         }
-        // A class a multiple of sixteen bytes wide sits at a multiple of
-        // sixteen, the scale of the `ldr q`/`ldp q` that copy it. The next
-        // one-word class takes the skipped word, `gap` (zero for none).
+        // A class starts where its slot code asks ([`Jit::slot_code`]). The
+        // next one-word class takes the word skipped for that, `gap` (zero
+        // for none).
         let mut gap = 0;
         *slot = code.per_value_in(slot, 0);
         for (v, s) in slot.iter_mut() {
@@ -2632,7 +2688,8 @@ impl<'a> Jit<'a> {
             let off = match *of_root.get(r) {
                 Some(o) => o,
                 None => {
-                    let w = *wide.get(r);
+                    let c = *wide.get(r);
+                    let w = c & !SLOT_PHASE;
                     let o = if w == 8 {
                         if gap == 0 {
                             at += 8;
@@ -2641,7 +2698,8 @@ impl<'a> Jit<'a> {
                             std::mem::take(&mut gap)
                         }
                     } else {
-                        if w.is_multiple_of(16) && !at.is_multiple_of(16) {
+                        let phase = c & SLOT_PHASE;
+                        if phase != 0 && at % 16 != (phase - 1) * 8 {
                             gap = at;
                             at += 8;
                         }
@@ -3255,7 +3313,16 @@ impl<'a> Jit<'a> {
                 {
                     continue;
                 }
-                if *uses.get(a) != 1 {
+                // Or a value the terminator alone reads, twice, still a class
+                // of its own: the first edge that passes it takes it, and the
+                // other edge copies it out of that class's slot, which holds it
+                // from its definition on.
+                let reads = *uses.get(a);
+                if reads != 1
+                    && (reads != 2
+                        || find(uf, a) != a
+                        || opnd.term(code, *id).iter().filter(|o| **o == a).count() != 2)
+                {
                     continue;
                 }
                 // Its one read is this edge, so `a` is still a class of its
@@ -3630,7 +3697,9 @@ impl<'a> Jit<'a> {
     ///    back is a `Jump`.
     ///  * `lower::lists` alone builds branches that carry values. Only two
     ///    go back round a loop. A sort's merge passes `from1`, which its
-    ///    test reads too, and `out1`, which the run's `tail` reads as well.
+    ///    test reads too, and `out1`, which it passes the run's `tail` as
+    ///    well: nothing from `tail` on reads `out` before the merge sets it
+    ///    again.
     ///    A sort's copy passes `after` back to `to`, which the way on,
     ///    `next_run`, never reads before the copy loop sets it again.
     ///
@@ -3671,13 +3740,11 @@ impl<'a> Jit<'a> {
                 return false;
             }
         }
-        // The terminator reads `a` itself once; anything else in the class is
-        // a conflict.
+        // The terminator reads `a` itself; anything else in the class is a
+        // conflict.
         opnd.term(code, id)
             .iter()
-            .filter(|o| find(uf, **o) == root || **o == a)
-            .count()
-            <= 1
+            .all(|o| *o == a || find(uf, *o) != root)
     }
 
     /// (k) The order the blocks are laid out in.

@@ -217,17 +217,79 @@ test "a long literal and a short one after it" {{
 }
 
 /// Forty records of three words and forty of two, made in turn and all still
-/// to be read when a recursion twenty calls deep runs. Each two-word record
-/// sits at a multiple of sixteen in its frame, so the frame has to hold the
-/// words skipped for them too, or the last records lie where the recursion's
-/// frames go.
+/// to be read when a recursion twenty calls deep runs.
 #[test]
 fn records_of_three_and_two_words_in_turn_outlive_a_deep_call() {
+    let decls = "struct Three {
+    a: Int,
+    b: Int,
+    c: Int,
+}
+
+struct Two {
+    a: Int,
+    b: Int,
+}
+
+fn three(k: Int): Three {
+    if (k > 100) { three(k - 1) } else { Three { a: k, b: k * 2, c: k * 3 } }
+}
+
+fn two(k: Int): Two {
+    if (k > 100) { two(k - 1) } else { Two { a: k * 5, b: k * 7 } }
+}
+";
+    in_turn("three-and-two-words", decls, "x.a + x.b + x.c + y.a + y.b");
+}
+
+/// The same with a two-word field in each record: eight bytes into the one
+/// of three words, and at the start of the one of two. Each record's slot
+/// starts where that field sits at a multiple of sixteen, so the frame has to
+/// hold the words skipped for them too, or the last records lie where the
+/// recursion's frames go.
+#[test]
+fn records_with_a_two_word_field_in_turn_outlive_a_deep_call() {
+    let decls = "struct Pair {
+    l: Int,
+    r: Int,
+}
+
+struct Three {
+    a: Int,
+    p: Pair,
+}
+
+struct Two {
+    p: Pair,
+}
+
+fn three(k: Int): Three {
+    if (k > 100) { three(k - 1) } else { Three { a: k, p: Pair { l: k * 2, r: k * 3 } } }
+}
+
+fn two(k: Int): Two {
+    if (k > 100) { two(k - 1) } else { Two { p: Pair { l: k * 5, r: k * 7 } } }
+}
+";
+    in_turn(
+        "two-word-fields",
+        decls,
+        "x.a + x.p.l + x.p.r + y.p.l + y.p.r",
+    );
+}
+
+/// Forty `Three`s and forty `Two`s from `decls`, made by `three(k)` and
+/// `two(k)` in turn, and all read back by `sum`, of `x` and `y`, past a
+/// recursion twenty calls deep. At `k = 1` each pair adds up to 18.
+fn in_turn(name: &str, decls: &str, sum: &str) {
     let n = 40;
     let params: Vec<String> = (0..n).map(|i| format!("x{i}: Three, y{i}: Two")).collect();
     let args: Vec<String> = (0..n).map(|i| format!("x{i}, y{i}")).collect();
     let fields: Vec<String> = (0..n)
-        .map(|i| format!("x{i}.a + x{i}.b + x{i}.c + y{i}.a + y{i}.b"))
+        .map(|i| {
+            sum.replace("x.", &format!("x{i}."))
+                .replace("y.", &format!("y{i}."))
+        })
         .collect();
     let made: String = (0..n)
         .map(|i| format!("    let x{i} = three(k);\n    let y{i} = two(k);\n"))
@@ -236,25 +298,7 @@ fn records_of_three_and_two_words_in_turn_outlive_a_deep_call() {
     let test = format!(
         r#"from "core/testing/assert" import * as assert;
 
-struct Three {{
-    a: Int,
-    b: Int,
-    c: Int,
-}}
-
-struct Two {{
-    a: Int,
-    b: Int,
-}}
-
-fn three(k: Int): Three {{
-    if (k > 100) {{ three(k - 1) }} else {{ Three {{ a: k, b: k * 2, c: k * 3 }} }}
-}}
-
-fn two(k: Int): Two {{
-    if (k > 100) {{ two(k - 1) }} else {{ Two {{ a: k * 5, b: k * 7 }} }}
-}}
-
+{decls}
 fn total(k: Int, {params}): Int {{
     if (k > 100) {{ total(k - 1, {args}) }} else {{ {fields} }}
 }}
@@ -275,7 +319,7 @@ test "records of three and two words in turn" {{
         fields = fields.join(" + "),
         want = n * 18 + 40,
     );
-    passes("three-and-two-words", &test, 1);
+    passes(name, &test, 1);
 }
 
 /// Records from 96 bytes to over a kilobyte, each passed down a recursion that

@@ -23,10 +23,11 @@
 //! Each copy is read once, by its own jump, after the block's last read of
 //! `v3`, so the backend gives it `v3`'s slot and the copy is gone.
 //!
-//! A block reached only from another that hands the value on, such as the
-//! way a test's other side falls through to, reads that block's copy instead
-//! of computing its own: the copy may already sit in `v3`'s slot by then, so
-//! computing it again from `v3` would read the wrong value.
+//! A block reached only from another that hands the value on must not read
+//! it: the copy may already sit in `v3`'s slot by then, so computing it again
+//! from `v3` would read the wrong value. `lower::lists` hands such a block
+//! the copy as its parameter instead, as a sort's merge hands its run's
+//! `tail` the next output index.
 //!
 //! It moves only an integer operation that can't abort, whose every read is
 //! an argument of a jump out of another block. Each of those blocks must be
@@ -152,20 +153,8 @@ pub fn sink(code: &mut Code) {
         };
         let op = code.get(d).insts.iter().find_map(defines);
         let (op, prim, lhs, rhs) = op.or_ice("`d` defines `v` until every group is done");
-        // A block reached only from another reader takes that reader's copy,
-        // which is computed there already, so that nothing past the reader
-        // reads the operands the copy was computed from.
-        let after = |b: BlockId| {
-            let p = preds.get(b).first().copied()?;
-            (!only_from(b, d) && group.iter().any(|(_, r, _)| *r == p)).then_some(p)
-        };
-        let mut copies: Vec<(BlockId, ValueId)> = Vec::new();
-        for (_, b, _) in group.iter().filter(|(_, b, _)| after(*b).is_none()) {
-            let copy = if copies.is_empty() {
-                v
-            } else {
-                code.value(Type::I64)
-            };
+        for (k, (_, b, _)) in group.iter().enumerate() {
+            let copy = if k == 0 { v } else { code.value(Type::I64) };
             let inst = Inst::Binary {
                 dest: copy,
                 op,
@@ -183,13 +172,6 @@ pub fn sink(code: &mut Code) {
             let at = block.insts.len().saturating_sub(usize::from(tested));
             block.insts.insert(at, inst);
             block.term.rename(v, copy);
-            copies.push((*b, copy));
-        }
-        for (_, b, _) in group {
-            let copy = after(*b).and_then(|p| copies.iter().find(|(r, _)| *r == p));
-            if let Some((_, copy)) = copy {
-                code.get_mut(*b).term.rename(v, *copy);
-            }
         }
         moved.push((d, v));
     }

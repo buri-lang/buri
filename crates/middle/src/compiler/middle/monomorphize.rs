@@ -3790,9 +3790,7 @@ fn prim_show_or_to_json(key: &str) -> bool {
     let Some(rest) = key.strip_prefix("number.") else {
         return false;
     };
-    let Some((ty, op)) = rest.split_once('.') else {
-        return false;
-    };
+    let (ty, op) = rest.split_once('.').unwrap_or((rest, ""));
     matches!(op, "show" | "toJson") && Prim::all().iter().any(|p| p.name() == ty)
 }
 

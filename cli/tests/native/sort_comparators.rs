@@ -112,7 +112,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 /// The most instructions an element [`SORTS`] may cost on the copy-and-patch
 /// backend, either way.
-const SORT_BOUND: u64 = 360;
+const SORT_BOUND: u64 = 283;
 
 /// **A sort's comparisons cost a compare, not a call.** `sort` hands
 /// `sortBy` a comparator, and the copy-and-patch backend called it for every
@@ -121,7 +121,9 @@ const SORT_BOUND: u64 = 360;
 /// that compares its two integers is that test of them, and the sort's loops
 /// call nothing: 407 and 381. Every loop of the sort keeps its variables in
 /// registers, not only the smallest, and reads and writes an `Int` element
-/// from one: 335 and 311.
+/// from one: 335 and 311. Later loop work brought them to 289 and 267, and
+/// a merge that keeps its output index in one frame slot, not copying the
+/// next one back each step, to 275 and 253.
 #[test]
 fn a_sorts_comparator_costs_a_compare() {
     let elems = 2000 * 50;

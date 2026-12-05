@@ -1568,17 +1568,20 @@ impl FnLower<'_> {
                 value: e,
             });
             let from1 = self.add_one(from);
-            let ran_out = self.bin(BinOp::Ge, Prim::U64, from1, end);
+            let going = self.bin(BinOp::Lt, Prim::U64, from1, end);
             let more = if side == take_left {
                 vec![from1, ri, out1]
             } else {
                 vec![li, from1, out1]
             };
-            let tail = self.block(&[]);
+            // `out1` handed on both ways, the way back first: the
+            // copy-and-patch backend gives it `out`'s slot, and the way out
+            // copies it from there.
+            let (tail, [placed]) = self.code.block_of([Type::I64]);
             self.set_term(Term::Branch {
-                cond: ran_out,
-                then: Target::to(tail),
-                else_: Target::new(merge, more),
+                cond: going,
+                then: Target::new(merge, more),
+                else_: Target::new(tail, vec![out1]),
             });
             // The other side's rest, copied.
             self.cur = tail;
@@ -1590,7 +1593,7 @@ impl FnLower<'_> {
             let rest = self.bin(BinOp::Sub, Prim::I64, other_end, other);
             self.set_term(Term::Jump(Target::new(
                 copy,
-                vec![other, out1, rest, zero, zero],
+                vec![other, placed, rest, zero, zero],
             )));
         }
 
