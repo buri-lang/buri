@@ -216,6 +216,68 @@ test "a long literal and a short one after it" {{
     passes("long-literal", &test, 1);
 }
 
+/// Forty records of three words and forty of two, made in turn and all still
+/// to be read when a recursion twenty calls deep runs. Each two-word record
+/// sits at a multiple of sixteen in its frame, so the frame has to hold the
+/// words skipped for them too, or the last records lie where the recursion's
+/// frames go.
+#[test]
+fn records_of_three_and_two_words_in_turn_outlive_a_deep_call() {
+    let n = 40;
+    let params: Vec<String> = (0..n).map(|i| format!("x{i}: Three, y{i}: Two")).collect();
+    let args: Vec<String> = (0..n).map(|i| format!("x{i}, y{i}")).collect();
+    let fields: Vec<String> = (0..n)
+        .map(|i| format!("x{i}.a + x{i}.b + x{i}.c + y{i}.a + y{i}.b"))
+        .collect();
+    let made: String = (0..n)
+        .map(|i| format!("    let x{i} = three(k);\n    let y{i} = two(k);\n"))
+        .collect();
+    let (params, args) = (params.join(", "), args.join(", "));
+    let test = format!(
+        r#"from "core/testing/assert" import * as assert;
+
+struct Three {{
+    a: Int,
+    b: Int,
+    c: Int,
+}}
+
+struct Two {{
+    a: Int,
+    b: Int,
+}}
+
+fn three(k: Int): Three {{
+    if (k > 100) {{ three(k - 1) }} else {{ Three {{ a: k, b: k * 2, c: k * 3 }} }}
+}}
+
+fn two(k: Int): Two {{
+    if (k > 100) {{ two(k - 1) }} else {{ Two {{ a: k * 5, b: k * 7 }} }}
+}}
+
+fn total(k: Int, {params}): Int {{
+    if (k > 100) {{ total(k - 1, {args}) }} else {{ {fields} }}
+}}
+
+fn deep(n: Int): Int {{
+    if (n <= 0) {{ 0 }} else {{ deep(n - 1) + 1 }}
+}}
+
+fn spread(k: Int): Int {{
+{made}    let d = deep(20) * 2;
+    d + total(k, {args})
+}}
+
+test "records of three and two words in turn" {{
+    assert.equal(spread(1), {want});
+}}
+"#,
+        fields = fields.join(" + "),
+        want = n * 18 + 40,
+    );
+    passes("three-and-two-words", &test, 1);
+}
+
 /// Records from 96 bytes to over a kilobyte, each passed down a recursion that
 /// rebuilds it and handed back up, so every width a copy splits differently at
 /// is copied on a call, into a literal and on a return: under 128 bytes, at it,

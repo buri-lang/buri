@@ -5356,28 +5356,6 @@ mod tests {
     use super::*;
     use crate::compiler::semantics::types::Prim;
 
-    /// **Aligned slots can take more than their widths; unaligned ones
-    /// cannot.** Classes of three words and two words in turn each skip a
-    /// word, and only the last skipped word waits for a one-word class.
-    #[test]
-    fn only_unaligned_slots_end_at_their_widths_sum() {
-        let widths = [24, 16, 24, 16, 24, 16];
-        for (align, end, sixteens) in [
-            (true, 8 + 120 + 16, [32, 80, 128]),
-            (false, 8 + 120, [32, 72, 112]),
-        ] {
-            let (mut at, mut gap) = (8, 0);
-            let mut at16 = Vec::new();
-            for w in widths {
-                let o = place(&mut at, &mut gap, w, align);
-                if w == 16 {
-                    at16.push(o);
-                }
-            }
-            assert_eq!((at, at16), (end, sixteens.to_vec()));
-        }
-    }
-
     /// **A literal whose slot another literal holds is still cached.** It
     /// takes the next free slot and leaves the other one where it was.
     #[test]
