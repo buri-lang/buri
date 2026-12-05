@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 16860 16938 99.54%
+total 16873 16950 99.55%
 area cli/build 1780 1782 99.89%
 area cli/documentation 485 486 99.79%
 area cli/format 94 94 100.00%
@@ -19,11 +19,11 @@ area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
 area crates/js 1094 1114 98.20%
 area crates/llvm 580 580 100.00%
-area crates/middle 2732 2756 99.13%
+area crates/middle 2727 2750 99.16%
 area crates/project 1338 1340 99.85%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
-area crates/stencil 1490 1496 99.60%
+area crates/stencil 1508 1514 99.60%
 area crates/syntax 1268 1268 100.00%
 282 283 cli/src/build/actions.rs
 44 44 cli/src/build/cache.rs
@@ -146,7 +146,7 @@ area crates/syntax 1268 1268 100.00%
 18 18 crates/middle/src/compiler/middle/dce.rs
 40 40 crates/middle/src/compiler/middle/decision.rs
 238 242 crates/middle/src/compiler/middle/derives.rs
-36 36 crates/middle/src/compiler/middle/edge_values.rs
+32 32 crates/middle/src/compiler/middle/edge_values.rs
 0 0 crates/middle/src/compiler/middle/fingerprint.rs
 6 6 crates/middle/src/compiler/middle/flags.rs
 18 18 crates/middle/src/compiler/middle/forward.rs
@@ -158,7 +158,7 @@ area crates/syntax 1268 1268 100.00%
 164 164 crates/middle/src/compiler/middle/lower.rs
 100 100 crates/middle/src/compiler/middle/lower/lists.rs
 16 16 crates/middle/src/compiler/middle/mod.rs
-186 194 crates/middle/src/compiler/middle/monomorphize.rs
+185 192 crates/middle/src/compiler/middle/monomorphize.rs
 106 106 crates/middle/src/compiler/middle/monomorphize/erase.rs
 105 108 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
 52 52 crates/middle/src/compiler/middle/monomorphize/narrow.rs
@@ -211,7 +211,7 @@ area crates/syntax 1268 1268 100.00%
 35 36 crates/stencil/src/compiler/backend/stencil/elf.rs
 392 392 crates/stencil/src/compiler/backend/stencil/emit.rs
 122 122 crates/stencil/src/compiler/backend/stencil/glue.rs
-690 692 crates/stencil/src/compiler/backend/stencil/jit.rs
+708 710 crates/stencil/src/compiler/backend/stencil/jit.rs
 4 4 crates/stencil/src/compiler/backend/stencil/library.rs
 16 16 crates/stencil/src/compiler/backend/stencil/lists.rs
 46 48 crates/stencil/src/compiler/backend/stencil/mod.rs
