@@ -1659,8 +1659,8 @@ impl Monomorphizer<'_> {
     ) -> typed::Expr {
         typed::Expr::new(
             ExprKind::Intrinsic {
-                name: String::from(name),
-                targs: Vec::new(),
+                name: Name::new(name),
+                targs: Box::default(),
                 args: vec![typed::Expr::new(
                     ExprKind::Int(typed::Magnitude::new(index as u128), false),
                     self.tables().prim(Prim::I64),
@@ -2501,7 +2501,7 @@ impl Monomorphizer<'_> {
                 parts: parts
                     .iter()
                     .map(|p| match p {
-                        typed::TemplatePart::Text(t) => typed::TemplatePart::Text(t.clone()),
+                        typed::TemplatePart::Text(t) => typed::TemplatePart::Text(*t),
                         typed::TemplatePart::Hole(h)
                         | typed::TemplatePart::Shown { value: h, .. } => {
                             let h = self.rewrite(h, targs);
@@ -2515,7 +2515,7 @@ impl Monomorphizer<'_> {
                 targs: it,
                 args,
             } => ExprKind::Intrinsic {
-                name: name.clone(),
+                name: *name,
                 targs: it.iter().map(|t| self.sub(t, targs)).collect(),
                 args: self.rewrite_all(args, targs),
             },
@@ -2773,7 +2773,7 @@ impl Monomorphizer<'_> {
         typed::TemplatePart::Hole(typed::Expr::new(
             ExprKind::Intrinsic {
                 name: "structuralShow".into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: vec![h, desc_arg],
             },
             str_ty,
@@ -2810,12 +2810,12 @@ impl Monomorphizer<'_> {
         match (name.as_str(), method) {
             ("Equal", _) => ExprKind::Intrinsic {
                 name: "structuralEq".into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: all,
             },
             ("Ordered", _) => ExprKind::Intrinsic {
                 name: "structuralCompare".into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: all,
             },
             // `show` and `toJson` each take a context they do not use here:
@@ -2823,17 +2823,17 @@ impl Monomorphizer<'_> {
             // the intrinsic sees value and descriptor only.
             ("Show", _) => ExprKind::Intrinsic {
                 name: "structuralShow".into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: value_and_descriptor(&all),
             },
             ("ToJson", _) => ExprKind::Intrinsic {
                 name: "structuralToJson".into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: value_and_descriptor(&all),
             },
             ("Hash", _) => ExprKind::Intrinsic {
                 name: "structuralHash".into(),
-                targs: Vec::new(),
+                targs: Box::default(),
                 args: all,
             },
             // The operator traits derived on a newtype: apply the operation to

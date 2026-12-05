@@ -41,6 +41,18 @@ impl Name {
     }
 }
 
+impl From<&str> for Name {
+    fn from(text: &str) -> Name {
+        Name::new(text)
+    }
+}
+
+impl From<String> for Name {
+    fn from(text: String) -> Name {
+        Name::new(&text)
+    }
+}
+
 impl std::ops::Deref for Name {
     type Target = str;
 

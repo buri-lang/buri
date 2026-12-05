@@ -1010,8 +1010,8 @@ impl Branches<'_> {
         let key = self.prim(PrimOp::Add, [self.int(base, span), self.get(p, span)], span);
         let hit = Expr::new(
             ExprKind::Intrinsic {
-                name: HIT.to_string(),
-                targs: Vec::new(),
+                name: HIT.into(),
+                targs: Box::default(),
                 args: vec![key],
             },
             Ty::UNIT,
@@ -1480,8 +1480,8 @@ fn hit(key: u64, i64_ty: &Ty, span: Span) -> Expr {
     );
     Expr::new(
         ExprKind::Intrinsic {
-            name: HIT.to_string(),
-            targs: Vec::new(),
+            name: HIT.into(),
+            targs: Box::default(),
             args: vec![arg],
         },
         Ty::UNIT,

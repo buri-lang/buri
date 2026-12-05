@@ -191,7 +191,7 @@ impl<'a> Folder<'a> {
                     _ => Some(Value::Float(*v)),
                 }
             }
-            ExprKind::Str(s) => Some(Value::Str(s.clone())),
+            ExprKind::Str(s) => Some(Value::Str(s.to_string())),
             ExprKind::Char(c) => Some(Value::Char(*c)),
             ExprKind::Bool(b) => Some(Value::Bool(*b)),
             ExprKind::Unit => Some(Value::Unit),
@@ -479,7 +479,7 @@ fn matches_pattern(p: &typed::Pattern, v: &Value, env: &mut Env) -> bool {
             .and_then(|m| if *neg { m.checked_neg() } else { Some(m) })
             .is_some_and(|m| m == *n),
         (PatKind::Float(f), Value::Float(g)) => f == g,
-        (PatKind::Str(s), Value::Str(t)) => s == t,
+        (PatKind::Str(s), Value::Str(t)) => s.as_str() == t,
         (PatKind::Char(c), Value::Char(d)) => c == d,
         (PatKind::Bool(b), Value::Bool(c)) => b == c,
         (PatKind::Unit, Value::Unit) => true,

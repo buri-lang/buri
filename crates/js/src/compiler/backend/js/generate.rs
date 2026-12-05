@@ -2063,7 +2063,7 @@ impl<'a> Gen<'a> {
             PatKind::Str(s) => Some(Expr::bin(
                 BinOp::StrictEq,
                 subject.clone(),
-                Expr::Str(s.clone()),
+                Expr::Str(s.to_string()),
             )),
             PatKind::Char(c) => Some(Expr::bin(
                 BinOp::StrictEq,
@@ -2482,7 +2482,7 @@ impl<'a> Gen<'a> {
                     _ => Expr::Num(*v),
                 }
             }
-            ExprKind::Str(s) => Expr::Str(s.clone()),
+            ExprKind::Str(s) => Expr::Str(s.to_string()),
             ExprKind::Char(c) => Expr::Str(c.to_string()),
             ExprKind::Bool(b) => Expr::Bool(*b),
             ExprKind::Unit => Expr::Num(0.0),
@@ -2840,7 +2840,7 @@ impl<'a> Gen<'a> {
                 let mut items = Vec::new();
                 for p in parts {
                     match p {
-                        typed::TemplatePart::Text(t) => items.push(Expr::Str(t.clone())),
+                        typed::TemplatePart::Text(t) => items.push(Expr::Str(t.to_string())),
                         typed::TemplatePart::Hole(h)
                         | typed::TemplatePart::Shown { value: h, .. } => {
                             let v = self.expr(h, out);

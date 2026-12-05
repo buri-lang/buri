@@ -66,12 +66,19 @@ pub struct Body {
     pub bounds_written: Vec<Vec<Span>>,
 }
 
+/// A node of a checked or monomorphized body.
+///
+/// Its text is interned (`Name`) and its type-argument lists past 56 bytes
+/// of payload are boxed slices, so copying a body allocates no string and
+/// every node is 88 bytes.
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub ty: Ty,
     pub span: Span,
 }
+
+const _: () = assert!(std::mem::size_of::<Expr>() == 88);
 
 impl Expr {
     pub fn new(kind: ExprKind, ty: Ty, span: Span) -> Expr {
@@ -127,7 +134,7 @@ pub struct Arm {
 /// call by then, so no hole is left that needs a `show` the backend can't see.
 #[derive(Clone, Debug)]
 pub enum TemplatePart {
-    Text(String),
+    Text(Name),
     Hole(Expr),
     Shown { prim: Prim, value: Expr },
 }
@@ -192,7 +199,7 @@ pub enum ExprKind {
     /// The literal's value, already checked to be representable in `ty`.
     Int(Magnitude, bool),
     Float(f64),
-    Str(String),
+    Str(Name),
     Char(char),
     Bool(bool),
     Unit,
@@ -228,7 +235,7 @@ pub enum ExprKind {
         method: MethodId,
         /// The type the method is being called on.
         recv: Ty,
-        targs: Vec<Ty>,
+        targs: Box<[Ty]>,
         args: Vec<Expr>,
     },
 
@@ -400,8 +407,8 @@ pub enum ExprKind {
     /// An operation the runtime supplies. Only the embedded standard library
     /// produces these.
     Intrinsic {
-        name: String,
-        targs: Vec<Ty>,
+        name: Name,
+        targs: Box<[Ty]>,
         args: Vec<Expr>,
     },
 
@@ -461,7 +468,7 @@ pub enum PatKind {
         prim: Prim,
         value: NumberLit,
     },
-    Str(String),
+    Str(Name),
     Char(char),
     Bool(bool),
     Unit,

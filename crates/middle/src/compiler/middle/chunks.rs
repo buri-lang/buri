@@ -95,8 +95,8 @@ pub fn run(program: &mut Program, split: bool) {
             };
             let arg = take_arg(e);
             e.kind = ExprKind::Intrinsic {
-                name: intrinsic_keys::lazy_chunk_key(root.index()),
-                targs: Vec::new(),
+                name: intrinsic_keys::lazy_chunk_key(root.index()).into(),
+                targs: Box::default(),
                 args: vec![arg],
             };
         });
@@ -117,7 +117,7 @@ pub fn run(program: &mut Program, split: bool) {
                 return;
             };
             match split_roots.iter().position(|r| r.index() == root) {
-                Some(n) => *name = intrinsic_keys::lazy_chunk_key(n),
+                Some(n) => *name = intrinsic_keys::lazy_chunk_key(n).into(),
                 // Nothing to move: the artifact reaches this function anyway.
                 None => {
                     let arg = take_arg(e);
@@ -309,7 +309,7 @@ mod tests {
 
     fn chunk_name(e: &Expr) -> Option<String> {
         match &e.kind {
-            ExprKind::Intrinsic { name, .. } => Some(name.clone()),
+            ExprKind::Intrinsic { name, .. } => Some(name.to_string()),
             _ => None,
         }
     }

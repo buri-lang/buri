@@ -70,6 +70,7 @@
 
 use crate::compiler::modules::Loaded;
 use crate::compiler::semantics::consteval::{bound, Env, Folder, Value};
+use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::resolve::{own_fn, own_type, BodyMap, ConstMap, Scopes, Walked};
 use crate::compiler::semantics::typed::{self, ExprKind, Magnitude};
 use crate::compiler::semantics::types::{
@@ -1706,8 +1707,8 @@ impl<'a> Extractor<'a> {
             .map(|(name, class)| {
                 typed::Expr::new(
                     ExprKind::Tuple(vec![
-                        typed::Expr::new(ExprKind::Str(name), text, span),
-                        typed::Expr::new(ExprKind::Str(class), text, span),
+                        typed::Expr::new(ExprKind::Str(Name::new(&name)), text, span),
+                        typed::Expr::new(ExprKind::Str(Name::new(&class)), text, span),
                     ]),
                     pair,
                     span,
@@ -1879,7 +1880,7 @@ impl<'a> Extractor<'a> {
                             int,
                             span,
                         ),
-                        typed::Expr::new(ExprKind::Str(a.class.clone()), text, span),
+                        typed::Expr::new(ExprKind::Str(Name::new(&a.class)), text, span),
                     ]),
                     pair,
                     span,
@@ -4890,7 +4891,7 @@ fn collect(variant: usize, args: &[typed::Expr], out: &mut Reached) {
                         [_, typed::Expr {
                             kind: ExprKind::Str(class),
                             ..
-                        }] => Some(class.clone()),
+                        }] => Some(class.to_string()),
                         _ => None,
                     },
                     _ => None,

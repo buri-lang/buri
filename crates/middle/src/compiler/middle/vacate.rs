@@ -444,7 +444,7 @@ impl Find<'_> {
                 elems: Vec::new(),
             },
             TyKind::Con(id, args) => match self.shapes.cons.get(id.index())? {
-                ConShape::Prim(Prim::Str) => ExprKind::Str(String::new()),
+                ConShape::Prim(Prim::Str) => ExprKind::Str(Name::new("")),
                 // A struct holds itself only through a list or an enum, so
                 // this ends.
                 ConShape::Struct(declared) => ExprKind::StructUpdate {
