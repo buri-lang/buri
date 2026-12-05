@@ -246,8 +246,9 @@ one's conditions count in the total. Conditions are every decision's, not only
 `&&`/`||` chains. The baseline was reset when `if`, `match`, `?`, aborts,
 derived code and built-ins joined it, so it's a different measure from
 before. A larger share
-anywhere is a rise: on main, CI's `stdlib-coverage` job commits the new baseline
-itself, as the compiler's coverage job does, and elsewhere it prints the commit.
+anywhere is a rise. CI's `stdlib-coverage` job uploads what it measured as
+`stdlib-coverage-baseline`, and the next landing commits the rise in its own
+pull request, as it does the compiler's.
 The counts don't depend on the host: a Mac measures what CI's x86_64 Linux
 does, so the gate compares on any machine.
 
@@ -265,7 +266,9 @@ nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --against-ci  #
 `--against-ci` runs this host's shard, merges it with the other platforms'
 shards from the newest green CI run on main, and gates as CI's `coverage` job
 does. `--run=<id>` picks another run. The shards download once, into
-`target/coverage/ci/<id>`.
+`target/coverage/ci/<id>`. Main's runs skip every job for a tree that passed
+in its `land/*` pull request, so the newest shards are that pull request
+run's: pass its id as `--run`.
 
 Those shards measured the green run's commit, so:
 
@@ -374,7 +377,7 @@ ways too.
 `coverage/compiler-branches.txt` names the platforms it merges on its `hosts`
 line, and a run is held to the baseline over those platforms alone. A
 baseline from before the merge names one `host`, so the first merged run
-compares x86_64 Linux's own numbers against it. On main the ratchet then
+compares x86_64 Linux's own numbers against it. The ratchet then
 writes the merged baseline, unless its total or an area is lower: the ratchet
 never lowers either. A run missing a platform the baseline has fails in CI, and
 the ratchet never takes it. Per-file counts only warn, so the ratchet takes

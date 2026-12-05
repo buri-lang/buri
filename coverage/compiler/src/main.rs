@@ -157,7 +157,7 @@ fn check(root: &Path, shards: &BTreeMap<String, Measured>, ci: bool) -> bool {
         let alone = list(&baseline.hosts);
         println!(
             "\nThe baseline is {alone}'s alone, so this run's {alone} alone was compared with it. \
-             On main, CI then replaces it with this run's merged numbers."
+             The next landing replaces it with this run's merged numbers."
         );
         let only = shards
             .iter()
@@ -1271,7 +1271,7 @@ fn compare(baseline: &Baseline, now: &Baseline) -> Verdict {
         ));
     } else if let Some((_, rose)) = ratchet(baseline, now) {
         report.push_str(&format!(
-            "\nBranch coverage rose: {}. On main, CI raises the baseline to this run's numbers itself.\n",
+            "\nBranch coverage rose: {}. The next landing raises the baseline to this run's numbers.\n",
             rose.join(", ")
         ));
     }
@@ -1422,7 +1422,7 @@ mod tests {
         assert!(
             verdict
                 .report
-                .contains("rose: the total, crates/syntax. On main"),
+                .contains("rose: the total, crates/syntax. The next landing"),
             "{}",
             verdict.report
         );

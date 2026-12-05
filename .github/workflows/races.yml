@@ -36,7 +36,46 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
+  # **A tree that already passed isn't checked again.** Main moves only by
+  # fast-forwarding to the head of a `land/*` pull request once this workflow
+  # passed on it, so a push to main is usually a tree a pull request run
+  # already passed. Then every other job is skipped and the run is still
+  # green, which is what the nightly reads. A push of any other tree, or a
+  # failed lookup, runs every job. A pull request run never skips.
+  #
+  # A pull request run checks out the merge of its head into main. That
+  # merge's tree is the head's own whenever the head contains main, and a
+  # landing fast-forwards main only when main didn't move during the run.
+  tested:
+    name: tree already passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          skip=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$TREE" ]; then
+            file=${GITHUB_WORKFLOW_REF%@*}
+            file=${file##*/}
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$file/runs?event=pull_request&status=success&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .html_url][0] // empty") || run=""
+            if [ -n "$run" ]; then
+              skip=true
+              echo "Tree $TREE already passed every job in $run, so this run skips them." | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   races:
+    needs: tested
+    if: needs.tested.outputs.skip != 'true'
     name: races (${{ matrix.shard }})
     strategy:
       fail-fast: false

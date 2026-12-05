@@ -1129,13 +1129,53 @@ fn a_valgrind_error_fails_its_job() {
             report.contains(&format!("valgrind report \"{dir}\"")),
             "{file}'s `Report` does not run `valgrind report \"{dir}\"`:\n{report}"
         );
+        // `tested` runs before the others and reads no artifact.
         assert_eq!(
-            jobs.len(),
+            jobs.keys().filter(|name| *name != "tested").count(),
             if file == "memcheck.yml" { 2 } else { 1 },
             "{file}'s jobs are {:?}; a job after the runs that reads their artifacts is how \
              issues used to be filed",
             jobs.keys().collect::<Vec<_>>()
         );
+    }
+}
+
+/// **A push to main of a tree a pull request already passed checks nothing again.**
+///
+/// Main moves only by fast-forwarding to a `land/*` pull request that passed,
+/// so in `ci.yml`, `memcheck.yml` and `races.yml` every job waits for
+/// `tested` and is skipped when it found that tree's passing run. A job that
+/// waits for another is skipped with it. A new job without either would run
+/// the whole check again on every landing.
+#[test]
+fn every_job_is_skipped_for_a_tree_that_already_passed() {
+    let guard = "    needs: tested\n    if: needs.tested.outputs.skip != 'true'\n";
+    for file in ["ci.yml", "memcheck.yml", "races.yml"] {
+        let text =
+            std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
+        let jobs = jobs(&text);
+        let tested = jobs
+            .get("tested")
+            .unwrap_or_else(|| panic!("{file} has no `tested` job"));
+        assert!(
+            tested.contains("event=pull_request&status=success")
+                && tested.contains("head_commit.tree_id"),
+            "{file}'s `tested` job no longer looks for a passing pull request run of the tree:\n\
+             {tested}"
+        );
+        for (name, body) in &jobs {
+            if name == "tested" {
+                continue;
+            }
+            let waits = body
+                .lines()
+                .any(|l| l.starts_with("    needs: ") && !l.contains("tested"));
+            assert!(
+                body.contains(guard) || waits,
+                "{file}'s `{name}` job runs on every push to main even when its tree already \
+                 passed. Add, under its key:\n{guard}"
+            );
+        }
     }
 }
 

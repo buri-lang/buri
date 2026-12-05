@@ -602,7 +602,7 @@ fn compare(baseline: &Baseline, now: &Baseline) -> Verdict {
         ));
     } else if rises(baseline, now) {
         report.push_str(
-            "\nMC/DC rose. On main, CI raises the baseline to this run's numbers itself.\n",
+            "\nMC/DC rose. The next landing raises the baseline to this run's numbers.\n",
         );
     }
     Verdict { report, failed }
