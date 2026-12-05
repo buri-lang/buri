@@ -363,3 +363,119 @@ fn a_runtime_answer_is_written_through_its_slot_address() {
 
 /// See [`a_runtime_answer_is_written_through_its_slot_address`].
 const TEXT_BOUND_TENTHS: u64 = 1924;
+
+/// **A step that reads fields of its element answers as it did**: `buri
+/// test` on every backend. The copy-and-patch backend loads a field read
+/// straight from the element where few enough words are read, not copying
+/// the whole element out first. Here: one `Int` of a record holding text, two
+/// of a record of eight, text and a pair of a record wider than that, a
+/// `Bool` narrower than a word, alone or beside an `Int`, in a `filter`, a
+/// `map`, a `mapCtx` whose call keeps the index out of a register, a `fold`
+/// and a `count`.
+#[test]
+fn a_step_that_reads_fields_of_its_element_answers_as_it_did() {
+    let test = r#"
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Named { x: Int, name: Str }
+struct Eight { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int }
+struct Pair { l: Int, r: Int }
+struct Wide { s: Str, t: Str, n: Int, p: Pair, on: Bool }
+struct Flag { n: Int, on: Bool }
+
+test "element fields" {
+    let ctx = context { Allocator: alloc() };
+    let xs = list.range(ctx, 0, 7);
+    let named = xs.mapCtx(ctx, fn(c, i) => Named { x: i * 5, name: str.fromInt(c, i) });
+    let eights = xs.map(ctx, fn(i) => Eight { a: i, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 6 - i * 2 });
+    let wides = xs.mapCtx(ctx, fn(c, i) => Wide {
+        s: str.fromInt(c, i * 11), t: "t", n: i, p: Pair { l: i, r: 10 - i }, on: i % 2 == 0,
+    });
+    let kept = named.filter(ctx, fn(n) => n.x % 3 != 0);
+    assert.equal(kept.length(), 4);
+    assert.equal(kept.mapCtx(ctx, fn(c, n) => n.name.concat(c, ".")).join(ctx, ""), "1.2.4.5.");
+    assert.equal(named.map(ctx, fn(n) => n.x * 2 + 1).get(6).withDefault(-1), 61);
+    assert.equal(named.mapCtx(ctx, fn(c, n) => str.fromInt(c, n.x)).join(ctx, ","), "0,5,10,15,20,25,30");
+    assert.equal(named.fold(fn(acc, n) => acc + n.x, 0), 105);
+    assert.equal(eights.filter(ctx, fn(e) => e.a < e.h).length(), 2);
+    assert.equal(eights.count(fn(e) => e.a + e.h == 6 - e.a), 7);
+    assert.equal(wides.filter(ctx, fn(w) => w.s.length() > 1).length(), 6);
+    assert.equal(wides.map(ctx, fn(w) => w.p.l * w.p.r).get(3).withDefault(-1), 21);
+    assert.equal(wides.filter(ctx, fn(w) => w.on).length(), 4);
+    assert.equal(wides.fold(fn(acc, w) => acc + w.n, 0), 21);
+    let flags = xs.map(ctx, fn(i) => Flag { n: i, on: i % 3 == 0 });
+    assert.equal(flags.filter(ctx, fn(f) => f.on).length(), 3);
+    assert.equal(flags.count(fn(f) => f.on), 3);
+}
+"#;
+    crate::odd_sizes::passes("list-steps-fields", test, 1);
+}
+
+/// `main` takes a count `n` and filters 64 records, each an `Int` and a text,
+/// by the `Int`, `n` times, then prints how many the last filter kept.
+const FILTERS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct Named { x: Int, name: Str }
+
+fn rounds<C: Allocator>(ctx: C, ns: [Named], i: Int, n: Int, last: [Named]): [Named] {
+  if (i >= n) { last } else { rounds(ctx, ns, i + 1, n, ns.filter(ctx, fn(p) => p.x % 3 != 0)) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let ns = list.range(ctx, 0, 64).mapCtx(ctx, fn(c, i) => Named { x: i, name: str.fromInt(c, i) });
+  io.println(ctx, "${rounds(ctx, ns, 0, n, []).length()}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`FILTERS`] prints after `n` rounds: the 42 of 0 to 63 that 3 does
+/// not divide.
+fn kept_after(n: u64) -> String {
+    format!("{}\n", if n == 0 { 0 } else { 42 })
+}
+
+/// The two counts of rounds [`FILTERS`] takes: 300 thousand rounds apart,
+/// which is 19.2 million elements between the two runs.
+const FILTER_ROUNDS: (u64, u64) = (100_000, 400_000);
+
+/// **A filter reads the field it tests where it is in the element.** The
+/// copy-and-patch backend copied each record out of the list before reading
+/// its `Int`; now it loads the `Int` through the element's address, which a
+/// stride of a power of two makes one shifted add. In instructions an element
+/// on macOS copy-and-patch: 39.0 before, 36.0 now, the same to a tenth in two
+/// runs each. The bound is 37.5, halfway: 29 million instructions from each,
+/// where the runs differ by under two million.
+#[test]
+fn a_filter_reads_the_field_it_tests_in_place() {
+    let (fewer, more) = FILTER_ROUNDS;
+    let elements = (more - fewer) * 64;
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("list-steps-filter", FILTERS);
+        let n = steps_cost(backend, &binary, FILTER_ROUNDS, kept_after);
+        // In tenths of an instruction an element.
+        let tenths = n.map(|n| n * 10 / elements);
+        eprintln!("{backend}: {tenths:?} tenths of an instruction an element");
+        if backend == "stencil" {
+            if let Some(tenths) = tenths {
+                assert!(
+                    tenths < FILTER_BOUND_TENTHS,
+                    "{backend}: {tenths} tenths of an instruction an element"
+                );
+            }
+        }
+    }
+}
+
+/// See [`a_filter_reads_the_field_it_tests_in_place`].
+const FILTER_BOUND_TENTHS: u64 = 375;

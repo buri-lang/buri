@@ -619,6 +619,9 @@ struct Bufs {
     block_uses: ir::PerValue<BlockUses>,
     /// [`Jit::mark_calls`]'s flags per instruction, in block order.
     calls: Vec<u8>,
+    /// [`Jit::mark_calls`]'s `GetField`s that read their element where it
+    /// is (`Jit::fields_in_place`), by block and place, in block order.
+    in_place: Vec<(ir::BlockId, usize)>,
     imm: ir::PerValue<u32>,
     /// [`Jit::layout`]'s visited marks, which are also each block's count
     /// of incoming edges; [`Fn2::npred`] between the layout and the emitter.
@@ -1883,13 +1886,14 @@ impl<'a> Jit<'a> {
                 let mut order = self.layout(code);
                 std::mem::swap(&mut st.npred, &mut self.bufs.seen);
                 st.carry = None;
+                // Before `slots`, whose `forward_fields` reads `Bufs::in_place`.
+                self.mark_calls(prog, code, &st.uses);
                 st.scratch = self.slots(prog, code, frame, &st.uses, &opnd, &order, &mut st.slot);
                 std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
                 st.reg = code.per_value_in(&mut st.reg, None);
                 st.wt = code.per_value_in(&mut st.wt, true);
                 st.cross = code.per_value_in(&mut st.cross, 0);
                 st.region = code.per_block_in(&mut st.region, 0);
-                self.mark_calls(prog, code, &st.uses);
                 self.promote(
                     code,
                     &opnd,
@@ -1941,19 +1945,34 @@ impl<'a> Jit<'a> {
                     // `Plan::skip` is built with one flag per instruction of
                     // this block, so the zip drops nothing.
                     // A record built into an element stores it as well, so
-                    // the `ArraySet` after it is passed over.
-                    let mut stored = false;
+                    // the `ArraySet` after it is passed over, and an element
+                    // whose fields are read where they are makes those reads.
+                    let mut pass = 0;
                     for (k, (inst, skip)) in block.insts.iter().zip(plan.skip.iter()).enumerate() {
-                        if *skip || std::mem::take(&mut stored) {
+                        if *skip {
+                            continue;
+                        }
+                        if pass > 0 {
+                            pass -= 1;
                             continue;
                         }
                         #[cfg(debug_assertions)]
                         {
                             self.may_call = self.calls_out(prog, code, inst);
                         }
-                        stored = maybe_element_record(&block.insts, k)
-                            && self.make_into(prog, code, &st, block, k);
-                        if !stored {
+                        pass = match inst {
+                            ir::Inst::MakeStruct { .. }
+                                if maybe_element_record(&block.insts, k) =>
+                            {
+                                usize::from(self.make_into(prog, code, &st, block, k))
+                            }
+                            ir::Inst::ArrayGet { .. } => match element_get(&block.insts, k) {
+                                Some(g) => self.fields_in_place(prog, code, &st, block, (k, g)),
+                                None => 0,
+                            },
+                            _ => 0,
+                        };
+                        if pass == 0 {
                             self.inst(prog, code, &mut st, inst);
                         }
                         #[cfg(debug_assertions)]
@@ -3073,6 +3092,11 @@ impl<'a> Jit<'a> {
                 if w == 0 || !w.is_multiple_of(8) || !alone(*dest) {
                     continue;
                 }
+                // A field read where it is in its element
+                // (`Jit::fields_in_place`) has no copy in the frame to read.
+                if self.bufs.in_place.contains(&(bid, j)) {
+                    continue;
+                }
                 // Where the part sits in its aggregate, and whether
                 // `middle::layout` put it behind a pointer there.
                 let (off, boxed) = match i {
@@ -3859,25 +3883,39 @@ impl<'a> Jit<'a> {
     /// zero-register stencil is copied for an instruction this leaves out.
     ///
     /// [`TAKES_R2`] marks a record built into an element, which takes `r2`
-    /// for the element's address (`Jit::make_into`): a barrier to the local
-    /// allocator alone.
+    /// for the element's address (`Jit::make_into`), and an element whose
+    /// fields are read where they are (`Jit::fields_in_place`): a barrier to
+    /// the local allocator alone. The reads of such an element go into
+    /// [`Bufs::in_place`].
     fn mark_calls(&mut self, prog: &ir::Program, code: &ir::Code, total: &ir::PerValue<u32>) {
         let mut calls = std::mem::take(&mut self.bufs.calls);
         calls.clear();
-        for (_, block) in code.iter() {
-            for (k, i) in block.insts.iter().enumerate() {
-                let mut f = u8::from(self.calls_out(prog, code, i));
-                if maybe_element_record(&block.insts, k)
-                    && self
-                        .element_record(prog, code, &block.insts, k, total)
-                        .is_some()
-                {
-                    f |= TAKES_R2;
-                }
-                calls.push(f);
-            }
+        let mut in_place = std::mem::take(&mut self.bufs.in_place);
+        in_place.clear();
+        for (b, block) in code.iter() {
+            let insts = &block.insts;
+            calls.extend(insts.iter().enumerate().map(|(k, i)| {
+                let takes_r2 = match i {
+                    ir::Inst::MakeStruct { .. } => {
+                        maybe_element_record(insts, k)
+                            && self.element_record(prog, code, insts, k, total).is_some()
+                    }
+                    ir::Inst::ArrayGet { .. } => match element_get(insts, k)
+                        .and_then(|g| self.element_fields(prog, code, insts, (k, g), total))
+                    {
+                        Some(n) => {
+                            in_place.extend((k + 1..=k + n).map(|j| (b, j)));
+                            true
+                        }
+                        None => false,
+                    },
+                    _ => false,
+                };
+                u8::from(self.calls_out(prog, code, i)) | (TAKES_R2 * u8::from(takes_r2))
+            }));
         }
         self.bufs.calls = calls;
+        self.bufs.in_place = in_place;
     }
 
     /// Whether `i`'s code calls a function on some path: the runtime, a
@@ -3938,6 +3976,7 @@ impl<'a> Jit<'a> {
         // the block it describes, so moving to the next block resets nothing.
         let mut uses = code.per_value_in(&mut self.bufs.block_uses, BlockUses::default());
         let calls = std::mem::take(&mut self.bufs.calls);
+        let in_place = std::mem::take(&mut self.bufs.in_place);
         let taken = std::mem::take(&mut self.bufs.loops.taken);
         let mut at = 0;
         // The registers cross-block promotion took are not the local
@@ -4028,6 +4067,13 @@ impl<'a> Jit<'a> {
                     ir::Inst::ArrayGet { dest, .. } if code.ty_of(*dest) == ir::Type::I64 => {
                         (false, *dest)
                     }
+                    // The last read of an element's fields where they are
+                    // (`Jit::fields_in_place`): no later one needs `r2`.
+                    ir::Inst::GetField { dest, .. }
+                        if in_place.contains(&(bi, k)) && !in_place.contains(&(bi, k + 1)) =>
+                    {
+                        (false, *dest)
+                    }
                     _ => continue,
                 };
                 if out.get(dest).is_some() {
@@ -4074,6 +4120,7 @@ impl<'a> Jit<'a> {
         }
         self.bufs.block_uses = uses;
         self.bufs.calls = calls;
+        self.bufs.in_place = in_place;
         self.bufs.loops.taken = taken;
     }
 
@@ -5364,6 +5411,54 @@ fn maybe_element_record(insts: &[ir::Inst], k: usize) -> bool {
             Some(ir::Inst::ArraySet { .. })
         )
     )
+}
+
+/// An `ArrayGet` a `GetField` follows, which is the shape
+/// [`Jit::element_fields`] asks the rest about.
+#[derive(Clone, Copy)]
+pub(crate) struct ElementGet {
+    pub(crate) dest: ir::ValueId,
+    pub(crate) array: ir::ValueId,
+    pub(crate) index: ir::ValueId,
+    pub(crate) list: ir::ListTy,
+}
+
+/// The instruction at `k`, if it is an [`ElementGet`].
+#[inline]
+fn element_get(insts: &[ir::Inst], k: usize) -> Option<ElementGet> {
+    match (insts.get(k), insts.get(k + 1)) {
+        (
+            Some(&ir::Inst::ArrayGet {
+                dest,
+                array,
+                ty,
+                index,
+            }),
+            Some(ir::Inst::GetField { .. }),
+        ) => Some(ElementGet {
+            dest,
+            array,
+            index,
+            list: ty,
+        }),
+        _ => None,
+    }
+}
+
+/// A `GetField`'s result, record type and field.
+pub(crate) fn field_read(
+    i: &ir::Inst,
+) -> Option<(
+    ir::ValueId,
+    ir::RecTy,
+    crate::compiler::semantics::types::FieldId,
+)> {
+    match *i {
+        ir::Inst::GetField {
+            dest, ty, field, ..
+        } => Some((dest, ty, field)),
+        _ => None,
+    }
 }
 
 /// [`Jit::mark_calls`]'s flag for an instruction that calls.

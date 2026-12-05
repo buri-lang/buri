@@ -38,8 +38,8 @@ enum RSrc {
 }
 use super::glue::Helper;
 use super::jit::{
-    copyless_test, dropped, forward, hop, Bind, Carry, CopySite, Fn2, Jit, Label, Plan, Sym, RET,
-    SCRATCH_WORDS, V,
+    copyless_test, dropped, field_read, forward, hop, Bind, Carry, CopySite, ElementGet, Fn2, Jit,
+    Label, Plan, Sym, RET, SCRATCH_WORDS, V,
 };
 use super::route;
 use super::rtcall::{source_ty, Src, EQUAL, GREATER, LESS, STR_LEN, STR_PTR};
@@ -782,6 +782,91 @@ impl<'a> Jit<'a> {
         }
     }
 
+    /// The `ArrayGet` `get`, at `k`, of a record every read of which is a
+    /// `GetField` of an `Int` right after it: how many such reads follow.
+    /// Each read where it is costs a load and a store, and the copy of the
+    /// record about an `ldp` and `stp` pair every four words, so there are no
+    /// more reads than that. `middle::layout` never puts an `Int` field
+    /// behind a pointer.
+    pub(crate) fn element_fields(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        insts: &[Inst],
+        (k, get): (usize, ElementGet),
+        uses: &ir::PerValue<u32>,
+    ) -> Option<usize> {
+        let n = *uses.get(get.dest) as usize;
+        let ints = insts.get(k + 1..k + 1 + n)?.iter().all(|i| {
+            matches!(i, Inst::GetField { dest, agg, .. }
+                if *agg == get.dest && code.ty_of(*dest) == ir::Type::I64)
+        });
+        let size = self.list_elem(prog, get.list).0;
+        (ints && n <= (size as usize / 8).div_ceil(4)).then_some(n)
+    }
+
+    /// The fields the `GetField`s after the `ArrayGet` at `k` read
+    /// ([`Jit::element_fields`]), each loaded from the element where it is:
+    /// `eaddr` puts the element's address in `r2`, which `regalloc` keeps
+    /// free there, and each `Int` is loaded through it, where a frame temp
+    /// and a copy of the whole record were. Answers how many reads it made,
+    /// so they are passed over, or zero where it made none.
+    pub(crate) fn fields_in_place(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        st: &Fn2,
+        block: &ir::Block,
+        (k, get): (usize, ElementGet),
+    ) -> usize {
+        let Some(n) = self.element_fields(prog, code, &block.insts, (k, get), &st.uses) else {
+            return 0;
+        };
+        let stride = self.list_elem(prog, get.list).0;
+        self.eaddr(st, get.array, get.index, stride);
+        let reads = block
+            .insts
+            .iter()
+            .skip(k + 1)
+            .take(n)
+            .filter_map(field_read);
+        for (dest, ty, field) in reads {
+            let off = self
+                .layout_id_shared(prog, ty.id())
+                .fields
+                .get(field)
+                .bytes();
+            // Only the last read may be in a register (`regalloc`).
+            self.emit(
+                &key!["rget/8/", st.home(dest).tag()],
+                &[
+                    Lit::D.of(u64::from(st.at(dest))),
+                    Lit::N.of(u64::from(off)),
+                    Jump::Cont.to(V::Fall),
+                ],
+            );
+        }
+        n
+    }
+
+    /// `r2` takes the address of `array`'s element at `index`, whose stride
+    /// `eaddr` bakes in where it has a stencil for it.
+    fn eaddr(&mut self, st: &Fn2, array: ir::ValueId, index: ir::ValueId, stride: u32) {
+        let b = st.loc(index).tag();
+        let binds = [
+            Lit::A.of(u64::from(st.at(array))),
+            Lit::B.of(u64::from(st.at(index))),
+            Lit::N.of(u64::from(stride)),
+            Jump::Cont.to(V::Fall),
+        ];
+        // `sources.rs` has one for each power of two from 8 to 64.
+        if stride.is_power_of_two() && (8..=64).contains(&stride) {
+            self.emit(&key!["eaddr/", b, "/", stride], &binds);
+        } else {
+            self.emit(&key!["eaddr/", b], &binds);
+        }
+    }
+
     /// The `MakeStruct` at `k`, where the `ArraySet` after it stores the
     /// record, no field is made here for it alone, and every field is whole
     /// frame words, not boxed:
@@ -863,15 +948,7 @@ impl<'a> Jit<'a> {
             return false;
         };
         let stride = self.list_elem(prog, list).0;
-        self.emit(
-            &key!["eaddr/", st.loc(index).tag()],
-            &[
-                Lit::A.of(u64::from(st.at(array))),
-                Lit::B.of(u64::from(st.at(index))),
-                Lit::N.of(u64::from(stride)),
-                Jump::Cont.to(V::Fall),
-            ],
-        );
+        self.eaddr(st, array, index, stride);
         let l = self.layout_id_shared(prog, ty.id());
         for (f, at) in fields.iter().zip(l.fields.iter()) {
             let w = self.width_of(prog, code.ty_of(*f));

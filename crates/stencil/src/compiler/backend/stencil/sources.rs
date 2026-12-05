@@ -840,7 +840,9 @@ fn moves(o: &mut Out) {
     }
     // A record built straight into its element (`Jit::make_into`): `r2` takes
     // the element's address, the stride a hole, and each word of a field is
-    // stored through it at the field's offset.
+    // stored through it at the field's offset. A stride that is a power of
+    // two is baked in, so the address is one shifted add, not a move of the
+    // stride and a multiply.
     for b in dsts_for() {
         o.push(
             &format!("eaddr/{}", b.tag()),
@@ -849,11 +851,32 @@ fn moves(o: &mut Out) {
                 read(U64, b, "B")
             ),
         );
+        // `Jit::eaddr` asks for these.
+        for n in [8, 16, 32, 64] {
+            o.push(
+                &format!("eaddr/{}/{n}", b.tag()),
+                format!(
+                    "void $NAME(ARGS) {{ r2 = AT(uint64_t, _JIT_A) + {} * {n}; TAIL; }}",
+                    read(U64, b, "B")
+                ),
+            );
+        }
     }
     o.push(
         "rput/8",
         "void $NAME(ARGS) { *(uint64_t *)(r2 + OFF(_JIT_N)) = AT(uint64_t, _JIT_A); TAIL; }".into(),
     );
+    // A field read where it is in its element (`Jit::fields_in_place`), each
+    // word loaded through the address `eaddr` left in `r2`.
+    for d in dsts_for() {
+        let Ok(load) = write(U64, d, "*(const uint64_t *)(r2 + OFF(_JIT_N))") else {
+            continue;
+        };
+        o.push(
+            &format!("rget/8/{}", d.tag()),
+            format!("void $NAME(ARGS) {{ {load} TAIL; }}"),
+        );
+    }
     // Any other width: the size is a hole, copied by `copy_n`.
     o.push(
         "eload/n",
