@@ -4,10 +4,11 @@
 
 use crate::collection_costs::steps_cost;
 
-/// `main` takes a count of lookups. It fills a map with the keys `key-0` to
-/// `key-999`, each to its own number, and then looks up `key-(i % 1400)` for
-/// each `i` below the count, adding what it finds, or one where the key is
-/// missing.
+/// `main` takes a count of steps. It fills a map with the keys `key-0` to
+/// `key-999`, each to its own number. Each step `i` below the count builds the
+/// text `key-(i % 1400)` and looks it up four times, adding what it finds, or
+/// one where the key is missing. Four lookups to each key built make the
+/// lookups most of what a step costs.
 const LOOKUPS: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -25,7 +26,9 @@ fn look<C: Allocator>(ctx: C, m: Map<Str, Int>, i: Int, end: Int, acc: Int): Int
   if (i == end) {
     acc
   } else {
-    let v = m.get(str.format(ctx, "key-${i % 1400}")).withDefault(1);
+    let k = str.format(ctx, "key-${i % 1400}");
+    let v = m.get(k).withDefault(1) + m.get(k).withDefault(1) + m.get(k).withDefault(1)
+      + m.get(k).withDefault(1);
     look(ctx, m, i + 1, end, (acc + v) % 1000000007)
   }
 }
@@ -38,18 +41,18 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// What `main` prints for `n` lookups, worked out here.
+/// What `main` prints for `n` steps, worked out here.
 fn total(n: u64) -> String {
     let sum = (0..n).fold(0u64, |acc, i| {
         let k = i % 1400;
-        let v = if k < 1000 { k * 3 } else { 1 };
+        let v = 4 * if k < 1000 { k * 3 } else { 1 };
         (acc + v) % 1_000_000_007
     });
     format!("{sum}\n")
 }
 
-/// **A map keyed by text finds what was put in it.** Every count of lookups
-/// up to 30, and one past every key and every miss, under the heap check, so
+/// **A map keyed by text finds what was put in it.** Every count of steps up
+/// to 30, and one past every key and every miss, under the heap check, so
 /// every key is released once.
 #[test]
 fn a_text_keyed_map_finds_what_was_put_in() {
@@ -65,14 +68,18 @@ fn a_text_keyed_map_finds_what_was_put_in() {
     }
 }
 
-/// The two counts of lookups [`LOOKUP_BOUND`] is measured between.
-const STEPS: (u64, u64) = (1_000, 41_000);
+/// The two counts of steps [`STEP_BOUND`] is measured between: 400,000 steps
+/// of about 2,000 instructions, so the difference runs to 800 million, and the
+/// few hundred thousand a loaded machine adds to one run move it under 0.2%
+/// (`design/PERFORMANCE.md` §8).
+const STEPS: (u64, u64) = (1_000, 401_000);
 
-/// What a lookup costs on the copy-and-patch backend, in instructions. It
-/// measured 702.1 while a slot sixteen bytes wide fell wherever the slots
-/// before it left it, and 696.7 with each such slot at a multiple of sixteen.
-/// The bound sits midway, where runs differ by under 0.1.
-const LOOKUP_BOUND: f64 = 699.5;
+/// What a step costs on the copy-and-patch backend, in instructions. It
+/// measured 2,005.2 to 2,009.1 at load 15 to 33, and 2,028.8 to 2,029.2 with
+/// each slot sixteen bytes wide laid wherever the slots before it left it:
+/// about five and a half instructions a lookup. The bound sits midway, 8 above
+/// the highest reading, where loaded runs move by under 3.
+const STEP_BOUND: f64 = 2_017.5;
 
 /// **A lookup copies its text with one load and one store.** A frame slot
 /// sixteen bytes wide at an offset that is no multiple of sixteen is copied
@@ -86,10 +93,10 @@ fn a_lookup_copies_text_in_its_folded_form() {
         let binary = build("text-keyed-maps-steps", LOOKUPS);
         let n = steps_cost(backend, &binary, STEPS, total);
         let each = n.map(|n| n as f64 / (more - fewer) as f64);
-        eprintln!("{backend}: {each:?} instructions a lookup");
-        if backend == "stencil" && each.is_some_and(|e| e > LOOKUP_BOUND) {
+        eprintln!("{backend}: {each:?} instructions a step");
+        if backend == "stencil" && each.is_some_and(|e| e > STEP_BOUND) {
             failures.push(format!(
-                "{backend}: {each:?} instructions a lookup, over {LOOKUP_BOUND}"
+                "{backend}: {each:?} instructions a step, over {STEP_BOUND}"
             ));
         }
     }

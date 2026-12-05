@@ -134,17 +134,21 @@ fn a_list_releases_each_element_once_at_any_size_and_headroom() {
     }
 }
 
-/// The two counts of steps [`STEP_BOUND`] is measured between.
-const STEPS: (u64, u64) = (2_000, 1_002_000);
+/// The two counts of steps [`STEP_BOUND`] is measured between: four million
+/// steps, so the difference runs past a billion instructions, and the few
+/// hundred thousand a loaded machine adds to one run move it by under 0.1 a
+/// step (`design/PERFORMANCE.md` §8).
+const STEPS: (u64, u64) = (2_000, 4_002_000);
 
 /// What building and releasing a two-element `[Str]` costs on the
 /// copy-and-patch backend, in instructions a step. It measured 307.1 when the
 /// release divided and multiplied by the element size, 302.1 without, and
-/// 270.1 once the release kept its place and its end in registers rather
-/// than in a frame. The bound sits 1.5 above, where three runs differ by
-/// under 0.1, and a divide and a multiply in place of the subtraction would
-/// add at least two.
-const STEP_BOUND: f64 = 271.6;
+/// 270.0 to 270.2 at load 20 to 25 once the release kept its place and its end
+/// in registers rather than in a frame. Two instructions more in the release,
+/// what a divide and a multiply in place of the subtraction cost, measured
+/// 272.1. The bound sits midway, 0.9 from each, where loaded runs move by
+/// under 0.2.
+const STEP_BOUND: f64 = 271.1;
 
 /// **A list's release finds its end without a divide and walks it without a
 /// frame.** The release took the block's capacity, divided it by the element
