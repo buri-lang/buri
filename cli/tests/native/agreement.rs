@@ -7810,6 +7810,52 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
+/// String literals, template text and string patterns, in a generic function
+/// instantiated at several types, in a small function a caller takes in, and
+/// in derived `Show` bodies of a generic type. Each copy of a body keeps its
+/// own text, and an empty string, an escape and a non-ASCII letter survive
+/// every copy.
+#[test]
+fn strings_copied_into_each_instance_agree() {
+    rows_or_skip!();
+    agree(
+        "strings in instances",
+        r#"
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+from "core/io" import * as io;
+from "core/str" import * as str;
+
+struct Pair<T>(T, Str);
+
+derive Show for Pair;
+
+fn label<T: Show, C: Allocator>(ctx: C, x: T, tag: Str): Str {
+  let kind = match (tag) {
+    "" => "empty",
+    "caf\u{e9}" => "accent",
+    "a\"b" => "quote",
+    _ => "other",
+  };
+  str.format(ctx, "<${kind}:${x.show(ctx)}|${tag}>")
+}
+
+fn short(s: Str): Str { if (s == "") { "-" } else { "+" } }
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = host.alloc;
+  let a = label(ctx, 1, "");
+  let b = label(ctx, "x", "caf\u{e9}");
+  let c = label(ctx, Pair(2.5, "t\tab"), "a\"b");
+  let d = label(ctx, Pair(true, ""), "zz");
+  let _ = io.println(host.stdout, "${a} ${b} ${c} ${d} ${short("")}${short("y")}").ignore();
+  .Ok(())
+}
+"#,
+        "<empty:1|> <accent:x|caf\u{e9}> <quote:Pair(2.5, \"t\\tab\")|a\"b> <other:Pair(true, \"\")|zz> -+\n",
+    );
+}
+
 /// `every_conformance_file_is_accounted_for` has to its own list, and it
 /// needs no backend, so it runs on every host.
 #[test]
