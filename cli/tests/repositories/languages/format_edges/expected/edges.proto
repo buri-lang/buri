@@ -22,12 +22,14 @@ message Options {
         deprecated = true // why
     ];
     int32 c = 3 [
-        deprecated = true // why
-            ,
+        deprecated = true, // why
         json_name = "see"
     ];
     int32 d = 4 // before the options
         [deprecated = true];
+    int32 n = 14; // before the semicolon
+    reserved 20, // before the comma
+        21;
     int32 /* inline */ e = 5;
     .edges.v1.Empty f = 6;
     float g = 7 [default = .5];
