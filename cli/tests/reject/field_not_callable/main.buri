@@ -1,4 +1,4 @@
-// EXPECT: field `n` has type `I64`, which is not callable
+// EXPECT: field `n` has type `Int`, which is not callable
 struct Holder {
   export n: Int,
 }

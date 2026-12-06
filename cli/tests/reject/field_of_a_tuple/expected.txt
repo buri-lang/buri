@@ -1,4 +1,4 @@
-error: `(Int, Int)` has no field `first` [unknown-field]
+error: `(<integer>, <integer>)` has no field `first` [unknown-field]
  --> cmd/field_of_a_tuple/main.buri:8:16
   |
 8 |   let _ = pair.first;

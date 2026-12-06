@@ -19,11 +19,11 @@ error: this block is missing its closing `}` [unclosed-delimiter]
      error you get about it. The editor still completes and hovers the names
      bound inside, but nothing else in it is reported until you close it.
 
-error: expected `I64`, found `Str` [type-mismatch]
+error: expected `Int`, found `Str` [type-mismatch]
   --> cmd/broken_block_keeps_what_came_before/main.buri:14:16
    |
 14 |   let z: Int = "a";
-   |                ^^^ the annotation is `I64`
+   |                ^^^ the annotation is `Int`
    |
-   = expected: `I64`
+   = expected: `Int`
    = actual: `Str`

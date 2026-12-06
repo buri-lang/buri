@@ -80,14 +80,14 @@ error: a decorative picture's artwork has to be written out at the call site, be
    |                            ^^^^^^^^
    |
    = fix: write the artwork out at the call site, and keep it to an `<svg>` and the shapes inside it
-error: expected `Signal<Str>`, found `Int` [type-mismatch]
+error: expected `Signal<Str>`, found an integer literal [type-mismatch]
   --> cmd/ui_icon_artwork_is_read_whole/main.buri:34:34
    |
 34 |         ui.image({ source: .Cell(1), alt: .Decorative, styles: [] }),
    |                                  ^ the parameter type is `Signal<Str>`
    |
    = expected: `Signal<Str>`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Signal<Str>` is not one
 error: `image` takes 1 argument, but none were given [argument-count]
   --> cmd/ui_icon_artwork_is_read_whole/main.buri:35:9

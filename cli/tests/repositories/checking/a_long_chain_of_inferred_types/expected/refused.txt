@@ -1,8 +1,8 @@
-error: expected `I64`, found `Str` [type-mismatch]
+error: expected `Int`, found `Str` [type-mismatch]
     --> cmd/app/main.buri:1118:26
      |
 1118 |     let numbers: [Int] = x0;
-     |                          ^^ the annotation is `I64`
+     |                          ^^ the annotation is `Int`
      |
-     = expected: `I64`
+     = expected: `Int`
      = actual: `Str`

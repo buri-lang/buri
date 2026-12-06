@@ -1,4 +1,4 @@
-// EXPECT: this block has no result expression
+// EXPECT: a statement ends with `;`
 export fn flip(a: Int, b: Bool, c: Int): Int {
   let flag = if (!b) { 1 } else { 0 }
   -a + flag + ~c

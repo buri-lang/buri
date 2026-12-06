@@ -66,11 +66,11 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `[Int]`, found `I64` [type-mismatch]
+error: expected `[<integer>]`, found `Int` [type-mismatch]
   --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:62:11
    |
 62 |         + count(ctx, [3])
-   |           ^^^^^^^^^^^^^^^ the left operand's type is `[Int]`
+   |           ^^^^^^^^^^^^^^^ the left operand's type is `[<integer>]`
    |
-   = expected: `[Int]`
-   = actual: `I64`
+   = expected: `[<integer>]`
+   = actual: `Int`

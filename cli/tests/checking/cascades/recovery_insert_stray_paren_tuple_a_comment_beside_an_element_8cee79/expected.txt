@@ -5,14 +5,14 @@ error: a tuple element ends with `,` [missing-comma]
   |         ^
   |
   = fix: write `,` here
-error: expected `(I64, I64)`, found `(Int, <unknown>, Int)` [type-mismatch]
+error: expected `(Int, Int)`, found `(<integer>, <unknown>, <integer>)` [type-mismatch]
  --> main.buri:1:27
   |
 1 | export fn f(): (Int, Int) {
-  |                           ^ the declared return type is `(I64, I64)`
+  |                           ^ the declared return type is `(Int, Int)`
   |
-  = expected: `(I64, I64)`
-  = actual: `(Int, <unknown>, Int)`
+  = expected: `(Int, Int)`
+  = actual: `(<integer>, <unknown>, <integer>)`
 error: there is nothing named `extra` in scope [unknown-name]
  --> main.buri:3:4
   |

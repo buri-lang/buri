@@ -1,4 +1,4 @@
-// EXPECT: expected `Shadow`, found `Int`
+// EXPECT: expected `Shadow`, found an integer literal
 //
 // Each payload is the wrong type, and each is reported once. The style folder
 // still reads them, and gives up on each without a second error.

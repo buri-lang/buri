@@ -1,27 +1,27 @@
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
   --> cmd/lambda_answers_the_wrong_type/main.buri:10:37
    |
 10 |   let f: fn(Int) => Str = fn(_x) => 5;
    |                                     ^ the expected return type is `Str`
    |
    = expected: `Str`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
   --> cmd/lambda_answers_the_wrong_type/main.buri:22:41
    |
 22 |   let hooks = Hooks { onDone: fn(_x) => 5 };
    |                                         ^ the expected return type is `Str`
    |
    = expected: `Str`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
   --> cmd/lambda_answers_the_wrong_type/main.buri:33:19
    |
 33 |   apply(fn(_x) => 5)
    |                   ^ the expected return type is `Str`
    |
    = expected: `Str`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

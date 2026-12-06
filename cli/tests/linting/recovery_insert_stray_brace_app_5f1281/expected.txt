@@ -54,15 +54,15 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `I64`, found `Bool` [type-mismatch]
+error: expected `Int`, found `Bool` [type-mismatch]
   --> lib/recovery_insert_stray_brace_app_5f1281/main.buri:42:45
    |
 42 | fn twice<D: Allocator>(ctx: D, x: Int): Int {
-   |                                             ^ the declared return type is `I64`
+   |                                             ^ the declared return type is `Int`
    |
-   = expected: `I64`
+   = expected: `Int`
    = actual: `Bool`
-error: `fn(_, I64) => I64` does not implement `Ordered` [missing-impl]
+error: `fn(_, Int) => Int` does not implement `Ordered` [missing-impl]
   --> lib/recovery_insert_stray_brace_app_5f1281/main.buri:43:5
    |
 43 |     typed<D? >(ctx, x) * 2

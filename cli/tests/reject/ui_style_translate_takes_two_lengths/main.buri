@@ -1,4 +1,4 @@
-// EXPECT: expected `Length`, found `Int`
+// EXPECT: expected `Length`, found an integer literal
 //
 // A translate is two distances — along the text direction, then down the page —
 // and a distance is a `Length`. A bare number is a count, which is what `Grow`

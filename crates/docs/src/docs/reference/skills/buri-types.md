@@ -122,7 +122,7 @@ struct Meters(F64);
 
 let total: Meters = Meters(1.5) + Meters(2.0);
 
-let bad: Meters = Meters(1.5) + 2.0; // ERROR: expected `Meters`, found `Float`
+let bad: Meters = Meters(1.5) + 2.0; // ERROR: expected `Meters`, found a float literal
 ```
 
 **An operator can't allocate or perform an effect**, since `a + b` has nowhere

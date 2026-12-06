@@ -1,4 +1,4 @@
-// EXPECT: expected `[Style]`, found `Int`
+// EXPECT: expected `[Style]`, found an integer literal
 //
 // A style list that is something else is refused once, as a type mismatch.
 // Folding it into the stylesheet then gives up quietly.

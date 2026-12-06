@@ -7,13 +7,6 @@ error: expected an expression, found `}` [unexpected-token]
   = expected: an expression
   = actual: `}`
   = fix: write a value here
-error: a `match` used as a statement ends with `;` [missing-semicolon]
- --> main.buri:3:35
-  |
-3 |   match (xs) { [a, b] => a, _ => } 0
-  |                                   ^
-  |
-  = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
  --> main.buri:3:3
   |
@@ -21,12 +14,4 @@ error: an expression statement is legal only in a test source [statement-outside
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = a block is `let`s followed by a result expression
-  = fix: bind it: `let _ = ...;`, or make it the block's result expression
-error: this statement has type `I64`, not `()` [statement-not-unit]
- --> main.buri:3:3
-  |
-3 |   match (xs) { [a, b] => a, _ => } 0
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = only an expression whose type is `()` may stand alone; bind anything else
-  = fix: bind it with `let _ = ...;`
+  = fix: bind it: `let value = ...;`, or make it the block's result expression

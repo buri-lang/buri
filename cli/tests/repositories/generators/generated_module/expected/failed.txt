@@ -4,13 +4,13 @@ error: `//tools/gen` did not answer [tool-failed]
 2 |     generators: [{ tool: "//tools/gen", inputs: ["spare.txt", "units.txt"] }]
   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = the tool does not build: error: expected `I64`, found `Str` [type-mismatch]
+  = the tool does not build: error: expected `Int`, found `Str` [type-mismatch]
       --> tools/gen/tool.buri:36:43
        |
     36 |     let value = split.1.trim().toInt()? + "one";
-       |                                           ^^^^^ the left operand's type is `I64`
+       |                                           ^^^^^ the left operand's type is `Int`
        |
-       = expected: `I64`
+       = expected: `Int`
        = actual: `Str`
   = fix: fix what the note names; `buri test` on the tool runs its own tests
 

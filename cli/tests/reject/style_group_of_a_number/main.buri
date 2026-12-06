@@ -1,4 +1,4 @@
-// EXPECT: expected `[Style]`, found `Int`
+// EXPECT: expected `[Style]`, found an integer literal
 // PLATFORM: WEB
 from "platform/effect" import { Allocator, Ui, Watch };
 from "web" import { WebHost };

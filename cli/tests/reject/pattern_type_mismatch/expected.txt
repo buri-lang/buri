@@ -1,9 +1,9 @@
-error: expected `I64`, found a `Point` pattern [pattern-type-mismatch]
+error: expected `Int`, found a `Point` pattern [pattern-type-mismatch]
  --> cmd/pattern_type_mismatch/main.buri:8:5
   |
 8 |     Point { x } => x,
   |     ^^^^^^^^^^^
   |
-  = expected: `I64`
+  = expected: `Int`
   = actual: a `Point` pattern
-  = fix: match the shape of `I64`
+  = fix: match the shape of `Int`

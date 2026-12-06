@@ -1,4 +1,4 @@
-// EXPECT: `?` takes a `Result` or an `Option`, found `Box<I64>`
+// EXPECT: `?` takes a `Result` or an `Option`, found `Box<Int>`
 //
 // A generic type with one argument isn't an `Option`, and one with two isn't
 // a `Result`. An operand that's already an error isn't reported again.

@@ -1,4 +1,4 @@
-// EXPECT: expected `Option<I64>`, found `Shape`
+// EXPECT: expected `Option<Int>`, found `Shape`
 enum Shape {
   Dot(Int),
   Rect { w: Int },

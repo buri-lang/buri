@@ -1,9 +1,9 @@
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
  --> cmd/int_literal_where_a_string_is_expected/main.buri:8:20
   |
 8 |   let myStr: Str = 1;
   |                    ^ the annotation is `Str`
   |
   = expected: `Str`
-  = actual: `Int`
+  = actual: an integer literal
   = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

@@ -1,4 +1,4 @@
-error: `(Int, Int)` has no method `sum` [unknown-method]
+error: `(<integer>, <integer>)` has no method `sum` [unknown-method]
  --> cmd/method_on_a_tuple/main.buri:3:10
   |
 3 |   (1, 2).sum()

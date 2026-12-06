@@ -1,9 +1,9 @@
-error: expected `Length`, found `Int` [type-mismatch]
+error: expected `Length`, found an integer literal [type-mismatch]
   --> cmd/ui_style_border_edge_takes_a_length/main.buri:14:44
    |
 14 | let hairline: Style = .BorderEdge(.Bottom, 1);
    |                                            ^ the parameter type is `Length`
    |
    = expected: `Length`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Length` is not one

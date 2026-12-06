@@ -1,4 +1,4 @@
-error: `I64` cannot be indexed [not-indexable]
+error: `Int` cannot be indexed [not-indexable]
  --> cmd/not_indexable/main.buri:3:3
   |
 3 |   n[0]

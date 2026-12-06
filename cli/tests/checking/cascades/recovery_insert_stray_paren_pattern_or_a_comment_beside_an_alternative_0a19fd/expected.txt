@@ -5,10 +5,10 @@ error: a tuple-pattern element ends with `,` [missing-comma]
    |                   ^
    |
    = fix: write `,` here
-error: `(Light, I64)` is not a 3-tuple [pattern-not-tuple]
+error: `(Light, Int)` is not a 3-tuple [pattern-not-tuple]
   --> main.buri:15:5
    |
 15 |     (.Red | .extra Amber, // the lights that stop
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = fix: match the shape of `(Light, I64)`, not a 3-tuple
+   = fix: match the shape of `(Light, Int)`, not a 3-tuple

@@ -1,10 +1,10 @@
-error: `I64` has no method `doubled` [unknown-method]
+error: `Int` has no method `doubled` [unknown-method]
   --> lib/money/cents.buri:11:25
    |
 11 |     fromInt(ctx, amount.doubled())
    |                         ^^^^^^^
    |
-   = fix: check the spelling — `buri docs core/number` lists every method `I64` has
+   = fix: check the spelling — `buri docs core/number` lists every method `Int` has
 
      Methods live only in the module that declares the receiver's type. Nothing
      can add a method from outside, so for a toolchain type the fix points at

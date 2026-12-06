@@ -10,7 +10,7 @@ error: this call is missing its closing `)` [unclosed-delimiter]
    |                ^ opened here
    |
    = fix: write `)` here
-error: `(Anchor, [U8])` has no method `find` [unknown-method]
+error: `(Anchor, [Byte])` has no method `find` [unknown-method]
   --> main.buri:74:10
    |
 74 |         .find(fn(pair) => pair.1 == wanted);

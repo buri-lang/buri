@@ -1,4 +1,4 @@
-// EXPECT: expected `I64`, found `(<unknown>, Int)`
+// EXPECT: expected `Int`, found `(<unknown>, <integer>)`
 fn add(left: Int, right: Int): Int {
   left + right
 }

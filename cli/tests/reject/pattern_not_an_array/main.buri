@@ -1,4 +1,4 @@
-// EXPECT: `I64` is not an array
+// EXPECT: `Int` is not an array
 fn go(n: Int): Int {
   match (n) {
     [a] => a,

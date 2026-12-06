@@ -10,18 +10,18 @@ error: this array is missing its closing `]` [unclosed-delimiter]
   |     ^ opened here
   |
   = fix: write `]` here
-error: expected `I64`, found `[Int]` [type-mismatch]
+error: expected `Int`, found `[<integer>]` [type-mismatch]
  --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:4:44
   |
 4 | export fn needs<A: Allocator>(ctx: A): Int {
-  |                                            ^ the declared return type is `I64`
+  |                                            ^ the declared return type is `Int`
   |
-  = expected: `I64`
-  = actual: `[Int]`
-error: `I64` has no method `map` [unknown-method]
+  = expected: `Int`
+  = actual: `[<integer>]`
+error: `Int` has no method `map` [unknown-method]
  --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:5:11
   |
 5 |     [1, 2.map(ctx, fn(x) => x + 1).length()
   |           ^^^
   |
-  = fix: check the spelling — `buri docs core/number` lists every method `I64` has
+  = fix: check the spelling — `buri docs core/number` lists every method `Int` has

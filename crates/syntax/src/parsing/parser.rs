@@ -325,7 +325,10 @@ fn repair(
     } else {
         match missing_closer(text, tokens, &errors, file, allow_bodyless) {
             Some(found) => found,
-            None => deleted_strays(text, tokens, errors, file, allow_bodyless),
+            None => match early_semicolon(text, tokens, &errors, file, allow_bodyless) {
+                Some(found) => found,
+                None => deleted_strays(text, tokens, errors, file, allow_bodyless),
+            },
         }
     };
     for e in &mut errors {
@@ -338,6 +341,79 @@ fn repair(
             .module;
     }
     errors
+}
+
+/// A `;` missing where the next line reads as a continuation.
+///
+/// `let value = parsed?` followed by a line starting `.Ok(…)` reads as one
+/// method chain, so the parser asks for the `;` a line too late, and the
+/// checker then reports the chain. A line that starts with `.`, `-`, `(` or
+/// `[` could start a statement of its own, so the `;` is tried at the end of
+/// the line before each such line in the statement, nearest first, in a copy
+/// read again. If that clears errors with none left near it, the `;` is
+/// reported there, and the copy is what the rest of the toolchain checks.
+fn early_semicolon(
+    text: &str,
+    tokens: &Tokens<'_>,
+    errors: &[Diagnostic],
+    file: FileId,
+    allow_bodyless: bool,
+) -> Option<(Vec<Diagnostic>, Option<String>)> {
+    let first = errors.iter().min_by_key(|e| e.span.start)?;
+    if first.code.as_deref() != Some("missing-semicolon") {
+        return None;
+    }
+    let at = first.span.start;
+    // The token right after the `;` the parser asked for.
+    let next = (0..tokens.len()).find(|&t| tokens.span(t).start >= at)?;
+    let clear_to = tokens.span(next).end;
+    let mut depth = 0usize;
+    let mut t = next.checked_sub(1)?;
+    while t > 0 {
+        match tokens.kind(t) {
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                depth = depth.saturating_add(1);
+            }
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket if depth == 0 => {
+                break;
+            }
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Semi if depth == 0 => break,
+            _ => {}
+        }
+        let continues = matches!(
+            tokens.kind(t),
+            TokenKind::Dot | TokenKind::Minus | TokenKind::LParen | TokenKind::LBracket
+        );
+        let prev = t.checked_sub(1)?;
+        let (before, here) = (tokens.span(prev).end, tokens.span(t).start);
+        let gap = text.get(before as usize..here as usize).unwrap_or("");
+        if depth == 0 && continues && gap.contains('\n') && gap.starts_with([' ', '\n', '\t']) {
+            let head = text.get(..before as usize)?;
+            let tail = text.get(before as usize..)?.get(1..)?;
+            let trial = format!("{head};{tail}");
+            let shared = SourceText::from(trial.clone());
+            let again = parse_inner(&trial, shared, file, allow_bodyless, Pass::Again)
+                .0
+                .errors;
+            let near = again.iter().any(|e| e.span.start <= clear_to);
+            if !near && again.len() < errors.len() {
+                let point = Span::point(file, before as usize);
+                let mut d = first.clone();
+                d.span = point;
+                d.edits.clear();
+                d.edit(point, ";");
+                let i = again.partition_point(|e| e.span.start < before);
+                let mut found = again;
+                found.insert(i, d);
+                return Some((found, Some(trial)));
+            }
+        }
+        t = prev;
+    }
+    None
 }
 
 /// A closing delimiter the indentation says is missing.
@@ -1869,17 +1945,30 @@ impl<'a> Parser<'a> {
             if starts_declaration(t) && depth == 0 {
                 return None;
             }
+            // A template's text after a hole is the hole's `}`, so it closes
+            // the hole this construct sits in, as any outer closer would.
             match t {
                 TokenKind::Eof => return None,
-                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                TokenKind::LBrace
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::TemplateHead => {
                     depth = depth.saturating_add(1);
                 }
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket | TokenKind::Semi
+                TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Semi
+                | TokenKind::TemplateSpan
+                | TokenKind::TemplateTail
                     if depth == 0 =>
                 {
                     return None;
                 }
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::TemplateTail => {
                     depth = depth.saturating_sub(1);
                 }
                 _ => {}

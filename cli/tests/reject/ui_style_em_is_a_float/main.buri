@@ -1,4 +1,4 @@
-// EXPECT: expected `F64`, found `Int`
+// EXPECT: expected `Float`, found an integer literal
 //
 // An em is a multiple of the element's own text size, so it is a fraction —
 // `0.9em` and `-0.025em` are the values a design system actually writes. A

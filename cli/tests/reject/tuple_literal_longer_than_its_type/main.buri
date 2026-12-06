@@ -1,4 +1,4 @@
-// EXPECT: expected `(I64, I64)`, found `(Int, Int, Int)`
+// EXPECT: expected `(Int, Int)`, found `(<integer>, <integer>, <integer>)`
 fn go(): Int {
   let t: (Int, Int) = (1, 2, 3);
   1

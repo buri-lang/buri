@@ -6,12 +6,12 @@ error: expected `[Style]`, found `Str` [type-mismatch]
    |
    = expected: `[Style]`
    = actual: `Str`
-error: expected `[Style]`, found `Int` [type-mismatch]
+error: expected `[Style]`, found an integer literal [type-mismatch]
   --> cmd/ui_style_list_of_the_wrong_type/main.buri:14:20
    |
 14 | fn wide(): [Style] {
    |                    ^ the declared return type is `[Style]`
    |
    = expected: `[Style]`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `[Style]` is not one

@@ -573,6 +573,9 @@ pub struct Infer<'a, 'b> {
     /// How many diagnostics had been reported before this body was looked at.
     /// The parser's own sit below it, so retracting counts from here.
     mark: usize,
+    /// Keeps this module's spelling of `Int` and its kin while the body is
+    /// checked, so a diagnostic prints the name the source used.
+    _spelling: SpellingGuard,
 }
 
 /// The buffers inference fills and empties within one body, kept on the
@@ -638,6 +641,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         ret: Ty,
     ) -> Self {
         let role = c.module(module).role;
+        let spelling = spell_as(c.spellings(module));
         let mark = c.diags.items.len();
         let t = &c.module(module).ast.tree;
         let Scratch {
@@ -679,6 +683,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             pattern_names,
             broken: Vec::new(),
             mark,
+            _spelling: spelling,
         }
     }
 
@@ -2085,12 +2090,13 @@ fn numeric_fix(actual: &Spelling, expected: &Spelling) -> String {
         (_, Spelling::Literal(_)) => {
             return format!(
                 "write a literal of the right kind, or convert with `.to{}()`",
-                actual.name()
+                sized_name(actual.name())
             );
         }
         _ => {}
     }
-    let (actual, expected) = (actual.name(), expected.name());
+    let (actual_shown, expected_shown) = (actual.name(), expected.name());
+    let (actual, expected) = (sized_name(actual_shown), sized_name(expected_shown));
     let exact = matches!(
         (actual, expected),
         ("I8", "I16" | "I32" | "I64" | "I128" | "F64")
@@ -2110,11 +2116,11 @@ fn numeric_fix(actual: &Spelling, expected: &Spelling) -> String {
             | ("F32", "F64")
     );
     if exact {
-        format!("convert explicitly: `.to{expected}()`, which is exact for every `{actual}`")
+        format!("convert explicitly: `.to{expected}()`, which is exact for every `{actual_shown}`")
     } else {
         format!(
             "convert explicitly with `.to{expected}()?`, which returns a \
-             `Result<{expected}, RangeError>` because not every `{actual}` fits"
+             `Result<{expected_shown}, RangeError>` because not every `{actual_shown}` fits"
         )
     }
 }
@@ -2122,7 +2128,7 @@ fn numeric_fix(actual: &Spelling, expected: &Spelling) -> String {
 fn is_numeric_mismatch(a: &Spelling, b: &Spelling) -> bool {
     let numericish = |s: &Spelling| match s {
         Spelling::Code(name) => {
-            matches!(name.as_str(), "Int" | "Float")
+            sized_name(name) != name
                 || Prim::named(name).is_some_and(|p| p.is_integer() || p.is_float())
         }
         Spelling::Literal(_) => true,

@@ -1,4 +1,4 @@
-// EXPECT: expected `I64`, found a `Point` pattern
+// EXPECT: expected `Int`, found a `Point` pattern
 struct Point {
   export x: Int,
 }

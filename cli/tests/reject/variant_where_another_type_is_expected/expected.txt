@@ -1,18 +1,18 @@
-error: expected `Option<I64>`, found `Shape` [type-mismatch]
+error: expected `Option<Int>`, found `Shape` [type-mismatch]
  --> cmd/variant_where_another_type_is_expected/main.buri:8:24
   |
 8 |   let a: Option<Int> = Shape.Dot(1);
-  |                        ^^^^^^^^^^^^ the annotation is `Option<I64>`
+  |                        ^^^^^^^^^^^^ the annotation is `Option<Int>`
   |
-  = expected: `Option<I64>`
+  = expected: `Option<Int>`
   = actual: `Shape`
-error: expected `Option<I64>`, found `Shape` [type-mismatch]
+error: expected `Option<Int>`, found `Shape` [type-mismatch]
  --> cmd/variant_where_another_type_is_expected/main.buri:9:24
   |
 9 |   let b: Option<Int> = Shape.Rect { w: 1 };
-  |                        ^^^^^^^^^^^^^^^^^^^ the annotation is `Option<I64>`
+  |                        ^^^^^^^^^^^^^^^^^^^ the annotation is `Option<Int>`
   |
-  = expected: `Option<I64>`
+  = expected: `Option<Int>`
   = actual: `Shape`
 error: the head of a struct literal must be a struct or an enum variant [struct-literal-head]
   --> cmd/variant_where_another_type_is_expected/main.buri:10:23

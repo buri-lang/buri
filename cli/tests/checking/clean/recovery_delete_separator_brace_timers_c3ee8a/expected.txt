@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:92:36
+   |
+92 |         let _ = hit.set(c, "fired")
+   |                                    ^
+   |
+   = fix: write `;` here

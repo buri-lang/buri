@@ -1,9 +1,9 @@
-error: expected `Int`, found `Str` [type-mismatch]
+error: expected an integer literal, found `Str` [type-mismatch]
  --> cmd/an_if_whose_branches_settle_two_types/main.buri:5:33
   |
 5 |   let x = if (2 > 1) { 1 } else { "one" };
-  |                                 ^^^^^^^^^ the other branch is `Int`
+  |                                 ^^^^^^^^^ the other branch is an integer literal
   |
-  = expected: `Int`
+  = expected: an integer literal
   = actual: `Str`
   = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

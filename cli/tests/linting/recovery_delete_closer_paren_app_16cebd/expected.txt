@@ -10,27 +10,6 @@ error: this call is missing its closing `)` [unclosed-delimiter]
    |                              ^ opened here
    |
    = fix: write `)` here
-error: expected the rest of the string, found `}` [unexpected-token]
-  --> lib/recovery_delete_closer_paren_app_16cebd/main.buri:49:1
-   |
-49 | }
-   | ^
-   |
-   = expected: the rest of the string
-   = actual: `}`
-   = fix: close the template: every `${` needs a `}` and the string needs a closing quote
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_paren_app_16cebd/main.buri:50:1
-   |
-50 | 
-   | ^
-   |
-  --> lib/recovery_delete_closer_paren_app_16cebd/main.buri:41:49
-   |
-41 | export fn main(host: NodeHost): Result<(), Str> {
-   |                                                 ^ opened here
-   |
-   = fix: write `}` here
 warning: this branch is nested 5 levels deep [deep-nesting]
   --> lib/recovery_delete_closer_paren_app_16cebd/main.buri:14:21
    |

@@ -1,4 +1,4 @@
-// EXPECT: expected `Prop<F64>`
+// EXPECT: expected `Prop<Float>`
 //
 // How far along a task has come is a thing that changes — that is the whole
 // point of a bar — so `value` is a `Prop<Float>` and not a bare `Float`. A bar

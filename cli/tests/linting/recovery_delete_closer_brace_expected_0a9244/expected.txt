@@ -50,15 +50,15 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `I64`, found `fn(a context) => I64` [type-mismatch]
+error: expected `Int`, found `fn(a context) => Int` [type-mismatch]
   --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:65:11
    |
 65 |         + later(ctx, 7(ctx)
-   |           ^^^^^^^^^^^^^^^^^ the left operand's type is `I64`
+   |           ^^^^^^^^^^^^^^^^^ the left operand's type is `Int`
    |
-   = expected: `I64`
-   = actual: `fn(a context) => I64`
-error: `Int` is not callable [not-callable]
+   = expected: `Int`
+   = actual: `fn(a context) => Int`
+error: `<integer>` is not callable [not-callable]
   --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:65:22
    |
 65 |         + later(ctx, 7(ctx)

@@ -10,5 +10,5 @@ README.md:7: this example is not laid out the way `buri format` lays out source
       | }
 
 README.md:7: this example does not compile
-    README.md:7:25: expected `I64`, found `Str`
+    README.md:7:25: expected `Int`, found `Str`
 1 example(s) do not do what the documentation says

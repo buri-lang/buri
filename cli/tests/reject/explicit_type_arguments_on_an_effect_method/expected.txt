@@ -1,10 +1,10 @@
-error: expected `I64`, found `Str` [type-mismatch]
+error: expected `Int`, found `Str` [type-mismatch]
   --> cmd/explicit_type_arguments_on_an_effect_method/main.buri:17:46
    |
 17 | fn readWrong<C: Watch>(ctx: C, id: Int): Int {
-   |                                              ^ the declared return type is `I64`
+   |                                              ^ the declared return type is `Int`
    |
-   = expected: `I64`
+   = expected: `Int`
    = actual: `Str`
 error: `Watch` is an effect, so `read` is not called on a context [effect-method-call]
   --> cmd/explicit_type_arguments_on_an_effect_method/main.buri:18:7

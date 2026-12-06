@@ -1,9 +1,9 @@
-error: expected `Prop<F64>`, found `Float` [type-mismatch]
+error: expected `Prop<Float>`, found a float literal [type-mismatch]
   --> cmd/ui_node_progress_value_is_a_prop/main.buri:15:82
    |
 15 |   ui.mount(ctx, ui.progress({ label: .Const("Loading"), styles: [], value: .Some(0.5) }), [])
-   |                                                                                  ^^^ the parameter type is `Prop<F64>`
+   |                                                                                  ^^^ the parameter type is `Prop<Float>`
    |
-   = expected: `Prop<F64>`
-   = actual: `Float`
-   = a float literal defaults to `Float` but takes any float type, and `Prop<F64>` is not one
+   = expected: `Prop<Float>`
+   = actual: a float literal
+   = a float literal defaults to `Float` but takes any float type, and `Prop<Float>` is not one

@@ -1,4 +1,4 @@
-error: `&` is defined on integers, not `Float` [bitwise-non-integer]
+error: `&` is defined on integers, not `<float>` [bitwise-non-integer]
  --> cmd/bitwise_on_floats_and_unknown_names/main.buri:6:15
   |
 6 |   let a = 1.5 & 2.5;

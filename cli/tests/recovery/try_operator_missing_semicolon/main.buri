@@ -1,4 +1,4 @@
-// EXPECT: this block has no result expression
+// EXPECT: a statement ends with `;`
 export fn twice(parsed: Result<Int, Str>): Result<Int, Str> {
   let value = parsed?
   .Ok(value * 2)

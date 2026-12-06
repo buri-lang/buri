@@ -6,4 +6,4 @@ error: this function takes 3 arguments, but 2 were given [argument-count]
   |
   = expected: 3
   = actual: 2
-  = fix: pass this function the following arguments: fn(I64, Str, Bool) => I64
+  = fix: pass this function the following arguments: fn(Int, Str, Bool) => Int

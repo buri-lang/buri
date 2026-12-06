@@ -1086,7 +1086,7 @@ struct Meters(F64);
 # fn demo(): Bool {
     let total = Meters(1.5) + Meters(2.0); // Meters
     let far = total > Meters(3.0); // Bool
-    let bad = Meters(1.5) + 2.0; // ERROR: expected `Meters`, found `Float`
+    let bad = Meters(1.5) + 2.0; // ERROR: expected `Meters`, found a float literal
 #     far
 # }
 ```

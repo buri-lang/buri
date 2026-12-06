@@ -1,4 +1,4 @@
-// EXPECT: expected `F64`
+// EXPECT: expected `Float`
 //
 // A slider runs between two numbers, and both are distances along the track
 // rather than counts of anything — `0.0`, `100.0`. A bare `0` is the `Int`

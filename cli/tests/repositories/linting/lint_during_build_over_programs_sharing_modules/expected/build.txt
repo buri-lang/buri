@@ -36,14 +36,14 @@ warning: `spare` is bound and never used [unused-variable]
   |
   = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
   = fix: use it, or delete the `let`
-error: expected `Str`, found `I64` [type-mismatch]
+error: expected `Str`, found `Int` [type-mismatch]
  --> lib/words/test/words.buri:7:22
   |
 7 |     let wrong: Str = answer();
   |                      ^^^^^^^^ the annotation is `Str`
   |
   = expected: `Str`
-  = actual: `I64`
+  = actual: `Int`
 
     Numbers don't convert on their own
     ──────────────────────────────────

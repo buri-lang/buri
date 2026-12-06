@@ -28,10 +28,10 @@ error: `f32x4` takes 4 arguments, but 5 were given [argument-count]
    = expected: 4
    = actual: 5
    = fix: pass `f32x4` the following arguments: f32x4(x: Float, y: Float, z: Float, w: Float)
-error: `F64` has no method `toInt` [unknown-method]
+error: `Float` has no method `toInt` [unknown-method]
   --> main.buri:19:49
    |
 19 |     assert.equal(simd.f32x4(1.9, -1.9, 0.0, 7.0.toInt(), simd.i32x4(1, -1, 0, 7));
    |                                                 ^^^^^
    |
-   = fix: check the spelling — `buri docs core/number` lists every method `F64` has
+   = fix: check the spelling — `buri docs core/number` lists every method `Float` has

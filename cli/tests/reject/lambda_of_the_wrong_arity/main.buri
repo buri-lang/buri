@@ -1,4 +1,4 @@
-// EXPECT: expected `fn(I64) => I64`, found
+// EXPECT: expected `fn(Int) => Int`, found
 from "platform/effect" import { Allocator };
 
 fn go<C: Allocator>(ctx: C, xs: [Int]): [Int] {

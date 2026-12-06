@@ -6,7 +6,7 @@ error: a tuple has two elements or more [tuple-element-count]
   |
   = `(x)` is grouping and `()` is unit
   = fix: drop the parentheses for one element, or write `()` for none
-error: `(Int)` has no method `abs` [unknown-method]
+error: `(<integer>)` has no method `abs` [unknown-method]
  --> main.buri:8:10
   |
 8 |     }, ).abs()

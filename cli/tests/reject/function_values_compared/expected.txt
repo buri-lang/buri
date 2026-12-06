@@ -1,4 +1,4 @@
-error: `fn(I64) => I64` does not implement `Equal` [missing-impl]
+error: `fn(Int) => Int` does not implement `Equal` [missing-impl]
  --> cmd/function_values_compared/main.buri:7:3
   |
 7 |   double == double

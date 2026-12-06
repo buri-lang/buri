@@ -1,19 +1,19 @@
 REPO.buri turns off 1 of 25 lint rules: unused-variable
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
  --> lib/money/cents.buri:8:31
   |
 8 | export fn format(n: I64): Str {
   |                               ^ the declared return type is `Str`
   |
   = expected: `Str`
-  = actual: `Int`
+  = actual: an integer literal
   = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
-error: expected `Int`, found `Str` [type-mismatch]
+error: expected an integer literal, found `Str` [type-mismatch]
   --> lib/money/cents.buri:10:28
    |
 10 |     if (n == 0) { 0 } else { "some" }
-   |                            ^^^^^^^^^^ the other branch is `Int`
+   |                            ^^^^^^^^^^ the other branch is an integer literal
    |
-   = expected: `Int`
+   = expected: an integer literal
    = actual: `Str`
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

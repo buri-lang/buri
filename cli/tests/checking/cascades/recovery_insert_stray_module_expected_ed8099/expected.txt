@@ -1,10 +1,3 @@
-error: a statement ends with `;` [missing-semicolon]
-  --> main.buri:20:9
-   |
-20 |     '\r'
-   |         ^
-   |
-   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
   --> main.buri:20:5
    |
@@ -12,15 +5,7 @@ error: an expression statement is legal only in a test source [statement-outside
    |     ^^^^
    |
    = a block is `let`s followed by a result expression
-   = fix: bind it: `let _ = ...;`, or make it the block's result expression
-error: this statement has type `Char`, not `()` [statement-not-unit]
-  --> main.buri:20:5
-   |
-20 |     '\r'
-   |     ^^^^
-   |
-   = only an expression whose type is `()` may stand alone; bind anything else
-   = fix: bind it with `let _ = ...;`
+   = fix: bind it: `let value = ...;`, or make it the block's result expression
 error: there is nothing named `extra` in scope [unknown-name]
   --> main.buri:21:1
    |

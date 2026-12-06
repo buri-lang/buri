@@ -1,5 +1,5 @@
 error [type-mismatch] 6:23-8:2
-message: expected `I64`, found `(<unknown>, Int)`
+message: expected `Int`, found `(<unknown>, <integer>)`
 
 error [unknown-name] 7:4-7:8
 message: there is nothing named `add2` in scope

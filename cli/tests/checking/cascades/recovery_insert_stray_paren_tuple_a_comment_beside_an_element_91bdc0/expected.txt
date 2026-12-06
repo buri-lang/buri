@@ -12,11 +12,11 @@ error: there is no type `extra` [unknown-type]
   |                 ^^^^^
   |
   = fix: declare it, import it, or correct the spelling
-error: expected `(<unknown>, I64, I64)`, found `(Int, Int)` [type-mismatch]
+error: expected `(<unknown>, Int, Int)`, found `(<integer>, <integer>)` [type-mismatch]
  --> main.buri:1:33
   |
 1 | export fn f(): (extra Int, Int) {
-  |                                 ^ the declared return type is `(<unknown>, I64, I64)`
+  |                                 ^ the declared return type is `(<unknown>, Int, Int)`
   |
-  = expected: `(<unknown>, I64, I64)`
-  = actual: `(Int, Int)`
+  = expected: `(<unknown>, Int, Int)`
+  = actual: `(<integer>, <integer>)`

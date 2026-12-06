@@ -1,12 +1,12 @@
-error: expected `I64`, found a variant `.Px` [type-mismatch]
+error: expected `Int`, found a variant `.Px` [type-mismatch]
   --> cmd/ui_node_page_width_is_a_count/main.buri:16:80
    |
 16 |   let _ = ui.describeWide(ctx, ui.stack({ styles: [], children: [] }), .Hover, .Px(390));
    |                                                                                ^^^
    |
-   = expected: `I64`
+   = expected: `Int`
    = actual: a variant `.Px`
-   = a value written with a leading dot names a variant of the enum the position expects, and this position expects `I64`
+   = a value written with a leading dot names a variant of the enum the position expects, and this position expects `Int`
 
      A .Variant is a variant
      ───────────────────────

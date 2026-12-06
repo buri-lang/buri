@@ -4,6 +4,6 @@ fix: write `,` here
 edit: 6:19-6:19 ","
 
 error [type-mismatch] 7:39-7:40
-message: expected `Option<Int>`, found `Int`
-note: an integer literal defaults to `Int` but takes any integer type, and `Option<Int>` is not one
+message: expected `Option<<integer>>`, found an integer literal
+note: an integer literal defaults to `Int` but takes any integer type, and `Option<<integer>>` is not one
 
