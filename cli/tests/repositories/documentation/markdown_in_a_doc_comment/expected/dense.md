@@ -10,6 +10,8 @@ It has run at version 2. 3 settings since spring.
 
 Escapes: 1 \* 2 \_ 3 \q, a `code \* span`, and [a \] and \d key](keys.md).
 
+Emphasis: *soft*, _crisp_ and **dark**, but 2 * 3 * 4 and snake_case_name are text.
+
 See [the \] key](keys.md) and [the dial](dial.md that never closes.
 
 |---|---|
