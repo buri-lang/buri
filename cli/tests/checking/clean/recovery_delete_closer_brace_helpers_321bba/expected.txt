@@ -1,8 +1,8 @@
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:28:1
+  --> main.buri:27:40
    |
-28 | }
-   | ^
+27 |     ls.join(ctx, "\n").concat(ctx, "\n"
+   |                                        ^
    |
   --> main.buri:27:30
    |

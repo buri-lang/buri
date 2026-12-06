@@ -1,4 +1,5 @@
-error [unexpected-token] 3:6-3:7
-message: expected `(`, found `@`
-fix: write `(` here
+error [stray-token] 3:6-3:7
+message: unexpected `@`
+fix: delete it
+edit: 3:6-3:8 ""
 

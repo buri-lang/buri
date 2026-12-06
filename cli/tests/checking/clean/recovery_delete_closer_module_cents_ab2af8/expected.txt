@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:26:1
+  --> main.buri:23:13
    |
-26 | impl Cents {
-   | ^^^^
+23 |     Cents(c)
+   |             ^
    |
   --> main.buri:22:36
    |

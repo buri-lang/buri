@@ -1,0 +1,12 @@
+error: this tuple is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:59:63
+   |
+59 |         (four.get(a), four.get(b), four.get(c), four.get(zero),
+   |                                                               ^
+   |
+  --> main.buri:59:9
+   |
+59 |         (four.get(a), four.get(b), four.get(c), four.get(zero),
+   |         ^ opened here
+   |
+   = fix: write `)` here

@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:19:78
+   |
+19 |     assert.equal(simd.f32x4(1.9, -1.9, 0.0, 7.0).toInt(), simd.i32x4(1, -1, 0@ , 7));
+   |                                                                              ^
+   |
+   = fix: delete it

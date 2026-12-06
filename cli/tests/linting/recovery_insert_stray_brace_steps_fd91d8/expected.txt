@@ -14,12 +14,10 @@ warning: nothing constructs or matches `Step.Reset` [unused-variant]
    |
    = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
    = fix: delete the variant, or construct it
-error: expected an expression, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
   --> lib/recovery_insert_stray_brace_steps_fd91d8/lib.buri:19:23
    |
 19 |         .Increment => ? n + 1,
    |                       ^
    |
-   = expected: an expression
-   = actual: `?`
-   = fix: write a value here
+   = fix: delete it

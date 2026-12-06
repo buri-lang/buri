@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> main.buri:6:48
+  |
+6 | from "platform/effect/testing" import { alloc }@ ;
+  |                                                ^
+  |
+  = fix: delete it

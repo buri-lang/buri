@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn pick(pair: (Int, Int)): Int {
   match (pair) {
     ( @0, y) => y,

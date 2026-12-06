@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:17:1
+  --> main.buri:13:38
    |
-17 | export fn resultsCompare<T: Equal, E: Equal>(ok: T, err: E): Bool {
-   | ^^^^^^
+13 |         == [true, true, false, false]
+   |                                      ^
    |
  --> main.buri:9:48
   |

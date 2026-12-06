@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 2:44-2:45
+error [unclosed-delimiter] 2:44-2:44
 message: this tuple-struct field list is missing its closing `)`
 fix: write `)` here
+edit: 2:44-2:44 ")"
 related: 2:21-2:22 opened here
 

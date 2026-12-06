@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `@`
+// EXPECT: unexpected `@`
 export enum Shape {
   Circle,
   Square,

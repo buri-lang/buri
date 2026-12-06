@@ -1,4 +1,4 @@
-// EXPECT: `equal` takes 2 arguments, but none were given
+// EXPECT: this call is missing its closing `)`
 // ROLE: test
 from "core/testing/assert" import * as assert;
 

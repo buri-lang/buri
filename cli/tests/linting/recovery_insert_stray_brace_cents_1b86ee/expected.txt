@@ -1,9 +1,7 @@
-error: expected an identifier, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_cents_1b86ee/lib.buri:13:7
    |
 13 |     c.@ 0 / 100
    |       ^
    |
-   = expected: an identifier
-   = actual: `@`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+   = fix: delete it

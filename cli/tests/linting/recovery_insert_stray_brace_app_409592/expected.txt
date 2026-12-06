@@ -6,12 +6,10 @@ warning: this branch is nested 5 levels deep [deep-nesting]
    |
    = the limit is 4; an `else if` chain counts as one level, and a lambda body starts again at zero
    = fix: pull the inner branch into a named function, or replace the ladder with one `match`
-error: expected an expression, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_app_409592/main.buri:14:38
    |
 14 |                     if (n > 10000) { @ "huge" } else { "large" }
    |                                      ^
    |
-   = expected: an expression
-   = actual: `@`
-   = fix: write a value here
+   = fix: delete it

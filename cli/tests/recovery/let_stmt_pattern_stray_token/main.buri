@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn split(): Int {
   let @ (left, right) = (1, 2);
   left + right

@@ -30,15 +30,21 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `(`, found `?` [unexpected-token]
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_insert_stray_module_app_bca908/main.buri:33:24
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn? (C) => Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
+error: unexpected `?` [stray-token]
   --> lib/recovery_insert_stray_module_app_bca908/main.buri:33:43
    |
 33 | fn later<C: Allocator>(ctx: C, x: Int): fn? (C) => Int {
    |                                           ^
    |
-   = expected: `(`
-   = actual: `?`
-   = fix: write `(` here
+   = fix: delete it
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_module_app_bca908/main.buri:38:24
    |
@@ -55,11 +61,3 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: there is nothing named `later` in scope [unknown-name]
-  --> lib/recovery_insert_stray_module_app_bca908/main.buri:65:11
-   |
-65 |         + later(ctx, 7)(ctx)
-   |           ^^^^^
-   |
-   = did you mean `either`?
-   = fix: if you meant `either`, use that; if not, a name is in scope only from this module's own declarations and its imports

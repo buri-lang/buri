@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:90:25
+   |
+90 |             ty: ty("Int",
+   |                         ^
+   |
+  --> main.buri:90:19
+   |
+90 |             ty: ty("Int",
+   |                   ^ opened here
+   |
+   = fix: write `)` here

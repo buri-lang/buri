@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 2:41-2:42
+error [unclosed-delimiter] 2:40-2:40
 message: this import list is missing its closing `}`
 fix: write `}` here
+edit: 2:40-2:40 "}"
 related: 2:26-2:27 opened here
 

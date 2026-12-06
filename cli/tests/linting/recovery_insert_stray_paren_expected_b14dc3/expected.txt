@@ -6,25 +6,13 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: `isSome` is a method, and a method is not a value [method-not-value]
-  --> lib/recovery_insert_stray_paren_expected_b14dc3/main.buri:24:9
-   |
-24 |     if (none.isSome@ ()) { 0 } else { x }
-   |         ^^^^^^^^^^^
-   |
-   = fix: call it on a receiver: `x.isSome()`; to pass it on, wrap it in a lambda: `fn(x) => x.isSome()`
-error: this `if` condition is missing its closing `)` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_paren_expected_b14dc3/main.buri:24:20
    |
 24 |     if (none.isSome@ ()) { 0 } else { x }
    |                    ^
    |
-  --> lib/recovery_insert_stray_paren_expected_b14dc3/main.buri:24:8
-   |
-24 |     if (none.isSome@ ()) { 0 } else { x }
-   |        ^ opened here
-   |
-   = fix: write `)` here
+   = fix: delete it
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_expected_b14dc3/main.buri:28:25
    |

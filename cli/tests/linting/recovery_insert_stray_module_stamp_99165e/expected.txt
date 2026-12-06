@@ -1,15 +1,10 @@
-error: this parameter list is missing its closing `)` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_module_stamp_99165e/lib.buri:17:58
    |
 17 | export fn stamp<C: Allocator + Stdout>(ctx: C, label: Str@ ): Result<(), IoError> {
    |                                                          ^
    |
-  --> lib/recovery_insert_stray_module_stamp_99165e/lib.buri:17:39
-   |
-17 | export fn stamp<C: Allocator + Stdout>(ctx: C, label: Str@ ): Result<(), IoError> {
-   |                                       ^ opened here
-   |
-   = fix: write `)` here
+   = fix: delete it
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_insert_stray_module_stamp_99165e/lib.buri:24:19
    |

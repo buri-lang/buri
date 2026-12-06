@@ -1,12 +1,7 @@
-error: this call is missing its closing `)` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
   --> main.buri:27:40
    |
 27 |     ls.join(ctx, "\n").concat(ctx, "\n"@ )
    |                                        ^
    |
-  --> main.buri:27:30
-   |
-27 |     ls.join(ctx, "\n").concat(ctx, "\n"@ )
-   |                              ^ opened here
-   |
-   = fix: write `)` here
+   = fix: delete it

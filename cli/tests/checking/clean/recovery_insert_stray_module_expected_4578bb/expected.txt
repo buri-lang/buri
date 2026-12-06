@@ -1,9 +1,7 @@
-error: expected `:`, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> main.buri:1:14
   |
 1 | export fn f()? : Int {
   |              ^
   |
-  = expected: `:`
-  = actual: `?`
-  = fix: write `:` here
+  = fix: delete it

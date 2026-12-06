@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `@`
+// EXPECT: unexpected `@`
 export trait Area {
   fn @ area(self): Int;
 }

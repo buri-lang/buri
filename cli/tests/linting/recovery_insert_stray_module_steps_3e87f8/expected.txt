@@ -14,12 +14,10 @@ warning: nothing constructs or matches `Step.Reset` [unused-variant]
    |
    = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
    = fix: delete the variant, or construct it
-error: expected an identifier, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
   --> lib/recovery_insert_stray_module_steps_3e87f8/lib.buri:15:1
    |
 15 | ? }
    | ^
    |
-   = expected: an identifier
-   = actual: `?`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+   = fix: delete it

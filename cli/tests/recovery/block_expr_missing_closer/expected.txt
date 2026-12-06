@@ -1,10 +1,6 @@
-error [missing-semicolon] 8:2-8:2
-message: a statement ends with `;`
-fix: write `;` here
-edit: 8:2-8:2 ";"
-
-error [unclosed-delimiter] 9:1-9:1
-message: this function body is missing its closing `}`
+error [unclosed-delimiter] 6:3-6:3
+message: this block is missing its closing `}`
 fix: write `}` here
-related: 2:25-2:26 opened here
+edit: 6:3-6:3 "}"
+related: 3:15-3:16 opened here
 

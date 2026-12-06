@@ -1,4 +1,4 @@
-// EXPECT: the parser tries `< b c` as type arguments and backs out, and the missing comma still goes right after `b`
+// EXPECT: a call argument ends with `,`
 fn pair(a: Bool, b: Int): Int {
   b
 }

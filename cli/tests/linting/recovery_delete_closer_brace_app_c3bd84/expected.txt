@@ -10,7 +10,7 @@ error: `palette` takes no arguments, but 1 was given [argument-count]
    --> lib/recovery_delete_closer_brace_app_c3bd84/main.buri:153:17
     |
 153 |     let shade = palette(.get(3).withDefault("none");
-    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
     = expected: 0
     = actual: 1

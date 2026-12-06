@@ -1346,7 +1346,7 @@ fn recorded_shard(at: usize, count: usize) {
     for case in &mine {
         let name = case.file_name().unwrap().to_string_lossy().to_string();
         let text = std::fs::read_to_string(case.join("main.buri")).unwrap();
-        require_annotation(&text, "// EXPECT:", &name);
+        let expect = require_annotation(&text, "// EXPECT:", &name);
 
         let mut map = SourceMap::new();
         let analysis = driver::analyze_snippet(&mut map, "recovery", &text, role(&text));
@@ -1366,6 +1366,11 @@ fn recorded_shard(at: usize, count: usize) {
         if record.is_empty() {
             g.fail(format!("{name}: compiled, and it must not"));
             continue;
+        }
+        if !record.lines().any(|l| l == format!("message: {expect}")) {
+            g.fail(format!(
+                "{name}: no error says what `// EXPECT:` does: {expect}"
+            ));
         }
         g.check(
             &case.join("expected.txt"),

@@ -1,0 +1,14 @@
+// EXPECT: this tuple is missing its closing `)`
+fn pair(a: Int, b: Int): Int {
+  a + b
+}
+
+fn count(items: Array<(Int, Int)>): Int {
+  0
+}
+
+export fn pairs(a: Int, b: Int): Int {
+  count([
+    (a, pair(a, b),
+  ])
+}

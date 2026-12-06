@@ -1,0 +1,12 @@
+error: this `impl` body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:43:10
+   |
+43 |         }
+   |          ^
+   |
+  --> main.buri:31:12
+   |
+31 | impl Token {
+   |            ^ opened here
+   |
+   = fix: write `}` here

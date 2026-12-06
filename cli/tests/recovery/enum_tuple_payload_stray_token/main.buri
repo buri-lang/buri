@@ -1,4 +1,4 @@
-// EXPECT: this `enum` is missing its closing `}`
+// EXPECT: unexpected `@`
 export enum Shape {
   Point @(Int, Int),
   Empty,

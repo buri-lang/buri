@@ -1,4 +1,4 @@
-// EXPECT: expected a declaration, found `@`
+// EXPECT: unexpected `@`
 export @ type Meters = Float;
 
 export fn zero(): Meters {

@@ -1,9 +1,7 @@
-error: expected a pattern, found `=` [unexpected-token]
- --> main.buri:2:11
+error: unexpected `@` [stray-token]
+ --> main.buri:2:9
   |
 2 |   let a @ = [];
-  |           ^
+  |         ^
   |
-  = expected: a pattern
-  = actual: `=`
-  = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
+  = fix: delete it

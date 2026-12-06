@@ -1,25 +1,9 @@
-error: a statement ends with `;` [missing-semicolon]
+error: this function body is missing its closing `}` [unclosed-delimiter]
   --> lib/recovery_delete_closer_module_app_38e242/main.buri:53:6
    |
 53 |     ]
    |      ^
    |
-   = fix: write `;` here
-error: expected `(`, found `spell` [unexpected-token]
-  --> lib/recovery_delete_closer_module_app_38e242/main.buri:56:4
-   |
-56 | fn spell(n: I64): Str {
-   |    ^^^^^
-   |
-   = expected: `(`
-   = actual: `spell`
-   = fix: write `(` here
-error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> lib/recovery_delete_closer_module_app_38e242/main.buri:156:1
-    |
-156 | 
-    | ^
-    |
   --> lib/recovery_delete_closer_module_app_38e242/main.buri:10:21
    |
 10 | fn palette(): [Str] {

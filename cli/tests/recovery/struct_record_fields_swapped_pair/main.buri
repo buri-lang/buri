@@ -1,4 +1,4 @@
-// EXPECT: expected `:`, found `export`
+// EXPECT: unexpected `export`
 export struct Point {
   x export: Int,
   export y: Int,

@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:40:48
+   |
+40 |     assert.approximatelyEqual(time.secondsFloat@ (3.0).asSecondsFloat(), 3.0, 1e-9);
+   |                                                ^
+   |
+   = fix: delete it

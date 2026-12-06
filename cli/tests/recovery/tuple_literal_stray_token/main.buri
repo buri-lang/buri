@@ -1,4 +1,4 @@
-// EXPECT: expected an expression, found `@`
+// EXPECT: unexpected `@`
 export fn triple(): (Int, Str, Bool) {
   ( @1, "one", true)
 }

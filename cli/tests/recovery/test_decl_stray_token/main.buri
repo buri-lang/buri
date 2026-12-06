@@ -1,4 +1,4 @@
-// EXPECT: expected a string literal, found `@`
+// EXPECT: unexpected `@`
 // ROLE: test
 from "core/testing/assert" import * as assert;
 

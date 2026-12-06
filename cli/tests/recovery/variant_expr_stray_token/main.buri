@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `@`
+// EXPECT: unexpected `@`
 export fn wrap(n: Int): Result<Int, Str> {
   . @Ok(n)
 }

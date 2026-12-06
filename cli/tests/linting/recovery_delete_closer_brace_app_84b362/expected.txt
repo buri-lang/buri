@@ -7,10 +7,10 @@ warning: `total` takes 6 parameters [parameter-count]
   = `self` and `ctx` are not counted, so 5 is the limit on the data a caller has to assemble
   = fix: group the parameters that always travel together into a struct, and take that instead
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_84b362/main.buri:21:1
+  --> lib/recovery_delete_closer_brace_app_84b362/main.buri:20:63
    |
-21 | }
-   | ^
+20 |         .mapErr(fn(_e) => "could not write to standard output"
+   |                                                               ^
    |
   --> lib/recovery_delete_closer_brace_app_84b362/main.buri:20:16
    |

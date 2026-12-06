@@ -1,4 +1,4 @@
-// EXPECT: expected a declaration, found `@`
+// EXPECT: unexpected `@`
 export @ fn pair(): (Int, Str) {
   (1, "one")
 }

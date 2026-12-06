@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:9:1
+ --> main.buri:7:57
   |
-9 | 
-  | ^
+7 |     Flags { verbose: args.any(fn(a) => a == "--verbose") 
+  |                                                         ^
   |
  --> main.buri:6:42
   |

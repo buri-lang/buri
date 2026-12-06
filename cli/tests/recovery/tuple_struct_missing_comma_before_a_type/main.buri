@@ -1,4 +1,4 @@
-// EXPECT: a tuple-struct field ends with `,`, and `Pair` keeps both fields
+// EXPECT: a tuple-struct field ends with `,`
 export struct Pair(Int Str);
 
 export fn first(p: Pair): Int {

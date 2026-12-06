@@ -1,4 +1,4 @@
-// EXPECT: a match arm ends with `,`: the `;` and `}` inside the guard do not end it
+// EXPECT: a match arm ends with `,`
 export enum Sign { Negative, Zero, Positive }
 
 export fn rank(s: Sign, xs: [Int]): Int {

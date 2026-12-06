@@ -1,4 +1,5 @@
-error [unexpected-token] 2:6-2:7
-message: expected a string literal, found `@`
-fix: quote it, as in `"core/list"`
+error [stray-token] 2:6-2:7
+message: unexpected `@`
+fix: delete it
+edit: 2:6-2:8 ""
 

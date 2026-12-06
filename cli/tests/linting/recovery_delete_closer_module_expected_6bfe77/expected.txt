@@ -6,27 +6,11 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: a statement ends with `;` [missing-semicolon]
+error: this function body is missing its closing `}` [unclosed-delimiter]
   --> lib/recovery_delete_closer_module_expected_6bfe77/main.buri:29:6
    |
 29 |     x
    |      ^
-   |
-   = fix: write `;` here
-error: expected `(`, found `later` [unexpected-token]
-  --> lib/recovery_delete_closer_module_expected_6bfe77/main.buri:33:4
-   |
-33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C) => Int {
-   |    ^^^^^
-   |
-   = expected: `(`
-   = actual: `later`
-   = fix: write `(` here
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_expected_6bfe77/main.buri:69:1
-   |
-69 | 
-   | ^
    |
   --> lib/recovery_delete_closer_module_expected_6bfe77/main.buri:28:72
    |

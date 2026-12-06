@@ -14,10 +14,10 @@ error: `Str` has no method `mapErr` [unknown-method]
    |
    = fix: check the spelling — `buri docs core/str` lists every method `Str` has
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_139528/main.buri:21:1
+  --> lib/recovery_delete_closer_brace_app_139528/main.buri:20:84
    |
-21 | }
-   | ^
+20 |     io.println(ctx, banner().mapErr(fn(_e) => "could not write to standard output") // a trailing comment
+   |                                                                                    ^
    |
   --> lib/recovery_delete_closer_brace_app_139528/main.buri:20:15
    |

@@ -1,25 +1,9 @@
-error: a statement ends with `;` [missing-semicolon]
+error: this function body is missing its closing `}` [unclosed-delimiter]
   --> main.buri:58:20
    |
 58 |     shared(n) * 100
    |                    ^
    |
-   = fix: write `;` here
-error: expected `(`, found `doubled` [unexpected-token]
-  --> main.buri:62:4
-   |
-62 | fn doubled(n: Int): Int {
-   |    ^^^^^^^
-   |
-   = expected: `(`
-   = actual: `doubled`
-   = fix: write `(` here
-error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:129:1
-    |
-129 | 
-    | ^
-    |
   --> main.buri:57:23
    |
 57 | fn right(n: Int): Int {

@@ -1,12 +1,7 @@
-error: this function type is missing its closing `)` [unclosed-delimiter]
+error: unexpected `?` [stray-token]
  --> main.buri:8:26
   |
 8 | export type Lift = fn(Int? ) => fn(
   |                          ^
   |
- --> main.buri:8:22
-  |
-8 | export type Lift = fn(Int? ) => fn(
-  |                      ^ opened here
-  |
-  = fix: write `)` here
+  = fix: delete it

@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_delete_closer_module_cents_18ed18/lib.buri:5:1
+ --> lib/recovery_delete_closer_module_cents_18ed18/lib.buri:2:6
   |
-5 | export fn format(n: I64): Str {
-  | ^^^^^^
+2 |     n
+  |      ^
   |
  --> lib/recovery_delete_closer_module_cents_18ed18/lib.buri:1:34
   |

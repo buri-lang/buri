@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_cents_8166b2/lib.buri:24:1
+  --> lib/recovery_delete_closer_brace_cents_8166b2/lib.buri:21:42
    |
-24 | export fn total(e: Entry): I64 {
-   | ^^^^^^
+21 |     Entry { cents, tax: 0, packer: "till" 
+   |                                          ^
    |
   --> lib/recovery_delete_closer_brace_cents_8166b2/lib.buri:20:36
    |

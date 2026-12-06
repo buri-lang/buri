@@ -1,12 +1,7 @@
-error: this re-export list is missing its closing `}` [unclosed-delimiter]
+error: unexpected `?` [stray-token]
  --> main.buri:2:9
   |
 2 |     fold? ,
   |         ^
   |
- --> main.buri:1:25
-  |
-1 | from "core/list" export {
-  |                         ^ opened here
-  |
-  = fix: write `}` here
+  = fix: delete it

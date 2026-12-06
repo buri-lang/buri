@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:12:38
+   |
+12 |         _ => Route { name: "fallback"@ , path },
+   |                                      ^
+   |
+   = fix: delete it

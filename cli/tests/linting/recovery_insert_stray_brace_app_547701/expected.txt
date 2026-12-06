@@ -22,12 +22,10 @@ warning: this spells the milliseconds to nanoseconds conversion out in integers 
    |
    = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
    = fix: build a `Duration` and let the unit live in the type rather than in the name
-error: expected an identifier, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_app_547701/main.buri:43:9
    |
 43 |         @ Stdout: host.stdout,
    |         ^
    |
-   = expected: an identifier
-   = actual: `@`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+   = fix: delete it

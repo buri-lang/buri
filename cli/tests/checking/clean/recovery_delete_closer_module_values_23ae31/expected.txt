@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:37:1
+  --> main.buri:34:6
    |
-37 | test "a type declared later can end the recursion" {
-   | ^^^^
+34 |     }
+   |      ^
    |
   --> main.buri:30:24
    |

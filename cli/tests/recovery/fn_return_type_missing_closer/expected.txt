@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 2:29-2:30
+error [unclosed-delimiter] 2:28-2:28
 message: this tuple type is missing its closing `)`
 fix: write `)` here
+edit: 2:28-2:28 ")"
 related: 2:19-2:20 opened here
 

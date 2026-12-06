@@ -1,4 +1,4 @@
-// EXPECT: the guard ends at the `]` with no `=>`, so the arm before it reads on
+// EXPECT: an expression statement is legal only in a test source
 export enum Sign { Negative, Zero, Positive }
 
 export fn rank(s: Sign): Int {

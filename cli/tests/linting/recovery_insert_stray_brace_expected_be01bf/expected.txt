@@ -30,15 +30,13 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected an expression, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_expected_be01bf/main.buri:43:11
    |
 43 |     typed<@ D>(ctx, x) * 2
    |           ^
    |
-   = expected: an expression
-   = actual: `@`
-   = fix: write a value here
+   = fix: delete it
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_brace_expected_be01bf/main.buri:52:10
    |

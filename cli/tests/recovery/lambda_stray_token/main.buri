@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn twice(n: Int): Int {
   let @ double = fn(n: Int): Int => n * 2;
   double(n)

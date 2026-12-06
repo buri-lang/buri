@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:41:47
+   |
+41 |             .Edge => style.token("kit", "edge",
+   |                                               ^
+   |
+  --> main.buri:41:33
+   |
+41 |             .Edge => style.token("kit", "edge",
+   |                                 ^ opened here
+   |
+   = fix: write `)` here

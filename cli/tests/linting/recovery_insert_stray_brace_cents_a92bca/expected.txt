@@ -6,12 +6,10 @@ warning: str is imported but not used [unused-import]
   |
   = Unused imports make the dependency graph messy and makes the codebase harder to maintain and clean up
   = fix: remove the import
-error: expected an expression, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_cents_a92bca/lib.buri:15:5
    |
 15 |     @ Cents(c)
    |     ^
    |
-   = expected: an expression
-   = actual: `@`
-   = fix: write a value here
+   = fix: delete it

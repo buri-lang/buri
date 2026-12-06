@@ -1,0 +1,12 @@
+error: this variant payload is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:20:20
+   |
+20 |     Link(Int, Chain,
+   |                    ^
+   |
+  --> main.buri:20:9
+   |
+20 |     Link(Int, Chain,
+   |         ^ opened here
+   |
+   = fix: write `)` here

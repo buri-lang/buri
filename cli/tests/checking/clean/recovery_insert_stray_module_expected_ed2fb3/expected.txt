@@ -1,9 +1,7 @@
-error: expected a string literal, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> main.buri:2:6
   |
 2 | from ? "core/list" export { fold, map };
   |      ^
   |
-  = expected: a string literal
-  = actual: `?`
-  = fix: quote it, as in `"core/list"`
+  = fix: delete it

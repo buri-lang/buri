@@ -1,9 +1,7 @@
-error: expected an expression, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> main.buri:2:15
   |
 2 |     1.000_5 + ? 1e1_0 + 2.5E+3 + 1e-2
   |               ^
   |
-  = expected: an expression
-  = actual: `?`
-  = fix: write a value here
+  = fix: delete it

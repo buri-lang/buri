@@ -1,4 +1,4 @@
-// EXPECT: expected a string literal, found `@`
+// EXPECT: unexpected `@`
 from @ "core/order" import { Order, Equal };
 
 export fn kind(): Str {

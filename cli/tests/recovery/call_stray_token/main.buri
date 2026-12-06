@@ -1,4 +1,4 @@
-// EXPECT: this function body is missing its closing `}`
+// EXPECT: unexpected `@`
 fn add(left: Int, right: Int): Int {
   left + right
 }

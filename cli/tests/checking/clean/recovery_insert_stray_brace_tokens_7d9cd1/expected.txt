@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:37:5
+   |
+37 |     @ export fn color(self): Color {
+   |     ^
+   |
+   = fix: delete it

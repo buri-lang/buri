@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 10:1-10:1
+error [unclosed-delimiter] 8:24-8:24
 message: this function body is missing its closing `}`
 fix: write `}` here
+edit: 8:24-8:24 "}"
 related: 7:40-7:41 opened here
 

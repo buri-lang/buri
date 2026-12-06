@@ -1,4 +1,4 @@
-// EXPECT: a statement ends with `;`, and the `context` after it is a statement of its own
+// EXPECT: a statement ends with `;`
 export fn f(): Int {
   let x = 1
   context {};

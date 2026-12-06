@@ -1,4 +1,4 @@
-// EXPECT: `add` takes 2 arguments, but 1 was given
+// EXPECT: this call is missing its closing `)`
 fn add(left: Int, right: Int): Int {
   left + right
 }

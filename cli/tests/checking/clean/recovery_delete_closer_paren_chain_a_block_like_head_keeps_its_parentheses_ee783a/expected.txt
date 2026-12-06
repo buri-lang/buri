@@ -1,8 +1,8 @@
 error: this `match` is missing its closing `}` [unclosed-delimiter]
- --> main.buri:3:52
+ --> main.buri:3:51
   |
 3 | fn match_headed(x: Int): Int { (match (x) { _ => 1 ).abs() }
-  |                                                    ^
+  |                                                   ^
   |
  --> main.buri:3:43
   |

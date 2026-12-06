@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> main.buri:2:21
+  |
+2 |     export name: Str@ ,
+  |                     ^
+  |
+  = fix: delete it

@@ -1,4 +1,4 @@
-// EXPECT: this function body is missing its closing `}`
+// EXPECT: unexpected `@`
 export fn width(text: Str): Int {
   text @.trim().trimStart().length()
 }

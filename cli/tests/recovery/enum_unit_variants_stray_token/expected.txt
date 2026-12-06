@@ -1,5 +1,5 @@
-error [unclosed-delimiter] 3:10-3:11
-message: this `enum` is missing its closing `}`
-fix: write `}` here
-related: 2:19-2:20 opened here
+error [stray-token] 3:10-3:11
+message: unexpected `@`
+fix: delete it
+edit: 3:9-3:11 ""
 

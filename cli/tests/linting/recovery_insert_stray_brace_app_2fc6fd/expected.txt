@@ -1,12 +1,10 @@
-error: expected `{`, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_app_2fc6fd/main.buri:18:35
    |
 18 |     match (io.println(ctx, line)) @ {
    |                                   ^
    |
-   = expected: `{`
-   = actual: `@`
-   = fix: write `{` here
+   = fix: delete it
 warning: this drops a `Result` by hand [hand-rolled-ignore]
   --> lib/recovery_insert_stray_brace_app_2fc6fd/main.buri:25:5
    |

@@ -15,10 +15,10 @@ error: `.bytes` needs a known expected type [untyped-variant]
     |
     = fix: write the qualified form, as in `Option.bytes(...)`, or annotate what this value is being used as
 error: this call is missing its closing `)` [unclosed-delimiter]
-   --> main.buri:130:5
+   --> main.buri:129:33
     |
-130 |     };
-    |     ^
+129 |         Stdin: stdin(.bytes([7]),
+    |                                 ^
     |
    --> main.buri:129:21
     |

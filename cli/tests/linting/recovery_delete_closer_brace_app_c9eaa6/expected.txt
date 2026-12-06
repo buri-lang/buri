@@ -1,29 +1,20 @@
-error: `if` requires an `else` branch [missing-else]
- --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:9:16
-  |
-9 |     if (n > 0) {
-  |                ^
-  |
-  = `if` is an expression, so both branches must produce a value of the same type
-  = fix: add `else { ... }`; an `if` is an expression, so it has a value either way
-error: expected an identifier, found `if` [unexpected-token]
-  --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:14:25
+warning: this branch is nested 5 levels deep [deep-nesting]
+  --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:13:21
    |
-14 |                         if (n > 100000) { "vast" } else { "huge" }
-   |                         ^^
+13 |                     if (n > 10000 {
+   |                     ^^^^^^^^^^^^^^^
    |
-   = expected: an identifier
-   = actual: `if`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:39:1
+   = the limit is 4; an `else if` chain counts as one level, and a lambda body starts again at zero
+   = fix: pull the inner branch into a named function, or replace the ladder with one `match`
+error: this `if` condition is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:13:34
    |
-39 | 
-   | ^
+13 |                     if (n > 10000 {
+   |                                  ^
    |
- --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:8:22
-  |
-8 | fn size(n: I64): Str {
-  |                      ^ opened here
-  |
-  = fix: write `}` here
+  --> lib/recovery_delete_closer_brace_app_c9eaa6/main.buri:13:24
+   |
+13 |                     if (n > 10000 {
+   |                        ^ opened here
+   |
+   = fix: write `)` here

@@ -1,4 +1,4 @@
-// EXPECT: a call argument ends with `,`, and the array after it is the next argument
+// EXPECT: a call argument ends with `,`
 export fn pick<A, B>(a: A, b: B): A {
   a
 }

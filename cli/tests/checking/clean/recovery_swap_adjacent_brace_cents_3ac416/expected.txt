@@ -1,9 +1,7 @@
-error: expected an identifier, found `export` [unexpected-token]
+error: unexpected `export` [stray-token]
   --> main.buri:63:8
    |
 63 |     fn export toCents(self): I64 {
    |        ^^^^^^
    |
-   = expected: an identifier
-   = actual: `export`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+   = fix: write `export` before `fn`

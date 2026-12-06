@@ -1,8 +1,8 @@
 error: this array is missing its closing `]` [unclosed-delimiter]
-  --> main.buri:63:5
+  --> main.buri:62:43
    |
-63 |     )
-   |     ^
+62 |         (Token.Accent.color(), f(.Accent)),
+   |                                           ^
    |
   --> main.buri:58:18
    |

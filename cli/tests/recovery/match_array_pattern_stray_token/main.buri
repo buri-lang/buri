@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn sum(xs: [Int]): Int {
   match (xs) {
     [ @first, second] => first + second,

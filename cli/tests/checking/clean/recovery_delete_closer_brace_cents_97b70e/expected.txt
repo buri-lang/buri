@@ -1,19 +1,12 @@
-error: a statement ends with `;` [missing-semicolon]
-  --> main.buri:43:6
+error: this `else` branch is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:41:51
    |
-43 |     }
-   |      ^
+41 |         let pad = if (rest < 10) { "0" } else { "" ;
+   |                                                   ^
    |
-   = fix: write `;` here
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:56:5
+  --> main.buri:41:47
    |
-56 |     export fn parts(self): (I64, I64) {
-   |     ^^^^^^
-   |
-  --> main.buri:38:55
-   |
-38 |     export fn format<C: Allocator>(self, ctx: C): Str {
-   |                                                       ^ opened here
+41 |         let pad = if (rest < 10) { "0" } else { "" ;
+   |                                               ^ opened here
    |
    = fix: write `}` here

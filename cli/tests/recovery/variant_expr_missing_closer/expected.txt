@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:1-4:2
+error [unclosed-delimiter] 3:8-3:8
 message: this call is missing its closing `)`
 fix: write `)` here
+edit: 3:8-3:8 ")"
 related: 3:6-3:7 opened here
 

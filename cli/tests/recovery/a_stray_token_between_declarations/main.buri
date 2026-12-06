@@ -1,4 +1,4 @@
-// EXPECT: expected a declaration, found `@`
+// EXPECT: unexpected `@`
 export fn one(): Int {
   1
 }

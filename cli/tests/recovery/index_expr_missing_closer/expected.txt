@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:1-4:2
+error [unclosed-delimiter] 3:7-3:7
 message: this index is missing its closing `]`
 fix: write `]` here
+edit: 3:7-3:7 "]"
 related: 3:5-3:6 opened here
 

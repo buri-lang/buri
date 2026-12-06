@@ -1,8 +1,8 @@
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_expected_4cb30c/main.buri:30:1
+  --> lib/recovery_delete_closer_brace_expected_4cb30c/main.buri:29:37
    |
-30 | }
-   | ^
+29 |     str.format(ctx, "== ${label} =="
+   |                                     ^
    |
   --> lib/recovery_delete_closer_brace_expected_4cb30c/main.buri:29:15
    |

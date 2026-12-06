@@ -1,4 +1,5 @@
-error [unexpected-token] 3:5-3:11
-message: expected `:`, found `export`
-fix: write `:` here
+error [stray-token] 3:5-3:11
+message: unexpected `export`
+fix: write `export` before `x`
+edit: 3:3-3:11 "export x"
 

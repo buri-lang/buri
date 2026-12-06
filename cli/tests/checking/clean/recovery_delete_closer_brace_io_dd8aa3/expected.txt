@@ -1,8 +1,8 @@
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:15:5
+  --> main.buri:14:53
    |
-15 |     };
-   |     ^
+14 |         Stdin: stdin().lines(["one", "two", "three"],
+   |                                                     ^
    |
   --> main.buri:14:29
    |

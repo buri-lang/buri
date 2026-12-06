@@ -55,10 +55,10 @@ warning: `ctx` is not used; the function is pure [unused-context]
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_b14644/main.buri:54:1
+  --> lib/recovery_delete_closer_brace_app_b14644/main.buri:53:18
    |
-54 | }
-   | ^
+53 |     scoped(ctx, 8
+   |                  ^
    |
   --> lib/recovery_delete_closer_brace_app_b14644/main.buri:53:11
    |

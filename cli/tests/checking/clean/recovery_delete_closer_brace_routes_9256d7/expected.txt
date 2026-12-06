@@ -1,12 +1,12 @@
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:15:1
+error: this `match` is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:12:44
    |
-15 | 
-   | ^
+12 |         _ => Route { name: "fallback", path ,
+   |                                            ^
    |
- --> main.buri:8:35
+ --> main.buri:9:18
   |
-8 | export fn route(path: Str): Route {
-  |                                   ^ opened here
+9 |     match (path) {
+  |                  ^ opened here
   |
   = fix: write `}` here

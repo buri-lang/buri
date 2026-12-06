@@ -1,0 +1,27 @@
+error: expected `Schema`, found `Parsed` [type-mismatch]
+  --> main.buri:34:9
+   |
+34 |         (depPath, schema.parse(ctx, dep, depPath.schema),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the element type is `Schema`
+   |
+   = expected: `Schema`
+   = actual: `Parsed`
+error: `Str` has no field `schema` [unknown-field]
+  --> main.buri:34:50
+   |
+34 |         (depPath, schema.parse(ctx, dep, depPath.schema),
+   |                                                  ^^^^^^
+   |
+   = fix: check the spelling, or name a field the type declares
+error: this tuple is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:34:57
+   |
+34 |         (depPath, schema.parse(ctx, dep, depPath.schema),
+   |                                                         ^
+   |
+  --> main.buri:34:9
+   |
+34 |         (depPath, schema.parse(ctx, dep, depPath.schema),
+   |         ^ opened here
+   |
+   = fix: write `)` here

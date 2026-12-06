@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+  --> main.buri:19:5
+   |
+19 |     ? let a = grown(ctx, "a");
+   |     ^
+   |
+   = fix: delete it

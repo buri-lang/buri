@@ -1,4 +1,4 @@
-// EXPECT: a statement ends with `;`
+// EXPECT: this `else` branch is missing its closing `}`
 export fn flip(a: Int, b: Bool, c: Int): Int {
   let flag = if (!b) { 1 } else { 0 ;
   -a + flag + ~c

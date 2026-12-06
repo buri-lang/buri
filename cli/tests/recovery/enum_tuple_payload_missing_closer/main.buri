@@ -1,4 +1,4 @@
-// EXPECT: there is no type `Empty`
+// EXPECT: this variant payload is missing its closing `)`
 export enum Shape {
   Point(Int, Int,
   Empty,

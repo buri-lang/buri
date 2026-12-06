@@ -1,4 +1,4 @@
-// EXPECT: `<>` names no type, so it reads as a comparison
+// EXPECT: expected an expression, found `>`
 fn same<T>(x: T): T { x }
 
 export fn f(): Int {

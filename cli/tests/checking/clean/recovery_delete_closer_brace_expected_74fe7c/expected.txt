@@ -1,8 +1,8 @@
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:12:1
+  --> main.buri:11:18
    |
-12 | }
-   | ^
+11 |     g(1 + h(1, 2)
+   |                  ^
    |
   --> main.buri:11:6
    |

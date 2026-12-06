@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn twice(parsed: Result<Int, Str>): Result<Int, Str> {
   let @ value = parsed?;
   .Ok(value * 2)

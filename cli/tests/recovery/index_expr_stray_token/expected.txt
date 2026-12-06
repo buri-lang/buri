@@ -1,5 +1,5 @@
-error [unclosed-delimiter] 3:6-3:7
-message: this function body is missing its closing `}`
-fix: write `}` here
-related: 2:40-2:41 opened here
+error [stray-token] 3:6-3:7
+message: unexpected `@`
+fix: delete it
+edit: 3:5-3:7 ""
 

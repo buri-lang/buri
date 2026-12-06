@@ -1,8 +1,8 @@
 error: this array type is missing its closing `]` [unclosed-delimiter]
- --> main.buri:8:1
+ --> main.buri:7:25
   |
-8 | ): Int {
-  | ^
+7 | export fn total(xs: [Int // the count
+  |                         ^
   |
  --> main.buri:7:21
   |

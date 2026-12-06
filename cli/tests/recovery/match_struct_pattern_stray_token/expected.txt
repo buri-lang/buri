@@ -1,4 +1,5 @@
-error [unexpected-token] 9:13-9:14
-message: expected a pattern, found `{`
-fix: write a pattern: a binding, a literal, `.Variant`, or `_`
+error [stray-token] 9:11-9:12
+message: unexpected `@`
+fix: delete it
+edit: 9:11-9:13 ""
 

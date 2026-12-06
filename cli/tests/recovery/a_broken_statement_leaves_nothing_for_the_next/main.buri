@@ -1,4 +1,4 @@
-// EXPECT: one syntax error for the broken `let`, and the last call's only mistake is its own second argument
+// EXPECT: expected an expression, found `)`
 fn pair(a: Int, b: Int): Int {
   a + b
 }

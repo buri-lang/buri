@@ -1,4 +1,4 @@
-// EXPECT: expected `for`, found `@`
+// EXPECT: unexpected `@`
 export struct Point { x: Int }
 
 derive Equal @ for Point;

@@ -1,9 +1,12 @@
-error: expected an identifier, found `,` [unexpected-token]
+error: this variant field list is missing its closing `}` [unclosed-delimiter]
   --> main.buri:11:5
    |
 11 |     ,
    |     ^
    |
-   = expected: an identifier
-   = actual: `,`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+ --> main.buri:8:12
+  |
+8 |     Circle {
+  |            ^ opened here
+  |
+  = fix: write `}` here

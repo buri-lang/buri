@@ -2,7 +2,7 @@ error: `notEqual` takes 2 arguments, but 1 was given [argument-count]
   --> main.buri:36:5
    |
 36 |     assert.notEqual(bigint.of(42, bigint.of(-42));
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = expected: 2
    = actual: 1

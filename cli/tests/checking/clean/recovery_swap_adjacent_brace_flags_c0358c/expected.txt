@@ -1,0 +1,7 @@
+error: unexpected `export` [stray-token]
+ --> main.buri:2:13
+  |
+2 |     verbose export: Bool,
+  |             ^^^^^^
+  |
+  = fix: write `export` before `verbose`

@@ -1,12 +1,10 @@
-error: expected an identifier, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
   --> lib/recovery_insert_stray_module_stamp_d3ddff/lib.buri:24:19
    |
 24 | export fn note<C: ? Allocator // it will allocate once the sink is real
    |                   ^
    |
-   = expected: an identifier
-   = actual: `?`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+   = fix: delete it
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_insert_stray_module_stamp_d3ddff/lib.buri:32:3
    |

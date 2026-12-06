@@ -1,4 +1,4 @@
-// EXPECT: the mistake is one error, and `twice` still typechecks
+// EXPECT: a match arm ends with `,`
 export fn pick(n: Int): Int {
   match (n) {
     1 => 1

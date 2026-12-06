@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_stamp_56d74e/lib.buri:24:1
+  --> lib/recovery_delete_closer_module_stamp_56d74e/lib.buri:18:33
    |
-24 | export fn note<C: Allocator // it will allocate once the sink is real
-   | ^^^^^^
+18 |   io.println(ctx, "-- ${label}")
+   |                                 ^
    |
   --> lib/recovery_delete_closer_module_stamp_56d74e/lib.buri:17:69
    |

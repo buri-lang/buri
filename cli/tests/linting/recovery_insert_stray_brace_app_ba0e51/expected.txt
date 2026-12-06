@@ -1,12 +1,10 @@
-error: expected a pattern, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
   --> lib/recovery_insert_stray_brace_app_ba0e51/main.buri:11:9
    |
 11 |     let ? ctx = context {
    |         ^
    |
-   = expected: a pattern
-   = actual: `?`
-   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
+   = fix: delete it
 warning: `ctx` is bound to something other than a context [ctx-rebinding]
   --> lib/recovery_insert_stray_brace_app_ba0e51/main.buri:19:5
    |

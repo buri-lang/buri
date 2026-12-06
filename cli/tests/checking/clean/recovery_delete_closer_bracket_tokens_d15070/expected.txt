@@ -1,21 +1,12 @@
-error: expected an expression, found `]` [unexpected-token]
-  --> main.buri:63:5
+error: this tuple is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:60:48
    |
-63 |     ])
-   |     ^
+60 |         (Token.OnSurface.color(), f(.OnSurface),
+   |                                                ^
    |
-   = expected: an expression
-   = actual: `]`
-   = fix: write a value here
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:65:1
+  --> main.buri:60:9
    |
-65 | 
-   | ^
+60 |         (Token.OnSurface.color(), f(.OnSurface),
+   |         ^ opened here
    |
-  --> main.buri:57:48
-   |
-57 | export fn themed(f: fn(Token) => Color): Theme {
-   |                                                ^ opened here
-   |
-   = fix: write `}` here
+   = fix: write `)` here

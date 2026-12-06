@@ -1,4 +1,4 @@
-// EXPECT: a match arm is `pattern => expression`
+// EXPECT: unexpected `@`
 export fn name(n: Int): Str {
   match (n) {
     1 @ => "one",

@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn flip(a: Int, b: Bool, c: Int): Int {
   let @ flag = if (!b) { 1 } else { 0 };
   -a + flag + ~c

@@ -1,9 +1,7 @@
-error: expected an expression, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
    --> lib/recovery_insert_stray_brace_app_e5cafe/main.buri:137:21
     |
 137 |     let discounts = ? loyalty + voucher + coupon;
     |                     ^
     |
-    = expected: an expression
-    = actual: `?`
-    = fix: write a value here
+    = fix: delete it

@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 from "platform/effect" import { Allocator, Clock };
 from "node" import { NodeHost };
 

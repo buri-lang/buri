@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 6:3-6:4
+error [unclosed-delimiter] 6:3-6:3
 message: this `match` is missing its closing `}`
 fix: write `}` here
+edit: 6:3-6:3 "}"
 related: 3:21-3:22 opened here
 

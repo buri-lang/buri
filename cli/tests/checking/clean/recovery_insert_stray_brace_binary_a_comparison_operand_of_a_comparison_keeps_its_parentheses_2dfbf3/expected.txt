@@ -1,12 +1,7 @@
-error: this tuple is missing its closing `)` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
   --> main.buri:30:9
    |
 30 |   (a + b@ ) < (c)
    |         ^
    |
-  --> main.buri:30:3
-   |
-30 |   (a + b@ ) < (c)
-   |   ^ opened here
-   |
-   = fix: write `)` here
+   = fix: delete it

@@ -1,12 +1,7 @@
-error: this `match` is missing its closing `}` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
  --> main.buri:3:52
   |
 3 | fn match_headed(x: Int): Int { (match (x) { _ => 1 @ }).abs() }
   |                                                    ^
   |
- --> main.buri:3:43
-  |
-3 | fn match_headed(x: Int): Int { (match (x) { _ => 1 @ }).abs() }
-  |                                           ^ opened here
-  |
-  = fix: write `}` here
+  = fix: delete it

@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:70:1
+  --> main.buri:66:24
    |
-70 | export fn field(base: ast.Expr, text: Str): ast.Expr {
-   | ^^^^^^
+66 |     ex(.Ident(n(text)))
+   |                        ^
    |
   --> main.buri:65:35
    |

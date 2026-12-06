@@ -38,27 +38,11 @@ error: there is nothing named `pickMixed` in scope [unknown-name]
     |
     = did you mean `pickHeld`?
     = fix: if you meant `pickHeld`, use that; if not, a name is in scope only from this module's own declarations and its imports
-error: an `if` used as a statement ends with `;` [missing-semicolon]
+error: this function body is missing its closing `}` [unclosed-delimiter]
    --> main.buri:143:38
     |
 143 |     if (holder.flag) { 1 } else { 2 }
     |                                      ^
-    |
-    = fix: write `;` here
-error: expected `(`, found `pickAny` [unexpected-token]
-   --> main.buri:146:4
-    |
-146 | fn pickAny<T>(flag: Bool, yes: T, no: T): T {
-    |    ^^^^^^^
-    |
-    = expected: `(`
-    = actual: `pickAny`
-    = fix: write `(` here
-error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:164:1
-    |
-164 | 
-    | ^
     |
    --> main.buri:142:35
     |

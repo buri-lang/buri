@@ -1,9 +1,7 @@
-error: expected an expression, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
    --> main.buri:119:31
     |
 119 |     assert.equal(doubled(1) + ? doubled(2) + doubled(3), 12);
     |                               ^
     |
-    = expected: an expression
-    = actual: `?`
-    = fix: write a value here
+    = fix: delete it

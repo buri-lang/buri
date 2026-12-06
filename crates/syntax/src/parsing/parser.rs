@@ -79,7 +79,7 @@ impl Cache {
         if let Some(hit) = self.entries.get(&file) {
             return hit.clone();
         }
-        let parsed = parse_inner(text, text.clone(), file, allow_bodyless).0;
+        let parsed = parse_inner(text, text.clone(), file, allow_bodyless, Pass::First).0;
         let entry = (
             std::sync::Arc::new(parsed.module),
             std::sync::Arc::new(parsed.errors),
@@ -135,27 +135,45 @@ pub struct Kept<'a> {
     pub tokens: Tokens<'a>,
     pub trivia: Vec<(u32, Trivia)>,
     pub module_docs: Vec<(Location, Span)>,
+    /// What each closed delimiter opened, by its offset: only on a
+    /// [`Pass::Recording`] read.
+    constructs: Vec<(u32, String)>,
 }
 
-/// [`parse`] or [`parse_stdlib`], keeping what the lexer said.
+/// Which read of a file this is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// The read whose errors are reported: a broken file is read again to
+    /// find out what the mistake was.
+    First,
+    /// A read of a repaired copy, for its errors.
+    Again,
+    /// The same, also noting what each delimiter it closes opened.
+    Recording,
+}
+
+/// [`parse`] or [`parse_stdlib`], keeping what the lexer said. The errors are
+/// the ones the tree was recovered with, which is what the formatter places
+/// its broken regions by, so a broken file is not read again here.
 pub fn parse_kept(text: &str, file: FileId, allow_bodyless: bool) -> (Parsed, Kept<'_>) {
     parse_inner(
         text,
         SourceText::from(text.to_owned()),
         file,
         allow_bodyless,
+        Pass::Again,
     )
 }
 
 /// [`parse`] of text held elsewhere, which the tree shares rather than copies.
 pub fn parse_shared(text: &SourceText, file: FileId) -> Parsed {
-    parse_inner(text, text.clone(), file, false).0
+    parse_inner(text, text.clone(), file, false, Pass::First).0
 }
 
 /// [`parse_stdlib`] of text held elsewhere, which the tree shares rather than
 /// copies.
 pub fn parse_stdlib_shared(text: &SourceText, file: FileId) -> Parsed {
-    parse_inner(text, text.clone(), file, true).0
+    parse_inner(text, text.clone(), file, true, Pass::First).0
 }
 
 fn parse_with(text: &str, file: FileId, allow_bodyless: bool) -> Parsed {
@@ -164,6 +182,7 @@ fn parse_with(text: &str, file: FileId, allow_bodyless: bool) -> Parsed {
         SourceText::from(text.to_owned()),
         file,
         allow_bodyless,
+        Pass::First,
     )
     .0
 }
@@ -174,6 +193,7 @@ fn parse_inner(
     shared: SourceText,
     file: FileId,
     allow_bodyless: bool,
+    pass: Pass,
 ) -> (Parsed, Kept<'_>) {
     let mut lexed = lex(text, file);
     if buri_diagnostics::profile::enabled() {
@@ -215,6 +235,7 @@ fn parse_inner(
         chain: 0,
         arm_body: 0,
         closed: Closed::Read,
+        constructs: (pass == Pass::Recording).then(Vec::new),
     };
     let mut module = p.module();
     // `//!` documents the module, so it belongs above everything. One that
@@ -233,18 +254,421 @@ fn parse_inner(
         p.errors
             .push(Diagnostic::templated("module-doc-not-first", *span));
     }
+    let (errors, repaired) = if p.errors.is_empty() || pass != Pass::First {
+        (p.errors, None)
+    } else {
+        match missing_closer(text, &p.tokens, &p.errors, file, allow_bodyless) {
+            Some(found) => found,
+            None => deleted_strays(text, &p.tokens, p.errors, file, allow_bodyless),
+        }
+    };
+    // The tree is the repaired copy's when the repair kept every offset: what
+    // the rest of the toolchain checks is then the program with the one
+    // mistake undone, so nothing downstream reports a cascade of it.
+    if let Some(repaired) = repaired.filter(|r| r.len() == text.len()) {
+        let shared = SourceText::from(repaired.clone());
+        module = parse_inner(&repaired, shared, file, allow_bodyless, Pass::Again)
+            .0
+            .module;
+    }
     let kept = Kept {
         tokens: p.tokens,
         trivia: p.trivia,
         module_docs: lexed.module_docs,
+        constructs: p.constructs.unwrap_or_default(),
     };
-    (
-        Parsed {
-            module,
-            errors: p.errors,
-        },
-        kept,
-    )
+    (Parsed { module, errors }, kept)
+}
+
+/// A closing delimiter the indentation says is missing.
+///
+/// A missing `}` or `)` is rarely noticed where it belongs: the parser reads
+/// on into the next line and complains about whatever it finds there, a `;`,
+/// a name or a `:`. The indentation still shows where the construct ended —
+/// at the first line back at its opening line's depth that doesn't start with
+/// its closer, or before the block that opens at the end of its own line. So
+/// the closer is written there, the copy read again, and if that clears errors
+/// with none left near it, the missing closer is the one error reported.
+fn missing_closer(
+    text: &str,
+    tokens: &Tokens<'_>,
+    errors: &[Diagnostic],
+    file: FileId,
+    allow_bodyless: bool,
+) -> Option<(Vec<Diagnostic>, Option<String>)> {
+    let (opener, at) = unclosed_by_indentation(text, tokens)?;
+    let close = match tokens.kind(opener) {
+        TokenKind::LBrace => "}",
+        TokenKind::LParen => ")",
+        _ => "]",
+    };
+    let head = text.get(..at as usize)?;
+    let tail = text.get(at as usize..)?;
+    let trial = format!("{head}{close}{tail}");
+    let shared = SourceText::from(trial.clone());
+    let (parsed, kept) = parse_inner(&trial, shared, file, allow_bodyless, Pass::Recording);
+    let reread = |trial: &str| {
+        let shared = SourceText::from(trial.to_owned());
+        parse_inner(trial, shared, file, allow_bodyless, Pass::Again)
+            .0
+            .errors
+    };
+    let opened = tokens.span(opener);
+    let construct = kept
+        .constructs
+        .iter()
+        .find(|(start, _)| *start == opened.start)
+        .map(|(_, construct)| construct.clone())?;
+    // Offsets past the written closer, back in the source's terms.
+    let back = |n: u32| if n > at { n.saturating_sub(1) } else { n };
+    let mut again: Vec<Diagnostic> = parsed.errors;
+    for d in &mut again {
+        d.span = Span::new(
+            d.span.file,
+            back(d.span.start) as usize,
+            back(d.span.end) as usize,
+        );
+        for e in &mut d.edits {
+            e.at = Span::new(
+                e.at.file,
+                back(e.at.start) as usize,
+                back(e.at.end) as usize,
+            );
+        }
+        for s in &mut d.secondary_spans {
+            s.span = Span::new(
+                s.span.file,
+                back(s.span.start) as usize,
+                back(s.span.end) as usize,
+            );
+        }
+    }
+    let next = (0..tokens.len()).find(|&t| tokens.span(t).start >= at)?;
+    let clear_to = tokens.span(next).end;
+    let near = again
+        .iter()
+        .any(|e| e.span.start >= opened.start && e.span.start <= clear_to);
+    if near || again.len() >= errors.len() {
+        return None;
+    }
+    let point = Span::point(file, at as usize);
+    let mut d = Diagnostic::templated("unclosed-delimiter", point);
+    d.bind("construct", construct)
+        .bind("token", format!("`{close}`"))
+        .secondary_span(opened, "opened here")
+        .edit(point, close);
+    let i = again.partition_point(|e| e.span.start < at);
+    again.insert(i, d);
+    let kept = in_place(text, at as usize, close)
+        .filter(|kept| reread(kept).len() <= again.len().saturating_sub(1));
+    Some((again, kept))
+}
+
+/// `text` with `close` written at `at`, and a blank beside it dropped, so
+/// that every offset stays where it was — all but those of a `,` or `;`
+/// between the two, which no part of the tree points at.
+fn in_place(text: &str, at: usize, close: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let blank = |i: usize| bytes.get(i) == Some(&b' ');
+    if at > 0 && blank(at.saturating_sub(1)) {
+        let head = text.get(..at.saturating_sub(1))?;
+        return Some(format!("{head}{close}{}", text.get(at..)?));
+    }
+    let rest = text.get(at..)?;
+    let spot = rest.find(' ')?;
+    let between = rest.get(..spot)?;
+    if !between.chars().all(|c| matches!(c, ',' | ';' | '\n')) {
+        return None;
+    }
+    let head = text.get(..at)?;
+    let tail = rest.get(spot.checked_add(1)?..)?;
+    Some(format!("{head}{close}{between}{tail}"))
+}
+
+/// The first delimiter the indentation says was never closed: its token, and
+/// the offset its closer belongs at.
+fn unclosed_by_indentation(text: &str, tokens: &Tokens<'_>) -> Option<(usize, u32)> {
+    // Each open delimiter: its token, its line, and that line's indentation.
+    let mut open: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut line, mut indent) = (0_usize, 0_usize);
+    let mut line_of: Vec<usize> = Vec::with_capacity(tokens.len());
+    for t in 0..tokens.len() {
+        let span = tokens.span(t);
+        let before = text.get(..span.start as usize)?;
+        let first = t == 0 || {
+            let prev = tokens.span(t.saturating_sub(1)).end as usize;
+            text.get(prev..span.start as usize)?.contains('\n')
+        };
+        if first {
+            line = line.saturating_add(1);
+            indent = before
+                .len()
+                .saturating_sub(before.rfind('\n').map_or(0, |n| n.saturating_add(1)));
+        }
+        line_of.push(line);
+        let kind = tokens.kind(t);
+        let closer = match kind {
+            TokenKind::RBrace => Some(TokenKind::LBrace),
+            TokenKind::RParen => Some(TokenKind::LParen),
+            TokenKind::RBracket => Some(TokenKind::LBracket),
+            _ => None,
+        };
+        if let Some(opens) = closer {
+            let &(top, _, _) = open.last()?;
+            if tokens.kind(top) != opens {
+                return Some((top, closer_point(tokens, &line_of, top, t)?));
+            }
+            open.pop();
+        }
+        if first && kind != TokenKind::Eof {
+            if let Some(&(top, top_line, top_indent)) = open.last() {
+                if top_line < line && top_indent >= indent {
+                    return Some((top, closer_point(tokens, &line_of, top, t)?));
+                }
+            }
+        }
+        if matches!(
+            kind,
+            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket
+        ) {
+            open.push((t, line, indent));
+        }
+    }
+    None
+}
+
+/// Where the closer for the delimiter at token `open` belongs, found missing
+/// at token `found`.
+fn closer_point(tokens: &Tokens<'_>, line_of: &[usize], open: usize, found: usize) -> Option<u32> {
+    let opened_on = *line_of.get(open)?;
+    // `if (n > 0 {`: a block opening at the end of the same line is what the
+    // parenthesis was meant to end before.
+    let last = (open..found)
+        .take_while(|&t| line_of.get(t) == Some(&opened_on))
+        .last()?;
+    if last != open && tokens.kind(last) == TokenKind::LBrace {
+        return Some(tokens.span(last.checked_sub(1)?).end);
+    }
+    // `  ;` back at the construct's depth: the closer goes in front of it.
+    if matches!(tokens.kind(found), TokenKind::Semi | TokenKind::Comma) {
+        return Some(tokens.span(found).start);
+    }
+    // Otherwise at the end of the line before, ahead of a trailing `,` or `;`.
+    let mut end = found.checked_sub(1)?;
+    if matches!(tokens.kind(end), TokenKind::Semi | TokenKind::Comma)
+        && end > open.saturating_add(1)
+    {
+        end = end.checked_sub(1)?;
+    }
+    Some(tokens.span(end).end)
+}
+
+/// The most strays one file is re-read for.
+const MAX_STRAYS: usize = 8;
+
+/// The errors a stray token's own error can be: each says what the grammar
+/// wanted and nothing about why.
+const GENERIC: &[&str] = &[
+    "unexpected-token",
+    "unclosed-delimiter",
+    "missing-arrow",
+    "missing-else",
+    "missing-semicolon",
+];
+
+/// Errors a token nobody meant to write caused, said as the stray itself.
+///
+/// An `@`, `?` or `export` that the grammar has no use for in its spot is
+/// usually read as the start of whatever was expected there, and the error
+/// asks for the token that already follows it. So when the file's first error
+/// lands on such a token, or right after one, the file is read again without
+/// it — and, for an `export`, with it exchanged with either neighbour. A repair
+/// that clears errors, with none left near it, is the mistake: it is reported
+/// once, with the edit that makes it. Every repair keeps the offsets outside
+/// it, so the second read's errors stand as they are. Only the first error is
+/// a reliable place to look, since later ones may be cascades of it.
+fn deleted_strays(
+    text: &str,
+    tokens: &Tokens<'_>,
+    mut errors: Vec<Diagnostic>,
+    file: FileId,
+    allow_bodyless: bool,
+) -> (Vec<Diagnostic>, Option<String>) {
+    let mut repaired = text.to_owned();
+    let mut found: Vec<Diagnostic> = Vec::new();
+    let reread = |trial: &str| {
+        let shared = SourceText::from(trial.to_owned());
+        parse_inner(trial, shared, file, allow_bodyless, Pass::Again)
+            .0
+            .errors
+    };
+    while found.len() < MAX_STRAYS {
+        let Some(first) = errors.iter().min_by_key(|e| e.span.start) else {
+            break;
+        };
+        // An error with its own code, or its own edit, already names the
+        // mistake more precisely than "delete it" could. A missing `=>`'s edit
+        // is only a guess at where the arm's pattern ended.
+        let code = first.code.as_deref().unwrap_or("");
+        if !GENERIC.contains(&code) || (!first.edits.is_empty() && code != "missing-arrow") {
+            break;
+        }
+        let at = first.span.start;
+        let Some(here) = (0..tokens.len()).find(|&t| tokens.span(t).start >= at) else {
+            break;
+        };
+        let mut best: Option<(Repair, String, Vec<Diagnostic>)> = None;
+        for t in [here, here.saturating_sub(1)] {
+            let span = tokens.span(t);
+            let kind = tokens.kind(t);
+            if !matches!(
+                kind,
+                TokenKind::At | TokenKind::Question | TokenKind::KeywordExport
+            ) || found.iter().any(|d| d.span == span)
+            {
+                continue;
+            }
+            let mut repairs = vec![Repair::Delete(t)];
+            if kind == TokenKind::KeywordExport {
+                repairs.extend([Repair::After(t), Repair::Before(t)]);
+            }
+            for repair in repairs {
+                let Some((trial, clear_to)) = repair.apply(&repaired, tokens) else {
+                    continue;
+                };
+                let again = reread(&trial);
+                let near = again.iter().any(|e| e.span.start <= clear_to);
+                let fewer = best.as_ref().map_or(errors.len(), |b| b.2.len());
+                // A tie goes to the exchange, which keeps what was written.
+                let better = again.len() < fewer
+                    || (again.len() == fewer && best.is_some() && repair.keeps());
+                if !near && better {
+                    best = Some((repair, trial, again));
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        let Some((repair, trial, again)) = best else {
+            break;
+        };
+        found.push(repair.diagnostic(text, tokens));
+        repaired = trial;
+        errors = again;
+    }
+    let any = !found.is_empty();
+    for d in found {
+        let at = errors.partition_point(|e| e.span.start < d.span.start);
+        errors.insert(at, d);
+    }
+    (errors, any.then_some(repaired))
+}
+
+/// One way a stray token, at a token index, can be undone.
+#[derive(Clone, Copy)]
+enum Repair {
+    Delete(usize),
+    /// The `export` belongs after the token that follows it.
+    After(usize),
+    /// The `export` belongs before the token in front of it.
+    Before(usize),
+}
+
+impl Repair {
+    fn keeps(self) -> bool {
+        !matches!(self, Repair::Delete(_))
+    }
+
+    /// The two tokens an exchange swaps, in source order.
+    fn pair(self) -> Option<(usize, usize)> {
+        match self {
+            Repair::Delete(_) => None,
+            Repair::After(t) => Some((t, t.checked_add(1)?)),
+            Repair::Before(t) => Some((t.checked_sub(1)?, t)),
+        }
+    }
+
+    /// `text` repaired, and the offset up to which the repaired text must read
+    /// without an error: the end of the token after the repair.
+    fn apply(self, text: &str, tokens: &Tokens<'_>) -> Option<(String, u32)> {
+        let last = match self {
+            Repair::Delete(t) => t,
+            _ => self.pair()?.1,
+        };
+        let next = last.checked_add(1).filter(|&n| n < tokens.len())?;
+        let clear_to = tokens.span(next).end;
+        let Some((a, b)) = self.pair() else {
+            return Some((blank(text, tokens.span(last))?, clear_to));
+        };
+        if matches!(tokens.kind(a), TokenKind::Eof) || matches!(tokens.kind(b), TokenKind::Eof) {
+            return None;
+        }
+        let (a, b) = (tokens.span(a), tokens.span(b));
+        let head = text.get(..a.start as usize)?;
+        let gap = text.get(a.end as usize..b.start as usize)?;
+        let tail = text.get(b.end as usize..)?;
+        if gap.contains('\n') {
+            return None;
+        }
+        let swapped = format!("{head}{}{gap}{}{tail}", slice(text, b), slice(text, a));
+        Some((swapped, clear_to))
+    }
+
+    fn diagnostic(self, text: &str, tokens: &Tokens<'_>) -> Diagnostic {
+        let stray = match self {
+            Repair::Delete(t) | Repair::After(t) | Repair::Before(t) => tokens.span(t),
+        };
+        let mut d = Diagnostic::templated("stray-token", stray);
+        d.bind("found", format!("`{}`", slice(text, stray)));
+        match self.pair() {
+            None => {
+                d.edit(deletion(text, stray), "");
+            }
+            Some((a, b)) => {
+                let (a, b) = (tokens.span(a), tokens.span(b));
+                let gap = text.get(a.end as usize..b.start as usize).unwrap_or(" ");
+                let (first, second) = (slice(text, a), slice(text, b));
+                let neighbour = if a == stray { second } else { first };
+                let side = if a == stray { "after" } else { "before" };
+                d.fix(format!("write `export` {side} `{neighbour}`"));
+                d.edit(a.to(b), &format!("{second}{gap}{first}"));
+            }
+        }
+        d
+    }
+}
+
+fn slice(text: &str, span: Span) -> &str {
+    text.get(span.start as usize..span.end as usize)
+        .unwrap_or("")
+}
+
+/// `text` with `span` overwritten by spaces, which keeps every offset.
+fn blank(text: &str, span: Span) -> Option<String> {
+    let (s, e) = (span.start as usize, span.end as usize);
+    let head = text.get(..s)?;
+    let tail = text.get(e..)?;
+    Some(format!("{head}{}{tail}", " ".repeat(e.saturating_sub(s))))
+}
+
+/// What deleting a stray token removes: the token and the blanks on one side
+/// of it, so `from @ "core/list"` becomes `from "core/list"` and `add @(1)`
+/// becomes `add(1)`.
+fn deletion(text: &str, span: Span) -> Span {
+    let (s, e) = (span.start as usize, span.end as usize);
+    let is_blank = |c: char| c == ' ' || c == '\t';
+    let head = text.get(..s).unwrap_or("");
+    let tail = text.get(e..).unwrap_or("");
+    let rest = tail.trim_start_matches(is_blank);
+    let line = head.trim_end_matches(is_blank);
+    let line_start = line.is_empty() || line.ends_with('\n');
+    let blank_after = tail.len().saturating_sub(rest.len());
+    if (blank_after > 0 && !rest.starts_with('\n')) || line_start {
+        Span::new(span.file, s, e.saturating_add(blank_after))
+    } else {
+        Span::new(span.file, line.len(), e)
+    }
 }
 
 /// Whether a token can begin an expression.
@@ -730,6 +1154,10 @@ struct Parser<'a> {
     /// twice, and by [`Parser::block_inner`], because a block that never
     /// closed is a region rather than a body.
     closed: Closed,
+    /// Every delimiter closed so far, by where it opened, and what it opened:
+    /// kept only on a [`Pass::Recording`] read, which is how a missing closer
+    /// is named after the copy with it written in has been read.
+    constructs: Option<Vec<(u32, String)>>,
 }
 
 /// How a construct's closing delimiter was come by.
@@ -1239,6 +1667,9 @@ impl<'a> Parser<'a> {
     fn expect_close(&mut self, close: Punctuation, construct: &str, opened: Span) -> PResult<Span> {
         if self.is(close) {
             self.closed = Closed::Read;
+            if let Some(seen) = &mut self.constructs {
+                seen.push((opened.start, construct.to_owned()));
+            }
             return Ok(self.bump());
         }
         self.unclosed(close, construct, opened)

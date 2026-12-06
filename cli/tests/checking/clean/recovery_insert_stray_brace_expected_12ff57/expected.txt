@@ -1,9 +1,7 @@
-error: expected `:`, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
  --> main.buri:3:18
   |
 3 |     fn area(self)@ : Int;
   |                  ^
   |
-  = expected: `:`
-  = actual: `@`
-  = fix: write `:` here
+  = fix: delete it

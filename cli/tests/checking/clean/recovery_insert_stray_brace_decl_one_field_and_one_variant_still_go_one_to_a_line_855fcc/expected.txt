@@ -1,12 +1,7 @@
-error: this variant payload is missing its closing `)` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
  --> main.buri:7:36
   |
 7 | export enum Hello { World, Now(Bool@ ) }
   |                                    ^
   |
- --> main.buri:7:31
-  |
-7 | export enum Hello { World, Now(Bool@ ) }
-  |                               ^ opened here
-  |
-  = fix: write `)` here
+  = fix: delete it

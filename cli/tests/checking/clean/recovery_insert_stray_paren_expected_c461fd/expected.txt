@@ -1,9 +1,7 @@
-error: expected `:`, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> main.buri:8:7
   |
 8 |     xs? : [
   |       ^
   |
-  = expected: `:`
-  = actual: `?`
-  = fix: write `:` here
+  = fix: delete it

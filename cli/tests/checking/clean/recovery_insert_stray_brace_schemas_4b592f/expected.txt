@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:52:49
+   |
+52 |         .Some(i) => out.slice(ctx, i, i + count)@ ,
+   |                                                 ^
+   |
+   = fix: delete it

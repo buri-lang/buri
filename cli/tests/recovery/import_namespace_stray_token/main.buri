@@ -1,4 +1,4 @@
-// EXPECT: expected a string literal, found `@`
+// EXPECT: unexpected `@`
 from @ "core/list" import * as list;
 
 export fn none(): [Int] {

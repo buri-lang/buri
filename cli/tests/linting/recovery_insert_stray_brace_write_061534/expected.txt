@@ -1,9 +1,7 @@
-error: expected an expression, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> lib/recovery_insert_stray_brace_write_061534/lib.buri:6:26
   |
 6 |         .Ok(_written) => ? .Ok(line.length()),
   |                          ^
   |
-  = expected: an expression
-  = actual: `?`
-  = fix: write a value here
+  = fix: delete it

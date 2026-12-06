@@ -1,5 +1,5 @@
-error [missing-arrow] 5:6-5:6
-message: a match arm is `pattern => expression`
-fix: write `=>` here
-edit: 5:6-5:6 " =>"
+error [stray-token] 5:7-5:8
+message: unexpected `@`
+fix: delete it
+edit: 5:7-5:9 ""
 

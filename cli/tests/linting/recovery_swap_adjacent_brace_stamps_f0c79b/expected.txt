@@ -1,12 +1,10 @@
-error: expected `:`, found `export` [unexpected-token]
+error: unexpected `export` [stray-token]
   --> lib/recovery_swap_adjacent_brace_stamps_f0c79b/lib.buri:14:10
    |
 14 |     mark export: Str,
    |          ^^^^^^
    |
-   = expected: `:`
-   = actual: `export`
-   = fix: write `:` here
+   = fix: write `export` before `mark`
 warning: nothing uses `Ghost` [unused-type]
   --> lib/recovery_swap_adjacent_brace_stamps_f0c79b/lib.buri:18:8
    |

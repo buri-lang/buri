@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:23:1
+  --> main.buri:20:9
    |
-23 | export fn delete(): Char {
-   | ^^^^^^
+20 |     '\r'
+   |         ^
    |
   --> main.buri:19:34
    |

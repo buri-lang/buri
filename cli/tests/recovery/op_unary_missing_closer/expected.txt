@@ -1,10 +1,6 @@
-error [missing-semicolon] 5:2-5:2
-message: a statement ends with `;`
-fix: write `;` here
-edit: 5:2-5:2 ";"
-
-error [unclosed-delimiter] 6:1-6:1
-message: this function body is missing its closing `}`
+error [unclosed-delimiter] 3:36-3:36
+message: this `else` branch is missing its closing `}`
 fix: write `}` here
-related: 2:46-2:47 opened here
+edit: 3:36-3:36 "}"
+related: 3:33-3:34 opened here
 

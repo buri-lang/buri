@@ -1,8 +1,8 @@
 error: this `struct` body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:3:1
+ --> main.buri:1:47
   |
-3 | fn f(a: Int): Int { let x = 1; /* beside code */ x + a }
-  | ^^
+1 | struct P { x: Int, /* beside a field */ y: Int 
+  |                                               ^
   |
  --> main.buri:1:10
   |

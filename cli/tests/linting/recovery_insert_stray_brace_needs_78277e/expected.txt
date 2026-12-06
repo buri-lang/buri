@@ -1,9 +1,7 @@
-error: expected an expression, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> lib/recovery_insert_stray_brace_needs_78277e/lib.buri:5:44
   |
 5 |     [1, 2].map(ctx, fn(x) => x + 1).length(? )
   |                                            ^
   |
-  = expected: an expression
-  = actual: `?`
-  = fix: write a value here
+  = fix: delete it

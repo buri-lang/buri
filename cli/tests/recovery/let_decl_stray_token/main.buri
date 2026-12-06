@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `@`
+// EXPECT: unexpected `@`
 let @ SEED: Int = 7;
 
 export fn seed(): Int {

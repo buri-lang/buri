@@ -1,4 +1,4 @@
-// EXPECT: expected `else`, found `@`
+// EXPECT: unexpected `@`
 export fn sign(n: Int): Int {
   if (n > 0) {
     1

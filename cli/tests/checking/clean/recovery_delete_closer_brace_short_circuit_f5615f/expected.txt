@@ -1,19 +1,12 @@
-error: a statement ends with `;` [missing-semicolon]
-  --> main.buri:61:2
+error: this block is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:57:9
    |
-61 | }
-   |  ^
+57 |         ;
+   |         ^
    |
-   = fix: write `;` here
-error: this `test` body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:63:1
+  --> main.buri:54:12
    |
-63 | test "a right operand whose last read is a statement's" {
-   | ^^^^
-   |
-  --> main.buri:39:76
-   |
-39 | test "a right operand with a statement is skipped, and its locals live on" {
-   |                                                                            ^ opened here
+54 |         && {
+   |            ^ opened here
    |
    = fix: write `}` here

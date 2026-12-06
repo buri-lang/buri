@@ -1,21 +1,12 @@
-error: expected an identifier, found `1.5` [unexpected-token]
- --> main.buri:3:9
+error: this `match` scrutinee is missing its closing `)` [unclosed-delimiter]
+ --> main.buri:2:21
   |
-3 |         1.5 => 1,
-  |         ^^^
+2 |     let b = match (f {
+  |                     ^
   |
-  = expected: an identifier
-  = actual: `1.5`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:11:1
-   |
-11 | 
-   | ^
-   |
- --> main.buri:1:39
+ --> main.buri:2:19
   |
-1 | fn patterns(f: Float, xs: [Int]): Int {
-  |                                       ^ opened here
+2 |     let b = match (f {
+  |                   ^ opened here
   |
-  = fix: write `}` here
+  = fix: write `)` here

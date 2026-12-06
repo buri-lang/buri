@@ -1,4 +1,4 @@
-// EXPECT: one error at the `=`, and the declarations written inside the body are skipped with it
+// EXPECT: expected a function body, found `=`
 fn local(): Int = {
   const limit = 1;
   type Pair = (Int, Int);

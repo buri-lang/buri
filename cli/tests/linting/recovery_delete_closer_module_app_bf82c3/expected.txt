@@ -1,8 +1,8 @@
 error: this array type is missing its closing `]` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_app_bf82c3/main.buri:10:20
+  --> lib/recovery_delete_closer_module_app_bf82c3/main.buri:10:19
    |
 10 | fn palette(): [Str {
-   |                    ^
+   |                   ^
    |
   --> lib/recovery_delete_closer_module_app_bf82c3/main.buri:10:15
    |

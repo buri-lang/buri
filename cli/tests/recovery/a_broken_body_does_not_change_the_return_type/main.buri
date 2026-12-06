@@ -1,4 +1,4 @@
-// EXPECT: the mistake is one error, and the return type is not reported as `()`
+// EXPECT: a match arm ends with `,`
 export struct Route {
   export name: Str,
 }

@@ -27,10 +27,10 @@ error: expected `I64`, found `Str` [type-mismatch]
      enum from the payload.
 
 error: this block is missing its closing `}` [unclosed-delimiter]
-  --> cmd/broken_block_keeps_what_came_before/main.buri:15:34
+  --> cmd/broken_block_keeps_what_came_before/main.buri:15:33
    |
 15 |   let y = apply(fn(x) => { x + 1 );
-   |                                  ^
+   |                                 ^
    |
   --> cmd/broken_block_keeps_what_came_before/main.buri:15:26
    |

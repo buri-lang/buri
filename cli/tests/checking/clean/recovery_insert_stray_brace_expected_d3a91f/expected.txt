@@ -1,7 +1,7 @@
-error: a match arm is `pattern => expression` [missing-arrow]
-  --> main.buri:38:19
+error: unexpected `@` [stray-token]
+  --> main.buri:38:20
    |
 38 |         '\u{2069}' @ => 4,
-   |                   ^
+   |                    ^
    |
-   = fix: write `=>` here
+   = fix: delete it

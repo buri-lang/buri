@@ -1,8 +1,8 @@
 error: this variant payload is missing its closing `)` [unclosed-delimiter]
- --> main.buri:7:37
+ --> main.buri:7:36
   |
 7 | export enum Hello { World, Now(Bool }
-  |                                     ^
+  |                                    ^
   |
  --> main.buri:7:31
   |

@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:63:5
+  --> main.buri:57:37
    |
-63 |     export fn toCents(self): I64 {
-   |     ^^^^^^
+57 |         (self.0 / 100, self.0 % 100)
+   |                                     ^
    |
   --> main.buri:56:39
    |

@@ -1,16 +1,12 @@
-error: a record field ends with `,` [missing-comma]
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
  --> main.buri:3:37
   |
 3 | export struct Point { x: Int, y: Int 
   |                                     ^
   |
-  = fix: write `,` here
-error: expected an identifier, found `struct` [unexpected-token]
- --> main.buri:5:8
+ --> main.buri:3:21
   |
-5 | export struct One { only: Int }
-  |        ^^^^^^
+3 | export struct Point { x: Int, y: Int 
+  |                     ^ opened here
   |
-  = expected: an identifier
-  = actual: `struct`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+  = fix: write `}` here

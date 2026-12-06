@@ -1,4 +1,4 @@
-// EXPECT: expected a declaration, found `@`
+// EXPECT: unexpected `@`
 export @ struct Point {
   export x: Int,
   export y: Int,

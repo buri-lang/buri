@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `@`
+// EXPECT: unexpected `@`
 export fn head(xs: [Int]): Int {
   match (xs) {
     [ @first, ..rest] => first + rest.length(),

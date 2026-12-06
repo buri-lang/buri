@@ -1,9 +1,7 @@
-error: expected an expression, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
  --> main.buri:6:9
   |
 6 |         @ 2, // two
   |         ^
   |
-  = expected: an expression
-  = actual: `@`
-  = fix: write a value here
+  = fix: delete it

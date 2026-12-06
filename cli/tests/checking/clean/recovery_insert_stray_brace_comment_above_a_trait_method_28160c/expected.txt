@@ -1,9 +1,7 @@
-error: expected a type, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> main.buri:3:18
   |
 3 |   fn area(self): ? Int;
   |                  ^
   |
-  = expected: a type
-  = actual: `?`
-  = fix: name a type here, as in `Int` or `[Str]`
+  = fix: delete it

@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:3:1
+ --> main.buri:1:30
   |
-3 | struct Pair /* two of them */ (Int, Int);
-  | ^^^^^^
+1 | fn twice(n: Int): Int { n * 2 
+  |                              ^
   |
  --> main.buri:1:23
   |

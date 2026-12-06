@@ -1,4 +1,4 @@
-// EXPECT: expected a string literal, found `@`
+// EXPECT: unexpected `@`
 from @ "core/order" import { Order as Ranking };
 
 export fn least(a: Int, b: Int): Int {

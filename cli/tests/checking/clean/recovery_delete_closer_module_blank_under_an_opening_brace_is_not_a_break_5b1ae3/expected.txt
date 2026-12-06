@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:8:1
+ --> main.buri:5:8
   |
-8 | export fn g(n: Int): Int {
-  | ^^^^^^
+5 |   a + n
+  |        ^
   |
  --> main.buri:1:26
   |

@@ -1,4 +1,4 @@
-// EXPECT: a statement ends with `;`
+// EXPECT: this block is missing its closing `}`
 export fn nested(): Int {
   let inner = {
     let n = 1;

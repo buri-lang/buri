@@ -1,19 +1,7 @@
-error: there is nothing named `label` in scope [unknown-name]
-  --> lib/recovery_insert_stray_brace_cents_3eb496/lib.buri:21:20
-   |
-21 |     Entry { cents, label@ : "" }
-   |                    ^^^^^
-   |
-   = fix: declare `label`, or import it — a name is in scope only from this module's own declarations and its imports
-error: this struct literal is missing its closing `}` [unclosed-delimiter]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_cents_3eb496/lib.buri:21:25
    |
 21 |     Entry { cents, label@ : "" }
    |                         ^
    |
-  --> lib/recovery_insert_stray_brace_cents_3eb496/lib.buri:21:11
-   |
-21 |     Entry { cents, label@ : "" }
-   |           ^ opened here
-   |
-   = fix: write `}` here
+   = fix: delete it

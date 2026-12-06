@@ -1,7 +1,7 @@
-error: a match arm is `pattern => expression` [missing-arrow]
- --> main.buri:7:13
+error: unexpected `?` [stray-token]
+ --> main.buri:8:5
   |
-7 |     | .Amber
-  |             ^
+8 |     ? | .Off => true,
+  |     ^
   |
-  = fix: write `=>` here
+  = fix: delete it

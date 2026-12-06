@@ -1,4 +1,5 @@
-error [unexpected-token] 7:6-7:7
-message: expected a type, found `@`
-fix: name a type here, as in `Int` or `[Str]`
+error [stray-token] 7:6-7:7
+message: unexpected `@`
+fix: delete it
+edit: 7:6-7:8 ""
 

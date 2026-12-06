@@ -874,6 +874,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         "statement-outside-test",
         "An expression statement is legal only in a test"
     ),
+    e!("stray-token", "A token the grammar has no use for"),
     e!(
         "struct-literal-head",
         "A struct literal starts with a type or variant"

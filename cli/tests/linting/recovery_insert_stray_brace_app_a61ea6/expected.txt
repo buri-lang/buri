@@ -1,9 +1,7 @@
-error: expected an expression, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_app_a61ea6/main.buri:16:15
    |
 16 |     let ctx = @ context {
    |               ^
    |
-   = expected: an expression
-   = actual: `@`
-   = fix: write a value here
+   = fix: delete it

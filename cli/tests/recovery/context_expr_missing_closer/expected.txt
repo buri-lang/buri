@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 6:64-6:65
+error [unclosed-delimiter] 6:63-6:63
 message: this context is missing its closing `}`
 fix: write `}` here
+edit: 6:63-6:63 "}"
 related: 6:21-6:22 opened here
 

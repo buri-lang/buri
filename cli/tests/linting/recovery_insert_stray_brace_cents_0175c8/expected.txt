@@ -1,9 +1,7 @@
-error: expected a pattern, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> lib/recovery_insert_stray_brace_cents_0175c8/lib.buri:22:9
    |
 22 |         @ .Closed => 0,
    |         ^
    |
-   = expected: a pattern
-   = actual: `@`
-   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
+   = fix: delete it

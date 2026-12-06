@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `@`
+// EXPECT: unexpected `@`
 // ROLE: platform
 export effect Mischief {
   fn @ meddle(self): ();

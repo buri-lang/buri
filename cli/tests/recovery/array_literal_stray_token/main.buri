@@ -1,4 +1,4 @@
-// EXPECT: expected an expression, found `@`
+// EXPECT: unexpected `@`
 export fn digits(): [Int] {
   [ @1, 2, 3]
 }

@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `@`
+// EXPECT: unexpected `@`
 // ROLE: test
 from "platform/effect" import { Stdout };
 from "node" import { NodeHost };

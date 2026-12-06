@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:25:1
+  --> main.buri:22:82
    |
-25 | export fn kind(s: Str): Int {
-   | ^^^^^^
+22 |     match (c) { '\u{feff}' => 1, '\u{202E}' => 2, '\u{a0}' => 3, '⁩' => 4, _ => 0 
+   |                                                                                  ^
    |
   --> main.buri:21:31
    |

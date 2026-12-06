@@ -6,12 +6,10 @@ warning: this comment is marked `TODO` [todo-comment]
   |
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
   = fix: finish the work, or delete the marker
-error: expected a pattern, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
   --> lib/recovery_insert_stray_brace_cents_6df7d8/lib.buri:11:9
    |
 11 |     let ? scaled = n * 100;
    |         ^
    |
-   = expected: a pattern
-   = actual: `?`
-   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
+   = fix: delete it

@@ -1,9 +1,7 @@
-error: expected a type, found `?` [unexpected-token]
+error: unexpected `?` [stray-token]
  --> main.buri:9:5
   |
 9 |     ? Int, // the second
   |     ^
   |
-  = expected: a type
-  = actual: `?`
-  = fix: name a type here, as in `Int` or `[Str]`
+  = fix: delete it

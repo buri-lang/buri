@@ -1,9 +1,7 @@
-error: expected `;`, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
  --> main.buri:2:38
   |
 2 | from "core/list" export { fold, map }@ ;
   |                                      ^
   |
-  = expected: `;`
-  = actual: `@`
-  = fix: write `;` here
+  = fix: delete it
