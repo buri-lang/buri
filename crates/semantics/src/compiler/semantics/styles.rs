@@ -3407,12 +3407,14 @@ const CONTROL_RESET: &str =
 const TRACK_BAR: &str = "background-image:linear-gradient(currentColor,currentColor);\
     background-size:100% 25%;background-repeat:no-repeat;background-position:center";
 
-/// A slider's thumb: a disc one line across, in the control's own colour.
+/// A slider's thumb: a disc one line across, in the control's own colour, and
+/// no taller than the track.
 ///
-/// One line rather than the control's height, because a percentage height on a
-/// slider thumb resolves against nothing in either engine. The painter pins it
-/// to the same line, so a taller track has the same thumb in both.
-const THUMB: &str = "appearance:none;-webkit-appearance:none;width:1rem;height:1rem;\
+/// A percentage height on a slider thumb resolves against nothing in either
+/// engine, so the range is a size container and the thumb reads its height
+/// as `100cqh`. The painter draws the same disc.
+const THUMB: &str = "appearance:none;-webkit-appearance:none;\
+    width:min(1rem,100cqh);height:min(1rem,100cqh);\
     border-radius:9999px;background-color:currentColor";
 
 /// How much of the element's own foreground a hint is painted at. The painter
@@ -3528,7 +3530,7 @@ impl Reset {
             // browser, whose own differ by a few pixels each.
             out.push_str(&format!(
                 ":where(input[type=range]){{width:12rem;height:1rem;flex-shrink:0;\
-                 {TRACK_BAR}}}\n"
+                 container-type:size;{TRACK_BAR}}}\n"
             ));
             // Two rules and not one selector list: an unknown pseudo-element
             // throws the whole selector away, so a browser that knows only one

@@ -1215,6 +1215,23 @@ fn a_clip_false_leaves_a_scroll_scrolling() {
     assert_eq!(shown, ["clip-against-scroll: div=auto div=auto div=clip"]);
 }
 
+/// What a browser measures `sweep_widgets_range`'s slider thumbs against:
+/// each range is the container a thumb's `100cqh` reads, so a track shorter
+/// than a line holds a thumb that fits it, as the painter draws it.
+#[test]
+fn a_slider_thumb_fits_a_short_track() {
+    let case = tests_dir().join("repositories/ui/sweep_widgets_range");
+    let shown: Vec<String> = crate::harness::web_pages::computed(&case, "container-type", "normal")
+        .iter()
+        .filter(|(name, _)| name == "range-sizes")
+        .map(|(name, values)| format!("{name}: {values}"))
+        .collect();
+    assert_eq!(
+        shown,
+        [format!("range-sizes: {}", ["input=size"; 12].join(" "))]
+    );
+}
+
 /// The `overscroll-behavior` a browser gives `a_rail_keeps_its_overscroll`:
 /// the rail keeps its scroll and nothing else on the page does.
 #[test]

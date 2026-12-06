@@ -5934,11 +5934,8 @@ impl Painter<'_> {
     /// inside the far one, which is where a browser stops it so that a slider
     /// at either end is still whole.
     ///
-    /// A box smaller than a line shrinks the thumb to fit it, which is the one
-    /// place this and a browser differ: a browser's thumb is one line whatever
-    /// the box is and hangs out of it. A thumb that fits is the better picture
-    /// and one that overflows is the better copy, and below a line there is no
-    /// size that is both.
+    /// A box smaller than a line shrinks the thumb to fit it, as the sheet's
+    /// `min(1rem,100cqh)` does in a browser.
     fn slider(
         &mut self,
         canvas: &mut Pixmap,

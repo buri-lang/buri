@@ -5057,7 +5057,7 @@ test "the sheet drops the chrome a browser draws by itself" {
     // one property that paints a slider.
     assert.isTrue(
         sheet.contains(
-            ":where(input[type=range]){width:12rem;height:1rem;flex-shrink:0;background-image:linear-gradient(currentColor,currentColor);background-size:100% 25%;background-repeat:no-repeat;background-position:center}",
+            ":where(input[type=range]){width:12rem;height:1rem;flex-shrink:0;container-type:size;background-image:linear-gradient(currentColor,currentColor);background-size:100% 25%;background-repeat:no-repeat;background-position:center}",
         ),
     );
     // Two rules and not one selector list: an unknown pseudo-element throws
@@ -5065,12 +5065,12 @@ test "the sheet drops the chrome a browser draws by itself" {
     // on its own.
     assert.isTrue(
         sheet.contains(
-            ":where(input[type=range])::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:1rem;height:1rem;border-radius:9999px;background-color:currentColor}",
+            ":where(input[type=range])::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:min(1rem,100cqh);height:min(1rem,100cqh);border-radius:9999px;background-color:currentColor}",
         ),
     );
     assert.isTrue(
         sheet.contains(
-            ":where(input[type=range])::-moz-range-thumb{border:0;appearance:none;-webkit-appearance:none;width:1rem;height:1rem;border-radius:9999px;background-color:currentColor}",
+            ":where(input[type=range])::-moz-range-thumb{border:0;appearance:none;-webkit-appearance:none;width:min(1rem,100cqh);height:min(1rem,100cqh);border-radius:9999px;background-color:currentColor}",
         ),
     );
     // The document itself. A browser's own sheet puts eight pixels around

@@ -1921,9 +1921,8 @@ The rest is short:
   of the track and a round thumb on it at the value, both in the control's
   `Foreground`. Its value never appears as text — a browser draws no number for
   one either. A value outside the bounds is clamped into them, which is what HTML
-  says a `value` attribute is worth. A track shorter than one line is the one
-  place the picture and a browser differ: the thumb shrinks to fit the box here
-  and overflows it there.
+  says a `value` attribute is worth. On a track shorter than one line the
+  thumb shrinks to fit the box.
 - **A `filePicker` is painted as its button**: the label in the picker's
   styles. The hidden file input draws nothing.
 - `ui/node`'s `describe(ctx, root, state)` answers the scene document `snapshot`
