@@ -66,6 +66,7 @@ export fn main(host: WebHost): Result<(), Str> {
                     styles: [],
                     onPress: .Some(fn(c) => {
                         let _ = after(c, time.milliseconds(1), fn(d) => io.println(d, "fired").ignore());
+                        ()
                     }),
                 }),
                 ui.button({
@@ -73,6 +74,7 @@ export fn main(host: WebHost): Result<(), Str> {
                     styles: [],
                     onPress: .Some(fn(c) => {
                         let _ = tasks.after(c, time.milliseconds(1), fn(d) => io.println(d, "ticked").ignore());
+                        ()
                     }),
                 }),
                 ui.button({
