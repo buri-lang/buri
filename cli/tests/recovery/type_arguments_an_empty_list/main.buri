@@ -1,4 +1,4 @@
-// EXPECT: expected an expression, found `>`
+// EXPECT: a type argument list holds one type or more
 fn same<T>(x: T): T { x }
 
 export fn f(): Int {

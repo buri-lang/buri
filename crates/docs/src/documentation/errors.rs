@@ -344,6 +344,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         "An effect-carrying parameter is `self` or `ctx`"
     ),
     e!(
+        "empty-type-list",
+        "A list in angle brackets holds one type or more"
+    ),
+    e!(
         "endless-function",
         "A function has finitely many instantiations",
         &["language/types"]

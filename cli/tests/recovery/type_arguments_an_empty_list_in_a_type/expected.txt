@@ -1,0 +1,5 @@
+error [empty-type-list] 2:20-2:22
+message: a type argument list holds one type or more
+fix: drop the `<>`
+edit: 2:20-2:22 ""
+

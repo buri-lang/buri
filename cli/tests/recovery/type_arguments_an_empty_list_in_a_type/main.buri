@@ -1,0 +1,2 @@
+// EXPECT: a type argument list holds one type or more
+export let one: Int<> = 1;

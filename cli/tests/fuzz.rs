@@ -936,31 +936,11 @@ fn caught(f: impl FnOnce()) -> Option<String> {
 /// comparison. Identical to `formatting.rs`'s list, and for its reasons.
 fn tokens_modulo_layout(text: &str) -> Vec<Shape> {
     const LAYOUT: &[&str] = &["`,`", "`(`", "`)`", "`{`", "`}`"];
-    let mut out: Vec<Shape> = drop_empty_type_arguments(token_shape(text))
+    let mut out: Vec<Shape> = token_shape(text)
         .into_iter()
         .filter(|s| !matches!(s, Shape::Token(t) if LAYOUT.contains(&t.as_str())))
         .collect();
     out.sort();
-    out
-}
-
-/// Every `<` immediately followed by `>` removed, in source order.
-///
-/// The fifth allowed edit: `t<>` and `t` are the same type, and the formatter
-/// prints the one a reader would write. The pair goes as a pair rather than by
-/// filtering both tokens everywhere, so that a generic list the formatter
-/// really did lose stays visible.
-fn drop_empty_type_arguments(shapes: Vec<Shape>) -> Vec<Shape> {
-    let mut out: Vec<Shape> = Vec::with_capacity(shapes.len());
-    for s in shapes {
-        if matches!(&s, Shape::Token(t) if t == "`>`")
-            && matches!(out.last(), Some(Shape::Token(t)) if t == "`<`")
-        {
-            out.pop();
-            continue;
-        }
-        out.push(s);
-    }
     out
 }
 

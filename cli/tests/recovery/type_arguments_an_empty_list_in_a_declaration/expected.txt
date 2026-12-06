@@ -1,0 +1,5 @@
+error [empty-type-list] 2:12-2:14
+message: a generic parameter list holds one type or more
+fix: drop the `<>`
+edit: 2:12-2:14 ""
+

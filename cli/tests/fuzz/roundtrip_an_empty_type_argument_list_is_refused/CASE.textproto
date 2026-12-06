@@ -1,0 +1,3 @@
+doc:    "`fn a(): t<> {}` was formatted to `fn a(): t {}`, dropping the empty type-argument list. The grammar has no empty list in angle brackets, so the file is now a syntax error (`empty-type-list`) and `buri format` leaves it as written."
+property: "roundtrip"
+status: FIXED

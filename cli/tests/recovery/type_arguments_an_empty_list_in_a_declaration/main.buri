@@ -1,0 +1,4 @@
+// EXPECT: a generic parameter list holds one type or more
+export fn f<>(): Int {
+  1
+}

@@ -2637,6 +2637,9 @@ impl<'a> Parser<'a> {
         }
         let open = self.bump();
         let start = self.tree.len_of::<GenericParam>();
+        if self.empty_angles(open, "generic parameter list") {
+            return Ok(self.tree.since(start));
+        }
         while !self.list_ended(Punctuation::Gt) {
             let name = self.expect_ident()?;
             let base = self.scratch.tys.len();
@@ -3315,6 +3318,9 @@ impl<'a> Parser<'a> {
         }
         let open = self.bump();
         let base = self.scratch.tys.len();
+        if self.empty_angles(open, "type argument list") {
+            return Ok(TypeList::default());
+        }
         while !self.list_ended(Punctuation::Gt) {
             let t = self.ty()?;
             self.scratch.tys.push(t);
@@ -3326,6 +3332,20 @@ impl<'a> Parser<'a> {
         let args = self.tree.push_tkids(since(&self.scratch.tys, base));
         self.scratch.tys.truncate(base);
         Ok(args)
+    }
+
+    /// Whether the `<` just read, at `open`, is closed by the very next token.
+    /// The grammar has no empty list there, so `<>` is reported once, with an
+    /// edit that drops it, and read as no list at all.
+    fn empty_angles(&mut self, open: Span, list: &str) -> bool {
+        if !self.is(Punctuation::Gt) {
+            return false;
+        }
+        let pair = open.to(self.bump());
+        self.templated("empty-type-list", pair)
+            .bind("list", list)
+            .edit(pair, "");
+        true
     }
 
     /// Type arguments in *expression* position — `list.empty<Int>()` — or
@@ -3353,6 +3373,10 @@ impl<'a> Parser<'a> {
     /// position is restored, and `trial` kept every diagnostic it would have
     /// reported from being reported.
     fn type_args_in_expr(&mut self) -> Option<TypeList> {
+        // `same<>(1)` has no comparison reading at all.
+        if self.is(Punctuation::Lt) && self.kind_at(self.pos.saturating_add(1)) == TokenKind::Gt {
+            return self.type_args().ok();
+        }
         if !self.scan_for_type_args() {
             return None;
         }
@@ -4620,6 +4644,8 @@ impl<'a> Parser<'a> {
                 // the same. `type_args_in_expr` decides and rewinds if it is
                 // the latter, leaving the `<` for the binary parser above.
                 TokenKind::Lt => match self.type_args_in_expr() {
+                    // `same<>`, reported already, reads as `same`.
+                    Some(args) if args.is_empty() => {}
                     Some(args) => {
                         base = self.tree.push(
                             Kind::Generic,

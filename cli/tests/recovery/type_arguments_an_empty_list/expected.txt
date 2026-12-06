@@ -1,4 +1,5 @@
-error [unexpected-token] 5:8-5:9
-message: expected an expression, found `>`
-fix: write a value here
+error [empty-type-list] 5:7-5:9
+message: a type argument list holds one type or more
+fix: drop the `<>`
+edit: 5:7-5:9 ""
 
