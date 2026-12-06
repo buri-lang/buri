@@ -257,8 +257,8 @@ at zero, where it keeps `-0.0` and `0.0` `.Equal`, as `==` does.
   `derive`'s fixed list, so no reflection and no macro is involved. The module's
   own source states how Buri shapes map onto JSON ones. Three of those decisions
   have something at stake: an enum is externally tagged, a positional struct is
-  an array whatever its arity, and `Option<T>` is `T` or `null`. That last one
-  means `Option<Option<T>>` does not round-trip.
+  an array whatever its arity, and `Option<T>` is `T` or `null`. When `T` can be
+  `null` itself, a present `T` is an array of one, so `.Some(.None)` is `[null]`.
 
   The compiler enforces that you **derive both traits and never write them by
   hand**, because a hand-written encoder would run where something encodes the

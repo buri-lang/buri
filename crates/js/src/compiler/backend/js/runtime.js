@@ -468,6 +468,12 @@ function $jsonEach(xs, t) {
   return out;
 }
 
+// Whether a payload of this descriptor can be written as `null`: `()`, and an
+// `Option`.
+function $jsonNullable(d) {
+  return d[0] === 1 || d[0] === 7;
+}
+
 function $json_of(v, d) {
   const k = d[0];
   if (k === 0) {
@@ -499,8 +505,14 @@ function $json_of(v, d) {
       : [4, $jsonArgs(args, types)];
     return [5, [[vname, payload]]];
   }
-  // [7, payload] — an `Option`, which is its payload or `null`.
-  if (k === 7) return v === undefined ? [0] : $json_of($val(v), d[1]);
+  // [7, payload] — an `Option`, which is its payload or `null`. A payload
+  // that can itself be `null` is wrapped in an array of one, so the two
+  // layers stay apart.
+  if (k === 7) {
+    if (v === undefined) return [0];
+    const j = $json_of($val(v), d[1]);
+    return $jsonNullable(d[1]) ? [4, [j]] : j;
+  }
   if (k === 8) return $json_of(d[3](v, d[2]), d[1]);
   if (k === 9) return $json_of(d[2](v, 0), d[1]);
   if (k === 4) return [4, $jsonEach(v, d[1])];
@@ -644,7 +656,13 @@ function $json_into(j, d, p) {
     return out;
   }
   if (k === 3) return $jsonVariantInto(j, d, p);
-  if (k === 7) return j[0] === 0 ? undefined : $some($json_into(j, d[1], p));
+  if (k === 7) {
+    if (j[0] === 0) return undefined;
+    if (!$jsonNullable(d[1])) return $some($json_into(j, d[1], p));
+    if (j[0] !== 4) $jsonWrong(p, "an array", j);
+    if (j[1].length !== 1) $jsonWrong(p, "an array of length 1", j);
+    return $some($json_into(j[1][0], d[1], p + "[0]"));
+  }
   if (k === 8) return d[4]($json_into(j, d[1], p), d[2]);
   if (k === 9) return d[3](0, $json_into(j, d[1], p));
   if (k === 4) {
