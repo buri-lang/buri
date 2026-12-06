@@ -3524,6 +3524,16 @@ fn startsName(t: Token): Bool {
     isIdent(t)
 }
 
+/// A name, or the `..` that ends a struct or variant pattern's fields.
+fn startsFieldPattern(t: Token): Bool {
+    isIdent(t) || t.text == ".."
+}
+
+/// A pattern, or the `..` rest of an array pattern.
+fn startsElementPattern(t: Token): Bool {
+    startsPattern(t) || t.text == ".."
+}
+
 fn startsField(t: Token): Bool {
     isIdent(t) || t.text == "export"
 }
@@ -6057,7 +6067,7 @@ fn parsePatternNoOr<C: Allocator>(ctx: C, p: P): (P, Pattern) {
         (after, Pattern { kind: .LitBool(false), origin: originAt(p, start) })
     } else if (t.text == ".") {
         let (named, name) = expectName(ctx, after);
-        let (afterPayload, payload) = parsePayload(ctx, named);
+        let (afterPayload, payload) = parsePayload(ctx, named, "variant pattern");
         (
             afterPayload,
             Pattern {
@@ -6103,7 +6113,7 @@ fn parseIdentPattern<C: Allocator>(ctx: C, p: P, start: Span): (P, Pattern) {
             text: segments.join(ctx, "."),
             origin: originFrom(afterPath, start),
         };
-        let (afterPayload, payload) = parsePayload(ctx, afterPath);
+        let (afterPayload, payload) = parsePayload(ctx, afterPath, "variant pattern");
         (
             afterPayload,
             Pattern {
@@ -6112,7 +6122,7 @@ fn parseIdentPattern<C: Allocator>(ctx: C, p: P, start: Span): (P, Pattern) {
             },
         )
     } else if (at(after, "(") || at(after, "{")) {
-        let (afterPayload, payload) = parsePayload(ctx, after);
+        let (afterPayload, payload) = parsePayload(ctx, after, "struct pattern");
         (
             afterPayload,
             Pattern {
@@ -6131,7 +6141,9 @@ fn parseIdentPattern<C: Allocator>(ctx: C, p: P, start: Span): (P, Pattern) {
     }
 }
 
-fn parsePayload<C: Allocator>(ctx: C, p: P): (P, [Payload]) {
+/// `braced` names the construct a `{` opens, for the message when its `}` is
+/// missing.
+fn parsePayload<C: Allocator>(ctx: C, p: P, braced: Str): (P, [Payload]) {
     if (at(p, "(")) {
         let (after, items) = parsePatternList(ctx, advance(p), []);
         (
@@ -6140,10 +6152,7 @@ fn parsePayload<C: Allocator>(ctx: C, p: P): (P, [Payload]) {
         )
     } else if (at(p, "{")) {
         let (after, fields, rest) = parseFieldPats(ctx, advance(p), []);
-        (
-            expectClose(ctx, after, "}", "variant field pattern"),
-            [Payload.Record(fields, rest)],
-        )
+        (expectClose(ctx, after, "}", braced), [Payload.Record(fields, rest)])
     } else {
         (p, [])
     }
@@ -6180,7 +6189,13 @@ fn parseFieldPats<C: Allocator>(ctx: C, p: P, acc: [FieldPat]): (P, [FieldPat], 
             (named, [])
         };
         let grown = acc.push(ctx, FieldPat { name: name, pattern: inner });
-        let (q, more) = moreElements(ctx, afterPat, "}", "a field pattern", startsName);
+        let (q, more) = moreElements(
+            ctx,
+            afterPat,
+            "}",
+            "a field pattern",
+            startsFieldPattern,
+        );
         if (more) { parseFieldPats(ctx, q, grown) } else { (q, grown, false) }
     }
 }
@@ -6224,7 +6239,7 @@ fn arrayPatternBody<C: Allocator>(
             afterOne,
             "]",
             "an array-pattern element",
-            startsPattern,
+            startsElementPattern,
         );
         if (more) { arrayPatternBody(ctx, q, grown) } else { (q, grown, []) }
     }

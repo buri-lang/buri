@@ -1,4 +1,4 @@
-// EXPECT: this variant field pattern is missing its closing `}`
+// EXPECT: this struct pattern is missing its closing `}`
 export struct Point {
   export x: Int,
   export y: Int,

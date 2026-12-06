@@ -246,6 +246,8 @@ test "each list refuses what it cannot start with, and an unclosed one runs out"
         "fn f(): Int {\n    g();\n",
         "fn f(): Int {\n    match (x) {\n        ; => 1,\n",
         "let X: Bool = a < B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B;\n",
+        "fn f(): Int {\n    match (x) {\n        [a ..r] => 1,\n    }\n}\n",
+        "fn f(): Int {\n    match (x) {\n        P { a .. } => 1,\n    }\n}\n",
     ];
     assert.equal(sources.mapCtx(ctx, fn(c, s) => reread(c, s)), [
         "expected a string literal, found `a`",
@@ -266,7 +268,7 @@ test "each list refuses what it cannot start with, and an unclosed one runs out"
         "expected the rest of the string, found end of file",
         "a match arm is `pattern => expression`; this tuple pattern is missing its closing `)`",
         "a match arm is `pattern => expression`; this array pattern is missing its closing `]`",
-        "a match arm is `pattern => expression`; this variant field pattern is missing its closing `}`",
+        "a match arm is `pattern => expression`; this struct pattern is missing its closing `}`",
         "expected a number after `-`, found `a`; this `match` is missing its closing `}`",
         "a statement ends with `;`; this context is missing its closing `}`",
         "a `let` declaration ends with `;`",
@@ -285,6 +287,8 @@ test "each list refuses what it cannot start with, and an unclosed one runs out"
         "this function body is missing its closing `}`",
         "this `match` is missing its closing `}`; expected an expression, found `=>`; this function body is missing its closing `}`",
         "comparison operators are non-associative",
+        "an array-pattern element ends with `,`",
+        "a field pattern ends with `,`",
     ]);
 }
 

@@ -1,5 +1,5 @@
 error [unclosed-delimiter] 9:19-9:21
-message: this variant field pattern is missing its closing `}`
+message: this struct pattern is missing its closing `}`
 fix: write `}` here
 related: 9:11-9:12 opened here
 

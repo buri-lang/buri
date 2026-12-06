@@ -4,7 +4,7 @@ fix: write `=>` here
 edit: 9:26-9:26 " =>"
 
 error [unclosed-delimiter] 10:1-10:1
-message: this variant field pattern is missing its closing `}`
+message: this variant pattern is missing its closing `}`
 fix: write `}` here
 related: 9:11-9:12 opened here
 

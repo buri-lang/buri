@@ -1,4 +1,4 @@
-// EXPECT: this variant field pattern is missing its closing `}`
+// EXPECT: this variant pattern is missing its closing `}`
 export enum Shape {
   Rect { width: Int, height: Int },
   Empty,

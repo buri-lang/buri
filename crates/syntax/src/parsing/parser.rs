@@ -802,6 +802,18 @@ fn starts_name(t: TokenKind) -> bool {
     matches!(t, TokenKind::Ident)
 }
 
+/// Whether a token can begin an entry of a struct or variant pattern's
+/// fields: a name, or the `..` that ends them.
+fn starts_field_pattern(t: TokenKind) -> bool {
+    matches!(t, TokenKind::Ident | TokenKind::DotDot)
+}
+
+/// Whether a token can begin an array pattern's element: a pattern, or the
+/// `..` rest.
+fn starts_element_pattern(t: TokenKind) -> bool {
+    starts_pattern(t) || matches!(t, TokenKind::DotDot)
+}
+
 /// Whether a token can begin a declared field: a name, or the `export` that
 /// may precede one.
 fn starts_field(t: TokenKind) -> bool {
@@ -4965,7 +4977,7 @@ impl<'a> Parser<'a> {
             TokenKind::Dot => {
                 self.bump();
                 let name = self.expect_name()?;
-                let payload = self.pattern_payload()?;
+                let payload = self.pattern_payload("variant pattern")?;
                 let (ns, nl) = self.tree.push_names(&[Location::of(name)]);
                 Ok(self.tree.ppush(
                     PatternKind::Path,
@@ -5019,7 +5031,7 @@ impl<'a> Parser<'a> {
                         let n = self.expect_name()?;
                         self.scratch.names.push(Location::of(n));
                     }
-                    let payload = self.pattern_payload()?;
+                    let payload = self.pattern_payload("variant pattern")?;
                     let (ns, nl) = self.tree.push_names(since(&self.scratch.names, nbase));
                     self.scratch.names.truncate(nbase);
                     return Ok(self.tree.ppush(
@@ -5030,7 +5042,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 if self.is(Punctuation::LParen) || self.is(Punctuation::LBrace) {
-                    let payload = self.pattern_payload()?;
+                    let payload = self.pattern_payload("struct pattern")?;
                     let (ns, nl) = self.tree.push_names(&[Location::of(first)]);
                     return Ok(self.tree.ppush(
                         PatternKind::Path,
@@ -5077,9 +5089,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A variant pattern's payload, as an index into the payload table or
-    /// [`NONE`].
-    fn pattern_payload(&mut self) -> PResult<u32> {
+    /// A variant or struct pattern's payload, as an index into the payload
+    /// table or [`NONE`]. `braced` names the construct a `{` opens, for the
+    /// message when its `}` is missing.
+    fn pattern_payload(&mut self, braced: &str) -> PResult<u32> {
         if self.is(Punctuation::LParen) {
             let open = self.bump();
             let base = self.scratch.pats.len();
@@ -5127,11 +5140,12 @@ impl<'a> Parser<'a> {
                     pattern,
                     span: Location::of(span),
                 });
-                if !self.more_elements(Punctuation::RBrace, "a field pattern", starts_name) {
+                if !self.more_elements(Punctuation::RBrace, "a field pattern", starts_field_pattern)
+                {
                     break;
                 }
             }
-            self.expect_close(Punctuation::RBrace, "variant field pattern", open)?;
+            self.expect_close(Punctuation::RBrace, braced, open)?;
             let (s, l) = self.tree.push_fpats(since(&self.scratch.fpats, base));
             self.scratch.fpats.truncate(base);
             return Ok(self.tree.push_payload(PatPayloadData {
@@ -5184,7 +5198,7 @@ impl<'a> Parser<'a> {
             if !self.more_elements(
                 Punctuation::RBracket,
                 "an array-pattern element",
-                starts_pattern,
+                starts_element_pattern,
             ) {
                 break;
             }

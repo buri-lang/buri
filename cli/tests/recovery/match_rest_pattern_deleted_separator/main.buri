@@ -1,4 +1,4 @@
-// EXPECT: this array pattern is missing its closing `]`
+// EXPECT: an array-pattern element ends with `,`
 export fn head(xs: [Int]): Int {
   match (xs) {
     [first ..rest] => first + rest.length(),
