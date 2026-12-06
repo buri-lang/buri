@@ -324,3 +324,21 @@ fn a_change_this_host_measures_needs_no_linux_shard() {
     assert!(out.status.success(), "{}", text(&out));
     assert!(!text(&out).contains("Linux alone"), "{}", text(&out));
 }
+
+#[test]
+fn a_change_to_a_file_no_compiler_builds_needs_no_linux_shard() {
+    let repo = Repo::new("not-rust");
+    for file in [
+        "crates/js/src/runtime.js",
+        "crates/stdlib/src/sources/ui_node.buri",
+        "crates/docs/src/docs/format.md",
+    ] {
+        let path = repo.root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "a line\n").unwrap();
+        repo.git(&["add", file]);
+    }
+    let out = repo.against_ci(&[(3, 0, 1), (5, 0, 0)]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!text(&out).contains("Linux alone"), "{}", text(&out));
+}

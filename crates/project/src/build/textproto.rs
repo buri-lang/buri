@@ -236,19 +236,31 @@ impl<'a> Parser<'a> {
                     self.position = self.position.saturating_add(1);
                 }
                 b'#' => {
-                    let start = self.position;
-                    // A comment runs to the newline. Stepping by whole
-                    // characters keeps the cursor on a boundary even when the
-                    // comment holds text that is not ASCII.
-                    while self.position < self.src.len() && self.peek() != b'\n' {
-                        self.bump_char();
-                    }
-                    self.comments
-                        .push(self.slice(start, self.position).trim_end().to_string());
+                    let comment = self.comment();
+                    self.comments.push(comment);
                     newlines = 0;
                 }
                 _ => return,
             }
+        }
+    }
+
+    /// The comment the cursor is on, read to the end of its line.
+    fn comment(&mut self) -> String {
+        let start = self.position;
+        // A comment runs to the newline. Stepping by whole characters keeps
+        // the cursor on a boundary even when the comment holds text that is
+        // not ASCII.
+        while self.position < self.src.len() && self.peek() != b'\n' {
+            self.bump_char();
+        }
+        self.slice(start, self.position).trim_end().to_string()
+    }
+
+    /// Steps over spaces and tabs, staying on the line.
+    fn skip_blanks(&mut self) {
+        while matches!(self.peek(), b' ' | b'\t' | b'\r') {
+            self.position = self.position.saturating_add(1);
         }
     }
 
@@ -477,27 +489,16 @@ impl<'a> Parser<'a> {
     /// when there is no such comment.
     fn beside(&mut self) -> Option<String> {
         let before = self.position;
-        let mut comma = false;
-        loop {
-            match self.peek() {
-                b' ' | b'\t' | b'\r' => self.position = self.position.saturating_add(1),
-                b',' if !comma => {
-                    comma = true;
-                    self.position = self.position.saturating_add(1);
-                }
-                b'#' => {
-                    let start = self.position;
-                    while self.position < self.src.len() && self.peek() != b'\n' {
-                        self.bump_char();
-                    }
-                    return Some(self.slice(start, self.position).trim_end().to_string());
-                }
-                _ => {
-                    self.position = before;
-                    return None;
-                }
-            }
+        self.skip_blanks();
+        if self.peek() == b',' {
+            self.position = self.position.saturating_add(1);
+            self.skip_blanks();
         }
+        if self.peek() == b'#' {
+            return Some(self.comment());
+        }
+        self.position = before;
+        None
     }
 
     /// The body of a `[ ... ]`, with the cursor still on the `[`. Split out of

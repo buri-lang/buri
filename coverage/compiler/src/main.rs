@@ -902,10 +902,11 @@ fn ratchet(was: &Baseline, now: &Baseline) -> Option<(Baseline, Vec<String>)> {
     ))
 }
 
-/// Whether a source counts: the compiler's own, and not the runtime, a test,
-/// a bench, a build script or generated code.
+/// Whether a source counts: the compiler's own Rust, and not the runtime, a
+/// test, a bench, a build script or generated code. A Buri, JavaScript or
+/// Markdown file beside it is no line a profile counts.
 fn counted(path: &str) -> bool {
-    if path.contains("/tests/") || path.ends_with("/tests.rs") {
+    if !path.ends_with(".rs") || path.contains("/tests/") || path.ends_with("/tests.rs") {
         return false;
     }
     if path.starts_with("cli/src/") {
@@ -1636,6 +1637,7 @@ mod tests {
         assert!(!counted("cli/runtime/lib.rs"));
         assert!(!counted("cli/src/compiler/tests/mod.rs"));
         assert!(!counted("crates/stencil/build.rs"));
+        assert!(!counted("crates/js/src/compiler/backend/js/runtime.js"));
         assert!(!counted("target/debug/build/x/out/gen.rs"));
     }
 
