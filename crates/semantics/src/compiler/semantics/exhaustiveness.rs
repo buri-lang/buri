@@ -299,8 +299,12 @@ fn lower_picking(p: &Pattern, picks: &[Pick<'_>]) -> Pat {
             };
             Pat::Ctor(ctor, subs)
         }
-        PatKind::Or(alts) => match picks.iter().find(|(at, _)| std::ptr::eq(*at, p)) {
-            Some(&(_, i)) => lower(&alts[i]),
+        PatKind::Or(alts) => match picks
+            .iter()
+            .find(|(at, _)| std::ptr::eq(*at, p))
+            .and_then(|&(_, i)| alts.get(i))
+        {
+            Some(alt) => lower(alt),
             None => Pat::Or(alts.iter().map(lower).collect()),
         },
     }
