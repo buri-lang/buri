@@ -157,9 +157,9 @@ fn copy_assets(
                     .package(custom.platform.package)
                     .dir
                     .join(&asset.value);
-                std::fs::read(source).and_then(|bytes| replace_with(&destination, &bytes))
+                std::fs::read(source).and_then(|bytes| write_output(&destination, &bytes))
             }
-            None => replace_with(
+            None => write_output(
                 &destination,
                 crate::build::platforms::file(output.platform().bundled(), &asset.value).as_bytes(),
             ),
@@ -261,7 +261,7 @@ pub fn prepare_output(
             };
             if let [module, stylesheet, chunks @ ..] = held {
                 crate::build::create_parent(&path);
-                if replace_with(&path, module.as_bytes()).is_ok()
+                if write_output(&path, module.as_bytes()).is_ok()
                     && write_companions(&path, stylesheet, chunks, &mut diagnostics)
                 {
                     explain_link(crate::build::cache::Status::Cached);
@@ -344,7 +344,7 @@ pub fn finish_output(
         .chain(&compiled.chunks);
     cache.put(&key, &encode_parts(parts.map(String::as_str)));
     crate::build::create_parent(&path);
-    if let Err(e) = replace_with(&path, compiled.module.as_bytes()) {
+    if let Err(e) = write_output(&path, compiled.module.as_bytes()) {
         diagnostics.push(
             Diagnostic::error(Span::NONE, format!("cannot write {}: {e}", path.display()))
                 .with_fix("check the directory exists and is writable"),
@@ -4527,6 +4527,16 @@ pub fn stylesheet_path(module: &Path) -> PathBuf {
     module.with_extension("css")
 }
 
+/// Writes `bytes` to `path` unless it already holds them: a run of a program
+/// another run is starting never has its module replaced under it, and a
+/// changed module is renamed into place whole.
+fn write_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|held| held == bytes) {
+        return Ok(());
+    }
+    replace_with(path, bytes)
+}
+
 /// Writes them, answering whether every one landed. A failure is reported the
 /// same way a failure to write the module is, because from a reader's side it
 /// is the same mistake about the same directory.
@@ -4545,7 +4555,7 @@ fn write_companions(
     let sheet = (!stylesheet.is_empty()).then(|| (stylesheet_path(module), stylesheet.to_string()));
     let companions = sheet.into_iter().chain(chunk_paths(module, chunks));
     for (path, text) in companions {
-        if let Err(e) = replace_with(&path, text.as_bytes()) {
+        if let Err(e) = write_output(&path, text.as_bytes()) {
             diagnostics.push(
                 Diagnostic::error(Span::NONE, format!("cannot write {}: {e}", path.display()))
                     .with_fix("check the directory exists and is writable"),
