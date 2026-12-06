@@ -963,26 +963,15 @@ impl Workspace {
                 // A `.proto` names a schema, and a schema is a generator's
                 // input rather than a module of its own. The only module one
                 // produces is the one the `proto` tool handed back, which
-                // the lookup above already answered — so reaching here means its
-                // check failed, or no `generators` entry declares it, and the
-                // sentence says which.
+                // the lookup above already answered. A listed schema's
+                // generator runs whether or not a dependency leads to it, so
+                // reaching here means it stopped, or no `generators` entry
+                // declares the schema, and the sentence says which.
                 r if r.ends_with(".proto") && self.generation_stopped(id) => {
                     return Err(GENERATED_NOTHING.to_string());
                 }
                 r if r.ends_with(".proto") => {
                     let file = package.dir.join(r);
-                    let listed = self
-                        .targets()
-                        .into_iter()
-                        .filter(|t| t.package == id)
-                        .any(|t| {
-                            crate::build::generators::inputs(self, t)
-                                .iter()
-                                .any(|i| i == r)
-                        });
-                    if listed && file.is_file() {
-                        return Err(GENERATED_NOTHING.to_string());
-                    }
                     return Err(if file.is_file() {
                         format!(
                             "\"{path}\" names a schema, and no `generators` entry in {} hands it to a tool",
