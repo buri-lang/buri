@@ -23,10 +23,10 @@ It works outside a repository.
 
 ```text
 $ buri docs search compare ints
+buri docs core/list.compare  method compare
+  The type's own order, lexicographically over the list — compareBy
 buri docs core/order.int  fn int
-  A comparator value, for sortBy. Ordering is a value you pass, which makes
-buri docs core/str.compare  method compare
-  Lexicographic, by Unicode scalar value — the same unit len counts
+  A comparator value, for sortBy.
 …
 ```
 
