@@ -540,6 +540,33 @@ fn no_document(operations: &[String], span: Span) -> Diagnostic {
 /// the operations to the library functions that reach them until a call
 /// outside the library names one. `Span::NONE` when none does.
 fn call_site(program: &Program, keys: &[String]) -> Span {
+    first_call(program, keys).map_or(Span::NONE, |(span, _)| span)
+}
+
+/// [`call_site`], with the name of the function that call reaches, written
+/// the way a program calls it: `actor.start` for a module's function,
+/// `Ref.sendMessage` for a method. `None` when no call outside the standard
+/// library reaches `keys`.
+pub fn first_call(program: &Program, keys: &[String]) -> Option<(Span, String)> {
+    if keys.is_empty() {
+        return None;
+    }
+    let (span, index) = first_reaching(program, keys)?;
+    let debug = program.funcs.as_slice().get(index)?.debug_name.as_str();
+    let (module, name) = debug.split_once(':').unwrap_or(("", debug));
+    let name = name.split(' ').next().unwrap_or(name);
+    let call = if name.contains('.') {
+        name.to_string()
+    } else {
+        let module = module.trim_end_matches(".buri").trim_end_matches("/lib");
+        let last = module.rsplit('/').next().unwrap_or(module);
+        format!("{last}.{name}")
+    };
+    Some((span, call))
+}
+
+/// The span and callee index behind [`first_call`].
+fn first_reaching(program: &Program, keys: &[String]) -> Option<(Span, usize)> {
     let funcs = program.funcs.as_slice();
     let mut reaching: Vec<bool> = funcs
         .iter()
@@ -549,7 +576,7 @@ fn call_site(program: &Program, keys: &[String]) -> Span {
         })
         .collect();
     loop {
-        let mut found: Option<Span> = None;
+        let mut found: Option<(Span, usize)> = None;
         let mut widened = Vec::new();
         for (i, f) in funcs.iter().enumerate() {
             let Some(body) = f.body() else { continue };
@@ -564,19 +591,19 @@ fn call_site(program: &Program, keys: &[String]) -> Span {
                 }
                 if !e.span.file.is_standard() {
                     let key = |s: Span| (s.file, s.start);
-                    if found.is_none_or(|s| key(e.span) < key(s)) {
-                        found = Some(e.span);
+                    if found.is_none_or(|(s, _)| key(e.span) < key(s)) {
+                        found = Some((e.span, func.to_index()));
                     }
                 } else if reaching.get(i) == Some(&false) {
                     widened.push(i);
                 }
             });
         }
-        if let Some(span) = found {
-            return span;
+        if found.is_some() {
+            return found;
         }
         if widened.is_empty() {
-            return Span::NONE;
+            return None;
         }
         // `widened` is in function order, so a search finds each one.
         for (i, r) in reaching.iter_mut().enumerate() {

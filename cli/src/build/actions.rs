@@ -3261,6 +3261,9 @@ fn objects_named(
     // The same composition `emit` runs, from the same function: this path
     // reaches a native backend and that one reaches JavaScript, and which
     // passes a target gets must not be a fact stated twice.
+    // Named before the middle end inlines the library into the program's own
+    // calls, after which no call reads `actor.start` any more.
+    let cross_calls = cross_calls(program, back_target);
     let planned = prepare_for_native(program);
     let cache = Cache::open(root);
     // Lowered once, here: for the unit *keys*, for the backend to resolve its
@@ -3318,7 +3321,7 @@ fn objects_named(
                 keys,
                 program,
                 (net, crypto),
-                cross.as_deref(),
+                cross.as_deref().map(|output| (output, &cross_calls)),
                 diagnostics,
             ));
         }
@@ -3330,7 +3333,7 @@ fn objects_named(
             gaps,
             program,
             (net, crypto),
-            cross.as_deref(),
+            cross.as_deref().map(|output| (output, &cross_calls)),
             diagnostics,
         ));
     }
@@ -3436,30 +3439,57 @@ fn objects_named(
 /// `cross` is the variant of a target that is not this host's. Its runtime is
 /// one this host builds for it, so an operation that runtime leaves out is
 /// refused as the cross build's gap rather than the toolchain's.
+/// The program's own first call into what a cross target's runtime lacks,
+/// networking then cryptography, for [`refuse_missing`] to name. Nothing on a
+/// host build, whose runtime has what this toolchain has.
+fn cross_calls(program: &monomorphize::Program, target: Target) -> CrossCalls {
+    if link::is_host_target(target) {
+        return [None, None];
+    }
+    let (net, crypto) = runtime_features_for(target);
+    [
+        backend::first_call(program, &backend::networking_gap_when(program, net)),
+        backend::first_call(program, &backend::cryptography_gap_when(program, crypto)),
+    ]
+}
+
+/// [`cross_calls`]: a span and a name per family, networking first.
+type CrossCalls = [Option<(Span, String)>; 2];
+
 fn refuse_missing(
     backend_name: &str,
     missing: Vec<String>,
     program: &monomorphize::Program,
     (net, crypto): (bool, bool),
-    cross: Option<&str>,
+    cross: Option<(&str, &CrossCalls)>,
     diagnostics: &mut Diagnostics,
 ) -> Diagnostics {
     let mut missing = missing;
-    if let Some(output) = cross {
+    if let Some((output, calls)) = cross {
         missing.sort();
         missing.dedup();
         let (networking, rest) = backend::split_networking_when(&missing, net);
         let (cryptography, rest) = backend::split_cryptography_when(&rest, crypto);
-        for (keys, code) in [
+        for ((keys, code), call) in [
             (networking, "cross-networking-unavailable"),
             (cryptography, "cross-cryptography-unavailable"),
-        ] {
+        ]
+        .into_iter()
+        .zip(calls)
+        {
             if !keys.is_empty() {
+                // The program's own call, not the runtime's keys behind it:
+                // `actor.mailboxOpen` is nothing the reader wrote.
+                let (span, call) = call
+                    .as_ref()
+                    .map_or((Span::NONE, "the program".to_string()), |(span, call)| {
+                        (*span, format!("`{call}`"))
+                    });
                 diagnostics.push(
-                    Diagnostic::templated(code, Span::NONE)
+                    Diagnostic::templated(code, span)
                         .with_bind("output", output)
                         .with_bind("host", host_name())
-                        .with_bind("operations", crate::diagnostics::names(&keys)),
+                        .with_bind("call", call),
                 );
             }
         }

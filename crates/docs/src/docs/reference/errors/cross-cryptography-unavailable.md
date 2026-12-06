@@ -1,6 +1,6 @@
 ---
 title: A cross build's runtime has no cryptography
-message: a {output} output built on {host} has no cryptography runtime, so {operations} cannot be compiled
+message: a {output} output built on {host} has no cryptography runtime, so {call} cannot be compiled
 note: the runtime this host builds for {output} leaves out the `crypto` feature, which carries secure randomness and `core/crypto`
 fix: build this output on a {output} host
 reproduction: none
