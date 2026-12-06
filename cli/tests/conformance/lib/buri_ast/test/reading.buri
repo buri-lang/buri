@@ -248,6 +248,8 @@ test "each list refuses what it cannot start with, and an unclosed one runs out"
         "let X: Bool = a < B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B<B;\n",
         "fn f(): Int {\n    match (x) {\n        [a ..r] => 1,\n    }\n}\n",
         "fn f(): Int {\n    match (x) {\n        P { a .. } => 1,\n    }\n}\n",
+        "fn f(): Int {\n    match (x) {\n        [a b] => 1,\n    }\n}\n",
+        "fn f(): Int {\n    match (x) {\n        P { a b } => 1,\n    }\n}\n",
     ];
     assert.equal(sources.mapCtx(ctx, fn(c, s) => reread(c, s)), [
         "expected a string literal, found `a`",
@@ -287,6 +289,8 @@ test "each list refuses what it cannot start with, and an unclosed one runs out"
         "this function body is missing its closing `}`",
         "this `match` is missing its closing `}`; expected an expression, found `=>`; this function body is missing its closing `}`",
         "comparison operators are non-associative",
+        "an array-pattern element ends with `,`",
+        "a field pattern ends with `,`",
         "an array-pattern element ends with `,`",
         "a field pattern ends with `,`",
     ]);

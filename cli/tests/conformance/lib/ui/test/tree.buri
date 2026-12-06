@@ -6517,6 +6517,116 @@ test "a focus snapshot draws no bubble over a trigger the keyboard cannot reach"
     assert.isTrue(ui.describe(ctx, tip, .Hover).contains("role:tooltip"));
 }
 
+/// Whether a focus snapshot of a tooltip around `trigger` draws its bubble.
+fn bubbledOnFocus<C: Allocator>(ctx: C, trigger: Node<C>): Bool {
+    let tip: Node<C> = ui.tooltip({
+        text: .Const("tip"),
+        styles: [],
+        children: [trigger],
+    });
+    ui.describe(ctx, tip, .Focus).contains("role:tooltip")
+}
+
+/// A trigger of every kind that holds something the keyboard reaches.
+fn reachingTriggers<C: Allocator + Ui>(ctx: C): [Node<C>] {
+    let note: Node<C> = ui.text({ content: .Const("note") });
+    let go: Node<C> = ui.button({ label: .Const("Go"), styles: [] });
+    [
+        ui.stack({ styles: [], children: [], isInFocusOrder: .Some(.Const(true)) }),
+        ui.stack({ styles: [], children: [], hasFocus: .Some(signal(ctx, true)) }),
+        ui.stack({ styles: [], children: [go] }),
+        ui.stack({ styles: [], children: [go], role: .Some(.Group) }),
+        ui.stack({
+            styles: [],
+            children: [note],
+            role: .Some(.Group),
+            isInFocusOrder: .Some(.Const(true)),
+        }),
+        ui.link({ dest: .Const("/a"), styles: [], children: [note] }),
+        ui.field({
+            label: .Const("Name"),
+            kind: .Text,
+            value: signal(ctx, ""),
+            styles: [],
+        }),
+        ui.slider({
+            label: .Const("Level"),
+            value: signal(ctx, 0.5),
+            min: 0.0,
+            max: 1.0,
+            styles: [],
+        }),
+        ui.toggle({
+            label: .Const("On"),
+            kind: .Checkbox,
+            isOn: signal(ctx, false),
+            styles: [],
+        }),
+        ui.button({ label: .Const("Send"), styles: [], kind: .Some(.Submit) }),
+        ui.filePicker({
+            label: .Const("File"),
+            maxBytes: 10,
+            onPick: fn(_c, _picked) => (),
+            styles: [],
+        }),
+        ui.picker({
+            label: .Const("Size"),
+            options: [("a", note)],
+            value: signal(ctx, "a"),
+            styles: [],
+        }),
+        ui.disclosure({
+            summary: .Const("More"),
+            isOpen: signal(ctx, false),
+            children: [note],
+            styles: [],
+        }),
+        ui.form({ onSubmit: fn(_c) => (), children: [go], styles: [] }),
+        ui.progress({ label: .Const("Busy"), styles: [], children: .Some([go]) }),
+        ui.tooltip({ text: .Const("inner"), styles: [], children: [go] }),
+        ui.choose(.Const(true), go, note),
+        ui.computed(fn(_scope) => go),
+    ]
+}
+
+/// A box outside the focus order, or whose `hasFocus` says it has none, and
+/// containers with nothing inside that the keyboard reaches.
+fn unreachedTriggers<C: Allocator + Ui>(ctx: C): [Node<C>] {
+    let note: Node<C> = ui.text({ content: .Const("note") });
+    let go: Node<C> = ui.button({ label: .Const("Go"), styles: [] });
+    [
+        ui.stack({ styles: [], children: [note] }),
+        ui.stack({ styles: [], children: [], hasFocus: .Some(signal(ctx, false)) }),
+        ui.stack({ styles: [], children: [note], role: .Some(.Group) }),
+        ui.picker({
+            label: .Const("Size"),
+            options: [],
+            value: signal(ctx, ""),
+            styles: [],
+        }),
+        ui.form({ onSubmit: fn(_c) => (), children: [note], styles: [] }),
+        ui.progress({ label: .Const("Busy"), styles: [] }),
+        ui.choose(.Const(false), go, note),
+    ]
+}
+
+test "a focus snapshot draws a bubble over any trigger that holds something the keyboard reaches" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let reached = reachingTriggers(ctx);
+    assert.equal(
+        reached.mapCtx(ctx, fn(c, n) => bubbledOnFocus(c, n)),
+        reached.mapCtx(ctx, fn(_c, _n) => true),
+    );
+    let unreached = unreachedTriggers(ctx);
+    assert.equal(
+        unreached.mapCtx(ctx, fn(c, n) => bubbledOnFocus(c, n)),
+        unreached.mapCtx(ctx, fn(_c, _n) => false),
+    );
+}
+
 test "a tooltip's text may vary, and what a reader hears follows it" {
     let ctx = context {
         Ui: headless(),

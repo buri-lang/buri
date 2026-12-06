@@ -2852,8 +2852,8 @@ fn focusable<C>(node: Node<C>): Bool {
         .Progress(_label, _value, _styles, children, _events) => {
             focusableIn(children, 0)
         },
-        .Raw(_name, _styles, children, _events, _label) => focusableIn(children, 0),
-        .Fragment(children) => focusableIn(children, 0),
+        // `.Raw` and `.Fragment` are drawn from an open dialog and an open
+        // disclosure, never written in a tree, so no trigger holds one.
         .Tooltip(_text, _styles, children, _events) => focusableIn(children, 0),
         .When(cond, then, otherwise) => {
             if (cond.read(scope)) { focusable(then) } else { focusable(otherwise) }
@@ -4874,26 +4874,21 @@ fn stateAnswers<C: Allocator>(ctx: C, painted: Painted, checked: [Str]): [Str] {
                 checked
             }
         },
-        .Open => {
-            if (asking(painted, [.Disabled])) {
-                checked.push(ctx, decl(ctx, "disabled", "open"))
-            } else {
-                checked
-            }
-        },
+        .Open => checked.concat(ctx, opened(painted, [.Disabled], "disabled:open")),
         .Never => checked,
     };
     match (painted.focused) {
         .Is(on) => refused.push(ctx, decl(ctx, "focused", boolName(on))),
-        .Open => {
-            if (asking(painted, [.Focus, .FocusWithin])) {
-                refused.push(ctx, decl(ctx, "focused", "open"))
-            } else {
-                refused
-            }
-        },
+        .Open => refused.concat(ctx, opened(painted, [.Focus, .FocusWithin], "focused:open")),
         .Never => refused,
     }
+}
+
+/// `declaration`, an element's saying it holds no answer, when the snapshot
+/// asks for one of `states`; nothing otherwise. A document is never painted
+/// in such a state, so only a snapshot's line carries one.
+fn opened(painted: Painted, states: [State], declaration: Str): [Str] {
+    if (asking(painted, states)) { [declaration] } else { [] }
 }
 
 /// Whether the snapshot asks for one of `states`.

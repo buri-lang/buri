@@ -385,6 +385,21 @@ fn held<C>(s: Style): Node<C> {
     ui.stack({ styles: [s], children: [] })
 }
 
+/// A button given the one style it is handed.
+fn pressable<C>(s: Style): Node<C> {
+    ui.button({ label: .Const("go"), styles: [s] })
+}
+
+/// A ticked checkbox given the one style it is handed.
+fn ticked<C: Ui>(ctx: C, s: Style): Node<C> {
+    ui.toggle({
+        label: .Const("on"),
+        kind: .Checkbox,
+        isOn: signal(ctx, true),
+        styles: [s],
+    })
+}
+
 /// A node given the styles it is handed.
 fn boxes<C>(styles: [Style]): Node<C> {
     ui.stack({ styles: styles, children: [] })
@@ -583,27 +598,11 @@ test "every state and screen a parameter hands a node scopes its classes" {
         "e 0 class:active_w-33",
     );
     assert.containsText(
-        under(
-            ctx,
-            ui.button({
-                label: .Const("go"),
-                styles: [.On(.Disabled, [.Width(.Px(34))])],
-            }),
-            .Disabled,
-        ),
+        under(ctx, pressable(.On(.Disabled, [.Width(.Px(34))])), .Disabled),
         "e 0 class:disabled_w-34",
     );
     assert.containsText(
-        under(
-            ctx,
-            ui.toggle({
-                label: .Const("on"),
-                kind: .Checkbox,
-                isOn: signal(ctx, true),
-                styles: [.On(.Checked, [.Width(.Px(35))])],
-            }),
-            .Rest,
-        ),
+        under(ctx, ticked(ctx, .On(.Checked, [.Width(.Px(35))])), .Rest),
         "checked_w-35",
     );
     assert.equal(
