@@ -1702,11 +1702,13 @@ fn speak<C: Stdout>(ctx: C, what: Str): () {
   let _ = io.print(ctx, "[").ignore();
   let _ = io.print(ctx, what).ignore();
   let _ = io.println(ctx, "]").ignore();
+  ()
 }
 
 fn shout<C: Stderr>(ctx: C, what: Str): () {
   let _ = io.eprint(ctx, "<").ignore();
   let _ = io.eprintln(ctx, what).ignore();
+  ()
 }
 
 test "captured reads back what a function printed" {

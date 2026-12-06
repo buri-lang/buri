@@ -741,6 +741,7 @@ export fn snapshotWide<C: Allocator + Ui>(
         themes,
     ).ignore();
     let _ = ui.mount(ctx, ui.text({ content: .Const("buri-snapshot-end") }), []).ignore();
+    ()
 }
 
 fn stateName(state: State): Str {

@@ -265,10 +265,10 @@ fn mcdc_over_the_standard_library_counts_its_built_in_operations() {
     assert!(row, "no row for core/list:\n{}", indent(&run.stdout));
 }
 
-/// Branches whose blocks end in a `let` are counted line by line under both
+/// A branch's `let` before its `()` result is counted line by line under both
 /// coverage modes, like any other.
 #[test]
-fn a_block_that_ends_in_a_let_is_counted() {
+fn a_let_before_a_branch_result_is_counted() {
     let scratch = Scratch::repo("corners-block-ends-in-let");
     scratch.write(
         "lib/a/BUILD.buri",
@@ -280,7 +280,7 @@ fn a_block_that_ends_in_a_let_is_counted() {
     );
     scratch.write(
         "lib/a/a.buri",
-        "export fn keep(x: Int): () {\n    let y = x + 1;\n    if (y > 1) {\n        let _ = y;\n    } else {\n        let _ = x;\n    }\n}\n",
+        "export fn keep(x: Int): () {\n    let y = x + 1;\n    if (y > 1) {\n        let _ = y;\n        ()\n    } else {\n        let _ = x;\n        ()\n    }\n}\n",
     );
     scratch.write(
         "lib/a/test/a.buri",
@@ -292,7 +292,7 @@ fn a_block_that_ends_in_a_let_is_counted() {
             .ok()
             .says("1 passed, 0 failed");
         let lcov = std::fs::read_to_string(scratch.path(".buri/coverage/lcov.info")).unwrap();
-        for line in ["DA:2,2\n", "DA:4,1\n", "DA:6,1\n"] {
+        for line in ["DA:2,2\n", "DA:4,1\n", "DA:7,1\n"] {
             assert!(
                 lcov.contains(line),
                 "{mode}: no {line:?} in\n{}",

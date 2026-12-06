@@ -1159,6 +1159,7 @@ test "a watcher runs when it is registered and again on every change" {
 
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 "#;
     let binary = build_tests("graph", source);
@@ -1208,6 +1209,7 @@ from "ui/signal" import { signal, watch };
 
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 
 fn yesNo(flag: Bool): Str {
@@ -1216,6 +1218,7 @@ fn yesNo(flag: Bool): Str {
 
 fn noteStr(log: Recorder, text: Str): () {
     let _ = log.record(text);
+    ()
 }
 
 test "a memo reading a memo, which is what leaves the word behind" {
