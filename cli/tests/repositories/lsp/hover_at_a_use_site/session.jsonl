@@ -13,5 +13,6 @@
 {"jsonrpc": "2.0", "id": 12, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/shop/catalog.buri"}, "position": {"line": 26, "character": 8}}}
 {"jsonrpc": "2.0", "id": 13, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/shop/catalog.buri"}, "position": {"line": 1, "character": 0}}}
 {"jsonrpc": "2.0", "id": 14, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/shop/cart.buri"}, "position": {"line": 4, "character": 32}}}
-{"jsonrpc": "2.0", "id": 15, "method": "shutdown"}
+{"jsonrpc": "2.0", "id": 15, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/shop/catalog.buri"}, "position": {"line": 0, "character": 5}}}
+{"jsonrpc": "2.0", "id": 16, "method": "shutdown"}
 {"jsonrpc": "2.0", "method": "exit"}

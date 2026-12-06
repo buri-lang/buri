@@ -10,6 +10,7 @@
 {"id":10,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfn fold<B>(self, step: fn(B, T) => B, init: B): B\n```\n\nA fold produces one value rather than a new collection, so it allocates\nnothing and needs no context."},"range":{"end":{"character":14,"line":4},"start":{"character":10,"line":4}}}}
 {"id":11,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nname: Str\n```\n\nWhat the label on the shelf says."},"range":{"end":{"character":15,"line":36},"start":{"character":11,"line":36}}}}
 {"id":12,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfn cents(self): I64\n```"},"range":{"end":{"character":12,"line":26},"start":{"character":7,"line":26}}}}
-{"id":13,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfrom \"//lib/shop/catalog.buri\"\n```\n\nWhat a shop sells, and how much of it is left."},"range":{"end":{"character":0,"line":1},"start":{"character":0,"line":1}}}}
+{"id":13,"jsonrpc":"2.0","result":null}
 {"id":14,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfn(I64, Item) => I64\n```"},"range":{"end":{"character":75,"line":4},"start":{"character":15,"line":4}}}}
-{"id":15,"jsonrpc":"2.0","result":null}
+{"id":15,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfrom \"//lib/shop/catalog.buri\"\n```\n\nWhat a shop sells, and how much of it is left."},"range":{"end":{"character":5,"line":0},"start":{"character":5,"line":0}}}}
+{"id":16,"jsonrpc":"2.0","result":null}

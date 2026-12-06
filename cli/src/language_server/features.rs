@@ -108,7 +108,16 @@ pub fn hover(
     }
 
     // Above the first declaration there is nothing to point at but the file,
-    // which is exactly where its `//!` lines are written.
+    // which is exactly where its `//!` lines are written. A blank line is no
+    // part of them, and answers nothing as a blank line anywhere else does.
+    let line_start = text
+        .get(..offset as usize)
+        .and_then(|before| before.rfind('\n'))
+        .map_or(0, |i| i + 1);
+    let line = text.get(line_start..).unwrap_or("").lines().next().unwrap_or("");
+    if line.trim().is_empty() {
+        return None;
+    }
     let module = analyzed
         .analysis
         .loaded
