@@ -1448,6 +1448,40 @@ impl Reader {
         out
     }
 
+    /// `duplicate-list-entry`: a list in a rule names each entry once.
+    fn listed_once<'w>(&mut self, field: &str, words: impl IntoIterator<Item = (&'w str, Span)>) {
+        let words: Vec<(&str, Span)> = words.into_iter().collect();
+        for (i, (word, span)) in words.iter().enumerate() {
+            if let Some((_, first)) = words.iter().take(i).find(|(w, _)| w == word) {
+                self.templated("duplicate-list-entry", *span)
+                    .bind("entry", *word)
+                    .bind("field", field)
+                    .secondary_span(*first, "first listed here");
+            }
+        }
+    }
+
+    /// A rule's `backends` and `platforms`, each entry named once.
+    fn rule_admitted(&mut self, message: &Message) -> Admitted {
+        let admitted = self.admitted(message);
+        self.listed_once(
+            "backends",
+            admitted.backends.iter().map(|b| (b.value.proto(), b.span)),
+        );
+        self.listed_once(
+            "platforms",
+            admitted.platforms.iter().map(|p| (p.value.name(), p.span)),
+        );
+        admitted
+    }
+
+    /// A rule's list of strings, each entry named once.
+    fn strings_once(&mut self, message: &Message, name: &str) -> Vec<Spanned<String>> {
+        let out = self.strings(message, name);
+        self.listed_once(name, out.iter().map(|s| (s.value.as_str(), s.span)));
+        out
+    }
+
     fn admitted(&mut self, message: &Message) -> Admitted {
         Admitted {
             backends: self.backends(message),
@@ -1723,7 +1757,14 @@ impl Reader {
                     value,
                     span: f.span,
                 }),
-            backends: self.backends(m),
+            backends: {
+                let backends = self.backends(m);
+                self.listed_once(
+                    "backends",
+                    backends.iter().map(|b| (b.value.proto(), b.span)),
+                );
+                backends
+            },
             span,
         })
     }
@@ -2063,7 +2104,7 @@ pub fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     for k in known {
         let d = edit_distance(word, k);
         // Only suggest something genuinely close.
-        let limit = (word.len().max(k.len()) / 3).max(1).saturating_add(1);
+        let limit = (word.len().max(k.len()) / 3).max(1);
         if d > limit {
             continue;
         }
@@ -2078,26 +2119,30 @@ pub fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     best.map(|(_, k)| k)
 }
 
+/// Edits between `a` and `b`, where swapping two neighbouring characters is
+/// one edit, since `biuld` is one slip from `build`, not two.
 fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    let mut before: Vec<usize> = Vec::new();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur: Vec<usize> = Vec::with_capacity(prev.len());
-    for (i, ca) in a.chars().enumerate() {
-        cur.clear();
-        // `left` is the entry to the left in the row being built, and the
-        // zipped pair is the two entries above it — the whole recurrence,
-        // with no index to get off by one.
-        let mut left = i.saturating_add(1);
-        cur.push(left);
-        for (cb, (diagonal, up)) in b.iter().zip(prev.iter().zip(prev.iter().skip(1))) {
-            let cost = usize::from(ca != *cb);
-            left = up
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = Vec::with_capacity(prev.len());
+        cur.push(i.saturating_add(1));
+        let at = |row: &[usize], k: usize| row.get(k).copied().unwrap_or(usize::MAX);
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let mut d = at(&prev, j.saturating_add(1))
                 .saturating_add(1)
-                .min(left.saturating_add(1))
-                .min(diagonal.saturating_add(cost));
-            cur.push(left);
+                .min(at(&cur, j).saturating_add(1))
+                .min(at(&prev, j).saturating_add(cost));
+            let back = |v: &[char], k: usize| k.checked_sub(1).and_then(|k| v.get(k)).copied();
+            if back(&a, i) == Some(*cb) && back(&b, j) == Some(*ca) {
+                d = d.min(at(&before, j.wrapping_sub(1)).saturating_add(1));
+            }
+            cur.push(d);
         }
-        std::mem::swap(&mut prev, &mut cur);
+        before = std::mem::replace(&mut prev, cur);
     }
     prev.last().copied().unwrap_or(0)
 }
@@ -2134,8 +2179,8 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
                 sources: reader.strings(m, "sources"),
                 generators: reader.generators(m),
                 dependencies: reader.strings(m, "dependencies"),
-                tags: reader.strings(m, "tags"),
-                admits: reader.admitted(m),
+                tags: reader.strings_once(m, "tags"),
+                admits: reader.rule_admitted(m),
                 visibility: reader.visibility(m),
                 test: reader.test_suite(m),
                 testing: reader.testing_surface(m),
@@ -2183,7 +2228,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
                 sources: reader.strings(m, "sources"),
                 generators: reader.generators(m),
                 dependencies: reader.strings(m, "dependencies"),
-                tags: reader.strings(m, "tags"),
+                tags: reader.strings_once(m, "tags"),
                 outputs,
                 written,
                 test: reader.test_suite(m),

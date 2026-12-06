@@ -1233,7 +1233,7 @@ pub fn reads_hold(root: &Path, record: &str) -> bool {
 /// contribution and its dependencies' folds, so a chain of a hundred libraries
 /// hashes each once rather than once per dependent. The fold names every
 /// member's contribution through its dependencies', exactly as the closure
-/// does. A target in a cycle folds its members flat instead.
+/// does. A cycle never gets here: it stops the build first.
 pub fn library_check_key(
     session: &Session,
     target: TargetId,
@@ -1243,37 +1243,20 @@ pub fn library_check_key(
     let mut k = KeyBuilder::new(Action::Check, flags.mode);
     k.input("library-check", b"");
     k.dependency(&graph_key(session, flags));
-    match closure_fold(session, target, flags, members, &mut Vec::new()) {
-        Some(fold) => k.dependency(&fold),
-        None => {
-            k.input("flat", b"");
-            for &member in session.workspace.shared_closure(target).iter() {
-                crate::build::workspace::count_graph_work(1);
-                let mut one = KeyBuilder::new(Action::Check, flags.mode);
-                contribute(session, member, &mut one);
-                k.dependency(&one.finish());
-            }
-        }
-    }
+    k.dependency(&closure_fold(session, target, flags, members));
     k.finish()
 }
 
-/// A target's contribution and its dependencies' folds, in edge order; `None`
-/// when a dependency leads back to a target `walking` holds.
+/// A target's contribution and its dependencies' folds, in edge order.
 fn closure_fold(
     session: &Session,
     target: TargetId,
     flags: &Flags,
     members: &mut std::collections::HashMap<TargetId, ActionKey>,
-    walking: &mut Vec<TargetId>,
-) -> Option<ActionKey> {
+) -> ActionKey {
     if let Some(known) = members.get(&target) {
-        return Some(known.clone());
+        return known.clone();
     }
-    if walking.contains(&target) {
-        return None;
-    }
-    walking.push(target);
     crate::build::workspace::count_graph_work(1);
     let mut k = KeyBuilder::new(Action::Check, flags.mode);
     k.input("closure", b"");
@@ -1287,17 +1270,11 @@ fn closure_fold(
     deps.sort();
     deps.dedup();
     for dep in deps {
-        let fold = closure_fold(session, dep, flags, members, walking);
-        let Some(fold) = fold else {
-            walking.pop();
-            return None;
-        };
-        k.dependency(&fold);
+        k.dependency(&closure_fold(session, dep, flags, members));
     }
-    walking.pop();
     let fold = k.finish();
     members.insert(target, fold.clone());
-    Some(fold)
+    fold
 }
 
 /// Whether a check recorded under `key` found nothing, and every module no
@@ -2343,8 +2320,8 @@ pub fn native_gap(target: Target, profile: Profile) -> Option<NativeGap> {
             // diagnostic anyway — the target in the headline, the machine that
             // could build it in the fix — and `commands/test.rs` reuses this
             // reason under a headline of its own.
-            reason: "this toolchain builds a native artifact for its own host only: the \
-                     runtime archive, the C library and the linker are all the host's"
+            reason: "a macOS output links against Apple's libSystem, so only a macOS host \
+                     of the same architecture builds one"
                 .to_string(),
             fix: format!("build this output on a {output} host, or {js}"),
             output,
@@ -3066,6 +3043,11 @@ pub fn begin_round() {
     ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The round [`begin_round`] last started.
+pub fn round() -> u64 {
+    ROUND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Flights {
     fn landed_map() -> std::sync::MutexGuard<'static, LandedMap> {
         static LANDED: std::sync::OnceLock<std::sync::Mutex<LandedMap>> =
@@ -3322,6 +3304,7 @@ fn objects_named(
     // known. On a host build `net`/`crypto` are the host's and the two halves
     // are the same keys.
     let (net, crypto) = runtime_features_for(back_target);
+    let cross = (!link::is_host_target(back_target)).then(|| variant_of(back_target));
     let mut gaps = backend::networking_gap(program);
     gaps.extend(backend::cryptography_gap(program));
     gaps.extend(backend::networking_gap_when(program, net));
@@ -3335,6 +3318,7 @@ fn objects_named(
                 keys,
                 program,
                 (net, crypto),
+                cross.as_deref(),
                 diagnostics,
             ));
         }
@@ -3346,6 +3330,7 @@ fn objects_named(
             gaps,
             program,
             (net, crypto),
+            cross.as_deref(),
             diagnostics,
         ));
     }
@@ -3447,18 +3432,66 @@ fn objects_named(
 ///
 /// The features are the target's own, not the baked ones, so a cross `net`
 /// program is named here rather than at the system linker.
+///
+/// `cross` is the variant of a target that is not this host's. Its runtime is
+/// one this host builds for it, so an operation that runtime leaves out is
+/// refused as the cross build's gap rather than the toolchain's.
 fn refuse_missing(
     backend_name: &str,
     missing: Vec<String>,
     program: &monomorphize::Program,
-    features: (bool, bool),
+    (net, crypto): (bool, bool),
+    cross: Option<&str>,
     diagnostics: &mut Diagnostics,
 ) -> Diagnostics {
+    let mut missing = missing;
+    if let Some(output) = cross {
+        missing.sort();
+        missing.dedup();
+        let (networking, rest) = backend::split_networking_when(&missing, net);
+        let (cryptography, rest) = backend::split_cryptography_when(&rest, crypto);
+        for (keys, code) in [
+            (networking, "cross-networking-unavailable"),
+            (cryptography, "cross-cryptography-unavailable"),
+        ] {
+            if !keys.is_empty() {
+                diagnostics.push(
+                    Diagnostic::templated(code, Span::NONE)
+                        .with_bind("output", output)
+                        .with_bind("host", host_name())
+                        .with_bind("operations", crate::diagnostics::names(&keys)),
+                );
+            }
+        }
+        missing = rest;
+    }
+    let features = if cross.is_some() {
+        (true, true)
+    } else {
+        (net, crypto)
+    };
     let refused = backend::refusals(&missing, program, features, &|keys| {
         backend::no_implementation(backend_name, keys)
     });
     diagnostics.extend(refused.items);
     std::mem::take(diagnostics)
+}
+
+/// `linux-x86_64`: a native target as an output's variant spells it.
+fn variant_of(target: Target) -> String {
+    match target.arch.or_else(crate::build::buildfile::host_arch) {
+        Some(arch) => format!("{}-{}", target.platform.machine(), arch.slug()),
+        None => target.platform.machine().to_string(),
+    }
+}
+
+/// This host's system, as a sentence names it.
+fn host_name() -> &'static str {
+    match crate::build::buildfile::host_platform() {
+        Some(crate::build::buildfile::Platform::Macos) => "macOS",
+        Some(crate::build::buildfile::Platform::Linux) => "Linux",
+        _ => "this host",
+    }
 }
 
 /// A native build: codegen per unit, then one full link. This is the half
@@ -4527,6 +4560,27 @@ pub fn check_policy(
     check_platform(session, target, platform, diagnostics);
 }
 
+/// [`check_policy`] for a test suite's run on `backend`: a platform the target
+/// does not admit is reported on the suite's `backends` entry, which is what
+/// asked for it.
+pub fn check_suite_policy(
+    session: &Session,
+    target: TargetId,
+    platform: &OutputPlatform,
+    backend: &crate::build::buildfile::Spanned<crate::build::buildfile::Backend>,
+    diagnostics: &mut Diagnostics,
+) {
+    check_visibility(session, target, diagnostics);
+    check_platform_visibility(session, platform, diagnostics);
+    check_tags_of(
+        session,
+        target,
+        &session.workspace.policy_members(target, platform),
+        diagnostics,
+    );
+    platform_violation(session, target, platform, Some(backend), diagnostics);
+}
+
 /// A repository platform's dependencies, held to visibility like a binary's:
 /// each is visible to the platform's package, and so is every edge below it.
 fn check_platform_visibility(
@@ -4754,6 +4808,18 @@ pub fn check_platform(
     platform: &OutputPlatform,
     diagnostics: &mut Diagnostics,
 ) {
+    platform_violation(session, target, platform, None, diagnostics);
+}
+
+/// `platform-violation` for `target` on `platform`, asked for by an output,
+/// or by a test suite's `backend` entry when there is one.
+fn platform_violation(
+    session: &Session,
+    target: TargetId,
+    platform: &OutputPlatform,
+    backend: Option<&crate::build::buildfile::Spanned<crate::build::buildfile::Backend>>,
+    diagnostics: &mut Diagnostics,
+) {
     let members = session.workspace.policy_members(target, platform);
     // A member that rules the platform out, read off the rules
     // [`Workspace::platforms_of`] reads.
@@ -4761,8 +4827,8 @@ pub fn check_platform(
         return;
     };
     let label = session.workspace.label(target);
-    // The output that names the platform, else the suite's `backends` entry
-    // that asked for it, else the rule.
+    // The suite's `backends` entry that asked for the platform, else the
+    // output that names it, else the rule's keyword.
     let rule = session.workspace.rule(target);
     let output = match rule {
         Rule::Binary(b) => (b.outputs.iter())
@@ -4770,36 +4836,34 @@ pub fn check_platform(
             .map(|o| o.span),
         _ => None,
     };
-    let backend = (rule.test().into_iter())
-        .flat_map(|t| &t.backends)
-        .find(|b| b.value == platform.backend())
-        .map(|b| b.span);
-    let span = output.or(backend).unwrap_or(rule.keyword());
-    // A suite's run is asked for by backend, in the words its `backends`
-    // field uses, and there is no output to drop.
-    let suite = output.is_none() && backend.is_some();
-    let (target_name, platform_name, drop) = match suite {
-        true => {
-            let name = platform.backend().proto();
-            let drop = format!("drop {name} from the suite's `backends`");
-            (format!("{label}'s suite"), name.to_string(), drop)
-        }
-        false => {
-            let name = platform.name();
-            let drop = format!("drop the {name} output");
-            (label.clone(), name.to_string(), drop)
-        }
+    let span = match backend {
+        Some(backend) => backend.span,
+        None => output.unwrap_or(rule.keyword()),
     };
 
-    let mut d = Diagnostic::templated("platform-violation", span)
-        .with_bind("target", target_name)
-        .with_bind("platform", platform_name);
+    let mut d = match backend {
+        Some(backend) => Diagnostic::templated("platform-violation", span)
+            .with_bind("target", format!("{label}'s test suite"))
+            .with_bind("platform", backend.value.proto()),
+        None => Diagnostic::templated("platform-violation", span)
+            .with_bind("target", label.as_str())
+            .with_bind("platform", platform.name()),
+    };
     let blocker = found.member;
     d = d.with_note(found.why);
-    d = d.with_fix(match found.forbidden {
-        Some(word) => format!("{drop}, or take {word} out of the tag's `forbids` in REPO.buri"),
-        None => format!("{drop}, or widen the list the note names"),
-    });
+    let drop = match backend {
+        Some(backend) => format!("take {} out of `test.backends`", backend.value.proto()),
+        None => format!("drop the {} output", platform.name()),
+    };
+    match found.forbidden {
+        Some(word) => {
+            d = d.with_fix(format!(
+                "{drop}, or take {word} out of the tag's `forbids` in REPO.buri"
+            ));
+        }
+        None if backend.is_some() => d = d.with_fix(drop),
+        None => {}
+    }
     if let Some(path) = session.workspace.dep_path(target, blocker) {
         if path.len() > 1 {
             let names: Vec<String> = path
@@ -5056,7 +5120,7 @@ mod tests {
                 gap.output,
                 format!("{}-{}", target.platform.machine(), arch.slug())
             );
-            assert!(gap.reason.contains("own host only"), "{}", gap.reason);
+            assert!(gap.reason.contains("only a macOS host"), "{}", gap.reason);
             assert!(
                 gap.fix.contains(&format!("on a {} host", gap.output)),
                 "the fix does not name the machine that could build it: {}",
