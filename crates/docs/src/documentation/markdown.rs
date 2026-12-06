@@ -538,6 +538,7 @@ fn collapse_blank_runs(text: &str, fenced: bool) -> String {
 pub const BOLD: &str = "\x1b[1m";
 pub const DIM: &str = "\x1b[2m";
 const BLUE: &str = "\x1b[1;34m";
+const ITALIC: &str = "\x1b[3m";
 pub const RESET: &str = "\x1b[0m";
 
 /// The escape triple every listing in `documentation/mod.rs` opens with, or
@@ -654,6 +655,13 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
 /// header underlined. The last column absorbs the remaining width and wraps
 /// inside it, because that is nearly always the description.
 fn render_table(out: &mut String, rows: &[String], width: usize, color: bool) {
+    // A table is a header and the delimiter row under it; anything else that
+    // starts with `|` is a paragraph, as GitHub reads it.
+    if !rows.get(1).is_some_and(|r| is_alignment_row(r)) {
+        wrap_into(out, &inline(&rows.join(" "), color), width, "");
+        out.push_str("\n\n");
+        return;
+    }
     let (bold, reset) = if color { (BOLD, RESET) } else { ("", "") };
     let cells: Vec<Vec<String>> = rows
         .iter()
@@ -764,6 +772,15 @@ fn inline(s: &str, color: bool) -> String {
                 continue;
             }
         }
+        if ch == '*' || ch == '_' {
+            if let Some(end) = emphasized(s, i) {
+                let (italic, reset) = if color { (ITALIC, RESET) } else { ("", "") };
+                let body = inline(s.get(i + 1..end).unwrap_or(""), color);
+                let _ = write!(out, "{italic}{body}{reset}");
+                i = end + 1;
+                continue;
+            }
+        }
         if ch == '[' {
             if let Some(close) = find_balanced(b, i, b'[', b']') {
                 if b.get(close + 1) == Some(&b'(') {
@@ -781,6 +798,27 @@ fn inline(s: &str, color: bool) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// Where the `*` or `_` closing an emphasis opened at `open` is, as GitHub
+/// reads one: the opener is followed by text, the closer follows text, and an
+/// `_` inside a word, as in `snake_case`, is a letter.
+fn emphasized(s: &str, open: usize) -> Option<usize> {
+    let mark = s.get(open..)?.chars().next()?;
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let before = s.get(..open)?.chars().next_back();
+    let rest = s.get(open + 1..)?;
+    let first = rest.chars().next()?;
+    if first.is_whitespace() || first == mark || (mark == '_' && word(before)) {
+        return None;
+    }
+    rest.char_indices().skip(1).find_map(|(k, c)| {
+        let at = open + 1 + k;
+        let prior = s.get(..at)?.chars().next_back()?;
+        let after = s.get(at + 1..)?.chars().next();
+        (c == mark && !prior.is_whitespace() && prior != '\\' && after != Some(mark) && !(mark == '_' && word(after)))
+            .then_some(at)
+    })
 }
 
 /// The punctuation character a `\` escapes, given the text after the `\`.
