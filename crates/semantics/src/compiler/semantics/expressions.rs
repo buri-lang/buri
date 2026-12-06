@@ -3234,8 +3234,11 @@ impl<'a, 'b> Infer<'a, 'b> {
         let rspan = self.tree().span(rhs);
         // An arithmetic result whose position pins a number: where only the
         // left operand disagrees with it, that operand is the mistake.
+        // Operands of one type agree with each other, so neither is to blame,
+        // and most arithmetic is that: asked first, as the cheap question.
         let wanted = expected
             .filter(|_| matches!(shape, Valued::Arith { .. }))
+            .filter(|_| self.resolve(&r.ty) != lty)
             .and_then(|w| {
                 self.numeric_kind(w)
                     .filter(|k| k.1.is_some())
