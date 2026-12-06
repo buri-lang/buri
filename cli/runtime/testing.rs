@@ -3990,6 +3990,11 @@ fn runner() -> crate::sync::MutexGuard<'static, Runner> {
     }
 }
 
+/// The block being run, or `-1` before the first.
+pub fn test_block_at() -> i64 {
+    runner().at
+}
+
 /// The index the runner asked this process to start at, or `None` when nothing
 /// is driving it.
 ///

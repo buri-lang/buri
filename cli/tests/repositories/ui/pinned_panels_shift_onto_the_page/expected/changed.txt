@@ -1,5 +1,5 @@
 FAIL //lib/shift  test/shift.buri  "the box pinned the plain way where the panel shift-x goes"
-  the snapshot "shift-x" changed: see test/__snapshots__/shift-x.diff.png
+  the snapshot "shift-x" was already taken by lib/shift/test/shift.buri "a panel that runs past the page's end edge shifts back onto it"
   --> lib/shift/test/shift.buri:29:1
 
 21 passed, 1 failed, 0 skipped (0.0s)

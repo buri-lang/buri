@@ -483,7 +483,7 @@ fn one_pass(
         workspace: std::sync::Arc::clone(&session.workspace),
         coverage,
         times: test_times::Times::load(&session.root),
-        diffs: Diffs::new(),
+        taken: Taken::new(),
     };
     let width = if slots.iter().all(|s| s.answer.is_some()) {
         1
@@ -1428,34 +1428,33 @@ struct Shared {
     sharing: Vec<SlotId>,
     /// How long each test took when it last ran, which orders the runs.
     times: test_times::Times,
-    /// The diffs this pass's snapshots have written ([`SNAPSHOT_RUN`]).
-    diffs: Diffs,
+    /// The snapshots this pass has taken ([`SNAPSHOT_RUN`]).
+    taken: Taken,
 }
 
-/// The file the runtime lists each `.diff.png` it writes in, one per pass.
+/// The file the runtime lists each snapshot it takes in, and the block that
+/// took it, one per pass.
 ///
 /// A failing snapshot exits its process, so the blocks after it run in another
-/// one, and two suites can paint into one directory. Only a file every process
-/// of the pass shares can tell a diff this pass wrote, which a later snapshot of
-/// the same name must keep, from one an earlier pass left, which it clears.
-/// Removed when the pass is done.
-struct Diffs(std::path::PathBuf);
+/// one. Only a file every process of the pass shares can tell a later block
+/// that a name is already taken. Removed when the pass is done.
+struct Taken(std::path::PathBuf);
 
-impl Diffs {
+impl Taken {
     fn new() -> Self {
         static PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let pass = PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        Diffs(std::env::temp_dir().join(format!(
-            "buri-snapshot-diffs-{}-{pass}-{nanos}",
+        Taken(std::env::temp_dir().join(format!(
+            "buri-snapshot-taken-{}-{pass}-{nanos}",
             std::process::id()
         )))
     }
 }
 
-impl Drop for Diffs {
+impl Drop for Taken {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
@@ -2028,7 +2027,7 @@ fn run_solo(
     };
     if spec.limit.is_some() {
         let program = binary.program().display().to_string();
-        let mut snapshots = snapshot_env(&spec.snapshot_dir, shared, written);
+        let mut snapshots = snapshot_env(&spec, shared, written);
         snapshots.extend(binary.environment());
         let done = run_alone(&program, &spec, &seeds, &snapshots, shared);
         // A failing verdict isn't cached, so the next run starts this binary again.
@@ -2177,12 +2176,28 @@ fn run_alone(
     }
 }
 
-/// The environment that tells a test binary where its goldens are.
-fn snapshot_env(dir: &str, shared: &Shared, sheet: Option<String>) -> Vec<(&'static str, String)> {
+/// The environment that tells a test binary where its goldens are, and what
+/// each of its blocks is called.
+fn snapshot_env(
+    spec: &MemberSpec,
+    shared: &Shared,
+    sheet: Option<String>,
+) -> Vec<(&'static str, String)> {
     let mut env = vec![
-        (SNAPSHOT_DIR, dir.to_string()),
-        (SNAPSHOT_RUN, shared.diffs.0.display().to_string()),
+        (SNAPSHOT_DIR, spec.snapshot_dir.clone()),
+        (SNAPSHOT_RUN, shared.taken.0.display().to_string()),
     ];
+    if spec.paints {
+        let numbers = spec.ranges.iter().flat_map(|&(from, to)| from..to);
+        let blocks: Vec<String> = numbers
+            .zip(&spec.tests)
+            .map(|(at, (title, module))| {
+                let module = module.trim_start_matches("//");
+                format!("{at}\t{module} {}", quote_title(title))
+            })
+            .collect();
+        env.push((SNAPSHOT_BLOCKS, blocks.join("\n")));
+    }
     if shared.flags.update {
         env.push((SNAPSHOT_UPDATE, "1".to_string()));
     }
@@ -3808,9 +3823,13 @@ const SNAPSHOT_DIR: &str = "BURI_SNAPSHOT_DIR";
 /// comparing it.
 const SNAPSHOT_UPDATE: &str = "BURI_SNAPSHOT_UPDATE";
 
-/// The file listing the diffs this pass wrote ([`Diffs`]), so one test never
-/// clears or overwrites the diff another test's failure left in the same run.
+/// The file listing the snapshots this pass took ([`Taken`]), so a second
+/// block that names one is refused.
 const SNAPSHOT_RUN: &str = "BURI_SNAPSHOT_RUN";
+
+/// Each block's number and what a report calls it, one a line, for the
+/// refusal that names the block that took a snapshot first.
+const SNAPSHOT_BLOCKS: &str = "BURI_SNAPSHOT_BLOCKS";
 
 /// The file the artifact's extracted stylesheet was written to.
 ///
@@ -5222,9 +5241,8 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
 ///
 /// A suite with a `timeout_seconds` has one job: a limit bounds the suite's
 /// one process, so it is not divided between several. So does a suite that
-/// paints, whose blocks also run in order: two blocks that name one snapshot
-/// share its file, and the later block's picture is the one `--update` keeps
-/// (the user-interfaces guide), which needs an order between them.
+/// paints, whose blocks also run in order: the first block to use a snapshot
+/// name takes its golden, and that has to be the first in source order.
 fn queue_members(
     binary: actions::TestBinary,
     sheet: Option<String>,
@@ -5454,7 +5472,7 @@ fn run_member(job: MemberJob, queue: &Queue, shared: &Shared) -> Done {
         spec,
         gathered,
     } = job;
-    let mut snapshots = snapshot_env(&spec.snapshot_dir, shared, sheet);
+    let mut snapshots = snapshot_env(&spec, shared, sheet);
     snapshots.extend(binary.environment());
     let program = binary.program().display().to_string();
     if spec.limit.is_some() {

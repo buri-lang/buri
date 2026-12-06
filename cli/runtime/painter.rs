@@ -11,7 +11,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use buri_rt_core::{abort, host, sync, ui, value};
+use buri_rt_core::{abort, host, sync, test_block_at, ui, value};
 
 mod paint;
 mod snapshot;

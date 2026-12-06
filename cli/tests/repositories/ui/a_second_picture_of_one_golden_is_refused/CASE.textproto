@@ -1,4 +1,4 @@
-doc: "when two tests share a golden and both fail, each writes a diff of its own and neither overwrites the other"
+doc: "a test that paints another picture under a name an earlier test took fails, with or without --update, and keeps the earlier test's golden and diff"
 
 run {
   args: ["test", "//lib/card", "--force"]
@@ -7,7 +7,6 @@ run {
 }
 
 path { path: "lib/card/test/__snapshots__/card.diff.png"  exists: true }
-path { path: "lib/card/test/__snapshots__/card.2.diff.png"  exists: true }
 
 edit {
   file: "lib/card/test/card.buri"
@@ -28,7 +27,6 @@ run {
 }
 
 path { path: "lib/card/test/__snapshots__/card.diff.png"  exists: false }
-path { path: "lib/card/test/__snapshots__/card.2.diff.png"  exists: false }
 
 edit {
   file: "lib/card/test/card.buri"
@@ -49,13 +47,17 @@ run {
 }
 
 path { path: "lib/card/test/__snapshots__/card.diff.png"  exists: true }
-path { path: "lib/card/test/__snapshots__/card.2.diff.png"  exists: true }
 
 run {
   args: ["test", "//lib/card", "--update", "--force"]
-  exit: 0
+  exit: 1
   golden: "recorded.txt"
 }
 
 path { path: "lib/card/test/__snapshots__/card.diff.png"  exists: false }
-path { path: "lib/card/test/__snapshots__/card.2.diff.png"  exists: false }
+
+run {
+  args: ["test", "//lib/card", "--force"]
+  exit: 1
+  golden: "recorded.txt"
+}

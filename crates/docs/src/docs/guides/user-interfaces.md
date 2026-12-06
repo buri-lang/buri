@@ -1864,9 +1864,14 @@ The rest is short:
   width)` does it at another width. Neither takes a state: the page is painted
   at rest.
 - A snapshot name is a file name: never empty, never holding a path separator.
-  It names one file, so two `snapshot` calls with one name share one golden and
-  the last `--update` wins. When both fail, the second diff is
-  `<name>.2.diff.png`, and neither call clears the other's diff.
+  It names one golden, and the first test in a run to use it takes it. A
+  later call with the name, `--update` or not, must paint the same picture,
+  which is how a scene and its plainer twin share a golden. One that paints
+  another fails:
+
+  ```text
+  the snapshot "card" was already taken by lib/cardlib/test/card.buri "the card"
+  ```
 - `.FontSize` and `.LineHeight` bottom out at one pixel. Zero is a size a
   program may ask for and not a picture anyone can compare.
 - **A decorative image's `currentColor` is the colour its element paints in**,

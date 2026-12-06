@@ -25,4 +25,4 @@ run {
   golden: "after.txt"
 }
 
-path { path: "lib/broken/test/__snapshots__/shared.diff.png"  exists: true }
+path { path: "lib/broken/test/__snapshots__/shared.diff.png"  exists: false }

@@ -7,8 +7,8 @@ FAIL //lib/broken  test/names.buri  "a name that is empty"
 FAIL //lib/broken  test/names.buri  "a name that could climb out of the directory"
   a snapshot name may not contain a path separator or `..`
   --> lib/broken/test/names.buri:24:1
-FAIL //lib/broken  test/goldens.buri  "one name, and this block painted first"
-  the snapshot "shared" changed: see test/__snapshots__/shared.diff.png
-  --> lib/broken/test/goldens.buri:28:1
+FAIL //lib/broken  test/goldens.buri  "one name, and this block painted second"
+  the snapshot "shared" was already taken by lib/broken/test/goldens.buri "one name, and this block painted first"
+  --> lib/broken/test/goldens.buri:36:1
 
 3 passed, 4 failed, 0 skipped (0.0s)
