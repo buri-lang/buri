@@ -1486,9 +1486,12 @@ fn doctest_command(paths: &[&str], presentation: &Presentation) -> i32 {
         .or_else(|| repo_root_of(&cwd))
         .unwrap_or(cwd.clone());
 
+    // A directory the walk can't read is a set of pages nobody checked, so
+    // the run fails rather than passing over them.
+    let mut unreadable = Vec::new();
     let files: Vec<std::path::PathBuf> = if paths.is_empty() {
         let mut found = Vec::new();
-        markdown_under(&root, &mut found);
+        markdown_under(&root, &mut found, &mut unreadable);
         found
     } else {
         paths.iter().map(|p| root.join(p)).collect()
@@ -1553,6 +1556,13 @@ fn doctest_command(paths: &[&str], presentation: &Presentation) -> i32 {
     }
     let files_checked = checked;
 
+    for (dir, e) in &unreadable {
+        let rel = dir.strip_prefix(&root).unwrap_or(dir).display();
+        eprintln!("error: cannot read {rel}: {e}");
+    }
+    if failures.is_empty() && !unreadable.is_empty() {
+        return 1;
+    }
     if failures.is_empty() {
         let (_, dim, reset) = markdown::emphasis(presentation.render.color());
         arguments::out(&format!(
@@ -1579,14 +1589,18 @@ fn doctest_command(paths: &[&str], presentation: &Presentation) -> i32 {
 /// has the same claim on being true as an example in a prose page. `BUILD.buri`
 /// and `REPO.buri` wear the extension but are textproto, and have no doc
 /// comments to find.
-fn markdown_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+fn markdown_under(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    unreadable: &mut Vec<(std::path::PathBuf, std::io::Error)>,
+) {
     let documented = |p: &std::path::Path| {
         p.extension().is_some_and(|x| x == "md" || x == "buri")
             && !p
                 .file_name()
                 .is_some_and(|n| n == "BUILD.buri" || n == "REPO.buri")
     };
-    crate::documentation::layout::files_under(dir, &documented, out);
+    crate::documentation::layout::files_under(dir, &documented, out, unreadable);
 }
 
 fn command_assemble(check_only: bool) -> i32 {
