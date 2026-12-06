@@ -399,6 +399,7 @@ fn locals_at(analyzed: &Analyzed, file: FileId, cursor: u32) -> Vec<(String, Sym
 /// nothing left to say about a position whose type was never in doubt.
 fn expected_enum(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Option<TyConId> {
     field_enum(analyzed, path, text, cursor)
+        .or_else(|| written_field_enum(analyzed, path, text, cursor))
         .or_else(|| checked_enum(analyzed, path, cursor))
         .or_else(|| annotated_enum(analyzed, path, text, cursor))
 }
@@ -418,6 +419,61 @@ fn field_enum(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Opti
     let declared = declared_fields(tables, literal.con, literal.variant);
     let con = declared.iter().find(|f| f.name == field)?.ty.head()?;
     (!tables.tycon(con).variants().is_empty()).then_some(con)
+}
+
+/// The enum a struct literal's field is declared to hold, read off the text
+/// where the `.` is the field's whole value.
+///
+/// `Delivery { payment: . }` does not parse, so [`field_enum`] has no literal
+/// to read. The head and the field name are still written before the cursor:
+/// the field is the name before the `:`, and the head is the name before the
+/// innermost `{` still open.
+fn written_field_enum(
+    analyzed: &Analyzed,
+    path: &Path,
+    text: &str,
+    cursor: u32,
+) -> Option<TyConId> {
+    let before = text.get(..cursor as usize)?.trim_end();
+    let before = before.strip_suffix(':')?.trim_end();
+    let field = trailing_name(before);
+    let before = before.get(..before.len() - field.len())?.trim_end();
+    if field.is_empty() || !(before.ends_with('{') || before.ends_with(',')) {
+        return None;
+    }
+    let mut depth = 0u32;
+    let open = before.rfind(|c: char| match c {
+        '}' | ')' | ']' => {
+            depth += 1;
+            false
+        }
+        '{' | '(' | '[' if depth > 0 => {
+            depth -= 1;
+            false
+        }
+        c => c == '{',
+    })?;
+    let head = before.get(..open)?.trim_end();
+    let spelled = head
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .next()?;
+    let (outer, inner) = match spelled.split_once('.') {
+        Some((outer, inner)) => (outer, Some(inner)),
+        None => (spelled, None),
+    };
+    let (con, variant) = named_head(analyzed, path, outer, inner)?;
+    let tables = &analyzed.analysis.checked.tables;
+    let declared = declared_fields(tables, con, variant);
+    let con = declared.iter().find(|f| f.name == field)?.ty.head()?;
+    (!tables.tycon(con).variants().is_empty()).then_some(con)
+}
+
+/// The name the text ends with.
+fn trailing_name(text: &str) -> &str {
+    let start = text
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    &text[start..]
 }
 
 /// The enum the type annotation on this line names.
@@ -630,12 +686,8 @@ fn head_type(
     tree: &Tree,
     head: ExprId,
 ) -> Option<(TyConId, Option<VariantId>)> {
-    let (_, scope) = module_scope(analyzed, path)?;
     match tree.expr(head) {
-        ExprView::Ident { name, .. } => match scope.name(name) {
-            Some(Sym::Ty(con)) => Some((*con, None)),
-            _ => None,
-        },
+        ExprView::Ident { name, .. } => named_head(analyzed, path, name, None),
         // `List<I64> { … }` — the arguments say nothing about which fields the
         // type has, so the base is the whole of the question.
         ExprView::Generic { base, .. } => head_type(analyzed, path, tree, base),
@@ -645,26 +697,44 @@ fn head_type(
             let ExprView::Ident { name: outer, .. } = tree.expr(base) else {
                 return None;
             };
-            if let Some(id) = scope.namespaces.get(outer) {
-                let exports = &analyzed.analysis.checked.scopes.get(*id).exports;
-                return match exports.get(name) {
-                    Some(Sym::Ty(con)) => Some((*con, None)),
-                    _ => None,
-                };
-            }
-            let Some(Sym::Ty(con)) = scope.name(outer) else {
-                return None;
-            };
-            let index = analyzed
-                .analysis
-                .checked
-                .tables
-                .tycon(*con)
-                .variant_index(name)?;
-            Some((*con, Some(index)))
+            named_head(analyzed, path, outer, Some(name))
         }
         _ => None,
     }
+}
+
+/// The type a literal head spelled `outer` or `outer.inner` names: a type, a
+/// type through a namespace import, or an enum's record variant.
+fn named_head(
+    analyzed: &Analyzed,
+    path: &Path,
+    outer: &str,
+    inner: Option<&str>,
+) -> Option<(TyConId, Option<VariantId>)> {
+    let (_, scope) = module_scope(analyzed, path)?;
+    let Some(name) = inner else {
+        return match scope.name(outer) {
+            Some(Sym::Ty(con)) => Some((*con, None)),
+            _ => None,
+        };
+    };
+    if let Some(id) = scope.namespaces.get(outer) {
+        let exports = &analyzed.analysis.checked.scopes.get(*id).exports;
+        return match exports.get(name) {
+            Some(Sym::Ty(con)) => Some((*con, None)),
+            _ => None,
+        };
+    }
+    let Some(Sym::Ty(con)) = scope.name(outer) else {
+        return None;
+    };
+    let index = analyzed
+        .analysis
+        .checked
+        .tables
+        .tycon(*con)
+        .variant_index(name)?;
+    Some((*con, Some(index)))
 }
 
 /// The fields a literal has not written yet.
