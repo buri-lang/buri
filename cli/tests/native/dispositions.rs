@@ -2,9 +2,11 @@
 //! or starts, on both backends: what `nohup` and a shell's background job ask
 //! of a program reaches the programs it starts, as it does natively.
 //!
-//! One program, `dispositions.buri`, started with one signal ignored, natively
-//! and on JavaScript, and both must print the same lines. Its children send
-//! themselves the signal, so a child that inherited it ignored says it survived.
+//! One program, `dispositions.buri`, started with one signal ignored three
+//! ways: the native executable itself, the same through `buri run`, and its
+//! JavaScript build through `buri run`. All three must print the same lines.
+//! Its children send themselves the signal, so a child that inherited it
+//! ignored says it survived.
 //!
 //! Every signal whose default ends a process has a test of its own. `SIGPIPE`
 //! is the exception the native runtime makes: a child always starts with its
@@ -37,17 +39,52 @@ fn native() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// The JavaScript artifact and the engine to run it, built once.
-fn javascript() -> &'static (String, PathBuf) {
-    static BUILT: OnceLock<(String, PathBuf)> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let engine = crate::shared::js_engine();
-        let (checked, paths) = crate::agreement::analyze("dispositions", SOURCE);
-        (
-            engine,
-            crate::agreement::emit_js("dispositions", &checked, &paths),
-        )
-    })
+/// A repository holding the program twice, as `//cmd/native` and as
+/// `//cmd/node`, its JavaScript build, both built once.
+fn repository() -> Option<&'static Path> {
+    static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            if !crate::e2e::ready() {
+                return None;
+            }
+            crate::sweep::once();
+            let repo = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("dispositions-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&repo);
+            let node = SOURCE
+                .replace(
+                    "from \"native\" import { NativeHost };",
+                    "from \"node\" import { NodeHost };",
+                )
+                .replace("host: NativeHost", "host: NodeHost");
+            for (platform, source) in [("native", SOURCE), ("node", &node)] {
+                let dir = repo.join("cmd").join(platform);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("BUILD.buri"),
+                    format!("binary {{\n    outputs: [{{ platform: \"{platform}\" }}]\n}}\n"),
+                )
+                .unwrap();
+                std::fs::write(dir.join("main.buri"), source).unwrap();
+            }
+            std::fs::write(repo.join("REPO.buri"), "").unwrap();
+            let mut build = buri(&repo);
+            build.args(["build", "//cmd/native", "//cmd/node"]);
+            let built = crate::shared::ran_command(&mut build);
+            assert_eq!(built.status, 0, "{}\n{}", built.stdout, built.stderr);
+            Some(repo)
+        })
+        .as_deref()
+}
+
+/// `buri` in `repo`, running JavaScript on the engine this harness found.
+fn buri(repo: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_buri"));
+    command
+        .current_dir(repo)
+        .env("BURI_JS", crate::shared::js_engine());
+    command
 }
 
 /// How a run ended, and what it printed.
@@ -63,29 +100,36 @@ impl std::fmt::Display for Ran {
     }
 }
 
-/// Which backend a run is on.
-#[derive(Clone, Copy, Debug)]
+/// How a run is started.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum On {
+    /// The native executable, itself.
     Native,
+    /// The native executable, through `buri run`.
+    Run,
+    /// The JavaScript build, through `buri run`.
     JavaScript,
 }
+
+const EVERY: [On; 3] = [On::Native, On::Run, On::JavaScript];
 
 /// Runs the program with `args`, started ignoring `ignoring`, and answers how
 /// it ended and what it printed.
 fn ran(on: On, args: &[&str], ignoring: Option<i32>) -> Option<Ran> {
     let mut command = match on {
-        On::Native => {
-            let mut command = Command::new(native()?);
-            crate::shared::heap_checked(&mut command);
-            command
-        }
-        On::JavaScript => {
-            let (engine, artifact) = javascript();
-            let mut command = Command::new(engine);
-            command.arg(artifact);
+        On::Native => Command::new(native()?),
+        On::Run | On::JavaScript => {
+            let label = if on == On::Run {
+                "//cmd/native"
+            } else {
+                "//cmd/node"
+            };
+            let mut command = buri(repository()?);
+            command.args(["run", label, "--"]);
             command
         }
     };
+    crate::shared::heap_checked(&mut command);
     command.args(args).stdin(std::process::Stdio::null());
     if let Some(sig) = ignoring {
         // SAFETY: `signal` is async-signal-safe, which is all a `pre_exec`
@@ -126,7 +170,7 @@ fn ran(on: On, args: &[&str], ignoring: Option<i32>) -> Option<Ran> {
 /// with the program started ignoring signal `number`; both backends print
 /// `expected`.
 fn children(name: &str, number: i32, expected: &str) {
-    for on in [On::Native, On::JavaScript] {
+    for on in EVERY {
         let Some(run) = ran(on, &["child", name], Some(number)) else {
             continue;
         };
@@ -162,6 +206,11 @@ inherited! {
     a_child_inherits_an_ignored_cpu_limit: "XCPU" = 24;
     a_child_inherits_an_ignored_virtual_alarm: "VTALRM" = 26;
     a_child_inherits_an_ignored_profiling_alarm: "PROF" = 27;
+    a_child_inherits_an_ignored_illegal_instruction: "ILL" = 4;
+    a_child_inherits_an_ignored_trace_trap: "TRAP" = 5;
+    a_child_inherits_an_ignored_abort: "ABRT" = 6;
+    a_child_inherits_an_ignored_arithmetic_error: "FPE" = 8;
+    a_child_inherits_an_ignored_file_size_limit: "XFSZ" = 25;
 }
 
 #[cfg(target_os = "macos")]
@@ -193,10 +242,26 @@ fn a_child_gets_the_default_broken_pipe_even_when_the_program_ignores_it() {
     );
 }
 
+/// A child ended by `SIGEMT` says so.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_child_ended_by_an_emulator_trap_says_so() {
+    for on in EVERY {
+        let Some(run) = ran(on, &["child", "EMT"], None) else {
+            continue;
+        };
+        assert!(run.status.success(), "{on:?}: {run}");
+        assert_eq!(
+            run.stdout, "run EMT code 135 said \nstart EMT Signaled(Other(7))\n",
+            "{on:?}"
+        );
+    }
+}
+
 /// A program started with `SIGHUP`'s default passes the default on.
 #[test]
 fn a_child_of_a_program_with_the_default_hangup_is_ended_by_one() {
-    for on in [On::Native, On::JavaScript] {
+    for on in EVERY {
         let Some(run) = ran(on, &["child", "HUP"], None) else {
             continue;
         };
@@ -211,7 +276,7 @@ fn a_child_of_a_program_with_the_default_hangup_is_ended_by_one() {
 /// A program started ignoring `SIGHUP` survives one.
 #[test]
 fn a_program_started_ignoring_hangup_survives_one() {
-    for on in [On::Native, On::JavaScript] {
+    for on in EVERY {
         let Some(run) = ran(on, &["self"], Some(1)) else {
             continue;
         };
@@ -223,11 +288,17 @@ fn a_program_started_ignoring_hangup_survives_one() {
 /// A program started with `SIGHUP`'s default is ended by one.
 #[test]
 fn a_program_with_the_default_hangup_is_ended_by_one() {
-    for on in [On::Native, On::JavaScript] {
+    for on in EVERY {
         let Some(run) = ran(on, &["self"], None) else {
             continue;
         };
-        assert_eq!(run.status.signal(), Some(1), "{on:?}: {run}");
+        // `buri run` exits with 128 plus the signal that ended the program.
+        let ended = if on == On::Native {
+            run.status.signal() == Some(1)
+        } else {
+            run.status.code() == Some(129)
+        };
+        assert!(ended, "{on:?}: {run}");
         assert_eq!(run.stdout, "", "{on:?}");
     }
 }
@@ -237,7 +308,7 @@ fn a_program_with_the_default_hangup_is_ended_by_one() {
 /// the same error.
 #[test]
 fn a_child_of_a_program_ignoring_a_signal_is_otherwise_unchanged() {
-    for on in [On::Native, On::JavaScript] {
+    for on in EVERY {
         for ignoring in [None, Some(1)] {
             let Some(run) = ran(on, &["unchanged"], ignoring) else {
                 continue;
@@ -247,6 +318,39 @@ fn a_child_of_a_program_ignoring_a_signal_is_otherwise_unchanged() {
                 run.stdout,
                 "environment ONLY=1\narguments a b|-i||A=B|\nrefused NotFound NotFound\n",
                 "{on:?} ignoring {ignoring:?}"
+            );
+        }
+    }
+}
+
+/// The names in a `variables` run's line starting `label`.
+fn names(stdout: &str, label: &str) -> Vec<String> {
+    let line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(label))
+        .unwrap_or_default();
+    let mut names: Vec<String> = line.split(' ').map(str::to_owned).collect();
+    names.retain(|name| !name.is_empty() && !name.starts_with("__CF_"));
+    names.sort();
+    names
+}
+
+/// Started ignoring a signal, a program sees the same environment, and so
+/// does a child that inherits it.
+#[test]
+fn a_program_ignoring_a_signal_sees_the_same_environment() {
+    for on in EVERY {
+        let Some(default) = ran(on, &["variables"], None) else {
+            continue;
+        };
+        let ignoring = ran(on, &["variables"], Some(1)).unwrap();
+        assert!(default.status.success(), "{on:?}: {default}");
+        assert!(ignoring.status.success(), "{on:?}: {ignoring}");
+        for label in ["own ", "inherited "] {
+            assert_eq!(
+                names(&ignoring.stdout, label),
+                names(&default.stdout, label),
+                "{label}on {on:?}"
             );
         }
     }

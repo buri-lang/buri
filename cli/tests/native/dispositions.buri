@@ -5,6 +5,7 @@
 // from inside the child, and says how each ended. `self` has a child send
 // `SIGHUP` to the program, and says it survived if it did. `unchanged` starts
 // children every other way a command can, and says what each saw.
+// `variables` names the variables the program sees, and those a child sees.
 
 from "core/bytes" import * as bytes;
 from "core/env" import * as env;
@@ -145,6 +146,28 @@ fn unchanged<C: Allocator + Environment + FileSystemRead + Spawn + Stdout>(
     say(ctx, "refused ${outcome(missing)} ${outcome(nowhere)}")
 }
 
+fn nameIn(line: Str): Str {
+    match (line.splitOnce("=")) {
+        .Some(pair) => pair.0,
+        .None => line,
+    }
+}
+
+fn variables<C: Allocator + Environment + FileSystemRead + Spawn + Stdout>(
+    ctx: C,
+): Result<(), Str> {
+    let own = env.all(ctx).map(ctx, fn(pair) => pair.0);
+    let _ = say(ctx, "own ${own.join(ctx, " ")}")?;
+    let printer = found(ctx, "env")?;
+    let ran = process.run(ctx, process.command(printer, [])).mapErr(fn(e) => why(e))?;
+    let inherited = bytes
+        .fromUtf8Lossy(ctx, ran.stdout)
+        .trim()
+        .lines(ctx)
+        .map(ctx, fn(line) => nameIn(line));
+    say(ctx, "inherited ${inherited.join(ctx, " ")}")
+}
+
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context {
         Allocator: host.alloc,
@@ -159,6 +182,8 @@ export fn main(host: NativeHost): Result<(), Str> {
         child(ctx, arguments.get(1).withDefault(""))
     } else if (mode == "unchanged") {
         unchanged(ctx)
+    } else if (mode == "variables") {
+        variables(ctx)
     } else if (mode == "self") {
         myself(ctx)
     } else {

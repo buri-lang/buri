@@ -57,6 +57,7 @@ fn restore_sigchld() {
 
 fn main() -> ExitCode {
     restore_sigchld();
+    buri::build::spawn::note_ignored_signals();
     // A failed `println!` ends the process, from whichever thread it ran on,
     // before anything unwinds.
     let report = std::panic::take_hook();

@@ -6262,7 +6262,7 @@ fn execute(
         ));
     };
     if let Some(module) = module {
-        cmd.arg(module);
+        crate::build::spawn::pass_ignored_signals(cmd.arg(module));
     }
     // Added to the explicit environment `spawn::command` built rather than
     // instead of it: what the runner tells a test binary is one more input to
