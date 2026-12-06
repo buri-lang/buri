@@ -559,7 +559,7 @@ fn call_site(program: &Program, keys: &[String]) -> Span {
                 else {
                     return;
                 };
-                if !reaching[func.to_index()] {
+                if reaching.get(func.to_index()) != Some(&true) {
                     return;
                 }
                 if !e.span.file.is_standard() && e.span.file != crate::diagnostics::FileId::NONE {
@@ -567,7 +567,7 @@ fn call_site(program: &Program, keys: &[String]) -> Span {
                     if found.is_none_or(|s| key(e.span) < key(s)) {
                         found = Some(e.span);
                     }
-                } else if !reaching[i] {
+                } else if reaching.get(i) == Some(&false) {
                     widened.push(i);
                 }
             });
@@ -578,8 +578,9 @@ fn call_site(program: &Program, keys: &[String]) -> Span {
         if widened.is_empty() {
             return Span::NONE;
         }
-        for i in widened {
-            reaching[i] = true;
+        // `widened` is in function order, so a search finds each one.
+        for (i, r) in reaching.iter_mut().enumerate() {
+            *r |= widened.binary_search(&i).is_ok();
         }
     }
 }

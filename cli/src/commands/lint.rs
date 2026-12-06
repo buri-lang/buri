@@ -1133,9 +1133,12 @@ fn check_sources_declared(session: &Session, package: PackageId, diagnostics: &m
 /// pointing back at the first. Only a `.buri` is a source: two generators may
 /// read one input.
 fn check_duplicate_sources(declared: &[(String, Span)], diagnostics: &mut Diagnostics) {
-    let sources: Vec<_> = declared.iter().filter(|(name, _)| name.ends_with(".buri")).collect();
+    let sources: Vec<_> = declared
+        .iter()
+        .filter(|(name, _)| name.ends_with(".buri"))
+        .collect();
     for (i, (name, span)) in sources.iter().enumerate() {
-        if let Some((_, first_span)) = sources[..i].iter().find(|(first, _)| first == name) {
+        if let Some((_, first_span)) = sources.iter().take(i).find(|(first, _)| first == name) {
             diagnostics.push(
                 Diagnostic::templated("duplicate-source", *span)
                     .with_bind("source", name.as_str())
