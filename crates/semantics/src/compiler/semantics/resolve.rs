@@ -866,12 +866,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The syntax of `module`, whose spelling of the primitives with an
-    /// everyday name a diagnostic follows: see [`spell_as`].
-    pub(crate) fn spellings(&self, module: ModuleId) -> &std::sync::Arc<tree::Module> {
-        &self.loaded.module(module).ast
-    }
-
     /// A checker for a compilation whose leading modules are the ones `base`
     /// was made from, which runs every pass over the rest only.
     ///
@@ -3322,8 +3316,10 @@ impl<'a> Checker<'a> {
         // own type is known; `register_impl_body` narrows it to that type the
         // moment it has one, and this call is what puts the outer scope back
         // however the whole declaration returns.
-        let _spelling = spell_as(self.spellings(module));
-        self.enter_self_scope(Ty::SELF, |s| s.register_impl_body(module, index, d));
+        let loaded = self.loaded;
+        spell_as(&loaded.module(module).ast, || {
+            self.enter_self_scope(Ty::SELF, |s| s.register_impl_body(module, index, d))
+        });
     }
 
     /// Runs `f` with `Self` in scope standing for `ty`, restoring the previous
@@ -3889,15 +3885,24 @@ impl<'a> Checker<'a> {
         let mut sorted = derived;
         sorted.sort_by_key(|(t, c, _)| (*t, *c));
 
+        let loaded = self.loaded;
         for (tr, con, span) in sorted {
-            let _spelling = spell_as(self.spellings(self.tables.tycon(con).module));
+            let module = &loaded.module(self.tables.tycon(con).module).ast;
+            spell_as(module, || self.check_derive(tr, con, span));
+        }
+    }
+
+    /// Refuses a `derive` of `tr` for `con` that its components cannot
+    /// satisfy, at `span`.
+    fn check_derive(&mut self, tr: TraitId, con: TyConId, span: Span) {
+        {
             if self.tables.trait_(tr).name == "Flags" {
                 self.check_flags(con, span);
-                continue;
+                return;
             }
             if self.tables.trait_(tr).name == "Index" {
                 self.check_index(con, span);
-                continue;
+                return;
             }
             // A generic type's components are checked at each use site, where
             // the arguments are known; here only the ones that cannot depend

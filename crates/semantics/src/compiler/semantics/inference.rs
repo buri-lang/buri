@@ -145,6 +145,13 @@ fn body_ast<'a>(c: &Checker<'a>, r: AstRef) -> Option<&'a tree::FnDecl> {
 
 /// Checks a function's body, and answers it: `None` for one without.
 fn check_fn(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Body>> {
+    let loaded = c.loaded;
+    let module = &loaded.module(c.tables.fn_info(fid).module).ast;
+    spell_as(module, || check_fn_body(c, fid))
+}
+
+/// [`check_fn`], with the body's module's spelling in force.
+fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Body>> {
     let info = c.tables.fn_info(fid);
     let decl = body_ast(c, info.ast)?;
     let body = decl.body?;
@@ -219,6 +226,13 @@ fn check_fn(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Body>> {
 }
 
 fn check_const(c: &mut Checker, cid: ConstId) {
+    let loaded = c.loaded;
+    let module = &loaded.module(c.tables.const_(cid).module).ast;
+    spell_as(module, || check_const_body(c, cid));
+}
+
+/// [`check_const`], with the constant's module's spelling in force.
+fn check_const_body(c: &mut Checker, cid: ConstId) {
     let info = c.tables.const_(cid).clone();
     let mut inf = Infer::new(c, info.module, Default::default(), info.ty);
     let _body = inf.push_scope();
@@ -365,6 +379,17 @@ fn report_context_cycle(c: &mut Checker, from: usize, at: Span) {
 /// Checks one `context` declaration nothing has checked yet, asked for by the
 /// use at `from` or, for `None`, by the loop in [`check_all`].
 fn check_context_decl(c: &mut Checker, id: ContextDeclId, from: Option<Span>) -> CheckedContext {
+    let loaded = c.loaded;
+    let module = &loaded.module(c.tables.ctx_decl(id).module).ast;
+    spell_as(module, || check_context_decl_body(c, id, from))
+}
+
+/// [`check_context_decl`], with the declaration's module's spelling in force.
+fn check_context_decl_body(
+    c: &mut Checker,
+    id: ContextDeclId,
+    from: Option<Span>,
+) -> CheckedContext {
     c.ctx_decls_open.push((id, from));
     let info = c.tables.ctx_decl(id).clone();
     let mut inf = Infer::new(c, info.module, Default::default(), Ty::UNIT);
@@ -428,12 +453,15 @@ fn check_tests(c: &mut Checker) {
             // that `Checked::tests` — and the ids everything after it counts
             // from — do not move with the selection. Only the body is scoped.
             if c.wants_file(c.module(module).file) {
-                let mut inf = Infer::new(c, module, Default::default(), Ty::UNIT);
-                inf.in_main = true;
-                inf.in_test_body = true;
-                let _body = inf.push_scope();
-                let expr = inf.check_block(t.body, None);
-                let body = inf.finish(expr);
+                let loaded = c.loaded;
+                let body = spell_as(&loaded.module(module).ast, || {
+                    let mut inf = Infer::new(c, module, Default::default(), Ty::UNIT);
+                    inf.in_main = true;
+                    inf.in_test_body = true;
+                    let _body = inf.push_scope();
+                    let expr = inf.check_block(t.body, None);
+                    inf.finish(expr)
+                });
                 c.bodies.insert(fid, std::sync::Arc::new(body));
             }
             cases.push(crate::compiler::semantics::resolve::TestCase {
@@ -573,9 +601,6 @@ pub struct Infer<'a, 'b> {
     /// How many diagnostics had been reported before this body was looked at.
     /// The parser's own sit below it, so retracting counts from here.
     mark: usize,
-    /// Keeps this module's spelling of `Int` and its kin while the body is
-    /// checked, so a diagnostic prints the name the source used.
-    _spelling: SpellingGuard,
 }
 
 /// The buffers inference fills and empties within one body, kept on the
@@ -641,7 +666,6 @@ impl<'a, 'b> Infer<'a, 'b> {
         ret: Ty,
     ) -> Self {
         let role = c.module(module).role;
-        let spelling = spell_as(c.spellings(module));
         let mark = c.diags.items.len();
         let t = &c.module(module).ast.tree;
         let Scratch {
@@ -683,7 +707,6 @@ impl<'a, 'b> Infer<'a, 'b> {
             pattern_names,
             broken: Vec::new(),
             mark,
-            _spelling: spelling,
         }
     }
 

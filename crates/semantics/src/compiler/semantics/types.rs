@@ -2419,42 +2419,30 @@ pub const EVERYDAY: [(Prim, &str); 4] = [
     (Prim::U8, "Byte"),
 ];
 
-/// What [`spelled`] prints [`EVERYDAY`]'s primitives by.
-enum Spell {
-    /// Every primitive by its sized name, as everything but a diagnostic does.
-    Sized,
-    /// The way this module spells them, not read yet: most bodies report
-    /// nothing, so the module is read only once something is printed.
-    Module(std::sync::Arc<tree::Module>),
-    /// Which of them print by their sized name, one bit each.
-    Known(u8),
-}
-
 thread_local! {
-    static SPELL: std::cell::RefCell<Spell> = const { std::cell::RefCell::new(Spell::Sized) };
+    /// The module whose spelling of [`EVERYDAY`]'s primitives a diagnostic
+    /// follows, set by [`spell_as`], and its [`sized_spellings`] once read.
+    /// Null prints every primitive by its sized name, as everything but a
+    /// diagnostic does. Most bodies report nothing, so the module is read only
+    /// once something is printed.
+    static SPELL: std::cell::Cell<(*const tree::Module, Option<u8>)> =
+        const { std::cell::Cell::new((std::ptr::null(), None)) };
 }
 
-/// Prints [`EVERYDAY`]'s primitives the way `module` spells them until the
-/// guard drops.
-pub fn spell_as(module: &std::sync::Arc<tree::Module>) -> SpellingGuard {
-    SpellingGuard(Some(
-        SPELL.with(|c| c.replace(Spell::Module(module.clone()))),
-    ))
-}
-
-/// Restores the spelling [`spell_as`] replaced.
-pub struct SpellingGuard(Option<Spell>);
-
-impl Drop for SpellingGuard {
-    fn drop(&mut self) {
-        if let Some(was) = self.0.take() {
-            SPELL.with(|c| *c.borrow_mut() = was);
+/// Runs `f` printing [`EVERYDAY`]'s primitives the way `module` spells them.
+pub fn spell_as<R>(module: &tree::Module, f: impl FnOnce() -> R) -> R {
+    struct Restore((*const tree::Module, Option<u8>));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SPELL.with(|c| c.set(self.0));
         }
     }
+    let _restore = Restore(SPELL.with(|c| c.replace((module, None))));
+    f()
 }
 
-/// The [`spell_as`] mask for a module: a primitive prints by its sized name
-/// when the module writes that name and never its everyday one.
+/// Which of [`EVERYDAY`]'s primitives a module spells by their sized name,
+/// one bit each: those it writes by that name and never by its everyday one.
 pub fn sized_spellings<'t>(names: impl Iterator<Item = &'t str>) -> u8 {
     let (mut sized, mut everyday) = (0u8, 0u8);
     for name in names {
@@ -2475,14 +2463,22 @@ fn spelled(p: Prim) -> &'static str {
         return p.name();
     };
     let sized = SPELL.with(|c| {
-        let mut spell = c.borrow_mut();
-        let known = match &*spell {
-            Spell::Sized => return None,
-            Spell::Known(sized) => *sized,
-            Spell::Module(m) => sized_spellings(m.tree.type_heads()),
-        };
-        *spell = Spell::Known(known);
-        Some(known)
+        let (module, known) = c.get();
+        if module.is_null() {
+            return None;
+        }
+        if known.is_some() {
+            return known;
+        }
+        // SAFETY: only `spell_as` sets a non-null pointer, from a reference
+        // that lives through the call to `f` it wraps, and it puts the
+        // previous value back when that call returns or unwinds. Calls nest on
+        // one thread's stack, so a non-null pointer here is one whose `f` is
+        // still running.
+        let tree = unsafe { &*module };
+        let found = sized_spellings(tree.tree.type_heads());
+        c.set((module, Some(found)));
+        Some(found)
     });
     match (sized, EVERYDAY.get(bit)) {
         (Some(sized), Some((_, alias))) if sized & (1 << bit) == 0 => alias,
