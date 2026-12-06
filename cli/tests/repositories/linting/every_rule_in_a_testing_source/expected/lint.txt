@@ -427,9 +427,9 @@ warning: this discards a `Result` [ignored-result]
      warning stand is fine. The point is that somebody decided.
 
 warning: this drops a `Result` by hand [hand-rolled-ignore]
-  --> lib/money/testing/fakes.buri:69:5
+  --> lib/money/testing/fakes.buri:70:5
    |
-69 |     match (io.println(ctx, line)) {
+70 |     match (io.println(ctx, line)) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = every arm answers `()`, so nothing here handles anything — this is `core/result.ignore` written out in four lines
@@ -462,9 +462,9 @@ warning: this drops a `Result` by hand [hand-rolled-ignore]
      anything in either arm is not a finding.
 
 warning: this branch is nested 5 levels deep [deep-nesting]
-  --> lib/money/testing/fakes.buri:80:21
+  --> lib/money/testing/fakes.buri:81:21
    |
-80 |                     if (n > 10000) { "huge" } else { "large" }
+81 |                     if (n > 10000) { "huge" } else { "large" }
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = the limit is 4; an `else if` chain counts as one level, and a lambda body starts again at zero
@@ -488,9 +488,9 @@ warning: this branch is nested 5 levels deep [deep-nesting]
      function shallow by giving each level a named helper of its own.
 
 warning: `tally` is 45 lines long [oversized-function]
-  --> lib/money/testing/fakes.buri:95:4
+  --> lib/money/testing/fakes.buri:96:4
    |
-95 | fn tally(count: I64): Str {
+96 | fn tally(count: I64): Str {
    |    ^^^^^
    |
    = a body past 40 lines is almost always carrying more than one responsibility, and the length is the symptom rather than the fault
@@ -514,9 +514,9 @@ warning: `tally` is 45 lines long [oversized-function]
      responsibility.
 
 warning: `unread` is bound and never used [unused-variable]
-   --> lib/money/testing/fakes.buri:143:9
+   --> lib/money/testing/fakes.buri:144:9
     |
-143 |     let unread = total(1, 2, 3, 4, 5, 6);
+144 |     let unread = total(1, 2, 3, 4, 5, 6);
     |         ^^^^^^
     |
     = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
@@ -534,9 +534,9 @@ warning: `unread` is bound and never used [unused-variable]
       silencing the warning.
 
 warning: this discards a `Result` [ignored-result]
-   --> lib/money/testing/fakes.buri:148:13
+   --> lib/money/testing/fakes.buri:149:13
     |
-148 |     let _ = announce(ctx, "three").ignore();
+149 |     let _ = announce(ctx, "three").ignore();
     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
     = `ignore` is the one way to drop a `Result`, so every place a failure is deliberately unhandled is one of these

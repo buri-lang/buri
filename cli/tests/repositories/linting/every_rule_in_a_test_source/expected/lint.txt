@@ -393,9 +393,9 @@ warning: this discards a `Result` [ignored-result]
      warning stand is fine. The point is that somebody decided.
 
 warning: this drops a `Result` by hand [hand-rolled-ignore]
-  --> lib/money/test/cents.buri:56:5
+  --> lib/money/test/cents.buri:57:5
    |
-56 |     match (io.println(ctx, line)) {
+57 |     match (io.println(ctx, line)) {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = every arm answers `()`, so nothing here handles anything — this is `core/result.ignore` written out in four lines
@@ -428,9 +428,9 @@ warning: this drops a `Result` by hand [hand-rolled-ignore]
      anything in either arm is not a finding.
 
 warning: this branch is nested 5 levels deep [deep-nesting]
-  --> lib/money/test/cents.buri:67:21
+  --> lib/money/test/cents.buri:68:21
    |
-67 |                     if (n > 10000) { "huge" } else { "large" }
+68 |                     if (n > 10000) { "huge" } else { "large" }
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = the limit is 4; an `else if` chain counts as one level, and a lambda body starts again at zero
@@ -454,9 +454,9 @@ warning: this branch is nested 5 levels deep [deep-nesting]
      function shallow by giving each level a named helper of its own.
 
 warning: `tally` is 45 lines long [oversized-function]
-  --> lib/money/test/cents.buri:82:4
+  --> lib/money/test/cents.buri:83:4
    |
-82 | fn tally(count: I64): Str {
+83 | fn tally(count: I64): Str {
    |    ^^^^^
    |
    = a body past 40 lines is almost always carrying more than one responsibility, and the length is the symptom rather than the fault
@@ -480,9 +480,9 @@ warning: `tally` is 45 lines long [oversized-function]
      responsibility.
 
 warning: `unread` is bound and never used [unused-variable]
-   --> lib/money/test/cents.buri:133:9
+   --> lib/money/test/cents.buri:134:9
     |
-133 |     let unread = total(1, 2, 3, 4, 5, 6);
+134 |     let unread = total(1, 2, 3, 4, 5, 6);
     |         ^^^^^^
     |
     = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
@@ -500,25 +500,25 @@ warning: `unread` is bound and never used [unused-variable]
       silencing the warning.
 
 warning: this discards a `Result` [ignored-result]
-   --> lib/money/test/cents.buri:138:13
+   --> lib/money/test/cents.buri:139:13
     |
-138 |     let _ = announce(ctx, "three").ignore();
+139 |     let _ = announce(ctx, "three").ignore();
     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
     = `ignore` is the one way to drop a `Result`, so every place a failure is deliberately unhandled is one of these
     = fix: handle the error with `match`, propagate it with `?`, or keep `ignore` if dropping it is deliberate
 warning: test "a title that\nwraps" has a newline in its title [test-title-newline]
-   --> lib/money/test/cents.buri:152:1
+   --> lib/money/test/cents.buri:153:1
     |
-152 | test "a title that\nwraps" {
+153 | test "a title that\nwraps" {
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
     = a failure report is one line per test, so the runner prints the title escaped — the break shows up as `\n` rather than as a line break
     = fix: write the title on one line; a sentence is enough, and the body says the rest
 warning: test "a test that asserts nothing is still a test" asserts nothing [test-missing-assertion]
-   --> lib/money/test/cents.buri:156:1
+   --> lib/money/test/cents.buri:157:1
     |
-156 | test "a test that asserts nothing is still a test" {
+157 | test "a test that asserts nothing is still a test" {
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
     = nothing reachable from this test calls `core/testing/assert`, takes a snapshot or plans a fault, so it passes as long as it does not abort
