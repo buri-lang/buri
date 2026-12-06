@@ -231,7 +231,6 @@ struct Plain {
     value: Int,
 }
 
-// A function has no shape, so this keeps the comparison it always had.
 struct Held {
     tag: Tag,
     run: fn(Int) => Int,
@@ -297,7 +296,7 @@ test "a list and a tuple" {
     assert.equal(seen.noted(), [2, 6]);
 }
 
-test "a type with no Equal is compared field by field" {
+test "every write to a type with no Equal fires" {
     let ctx = context { Ui: headless(), Watch: observer() };
     let loose = signal(ctx, Loose { tag: Tag { label: "a", noise: 1 } });
     let plain = signal(ctx, Plain { value: 1 });
@@ -308,9 +307,9 @@ test "a type with no Equal is compared field by field" {
     });
     loose.set(ctx, Loose { tag: Tag { label: "a", noise: 2 } });
     plain.set(ctx, Plain { value: 1 });
-    assert.equal(seen.noted(), [2]);
+    assert.equal(seen.noted(), [2, 3, 3]);
     plain.set(ctx, Plain { value: 4 });
-    assert.equal(seen.noted(), [2, 5]);
+    assert.equal(seen.noted(), [2, 3, 3, 6]);
 }
 
 test "a recursive type with no Equal" {
@@ -323,9 +322,9 @@ test "a recursive type with no Equal" {
         ()
     });
     cell.set(ctx, Tree.Node([.Leaf(Tag { label: "a", noise: 7 })]));
-    assert.equal(seen.noted(), [1]);
-    cell.set(ctx, Tree.Node([.Leaf(Tag { label: "b", noise: 7 }), .Node([])]));
     assert.equal(seen.noted(), [1, 1]);
+    cell.set(ctx, Tree.Node([.Leaf(Tag { label: "b", noise: 7 }), .Node([])]));
+    assert.equal(seen.noted(), [1, 1, 1]);
 }
 
 test "a value holding a function" {
@@ -343,8 +342,7 @@ test "a value holding a function" {
 "#;
 
 /// A signal decides whether a write changed anything with the type's `Equal`,
-/// hand-written or derived. A type with no `Equal` is compared field by field,
-/// as before, and a field's own `Equal` still decides that field.
+/// hand-written or derived. Every write to a type with no `Equal` fires.
 #[test]
 fn a_signal_compares_with_the_types_equal_on_every_backend() {
     let repo = repository("signals", SIGNALS);
