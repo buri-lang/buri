@@ -1,0 +1,2 @@
+error: `libs/greeting` is not a path from `libs/greeting`, where buri runs
+  = a path is read from the directory buri runs in; write it from there, or run from the repository root

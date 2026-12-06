@@ -1,10 +1,3 @@
-error: //cmd/ok declares no rule [package-missing-rule]
- --> cmd/ok/BUILD.buri:1:1
-  |
-1 | binary {
-  | ^
-  |
-  = fix: add a `library`, `binary`, `tool` or `platform` rule, or delete the build file
 error: unterminated message [build-file-syntax]
  --> cmd/ok/BUILD.buri:1:8
   |

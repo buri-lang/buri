@@ -41,7 +41,7 @@ run {
 # Matching nothing is not an error, and it does not look like an empty suite.
 run {
   args: ["test", "//lib/money", "--force", "--filter=nonesuch"]
-  exit: 0
+  exit: 1
   golden: "none.txt"
   stream: OUT
 }

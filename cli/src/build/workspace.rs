@@ -225,6 +225,10 @@ impl Workspace {
                 .load(&rel, &build_path)
                 .map_err(|e| unreadable(&rel, &e))?;
             let read = buildfile::read_build_file(map.text(id), id);
+            let unparsed = read
+                .errors
+                .iter()
+                .any(|d| d.code.as_deref() == Some("build-file-syntax"));
             if read.value.platform.is_some() && !read.errors.is_empty() {
                 refused.push(path.clone());
             }
@@ -272,7 +276,8 @@ impl Workspace {
                         .with_bind("destination", destination),
                 );
             }
-            if read.value.library().is_none()
+            if !unparsed
+                && read.value.library().is_none()
                 && read.value.binary().is_none()
                 && read.value.tool().is_none()
                 && read.value.platform.is_none()
@@ -779,6 +784,56 @@ impl Workspace {
             return None;
         }
         Some(self.module_label(loc.package, &loc.path))
+    }
+
+    /// Whether `target` declares `label` anywhere a use of it counts: its own
+    /// `dependencies`, its test suite's, or its `testing` block's.
+    pub fn declares(&self, target: TargetId, label: &str) -> bool {
+        let p = self.package(target.package);
+        let testing = p.build.library().and_then(|l| l.testing.as_ref());
+        self.declared_deps(target).iter().any(|d| d.value == label)
+            || p.test_suite(target.kind)
+                .is_some_and(|t| t.dependencies.iter().any(|d| d.value == label))
+            || testing.is_some_and(|t| t.dependencies.iter().any(|d| d.value == label))
+    }
+
+    /// Whether `own` may not reach `label`, a dependency label, at all: an
+    /// app's package outside `own`'s app. That is `cross-app-dependency` or
+    /// `shared-depends-on-app`, not a missing entry.
+    pub fn crosses_apps(&self, own: PackageId, label: &str) -> bool {
+        let path = label.trim_start_matches("//");
+        match (app_of(&self.package(own).path), app_of(path)) {
+            (_, None) => false,
+            (Some(a), Some(b)) => a != b,
+            (None, Some(_)) => true,
+        }
+    }
+
+    /// `missing-dependency`: `user` reaches `dependency`, which `target` does
+    /// not declare. `reaches` is the verb: `imports`, or `uses` for a method.
+    pub fn missing_dependency(
+        &self,
+        target: TargetId,
+        span: Span,
+        user: &str,
+        reaches: &str,
+        dependency: &str,
+    ) -> Diagnostic {
+        // `buri gen` writes a library's and a binary's `dependencies` and
+        // leaves a tool's alone, so a fix that sent a tool's author to it would
+        // leave the file exactly as it found it.
+        let how = if target.kind == RuleKind::Tool {
+            "`buri gen` leaves a tool's build file alone, so write the entry by hand".to_string()
+        } else {
+            let path = &self.package(target.package).path;
+            format!("`buri gen //{path}` does this automatically")
+        };
+        Diagnostic::templated("missing-dependency", span)
+            .with_bind("user", user)
+            .with_bind("reaches", reaches)
+            .with_bind("dependency", dependency)
+            .with_bind("how", how)
+            .with_bind("build_file", self.file_in(target.package, "BUILD.buri"))
     }
 
     /// The dependency label that reaches `path`, a module of `package`: the
@@ -1302,8 +1357,17 @@ impl Workspace {
 
     /// Every tag carried anywhere in a target's closure, with the target that
     /// carries it.
-    pub fn closure_tags(&self, target: TargetId) -> BTreeMap<String, TargetId> {
-        self.tags_of(&self.closure(target))
+    pub fn closure_tags(&self, target: TargetId) -> BTreeMap<String, Vec<TargetId>> {
+        let mut out: BTreeMap<String, Vec<TargetId>> = BTreeMap::new();
+        for member in self.closure(target) {
+            for tag in self.tags(member) {
+                let by = out.entry(tag.value.clone()).or_default();
+                if !by.contains(&member) {
+                    by.push(member);
+                }
+            }
+        }
+        out
     }
 
     /// Every tag carried by a set of targets, with the target that carries it.

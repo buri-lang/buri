@@ -1,15 +1,11 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
+doc: "two packages that depend on each other: circular-dependency fails the build, once per cycle; a package that depends on itself is redundant-dependency instead"
 
-doc: "two packages that depend on each other: circular-dependency, once from each end, and a package that depends on itself, which is redundant-dependency instead"
+run {
+  args: ["build", "//lib/a"]
+  exit: 1
+  golden: "build.txt"
+}
 
-# `//lib/a` really uses `//lib/b`; `//lib/b` only declares `//lib/a`, so the
-# cycle is the one kind of finding here and the golden is about it alone.
-#
-# The recorded output shows the *same* cycle reported twice, once per end —
-# `//lib/a and //lib/b`, then `//lib/b and //lib/a`. BUILD-FILES.md:389-390
-# describes one diagnostic per cycle, so this golden is pinning current
-# behaviour rather than intended behaviour; see the design notes.
 run {
   args: ["lint", "//lib/a"]
   exit: 1
@@ -22,8 +18,6 @@ run {
   golden: "lint.json"
 }
 
-# The cycle is a property of the graph, not of what was asked about: it is
-# reported whichever end of it you name.
 run {
   args: ["lint", "//lib/b"]
   exit: 1
@@ -42,13 +36,16 @@ run {
   golden: "clean.txt"
 }
 
-# A package naming itself is an edge from a target to itself, and a cycle is
-# two targets reaching each other, so there is no cycle to report. The entry
-# is still pointless, and says nothing the package does not already.
 edit {
   file: "lib/b/BUILD.buri"
   replace: "    sources: [\"b.buri\"]\n"
   with: "    sources: [\"b.buri\"]\n    dependencies: [\"//lib/b\"]\n"
+}
+
+run {
+  args: ["build", "//lib/b"]
+  exit: 1
+  golden: "itself_build.txt"
 }
 
 run {

@@ -118,8 +118,10 @@ message Rules {
   // written `true`, whatever this says.
   RuleDefault default = 1;
 
-  // Two targets may not depend on each other. `buri docs lint circular-dependency`.
-  bool circular_dependency = 3;
+  // Retired: `circular_dependency`, `duplicate_source`, `missing_dependency`,
+  // `unused_source` and `redundant_dependency`. Each is an error now, which no
+  // rule turns off.
+  reserved 3, 8, 14, 26, 30;
 
   // `ctx` names the context a function was handed. `buri docs lint ctx-rebinding`.
   bool ctx_rebinding = 4;
@@ -133,8 +135,6 @@ message Rules {
   // A module is imported once. `buri docs lint duplicate-import`.
   bool duplicate_import = 7;
 
-  // A source file is listed by one rule. `buri docs lint duplicate-source`.
-  bool duplicate_source = 8;
 
   // A `test` block declares the sources it tests. `buri docs lint empty-test-suite`.
   bool empty_test_suite = 9;
@@ -151,8 +151,6 @@ message Rules {
   // Every `ignore` of a `Result` is reported. `buri docs lint ignored-result`.
   bool ignored_result = 13;
 
-  // A package lists every library it uses. `buri docs lint missing-dependency`.
-  bool missing_dependency = 14;
 
   // Only doc comments are written. Off unless set `true`. `buri docs lint no-comments`.
   bool no_comments = 31;
@@ -190,8 +188,6 @@ message Rules {
   // Every import is used. `buri docs lint unused-import`.
   bool unused_import = 25;
 
-  // Every source file belongs to a rule. `buri docs lint unused-source`.
-  bool unused_source = 26;
 
   // Every declared type is used. `buri docs lint unused-type`.
   bool unused_type = 27;
@@ -202,11 +198,8 @@ message Rules {
   // Every variant is constructed or matched. `buri docs lint unused-variant`.
   bool unused_variant = 29;
 
-  // Each dependency is listed once, and never the package itself. `buri docs lint redundant-dependency`.
-  bool redundant_dependency = 30;
-
   // A doc comment sits above what it documents. `buri docs lint stranded-doc-comment`.
-  bool stranded_doc_comment = 31;
+  bool stranded_doc_comment = 32;
 }
 
 // Whether a rule the `rules` block does not name runs.

@@ -7,6 +7,8 @@ error: `//tools/yaml` names no tool [unknown-tool]
    = a tool is a `//label` naming a `tool` rule in this repository, or a built-in: `json`, `proto` or `textproto`
    = fix: name a package whose BUILD.buri declares a `tool` rule
 
+     For example:
+
        library {
            generators: [{ tool: "//tools/routes", inputs: ["regions.json"] }]
        }
@@ -63,6 +65,8 @@ error: `check` cannot be set on `json`, a built-in language [built-in-language-t
    |
    = a built-in language means the same thing in every repository, so a block for one may only add extensions
    = fix: delete the field
+
+     For example:
 
        language {
            name: "jsonc"

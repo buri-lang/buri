@@ -19,11 +19,11 @@ wrote libs/greeting/greeting.buri
 wrote libs/greeting/test/greeting.buri
 wrote apps/hello/BUILD.buri
 wrote apps/hello/main.buri
-wrote .agent/skills/buri-language/SKILL.md
-wrote .agent/skills/buri-types/SKILL.md
-wrote .agent/skills/buri-build/SKILL.md
-wrote .agent/skills/buri-testing/SKILL.md
-wrote .agent/skills/buri-cli/SKILL.md
+wrote .agents/skills/buri-language/SKILL.md
+wrote .agents/skills/buri-types/SKILL.md
+wrote .agents/skills/buri-build/SKILL.md
+wrote .agents/skills/buri-testing/SKILL.md
+wrote .agents/skills/buri-cli/SKILL.md
 ```
 
 Move into it:
@@ -32,7 +32,7 @@ Move into it:
 $ cd hello-buri
 ```
 
-The five files under `.agent/skills` are this toolchain's agent skills, for a
+The five files under `.agents/skills` are this toolchain's agent skills, for a
 coding agent working here.
 
 ## Look at what it wrote

@@ -70,7 +70,9 @@ pub fn page_of_code(code: &str) -> Option<&'static frontmatter::Page> {
 /// and does not need ours.
 ///
 /// What is left is the freeform explanation, which is empty for a page carrying
-/// only frontmatter and a reproduction, and so prints nothing at all.
+/// only frontmatter and a reproduction, and so prints nothing at all. A code
+/// block left in it opens with `For example:` unless the line before it
+/// introduces it, so it never reads as part of the reader's own build.
 pub fn explanation_of(page: &frontmatter::Page) -> String {
     explanation_of_sections(page, None)
 }
@@ -100,6 +102,18 @@ pub fn explanation_of_sections(page: &frontmatter::Page, keep: Option<&[&str]>) 
         }
         let trimmed = line.trim_start();
         let delimiter = trimmed.starts_with("```");
+        if delimiter && !in_fence {
+            let introduced = out.trim_end().ends_with(':') && pending.is_none();
+            if !introduced {
+                if let Some(heading) = pending.take() {
+                    let _ = writeln!(out, "{heading}\n");
+                }
+                if !out.is_empty() && !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                let _ = writeln!(out, "For example:\n");
+            }
+        }
         if delimiter {
             in_fence = !in_fence;
             in_buri = in_fence && trimmed.starts_with("```buri");
@@ -151,11 +165,11 @@ fn quoted_lines(page: &frontmatter::Page) -> Vec<(usize, usize)> {
                 && f.info.as_ref().is_ok_and(|info| {
                     info.get("code").is_some() && info.mode.as_deref() == Some("fail")
                 });
+            // The diagnostic's own lines, or a note of it on its own.
             let specimen = f.lang == "text"
-                && f.body
-                    .lines()
-                    .next()
-                    .is_some_and(|l| l.contains(&bracketed) && l.contains(": "));
+                && f.body.lines().next().is_some_and(|l| {
+                    (l.contains(&bracketed) && l.contains(": ")) || l.starts_with("= ")
+                });
             reproduction || specimen
         })
         .map(|f| (f.line, f.body_line.saturating_add(f.body.lines().count())))

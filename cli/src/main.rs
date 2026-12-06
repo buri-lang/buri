@@ -122,9 +122,14 @@ fn command() -> ExitCode {
                 arguments::out(&commands::usage());
                 return ExitCode::from(if argv.is_empty() { 2 } else { 0 });
             }
+            // One line saying where the command's flags are, rather than every
+            // command's usage around the one mistake.
             eprintln!("error: {msg}");
-            eprintln!();
-            eprint!("{}", commands::usage());
+            let named = argv.iter().find(|a| !a.starts_with('-'));
+            match named.and_then(|n| commands::find(n)) {
+                Some(c) => eprintln!("  = `buri docs cli {}` lists what it takes", c.name),
+                None => eprintln!("  = `buri help` lists the commands"),
+            }
             return ExitCode::from(2);
         }
     };

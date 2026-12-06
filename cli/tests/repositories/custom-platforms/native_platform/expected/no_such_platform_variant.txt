@@ -7,6 +7,8 @@ error: `linux-arm46` is not a variant of `//platform/lambda` [unknown-platform-v
   = available: linux-arm64, macos-arm64
   = fix: did you mean `"linux-arm64"`?
 
+    For example:
+
       binary {
           outputs: [{ platform: "native", variant: "linux-x86_64" }]
       }

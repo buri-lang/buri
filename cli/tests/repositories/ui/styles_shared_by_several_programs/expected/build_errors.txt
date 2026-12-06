@@ -36,17 +36,3 @@ error: this style is not statically known, and `On` and `At` exist only in the s
    |                                                            ^^^^^^^^^^^^^^^^^^^
    |
    = fix: write the value out, or make it a module-level `let`, or apply it outside the `On`/`At`, where it can be an inline style
-error: a colour's alpha is 1.5, and an alpha is a fraction from 0 to 1 [alpha-out-of-range]
-  --> lib/panel/lib.buri:14:30
-   |
-14 |         styles: [.Background(.Rgba(200, 200, 255, 1.5)), .Group(props.styles)],
-   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = fix: write an alpha between 0.0 and 1.0, or reach for `Opacity` to fade the whole element
-error: this style is not statically known, and `On` and `At` exist only in the stylesheet [style-not-static]
-  --> lib/panel/lib.buri:26:60
-   |
-26 |     card(Props { children: children, styles: [.On(.Hover, [.Background(accent)])] })
-   |                                                            ^^^^^^^^^^^^^^^^^^^
-   |
-   = fix: write the value out, or make it a module-level `let`, or apply it outside the `On`/`At`, where it can be an inline style

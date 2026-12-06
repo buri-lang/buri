@@ -6,20 +6,3 @@ error: //lib/widget has a testing/ directory and no `testing` block [undeclared-
   |
   = the block is what puts the surface in the build; without it nothing compiles testing/lib.buri and no dependent can name it
   = fix: add a `testing { }` block to the library rule in lib/widget/BUILD.buri — empty if the entry point is the whole of it — or delete the directory
-warning: lib/widget/testing/fixtures.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> lib/widget/BUILD.buri:1:1
-  |
-1 | # The `testing` block has `dependencies` of its own. They are the testing
-  | ^
-  |
-  = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //lib/widget` does this automatically
-
-    Nothing builds or reaches this file, yet every reader has to work out
-    whether it matters, and "where is this used" searches dead-end on it.
-
-    - It's dead, say orphaned by a refactor. Delete it, with anything that only
-      supported it.
-    - It's meant to be reachable: an entry point, a published export, a script
-      something else runs. Add it to the library or binary that should build it.
-      Don't silence the finding by ignoring the path.
-

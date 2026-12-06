@@ -1,4 +1,4 @@
-warning: //lib/a lists //lib/b more than once [redundant-dependency]
+error: //lib/a lists //lib/b more than once [redundant-dependency]
  --> lib/a/BUILD.buri:5:31
   |
 5 |     dependencies: ["//lib/b", "//lib/b"]

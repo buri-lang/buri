@@ -178,10 +178,10 @@ fn an_entry_that_does_not_fit_its_platform_is_refused_alone() {
     );
 }
 
-/// **A type error in a shared library is reported once for each target that
-/// reaches it**, as each reports it alone, and the same way on every run.
+/// **A type error in a shared library is reported once, however many targets
+/// reach it**, as each reports it alone, and the same way on every run.
 #[test]
-fn a_type_error_in_a_shared_library_is_reported_once_for_each_target() {
+fn a_type_error_in_a_shared_library_is_reported_once() {
     let scratch = repository("shared-check-error");
     let lib = scratch
         .read("lib/look/lib.buri")
@@ -190,7 +190,7 @@ fn a_type_error_in_a_shared_library_is_reported_once_for_each_target() {
     let run = scratch.run(&["build", "//..."]);
     run.exits(1).says("lib/look/lib.buri:");
     let at = "--> lib/look/lib.buri:9:23";
-    assert_eq!(run.stderr.matches(at).count(), 3, "{}", indent(&run.stderr));
+    assert_eq!(run.stderr.matches(at).count(), 1, "{}", indent(&run.stderr));
     for label in ["//cmd/app", "//cmd/other", "//lib/look"] {
         assert_eq!(alone(&scratch, label).matches(at).count(), 1);
     }

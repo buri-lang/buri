@@ -5,6 +5,8 @@ error: //cmd/no_main exports no `main` [missing-main]
     platform's entry: main for the bundled platforms, or the name a repository
     platform's entry gives, such as fetch.
 
+    For example:
+
       from "node" import { NodeHost };
 
       export fn main(host: NodeHost): Result<(), Str> {

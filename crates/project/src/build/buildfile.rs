@@ -1426,6 +1426,40 @@ impl Reader {
         out
     }
 
+    /// `duplicate-list-entry`: a list in a rule names each entry once.
+    fn listed_once<'w>(&mut self, field: &str, words: impl IntoIterator<Item = (&'w str, Span)>) {
+        let words: Vec<(&str, Span)> = words.into_iter().collect();
+        for (i, (word, span)) in words.iter().enumerate() {
+            if let Some((_, first)) = words.iter().take(i).find(|(w, _)| w == word) {
+                self.templated("duplicate-list-entry", *span)
+                    .bind("entry", *word)
+                    .bind("field", field)
+                    .secondary_span(*first, "first listed here");
+            }
+        }
+    }
+
+    /// A rule's `backends` and `platforms`, each entry named once.
+    fn rule_admitted(&mut self, message: &Message) -> Admitted {
+        let admitted = self.admitted(message);
+        self.listed_once(
+            "backends",
+            admitted.backends.iter().map(|b| (b.value.proto(), b.span)),
+        );
+        self.listed_once(
+            "platforms",
+            admitted.platforms.iter().map(|p| (p.value.name(), p.span)),
+        );
+        admitted
+    }
+
+    /// A rule's list of strings, each entry named once.
+    fn strings_once(&mut self, message: &Message, name: &str) -> Vec<Spanned<String>> {
+        let out = self.strings(message, name);
+        self.listed_once(name, out.iter().map(|s| (s.value.as_str(), s.span)));
+        out
+    }
+
     fn admitted(&mut self, message: &Message) -> Admitted {
         Admitted {
             backends: self.backends(message),
@@ -1696,7 +1730,14 @@ impl Reader {
             sources: self.strings(m, "sources"),
             dependencies: self.strings(m, "dependencies"),
             timeout_seconds: self.u32_field(m, "timeout_seconds"),
-            backends: self.backends(m),
+            backends: {
+                let backends = self.backends(m);
+                self.listed_once(
+                    "backends",
+                    backends.iter().map(|b| (b.value.proto(), b.span)),
+                );
+                backends
+            },
             span,
         })
     }
@@ -2104,8 +2145,8 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
             sources: reader.strings(m, "sources"),
             generators: reader.generators(m),
             dependencies: reader.strings(m, "dependencies"),
-            tags: reader.strings(m, "tags"),
-            admits: reader.admitted(m),
+            tags: reader.strings_once(m, "tags"),
+            admits: reader.rule_admitted(m),
             visibility: reader.visibility(m),
             test: reader.test_suite(m),
             testing: reader.testing_surface(m),
@@ -2153,7 +2194,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
                 sources: reader.strings(m, "sources"),
                 generators: reader.generators(m),
                 dependencies: reader.strings(m, "dependencies"),
-                tags: reader.strings(m, "tags"),
+                tags: reader.strings_once(m, "tags"),
                 outputs,
                 written,
                 test: reader.test_suite(m),

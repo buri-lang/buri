@@ -1,4 +1,4 @@
-warning: libs/shapes/renamed.json belongs to no library or binary, so nothing builds it [unused-source]
+error: libs/shapes/renamed.json belongs to no library or binary, so nothing builds it [unused-source]
  --> libs/shapes/BUILD.buri:1:1
   |
 1 | library {

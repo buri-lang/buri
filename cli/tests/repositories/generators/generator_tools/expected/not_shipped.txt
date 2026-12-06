@@ -7,6 +7,8 @@ error: `std/codegen/thrift` names no tool [unknown-tool]
   = a tool is a `//label` naming a `tool` rule in this repository, or a built-in: `json`, `proto` or `textproto`
   = fix: name a package whose BUILD.buri declares a `tool` rule
 
+    For example:
+
       library {
           generators: [{ tool: "//tools/routes", inputs: ["regions.json"] }]
       }

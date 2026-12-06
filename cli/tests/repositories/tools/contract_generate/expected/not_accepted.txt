@@ -7,6 +7,8 @@ error: `notes.jsonc` is in `jsonc`, and `//tools/database_schema_codegen` accept
   = a tool with a contract reads typed values, and only the languages its `accepts` lists have types
   = fix: list a file in an accepted language, or add an `accepts` entry for this one to the tool
 
+    For example:
+
       library {
           generators: [
               {

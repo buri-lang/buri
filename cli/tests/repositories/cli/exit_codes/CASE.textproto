@@ -91,6 +91,6 @@ edit {
 
 run {
   args: ["build", "//cmd/ok"]
-  exit: 2
+  exit: 1
   golden: "unparseable_build_file.txt"
 }

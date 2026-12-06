@@ -132,7 +132,12 @@ fn generate_all(args: &arguments::Args) -> i32 {
                 return 2;
             }
             println!(
-                "updated {}",
+                "{} {}",
+                if update.summary.is_empty() {
+                    "formatted"
+                } else {
+                    "updated"
+                },
                 session.workspace.file_in(package, "BUILD.buri")
             );
             for line in &update.summary {

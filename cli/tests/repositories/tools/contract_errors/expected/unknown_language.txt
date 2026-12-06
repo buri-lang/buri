@@ -7,6 +7,8 @@ error: `yaml` is not a language this repository has [accepts-unknown-language]
   = the languages are `json`, `jsonc`, `json5`, `proto`, `textproto`, `lines`
   = fix: name one of them, or declare `yaml` in `REPO.buri`
 
+    For example:
+
       tool {
           generate {
               accepts: [{ language: "yaml", type_schema: "config.schema.yaml" }]

@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "buri format lays out the .proto files a rule references: one statement per line, a block indented, one empty line at most, every comment kept, long options broken one per line; a file whose string does not close and one nothing references stay exactly as they are, --check reports without rewriting, and the formatted schema still generates"
 
 run {
@@ -30,13 +27,11 @@ file {
   golden: "broken.proto"
 }
 
-# No rule lists it, so it is not the repository's to format.
 file {
   path: "lib/fmt/stray.proto"
   golden: "stray.proto"
 }
 
-# A fixed point: nothing to report but the file that still does not parse.
 run {
   args: ["format", "--check", "//lib/fmt"]
   exit: 1
@@ -58,6 +53,11 @@ run {
 run {
   args: ["format", "--check"]
   exit: 0
+}
+
+move {
+  from: "lib/fmt/stray.proto"
+  to: "staging/stray.proto"
 }
 
 run {

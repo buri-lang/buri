@@ -6,6 +6,8 @@ error: `generate` cannot take `proto` inputs typed: a `.proto` file is a schema,
   |
   = fix: accept `textproto` instead, whose files are values of the message: `{ language: "textproto", type_schema: "config.proto:Config" }`
 
+    For example:
+
       tool {
           generate {
               accepts: [{ language: "proto", type_schema: "config.proto:Config" }]

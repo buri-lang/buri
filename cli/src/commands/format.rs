@@ -105,11 +105,27 @@ fn is_label(argument: &str) -> bool {
     argument.starts_with("//") || argument.starts_with('@')
 }
 
+/// `path` with each `.` dropped and each `..` taking off the component before
+/// it, without asking the disk.
+fn lexical(path: &std::path::Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// The files one invocation is about: the sources and build files to lay out,
 /// and the documents whose fences to lay out.
 ///
-/// Two spellings reach the same repository. A **path** is a file or a
-/// directory, and everything under it is formatted — the markdown included,
+/// Two spellings reach the same repository. A **path**, read from the current
+/// directory, is a file or a directory, and everything under it is formatted — the markdown included,
 /// which no build file declares. A **label** names packages, and a package's
 /// files are the sources its rules declare plus the `BUILD.buri` that declares
 /// them: the set `buri gen` and `buri lint` already resolve a label to, so the
@@ -138,7 +154,22 @@ fn select(
             labels.push(argument.clone());
             continue;
         }
-        let path = session.root.join(argument);
+        // A path is read from where the command runs, the way every shell
+        // reads one; a label is read from the root.
+        let cwd = std::env::current_dir().unwrap_or_else(|_| session.root.clone());
+        let path = lexical(&cwd.join(argument));
+        if !path.starts_with(&session.root) {
+            return Err(format!("`{argument}` is outside this repository"));
+        }
+        let from_root = session.root.join(argument);
+        if !path.exists() && cwd != session.root && from_root.exists() {
+            return Err(format!(
+                "`{argument}` is not a path from `{}`, where buri runs\n  = a path is read \
+                 from the directory buri runs in; write it from there, or run from the \
+                 repository root",
+                session.workspace.rel_of(&cwd)
+            ));
+        }
         if !path.exists() {
             return Err(format!(
                 "`{argument}` is not a path in this repository; `buri format` takes a path to a \

@@ -7,6 +7,8 @@ error: `web` names its own artifacts [misplaced-artifact-name]
   = `web` ships assets, such as an `index.html` that loads `/main.mjs`, which load each entry by the name of its file
   = fix: remove `artifact_name`
 
+    For example:
+
       binary {
           outputs: [{ platform: "web" }]
       }

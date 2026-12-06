@@ -141,16 +141,41 @@ fn a_query_that_names_nothing_is_refused() {
         scratch
             .run(&["query", &format!("{form}(//nope)")])
             .exits(2)
-            .says("error: no target `//nope`");
+            .says("error: no target `//nope`\n  = there is no directory nope\n");
     }
     scratch
         .run(&["query", "path(//lib/a, //nope)"])
         .exits(2)
-        .says("error: no such target");
+        .says("error: no target `//nope`\n  = there is no directory nope\n");
     scratch
         .run(&["query", "deps(//lib/a"])
         .exits(2)
         .says("is missing its closing parenthesis");
+}
+
+/// **A label that names no target is refused in one wording by every command
+/// that takes one**, saying why: no directory, or one without a build file.
+#[test]
+fn a_label_that_names_no_target_says_why() {
+    let scratch = graph("command-line-no-target");
+    scratch.write("lib/bare/lib.buri", "export fn two(): Int {\n    2\n}\n");
+    let bare = "error: no target `//lib/bare`\n  = lib/bare has no BUILD.buri\n";
+    let gone = "error: no target `//lib/gone`\n  = there is no directory lib/gone\n";
+    for command in ["build", "test", "lint", "run"] {
+        scratch.run(&[command, "//lib/bare"]).exits(2).says(bare);
+        scratch.run(&[command, "//lib/gone"]).exits(2).says(gone);
+    }
+    scratch
+        .run(&["query", "deps(//lib/bare)"])
+        .exits(2)
+        .says(bare);
+    scratch
+        .run(&["build", "//lib/gone/..."])
+        .exits(2)
+        .says("error: no target `//lib/gone/...`\n  = there is no directory lib/gone\n");
+    scratch.run(&["build", "//lib/bare/..."]).exits(2).says(
+        "error: no target `//lib/bare/...`\n  = no rule is declared in lib/bare or below it\n",
+    );
 }
 
 /// A release that stops shipping a skill takes it away on the next
@@ -158,14 +183,14 @@ fn a_query_that_names_nothing_is_refused() {
 #[test]
 fn a_skill_no_longer_shipped_is_removed() {
     let scratch = empty("command-line-retired-skill");
-    scratch.write(".agent/skills/buri-retired/SKILL.md", "old\n");
-    scratch.write(".agent/skills/mine/SKILL.md", "mine\n");
+    scratch.write(".agents/skills/buri-retired/SKILL.md", "old\n");
+    scratch.write(".agents/skills/mine/SKILL.md", "mine\n");
     scratch
         .run(&["add", "skills"])
         .ok()
-        .says("removed .agent/skills/buri-retired");
-    assert!(!scratch.path(".agent/skills/buri-retired").exists());
-    assert_eq!(scratch.read(".agent/skills/mine/SKILL.md"), "mine\n");
+        .says("removed .agents/skills/buri-retired");
+    assert!(!scratch.path(".agents/skills/buri-retired").exists());
+    assert_eq!(scratch.read(".agents/skills/mine/SKILL.md"), "mine\n");
 }
 
 /// A `.gitignore` the build's entries are merged into, whatever it ends in.

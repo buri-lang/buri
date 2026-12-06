@@ -15,6 +15,8 @@ error: //cmd/site exports no `fetsh` [unknown-entry-function]
     Export the function the output names, or name one the binary already
     exports.
 
+    For example:
+
       from "node" import { NodeHost };
       from "web" import { WebHost };
 
@@ -25,6 +27,8 @@ error: //cmd/site exports no `fetsh` [unknown-entry-function]
       export fn mainForNode(host: NodeHost): Result<(), Str> {
           .Ok(())
       }
+
+    For example:
 
       binary {
           outputs: [

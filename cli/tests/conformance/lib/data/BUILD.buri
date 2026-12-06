@@ -3,17 +3,18 @@ library {
 
     test {
         sources: [
-            "test/lists.buri",
-            "test/ordering.buri",
-            "test/strings.buri",
-            "test/patterns.buri",
-            "test/optionresult.buri",
             "test/assertions.buri",
+            "test/characters.buri",
+            "test/lists.buri",
+            "test/optionresult.buri",
+            "test/ordering.buri",
+            "test/patterns.buri",
             "test/properties.buri",
             "test/steps.buri",
-            "test/characters.buri",
+            "test/strings.buri",
             "test/unicode.buri",
         ]
+        dependencies: ["//lib/variants"]
 
         # The reference run, on the reference backend: `native::conformance`
         # drives these same files through the stencil backend

@@ -167,7 +167,7 @@ edit {
 
 run {
   args: ["build", "//cmd/counter"]
-  exit: 2
+  exit: 1
   golden: "web_has_no_variant.txt"
 }
 
@@ -198,7 +198,7 @@ edit {
 
 run {
   args: ["build", "//cmd/counter"]
-  exit: 2
+  exit: 1
   golden: "web_is_not_a_block.txt"
 }
 

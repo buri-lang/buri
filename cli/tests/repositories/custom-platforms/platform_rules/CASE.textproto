@@ -50,7 +50,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "artifact_name_on_two_entries.txt"
 }
 
@@ -69,7 +69,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "two_pages.txt"
 }
 
@@ -88,7 +88,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "artifact_name_on_a_page.txt"
 }
 
@@ -107,7 +107,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "native_variant_without_os.txt"
 }
 
@@ -138,7 +138,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "variant_one_entry_lacks.txt"
 }
 
@@ -175,7 +175,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "entry_missing_fields.txt"
 }
 
@@ -200,7 +200,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "js_on_a_native_entry.txt"
 }
 
@@ -219,7 +219,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "duplicate_platform_entry.txt"
 }
 
@@ -239,7 +239,7 @@ edit {
 
 run {
   args: ["build", "//cmd/app"]
-  exit: 2
+  exit: 1
   golden: "platform_without_entries.txt"
 }
 

@@ -18,6 +18,6 @@ edit {
 
 run {
   args: ["build", "//lib/app"]
-  exit: 2
+  exit: 1
   golden: "outside.txt"
 }

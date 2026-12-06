@@ -148,6 +148,6 @@ run {
 run {
   args: ["build"]
   cwd: "lib/rate/clock"
-  exit: 2
+  exit: 1
   golden: "build_inner_broken.txt"
 }

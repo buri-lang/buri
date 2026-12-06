@@ -27,7 +27,7 @@ it**. If the check fails, the entry doesn't run. See [`guides/json.md`](../../gu
 An input counts as declared, like a `sources` entry. Undeclared files are
 flagged only if a generator in the package reads their extension: once an entry
 names a `.units`, a second `.units` nothing names is
-[`unused-source`](../lints/unused-source.md). A stray `README.md` isn't.
+[`unused-source`](../errors/unused-source.md). A stray `README.md` isn't.
 
 ## Writing one
 

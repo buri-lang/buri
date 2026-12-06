@@ -18,17 +18,3 @@ error: `https://example.com/b.schema.json` is not a file in this repository [sch
     https://json-schema.org/draft/2020-12/schema, which marks a file as a
     schema.
 
-error: "//tools/b/json" names no file (tools/b/json.buri) [unknown-module]
- --> tools/b/tool.buri:6:6
-  |
-6 | from "//tools/b/json" import * as a;
-  |      ^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-

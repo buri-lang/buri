@@ -6,6 +6,8 @@ error: `lines` has no `generate`, so nothing turns its schema into types [accept
   |
   = fix: add `generate` to the `lines` block in `REPO.buri`, or drop the contract
 
+    For example:
+
       language {
           name: "yaml"
           extensions: [".yaml"]

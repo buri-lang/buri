@@ -7,9 +7,13 @@ error: `tool.buri` exports no `check` [tool-entry-point-not-exported]
   = a `check {}` block declares the function of that name, and the toolchain calls it
   = fix: export `check` from `tool.buri`, or delete the block
 
+    For example:
+
       tool {
           check {}
       }
+
+    For example:
 
       from "core/tool" import { Checked, CheckRequest };
 

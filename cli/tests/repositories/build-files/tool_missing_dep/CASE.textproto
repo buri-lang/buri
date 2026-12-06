@@ -1,7 +1,10 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
+doc: "a tool that imports a library its build file does not name: missing-dependency fails the build and says to add it by hand, because `buri gen` leaves a tool's build file alone"
 
-doc: "a tool that imports a library its build file does not name: missing-dependency says to add it by hand, because `buri gen` leaves a tool's build file alone"
+run {
+  args: ["build", "//tools/gen"]
+  exit: 1
+  golden: "build.txt"
+}
 
 run {
   args: ["lint", "//tools/gen"]

@@ -1,11 +1,4 @@
 0 passed, 0 failed, 0 skipped, 1 failed to compile (0.0s)
-error: "//lib/deploy/config" names no file (lib/deploy/config.buri) [unknown-module]
- --> lib/deploy/lib.buri:1:6
-  |
-1 | from "//lib/deploy/config" export { inputs };
-  |      ^^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
 error: `"EU"` does not match the pattern `^[a-z]+-[a-z]+$` [json-schema-violation]
  --> lib/deploy/regions.json:4:16
   |

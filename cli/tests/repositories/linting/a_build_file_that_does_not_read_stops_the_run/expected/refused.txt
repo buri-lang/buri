@@ -1,10 +1,3 @@
-error: //lib/money declares no rule [package-missing-rule]
- --> lib/money/BUILD.buri:1:1
-  |
-1 | library {
-  | ^
-  |
-  = fix: add a `library`, `binary`, `tool` or `platform` rule, or delete the build file
 error: unterminated message [build-file-syntax]
  --> lib/money/BUILD.buri:1:9
   |
@@ -25,4 +18,4 @@ error: expected a value, found `}` [build-file-syntax]
 4 | }
   | ^
   |
-  = fix: write a string, a number, a bare word, a `[list]`, or a `{{ block }}`
+  = fix: write a string, a number, a bare word, a `[list]`, or a `{ block }`

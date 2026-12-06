@@ -7,6 +7,8 @@ error: this file has no `# proto-file:` and `# proto-message:` header [textproto
   = a text format file a build reads is checked against its message before any generator reads it
   = fix: start the file with `# proto-file: <schema path>` and `# proto-message: <Message>`: a path relative to this file, or a `//` path
 
+    For example:
+
       # proto-file: server.proto
       # proto-message: Server
       name: "api"
@@ -30,6 +32,8 @@ error: `b` and `a` both use field number 1 [proto-duplicate-field]
   = a number is what names a field on the wire, and a name what names it in JSON, so a second use would read as the first field
   = fix: give each field of a message its own number
 
+    For example:
+
       message Order {
         reserved 3, 10 to 19;
         reserved legacy_total;
@@ -52,6 +56,8 @@ error: an extension or `Any` field, written `[name]`, is not supported [textprot
   |
   = a `.proto` schema here declares no extensions, and an `Any` would name a type the schema does not
   = fix: write the message's own fields
+
+    For example:
 
       # proto-file: server.proto
       # proto-message: Server
@@ -130,6 +136,8 @@ error: expected `,` or `]`, found `count` [textproto-syntax]
   |
   = fix: separate the values with `,` and close the list with `]`
 
+    For example:
+
       # proto-file: server.proto
       # proto-message: Server
       name: "api"
@@ -147,6 +155,8 @@ error: `lib/bad/shop.proto` declares no message `Ordr` [textproto-unknown-messag
   |
   = fix: name a message the schema declares, by its name or with its package as in `pkg.Config`
 
+    For example:
+
       # proto-file: server.proto
       # proto-message: Sever
 
@@ -161,6 +171,8 @@ error: `id` is set twice, and it holds one value [textproto-duplicate-field]
   | ^^
   |
   = fix: delete one of the two, or make the field `repeated` in the schema
+
+    For example:
 
       # proto-file: server.proto
       # proto-message: Server
@@ -183,6 +195,8 @@ error: `count` is of type `int32`, and this is not a whole number [textproto-inv
   |        ^^^
   |
   = fix: write a whole number
+
+    For example:
 
       # proto-file: server.proto
       # proto-message: Server
@@ -248,6 +262,8 @@ error: `Line` has no field `colour` [textproto-unknown-field]
    |               ^^^^^^
    |
    = fix: write one of `sku`
+
+     For example:
 
        # proto-file: server.proto
        # proto-message: Server

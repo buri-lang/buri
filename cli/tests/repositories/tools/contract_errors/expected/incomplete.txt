@@ -6,6 +6,8 @@ error: this `accepts` entry has no `type_schema` [accepts-missing-field]
   |
   = fix: write both `language` and `type_schema`
 
+    For example:
+
       tool {
           generate {
               accepts: [{ language: "json", type_schema: "config.schema.json" }]

@@ -27,9 +27,9 @@ belongs to one command, and its page lists it.
 `0` success · `1` the thing you asked about is wrong · `2` the thing you asked
 *with* is wrong.
 
-A lint finding, compile error, failing test or syntax error in a source exits
-`1`. `2` means the run never started: a target pattern that names nothing, an
-unknown flag, a build file that doesn't parse.
+A lint finding, compile error, failing test or syntax error in a source or a
+build file exits `1`. `2` means the run never started: a target pattern that
+names nothing, or an unknown flag.
 
 When the reader of stdout goes away, as in `buri test | head -1`, the command
 stops at once and silently, killed by `SIGPIPE` like any Unix tool. Shells

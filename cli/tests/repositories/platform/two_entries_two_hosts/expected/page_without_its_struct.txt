@@ -20,6 +20,8 @@ error: `page.mjs` does not export `HostGreet`, which implements `Greet` [host-fi
           fn put(self, namespace: Str, key: Str, value: Str): ();
       }
 
+    For example:
+
       export const HostKv = {
         get: async (self, namespace, key) => (await bindings[namespace].get(key)) ?? undefined,
         put: async (self, namespace, key, value) => bindings[namespace].put(key, value),

@@ -10,7 +10,8 @@
 use crate::build::workspace::{find_root, Pattern, TargetId, Workspace};
 use crate::commands::arguments::{ErrorFormat, Flags};
 use crate::diagnostics::{Diagnostics, SourceMap};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// How diagnostics are rendered.
 ///
@@ -129,8 +130,10 @@ impl Session {
             }
             if !matched {
                 return Err(match p {
-                    Pattern::Package(path) => format!("no target in `//{path}`"),
-                    Pattern::Recursive(path) => format!("no target under `//{path}/...`"),
+                    Pattern::Package(path) => no_target(&self.root, &format!("//{path}"), path),
+                    Pattern::Recursive(path) => {
+                        no_target(&self.root, &format!("//{path}/..."), path)
+                    }
                     Pattern::All => "this repository declares no targets".into(),
                 });
             }
@@ -174,12 +177,57 @@ impl Session {
                   writing them is what it is for"
     )]
     pub fn emit_from(&self, map: &SourceMap, d: &crate::diagnostics::Diagnostic) {
-        let _above = crate::progress::hold();
-        match self.rendering {
-            Rendering::Human { color } => eprint!("{}", map.render_with_body(d, color)),
-            Rendering::Json => eprintln!("{}", map.to_json(d)),
+        // Asked of the diagnostic alone: an explanation is printed with the
+        // first of its code only, so a repeat would otherwise differ by it.
+        if !first_time(&map.render(d, false)) {
+            return;
         }
+        let text = match self.rendering {
+            Rendering::Human { color } => map.render_with_body(d, color),
+            Rendering::Json => format!("{}\n", map.to_json(d)),
+        };
+        let _above = crate::progress::hold();
+        eprint!("{text}");
     }
+}
+
+/// The one refusal of a label that names no target, from every command that
+/// takes one: the label as written, and a note saying why, from what is on disk
+/// at `path` under `root`.
+pub fn no_target(root: &Path, label: &str, path: &str) -> String {
+    let dir = root.join(path);
+    // A repository nested inside this one keeps its targets to itself.
+    let nested = Path::new(path)
+        .ancestors()
+        .filter(|a| !a.as_os_str().is_empty())
+        .find(|a| root.join(a).join("REPO.buri").is_file());
+    let why = if let Some(inner) = nested {
+        let inner = inner.display();
+        format!("{inner} is a repository of its own; run buri inside {inner} to reach its targets")
+    } else if !dir.is_dir() {
+        format!("there is no directory {path}")
+    } else if label.ends_with("/...") {
+        format!("no rule is declared in {path} or below it")
+    } else {
+        format!("{path} has no BUILD.buri")
+    };
+    format!("no target `{label}`\n  = {why}")
+}
+
+/// Whether `text` has not been printed yet this round
+/// ([`crate::build::actions::begin_round`]). Two targets that check one module
+/// find its mistakes twice, and the reader needs each once.
+fn first_time(text: &str) -> bool {
+    static PRINTED: std::sync::Mutex<(u64, BTreeSet<String>)> =
+        std::sync::Mutex::new((0, BTreeSet::new()));
+    let round = crate::build::actions::round();
+    let mut printed = PRINTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if printed.0 != round {
+        *printed = (round, BTreeSet::new());
+    }
+    printed.1.insert(text.to_string())
 }
 
 /// `open`, with the message a command would otherwise repeat.
@@ -226,9 +274,9 @@ pub fn resume_or_exit(sources: &mut crate::build::sources::Sources) -> Result<Se
 /// report what loading the repository found, and resolve the arguments to
 /// targets.
 ///
-/// All three failures exit 2, and for one reason: an unparseable build file, a
-/// missing repository and a label naming nothing are each a problem with the
-/// invocation rather than with the code.
+/// A missing repository and a label naming nothing exit 2: each is a problem
+/// with the invocation. A build file that does not parse or does not hold
+/// together exits 1, as a source file with an error does.
 pub fn open_and_resolve(flags: &Flags, args: &[String]) -> Result<(Session, Vec<TargetId>), u8> {
     resolve_in(open_or_exit(flags)?, args)
 }
@@ -276,7 +324,7 @@ pub fn open_and_resolve_to_build_with(
 )]
 pub fn resolve_in(mut session: Session, args: &[String]) -> Result<(Session, Vec<TargetId>), u8> {
     if session.report() {
-        return Err(2);
+        return Err(1);
     }
     match session.resolve_targets(args) {
         Ok(targets) => Ok((session, targets)),

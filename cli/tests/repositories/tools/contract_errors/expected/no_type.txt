@@ -7,6 +7,8 @@ error: `prefixItems` has no Buri type [json-untyped-keyword]
   = `prefixItems` gives each position of an array its own type
   = fix: describe the value with a construct that has a type
 
+    For example:
+
       { "if": { "required": ["port"] }, "then": { "required": ["host"] } }
 
     A schema that generates types, for a contract or a generators entry, can't
@@ -24,18 +26,4 @@ error: `prefixItems` has no Buri type [json-untyped-keyword]
     - an enum of anything but strings, and a type of several types.
 
     buri docs guides/json has the whole mapping.
-
-error: "//tools/b/json" names no file (tools/b/json.buri) [unknown-module]
- --> tools/b/tool.buri:6:6
-  |
-6 | from "//tools/b/json" import * as a;
-  |      ^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
 

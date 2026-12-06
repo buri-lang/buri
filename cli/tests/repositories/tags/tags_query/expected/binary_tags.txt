@@ -1,1 +1,1 @@
-server  (//cmd/api)
+server  (//cmd/api, //lib/store)

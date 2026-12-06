@@ -433,7 +433,7 @@ fn an_editor_gets_the_contract_types_a_refused_build_file_still_names() {
     scratch.write("tools/b/tool.buri", NAMES_TOOL);
     scratch
         .run(&["build", "//tools/b"])
-        .exits(2)
+        .exits(1)
         .says("[accepts-unknown-language]")
         .says("[accepts-missing-generate]");
     let run = scratch.run_with_stdin(
@@ -628,7 +628,7 @@ fn check_and_generate_share_a_language_s_contract() {
     scratch.write("tools/b/tool.buri", NAMES_TOOL);
     scratch
         .run(&["build", "//tools/b"])
-        .exits(2)
+        .exits(1)
         .says("error: `json` has two contracts on this tool [accepts-duplicate-language]\n  --> tools/b/BUILD.buri:10:25");
 }
 
@@ -653,7 +653,7 @@ fn a_language_generated_by_the_json_tool_is_refused_where_it_is_written() {
     scratch.write("lib/x/lib.buri", "export let one: Int = 1;\n");
     scratch
         .run(&["build", "//tools/b"])
-        .exits(2)
+        .exits(1)
         .says("error: `json` makes types for the JSON languages alone, so it can't be `conf`'s `generate` [json-generate-unsupported]\n --> REPO.buri:6:15")
         .says("= fix: give `.conf` to `json`, `jsonc` or `json5` instead, or name a tool of your own whose `generate` answers `typesOf`")
         .silent_about("has no program");

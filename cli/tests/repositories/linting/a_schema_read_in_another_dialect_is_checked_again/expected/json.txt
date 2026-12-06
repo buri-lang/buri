@@ -1,17 +1,3 @@
-error: "//libs/x/data.json" names no file (libs/x/data.json.buri) [unknown-module]
- --> libs/x/lib.buri:1:6
-  |
-1 | from "//libs/x/data.json" export { data };
-  |      ^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
 error: JSON has no comments [json-syntax]
  --> libs/x/shape.schema:2:5
   |
