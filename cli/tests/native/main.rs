@@ -220,6 +220,10 @@ mod closed_pipe;
 // JavaScript, under repetition and concurrency.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod started;
+// A program started ignoring a signal passes that on to its children,
+// natively and on JavaScript.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod dispositions;
 // Cross-compilation to Linux, end to end through the `buri` binary: a
 // linux/x86_64 executable built from whatever host runs this, proven to be a
 // real ELF and, on an x86_64 Linux host, to run.
