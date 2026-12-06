@@ -3952,7 +3952,83 @@ function $spawnOptions(plan, environment, replace, out, err) {
     $closeFiles(files);
     throw e;
   }
+  const passed = $passedSignals();
+  const env = replace ? options.env : process.env;
+  if (passed.length > 0 && $runs(field(0), env.PATH, options.cwd)) {
+    // `env -i` with every variable spelled out, because a shell adds `PWD`
+    // and `SHLVL` to what it execs.
+    const variables = Object.entries(env).map(([name, value]) => `${name}=${value}`);
+    const script = `trap "" ${passed.join(" ")}; exec ${$envPath} -i "$@"`;
+    const args = ["-c", script, "sh", ...variables, field(0), ...plan.slice(4)];
+    return { program: $shPath, args, options, files };
+  }
   return { program: field(0), args: plan.slice(4), options, files };
+}
+
+// **A child inherits the signals this program was started ignoring**, as it
+// does natively, where a child is exec'd with the program's dispositions:
+// what `nohup` (`SIGHUP`) and a shell's background job (`SIGINT`, `SIGQUIT`)
+// ask of a program reaches what it starts. Bun and node give every child the
+// default of every signal, so `$spawnOptions` starts such a child through
+// `sh`, which ignores them again and execs it.
+//
+// Natively a child gets `SIGPIPE`'s default whatever the program has, so it is
+// never passed. Bun ignores `SIGXFSZ` itself and catches `SIGILL`, `SIGTRAP`,
+// `SIGABRT` and `SIGFPE`, so whether the program was started ignoring those
+// cannot be read, and a child gets their default. Node resets every signal to
+// its default as it starts, so under node nothing is ignored to pass on.
+const $shPath = "/bin/sh";
+const $envPath = "/usr/bin/env";
+const $neverPassed = [13, 25];
+let $passed = null;
+
+// The numbers of the signals this program ignores that a child inherits,
+// read once.
+function $passedSignals() {
+  if ($passed !== null) return $passed;
+  $passed = [];
+  if (typeof Bun === "undefined" || process.platform === "win32") return $passed;
+  try {
+    const ffi = typeof $require === "function" ? $require("bun:ffi") : require("bun:ffi");
+    const libc = ffi.dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+      sigaction: { args: [ffi.FFIType.i32, ffi.FFIType.ptr, ffi.FFIType.ptr], returns: ffi.FFIType.i32 },
+    });
+    // A `struct sigaction` starts with its handler on both platforms, and
+    // `SIG_IGN` is 1.
+    const action = new BigUint64Array(32);
+    for (let sig = 1; sig < 32; sig++) {
+      action[0] = 0n;
+      const ignored = libc.symbols.sigaction(sig, null, action) === 0 && action[0] === 1n;
+      if (ignored && !$neverPassed.includes(sig)) $passed.push(sig);
+    }
+    libc.close();
+  } catch {}
+  return $passed;
+}
+
+// Whether `program` is one an exec in `cwd` with `path` would run: only then
+// is it started through `sh`, so that a program that cannot run is refused
+// with the same error as without.
+function $runs(program, path, cwd) {
+  const fs = $fs();
+  const usable = function (at) {
+    try {
+      fs.accessSync(at, fs.constants.X_OK);
+      return fs.statSync(at).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const base = cwd === undefined ? process.cwd() : cwd;
+  const placed = function (at) {
+    return at.startsWith("/") ? at : `${base}/${at}`;
+  };
+  if (!usable($shPath) || !usable($envPath)) return false;
+  // `env` would read either as its own argument.
+  if (program === "" || program.startsWith("-") || program.includes("=")) return false;
+  if (program.includes("/")) return usable(placed(program));
+  const dirs = (path === undefined ? "/usr/bin:/bin" : path).split(":");
+  return dirs.some((dir) => usable(placed(`${dir === "" ? "." : dir}/${program}`)));
 }
 
 function $closeFiles(files) {
