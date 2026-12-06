@@ -194,11 +194,11 @@ fn pieces(analyzed: Option<&Analyzed>, path: &Path, text: &str) -> Vec<Piece> {
         );
         match kind {
             TokenKind::Lt if named.is_some_and(|(name, k)| opens_generics(name, k, span)) => {
-                open += 1;
+                open = open.saturating_add(1);
                 continue;
             }
             TokenKind::Gt if open > 0 => {
-                open -= 1;
+                open = open.saturating_sub(1);
                 continue;
             }
             TokenKind::Semi => open = 0,

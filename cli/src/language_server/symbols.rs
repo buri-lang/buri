@@ -297,7 +297,7 @@ pub fn declaration_name(analyzed: &Analyzed, symbol: &Symbol) -> Span {
         }
         // A parameter's binding covers `name: Type`; the name comes first.
         Symbol::Local { name, span, .. } => Some(Span {
-            end: span.end.min(span.start + name.len() as u32),
+            end: span.end.min(span.start.saturating_add(name.len() as u32)),
             ..*span
         }),
         _ => None,

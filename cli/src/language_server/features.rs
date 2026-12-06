@@ -140,8 +140,13 @@ pub fn hover(
     let line_start = text
         .get(..offset as usize)
         .and_then(|before| before.rfind('\n'))
-        .map_or(0, |i| i + 1);
-    let line = text.get(line_start..).unwrap_or("").lines().next().unwrap_or("");
+        .map_or(0, |i| i.saturating_add(1));
+    let line = text
+        .get(line_start..)
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("");
     if line.trim().is_empty() {
         return None;
     }

@@ -165,6 +165,9 @@ pub fn resolve(state: &mut State, action: &Value) -> Value {
     resolved
 }
 
+/// A finding's edits as bytes: file, start, end and the replacement.
+type Edits = Vec<(u32, u32, u32, String)>;
+
 /// The protocol's shape for one action.
 ///
 /// `diagnostics` is what associates the fix with the squiggle it is under —
@@ -219,7 +222,7 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
     // about one type parameter carries the same edit. Keyed on the bytes
     // rather than on the title, because two findings of most lints share a
     // title and differ in what they would write.
-    let mut offered: Vec<(Vec<(u32, u32, u32, String)>, usize)> = Vec::new();
+    let mut offered: Vec<(Edits, usize)> = Vec::new();
 
     for d in &linted.diagnostics.items {
         // A finding with no code is one nobody asked about.
@@ -245,8 +248,8 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
                 .collect();
             if let Some((_, at)) = offered.iter().find(|(b, _)| *b == bytes) {
                 // One rewrite answering two bound findings removes both.
-                if code == "unused-context-bound" {
-                    out[*at].title = "remove the unused bounds".to_string();
+                if let (Some(action), "unused-context-bound") = (out.get_mut(*at), code) {
+                    action.title = "remove the unused bounds".to_string();
                 }
                 continue;
             }

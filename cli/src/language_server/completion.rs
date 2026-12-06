@@ -455,18 +455,18 @@ fn written_field_enum(
     let before = text.get(..cursor as usize)?.trim_end();
     let before = before.strip_suffix(':')?.trim_end();
     let field = trailing_name(before);
-    let before = before.get(..before.len() - field.len())?.trim_end();
+    let before = before.strip_suffix(field)?.trim_end();
     if field.is_empty() || !(before.ends_with('{') || before.ends_with(',')) {
         return None;
     }
     let mut depth = 0u32;
     let open = before.rfind(|c: char| match c {
         '}' | ')' | ']' => {
-            depth += 1;
+            depth = depth.saturating_add(1);
             false
         }
         '{' | '(' | '[' if depth > 0 => {
-            depth -= 1;
+            depth = depth.saturating_sub(1);
             false
         }
         c => c == '{',
@@ -489,9 +489,11 @@ fn written_field_enum(
 /// The name the text ends with.
 fn trailing_name(text: &str) -> &str {
     let start = text
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .map_or(0, |i| i + 1);
-    &text[start..]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+        .map_or(0, |(i, c)| i.saturating_add(c.len_utf8()));
+    text.get(start..).unwrap_or("")
 }
 
 /// The enum the type annotation on this line names.
@@ -1021,7 +1023,7 @@ fn accepted_at(text: &str, replacing: (u32, u32), keyword: &str) -> bool {
     };
     let written = format!("{head}{keyword}{tail}");
     let start = replacing.0;
-    let end = start + keyword.len() as u32;
+    let end = start.saturating_add(keyword.len() as u32);
     crate::parsing::parser::parse(&written, crate::diagnostics::FileId(0))
         .errors
         .iter()
