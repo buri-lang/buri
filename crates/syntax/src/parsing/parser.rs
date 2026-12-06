@@ -1741,12 +1741,23 @@ impl<'a> Parser<'a> {
     fn expect_close(&mut self, close: Punctuation, construct: &str, opened: Span) -> PResult<Span> {
         if self.is(close) {
             self.closed = Closed::Read;
-            if let Some(seen) = &mut self.constructs {
-                seen.push((opened.start, construct.to_owned()));
+            if self.constructs.is_some() {
+                self.record_construct(construct, opened);
             }
             return Ok(self.bump());
         }
         self.unclosed(close, construct, opened)
+    }
+
+    /// Notes what the delimiter at `opened` opened, on a [`Pass::Recording`]
+    /// read: out of line, so the closer every other read steps over costs
+    /// what it did before there was a recording read.
+    #[cold]
+    #[inline(never)]
+    fn record_construct(&mut self, construct: &str, opened: Span) {
+        if let Some(seen) = &mut self.constructs {
+            seen.push((opened.start, construct.to_owned()));
+        }
     }
 
     /// [`Parser::expect_close`] when the closer is not where it belongs.
