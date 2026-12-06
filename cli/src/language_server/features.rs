@@ -84,6 +84,13 @@ pub fn hover(
         }
         crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {
             walked.push((e.span, e.ty));
+            // A pattern with no name in it, `_` or `1`, is answered with the
+            // type it matches.
+            let mut patterns = Vec::new();
+            for pattern in symbols::patterns_of(e) {
+                symbols::all_patterns(pattern, &mut patterns);
+            }
+            walked.extend(patterns.iter().map(|p| (p.span, p.ty)));
         });
     }
     // A type that did not resolve is no answer; the squiggle says so. The

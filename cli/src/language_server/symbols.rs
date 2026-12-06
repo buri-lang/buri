@@ -1408,7 +1408,7 @@ fn in_one_body(
 
 /// The patterns one expression holds directly. Every pattern in a body hangs
 /// off a `match` arm or a `let`, so walking the expressions reaches them all.
-fn patterns_of(e: &typed::Expr) -> Vec<&typed::Pattern> {
+pub(super) fn patterns_of(e: &typed::Expr) -> Vec<&typed::Pattern> {
     match &e.kind {
         ExprKind::Match { arms, .. } => arms.iter().map(|a| &a.pattern).collect(),
         ExprKind::Block { stmts, .. } => stmts
@@ -1423,7 +1423,7 @@ fn patterns_of(e: &typed::Expr) -> Vec<&typed::Pattern> {
 }
 
 /// A pattern and every pattern nested in it, outermost first.
-fn all_patterns<'a>(pattern: &'a typed::Pattern, out: &mut Vec<&'a typed::Pattern>) {
+pub(super) fn all_patterns<'a>(pattern: &'a typed::Pattern, out: &mut Vec<&'a typed::Pattern>) {
     out.push(pattern);
     for sub in sub_patterns(pattern) {
         all_patterns(sub, out);

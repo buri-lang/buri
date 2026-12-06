@@ -2,7 +2,7 @@
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/lib/stock/stock.buri"}}
 {"id":2,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nshelf: Box\n```"},"range":{"end":{"character":9,"line":23},"start":{"character":4,"line":23}}}}
 {"id":3,"jsonrpc":"2.0","result":[{"range":{"end":{"character":18,"line":5},"start":{"character":13,"line":5}},"uri":"file://<scratch>/lib/stock/stock.buri"},{"range":{"end":{"character":28,"line":17},"start":{"character":23,"line":17}},"uri":"file://<scratch>/lib/stock/stock.buri"}]}
-{"id":4,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nI64\n```"},"range":{"end":{"character":5,"line":31},"start":{"character":4,"line":28}}}}
+{"id":4,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nI64\n```"},"range":{"end":{"character":9,"line":30},"start":{"character":8,"line":30}}}}
 {"id":5,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\none: I64\n```"},"range":{"end":{"character":7,"line":37},"start":{"character":4,"line":37}}}}
 {"id":6,"jsonrpc":"2.0","result":[{"range":{"end":{"character":11,"line":36},"start":{"character":8,"line":36}},"uri":"file://<scratch>/lib/stock/stock.buri"},{"range":{"end":{"character":7,"line":37},"start":{"character":4,"line":37}},"uri":"file://<scratch>/lib/stock/stock.buri"}]}
 {"id":7,"jsonrpc":"2.0","result":[{"kind":1,"label":[{"value":": "},{"value":"I64"}],"paddingLeft":false,"paddingRight":false,"position":{"character":11,"line":36}}]}
