@@ -1,0 +1,17 @@
+error: expected `{`, found `as` [unexpected-token]
+ --> main.buri:9:24
+  |
+9 | from "core/str" import as * str;
+  |                        ^^
+  |
+  = expected: `{`
+  = actual: `as`
+  = fix: write `{` here
+error: there is nothing named `str` in scope [unknown-name]
+  --> main.buri:44:9
+   |
+44 |         str.format(ctx, "${sign}\$${whole}.${pad}${rest}")
+   |         ^^^
+   |
+   = did you mean `ctx`?
+   = fix: if you meant `ctx`, use that; if not, a name is in scope only from this module's own declarations and its imports

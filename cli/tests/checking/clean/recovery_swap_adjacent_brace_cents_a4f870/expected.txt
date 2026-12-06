@@ -1,0 +1,9 @@
+error: expected `=`, found `magnitude` [unexpected-token]
+  --> main.buri:41:19
+   |
+41 |         let whole magnitude = / 100;
+   |                   ^^^^^^^^^
+   |
+   = expected: `=`
+   = actual: `magnitude`
+   = fix: write `=` here

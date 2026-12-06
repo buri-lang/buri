@@ -1,7 +1,0 @@
-error: unexpected `export` [stray-token]
-  --> main.buri:63:8
-   |
-63 |     fn export toCents(self): I64 {
-   |        ^^^^^^
-   |
-   = fix: write `export` before `fn`

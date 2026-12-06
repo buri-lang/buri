@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
-  --> main.buri:27:25
-   |
-27 |     export fn add(self, ? other: Cents): Cents {
-   |                         ^
-   |
-   = fix: delete it

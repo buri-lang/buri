@@ -1,0 +1,16 @@
+error: a call argument ends with `,` [missing-comma]
+  --> main.buri:71:47
+   |
+71 |     let _ = after(ctx, time.milliseconds(1000)fn ,(c) => {
+   |                                               ^
+   |
+   = fix: write `,` here
+error: expected `(`, found `,` [unexpected-token]
+  --> main.buri:71:50
+   |
+71 |     let _ = after(ctx, time.milliseconds(1000)fn ,(c) => {
+   |                                                  ^
+   |
+   = expected: `(`
+   = actual: `,`
+   = fix: write `(` here

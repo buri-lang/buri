@@ -32,7 +32,9 @@ fn toaster<C: Ui>(ctx: C): Node<C> {
                     let _ = message.set(c, "Saved")
                     let _ = after(c, time.milliseconds(3000), fn(c2) => {
                         let _ = message.set(c2, "");
+                        ()
                     });
+                    ()
                 }),
             }),
             ui.choose(
@@ -68,6 +70,7 @@ test "an uncancelled timer fires only once its whole delay has passed" {
     let hit = signal(ctx, "waiting");
     let _ = after(ctx, time.milliseconds(1000), fn(c) => {
         let _ = hit.set(c, "fired");
+        ()
     });
     // The handler returned; the timer has not fired.
     assert.equal(hit.get(ctx), "waiting");
@@ -87,6 +90,7 @@ test "a cancelled timer never fires" {
     let hit = signal(ctx, "waiting");
     let timer = after(ctx, time.milliseconds(1000), fn(c) => {
         let _ = hit.set(c, "fired");
+        ()
     });
     let _ = cancel(ctx, timer);
     // Well past the delay, and it stayed put.

@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
-  --> main.buri:56:28
-   |
-56 |     export fn parts(self): ? (I64, I64) {
-   |                            ^
-   |
-   = fix: delete it

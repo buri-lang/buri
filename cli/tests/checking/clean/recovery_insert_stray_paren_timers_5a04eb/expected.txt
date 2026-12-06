@@ -1,7 +1,0 @@
-error: unexpected `@` [stray-token]
-  --> main.buri:39:40
-   |
-39 |                 .Computed(fn(scope) => @ message.get(scope) != ""),
-   |                                        ^
-   |
-   = fix: delete it

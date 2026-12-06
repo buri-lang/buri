@@ -1,0 +1,9 @@
+error: expected `;`, found `,` [unexpected-token]
+  --> main.buri:34:52
+   |
+34 |                         let _ = message.set(c2, ""), ;
+   |                                                    ^
+   |
+   = expected: `;`
+   = actual: `,`
+   = fix: write `;` here

@@ -1,0 +1,12 @@
+error: this `impl` body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:69:1
+   |
+69 | 
+   | ^
+   |
+  --> main.buri:26:12
+   |
+26 | impl Cents {
+   |            ^ opened here
+   |
+   = fix: write `}` here
