@@ -1201,6 +1201,21 @@ fn a_wide_button_starts_its_label() {
     assert!(shown.is_empty(), "{shown:?}");
 }
 
+/// The `overflow-wrap` and `word-break` a browser gives `sweep_layout_text`: a
+/// word too long for its box breaks only where it overflows, as the painter
+/// breaks it.
+#[test]
+fn a_long_word_breaks_where_the_painter_breaks_it() {
+    let case = tests_dir().join("repositories/ui/sweep_layout_text");
+    let shown: Vec<String> = [("overflow-wrap", "break-word"), ("word-break", "normal")]
+        .iter()
+        .flat_map(|(property, value)| crate::harness::web_pages::computed(&case, property, value))
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(name, values)| format!("{name}: {values}"))
+        .collect();
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
 /// The `overflow` a browser gives `sweep_layout_clip`'s rows of a clip beside
 /// a scroll: a `Clip(false)` leaves the scroll to scroll, as the painter draws
 /// it.
