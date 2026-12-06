@@ -317,12 +317,12 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         ".Err(.Missing { path: \"$.y\" })\n\
          .Err(.Missing { path: \"$.x\" })\n\
-         .Err(.WrongType { path: \"$.y\", wanted: \"an integer\", found: \"a number\" })\n\
-         .Err(.WrongType { path: \"$.y\", wanted: \"an integer\", found: \"a string\" })\n\
-         .Err(.WrongType { path: \"$.x\", wanted: \"an integer\", found: \"null\" })\n\
-         .Err(.WrongType { path: \"$.x\", wanted: \"an integer\", found: \"a boolean\" })\n\
-         .Err(.WrongType { path: \"$.x\", wanted: \"an integer\", found: \"an array\" })\n\
-         .Err(.WrongType { path: \"$.x\", wanted: \"an integer\", found: \"an object\" })\n\
+         .Err(.WrongType { path: \"$.y\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
+         .Err(.WrongType { path: \"$.y\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.x\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"null\" })\n\
+         .Err(.WrongType { path: \"$.x\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a boolean\" })\n\
+         .Err(.WrongType { path: \"$.x\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"an array\" })\n\
+         .Err(.WrongType { path: \"$.x\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"an object\" })\n\
          .Err(.WrongType { path: \"$\", wanted: \"an object\", found: \"an array\" })\n\
          .Err(.WrongType { path: \"$\", wanted: \"an object\", found: \"null\" })\n\
          .Err(.WrongType { path: \"$\", wanted: \"an object\", found: \"a string\" })\n\
@@ -356,7 +356,7 @@ export fn main(host: NativeHost): Result<(), Str> {
          .Err(.Missing { path: \"$.Line[1].y\" })\n\
          .Err(.WrongType { path: \"$.Rect\", wanted: \"an object\", found: \"an array\" })\n\
          .Err(.Missing { path: \"$.Rect.height\" })\n\
-         .Err(.WrongType { path: \"$.Rect.height\", wanted: \"an integer\", found: \"a boolean\" })\n",
+         .Err(.WrongType { path: \"$.Rect.height\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a boolean\" })\n",
     );
 }
 
@@ -542,7 +542,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         ".Ok(Wrapper { value: Point { x: 1, y: 2 }, tag: \"p\" })\n\
          .Ok(Wrapper { value: [1, 2], tag: \"l\" })\n\
-         .Err(.WrongType { path: \"$.value[1]\", wanted: \"an integer\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.value[1]\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
          .Ok(Wrapper { value: .None, tag: \"o\" })\n\
          .Ok(.Left(4))\n\
          .Ok(.Right { value: Point { x: 5, y: 6 } })\n\
@@ -689,7 +689,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 
 /// A sized integer takes exactly the whole numbers its type holds: both bounds
-/// decode, one past either is `WrongType … "an integer"`, at every width. A
+/// decode, and one past either is `WrongType` naming the type's range, at
+/// every width. A
 /// 64-bit bound is read as the double a document can say, so `2^63` is past
 /// `I64`'s and `2^64` past `U64`'s.
 #[test]
@@ -765,45 +766,45 @@ export fn main(host: NativeHost): Result<(), Str> {
     .Ok(())
 }
 "#,
-        "-129 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+        "-129 .Err(.WrongType { path: \"$\", wanted: \"an integer from -128 to 127\", found: \"a number\" })\n\
          -128 .Ok(-128)\n\
          127 .Ok(127)\n\
-         128 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -32769 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         128 .Err(.WrongType { path: \"$\", wanted: \"an integer from -128 to 127\", found: \"a number\" })\n\
+         -32769 .Err(.WrongType { path: \"$\", wanted: \"an integer from -32768 to 32767\", found: \"a number\" })\n\
          -32768 .Ok(-32768)\n\
          32767 .Ok(32767)\n\
-         32768 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -2147483649 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         32768 .Err(.WrongType { path: \"$\", wanted: \"an integer from -32768 to 32767\", found: \"a number\" })\n\
+         -2147483649 .Err(.WrongType { path: \"$\", wanted: \"an integer from -2147483648 to 2147483647\", found: \"a number\" })\n\
          -2147483648 .Ok(-2147483648)\n\
          2147483647 .Ok(2147483647)\n\
-         2147483648 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -9223372036854777856 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         2147483648 .Err(.WrongType { path: \"$\", wanted: \"an integer from -2147483648 to 2147483647\", found: \"a number\" })\n\
+         -9223372036854777856 .Err(.WrongType { path: \"$\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
          -9223372036854775808 .Ok(-9223372036854775808)\n\
          9223372036854774784 .Ok(9223372036854774784)\n\
-         9223372036854775808 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         9223372036854775808 .Err(.WrongType { path: \"$\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
          9007199254740993 .Ok(9007199254740992)\n\
-         1e300 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         1e300 .Err(.WrongType { path: \"$\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
+         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n\
          0 .Ok(0)\n\
          255 .Ok(255)\n\
-         256 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         256 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n\
+         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 65535\", found: \"a number\" })\n\
          65535 .Ok(65535)\n\
-         65536 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         65536 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 65535\", found: \"a number\" })\n\
+         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 4294967295\", found: \"a number\" })\n\
          4294967295 .Ok(4294967295)\n\
-         4294967296 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
+         4294967296 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 4294967295\", found: \"a number\" })\n\
+         -1 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 18446744073709551615\", found: \"a number\" })\n\
          0 .Ok(0)\n\
          18446744073709549568 .Ok(18446744073709549568)\n\
-         18446744073709551616 .Err(.WrongType { path: \"$\", wanted: \"an integer\", found: \"a number\" })\n\
-         {\"b\":300} .Err(.WrongType { path: \"$.b\", wanted: \"an integer\", found: \"a number\" })\n\
-         {\"b\":1.5} .Err(.WrongType { path: \"$.b\", wanted: \"an integer\", found: \"a number\" })\n",
+         18446744073709551616 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 18446744073709551615\", found: \"a number\" })\n\
+         {\"b\":300} .Err(.WrongType { path: \"$.b\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n\
+         {\"b\":1.5} .Err(.WrongType { path: \"$.b\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n",
     );
 }
 
-/// An `F32` holds the binary32 nearest the number, and a number past `F32`'s
-/// range is infinite.
+/// An `F32` holds the binary32 nearest the number, and a finite number past
+/// `F32`'s range is refused rather than read as infinite.
 #[test]
 fn an_f32_rounds_to_binary32() {
     rows_or_skip!();
@@ -836,6 +837,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     let f: Option<F32> = .None;
     let _ = read(ctx, "16777217", f);
     let _ = read(ctx, "1e39", f);
+    let _ = read(ctx, "3.40282356e38", f);
     let _ = read(ctx, "-1e-50", f);
     let back: Result<F32, DecodeError> = json.decode(ctx, json.parse(ctx, "0.1").withDefault(Json.Null));
     let tenth: F32 = 0.1;
@@ -845,7 +847,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         ".Ok(Q { x: 0.1 })\n\
          .Ok(16777216.0)\n\
-         .Ok(inf)\n\
+         .Err(.WrongType { path: \"$\", wanted: \"a number from -3.4028235e+38 to 3.4028235e+38\", found: \"a number\" })\n\
+         .Ok(3.4028235e+38)\n\
          .Ok(-0.0)\n\
          true\n",
     );
