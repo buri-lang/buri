@@ -1,0 +1,4 @@
+// EXPECT: `Point` does not implement `Add`
+struct Point { export x: Int }
+
+export fn sum(a: Point, b: Point): Point { a + b }

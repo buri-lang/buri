@@ -1,0 +1,7 @@
+// EXPECT: an expression statement is legal only in a test source
+fn make<T>(): T { make() }
+
+export fn count(): Int {
+  make();
+  1
+}

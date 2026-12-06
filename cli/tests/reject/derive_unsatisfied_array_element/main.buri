@@ -1,0 +1,8 @@
+// EXPECT: `Outer` cannot derive `Equal`
+from "core/order" import { Equal };
+
+struct Inner { export x: Int }
+
+struct Outer { export inners: [Inner] }
+
+derive Equal for Outer;

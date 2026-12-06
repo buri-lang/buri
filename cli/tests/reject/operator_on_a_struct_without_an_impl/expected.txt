@@ -1,0 +1,13 @@
+error: `Point` does not implement `Add` [missing-impl]
+ --> cmd/operator_on_a_struct_without_an_impl/main.buri:4:44
+  |
+4 | export fn sum(a: Point, b: Point): Point { a + b }
+  |                                            ^^^^^
+  |
+  = conformance is nominal: a type satisfies a trait only where a declaration says so
+  = fix: add `derive Add for Point;` in that type's own module, or write `impl Add for Point { ... }` there
+
+    A context binding and a bound both ask for an impl. Having the right methods
+    isn't enough: a type conforms only once an impl says so. That's why a test
+    double is a struct plus an impl block.
+

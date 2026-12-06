@@ -1,0 +1,25 @@
+error: an expression statement is legal only in a test source [statement-outside-test]
+ --> cmd/statement_of_an_unpinned_type/main.buri:5:3
+  |
+5 |   make();
+  |   ^^^^^^^
+  |
+  = a block is `let`s followed by a result expression
+  = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
+
+    A test source is the one exception, which lets assert.equal(...) stand
+    alone: there any expression of type () may stand as a statement ending in ;,
+    including a match or an if whose branches all assert.
+
+    Outside a test, bind a statement's () with let () = ...;. A Result can't be
+    dropped, per result-discarded, so it needs .ignore() first:
+
+      export fn main(host: NativeHost): Result<(), Str> {
+          let ctx = context {
+              Allocator: host.alloc,
+              Stdout: host.stdout,
+          };
+          let () = io.println(ctx, "ready").ignore();
+          .Ok(())
+      }
+

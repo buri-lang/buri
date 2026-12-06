@@ -1,0 +1,6 @@
+// EXPECT: this call is missing its closing `)`
+export fn total(a: Int, b: Int): Int {
+  let xs = [add(a, b];
+  a
+}
+fn add(a: Int, b: Int): Int { a + b }

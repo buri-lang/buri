@@ -2005,37 +2005,44 @@ impl<'a> Parser<'a> {
     /// a person wrote can match it. A guard alone is enough too: no expression
     /// continues with `if`.
     fn arm_pattern_follows(&self) -> bool {
-        let mut i = self.pos.saturating_add(1);
-        if self.kind_at(i) != TokenKind::Ident {
-            return false;
-        }
-        i = i.saturating_add(1);
-        match self.kind_at(i) {
-            TokenKind::LParen => {
-                i = match self.past_group(i, TokenKind::RParen) {
-                    Some(j) => j,
-                    None => return false,
-                }
+        let mut i = self.pos;
+        // Each alternative is a variant pattern of its own, `.Name` with its
+        // payload or field list, so `.A | .B(x) =>` is checked one at a time.
+        loop {
+            i = i.saturating_add(1);
+            if self.kind_at(i) != TokenKind::Ident {
+                return false;
             }
-            TokenKind::LBrace => {
-                i = match self.past_group(i, TokenKind::RBrace) {
-                    Some(j) => j,
-                    None => return false,
+            i = i.saturating_add(1);
+            match self.kind_at(i) {
+                TokenKind::LParen => {
+                    i = match self.past_group(i, TokenKind::RParen) {
+                        Some(j) => j,
+                        None => return false,
+                    }
                 }
+                TokenKind::LBrace => {
+                    i = match self.past_group(i, TokenKind::RBrace) {
+                        Some(j) => j,
+                        None => return false,
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        match self.kind_at(i) {
-            TokenKind::FatArrow => true,
-            // A guard or a further alternative stands between the pattern and
-            // its arrow, and either of them is an arbitrary run of tokens — so
-            // this is the one part that scans, bounded like every other
-            // lookahead here and stopped by anything that would end the arm.
-            // No expression continues with `if`, so a guard is enough to
-            // say this is an arm, even one whose arrow is missing.
-            TokenKind::KeywordIf => true,
-            TokenKind::Or => self.arrow_before_the_arm_ends(i),
-            _ => false,
+            match self.kind_at(i) {
+                // No expression continues with `if`, so a guard is enough to
+                // say this is an arm, even one whose arrow is missing.
+                TokenKind::FatArrow | TokenKind::KeywordIf => return true,
+                TokenKind::Or => {}
+                _ => return false,
+            }
+            i = i.saturating_add(1);
+            match self.kind_at(i) {
+                TokenKind::Dot => {}
+                // `_` starts no expression, so `| _` is an alternative.
+                TokenKind::Underscore => return true,
+                _ => return false,
+            }
         }
     }
 
@@ -2095,29 +2102,6 @@ impl<'a> Parser<'a> {
                     if depth <= 1 {
                         return false;
                     }
-                    depth = depth.saturating_sub(1);
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// Whether a `=>` comes before anything that would end the arm.
-    fn arrow_before_the_arm_ends(&self, from: usize) -> bool {
-        let mut depth = 0i32;
-        for steps in 0..MAX_CLOSE_LOOKAHEAD {
-            match self.kind_at(from.saturating_add(steps)) {
-                TokenKind::FatArrow if depth <= 0 => return true,
-                TokenKind::Eof => return false,
-                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
-                    depth = depth.saturating_add(1);
-                }
-                TokenKind::Comma | TokenKind::Semi if depth <= 0 => return false,
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket if depth <= 0 => {
-                    return false;
-                }
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
                     depth = depth.saturating_sub(1);
                 }
                 _ => {}

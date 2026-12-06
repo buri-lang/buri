@@ -1,0 +1,5 @@
+error [missing-semicolon] 3:22-3:22
+message: a statement ends with `;`
+fix: write `;` here
+edit: 3:22-3:22 ";"
+
