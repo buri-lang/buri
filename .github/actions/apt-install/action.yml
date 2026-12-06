@@ -1,0 +1,30 @@
+name: apt install
+description: >
+  Installs Ubuntu packages from the runner image's own package lists, and
+  refreshes the lists only when that fails. `apt-get update` took 5-13 s of
+  each job that installs a package, and the image's lists are recent enough
+  for every package here.
+
+inputs:
+  packages:
+    description: The packages, separated by spaces.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        # man-db's trigger rebuilds the manual index after each install, which
+        # no job reads: about 1.6 s.
+        sudo rm -f /var/lib/man-db/auto-update
+        read -ra packages <<<"$PACKAGES"
+        add() { sudo apt-get install -y --no-install-recommends "${packages[@]}"; }
+        if ! add; then
+          echo "::notice::the image's package lists are stale; refreshing them"
+          sudo apt-get update
+          add
+        fi

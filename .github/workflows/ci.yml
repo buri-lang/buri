@@ -295,11 +295,12 @@ jobs:
           path: proto-runner
           key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
       - if: runner.os == 'Linux'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang lld mold llvm binutils musl-dev musl-tools
+      - if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang lld mold llvm binutils musl-dev musl-tools
           # Debian puts the UNVERSIONED llvm tool names under /usr/lib/llvm-<N>/bin.
           # `cli/tests/native/stencil.rs::cross_tools` probes those names.
           ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
@@ -556,11 +557,10 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: restore
-      - run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang musl-dev musl-tools
-          rustup target add "$(uname -m)-unknown-linux-musl"
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: clang musl-dev musl-tools
+      - run: rustup target add "$(uname -m)-unknown-linux-musl"
       - run: cargo clippy --workspace --exclude buri-llvm --all-targets
       # Without its tests, `buri` builds as it ships: without `test-hooks`.
       - run: cargo clippy -p buri
@@ -597,11 +597,10 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: restore
-      - run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang musl-dev musl-tools
-          rustup target add "$(uname -m)-unknown-linux-musl"
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: clang musl-dev musl-tools
+      - run: rustup target add "$(uname -m)-unknown-linux-musl"
       - run: cargo bench -p buri --bench compiler --profile validate -- --validate --quick
       - uses: ./.github/actions/build-cache
         with:
@@ -738,11 +737,10 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: restore
-      - run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang musl-dev musl-tools
-          rustup target add "$(uname -m)-unknown-linux-musl"
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: clang musl-dev musl-tools
+      - run: rustup target add "$(uname -m)-unknown-linux-musl"
       # The repository budget's suites run on JavaScript.
       - uses: oven-sh/setup-bun@v2
         with:
@@ -854,9 +852,9 @@ jobs:
       # empty x86_64 stencils. The runner's own clang, as the `test` job's,
       # adds nothing.
       - if: matrix.cc
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld musl-dev musl-tools
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang lld musl-dev musl-tools
       - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --build ${{ matrix.release }}
       - uses: actions/upload-artifact@v7
         with:
@@ -906,12 +904,10 @@ jobs:
         with:
           bun-version-file: .bun-version
       # The test job's tools, which the suite checks are on PATH.
-      - run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang lld mold llvm binutils musl-dev musl-tools
-          ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: clang lld mold llvm binutils musl-dev musl-tools
+      - run: ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v8
         with:
           name: coverage-build-${{ matrix.platform }}
@@ -1130,11 +1126,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: clang lld mold llvm binutils musl-dev musl-tools
       - run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang lld mold llvm binutils musl-dev musl-tools
           ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
           # The musl std a hermetic native test binary links against.
           rustup target add "$(uname -m)-unknown-linux-musl"
