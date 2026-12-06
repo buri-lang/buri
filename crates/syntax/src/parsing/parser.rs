@@ -204,6 +204,7 @@ fn parse_inner(
         );
     }
     let first_item = lexed.tokens.span(0).start;
+    let doc_lines = lexed.docs.len();
     let mut p = Parser {
         src: text,
         tree: {
@@ -221,6 +222,7 @@ fn parse_inner(
         trivia: lexed.trivia,
         trivia_seen: 0,
         documented: Vec::new(),
+        handed: 0,
         pos: 0,
         reported: lexed
             .errors
@@ -239,7 +241,7 @@ fn parse_inner(
         constructs: (pass == Pass::Recording).then(Vec::new),
     };
     let mut module = p.module();
-    module.stranded_docs = p.stranded_docs(text, &module.tree);
+    module.stranded_docs = p.stranded_docs(text, &module.tree, doc_lines);
     // `//!` documents the module, so it belongs above everything. One that
     // appears later is almost always a mistyped `///`, and silently attaching
     // it to the module would publish a comment somebody wrote about a
@@ -1148,6 +1150,9 @@ struct Parser<'a> {
     trivia_seen: usize,
     /// The tokens whose `///` lines [`Parser::docs`] handed to a declaration.
     documented: Vec<u32>,
+    /// How many doc lines those tokens' runs hold: when it is every line the
+    /// lexer read, no doc line is stranded.
+    handed: usize,
     /// The index of the `Eof` every stream ends with, so that clamping a read
     /// to the end of the stream is one comparison rather than a length
     /// lookup and a subtraction on every token access.
@@ -1325,8 +1330,9 @@ impl<'a> Parser<'a> {
         self.trivia_seen = self.trivia_seen.wrapping_add(behind);
         match rest.get(behind) {
             Some((a, t)) if *a == at => {
-                if !t.docs.is_empty() {
+                if !t.docs.is_empty() && self.documented.last() != Some(&at) {
                     self.documented.push(at);
+                    self.handed = self.handed.saturating_add(t.docs.len as usize);
                 }
                 t.docs
             }
@@ -1335,7 +1341,10 @@ impl<'a> Parser<'a> {
     }
 
     /// The `///` of each doc line [`Parser::docs`] never handed out.
-    fn stranded_docs(&mut self, text: &str, tree: &Tree) -> Vec<Span> {
+    fn stranded_docs(&mut self, text: &str, tree: &Tree, doc_lines: usize) -> Vec<Span> {
+        if self.handed >= doc_lines {
+            return Vec::new();
+        }
         self.documented.sort_unstable();
         let mut out = Vec::new();
         for (at, t) in &self.trivia {
@@ -3420,15 +3429,23 @@ impl<'a> Parser<'a> {
     /// Whether the `<` just read, at `open`, is closed by the very next token.
     /// The grammar has no empty list there, so `<>` is reported once, with an
     /// edit that drops it, and read as no list at all.
+    #[inline]
     fn empty_angles(&mut self, open: Span, list: &str) -> bool {
         if !self.is(Punctuation::Gt) {
             return false;
         }
+        self.empty_angles_found(open, list);
+        true
+    }
+
+    /// [`Parser::empty_angles`] when the list is empty.
+    #[cold]
+    #[inline(never)]
+    fn empty_angles_found(&mut self, open: Span, list: &str) {
         let pair = open.to(self.bump());
         self.templated("empty-type-list", pair)
             .bind("list", list)
             .edit(pair, "");
-        true
     }
 
     /// Type arguments in *expression* position — `list.empty<Int>()` — or
