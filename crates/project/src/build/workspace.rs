@@ -462,9 +462,10 @@ impl ModuleLocation {
 
 /// Whether a module path names a file rather than a module directory.
 ///
-/// Why a schema a `generators` entry lists has no module: a check failed, and
-/// said so on the file it failed.
-pub const SCHEMA_HAS_ERRORS: &str = "a schema this entry lists has errors, so it generated nothing";
+/// Why a module a `generators` entry would have produced is not there: an
+/// input was missing or failed its check, or the tool failed, and its own
+/// diagnostic said so where the entry or the file is written.
+pub const GENERATED_NOTHING: &str = "a `generators` entry in this package generated nothing";
 
 /// The two extensions a module can have are `.buri` and `.proto`. Asked of the
 /// *path* rather than of the disk, because this is half of the question "may

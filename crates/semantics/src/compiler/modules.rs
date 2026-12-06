@@ -189,6 +189,10 @@ pub struct Loaded {
     /// of it this build fills. `None` for a bundled platform and for every
     /// analysis that is not building one output.
     pub custom: Option<crate::build::buildfile::CustomPlatform>,
+    /// The imports the loader refused, as (importer's module path, the path
+    /// it wrote). Its refusal is the whole story, so the names such an import
+    /// lists are not looked up.
+    pub refused: crate::hash::Set<(String, String)>,
 }
 
 impl Loaded {
@@ -198,5 +202,13 @@ impl Loaded {
 
     pub fn find(&self, path: &str) -> Option<ModuleId> {
         self.by_path.get(path).copied()
+    }
+
+    /// The module `importer`'s import of `path` reaches, unless the loader
+    /// refused that import.
+    pub fn imported(&self, importer: ModuleId, path: &str) -> Option<ModuleId> {
+        let refused = (self.refused.iter())
+            .any(|(from, to)| to == path && *from == self.module(importer).path);
+        self.find(path).filter(|_| !refused)
     }
 }

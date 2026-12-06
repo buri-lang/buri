@@ -268,6 +268,10 @@ pub struct Outcome {
     /// The paths among those that a `generate` asked for, so the next
     /// session's fingerprint can tell whether one moved.
     pub generated_reads: Vec<String>,
+    /// Whether an entry generated nothing: an input was missing or failed its
+    /// check, or the tool failed. Its own diagnostic says why, so a module
+    /// path in the package that names nothing is not reported again.
+    pub stopped: bool,
 }
 
 /// Every module the generators in this repository produced.
@@ -345,6 +349,14 @@ impl Store {
             .by_target
             .get(&target)
             .is_some_and(|(_, o)| !o.diagnostics.is_empty() || !o.findings.is_empty())
+    }
+
+    /// Whether an entry of `target`'s generators generated nothing.
+    pub fn stopped(&self, target: TargetId) -> bool {
+        self.read()
+            .by_target
+            .get(&target)
+            .is_some_and(|(_, o)| o.stopped)
     }
 
     fn record(&self, workspace: &Workspace, target: TargetId, key: String, outcome: Outcome) {
@@ -1455,6 +1467,7 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
     // which is what makes writing the file enough.
     let mut fingerprint = String::new();
     let mut checks = Checks::default();
+    let mut stopped = false;
     let read = crate::languages::reader(&session.root, overlay);
     checks.start(session, target, overlay, &read, flags);
 
@@ -1502,6 +1515,7 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
             }
         }
         if unreadable {
+            stopped = true;
             continue;
         }
         // Checked before the tool reads them, and the tool does not run on a
@@ -1557,6 +1571,7 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
             }
         }
         if failed {
+            stopped = true;
             continue;
         }
         fingerprint.push_str(
@@ -1590,6 +1605,7 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
         diagnostics: missing,
         findings: checks.findings,
         reads: checks.reads.into_iter().collect(),
+        stopped,
         ..Outcome::default()
     };
     let mut produced: Vec<(GeneratedModule, Span)> = Vec::new();
@@ -1617,16 +1633,19 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
                 }
                 outcome.generated_reads.extend(asked);
             }
-            Err(why) => outcome.diagnostics.push((
-                Diagnostic {
-                    code: "tool-failed".to_string(),
-                    message: entry.generator.tool.value.clone(),
-                    note: Some(why),
-                    fix: None,
-                    origin: None,
-                },
-                entry.generator.span,
-            )),
+            Err(why) => {
+                outcome.stopped = true;
+                outcome.diagnostics.push((
+                    Diagnostic {
+                        code: "tool-failed".to_string(),
+                        message: entry.generator.tool.value.clone(),
+                        note: Some(why),
+                        fix: None,
+                        origin: None,
+                    },
+                    entry.generator.span,
+                ));
+            }
         }
     }
     outcome

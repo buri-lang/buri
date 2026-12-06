@@ -966,6 +966,9 @@ impl Workspace {
                 // the lookup above already answered — so reaching here means its
                 // check failed, or no `generators` entry declares it, and the
                 // sentence says which.
+                r if r.ends_with(".proto") && self.generation_stopped(id) => {
+                    return Err(GENERATED_NOTHING.to_string());
+                }
                 r if r.ends_with(".proto") => {
                     let file = package.dir.join(r);
                     let listed = self
@@ -978,7 +981,7 @@ impl Workspace {
                                 .any(|i| i == r)
                         });
                     if listed && file.is_file() {
-                        return Err(SCHEMA_HAS_ERRORS.to_string());
+                        return Err(GENERATED_NOTHING.to_string());
                     }
                     return Err(if file.is_file() {
                         format!(
@@ -998,6 +1001,11 @@ impl Workspace {
                 r => (ModuleKind::Internal, package.dir.join(format!("{r}.buri"))),
             };
             if !file.is_file() {
+                // A generator that stopped would have answered this path, as
+                // like as not, and its own diagnostic already says why.
+                if kind == ModuleKind::Internal && self.generation_stopped(id) {
+                    return Err(GENERATED_NOTHING.to_string());
+                }
                 return Err(format!("\"{path}\" names no file ({})", self.rel_of(&file)));
             }
             let rel = self.rel_of(&file);
@@ -1010,6 +1018,11 @@ impl Workspace {
             }));
         }
         Err(format!("\"{path}\" is in no package of this repository"))
+    }
+
+    /// Whether an entry of a rule in `package` generated nothing.
+    fn generation_stopped(&self, package: PackageId) -> bool {
+        (self.targets().into_iter()).any(|t| t.package == package && self.generated.stopped(t))
     }
 
     /// The longest package path that is `rest`, a prefix of it ending before a

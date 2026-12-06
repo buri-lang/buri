@@ -59,6 +59,8 @@ pub struct Loader<'a> {
     /// the standard library, whose re-exports don't wait. See
     /// [`Loader::load_imports`].
     waiting: HashMap<ModuleId, Vec<tree::ReExport>>,
+    /// See [`Loaded::refused`].
+    refused: crate::hash::Set<(String, String)>,
 }
 
 /// The file id a file is parsed under before the walk reaches it and the
@@ -89,6 +91,7 @@ impl<'a> Loader<'a> {
             resolved: HashMap::default(),
             prefetched: HashMap::default(),
             waiting: Default::default(),
+            refused: Default::default(),
         }
     }
 
@@ -123,6 +126,7 @@ impl<'a> Loader<'a> {
             entry: self.entry,
             generated_rules: self.generated_rules.into_iter().collect(),
             custom: self.custom,
+            refused: self.refused,
         }
     }
 
@@ -756,7 +760,8 @@ impl<'a> Loader<'a> {
             Err(msg) => {
                 // The resolver says which of the several ways a path can fail
                 // to name a file this one took, so the whole sentence is bound.
-                // A schema whose check failed has its errors reported on it; a
+                // A module a `generators` entry did not produce has the reason
+                // reported where the entry or its input is written; a
                 // second one here would only repeat them.
                 // Nor is a root file already reported missing at the build
                 // file that needs it.
@@ -768,7 +773,7 @@ impl<'a> Loader<'a> {
                 let generator_failed = ws
                     .package_of_file(path.trim_start_matches("//"))
                     .is_some_and(|p| ws.targets_of(p).any(|t| ws.generated.failed(t)));
-                if msg != crate::build::workspace::SCHEMA_HAS_ERRORS
+                if msg != crate::build::workspace::GENERATED_NOTHING
                     && !reported
                     && !generator_failed
                 {
@@ -908,6 +913,8 @@ impl<'a> Loader<'a> {
         // the symbol is the difference between a rule and an instruction.
         let names = wanted.as_deref().unwrap_or_default();
         if !self.check_import_legality(importer_path, importer_pkg, role, path, span, names) {
+            self.refused
+                .insert((importer_path.to_string(), path.to_string()));
             return;
         }
         // What a module imports is loaded in the role its own path

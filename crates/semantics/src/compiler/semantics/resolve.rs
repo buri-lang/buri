@@ -1530,7 +1530,7 @@ impl<'a> Checker<'a> {
     fn apply_import(&mut self, module: ModuleId, imp: &tree::Import) {
         let t = self.tree(module);
         // The loader reported a module it couldn't load, or refused.
-        let Some(from) = self.loaded.find(&imp.path) else {
+        let Some(from) = self.loaded.imported(module, &imp.path) else {
             let names: Vec<String> = match &imp.clause {
                 tree::ImportClause::Namespace(alias) => vec![t.name(*alias).to_string()],
                 tree::ImportClause::Named(specs) => t
@@ -1564,8 +1564,12 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let Some(sym) = self.lookup_export(from, t.name(spec.name)) else {
-                        if self.cyclic_reexports.contains(&(from, name.to_string())) {
-                            let local = t.name(spec.local()).to_string();
+                        let local = t.name(spec.local()).to_string();
+                        // What the re-export stands for was reported where it
+                        // failed to load, or as the cycle it closes.
+                        if self.cyclic_reexports.contains(&(from, name.to_string()))
+                            || self.reexported_from_nothing(from, t.name(spec.name))
+                        {
                             self.scope_mut(module).failed.insert(local);
                             continue;
                         }
@@ -1587,13 +1591,20 @@ impl<'a> Checker<'a> {
                         // surface is what it re-exports — the declaration
                         // itself may already be exported, so pointing at it
                         // would send the reader to the wrong file.
-                        let is_surface = self
-                            .loaded
-                            .module(from)
-                            .disk
-                            .as_ref()
+                        let disk = self.loaded.module(from).disk.as_ref();
+                        let is_surface = disk
                             .and_then(|d| d.file_name())
                             .is_some_and(|f| f == "lib.buri");
+                        // A generated module is the generator's to write, so
+                        // what it does export is the useful answer.
+                        let generated =
+                            disk.is_none() && !standard_library::is_std_path(&module_path);
+                        let exports = generated.then(|| {
+                            let mut names: Vec<String> =
+                                self.scope(from).exports.keys().cloned().collect();
+                            names.sort();
+                            names
+                        });
                         let d = self
                             .templated("unknown-export", spec.name.span)
                             .bind("path", module_path.clone())
@@ -1602,6 +1613,18 @@ impl<'a> Checker<'a> {
                             d.fix(crate::diagnostics::candidate_fix(
                                 n,
                                 &Self::where_the_surface_is(&module_path),
+                            ));
+                        } else if let Some(exports) = exports {
+                            d.notes.push(match exports.len() {
+                                0 => "the module exports nothing".to_string(),
+                                _ => format!(
+                                    "the module exports {}",
+                                    crate::diagnostics::names(&exports)
+                                ),
+                            });
+                            d.fix(format!(
+                                "check the spelling; \"{module_path}\" is generated, so it \
+                                 exports what its generator writes"
                             ));
                         } else if is_surface {
                             d.fix(format!(
@@ -1617,7 +1640,6 @@ impl<'a> Checker<'a> {
                         if let Some(n) = note {
                             d.notes.push(n);
                         }
-                        let local = t.name(spec.local()).to_string();
                         self.scope_mut(module).failed.insert(local);
                         continue;
                     };
@@ -1630,7 +1652,7 @@ impl<'a> Checker<'a> {
     }
 
     fn apply_reexport(&mut self, module: ModuleId, re: &tree::ReExport) {
-        let Some(from) = self.loaded.find(&re.path) else {
+        let Some(from) = self.loaded.imported(module, &re.path) else {
             return;
         };
         let t = self.tree(module);
@@ -1639,6 +1661,7 @@ impl<'a> Checker<'a> {
                 if self
                     .cyclic_reexports
                     .contains(&(from, t.name(spec.name).to_string()))
+                    || self.reexported_from_nothing(from, t.name(spec.name))
                 {
                     continue;
                 }
@@ -1774,6 +1797,33 @@ impl<'a> Checker<'a> {
                     .map(|s| s.name.span),
                 _ => None,
             })
+    }
+
+    /// Whether `module` re-exports `name` from a module that did not load, or
+    /// one that re-exports it from such a module in turn. The failure was
+    /// reported where the path is written, and a second error about the
+    /// name would only send the reader after a symptom.
+    fn reexported_from_nothing(&self, module: ModuleId, name: &str) -> bool {
+        let mut at = (module, name.to_string());
+        let mut seen = Vec::new();
+        while !seen.contains(&at) {
+            seen.push(at.clone());
+            let t = self.tree(at.0);
+            let listed = (self.module(at.0).ast.items.iter()).find_map(|item| match item {
+                tree::Item::ReExport(re) => (t.list(re.specs).iter())
+                    .find(|s| t.name(s.local()) == at.1)
+                    .map(|s| (re, t.name(s.name).to_string())),
+                _ => None,
+            });
+            let Some((re, original)) = listed else {
+                return false;
+            };
+            match self.loaded.imported(at.0, &re.path) {
+                None => return true,
+                Some(next) => at = (next, original),
+            }
+        }
+        false
     }
 
     /// Where a reader finds a module's whole surface, for the second half of a

@@ -4,7 +4,8 @@ error: "//lib/schemas/files" does not export `A_TXT` [unknown-export]
 1 | from "//lib/schemas/files" import { A_TXT };
   |                                     ^^^^^
   |
-  = fix: check the spelling, or add `export` to `A_TXT`'s declaration in "//lib/schemas/files"
+  = the module exports `a_txt` and `b_txt`
+  = fix: check the spelling; "//lib/schemas/files" is generated, so it exports what its generator writes
 
     A re-export names only what its module exports, so a library's surface is
     never wider than the modules behind it. A namespace like fs stands for the
