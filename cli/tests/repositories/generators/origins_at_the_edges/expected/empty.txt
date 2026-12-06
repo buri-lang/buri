@@ -5,7 +5,6 @@ error: a file this repository does not have [tool-diagnostic]
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = the tool reported this as `units-edge`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 
     The message above is the tool's own; only the code is wrong. A tool can't
     invent a catalogue entry, but it can reuse any code the catalogue has, and
@@ -22,7 +21,6 @@ error: the first byte [tool-diagnostic]
   | ^
   |
   = the tool reported this as `units-edge`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 error: the last byte [tool-diagnostic]
  --> cmd/app/units.txt:1:1
   |
@@ -30,7 +28,6 @@ error: the last byte [tool-diagnostic]
   | ^
   |
   = the tool reported this as `units-edge`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 error: a span that begins where the file ends [tool-diagnostic]
  --> cmd/app/units.txt:1:1
   |
@@ -38,7 +35,6 @@ error: a span that begins where the file ends [tool-diagnostic]
   | ^
   |
   = the tool reported this as `units-edge`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 error: a span well past the end [tool-diagnostic]
  --> cmd/app/units.txt:1:1
   |
@@ -46,4 +42,3 @@ error: a span well past the end [tool-diagnostic]
   | ^
   |
   = the tool reported this as `units-edge`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next

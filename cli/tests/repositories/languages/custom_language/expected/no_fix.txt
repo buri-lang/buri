@@ -5,7 +5,6 @@ error: `!` is not in the dictionary [tool-diagnostic]
   | ^
   |
   = the tool reported this as `lines-unknown-word`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 
     The message above is the tool's own; only the code is wrong. A tool can't
     invent a catalogue entry, but it can reuse any code the catalogue has, and
@@ -22,7 +21,6 @@ error: `purple` is not in the dictionary [tool-diagnostic]
   | ^^^^^^
   |
   = the tool reported this as `lines-unknown-word`, which is not a code this toolchain has a page for
-  = fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 error: "//lib/colors/words" names no file (lib/colors/words.buri) [unknown-module]
  --> lib/colors/lib.buri:1:6
   |

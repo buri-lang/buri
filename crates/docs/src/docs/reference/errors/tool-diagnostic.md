@@ -2,7 +2,6 @@
 title: A tool reports under a code the catalogue has
 message: '{message}'
 note: 'the tool reported this as `{code}`, which is not a code this toolchain has a page for'
-fix: report it under a code the catalogue declares — `buri docs error <code>` is what a reader runs next
 reproduction: none
 ---
 # A tool reports under a code the catalogue has
