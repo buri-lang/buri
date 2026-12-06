@@ -78,7 +78,7 @@ fn m1<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
     match (held.1) {
         Entry { body: .Ok(3) } => "a0",
         Entry { body: .Ok(0) } => "a1",
-        Entry { body: .Ok(2 | 3) | .Err(13 | 0) } | Entry { body: .Err(_) | .Ok(1) } => {
+        Entry { body: .Ok(2) | .Err(13 | 0) } | Entry { body: .Err(_) | .Ok(1) } => {
             "a2"
         },
         _ => "a3",
@@ -124,12 +124,10 @@ fn m5<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
 fn s6<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
     let _ = match (v) {
         Point { body: (1, _), .. } => say(ctx, "s6 a0"),
-        Point { tags: [2, 3 | 1, 1 | 1, ..] | [_, 0, -2], items: [_, ..] | [2, ..], body: (1 | -2, "cd4") | (0, "ab3") } => {
+        Point { tags: [2, 3 | 1, 1, ..] | [_, 0, -2], items: [_, ..], body: (-2, "cd4") | (0, "ab3") } => {
             say(ctx, "s6 a1")
         },
-        Point { items: _, body: (3, "cd4") | (3 | 0, "" | ""), .. } => {
-            say(ctx, "s6 a2")
-        },
+        Point { items: _, body: (3, "cd4") | (3 | 0, ""), .. } => say(ctx, "s6 a2"),
         _ => say(ctx, "s6 a3"),
     };
     ()
@@ -149,7 +147,7 @@ fn s7<C: Allocator + Stdout>(ctx: C, v: Result<Str, Result<Int, Str>>, limit: In
             };
             say(ctx, str.format(ctx, "s7 a1 ${b0n}"))
         },
-        .Ok(.Ok(_) | .Ok("cd4" | "ab3")) => say(ctx, "s7 a2"),
+        .Ok(.Ok(_)) => say(ctx, "s7 a2"),
         .Ok(_) => say(ctx, "s7 a3"),
         _ => say(ctx, "s7 a4"),
     };
@@ -235,7 +233,7 @@ fn m14<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
     match (okay(v, limit)) {
         .Ok(.Uniform { inner: b2 @ (b0, b1), body: .Juliet(b3, b4), .. }) if b4 => {
             let b2n = match (b2) {
-                (0 | 0, 0 | 0) => "i0",
+                (0, 0) => "i0",
                 (13, 0) => "i1",
                 (13, _) => "i2",
                 (1, 3 | 2) => "i3",
@@ -253,10 +251,10 @@ fn m14<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
                 },
                 .Uniform { inner: b13, body: .Juliet(.Ok(b14), false), text: "a1" } if b14
                     != 3 => { str.format(ctx, "i2 ${b14}") },
-                .Uniform { body: .Juliet(.Ok(_) | .Ok(_), _) | .Echo(.None), text: "b2", .. } => {
+                .Uniform { body: .Juliet(.Ok(_), _) | .Echo(.None), text: "b2", .. } => {
                     "i3"
                 },
-                .Uniform { inner: (13 | 3, 0), body: .Juliet(.Ok(_), false) | .Papa, text: "a1" } | .India { head: Point { tags: [_, _], items: [_, _, _] | [_, _, ..], .. }, name: _, head2: _ } => {
+                .Uniform { inner: (3, 0), body: .Juliet(.Ok(_), false) | .Papa, text: "a1" } | .India { head: Point { tags: [_, _], items: [_, _, _] | [_, _, ..], .. }, name: _, head2: _ } => {
                     "i4"
                 },
                 .India { head: b15, name: _, head2: _ } => "i5",

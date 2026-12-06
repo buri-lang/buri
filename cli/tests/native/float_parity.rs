@@ -11,23 +11,25 @@
 //! # What it does
 //!
 //! 1. Compiles a C driver against the embedded `libburi_rt.a`. The driver reads
-//!    64-bit patterns as hexadecimal, one per line, and prints
-//!    `<pattern> <buri_rt_show_f64 of it>`.
+//!    patterns as hexadecimal, one per line, `d` and 64 bits for an `F64` or
+//!    `f` and 32 for an `F32`, and prints `<line> <show of it>`.
 //! 2. Generates the corpus **here**, in Rust, so the two sides are reading the
 //!    same bytes and not two independent ideas of "a corner case".
 //! 3. Runs the same patterns through the JavaScript engine the rest of the
 //!    suite uses, rendering each with `$f64`'s own source, and compares.
 //!
-//! The corpus is 3 807 072 doubles:
+//! The corpus is 3 807 072 doubles and 1 051 023 singles:
 //!
 //! | Part | Count | Why |
 //! |---|---|---|
 //! | Named corners | ~40 | The four presentation cases and both boundaries of each, `1e20`/`1e21`, `1e-6`/`1e-7`, `±0`, both infinities, `NaN` |
 //! | Subnormals | 79 998 | Both ends of the pattern space, including `5e-324` |
 //! | Powers of ten | 629 | `1e-320` through `1e308`, where the presentation rule switches |
-//! | Every `f32`, strided | 2 106 231 | A whole domain swept, widened to `f64` — which is what `show` of an `F32` renders |
+//! | Every `f32`, strided | 2 106 231 | A whole domain swept, widened to `f64` |
 //! | Xorshift patterns | 1 500 000 | Uniform over the *bit pattern*, so the exponent range is covered rather than the value range |
 //! | Small decimals | 120 000 | `n`, `n/10`, `n/1000` for `n` in `±20 000`: the values a program actually prints |
+//! | `F32`s, strided | 1 049 345 | The whole `f32` domain again, shown as an `F32`: its own shortest digits |
+//! | `F32` powers of two | 1 662 | Each with both neighbours, where the gap below is half the gap above |
 //!
 //! Zero disagreements.
 //!
@@ -57,7 +59,7 @@ typedef struct { unsigned char *base; const unsigned char *ptr; uint64_t len; } 
 #define STR_LEN_MASK 0x7fffffffffffffffULL
 
 void buri_rt_show_f64(double x, BuriStr *out);
-void buri_rt_show_f32(float x, BuriStr *out);
+void buri_rt_show_f32(double x, BuriStr *out);
 void buri_rt_argv_init(int argc, char **argv);
 void buri_rt_flush(void);
 void buri_rt_decref(unsigned char *p, void (*drop_glue)(unsigned char *));
@@ -75,12 +77,21 @@ int main(int argc, char **argv) {
     char line[64];
     while (fgets(line, sizeof line, in)) {
         uint64_t bits = 0;
-        if (sscanf(line, "%llx", (unsigned long long *)&bits) != 1) continue;
-        double x;
-        memcpy(&x, &bits, sizeof x);
+        if (sscanf(line + 1, "%llx", (unsigned long long *)&bits) != 1) continue;
         BuriStr s;
-        buri_rt_show_f64(x, &s);
-        fprintf(out, "%016llx ", (unsigned long long)bits);
+        if (line[0] == 'f') {
+            uint32_t narrow = (uint32_t)bits;
+            float x;
+            memcpy(&x, &narrow, sizeof x);
+            /* An `F32` crosses a call widened, as compiled code passes it. */
+            buri_rt_show_f32((double)x, &s);
+            fprintf(out, "f%08x ", narrow);
+        } else {
+            double x;
+            memcpy(&x, &bits, sizeof x);
+            buri_rt_show_f64(x, &s);
+            fprintf(out, "d%016llx ", (unsigned long long)bits);
+        }
         fwrite(s.ptr, 1, (size_t)(s.len & STR_LEN_MASK), out);
         fputc('\n', out);
         /* The rendering is this driver's to give back (§2 rule 2), and the
@@ -95,12 +106,12 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// `$f64`, lifted out of `backend/js/runtime.js` verbatim.
+/// `$f64` and `$f32`, lifted out of `backend/js/runtime.js` verbatim.
 ///
 /// Copied rather than imported: the runtime is emitted into a generated program
-/// and is not a module a script can `require`. The copy is three lines and is
-/// checked against the original by [`the_javascript_side_is_the_runtimes_own`],
-/// so it cannot drift into being a second opinion.
+/// and is not a module a script can `require`. The copy is checked against the
+/// original by [`the_javascript_side_is_the_runtimes_own`], so it cannot drift
+/// into being a second opinion.
 const CHECKER: &str = r#"
 const fs = require("fs");
 const buf = new ArrayBuffer(8);
@@ -114,6 +125,28 @@ function $f64(n) {
   return String(n);
 }
 
+function $f32(n) {
+  if (n === 0 || !Number.isFinite(n)) return $f64(n);
+  const a = Math.abs(n);
+  let found = Number(a.toExponential(8));
+  for (let p = 1; p < 9; p++) {
+    const s = a.toExponential(p - 1);
+    const near = Number(s);
+    if (Math.fround(near) === a) {
+      found = near;
+      break;
+    }
+    const e = s.indexOf("e");
+    const m = Number(s.slice(0, e).replace(".", "")) + (near < a ? 1 : -1);
+    const far = Number(m + "e" + (Number(s.slice(e + 1)) - (p - 1)));
+    if (Math.fround(far) === a) {
+      found = far;
+      break;
+    }
+  }
+  return $f64(n < 0 ? -found : found);
+}
+
 const lines = fs.readFileSync(process.argv[2], "utf8").split("\n");
 let checked = 0;
 let bad = 0;
@@ -122,8 +155,14 @@ for (const line of lines) {
   const at = line.indexOf(" ");
   const hex = line.slice(0, at);
   const got = line.slice(at + 1);
-  dv.setBigUint64(0, BigInt("0x" + hex));
-  const want = $f64(dv.getFloat64(0));
+  let want;
+  if (hex[0] === "f") {
+    dv.setUint32(0, Number("0x" + hex.slice(1)));
+    want = $f32(dv.getFloat32(0));
+  } else {
+    dv.setBigUint64(0, BigInt("0x" + hex.slice(1)));
+    want = $f64(dv.getFloat64(0));
+  }
   checked++;
   if (want !== got) {
     bad++;
@@ -179,6 +218,43 @@ fn supported() -> bool {
         );
     }
     true
+}
+
+/// Every `F32` bit pattern the corpus covers, in a fixed order.
+fn singles() -> Vec<u32> {
+    let mut bits: Vec<u32> = [
+        0.1f32,
+        0.2,
+        0.3,
+        1.0 / 3.0,
+        16_777_216.0,
+        16_777_217.0,
+        1e-45,
+        1e-40,
+    ]
+    .iter()
+    .chain(&[f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON, -0.0])
+    .chain(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY])
+    .map(|v| v.to_bits())
+    .collect();
+    // A power of two has a gap below it half the gap above, so its shortest
+    // spelling is found on the wide side; each with both neighbours.
+    for k in 0..=276u32 {
+        let at = if k < 23 { 1 << k } else { (k - 22) << 23 };
+        for b in [at - 1, at, at + 1] {
+            bits.push(b);
+            bits.push(b | 0x8000_0000);
+        }
+    }
+    let mut b: u32 = 0;
+    loop {
+        bits.push(b);
+        match b.checked_add(4093) {
+            Some(next) => b = next,
+            None => break,
+        }
+    }
+    bits
 }
 
 /// Every bit pattern the corpus covers, in a fixed order.
@@ -244,9 +320,8 @@ fn corpus() -> Vec<u64> {
     for p in -320i32..=308 {
         bits.push(10f64.powi(p).to_bits());
     }
-    // The whole `f32` domain, strided by a prime so the sweep is not aligned to
-    // any exponent boundary. An `F32` renders as the double it widens to, so
-    // this is the `show(F32)` corpus as well as part of the `show(F64)` one.
+    // The whole `f32` domain widened, strided by a prime so the sweep is not
+    // aligned to any exponent boundary.
     let mut b: u32 = 0;
     loop {
         bits.push(f64::from(f32::from_bits(b)).to_bits());
@@ -324,9 +399,13 @@ fn a_native_float_renders_as_javascript_renders_it() {
     crate::sweep::kept::settle(&binary);
 
     let bits = corpus();
-    let mut input = String::with_capacity(bits.len().saturating_mul(17));
+    let narrow = singles();
+    let mut input = String::with_capacity(bits.len().saturating_mul(18));
     for b in &bits {
-        input.push_str(&format!("{b:016x}\n"));
+        input.push_str(&format!("d{b:016x}\n"));
+    }
+    for b in &narrow {
+        input.push_str(&format!("f{b:08x}\n"));
     }
     let corpus_path = dir.join("corpus.txt");
     let rendered = dir.join("rendered.txt");
@@ -371,14 +450,18 @@ fn a_native_float_renders_as_javascript_renders_it() {
         .nth(1)
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    assert_eq!(count, bits.len(), "the driver did not render every value");
+    assert_eq!(
+        count,
+        bits.len() + narrow.len(),
+        "the driver did not render every value"
+    );
     eprintln!("float parity: {count} values, 0 mismatches");
     // The corpus and its rendering are about seventy megabytes together, and
     // the directory is this process's, so nothing else can be reading them.
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The copy of `$f64` this file checks against is the runtime's own.
+/// The copy of `$f64` and `$f32` this file checks against is the runtime's own.
 ///
 /// Not a formality: the whole test is worthless if the JavaScript side drifts
 /// into being a second implementation of the thing under test. Each clause is
@@ -397,6 +480,17 @@ fn the_javascript_side_is_the_runtimes_own() {
         assert!(
             CHECKER.contains(clause),
             "this file's copy no longer contains `{clause}`"
+        );
+    }
+    let start = js
+        .find("function $f32(n) {")
+        .expect("`$f32` is in the runtime");
+    let body = &js[start..];
+    let body = &body[..body.find("\n}\n").expect("`$f32` ends") + 2];
+    for clause in body.lines() {
+        assert!(
+            CHECKER.contains(clause),
+            "this file's copy of `$f32` no longer contains `{clause}`"
         );
     }
 }

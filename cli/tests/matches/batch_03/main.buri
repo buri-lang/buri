@@ -66,7 +66,7 @@ enum Signal {
 fn s0<C: Allocator + Stdout>(ctx: C, v: Option<Shape>, limit: Int): () {
     let make = fn(x: Option<Shape>) => Option.Some(x);
     let _ = match (make(v)) {
-        .Some(.None | .None) => say(ctx, "s0 a0"),
+        .Some(.None) => say(ctx, "s0 a0"),
         .Some(_) => say(ctx, "s0 a1"),
         .None => say(ctx, "s0 a2"),
     };
@@ -176,9 +176,7 @@ fn m9<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
 fn m10<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
     let make = fn(x: Entry, n: Int) => Option.Some((x, n));
     match (make(v, limit)) {
-        .Some((Entry { code: _, items: _, done: _ } | Entry { items: _, .. }, 3)) => {
-            "a0"
-        },
+        .Some((Entry { code: _, items: _, done: _ }, 3)) => "a0",
         .Some(b0) => {
             let b0n = match (b0) {
                 (Entry { code: b1, items: [b2, b3, ..b4], done: true }, 3 | 8) if sized(
@@ -204,7 +202,7 @@ fn s11<C: Allocator + Stdout>(ctx: C, v: Bool, limit: Int): () {
         .Some(b0) => {
             let b0n = match (b0) {
                 (false, b1) => "i0",
-                (true, 5 | 5) => "i1",
+                (true, 5) => "i1",
                 _ => "i2",
             };
             say(ctx, str.format(ctx, "s11 a2 ${b0n}"))
@@ -226,7 +224,7 @@ fn s12<C: Allocator + Stdout>(ctx: C, v: Int, limit: Int): () {
 fn m13<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
     match (v) {
         .Papa(.Ok([b0, ..b1]), b2) => str.format(ctx, "a0 ${b0} ${b1.length()}"),
-        .Papa(.Ok(_), .Some("ab3") | .Some("a1" | "ab3")) => "a1",
+        .Papa(.Ok(_), .Some("ab3") | .Some("a1")) => "a1",
         .Papa(b3, .None) => "a2",
         .Kilo => "a3",
         .Lima([3, 5 | 8] | [13, ..]) => "a4",
@@ -247,7 +245,7 @@ fn m13<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
             let b11n = match (b11) {
                 .Papa(.Ok([b12, ..b13]), .Some("b2" | "a1")) => "i0",
                 .Lima(b14 @ [5, 2]) => str.format(ctx, "i1 ${b14.length()}"),
-                .Papa(.Ok([_, ..] | [_, ..]), .None) | .Papa(_, .None) => "i2",
+                .Papa(.Ok([_, ..]), .None) | .Papa(_, .None) => "i2",
                 _ => "i3",
             };
             str.format(ctx, "a6 ${b11n}")

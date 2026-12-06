@@ -73,17 +73,15 @@ fn s0<C: Allocator + Stdout>(ctx: C, v: Token, limit: Int): () {
         .Some(.Some(.Romeo(_, b0))) if b0.length() > 3 => {
             say(ctx, str.format(ctx, "s0 a0 ${b0.length()}"))
         },
-        .None | .Some(.Some(.Romeo(_, _) | .Romeo(_, _))) => say(ctx, "s0 a1"),
+        .None | .Some(.Some(.Romeo(_, _))) => say(ctx, "s0 a1"),
         .Some(.None) => say(ctx, "s0 a2"),
-        .Some(.Some(.Romeo(_, _)) | .Some(.November(_, _, _) | .Lima(_))) => {
-            say(ctx, "s0 a3")
-        },
+        .Some(.Some(.November(_, _, _) | .Lima(_))) => say(ctx, "s0 a3"),
         .Some(.Some(b2)) => {
             let b2n = match (b2) {
                 .Romeo(b3, [b4, ..]) => "i0",
-                .Romeo(.Ok(-2) | .Ok(0), [-2 | 8, 0, ..] | []) | .Lima(.Ok(-2)) => "i1",
+                .Romeo(.Ok(-2) | .Ok(0), []) | .Lima(.Ok(-2)) => "i1",
                 .Romeo(.Ok(b5), _) => str.format(ctx, "i2 ${b5}"),
-                .Romeo(b7 @ .Err(0 | 13), [1 | 3, ..] | []) => "i3",
+                .Romeo(b7 @ .Err(0 | 13), []) => "i3",
                 _ => "i4",
             };
             say(ctx, str.format(ctx, "s0 a4 ${b2n}"))
@@ -94,7 +92,7 @@ fn s0<C: Allocator + Stdout>(ctx: C, v: Token, limit: Int): () {
 
 fn s1<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
     let _ = match (id(v)) {
-        Point { head: .Some([_, ..] | [_, _, ..]), inner: .Some(_) | .Some(5 | 1), items: [1, 3 | 2, 5] } | Point { head: _, .. } => {
+        Point { head: .Some([_, ..]), inner: .Some(_), items: [1, 3 | 2, 5] } | Point { head: _, .. } => {
             say(ctx, "s1 a0")
         },
     };
@@ -103,7 +101,7 @@ fn s1<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
 
 fn s2<C: Allocator + Stdout>(ctx: C, v: Bool, limit: Int): () {
     let _ = match (some(v)) {
-        .Some(false | false) | .Some(true | true) => say(ctx, "s2 a0"),
+        .Some(false) | .Some(true) => say(ctx, "s2 a0"),
         .None => say(ctx, "s2 a1"),
     };
     ()
@@ -135,7 +133,7 @@ fn m5<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
         .Tango { inner: b3, inner2: b4, parts: b5 } if b3.isOk() => {
             str.format(ctx, "a3 ${b5.length()}")
         },
-        .Tango { inner: .Ok(0) | .Ok(-2 | 2), inner2: b6, parts: _ } => "a4",
+        .Tango { inner: .Ok(-2 | 2), inner2: b6, parts: _ } => "a4",
         b7 => "a5",
     };
     let kept = some(v).isSome();
@@ -203,7 +201,7 @@ fn s11<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
         Entry { parts: b1, body: .Some("e5" | ""), held: b2 } => {
             say(ctx, str.format(ctx, "s11 a1 ${b1.length()}"))
         },
-        Entry { body: .Some("b2" | "b2"), held: .Ok(1), .. } | Entry { parts: [0, ..] | [2, 0, 3], body: .None, held: .Ok(0) } => {
+        Entry { body: .Some("b2"), held: .Ok(1), .. } | Entry { parts: [0, ..] | [2, 0, 3], body: .None, held: .Ok(0) } => {
             say(ctx, "s11 a2")
         },
         Entry { parts: [0, 13], body: .None, held: _ } => say(ctx, "s11 a3"),
@@ -238,7 +236,7 @@ fn s13<C: Allocator + Stdout>(ctx: C, v: Signal, limit: Int): () {
         .Ok(.Juliet(.Ok(b2), .Ok(b3))) => {
             say(ctx, str.format(ctx, "s13 a1 ${b2} ${b3}"))
         },
-        .Ok(.Juliet(b4, .Err(_) | .Err(_))) if b4.isOk() => {
+        .Ok(.Juliet(b4, .Err(_))) if b4.isOk() => {
             let b4n = match (b4) {
                 .Ok(1) => "i0",
                 .Ok(b5) => str.format(ctx, "i1 ${b5}"),

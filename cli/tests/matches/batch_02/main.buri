@@ -139,7 +139,7 @@ fn m7<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
             let b2n = match (b2) {
                 .Ok(3 | 13) => "i0",
                 .Err(3) => "i1",
-                .Ok(3 | 0) => "i2",
+                .Ok(0) => "i2",
                 .Ok(b3) => str.format(ctx, "i3 ${b3}"),
                 .Err(_) => "i4",
             };
@@ -156,9 +156,7 @@ fn m7<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
                 .Lima(b19, .Ok("ab3"), _) => "i2",
                 .Lima(_, _, ("cd4", "")) => "i3",
                 .Hotel { rank: 0 | 3, count: 5, held: .Ok(2 | 13) } => "i4",
-                .Lima(("b2", true | true), b20, ("cd4", "b2" | "") | ("ab3", "" | "b2")) => {
-                    "i5"
-                },
+                .Lima(("b2", true), b20, ("cd4", "b2") | ("ab3", "" | "b2")) => "i5",
                 .Lima(_, b21, b22) => "i6",
                 .Hotel { .. } => "i7",
                 .Kilo(_, _, b23) => str.format(ctx, "i8 ${b23}"),
@@ -175,10 +173,10 @@ fn m7<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
 fn m8<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
     let held = (limit, v);
     match (held.1) {
-        .Sierra(b0, .Some("cd4" | "ab3") | .Some("e5" | "cd4"), b1) => {
+        .Sierra(b0, .Some("cd4" | "ab3") | .Some("e5"), b1) => {
             str.format(ctx, "a0 ${b0.length()}")
         },
-        .Sierra([1 | 1, ..], b4, .Ok(b5)) => str.format(ctx, "a1 ${b5}"),
+        .Sierra([1, ..], b4, .Ok(b5)) => str.format(ctx, "a1 ${b5}"),
         .Golf => "a2",
         .Sierra(_, b7, _) => {
             let b7n = match (b7) {
@@ -221,7 +219,7 @@ fn s11<C: Allocator + Stdout>(ctx: C, v: Shape, limit: Int): () {
     let _ = match (v) {
         .Golf => say(ctx, "s11 a0"),
         .Quebec { code: 0 } => say(ctx, "s11 a1"),
-        .Quebec { code: 8 } | .November { held: (5, 3 | 5, _) | (3 | 3, 0 | 1, 1 | 0), head: .Some(_), .. } => {
+        .Quebec { code: 8 } | .November { held: (5, 3 | 5, _) | (3, 0 | 1, 1 | 0), head: .Some(_), .. } => {
             say(ctx, "s11 a2")
         },
         .Sierra(_, _, _) => say(ctx, "s11 a3"),
@@ -240,7 +238,7 @@ fn s12<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
             || b2.length() < 1 => {
             say(ctx, str.format(ctx, "s12 a1 ${b2} ${b3} ${b4.length()} ${b5}"))
         },
-        Entry { head: _, items: [_, 8, ..b6], open: true | true } => say(ctx, "s12 a2"),
+        Entry { head: _, items: [_, 8, ..b6], open: true } => say(ctx, "s12 a2"),
         Entry { items: [], .. } => say(ctx, "s12 a3"),
         Entry { items: [b8, ..b7], .. } => {
             say(ctx, str.format(ctx, "s12 a4 ${b8} ${b7.length()}"))

@@ -82,7 +82,7 @@ fn s2<C: Allocator + Stdout>(ctx: C, v: Signal, limit: Int): () {
     let make = fn(x: Signal, n: Int) => (n, x);
     let _ = match (make(v, limit)) {
         (0 | 3, .Hotel) => say(ctx, "s2 a0"),
-        (5, .Delta(true, [_, ..] | [_, _, _])) | (3, .India { head: Point { tags: _, body: _, code: _ }, inner: (_, _, _) }) => {
+        (5, .Delta(true, [_, ..])) | (3, .India { head: Point { tags: _, body: _, code: _ }, inner: (_, _, _) }) => {
             say(ctx, "s2 a1")
         },
         (0, b0) => say(ctx, "s2 a2"),

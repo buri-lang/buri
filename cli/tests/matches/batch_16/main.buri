@@ -63,7 +63,7 @@ enum Signal {
 
 fn m0<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
     match (id(v)) {
-        .Echo(("" | "", 1 | -2, [_, _, ..]) | ("e5", 3 | 0, [_, _, _])) => "a0",
+        .Echo(("", 1 | -2, [_, _, ..]) | ("e5", 3 | 0, [_, _, _])) => "a0",
         .Echo(_) => "a1",
         _ => "a2",
     }
@@ -184,7 +184,7 @@ fn m11<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
             let b1n = match (b1) {
                 .Err(3 | -2) => "i0",
                 .Err(b2) if b2 <= 3 && b2 < 3 => str.format(ctx, "i1 ${b2}"),
-                .Err(3 | 5) => "i2",
+                .Err(5) => "i2",
                 b3 => "i3",
             };
             str.format(ctx, "a3 ${b1n}")
@@ -195,7 +195,7 @@ fn m11<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
 fn s12<C: Allocator + Stdout>(ctx: C, v: Shape, limit: Int): () {
     let _ = match (v) {
         .Delta(.Err(2), .Some(_), _) => say(ctx, "s12 a0"),
-        .Delta(.Err(1 | 1) | .Ok(_), .None, _) => say(ctx, "s12 a1"),
+        .Delta(.Err(1) | .Ok(_), .None, _) => say(ctx, "s12 a1"),
         b0 => say(ctx, "s12 a2"),
     };
     ()
@@ -221,7 +221,7 @@ fn m14<C: Allocator>(ctx: C, v: Option<Bool>, limit: Int): Str {
     let held = (limit, v);
     let answer = match (held.1) {
         .Some(false) => "a0",
-        .Some(true | true) => "a1",
+        .Some(true) => "a1",
         .None => "a2",
     };
     str.format(ctx, "<${answer}>")
@@ -239,7 +239,7 @@ fn s15<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
         Entry { parts: ["", ..], name: _, held: (3 | 1, "e5" | "") | (1, "cd4") } => {
             say(ctx, "s15 a2")
         },
-        Entry { parts: ["", b0], name: b1, held: (_, "a1" | "a1") | (3, "") } => {
+        Entry { parts: ["", b0], name: b1, held: (_, "a1") } => {
             say(ctx, str.format(ctx, "s15 a3 ${b1}"))
         },
         b2 => say(ctx, "s15 a4"),

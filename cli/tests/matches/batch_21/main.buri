@@ -66,12 +66,12 @@ enum Signal {
 fn m0<C: Allocator>(ctx: C, v: [Str], limit: Int): Str {
     let make = fn(x: [Str], n: Int) => Option.Some((x, n));
     let answer = match (make(v, limit)) {
-        .Some((_, 2 | 2)) => "a0",
+        .Some((_, 2)) => "a0",
         .Some(([], b0)) => str.format(ctx, "a1 ${b0}"),
         .Some(([b1, ..], 13)) => "a2",
-        .Some(([_, ..], 2) | ([_, _, _], 1 | 5)) => "a3",
+        .Some(([_, _, _], 1 | 5)) => "a3",
         .Some((b2, 4)) => str.format(ctx, "a4 ${b2.length()}"),
-        .Some(([_, _, ..], 4 | 0) | ([_, _, ..] | [], _)) => "a5",
+        .Some(([_, _, ..], 0) | ([_, _, ..], _)) => "a5",
         .Some((_, b3)) if b3 >= 4 => str.format(ctx, "a6 ${b3}"),
         .None => "a7",
         _ => "a8",
@@ -96,7 +96,7 @@ fn s2<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
     let held = (limit, v);
     let _ = match (held.1) {
         Entry { held: .None, parts: b0, .. } => say(ctx, "s2 a0"),
-        Entry { held: .None | .Some(true), parts: [1, ..] | [8, 3 | 3, ..], body: .Err(b1) } if b1
+        Entry { held: .Some(true), parts: [1, ..] | [8, 3, ..], body: .Err(b1) } if b1
             <= 0 => { say(ctx, "s2 a1") },
         Entry { held: b8, parts: b9 @ [], body: _ } => say(ctx, "s2 a2"),
         Entry { parts: [_, ..b10], .. } => {
@@ -168,8 +168,7 @@ fn m8<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
     let make = fn(x: Entry, n: Int) => Option.Some((x, n));
     let answer = match (make(v, limit)) {
         .Some((b0, 2)) => "a0",
-        .Some((Entry { parts: _, .. } | Entry { held: _, parts: _, body: _, .. }, b1)) if b1
-            < 3 => { str.format(ctx, "a1 ${b1}") },
+        .Some((Entry { parts: _, .. }, b1)) if b1 < 3 => str.format(ctx, "a1 ${b1}"),
         .Some(_) => "a2",
         .None => "a3",
     };
@@ -201,7 +200,7 @@ fn m10<C: Allocator>(ctx: C, v: Option<Option<Str>>, limit: Int): Str {
 fn m11<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
     let make = fn(x: Entry, n: Int) => (n, x);
     match (make(v, limit)) {
-        (3, Entry { held: .Some(_) | .Some(_), parts: _, body: .Ok(_) } | Entry { held: .Some(_), parts: [], body: .Err(_) | .Ok(_) }) => {
+        (3, Entry { held: .Some(_), parts: _, body: .Ok(_) } | Entry { held: .Some(_), parts: [], body: .Err(_) }) => {
             "a0"
         },
         (_, Entry { held: .Some(b0), parts: b1, body: .Ok(b2) }) => {
@@ -215,13 +214,13 @@ fn s12<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
     let _ = match (some(v)) {
         .Some(b0) => {
             let b0n = match (b0) {
-                Entry { held: .None | .Some(false | false), parts: [8, ..], body: b1 } if !b1.isOk() => {
+                Entry { held: .None | .Some(false), parts: [8, ..], body: b1 } if !b1.isOk() => {
                     "i0"
                 },
                 Entry { held: .Some(false), parts: [_, 8], body: .Err(1) } => "i1",
                 Entry { held: _, parts: [8], body: .Err(b2) } if b2 <= 1 => "i2",
                 Entry { held: .Some(true), parts: [13, _] | [3, ..], .. } => "i3",
-                Entry { held: .Some(false | false), parts: [_, 8] | [0], body: .Err(1), .. } | Entry { held: .Some(false) | .Some(true), parts: _, body: .Err(2) } => {
+                Entry { held: .Some(false), parts: [0], body: .Err(1), .. } | Entry { held: .Some(false) | .Some(true), parts: _, body: .Err(2) } => {
                     "i4"
                 },
                 Entry { parts: [], .. } => "i5",
@@ -250,7 +249,7 @@ fn s13<C: Allocator + Stdout>(ctx: C, v: Int, limit: Int): () {
 fn s14<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
     let held = (limit, v);
     let _ = match (held.1) {
-        Entry { held: .Some(false | false), parts: [1, _], body: .Err(0) } | Entry { held: .None, parts: [_], body: _, .. } => {
+        Entry { held: .Some(false), parts: [1, _], body: .Err(0) } | Entry { held: .None, parts: [_], body: _, .. } => {
             say(ctx, "s14 a0")
         },
         Entry { held: b0 @ .Some(true), parts: [0, ..b1], body: .Err(5) } => {

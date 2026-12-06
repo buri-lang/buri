@@ -27,6 +27,5 @@ fn greeting(h: Hello): Str {
 The usual cause is a pattern in the wrong place, and dead text in an arm reads
 as handled. An arm with no live alternative is an `unreachable-arm` instead.
 
-Only the arm's top-level `|` alternatives are reported. An alternation nested in
-a constructor, as in `.Some(true | false)`, counts toward coverage but isn't
-reported branch by branch.
+An alternation nested in a constructor is checked the same way. After
+`.Some(true) => 1`, the `true` in `.Some(true | false) => 2` is unreachable.

@@ -64,7 +64,7 @@ enum Signal {
 fn m0<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
     let answer = match (v) {
         Point { flag: _, parts: [_, ..] } => "a0",
-        Point { flag: false, parts: [0 | 3, 13, 0 | 2, ..] | [] } => "a1",
+        Point { flag: false, parts: [] } => "a1",
         Point { flag: _, .. } => "a2",
     };
     str.format(ctx, "<${answer}>")
@@ -80,11 +80,9 @@ fn m1<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
             };
             str.format(ctx, "a0 ${b0n} ${b0.length()}")
         },
-        Point { flag: false | false, .. } => "a1",
+        Point { flag: false, .. } => "a1",
         Point { parts: [3, ..], .. } => "a2",
-        Point { flag: true | false, parts: [2, ..b3] } => {
-            str.format(ctx, "a3 ${b3.length()}")
-        },
+        Point { flag: true, parts: [2, ..b3] } => str.format(ctx, "a3 ${b3.length()}"),
         Point { flag: b4, parts: [0, 13, ..b5] } => "a4",
         _ => "a5",
     }
@@ -105,7 +103,7 @@ fn m3<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
     match (v) {
         .Romeo { inner: ("cd4", _, _), inner2: _ } => "a0",
         .Romeo { inner: _, inner2: b1 @ .Some(b0) } => "a1",
-        .Romeo { inner: _, inner2: .None | .None } => "a2",
+        .Romeo { inner: _, inner2: .None } => "a2",
         .India(_, _) => "a3",
         .Golf(_) => "a4",
         .Quebec => "a5",
@@ -117,7 +115,7 @@ fn s4<C: Allocator + Stdout>(ctx: C, v: (Int, Bool, Bool), limit: Int): () {
     let _ = match (make(v, limit)) {
         (3 | -2, (8 | 3, _, _)) => say(ctx, "s4 a0"),
         (3, b0) => say(ctx, "s4 a1"),
-        (4, (b1, true | true, false)) => say(ctx, "s4 a2"),
+        (4, (b1, true, false)) => say(ctx, "s4 a2"),
         _ => say(ctx, "s4 a3"),
     };
     ()
@@ -168,7 +166,7 @@ fn m9<C: Allocator>(ctx: C, v: Int, limit: Int): Str {
         .Some(1) => "a1",
         .Some(-2) => "a2",
         .Some(0) => "a3",
-        .Some(-2 | 5) => "a4",
+        .Some(5) => "a4",
         .Some(b0) => str.format(ctx, "a5 ${b0}"),
     };
     str.format(ctx, "<${answer}>")
@@ -178,7 +176,7 @@ fn m10<C: Allocator>(ctx: C, v: Result<Signal, Option<Bool>>, limit: Int): Str {
     match (some(v)) {
         .None => "a0",
         .Some(.Ok(.Golf(b0))) => "a1",
-        .Some(.Ok(.Golf(_)) | .Err(.Some(_))) => "a2",
+        .Some(.Err(.Some(_))) => "a2",
         .Some(b1) => {
             let b1n = match (b1) {
                 .Ok(b2) => "i0",

@@ -126,14 +126,14 @@ fn m6<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
     match (held.1) {
         .India("a1") => "a0",
         .India(_) => "a1",
-        .Oscar([_, 5 | 3, 3] | [0 | 3, _, 8 | 8, ..]) => "a2",
+        .Oscar([_, 5 | 3, 3] | [0 | 3, _, 8, ..]) => "a2",
         .Oscar(_) => "a3",
     }
 }
 
 fn m7<C: Allocator>(ctx: C, v: (Int, (Int, Str, Int), Option<Int>), limit: Int): Str {
     let answer = match (v) {
-        (2, (3 | 3, "a1", 0), b0) if b0.isSome() || b0.isSome() => {
+        (2, (3, "a1", 0), b0) if b0.isSome() || b0.isSome() => {
             let b0n = match (b0) {
                 .Some(5) => "i0",
                 .Some(-2) => "i1",
@@ -148,7 +148,7 @@ fn m7<C: Allocator>(ctx: C, v: (Int, (Int, Str, Int), Option<Int>), limit: Int):
             "a1"
         },
         (2 | 3, _, _) | (13 | 5, (3 | 1, "e5", _), _) => "a2",
-        (0, b5 @ (3, "e5", _), .Some(5 | 5)) => "a3",
+        (0, b5 @ (3, "e5", _), .Some(5)) => "a3",
         (b6, b7, _) => str.format(ctx, "a4 ${b6}"),
     };
     str.format(ctx, "<${answer}>")
@@ -165,7 +165,7 @@ fn s8<C: Allocator + Stdout>(ctx: C, v: Option<[Str]>, limit: Int): () {
 
 fn m9<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
     match (v) {
-        Point { held: ("", "e5", b0), held2: .Oscar([_, ..]) | .India("a1" | "a1"), size: 5 } if b0
+        Point { held: ("", "e5", b0), held2: .Oscar([_, ..]) | .India("a1"), size: 5 } if b0
             <= 0
             && b0 >= 0 => { "a0" },
         Point { held: ("", "", 1), held2: b1, size: _ } => {
@@ -175,7 +175,7 @@ fn m9<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
             };
             str.format(ctx, "a1 ${b1n}")
         },
-        Point { held: (b6, "" | "", 1), held2: b7, size: b8 } => {
+        Point { held: (b6, "", 1), held2: b7, size: b8 } => {
             let b7n = match (b7) {
                 .Oscar([0, 3, b9]) if b9 < 0 && b9 <= 0 => "i0",
                 .India("b2") => "i1",
@@ -191,7 +191,7 @@ fn m9<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
 fn m10<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
     let answer = match (v) {
         .India("ab3") => "a0",
-        .Oscar([8 | 8, ..]) | .Oscar(_) => "a1",
+        .Oscar([8, ..]) | .Oscar(_) => "a1",
         _ => "a2",
     };
     str.format(ctx, "<${answer}>")

@@ -60,7 +60,7 @@ enum Signal {
 
 fn s0<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
     let _ = match (v) {
-        Entry { body: .Oscar { parts: [_, ..] | [_, _, _] } } => say(ctx, "s0 a0"),
+        Entry { body: .Oscar { parts: [_, ..] } } => say(ctx, "s0 a0"),
         Entry { body: .Oscar { .. } | .Delta(1 | 3, .Err(_) | .Ok(_)) } => {
             say(ctx, "s0 a1")
         },
@@ -71,7 +71,7 @@ fn s0<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
 
 fn s1<C: Allocator + Stdout>(ctx: C, v: Signal, limit: Int): () {
     let _ = match (id(v)) {
-        .Golf(.Delta(-2 | 2, .Err(_) | .Err(_)), .Delta(2 | 3, .Ok(_))) | .India("cd4" | "b2", _) => {
+        .Golf(.Delta(-2 | 2, .Err(_)), .Delta(2 | 3, .Ok(_))) | .India("cd4" | "b2", _) => {
             say(ctx, "s1 a0")
         },
         .India(_, [b0, ..]) => say(ctx, str.format(ctx, "s1 a1 ${b0}")),
@@ -101,10 +101,10 @@ fn s2<C: Allocator + Stdout>(ctx: C, v: Token, limit: Int): () {
             };
             say(ctx, str.format(ctx, "s2 a1 ${b4n} ${b2} ${b5.length()}"))
         },
-        .Some(.Mike(0, (_, _, _) | (_, _, _), .Delta(_, _)) | .Mike(1, (_, _, _) | (_, _, _), _)) => {
+        .Some(.Mike(0, (_, _, _), .Delta(_, _)) | .Mike(1, (_, _, _), _)) => {
             say(ctx, "s2 a2")
         },
-        .Some(.Mike(13 | 5, (_, _, _), .Delta(_, _)) | .Mike(0, _, .Oscar { parts: _ } | .Oscar { parts: _ })) | .Some(.Kilo((_, _), _, [] | [_, _, ..]) | .Papa(_, _)) => {
+        .Some(.Mike(13 | 5, (_, _, _), .Delta(_, _)) | .Mike(0, _, .Oscar { parts: _ })) | .Some(.Kilo((_, _), _, [] | [_, _, ..]) | .Papa(_, _)) => {
             say(ctx, "s2 a3")
         },
         _ => say(ctx, "s2 a4"),
@@ -179,16 +179,14 @@ fn m8<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
             };
             str.format(ctx, "a1 ${b4n}")
         },
-        .Papa(.Err(true) | .Ok(3), (false | true, "b2" | "", [_, ..] | [])) | .Papa(.Ok(1 | 2), (true, "e5" | "e5", [])) => {
+        .Papa(.Ok(3), (false | true, "b2" | "", [_, ..] | [])) | .Papa(.Ok(1 | 2), (true, "e5", [])) => {
             "a2"
         },
         .Kilo(b18, b19, b20) => str.format(ctx, "a3 ${b19.length()} ${b20.length()}"),
         .Mike(_, _, _) => "a4",
         .Papa(_, b21) => {
             let b21n = match (b21) {
-                (b22, "cd4" | "cd4", [_, _]) if b22 && !b22 => {
-                    str.format(ctx, "i0 ${b22}")
-                },
+                (b22, "cd4", [_, _]) if b22 && !b22 => str.format(ctx, "i0 ${b22}"),
                 (false, "cd4", [13, ..]) => "i1",
                 _ => "i2",
             };
@@ -230,9 +228,7 @@ fn s12<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
             say(ctx, "s12 a0")
         },
         Point { head: b2, held: b3 @ (_, true), inner: b4 } => say(ctx, "s12 a1"),
-        Point { head: .Delta(2, .Ok(_) | .Ok(_)) | .Oscar { parts: [] | [_, _, _, ..] }, held: _, .. } => {
-            say(ctx, "s12 a2")
-        },
+        Point { head: .Delta(2, .Ok(_)), held: _, .. } => say(ctx, "s12 a2"),
         Point { head: _, held: b8, inner: (b9, _) } => say(ctx, "s12 a3"),
     };
     ()

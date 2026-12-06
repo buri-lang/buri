@@ -233,6 +233,16 @@ impl<'p> Rows<'p> {
 }
 
 fn lower(p: &Pattern) -> Pat {
+    lower_picking(p, &[])
+}
+
+/// An alternation nested in a pattern, and which of its alternatives to take.
+type Pick<'a> = (&'a Pattern, usize);
+
+/// `p` lowered with each alternation `picks` names narrowed to the one
+/// alternative it names, so that alternative can be asked about on its own.
+fn lower_picking(p: &Pattern, picks: &[Pick<'_>]) -> Pat {
+    let lower = |p: &Pattern| lower_picking(p, picks);
     match &p.kind {
         PatKind::Wild | PatKind::Error => Pat::Wild,
         // A binding matches everything its sub-pattern does.
@@ -263,7 +273,7 @@ fn lower(p: &Pattern) -> Pat {
                 .max()
                 .unwrap_or(0);
             let _ = con;
-            Pat::Ctor(Ctor::Single, by_index(fields, n.max(fields.len())))
+            Pat::Ctor(Ctor::Single, by_index(fields, n.max(fields.len()), picks))
         }
         PatKind::Variant {
             con,
@@ -275,7 +285,10 @@ fn lower(p: &Pattern) -> Pat {
                 .map(|f| f.index.index().saturating_add(1))
                 .max()
                 .unwrap_or(0);
-            Pat::Ctor(Ctor::Variant(*con, *variant), by_index(fields, total))
+            Pat::Ctor(
+                Ctor::Variant(*con, *variant),
+                by_index(fields, total, picks),
+            )
         }
         PatKind::Array { elems, rest, .. } => {
             let subs: Vec<Pat> = elems.iter().map(lower).collect();
@@ -286,19 +299,22 @@ fn lower(p: &Pattern) -> Pat {
             };
             Pat::Ctor(ctor, subs)
         }
-        PatKind::Or(alts) => Pat::Or(alts.iter().map(lower).collect()),
+        PatKind::Or(alts) => match picks.iter().find(|(at, _)| std::ptr::eq(*at, p)) {
+            Some(&(_, i)) => lower(&alts[i]),
+            None => Pat::Or(alts.iter().map(lower).collect()),
+        },
     }
 }
 
 /// The first `total` fields in declaration order, each the pattern written
 /// for it — the last one, where a field is written twice — or a wildcard.
-fn by_index(fields: &[typed::FieldPat], total: usize) -> Vec<Pat> {
+fn by_index(fields: &[typed::FieldPat], total: usize, picks: &[Pick<'_>]) -> Vec<Pat> {
     (0..total)
         .map(|i| {
             fields
                 .iter()
                 .rfind(|f| f.index.index() == i)
-                .map_or(Pat::Wild, |f| lower(&f.pattern))
+                .map_or(Pat::Wild, |f| lower_picking(&f.pattern, picks))
         })
         .collect()
 }
@@ -853,6 +869,55 @@ impl<'a> Ctx<'a> {
         let p = earlier.partition_point(|&(row, _)| live(row.saturating_add(1)));
         Some(earlier.get(p).copied().unwrap_or((earlier.len(), last)))
     }
+
+    /// Each alternative of an alternation nested in `top`, at any depth, that
+    /// no value reaches, with what covers it: the rows of `cover`, or an
+    /// earlier alternative of the same alternation. The question is `top` with
+    /// the alternation narrowed to one alternative, so in
+    /// `[_, ..] => a, [1 | 2] | [] => b` the `[1 | 2]` is dead. Only a live
+    /// alternative is looked inside: one mistake is one error.
+    fn nested_dead<'t>(
+        &self,
+        cover: &Covering<'_>,
+        top: &'t Pattern,
+        node: &'t Pattern,
+        picks: &mut Vec<Pick<'t>>,
+        types: &[Ty],
+        dead: &mut Vec<(Span, (usize, Span))>,
+    ) {
+        let PatKind::Or(alts) = &node.kind else {
+            for sub in sub_patterns(node) {
+                self.nested_dead(cover, top, sub, picks, types, dead);
+            }
+            return;
+        };
+        let rows: Vec<Vec<Pat>> = (0..alts.len())
+            .map(|i| {
+                picks.push((node, i));
+                let mut out = Vec::new();
+                expand(
+                    expand_lengths(lower_picking(top, picks), self.limit),
+                    &mut out,
+                );
+                picks.pop();
+                out
+            })
+            .collect();
+        let mut sib = cover.copy();
+        for (i, (alt, owned)) in alts.iter().zip(&rows).enumerate() {
+            match self.covered_by(&sib, owned, types) {
+                Some(culprit) => dead.push((alt.span, culprit)),
+                None => {
+                    picks.push((node, i));
+                    self.nested_dead(&sib, top, alt, picks, types, dead);
+                    picks.pop();
+                }
+            }
+            for r in owned {
+                sib.push(r, alt.span);
+            }
+        }
+    }
 }
 
 /// The rows the reachability loop has seen, each with the span of the
@@ -871,7 +936,10 @@ impl<'p> Covering<'p> {
     }
 
     /// The same rows, for an arm whose own rows must not outlast it.
-    fn copy(&self) -> Covering<'p> {
+    fn copy<'q>(&self) -> Covering<'q>
+    where
+        'p: 'q,
+    {
         Covering {
             matrix: Matrix::new(self.matrix.rows.clone()),
             origin: self.origin.clone(),
@@ -894,15 +962,30 @@ impl<'p> Covering<'p> {
 ///
 /// An alternation *inside a constructor* — `.Some(a | b)` — is not an
 /// alternative of the arm. It stays where it is, counting toward coverage
-/// where `specialize` distributes it, and is not reported branch by branch.
-fn alternatives_of(p: &Pattern, out: &mut Vec<(Span, Pat)>) {
+/// where `specialize` distributes it, and [`Ctx::nested_dead`] asks about each
+/// of its alternatives once the arm's own alternative is known to be live.
+fn alternatives_of<'a>(p: &'a Pattern, out: &mut Vec<&'a Pattern>) {
     match &p.kind {
         PatKind::Or(alts) => {
             for a in alts {
                 alternatives_of(a, out);
             }
         }
-        _ => out.push((p.span, lower(p))),
+        _ => out.push(p),
+    }
+}
+
+/// The patterns directly inside `p`.
+fn sub_patterns(p: &Pattern) -> Vec<&Pattern> {
+    match &p.kind {
+        PatKind::Bind { sub, .. } => sub.iter().map(|s| &**s).collect(),
+        PatKind::Tuple(ps) => ps.iter().collect(),
+        PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => {
+            fields.iter().map(|f| &f.pattern).collect()
+        }
+        PatKind::Array { elems, .. } => elems.iter().collect(),
+        PatKind::Or(alts) => alts.iter().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -1106,13 +1189,17 @@ pub fn check(inf: &mut Infer<'_, '_>, scrutinee: &Ty, arms: &[typed::Arm], span:
     if scrutinee.has_error() || plainly_covered(&inf.c.tables, scrutinee, arms) {
         return;
     }
-    let alternatives: Vec<Vec<(Span, Pat)>> = arms
+    let typed_alternatives: Vec<Vec<&Pattern>> = arms
         .iter()
         .map(|a| {
             let mut out = Vec::new();
             alternatives_of(&a.pattern, &mut out);
             out
         })
+        .collect();
+    let alternatives: Vec<Vec<(Span, Pat)>> = typed_alternatives
+        .iter()
+        .map(|alts| alts.iter().map(|p| (p.span, lower(p))).collect())
         .collect();
     let limit = alternatives
         .iter()
@@ -1154,7 +1241,7 @@ pub fn check(inf: &mut Infer<'_, '_>, scrutinee: &Ty, arms: &[typed::Arm], span:
         origin: Vec::new(),
     };
     let mut reported = Vec::new();
-    for (arm, alts) in arms.iter().zip(&alternatives) {
+    for ((arm, alts), typed_alts) in arms.iter().zip(&alternatives).zip(&typed_alternatives) {
         let base = covering.origin.len();
         let mut alive = false;
         let mut dead: Vec<(Span, (usize, Span))> = Vec::new();
@@ -1164,10 +1251,15 @@ pub fn check(inf: &mut Infer<'_, '_>, scrutinee: &Ty, arms: &[typed::Arm], span:
         // alternative has no later one, so it adds nothing and is not copied.
         let hold = arm.guard.is_none() || alts.len() > 1;
         let mut held = (arm.guard.is_some() && hold).then(|| covering.copy());
-        for (at, owned) in alts {
+        for ((at, owned), typed) in alts.iter().zip(typed_alts) {
             let cover = held.as_mut().unwrap_or(&mut covering);
             match ctx.covered_by(cover, owned, &types) {
-                None => alive = true,
+                None => {
+                    alive = true;
+                    if !recovered {
+                        ctx.nested_dead(cover, typed, typed, &mut Vec::new(), &types, &mut dead);
+                    }
+                }
                 Some(culprit) => dead.push((*at, culprit)),
             }
             // Even a dead alternative goes in — it adds no coverage, and

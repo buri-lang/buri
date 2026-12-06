@@ -108,7 +108,7 @@ fn s4<C: Allocator + Stdout>(ctx: C, v: Shape, limit: Int): () {
     let _ = match (make(v, limit)) {
         (3, _) => say(ctx, "s4 a0"),
         (5, b0) => say(ctx, "s4 a1"),
-        (8, .Uniform(_, true)) | (1, .Quebec { head: (_, _, _) } | .Uniform([_] | [_, ..], true | true)) => {
+        (8, .Uniform(_, true)) | (1, .Quebec { head: (_, _, _) } | .Uniform([_] | [_, ..], true)) => {
             say(ctx, "s4 a2")
         },
         _ => say(ctx, "s4 a3"),

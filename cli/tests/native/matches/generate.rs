@@ -1176,6 +1176,57 @@ fn longest(rows: &[Vec<Np>], head: &Np) -> usize {
     most
 }
 
+/// The patterns directly inside `p`.
+fn subs_mut(p: &mut Pat) -> Vec<&mut Pat> {
+    match p {
+        Pat::Tuple(ps) | Pat::List(ps, _) | Pat::Or(ps) => ps.iter_mut().collect(),
+        Pat::Struct(_, fields, _) | Pat::Variant(_, _, VPat::Record(fields, _)) => {
+            fields.iter_mut().map(|(_, q)| q).collect()
+        }
+        Pat::Variant(_, _, VPat::Tuple(ps)) => ps.iter_mut().collect(),
+        Pat::Some(q) | Pat::Ok(q) | Pat::Err(q) | Pat::At(_, q) => vec![&mut **q],
+        _ => Vec::new(),
+    }
+}
+
+/// The pattern at `path` inside `p`, each step an index into [`subs_mut`].
+fn at_mut<'p>(p: &'p mut Pat, path: &[usize]) -> &'p mut Pat {
+    path.iter().fold(p, |p, &i| subs_mut(p).swap_remove(i))
+}
+
+/// Drops each alternation nested in `whole` down to the alternatives a value
+/// can reach past `seen` and the alternatives before it, as the compiler
+/// refuses the rest. The pattern at `path` is the one being looked at.
+fn prune_nested(w: &World, ty: &Ty, seen: &[Vec<Np>], whole: &mut Pat, path: &mut Vec<usize>) {
+    let node = at_mut(whole, path);
+    let Pat::Or(alts) = node else {
+        for i in 0..subs_mut(node).len() {
+            path.push(i);
+            prune_nested(w, ty, seen, whole, path);
+            path.pop();
+        }
+        return;
+    };
+    let alts = std::mem::take(alts);
+    let first = alts[0].clone();
+    let mut sib = seen.to_vec();
+    let mut kept = Vec::new();
+    for alt in alts {
+        *at_mut(whole, path) = alt;
+        let n = norm(w, whole, ty);
+        if useful(w, &sib, std::slice::from_ref(&n), std::slice::from_ref(ty)) {
+            prune_nested(w, ty, &sib, whole, path);
+            kept.push(at_mut(whole, path).clone());
+            sib.push(vec![n]);
+        }
+    }
+    *at_mut(whole, path) = match kept.len() {
+        0 => first,
+        1 => kept.pop().unwrap(),
+        _ => Pat::Or(kept),
+    };
+}
+
 fn useful(w: &World, rows: &[Vec<Np>], v: &[Np], tys: &[Ty]) -> bool {
     if v.is_empty() {
         return rows.is_empty();
@@ -1671,15 +1722,19 @@ fn draw_match(
     let mut m = Match { arms: Vec::new() };
     let mut rows: Vec<Vec<Np>> = Vec::new();
     for mut a in arms {
-        // An or-pattern keeps only the alternatives something can reach.
+        // An or-pattern keeps only the alternatives something can reach, at
+        // its top and nested alike.
+        let top = matches!(a.pat, Pat::Or(_));
         if let Pat::Or(alts) = &a.pat {
             let mut kept: Vec<Pat> = Vec::new();
             let mut seen = rows.clone();
             for alt in alts {
                 let n = norm(w, alt, ty);
                 if useful(w, &seen, std::slice::from_ref(&n), std::slice::from_ref(ty)) {
+                    let mut alt = alt.clone();
+                    prune_nested(w, ty, &seen, &mut alt, &mut Vec::new());
                     seen.push(vec![n]);
-                    kept.push(alt.clone());
+                    kept.push(alt);
                 }
             }
             a.pat = match kept.len() {
@@ -1691,6 +1746,9 @@ fn draw_match(
         let n = norm(w, &a.pat, ty);
         if !useful(w, &rows, std::slice::from_ref(&n), std::slice::from_ref(ty)) {
             continue;
+        }
+        if !top {
+            prune_nested(w, ty, &rows, &mut a.pat, &mut Vec::new());
         }
         if a.guard.is_none() {
             rows.push(vec![n]);

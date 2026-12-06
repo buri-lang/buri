@@ -1,0 +1,21 @@
+error: this alternative is unreachable [unreachable-alternative]
+ --> cmd/nested_alternative_covered_by_its_sibling/main.buri:8:19
+  |
+8 |     .Some(1 | 2 | 1) => 1,
+  |                   ^
+  |
+ --> cmd/nested_alternative_covered_by_its_sibling/main.buri:8:11
+  |
+8 |     .Some(1 | 2 | 1) => 1,
+  |           ^ already covered here
+  |
+  = an earlier alternative of this arm already covers everything it matches
+  = fix: delete this alternative
+
+    The usual cause is a pattern in the wrong place, and dead text in an arm
+    reads as handled. An arm with no live alternative is an unreachable-arm
+    instead.
+
+    An alternation nested in a constructor is checked the same way. After
+    .Some(true) => 1, the true in .Some(true | false) => 2 is unreachable.
+

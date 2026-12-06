@@ -63,7 +63,7 @@ fn s0<C: Allocator + Stdout>(ctx: C, v: Str, limit: Int): () {
         .Some("ab3") => say(ctx, "s0 a0"),
         .Some("a1") => say(ctx, "s0 a1"),
         .Some("e5") => say(ctx, "s0 a2"),
-        .Some("b2" | "b2") => say(ctx, "s0 a3"),
+        .Some("b2") => say(ctx, "s0 a3"),
         .Some(b0) => say(ctx, "s0 a4"),
         .None => say(ctx, "s0 a5"),
     };
@@ -118,16 +118,14 @@ fn m4<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
 
 fn s5<C: Allocator + Stdout>(ctx: C, v: Token, limit: Int): () {
     let _ = match (id(v)) {
-        .Sierra(["cd4", b0, b1], .Some(false | true) | .Some(false | false), _) => {
+        .Sierra(["cd4", b0, b1], .Some(false | true), _) => {
             say(ctx, str.format(ctx, "s5 a0 ${b0}"))
         },
-        .Sierra([_, ..] | ["cd4", ..], .Some(b2), _) => say(ctx, "s5 a1"),
+        .Sierra([_, ..], .Some(b2), _) => say(ctx, "s5 a1"),
         .Echo => say(ctx, "s5 a2"),
         .Sierra(["cd4" | "ab3", b3, "e5"], _, Point { .. }) => say(ctx, "s5 a3"),
         .Sierra(["e5", ..], b4, b5) => say(ctx, "s5 a4"),
-        .Sierra(["e5", "b2" | "b2", ..] | ["a1"], b6, Point { label: "b2", .. }) => {
-            say(ctx, "s5 a5")
-        },
+        .Sierra(["a1"], b6, Point { label: "b2", .. }) => say(ctx, "s5 a5"),
         _ => say(ctx, "s5 a6"),
     };
     ()
@@ -139,7 +137,7 @@ fn s6<C: Allocator + Stdout>(ctx: C, v: Signal, limit: Int): () {
         .Romeo { head: b1, inner: .Sierra([], b2, Point { label: b3 }) } if b3.length()
             == 3 => { say(ctx, "s6 a1") },
         .November(b4 @ .Some("b2")) => say(ctx, "s6 a2"),
-        .Romeo { head: .Err(13 | 8), inner: .Echo } => say(ctx, "s6 a3"),
+        .Romeo { head: .Err(8), inner: .Echo } => say(ctx, "s6 a3"),
         b5 => say(ctx, "s6 a4"),
     };
     ()
@@ -155,7 +153,7 @@ fn s7<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
 fn m8<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
     let make = fn(x: Shape, n: Int) => (n, x);
     match (make(v, limit)) {
-        (b0, .Juliet { inner: (_, _), inner2: .Some(_) } | .Juliet { inner: _, inner2: .Some(_) }) => {
+        (b0, .Juliet { inner: (_, _), inner2: .Some(_) }) => {
             str.format(ctx, "a0 ${b0}")
         },
         (3 | 1, .Juliet { inner: (b3, b4), inner2: .None }) => {
@@ -185,12 +183,10 @@ fn s11<C: Allocator + Stdout>(ctx: C, v: Shape, limit: Int): () {
     let make = fn(x: Shape, n: Int) => (n, x);
     let _ = match (make(v, limit)) {
         (b0, _) if b0 < -1 || b0 < 1 => say(ctx, str.format(ctx, "s11 a0 ${b0}")),
-        (0 | 0, _) => say(ctx, "s11 a1"),
+        (0, _) => say(ctx, "s11 a1"),
         (1, _) => say(ctx, "s11 a2"),
         (-2 | 2, .India) => say(ctx, "s11 a3"),
-        (3 | 1, .Juliet { inner: (_, _) | (_, _), inner2: .Some(_) }) => {
-            say(ctx, "s11 a4")
-        },
+        (3, .Juliet { inner: (_, _), inner2: .Some(_) }) => say(ctx, "s11 a4"),
         (_, b1) => {
             let b1n = match (b1) {
                 .Juliet { inner: b2, inner2: .None } => "i0",
@@ -241,9 +237,7 @@ fn s13<C: Allocator + Stdout>(ctx: C, v: Shape, limit: Int): () {
                 (.Juliet { inner: (b16, _), .. }, 0) if b16 == 1 => {
                     str.format(ctx, "i2 ${b16}")
                 },
-                (.Juliet { inner: (_, _), inner2: .Some(_) | .Some(_) } | .Juliet { inner: (_, _) | (_, _), inner2: .Some(_) }, 13) => {
-                    "i3"
-                },
+                (.Juliet { inner: (_, _), inner2: .Some(_) }, 13) => "i3",
                 (.India, _) => "i4",
                 (.Juliet { inner: _, inner2: _ }, b17) if b17 != limit => {
                     str.format(ctx, "i5 ${b17}")
