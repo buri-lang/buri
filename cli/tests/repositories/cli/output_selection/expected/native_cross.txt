@@ -31,7 +31,7 @@ error: no native artifact for {{CROSS_VARIANT}} [native-artifact-unavailable]
     The backend
     ───────────
 
-    --release uses the *optimizing* native code generator. It arrives with the
+    --release uses the optimizing native code generator. It arrives with the
     backend-llvm cargo feature and is off by default: it needs LLVM 21 installed
     and LLVM_SYS_211_PREFIX set. Drop --release and the copy-and-patch backend,
     which is compiled in by default, builds the same output.
