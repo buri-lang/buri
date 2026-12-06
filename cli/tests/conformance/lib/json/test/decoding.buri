@@ -182,13 +182,13 @@ test "a nested Option round-trips every layer" {
         ctx,
         json.encode(ctx, layers),
     );
-    assert.equal(back, .Ok(layers));
+    assert.equal(assert.ok(back), layers);
     let unit: Option<()> = .Some(());
     let unitBack: Result<Option<()>, DecodeError> = json.decode(
         ctx,
         json.encode(ctx, unit),
     );
-    assert.equal(unitBack, .Ok(unit));
+    assert.equal(assert.ok(unitBack), unit);
 }
 
 test "a nested Option's present layer must be an array of one" {
@@ -203,18 +203,16 @@ test "a nested Option's present layer must be an array of one" {
         ctx,
         doc(ctx, "[4,5]"),
     );
-    assert.equal(
-        bare,
-        .Err(.WrongType { path: "$", wanted: "an array", found: "a number" }),
-    );
-    assert.equal(
-        pair,
-        .Err(.WrongType {
-            path: "$",
-            wanted: "an array of length 1",
-            found: "an array",
-        }),
-    );
+    assert.equal(assert.err(bare), .WrongType {
+        path: "$",
+        wanted: "an array",
+        found: "a number",
+    });
+    assert.equal(assert.err(pair), .WrongType {
+        path: "$",
+        wanted: "an array of length 1",
+        found: "an array",
+    });
 }
 
 test "a generic type round-trips at each instantiation" {
