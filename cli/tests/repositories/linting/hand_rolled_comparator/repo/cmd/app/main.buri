@@ -1,7 +1,8 @@
 // A function that answers an `Order` by comparing two primitives with `<` and
 // `>` has written `core/order`'s own body out: hand-rolled-comparator.
 // `compareInts` is `order.int` and `compareBools` is `order.bool`, character
-// for character.
+// for character. Asking `==` first is the same order: `compareIntsByEquality`
+// is `order.int` and `compareStrsByEquality` is `order.str`.
 //
 // The three below them are not findings, and each is a different reason.
 // `compareDescending` maps `<` to `.Greater`: it is a reversed order and means
@@ -23,6 +24,14 @@ fn compareInts(left: Int, right: Int): Order {
 
 fn compareBools(left: Bool, right: Bool): Order {
     if (left == right) { .Equal } else if (left) { .Greater } else { .Less }
+}
+
+fn compareIntsByEquality(left: Int, right: Int): Order {
+    if (left == right) { .Equal } else if (left > right) { .Greater } else { .Less }
+}
+
+fn compareStrsByEquality(left: Str, right: Str): Order {
+    if (left == right) { .Equal } else if (left < right) { .Less } else { .Greater }
 }
 
 fn compareDescending(left: Int, right: Int): Order {
@@ -81,10 +90,6 @@ fn compareNan(left: Float, right: Float): Order {
     if (math.isNan(left)) { .Less } else if (left > right) { .Greater } else { .Equal }
 }
 
-fn compareIntsByEquality(left: Int, right: Int): Order {
-    if (left == right) { .Equal } else if (left > right) { .Greater } else { .Less }
-}
-
 fn compareNegated(left: Bool, right: Bool): Order {
     if (!left) { .Less } else if (right) { .Greater } else { .Equal }
 }
@@ -125,6 +130,8 @@ export fn main(host: NodeHost): Result<(), Str> {
     let said = [
         label(compareInts(1, 2)),
         label(compareBools(true, false)),
+        label(compareIntsByEquality(1, 2)),
+        label(compareStrsByEquality("a", "b")),
         label(compareDescending(1, 2)),
         label(compareFloats(1.0, 2.0)),
         label(compareOctets(1, 2)),
@@ -135,7 +142,6 @@ export fn main(host: NodeHost): Result<(), Str> {
         label(compareTwoWays(1, 2)),
         label(compareEqualInTheMiddle(1, 2)),
         label(compareNan(1.0, 2.0)),
-        label(compareIntsByEquality(1, 2)),
         label(compareNegated(true, false)),
         label(compareBoolsByTheRight(true, false)),
         label(compareBoolsWithItself(true, false)),

@@ -250,9 +250,10 @@ warning: this is `order.int`, written out [hand-rolled-comparator]
            if (left < right) { .Less } else if (left > right) { .Greater } else { .Equal }
        }
 
-     That function is order.int, character for character. Hand-written
-     comparators tend to multiply, and the Float one usually disagrees with the
-     others about NaN. core/order has the whole set:
+     That function is order.int, character for character, and so is the chain
+     that asks left == right first. Hand-written comparators tend to multiply,
+     and the Float one usually disagrees with the others about NaN. core/order
+     has the whole set:
 
      - order.int(a, b), order.float(a, b), order.bool(a, b) with false below
        true, order.char(a, b) by scalar value, and order.str(a, b), which is
@@ -271,6 +272,8 @@ warning: this is `order.int`, written out [hand-rolled-comparator]
        (order.reverse says it better);
      - a chain with a fourth branch, such as a float order that sorts NaN on
        purpose;
+     - a float chain that asks == first, since NaN falls through to its last
+       branch;
      - types without an exact comparator, like U8 or I32, since order.int takes
        an Int.
 

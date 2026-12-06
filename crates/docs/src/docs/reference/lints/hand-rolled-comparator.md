@@ -13,7 +13,8 @@ fn compareInts(left: Int, right: Int): Order {
 }
 ```
 
-That function is `order.int`, character for character. Hand-written comparators
+That function is `order.int`, character for character, and so is the chain
+that asks `left == right` first. Hand-written comparators
 tend to multiply, and the `Float` one usually disagrees with the others about
 `NaN`. `core/order` has the whole set:
 
@@ -34,5 +35,7 @@ The rule doesn't fire on:
   (`order.reverse` says it better);
 - a chain with a fourth branch, such as a float order that sorts `NaN` on
   purpose;
+- a float chain that asks `==` first, since `NaN` falls through to its last
+  branch;
 - types without an exact comparator, like `U8` or `I32`, since `order.int`
   takes an `Int`.

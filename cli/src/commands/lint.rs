@@ -4532,6 +4532,25 @@ fn comparator_chain(
                 && order_variant(analysis, last)? == "Less";
             (same && spoken).then_some(named)
         }
+        // `if (a == b) { .Equal } else if (a > b) { .Greater } else { .Less }`,
+        // or `a < b` answering `.Less` second: the same order, asked `==`
+        // first. Not for a float, where `NaN` falls through to the last
+        // branch and `order.float` answers otherwise.
+        typed::PrimOp::Eq if prim != crate::compiler::semantics::types::Prim::F64 => {
+            let (op2, prim2, lhs2, rhs2) = prim_operation(second)?;
+            let same = prim2 == prim
+                && same_text(session, lhs.span, lhs2.span)
+                && same_text(session, rhs.span, rhs2.span);
+            let (middle, otherwise) = match op2 {
+                typed::PrimOp::Gt => ("Greater", "Less"),
+                typed::PrimOp::Lt => ("Less", "Greater"),
+                _ => return None,
+            };
+            let spoken = order_variant(analysis, then)? == "Equal"
+                && order_variant(analysis, then2)? == middle
+                && order_variant(analysis, last)? == otherwise;
+            (same && spoken).then_some(named)
+        }
         _ => None,
     }
 }
