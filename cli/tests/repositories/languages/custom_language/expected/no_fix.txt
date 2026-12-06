@@ -21,17 +21,3 @@ error: `purple` is not in the dictionary [tool-diagnostic]
   | ^^^^^^
   |
   = the tool reported this as `lines-unknown-word`, which is not a code this toolchain has a page for
-error: "//lib/colors/words" names no file (lib/colors/words.buri) [unknown-module]
- --> lib/colors/lib.buri:1:6
-  |
-1 | from "//lib/colors/words" export { count };
-  |      ^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
