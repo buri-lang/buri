@@ -11565,6 +11565,28 @@ template text, string patterns and derived `Show` across instances on every
 backend. It's step 1 of the flat typed tree in
 `.notes/handoff/roc-flat-tree.md`.
 
+### 6.200 A warm test run keys each rule once, 2026-12-05
+
+```text
+monorepo, warm `buri test //...`, macOS release,
+instructions / cpu, mean of 3 interleaved runs     before           after
+no change                                    4.43 B / 0.61 s  2.39 B / 0.28 s
+a comment added to one test file             6.69 B / 0.81 s  4.79 B / 0.49 s
+an unexported fn added under 45 suites      13.10 B / 1.63 s 11.25 B / 1.33 s
+```
+
+`verdict_keys` keys suites on every thread at once. Suites share most of
+their closures, so threads missed the `READS` memo together and keyed the
+same rules again: 644 rules keyed where 196 do, and 30.9 MB hashed where
+12.3 MB do. `actions::prepare_test_keys` now keys the union of the suites'
+closures once before the threads start. A generated module's text was also
+hashed into every key that reads it. `GeneratedModule::new` hashes it once,
+and a key reads the digest. The JSON reader that decodes generator responses
+copies a string's plain runs whole. Linux callgrind of the no-change run fell
+from 1.38 B to 0.99 B. `profile::a_test_run_on_many_threads_keys_each_rule_once`
+and `profile::a_test_run_hashes_a_generated_module_once` compare work counts
+across thread and suite counts.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
