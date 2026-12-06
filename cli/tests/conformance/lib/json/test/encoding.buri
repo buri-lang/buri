@@ -121,14 +121,18 @@ test "an Option is its payload, or null" {
     assert.equal(text(ctx, none), "null");
 }
 
-test "JSON has one null, so a nested Option flattens onto it" {
+test "an Option whose payload can be null wraps a present payload in an array" {
     let ctx = context {
         Allocator: alloc(),
     };
-    let inner: Option<Option<Int>> = .Some(.None);
     let outer: Option<Option<Int>> = .None;
-    assert.equal(text(ctx, inner), "null");
+    let inner: Option<Option<Int>> = .Some(.None);
+    let both: Option<Option<Int>> = .Some(.Some(4));
     assert.equal(text(ctx, outer), "null");
+    assert.equal(text(ctx, inner), "[null]");
+    assert.equal(text(ctx, both), "[4]");
+    let unit: Option<()> = .Some(());
+    assert.equal(text(ctx, unit), "[null]");
 }
 
 // --- structs --------------------------------------------------------------------
