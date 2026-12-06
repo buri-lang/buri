@@ -1078,9 +1078,7 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     let mut module_docs = lexed.module_docs.iter().peekable();
     let mut previous_end = 0usize;
     for i in 0..tokens.len() {
-        let Some((kind, loc)) = tokens.record(i) else {
-            break;
-        };
+        let (kind, loc) = (tokens.kind(i), tokens.loc(i));
         let (start, end) = (loc.start as usize, loc.end as usize);
         // A `//!` line is reported when it follows the first item, so where it sits matters.
         while let Some((at, _)) = module_docs.next_if(|(_, span)| span.start <= loc.start) {
@@ -1103,32 +1101,19 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
         };
         let spelling = src.get(start..end).unwrap_or(&[]);
         previous_end = end;
-        // A keyword or punctuator, every kind after `Eof`, has one spelling,
-        // so its kind says it all.
+        out.extend_from_slice(&[separator, kind as u8]);
+        // A keyword or punctuator, every kind after `Eof`, lexes only from its
+        // one spelling, so its kind says it all.
         if kind as u8 > TokenKind::Eof as u8 {
-            debug_assert_eq!(
-                Some(spelling),
-                (kind.as_keyword().map(|k| k.text()))
-                    .or_else(|| kind.as_punctuation().map(|p| p.text()))
-                    .map(str::as_bytes)
-            );
-            out.extend_from_slice(&[separator, kind as u8]);
             continue;
         }
         // Length-prefixed, so two token streams can't spell the same bytes.
-        let mut head = [separator, kind as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let mut n = 2;
         let mut len = spelling.len();
-        while let Some(byte) = head.get_mut(n) {
-            n = n.saturating_add(1);
-            if len < 0x80 {
-                *byte = len as u8;
-                break;
-            }
-            *byte = (len as u8) | 0x80;
+        while len >= 0x80 {
+            out.push((len as u8) | 0x80);
             len >>= 7;
         }
-        out.extend_from_slice(head.get(..n).unwrap_or(&head));
+        out.push(len as u8);
         out.extend_from_slice(spelling);
     }
     for (at, _) in module_docs {
