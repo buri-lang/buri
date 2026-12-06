@@ -974,6 +974,9 @@ fn rendered(
 /// read a row, and the reason to offer them at all is the reader who does not
 /// yet know which words the language has. Not offered for an empty prefix,
 /// where they would be twenty-five rows in front of everything.
+///
+/// Only a keyword the grammar accepts at the cursor: `const` is a declaration
+/// and is not offered inside a function body.
 fn keywords(prefix: &str, text: &str, replacing: (u32, u32)) -> Vec<Value> {
     if prefix.is_empty() {
         return Vec::new();
@@ -982,9 +985,29 @@ fn keywords(prefix: &str, text: &str, replacing: (u32, u32)) -> Vec<Value> {
         .iter()
         .map(|k| k.text())
         .filter(|k| k.starts_with(prefix))
+        .filter(|k| accepted_at(text, replacing, k))
         // 14 keyword.
         .map(|k| item(k, 14, "", '6', text, replacing, Value::Null))
         .collect()
+}
+
+/// Whether the parser accepts `keyword` written over `replacing`: no parse
+/// error starts on the keyword itself. What follows it is still unwritten, so
+/// an error after it says nothing about the keyword.
+fn accepted_at(text: &str, replacing: (u32, u32), keyword: &str) -> bool {
+    let (Some(head), Some(tail)) = (
+        text.get(..replacing.0 as usize),
+        text.get(replacing.1 as usize..),
+    ) else {
+        return false;
+    };
+    let written = format!("{head}{keyword}{tail}");
+    let start = replacing.0;
+    let end = start + keyword.len() as u32;
+    crate::parsing::parser::parse(&written, crate::diagnostics::FileId(0))
+        .errors
+        .iter()
+        .all(|e| !(start <= e.span.start && e.span.start < end))
 }
 
 /// Every word the buffer holds, for a file the analysis could not load.
