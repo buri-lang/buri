@@ -165,7 +165,7 @@ There's no mocking framework and no global to stub.
 
 ```buri role=test use=skill-tests
 struct StubNet {
-    export failing: Str,
+    failing: Str,
 }
 
 impl Network for StubNet {

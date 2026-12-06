@@ -1258,7 +1258,7 @@ test "set.of over a list mapped inside the call keeps every item" {
 // and count.
 
 struct Collider {
-    export id: Int,
+    id: Int,
 }
 
 impl Equal for Collider {
@@ -1275,7 +1275,7 @@ impl Hash for Collider {
 
 /// Every key hashes to the same value, so a whole map lands in one bucket.
 struct AllOne {
-    export id: Int,
+    id: Int,
 }
 
 impl Equal for AllOne {
@@ -1538,7 +1538,7 @@ test "a map whose keys all share one hash still works and empties cleanly" {
 
 /// A key that hashes to whatever `placedHash` says for its id.
 struct Placed {
-    export id: Int,
+    id: Int,
 }
 
 impl Equal for Placed {

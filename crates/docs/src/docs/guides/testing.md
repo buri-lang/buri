@@ -214,7 +214,7 @@ context the way the runner's own are:
 # }
 
 struct StubNet {
-    export failing: Str,
+    failing: Str,
 }
 
 impl Network for StubNet {
