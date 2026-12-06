@@ -96,7 +96,7 @@ struct Case {
     /// `None` until [`locate`] places it, and for a verdict served from the
     /// cache, which only ever passed.
     location: Option<String>,
-    /// Where the assertion that failed was written, `<module>:<byte>`, as the
+    /// Where the assertion that failed was written, `<module>:<token>`, as the
     /// runtime reported it. [`locate`] prefers it to the test's own line.
     site: Option<String>,
     verdict: Verdict,
@@ -6131,7 +6131,9 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
     }
 }
 
-/// An assertion's site, `//<file>:<byte>`, as `<file>:<line>:<col>`.
+/// An assertion's site, `//<file>:<token>`, as `<file>:<line>:<col>` in the
+/// file as it is now. The token is the one the call starts at, which a comment
+/// or whitespace edit since the build does not move.
 fn site_location(session: &Session, site: &str) -> Option<String> {
     let (module, token) = site.rsplit_once(':')?;
     let f = session

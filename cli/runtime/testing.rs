@@ -4281,7 +4281,7 @@ pub unsafe extern "C" fn buri_rt_test_fail_expected(
     crate::abort::die(&[b"assert.", kind, b" failed"])
 }
 
-/// Where the assertion running now was written, `<module>:<byte>`: a literal
+/// Where the assertion running now was written, `<module>:<token>`: a literal
 /// the compiler emits, so its bytes live as long as the program.
 static SITE: (
     std::sync::atomic::AtomicPtr<u8>,
