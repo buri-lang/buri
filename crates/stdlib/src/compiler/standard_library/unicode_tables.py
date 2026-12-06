@@ -284,7 +284,14 @@ def build(ucd):
         return 0 if category.get(cp, "Cn").startswith("L") else None
 
     return {
-        RUNTIME_FILE: to_ranges(letter),
+        RUNTIME_FILE: [
+            ("LETTER", "General Category `L`", to_ranges(letter)),
+            (
+                "PRINTABLE",
+                "Everything outside General Categories `C` and `Z`, plus the space",
+                to_ranges(printable),
+            ),
+        ],
         CHAR_FILE: [
             (
                 "PUNCTUATION",
@@ -361,19 +368,22 @@ def render(tables, category):
     return "\n".join(out) + "\n"
 
 
-def render_rust(ranges):
-    """`LETTER`, the way `rustfmt` lays out a slice of pairs."""
+def render_rust(tables):
+    """`LETTER` and `PRINTABLE`, the way `rustfmt` lays out a slice of pairs."""
     out = [
         START + f" (Unicode {VERSION}) ---------------------------",
         "//",
         "// Written by `crates/stdlib/src/compiler/standard_library/unicode_tables.py`.",
         "// Regenerate rather than edit.",
-        "",
-        "/// General Category `L`, as sorted, disjoint, inclusive code-point ranges.",
-        "static LETTER: &[(u32, u32)] = &[",
     ]
-    out += [f"    (0x{lo:04X}, 0x{hi:04X})," for lo, hi, _ in ranges]
-    out.append("];")
+    for name, why, ranges in tables:
+        out.append("")
+        out.append(f"/// {why},")
+        out.append("/// as sorted, disjoint, inclusive code-point ranges.")
+        visibility = "pub(crate) " if name == "PRINTABLE" else ""
+        out.append(f"{visibility}static {name}: &[(u32, u32)] = &[")
+        out += [f"    (0x{lo:04X}, 0x{hi:04X})," for lo, hi, _ in ranges]
+        out.append("];")
     out.append("")
     out.append(END + " -------------------")
     return "\n".join(out) + "\n"
@@ -402,7 +412,8 @@ def main():
         path = os.path.normpath(os.path.join(here, relative))
         if relative == RUNTIME_FILE:
             splice(path, render_rust(entries))
-            print(f"{relative}: {len(entries)} ranges", file=sys.stderr)
+            for name, _, ranges in entries:
+                print(f"{relative}: {name}: {len(ranges)} ranges", file=sys.stderr)
             continue
         splice(path, render(entries, category))
         total = sum(len(text) for _, _, text in entries)
