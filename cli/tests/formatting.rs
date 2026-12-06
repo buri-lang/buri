@@ -667,9 +667,13 @@ fn every_checked_in_build_file_is_formatted() {
         files.len()
     );
 
-    // The two the suite keeps deliberately misformatted, each as the question
-    // its case asks: `format --check` has to have something to report.
-    let deliberate = ["cli/tests/repositories/cli/format_check/repo/cmd/f/BUILD.buri"];
+    // The ones the suite keeps deliberately misformatted, each as the question
+    // its case asks: `format --check` has to have something to report, and
+    // `format` has to have comments in a list to keep.
+    let deliberate = [
+        "cli/tests/repositories/cli/format_check/repo/cmd/f/BUILD.buri",
+        "cli/tests/repositories/cli/format_keeps_list_comments/repo/lib/words/BUILD.buri",
+    ];
 
     let mut stale = Vec::new();
     for path in &files {

@@ -226,7 +226,9 @@ fn rowsFrom<C>(
 fn shapesTakeFocus<C>(ctx: Scope, c: C, shapes: [Shape<C>], at: Int): Bool {
     match (shapes.get(at)) {
         .None => false,
-        .Some(shape) => shape.takesFocus(ctx, c) || shapesTakeFocus(ctx, c, shapes, at + 1),
+        .Some(shape) => {
+            shape.takesFocus(ctx, c) || shapesTakeFocus(ctx, c, shapes, at + 1)
+        },
     }
 }
 
@@ -238,7 +240,9 @@ fn rowTakesFocus<C>(
     count: Int,
     at: Int,
 ): Bool {
-    at < count && (rowAt(c, ctx, at).takesFocus(ctx, c) || rowTakesFocus(ctx, c, rowAt, count, at + 1))
+    at < count
+        && (rowAt(c, ctx, at).takesFocus(ctx, c)
+            || rowTakesFocus(ctx, c, rowAt, count, at + 1))
 }
 
 /// The item at `at` in `items`, which holds one there; `otherwise` stands in
