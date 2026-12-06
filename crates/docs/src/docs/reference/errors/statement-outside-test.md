@@ -2,7 +2,7 @@
 title: An expression statement is legal only in a test
 message: an expression statement is legal only in a test source
 note: a block is `let`s followed by a result expression
-fix: bind it: `let _ = ...;`, or make it the block's result expression
+fix: bind its `()`: `let () = ...;`, or make it the block's result expression
 ---
 # An expression statement is legal only in a test
 
@@ -18,8 +18,8 @@ A test source is the one exception, which lets `assert.equal(...)` stand alone:
 there any expression of type `()` may stand as a statement ending in `;`,
 including a `match` or an `if` whose branches all assert.
 
-A `Result` can't be dropped either way, per `result-discarded`, so a statement
-of type `Result` needs both `.ignore()` and `let _ =`:
+Outside a test, bind a statement's `()` with `let () = ...;`. A `Result` can't
+be dropped, per `result-discarded`, so it needs `.ignore()` first:
 
 ```buri role=entry
 # from "core/io" import * as io;
@@ -31,7 +31,7 @@ export fn main(host: NativeHost): Result<(), Str> {
         Allocator: host.alloc,
         Stdout: host.stdout,
     };
-    let _ = io.println(ctx, "ready").ignore();
+    let () = io.println(ctx, "ready").ignore();
     .Ok(())
 }
 ```

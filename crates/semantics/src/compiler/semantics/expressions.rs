@@ -136,27 +136,53 @@ impl<'a, 'b> Infer<'a, 'b> {
                     // The diagnostic takes its place here, ahead of whatever
                     // the expression itself reports, but it's written after
                     // the expression is checked: its *fix* depends on a type
-                    // nothing has inferred yet. A page's `fix` that reads
-                    // "bind it: `let _ = ...;`" is the wrong edit for a
-                    // `Result`, and a diagnostic whose fix provokes the next
-                    // diagnostic is worse than one that offers none.
+                    // nothing has inferred yet. The page's `let () = ...;`
+                    // is the wrong edit for a `Result` or any other non-`()`
+                    // type, and a fix that provokes the next diagnostic is
+                    // worse than none. Outside a test this is the one error.
                     let at = self.c.diags.items.len();
                     let e = self.check_expr(ExprId(s.value), None);
                     let ty = self.resolve(&e.ty);
                     let dropped_result =
                         self.is_known_result(&ty).then(result_discard_fix).flatten();
-                    if self.role != Role::TestSource {
+                    let outside_test = self.role != Role::TestSource;
+                    if outside_test {
                         let mut d = Diagnostic::templated("statement-outside-test", span);
-                        // Outside a test source a `Result` statement is *both*
-                        // errors at once, and `.ignore()` alone answers only
-                        // the second: it settles the type and leaves the
-                        // statement standing. So the edit this one offers is
-                        // the whole edit — the drop and the binding together.
+                        // The fix depends on the type: `let () = ...;` binds
+                        // only a `()`, and a `Result` must be consumed first.
+                        let unit = dropped_result.is_none()
+                            && (matches!(ty.kind(), TyKind::Unit | TyKind::Error)
+                                || self.is_unsolved(&ty));
                         if dropped_result.is_some() {
                             d.fix(
-                                "consume it and bind what is left: `let _ = ....ignore();` — or \
-                                 `?` to propagate, `match` to handle both cases",
+                                "consume it: `let value = ...?;` to propagate the error, or \
+                                 `match` to handle both cases",
                             );
+                        } else if !unit {
+                            d.fix(
+                                "bind it: `let value = ...;`, or make it the block's result \
+                                 expression",
+                            );
+                        }
+                        // A brace-ended statement missing its `;` is the same
+                        // mistake: a `;` alone leaves a statement this source
+                        // may not hold, so this one says the whole edit.
+                        let end = Span::point(span.file, span.end as usize);
+                        let is_it = |x: &Diagnostic| {
+                            x.is_syntax()
+                                && x.code.as_deref() == Some("missing-semicolon")
+                                && x.span == end
+                        };
+                        let mut at = at;
+                        if let Some(i) = self.c.diags.items.iter().position(is_it) {
+                            self.c.diags.retract_from(i, is_it);
+                            if i < at {
+                                at -= 1;
+                            }
+                            if unit {
+                                d.edit(Span::point(span.file, span.start as usize), "let () = ");
+                                d.edit(end, ";");
+                            }
                         }
                         let at = at.min(self.c.diags.items.len());
                         self.c.diags.items.insert(at, d);
@@ -164,7 +190,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     // A type nothing has pinned yet is pinned here, to `()`.
                     if self.is_unsolved(&ty) {
                         self.unify_at(span, &ty, &Ty::UNIT, "a statement");
-                    } else if !matches!(ty.kind(), TyKind::Unit | TyKind::Error) {
+                    } else if !outside_test && !matches!(ty.kind(), TyKind::Unit | TyKind::Error) {
                         let shown = self.show_ty(&ty);
                         let d = self
                             .templated("statement-not-unit", span)
@@ -4149,8 +4175,8 @@ fn wildcard_types(pat: &typed::Pattern, at: Span, out: &mut Vec<(Span, Ty)>) {
 /// Borrowed rather than repeated, because a `Result` left in statement
 /// position is the same mistake as one bound to `_`, and the two diagnostics
 /// that shape earns — `statement-outside-test` and `statement-not-unit` — would
-/// otherwise answer it with `let _ = ...;`, which is the error the reader hits
-/// next. One rule, one sentence, and it lives on the page that explains it.
+/// otherwise offer an edit that is the error the reader hits next. One rule,
+/// one sentence, and it lives on the page that explains it.
 fn result_discard_fix() -> Option<&'static str> {
     crate::documentation::errors::page("result-discarded").and_then(|p| p.front.fix.as_deref())
 }
