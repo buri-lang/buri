@@ -173,6 +173,34 @@ test "an absent Option comes back absent" {
     assert.equal(back, .Ok(none));
 }
 
+test "a nested Option round-trips every layer" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let layers: [Option<Option<Int>>] = [.None, .Some(.None), .Some(.Some(4))];
+    let back: Result<[Option<Option<Int>>], DecodeError> = json.decode(
+        ctx,
+        json.encode(ctx, layers),
+    );
+    assert.equal(back, .Ok(layers));
+    let unit: Option<()> = .Some(());
+    let unitBack: Result<Option<()>, DecodeError> = json.decode(ctx, json.encode(ctx, unit));
+    assert.equal(unitBack, .Ok(unit));
+}
+
+test "a nested Option's present layer must be an array of one" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let bare: Result<Option<Option<Int>>, DecodeError> = json.decode(ctx, doc(ctx, "4"));
+    let pair: Result<Option<Option<Int>>, DecodeError> = json.decode(ctx, doc(ctx, "[4,5]"));
+    assert.equal(bare, .Err(.WrongType { path: "$", wanted: "an array", found: "a number" }));
+    assert.equal(
+        pair,
+        .Err(.WrongType { path: "$", wanted: "an array of length 1", found: "an array" }),
+    );
+}
+
 test "a generic type round-trips at each instantiation" {
     let ctx = context {
         Allocator: alloc(),

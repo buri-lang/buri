@@ -2335,6 +2335,12 @@ impl Generator {
         )
     }
 
+    /// Whether a value of the described type can be written as `null`: `()`,
+    /// and an `Option`.
+    fn json_nullable(&self, desc: usize) -> bool {
+        matches!(self.descs.get(desc), Some(Desc::Unit | Desc::Option(_)))
+    }
+
     fn json_of(&mut self, desc: usize, x: Expr, frame: &mut Frame) -> Option<Expr> {
         let json = self.result_ty(Op::ToJson);
         let descs = std::rc::Rc::clone(&self.descs);
@@ -2414,7 +2420,13 @@ impl Generator {
                 let v = frame.local("v", &inner_ty);
                 let some =
                     self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
-                let body = self.at(Op::ToJson, *inner, vec![self.local_expr(v, &inner_ty)])?;
+                let mut body = self.at(Op::ToJson, *inner, vec![self.local_expr(v, &inner_ty)])?;
+                // A payload that can itself be `null` is an array of one, so
+                // `.Some(.None)` and `.None` stay apart.
+                if self.json_nullable(*inner) {
+                    let arr = self.json_array(vec![body]);
+                    body = self.json_lit("Array", vec![arr])?;
+                }
                 let null = self.json_lit("Null", Vec::new())?;
                 Some(self.match_(
                     x,
@@ -2648,13 +2660,19 @@ impl Generator {
                 self.on_json(je, "Null", None, then, otherwise)
             }
             Desc::Option(inner) => {
-                // `null` is absent, and anything else is the payload.
+                // `null` is absent, and anything else is the payload — inside
+                // an array of one when the payload can be `null` too.
                 let none = self.enum_lit(&ty, OPTION_NONE, Vec::new())?;
                 let absent = self.ok(&ty, none)?;
-                let mut stmts = Vec::new();
-                let v = self.decode_into(*inner, je.clone(), pe, &mut stmts, frame)?;
-                let some = self.enum_lit(&ty, OPTION_SOME, vec![v])?;
-                let present = self.block(stmts, self.ok(&ty, some)?);
+                let present = if self.json_nullable(*inner) {
+                    let some = Build::Variant(ty, OPTION_SOME);
+                    self.decode_array(&ty, je.clone(), pe, &[*inner], some, frame)?
+                } else {
+                    let mut stmts = Vec::new();
+                    let v = self.decode_into(*inner, je.clone(), pe, &mut stmts, frame)?;
+                    let some = self.enum_lit(&ty, OPTION_SOME, vec![v])?;
+                    self.block(stmts, self.ok(&ty, some)?)
+                };
                 self.on_json(je, "Null", None, absent, present)
             }
             Desc::Struct {

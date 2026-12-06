@@ -757,9 +757,9 @@ impl Json {
 //     `Str` is a string, and `Char` is a one-character string.
 //   * `()` is `null`.
 //   * `[T]` is an array, and so is a tuple.
-//   * `Option<T>` is the encoding of `T`, or `null` for `.None`. JSON has one
-//     null, so `Option<Option<T>>` does not round-trip — `.Some(.None)` and
-//     `.None` both write `null` and both read back as `.None`.
+//   * `Option<T>` is the encoding of `T`, or `null` for `.None`. When `T` can
+//     be `null` itself — `()` or another `Option` — a present payload is an
+//     array of one, so `.Some(.None)` is `[null]` and round-trips.
 //   * A struct with named fields is an object keyed by those names, in
 //     declaration order.
 //   * A struct with positional fields is an array, in declaration order — a
