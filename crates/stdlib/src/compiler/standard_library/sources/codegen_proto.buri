@@ -3581,7 +3581,10 @@ fn resolveFields<C: Allocator>(
                             inherited,
                             origin,
                         );
-                        (checkPresence(c, found.0, f.features, built, false), out.push(c, built))
+                        (
+                            checkPresence(c, found.0, f.features, built, false),
+                            out.push(c, built),
+                        )
                     },
                 }
             },
@@ -3618,7 +3621,13 @@ fn resolveOneofs<C: Allocator>(
                                 .Some(t) => {
                                     let built = buildCase(d, k, t, inherited, origin);
                                     (
-                                        checkPresence(d, found.0, k.features, built, true),
+                                        checkPresence(
+                                            d,
+                                            found.0,
+                                            k.features,
+                                            built,
+                                            true,
+                                        ),
                                         ks.push(d, built),
                                     )
                                 },
