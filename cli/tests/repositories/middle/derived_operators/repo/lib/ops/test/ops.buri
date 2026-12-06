@@ -1,4 +1,3 @@
-// Tests only.
 from "core/testing/assert" import * as assert;
 
 derive Add, Equal for Cents;
@@ -6,23 +5,26 @@ struct Cents {
     value: Int,
 }
 
-// Wraps a newtype rather than a number.
 derive Add, Equal for Money;
 struct Money {
     cents: Cents,
 }
 
-// Wraps two numbers rather than one.
-derive Add, Equal for Point;
+derive Add, Subtract, Negate, Equal for Point;
 struct Point {
     x: Int,
-    y: Int,
+    y: Float,
 }
 
-test "operators derived on structs that do not wrap one number" {
+test "a struct wrapping a newtype adds through the newtype" {
     assert.equal(
         Money { cents: Cents { value: 1 } } + Money { cents: Cents { value: 2 } },
         Money { cents: Cents { value: 3 } },
     );
-    assert.equal(Point { x: 1, y: 2 } + Point { x: 3, y: 4 }, Point { x: 4, y: 6 });
+}
+
+test "a struct of two numbers operates on each field" {
+    assert.equal(Point { x: 1, y: 2.5 } + Point { x: 3, y: 4.0 }, Point { x: 4, y: 6.5 });
+    assert.equal(Point { x: 1, y: 2.5 } - Point { x: 3, y: 4.0 }, Point { x: -2, y: -1.5 });
+    assert.equal(-Point { x: 1, y: 2.5 }, Point { x: -1, y: -2.5 });
 }

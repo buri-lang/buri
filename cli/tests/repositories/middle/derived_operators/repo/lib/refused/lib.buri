@@ -1,0 +1,9 @@
+derive Equal, Add for Tagged;
+export struct Tagged {
+    export count: Int,
+    export on: Bool,
+}
+
+export fn both(a: Tagged, b: Tagged): Tagged {
+    a + b
+}

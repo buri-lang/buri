@@ -2839,7 +2839,7 @@ impl Monomorphizer<'_> {
             // The operator traits derived on a newtype: apply the operation to
             // the wrapped value and rewrap.
             (op @ ("Add" | "Subtract" | "Multiply" | "Divide" | "Remainder" | "Negate"), _) => {
-                self.derived_operator(op, recv, all, span)
+                self.derived_operator((trait_id, method, op), recv, all, span)
             }
             ("Flags", _) => {
                 all.pop(); // the descriptor, which the word does not need
@@ -3056,9 +3056,14 @@ impl Monomorphizer<'_> {
     /// `derive Add for Meters` provides `Meters + Meters` and nothing else, so
     /// the unit safety the newtype exists for survives contact with
     /// arithmetic.
+    ///
+    /// The operation is field by field: `Point + Point` adds the `x`s and the
+    /// `y`s, a primitive field with the primitive operation and any other
+    /// field with its own type's `impl`, which checking proved each field has.
+    /// The operands are bound first, since each field reads them.
     fn derived_operator(
         &mut self,
-        op: &str,
+        (trait_id, method, op): (TraitId, MethodId, &str),
         recv: &Ty,
         mut args: Vec<typed::Expr>,
         span: Span,
@@ -3068,8 +3073,7 @@ impl Monomorphizer<'_> {
             .head()
             .or_ice("only a struct derives an arithmetic operator");
         let tycon = self.tables().tycon(con).clone();
-        let fields = tycon.fields().as_slice().to_vec();
-        let [field] = fields.as_slice() else {
+        let TyDef::Struct { fields, .. } = &tycon.def else {
             self.diags.push(
                 Diagnostic::templated("derive-operator-not-newtype", span)
                     .with_bind("type", tycon.name.clone())
@@ -3081,21 +3085,6 @@ impl Monomorphizer<'_> {
             TyKind::Con(_, a) => a.to_vec(),
             _ => Vec::new(),
         };
-        let inner = substitute(&field.ty, &targs, None);
-        // A derived arithmetic operator compiles to a primitive operation on
-        // the wrapped value, so the wrapped value has to *be* a primitive.
-        // Without this the backend used to default the missing type to `I64`
-        // and emit integer arithmetic on whatever was inside.
-        let Some(prim) = self.tables().as_prim(&inner).and_then(Prim::scalar) else {
-            let shown = crate::compiler::semantics::types::show(self.tables(), None, &[], &inner);
-            self.diags.push(
-                Diagnostic::templated("derive-operator-not-numeric", span)
-                    .with_bind("type", tycon.name.clone())
-                    .with_bind("operator", op)
-                    .with_bind("wrapped", shown),
-            );
-            return ExprKind::Error;
-        };
         let binary = match op {
             "Add" => Some(typed::PrimOp::Add),
             "Subtract" => Some(typed::PrimOp::Sub),
@@ -3104,37 +3093,82 @@ impl Monomorphizer<'_> {
             "Remainder" => Some(typed::PrimOp::Rem),
             _ => None,
         };
-        let at = |kind| typed::Expr::new(kind, inner, span);
-        let unwrapped = args.into_iter().map(|a| {
-            at(ExprKind::Field {
-                base: Box::new(a),
-                index: FieldId::FIRST,
-            })
-        });
-        // A binary operator folds the receiver and the other operand into one
-        // field, and `negate` maps the receiver to it.
-        let fields = match binary {
-            Some(op) => unwrapped
-                .reduce(|a, b| {
+        // One field reads each operand once; any other count binds them, so each
+        // is evaluated exactly once.
+        let mut stmts = Vec::new();
+        let operands: Vec<typed::Expr> = if fields.len() == 1 {
+            args
+        } else {
+            args.into_iter()
+                .map(|value| {
+                    let local = self.new_local("operand", *recv, span);
+                    stmts.push(typed::Stmt::Let {
+                        pattern: typed::Pattern {
+                            kind: typed::PatKind::Bind { local, sub: None },
+                            ty: *recv,
+                            span,
+                        },
+                        value,
+                        span,
+                    });
+                    typed::Expr::new(ExprKind::Local(local), *recv, span)
+                })
+                .collect()
+        };
+        let field_tys: Vec<Ty> = fields
+            .iter()
+            .map(|f| substitute(&f.ty, &targs, None))
+            .collect();
+        let mut values = Vec::with_capacity(field_tys.len());
+        for (i, inner) in field_tys.into_iter().enumerate() {
+            let at = |kind| typed::Expr::new(kind, inner, span);
+            let parts: Vec<typed::Expr> = operands
+                .iter()
+                .map(|operand| {
+                    at(ExprKind::Field {
+                        base: Box::new(operand.clone()),
+                        index: FieldId::declared(i),
+                    })
+                })
+                .collect();
+            let prim = self.tables().as_prim(&inner).and_then(Prim::scalar);
+            let value = match (prim, binary) {
+                (Some(prim), Some(op)) => {
+                    let [a, b]: [typed::Expr; 2] = parts
+                        .try_into()
+                        .ok()
+                        .or_ice("a binary operator has two operands");
                     at(ExprKind::Prim {
                         op,
                         prim: prim.prim(),
                         args: Box::new([a, b]),
                     })
-                })
-                .into_iter()
-                .collect(),
-            None => unwrapped
-                .map(|a| {
-                    at(ExprKind::Unary {
-                        op: typed::UnaryOp::Neg,
-                        prim,
-                        arg: Box::new(a),
-                    })
-                })
-                .collect(),
+                }
+                (Some(prim), None) => at(ExprKind::Unary {
+                    op: typed::UnaryOp::Neg,
+                    prim,
+                    arg: Box::new(parts.into_iter().next().or_ice("`negate` has a receiver")),
+                }),
+                (None, _) => {
+                    let kind =
+                        self.resolve_trait_call(trait_id, method, inner, Vec::new(), parts, span);
+                    at(kind)
+                }
+            };
+            values.push(value);
+        }
+        let lit = ExprKind::StructLit {
+            con,
+            targs,
+            fields: values,
         };
-        ExprKind::StructLit { con, targs, fields }
+        if stmts.is_empty() {
+            return lit;
+        }
+        ExprKind::Block {
+            stmts,
+            tail: Some(Box::new(typed::Expr::new(lit, *recv, span))),
+        }
     }
 
     // -----------------------------------------------------------------------
