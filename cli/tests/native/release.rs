@@ -172,6 +172,15 @@ fn the_native_files_of_a_mixed_package_pass_under_release() {
         let rest = format!("{}{}{}", &rest[..open], kept.join(", "), &rest[close..]);
         let build = format!("{head}{rest}").replace("backends: [JS]", "backends: [NATIVE]");
         std::fs::write(at.join("BUILD.buri"), build).unwrap();
+        // A file no rule lists stops the build, so the copy leaves the
+        // excluded ones out.
+        for file in std::fs::read_dir(at.join("test")).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if crate::conformance::excluded_because(&format!("{package}/{name}")).is_some() {
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
         targets.push(format!("//lib/{package}"));
     }
     // `web` is the one left since `numbers` and `random` joined the native

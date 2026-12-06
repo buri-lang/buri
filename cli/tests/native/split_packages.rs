@@ -27,13 +27,20 @@ fn split_corpus() -> (PathBuf, Vec<String>, usize) {
     let mut declared = 0;
     for package in crate::conformance::javascript_only_packages() {
         let dir = repo.join("lib").join(package);
-        let mut native: Vec<String> = std::fs::read_dir(dir.join("test"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|f| f.ends_with(".buri"))
-            .filter(|f| crate::conformance::excluded_because(&format!("{package}/{f}")).is_none())
-            .map(|f| format!("\"test/{f}\""))
-            .collect();
+        let mut native = Vec::new();
+        for entry in std::fs::read_dir(dir.join("test")).unwrap() {
+            let f = entry.unwrap().file_name().to_string_lossy().into_owned();
+            if !f.ends_with(".buri") {
+                continue;
+            }
+            // A file no rule lists stops the build, so the copy leaves the
+            // excluded ones out.
+            if crate::conformance::excluded_because(&format!("{package}/{f}")).is_some() {
+                std::fs::remove_file(dir.join("test").join(&f)).unwrap();
+            } else {
+                native.push(format!("\"test/{f}\""));
+            }
+        }
         if native.is_empty() {
             continue;
         }
