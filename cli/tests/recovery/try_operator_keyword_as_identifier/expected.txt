@@ -3,7 +3,3 @@ message: `match` is a reserved word and may not be used as an identifier
 fix: pick another name; `match` is not available
 note: it is a keyword of the language
 
-error [unexpected-token] 4:13-4:14
-message: expected `(`, found `*`
-fix: write `(` here
-

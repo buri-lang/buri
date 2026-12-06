@@ -1,4 +1,4 @@
-// EXPECT: this `match` does not cover `.Zero`
+// EXPECT: a match arm is `pattern => expression`
 export enum Sign { Negative, Zero, Positive }
 
 export fn rank(s: Sign): Int {

@@ -24,7 +24,13 @@ test "a struct wrapping a newtype adds through the newtype" {
 }
 
 test "a struct of two numbers operates on each field" {
-    assert.equal(Point { x: 1, y: 2.5 } + Point { x: 3, y: 4.0 }, Point { x: 4, y: 6.5 });
-    assert.equal(Point { x: 1, y: 2.5 } - Point { x: 3, y: 4.0 }, Point { x: -2, y: -1.5 });
+    assert.equal(Point { x: 1, y: 2.5 } + Point { x: 3, y: 4.0 }, Point {
+        x: 4,
+        y: 6.5,
+    });
+    assert.equal(Point { x: 1, y: 2.5 } - Point { x: 3, y: 4.0 }, Point {
+        x: -2,
+        y: -1.5,
+    });
     assert.equal(-Point { x: 1, y: 2.5 }, Point { x: -1, y: -2.5 });
 }

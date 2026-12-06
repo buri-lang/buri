@@ -3,12 +3,3 @@ message: `match` is a reserved word and may not be used as an identifier
 fix: pick another name; `match` is not available
 note: it is a keyword of the language
 
-error [unclosed-delimiter] 4:10-4:11
-message: this `match` scrutinee is missing its closing `)`
-fix: write `)` here
-related: 4:8-4:9 opened here
-
-error [unexpected-token] 5:1-5:2
-message: expected `{`, found `}`
-fix: write `{` here
-

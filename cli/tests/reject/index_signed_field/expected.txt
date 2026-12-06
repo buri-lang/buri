@@ -1,8 +1,8 @@
 error: `Row` cannot derive `Index`: it wraps `I32` [index-field-not-unsigned]
- --> cmd/index_signed_field/main.buri:8:1
+ --> cmd/index_signed_field/main.buri:8:8
   |
 8 | derive Index for Row;
-  | ^^^^^^^^^^^^^^^^^^^^^
+  |        ^^^^^
   |
   = a position is never negative, so an `Index` type wraps a `U8`, `U16`, `U32` or `U64`
   = fix: wrap an unsigned integer, or drop `Index` from this `derive`
@@ -13,10 +13,10 @@ error: `Row` cannot derive `Index`: it wraps `I32` [index-field-not-unsigned]
       struct Row(U32);
 
 error: `Weight` cannot derive `Index`: it wraps `F64` [index-field-not-unsigned]
-  --> cmd/index_signed_field/main.buri:12:1
+  --> cmd/index_signed_field/main.buri:12:8
    |
 12 | derive Index for Weight;
-   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |        ^^^^^
    |
    = a position is never negative, so an `Index` type wraps a `U8`, `U16`, `U32` or `U64`
    = fix: wrap an unsigned integer, or drop `Index` from this `derive`

@@ -1,4 +1,4 @@
-// EXPECT: an expression statement is legal only in a test source
+// EXPECT: a match arm is `pattern => expression`
 export enum Sign { Negative, Zero, Positive }
 
 export fn rank(s: Sign): Int {

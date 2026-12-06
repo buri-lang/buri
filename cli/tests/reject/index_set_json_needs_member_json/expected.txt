@@ -1,8 +1,8 @@
 error: `Pool` cannot derive `ToJson`: `live` has type `IndexSet<Slot>` [underivable-field]
-  --> cmd/index_set_json_needs_member_json/main.buri:14:1
+  --> cmd/index_set_json_needs_member_json/main.buri:14:8
    |
 14 | derive ToJson for Pool;
-   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |        ^^^^^^
    |
    = a derived implementation is a fold over the type's components, and `IndexSet<Slot>` does not satisfy `ToJson`
    = fix: make `Slot` satisfy `ToJson` first — `derive ToJson for Slot;` in its own module — or drop `ToJson` from this `derive`

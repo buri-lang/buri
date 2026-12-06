@@ -242,6 +242,7 @@ fn parse_inner(
         arm_body: 0,
         closed: Closed::Read,
         constructs: (pass == Pass::Recording).then(Vec::new),
+        renamed: Vec::new(),
     };
     let mut module = p.module();
     if p.handed < doc_lines {
@@ -1325,6 +1326,11 @@ struct Parser<'a> {
     /// kept only on a [`Pass::Recording`] read, which is how a missing closer
     /// is named after the copy with it written in has been read.
     constructs: Option<Vec<(u32, String)>>,
+    /// The keywords this file has declared something under, each already
+    /// reported as a reserved word. A later use of one is read as the name,
+    /// so `match(2, 2)` after `fn match(...)` is a call rather than a second
+    /// error about a `match` with no arms.
+    renamed: Vec<TokenKind>,
 }
 
 /// How a construct's closing delimiter was come by.
@@ -1993,7 +1999,8 @@ impl<'a> Parser<'a> {
     /// for is a whole variant pattern — `.Name`, with a payload or a field list
     /// if it has one, and a guard or another alternative if it has one — and
     /// then the arrow. No expression the grammar has ends in `=>`, so nothing
-    /// a person wrote can match it.
+    /// a person wrote can match it. A guard alone is enough too: no expression
+    /// continues with `if`.
     fn arm_pattern_follows(&self) -> bool {
         let mut i = self.pos.saturating_add(1);
         if self.kind_at(i) != TokenKind::Ident {
@@ -2021,7 +2028,10 @@ impl<'a> Parser<'a> {
             // its arrow, and either of them is an arbitrary run of tokens — so
             // this is the one part that scans, bounded like every other
             // lookahead here and stopped by anything that would end the arm.
-            TokenKind::KeywordIf | TokenKind::Or => self.arrow_before_the_arm_ends(i),
+            // No expression continues with `if`, so a guard is enough to
+            // say this is an arm, even one whose arrow is missing.
+            TokenKind::KeywordIf => true,
+            TokenKind::Or => self.arrow_before_the_arm_ends(i),
             _ => false,
         }
     }
@@ -2227,6 +2237,9 @@ impl<'a> Parser<'a> {
         if let Some(span) = self.take_early(TokenKind::Ident) {
             return Ok(span);
         }
+        if self.renamed.contains(&self.cur) {
+            return Ok(self.bump());
+        }
         // `fn test(...)` and `let match = ...`: a keyword where a declaration
         // names what it declares is the reserved-word mistake, and is read as
         // the name so that nothing after it is read as what the keyword opens.
@@ -2234,17 +2247,19 @@ impl<'a> Parser<'a> {
         let named = match self.kind_at(self.pos.saturating_sub(1)) {
             TokenKind::KeywordFn => matches!(next, TokenKind::LParen | TokenKind::Lt),
             TokenKind::KeywordLet => matches!(next, TokenKind::Colon | TokenKind::Eq),
+            TokenKind::KeywordStruct => matches!(
+                next,
+                TokenKind::LParen | TokenKind::LBrace | TokenKind::Lt | TokenKind::Semi
+            ),
+            TokenKind::KeywordEnum | TokenKind::KeywordTrait | TokenKind::KeywordEffect => {
+                matches!(next, TokenKind::LBrace | TokenKind::Lt)
+            }
+            TokenKind::KeywordType => matches!(next, TokenKind::Eq | TokenKind::Lt),
             _ => false,
         };
         // `named` says a token came before this one.
-        if named {
-            if let Some(word) = self.peek().as_keyword() {
-                let span = self.span();
-                self.templated("reserved-word", span)
-                    .bind("word", word.text())
-                    .bind("why", "it is a keyword of the language");
-                return Ok(self.bump());
-            }
+        if named && self.peek().as_keyword().is_some() {
+            return Ok(self.reserved_name());
         }
         let found = self.found();
         let span = self.span();
@@ -2279,6 +2294,67 @@ impl<'a> Parser<'a> {
     /// The same, as the [`Name`] a declaration holds.
     fn expect_ident(&mut self) -> PResult<Name> {
         Ok(Name::new(self.expect_name()?))
+    }
+
+    /// The keyword under the cursor, read as the name a declaration gives it:
+    /// reported once as the reserved word it is, and remembered so the file's
+    /// later uses of it read as that name too.
+    fn reserved_name(&mut self) -> Span {
+        let span = self.span();
+        if let Some(word) = self.peek().as_keyword() {
+            self.templated("reserved-word", span)
+                .bind("word", word.text())
+                .bind("why", "it is a keyword of the language");
+        }
+        if self.trial == 0 && !self.renamed.contains(&self.cur) {
+            self.renamed.push(self.cur);
+        }
+        self.bump()
+    }
+
+    /// Whether the keyword under the cursor is one this file declared a name
+    /// under, used here as that name rather than opening its construct.
+    ///
+    /// `match (x) {` still opens a `match`, and `fn(a) => a` a lambda: only a
+    /// keyword whose construct can't start here is read as the name.
+    fn at_renamed(&self) -> bool {
+        if !self.renamed.contains(&self.cur) {
+            return false;
+        }
+        let after_parens = || {
+            if self.kind_at(self.pos.saturating_add(1)) != TokenKind::LParen {
+                return None;
+            }
+            let mut depth = 0usize;
+            let mut i = self.pos.saturating_add(1);
+            while i < self.tokens.len() {
+                match self.kind_at(i) {
+                    TokenKind::LParen => depth = depth.saturating_add(1),
+                    TokenKind::RParen => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            return Some(self.kind_at(i.saturating_add(1)));
+                        }
+                    }
+                    _ => {}
+                }
+                i = i.saturating_add(1);
+            }
+            None
+        };
+        let opens = match self.cur {
+            TokenKind::KeywordIf | TokenKind::KeywordMatch | TokenKind::KeywordFor => {
+                after_parens() == Some(TokenKind::LBrace)
+            }
+            TokenKind::KeywordFn => {
+                matches!(after_parens(), Some(TokenKind::FatArrow | TokenKind::Colon))
+            }
+            TokenKind::KeywordContext => {
+                self.kind_at(self.pos.saturating_add(1)) == TokenKind::LBrace
+            }
+            _ => false,
+        };
+        !opens
     }
 
     /// Whether the token under the cursor is one written in front of what the
@@ -3848,6 +3924,7 @@ impl<'a> Parser<'a> {
 
         match self.peek() {
             TokenKind::Ident => self.named_type(),
+            kind if self.renamed.contains(&kind) => self.named_type(),
             // The name written before the keyword that opened this
             // declaration: `Point impl { ... }` names the type `Point`.
             _ if self.early_is(TokenKind::Ident) => self.named_type(),
@@ -4084,12 +4161,8 @@ impl<'a> Parser<'a> {
                 )
         });
         let pattern = match keyword_named {
-            Some(word) => {
-                let name_span = self.span();
-                self.templated("reserved-word", name_span)
-                    .bind("word", word.text())
-                    .bind("why", "it is a keyword of the language");
-                self.bump();
+            Some(_) => {
+                let name_span = self.reserved_name();
                 let at = self.tree.next_pat();
                 let payload = [name_span.start, name_span.end, NONE, 0];
                 self.tree.ppush(PatternKind::Bind, payload, name_span, at)
@@ -4403,6 +4476,12 @@ impl<'a> Parser<'a> {
                 .tree
                 .push(Kind::of_unop(op), [operand.0, 0, 0, 0], span, at);
             return Ok((unary, read));
+        }
+
+        if self.at_renamed() {
+            let (span, read) = self.take();
+            let name = self.tree.push(Kind::Ident, [0; 4], span, at);
+            return Ok((self.postfix_ops(name)?, read));
         }
 
         // Block-like expressions are operands but never postfix-chain heads,
@@ -5306,7 +5385,7 @@ impl<'a> Parser<'a> {
                     .tree
                     .ppush(PatternKind::Tuple, [ks, kl, 0, 0], start.to(end), at))
             }
-            TokenKind::Ident => {
+            kind if kind == TokenKind::Ident || self.renamed.contains(&kind) => {
                 let first = self.expect_name()?;
                 // The token *after* the identifier decides what this is, never
                 // what the identifier means (design/grammar-rationale.md 12.7).

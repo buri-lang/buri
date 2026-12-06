@@ -1,11 +1,11 @@
 error: `Holder` cannot derive `Show`: `inner` has type `Box<Str>` [underivable-field]
-  --> cmd/impl_for_another_instance/main.buri:35:1
+  --> cmd/impl_for_another_instance/main.buri:35:8
    |
 35 | derive Show for Holder;
-   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |        ^^^^
    |
    = a derived implementation is a fold over the type's components, and `Box<Str>` does not satisfy `Show`
-   = fix: the `impl Show` is for `Box<I64>` only: widen it to cover `Box<Str>`, or drop `Show` from this `derive`
+   = fix: the `impl Show` is for `Box<Int>` only: widen it to cover `Box<Str>`, or drop `Show` from this `derive`
 
      Make the component's type satisfy the trait first, with a derive in its own
      module or an impl, or drop the trait from this derive.

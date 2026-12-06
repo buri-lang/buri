@@ -1,8 +1,8 @@
-error: `Access` cannot derive `Flags`: `level` has type `I64` [flags-field-not-bool]
- --> cmd/flags_field_not_bool/main.buri:8:1
+error: `Access` cannot derive `Flags`: `level` has type `Int` [flags-field-not-bool]
+ --> cmd/flags_field_not_bool/main.buri:8:8
   |
 8 | derive Flags for Access;
-  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  |        ^^^^^
   |
   = a `Flags` type stores one bit per field, so every field is a `Bool`
   = fix: make `level` a `Bool`, or drop `Flags` from this `derive`
