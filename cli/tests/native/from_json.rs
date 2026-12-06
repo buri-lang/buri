@@ -802,8 +802,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// An `F32` holds the binary32 nearest the number, so `0.1` shows all the
-/// digits of the double that binary32 widens to, and a number past `F32`'s
+/// An `F32` holds the binary32 nearest the number, and a number past `F32`'s
 /// range is infinite.
 #[test]
 fn an_f32_rounds_to_binary32() {
@@ -844,7 +843,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     .Ok(())
 }
 "#,
-        ".Ok(Q { x: 0.10000000149011612 })\n\
+        ".Ok(Q { x: 0.1 })\n\
          .Ok(16777216.0)\n\
          .Ok(inf)\n\
          .Ok(-0.0)\n\

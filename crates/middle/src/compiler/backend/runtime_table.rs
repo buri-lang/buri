@@ -2391,7 +2391,7 @@ pub const SHOW_INT_IN: &str = "buri_rt_str_from_int_in";
 /// `buri_rt_str_from_int_at(i64, slot, out)` — [`SHOW_INT_IN`] into digit slot
 /// `slot`, for a template's second number on.
 pub const SHOW_INT_AT: &str = "buri_rt_str_from_int_at";
-/// `buri_rt_show_f32(f32, out)` / `buri_rt_show_f64(f64, out)` — the
+/// `buri_rt_show_f32(f64, out)` / `buri_rt_show_f64(f64, out)` — the
 /// shortest-round-trip formatter, which has to be one body because it has to
 /// produce the same bytes as JavaScript (VALUE-MODEL.md §12).
 pub const SHOW_F32: &str = "buri_rt_show_f32";
@@ -2406,7 +2406,7 @@ pub const CHAR_TO_STR: &str = "buri_rt_char_to_str";
 /// `buri_rt_show_char(u32, out)` — `'c'`, quoted and escaped. `derivePrimShow`
 /// only; a template hole is [`CHAR_TO_STR`].
 pub const SHOW_CHAR: &str = "buri_rt_show_char";
-/// `buri_rt_show_str(ptr, len, out)` — `JSON.stringify`. `derivePrimShow` only;
+/// `buri_rt_show_str(ptr, len, out)` — a quoted, escaped literal. `derivePrimShow` only;
 /// a template hole of a `Str` is the string itself and is not a call at all.
 pub const SHOW_STR: &str = "buri_rt_show_str";
 

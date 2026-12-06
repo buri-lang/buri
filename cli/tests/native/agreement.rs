@@ -684,9 +684,14 @@ fn diverge(row: &str, source: &str, javascript: &str, native: &str) {
     }
 }
 
+/// The status every backend exits with when a program aborts: EX_SOFTWARE,
+/// so a script can tell a bug from `main` answering `.Err` (status 1).
+const ABORT_STATUS: i32 = 70;
+
 /// An **abort** row: the same message on the same stream with the same
 /// status, and the same output before it — the last thing the program
-/// printed is flushed above the reason it stopped, on both backends.
+/// printed is flushed above the reason it stopped, on both backends. The
+/// message follows `abort: `, which is what sets it apart from an `.Err`.
 fn abort_agrees(row: &str, source: &str, stdout: &str, message: &str) {
     let (js, natives) = both(row, source);
     assert_eq!(
@@ -695,10 +700,14 @@ fn abort_agrees(row: &str, source: &str, stdout: &str, message: &str) {
     );
     assert_eq!(
         js.first_error_line(),
-        message,
+        format!("abort: {message}"),
         "{row}: JavaScript's abort message moved"
     );
-    assert_eq!(js.status, 1, "{row}: JavaScript exited {}", js.status);
+    assert_eq!(
+        js.status, ABORT_STATUS,
+        "{row}: JavaScript exited {}",
+        js.status
+    );
     for (name, ran) in &natives {
         assert_eq!(
             ran.stdout, js.stdout,
@@ -1430,22 +1439,35 @@ from "core/io" import * as io;
 
 export struct T { s: Str, c: Char, b: Bool }
 derive Show for T;
+export struct L { cs: [Char] }
+derive Show for L;
 
 export fn main(host: NativeHost): Result<(), Str> {
   let a = T { s: "quote\" back\\ tab\t nl\n cr\r nul\u{0}", c: '"', b: true };
   let b = T { s: "\u{1F600} caf\u{e9}", c: '\u{1F600}', b: false };
   let d = T { s: "", c: '\\', b: true };
+  let e = T { s: "bs\u{8} ff\u{c} esc\u{1b} del\u{7f} cash\${x} $5", c: '\'', b: true };
   let _ = io.println(host.stdout, a.show(host.alloc)).ignore();
   let _ = io.println(host.stdout, b.show(host.alloc)).ignore();
   let _ = io.println(host.stdout, d.show(host.alloc)).ignore();
+  let _ = io.println(host.stdout, e.show(host.alloc)).ignore();
   let _ = io.println(host.stdout, "${a.s.length()} ${b.s.length()} ${a.b} ${b.b}").ignore();
+  let l = L { cs: ['\n', '\r', '\t', '\0', '\u{1b}', '\u{7f}', '"', '$'] };
+  let _ = io.println(host.stdout, l.show(host.alloc)).ignore();
   .Ok(())
 }
 "#,
-        "T { s: \"quote\\\" back\\\\ tab\\t nl\\n cr\\r nul\\u0000\", c: '\"', b: true }\n\
-             T { s: \"\u{1F600} caf\u{e9}\", c: '\u{1F600}', b: false }\n\
-             T { s: \"\", c: '\\', b: true }\n\
-             30 6 true false\n",
+        concat!(
+            r#"T { s: "quote\" back\\ tab\t nl\n cr\r nul\0", c: '"', b: true }"#,
+            "\n",
+            "T { s: \"\u{1F600} caf\u{e9}\", c: '\u{1F600}', b: false }\n",
+            r#"T { s: "", c: '\\', b: true }"#,
+            "\n",
+            r#"T { s: "bs\u{8} ff\u{c} esc\u{1b} del\u{7f} cash\${x} $5", c: '\'', b: true }"#,
+            "\n30 6 true false\n",
+            r#"L { cs: ['\n', '\r', '\t', '\0', '\u{1b}', '\u{7f}', '"', '$'] }"#,
+            "\n",
+        ),
     );
 }
 
@@ -2195,12 +2217,12 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// `show` of an `F32` is `show` of the same value as an `F64`: the shortest
-/// spelling that round-trips a *double*. So `0.1` prints all seventeen digits
-/// of the binary32 it rounded to, not `0.1`. Interpolated and through a
-/// derived `Show`.
+/// `show` of an `F32` is the shortest spelling that round-trips the *binary32*,
+/// laid out as an `F64` would be. So `0.1` prints `0.1`. Interpolated, through
+/// a derived `Show`, and at the powers of two, whose neighbour below is nearer
+/// than the one above.
 #[test]
-fn f32_shows_as_the_widened_f64() {
+fn f32_shows_its_own_shortest_digits() {
     rows_or_skip!();
     agree(
         "F32 show",
@@ -2225,15 +2247,19 @@ export fn main(host: NativeHost): Result<(), Str> {
   let negZero: F32 = -0.0;
   let one: F32 = 1.0;
   let inf = one / zero();
+  let big: F32 = 1.2379401e27;
+  let little: F32 = 7.888609e-31;
+  let _ = io.println(host.stdout, "${big} ${little} ${big.show(host.alloc)}").ignore();
   let _ = io.println(host.stdout, "${tenth} ${eleven} ${largest} ${odd} ${half(3.0)}").ignore();
   let _ = io.println(host.stdout, "${tiny} ${sub} ${small} ${negZero} ${zero()}").ignore();
   let _ = io.println(host.stdout, "${zero() / zero()} ${inf} ${-inf} ${Q { x: tenth }} ${Q { x: negZero }}").ignore();
   .Ok(())
 }
 "#,
-        "0.10000000149011612 1.100000023841858 3.4028234663852886e+38 16777216.0 1.5\n\
-         1.401298464324817e-45 9.99994610111476e-41 1.1754943508222875e-38 -0.0 0.0\n\
-         NaN inf -inf Q { x: 0.10000000149011612 } Q { x: -0.0 }\n",
+        "1.2379401e+27 7.888609e-31 1.2379401e+27\n\
+         0.1 1.1 3.4028235e+38 16777216.0 1.5\n\
+         1e-45 1e-40 1.1754944e-38 -0.0 0.0\n\
+         NaN inf -inf Q { x: 0.1 } Q { x: -0.0 }\n",
     );
 }
 
@@ -5035,8 +5061,8 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// What bun says when JavaScript runs out of stack, and so what every backend says.
-const STACK_EXHAUSTED: &str = "Maximum call stack size exceeded.";
+/// What every backend says when a program runs out of stack.
+const STACK_EXHAUSTED: &str = "stack exhausted";
 
 /// A recursion with no end that is not a tail call, so it runs out of stack
 /// on every backend (SPEC 8.3).

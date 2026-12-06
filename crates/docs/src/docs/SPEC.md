@@ -1558,7 +1558,15 @@ type. Handle every case instead: `withDefault` or `match` an `Option`, and make
 impossible states unrepresentable.
 
 Division by zero, a shift at or beyond its type's width, and stack exhaustion
-**abort**: the program prints a message on stderr and exits non-zero.
+**abort**: the program prints a line on stderr and exits with status 70.
+
+```text
+abort: division by zero
+abort: stack exhausted
+```
+
+A `main` that answers `.Err(msg)` prints `msg` alone and exits 1, so a script
+can tell a bug from a failure the program handled.
 
 An abort needs no context and can happen anywhere, but nothing can observe or
 catch one.

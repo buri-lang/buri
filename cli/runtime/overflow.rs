@@ -3,7 +3,8 @@
 //! A runaway recursion runs into a guard and the kernel raises `SIGSEGV` or
 //! `SIGBUS`. [`on_fault`] runs on an alternate stack, because the thread's own
 //! is full. When the fault was a stack's end it flushes what the program
-//! printed, writes [`MESSAGE`] and exits 1, as every other abort does. Any
+//! printed, writes `abort: ` and [`MESSAGE`] and exits with the abort status,
+//! as every other abort does. Any
 //! other fault is left to kill the process as before.
 //!
 //! A fault is a stack's end when it lands:
@@ -30,8 +31,8 @@ use core::ffi::c_void as Void;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
-/// What bun says, so a program says the same on every backend.
-pub(crate) const MESSAGE: &[u8] = b"Maximum call stack size exceeded.";
+/// What every backend says, JavaScript included, in place of its engine's text.
+pub(crate) const MESSAGE: &[u8] = b"stack exhausted";
 
 const SIGSEGV: i32 = 11;
 #[cfg(target_os = "macos")]
@@ -533,10 +534,11 @@ fn exhausted() -> ! {
     crate::memory::quiet_heap_audit();
     crate::sync::close();
     crate::host::flush_in_handler();
+    write_all(2, crate::abort::ABORT_PREFIX);
     write_all(2, MESSAGE);
     write_all(2, b"\n");
     // SAFETY: ends the process without running anything else.
-    unsafe { _exit(1) }
+    unsafe { _exit(crate::abort::ABORT_STATUS) }
 }
 
 /// `bytes` to `fd`, as far as `write` takes them.

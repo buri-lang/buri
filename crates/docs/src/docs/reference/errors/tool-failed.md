@@ -8,8 +8,8 @@ reproduction: none
 # A tool answers
 
 ```text
-= the tool exited with 1
-  Maximum call stack size exceeded.
+= the tool exited with 70
+  abort: stack exhausted
 ```
 
 The note says what went wrong: the tool didn't build, exited non-zero, was

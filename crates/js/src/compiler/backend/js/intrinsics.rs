@@ -264,7 +264,9 @@ impl<'a> Gen<'a> {
                 // show through their own keys. An integer is a `number` or a
                 // `BigInt`, and `String` renders both in decimal with no
                 // suffix; `$str` would render the first as a float.
-                Some(if from.is_float() {
+                Some(if from == Prim::F32 {
+                    Expr::call(Expr::ident("$f32"), vec![v])
+                } else if from.is_float() {
                     Expr::call(Expr::ident("$f64"), vec![v])
                 } else {
                     Expr::call(Expr::ident("String"), vec![v])

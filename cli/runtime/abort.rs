@@ -18,9 +18,10 @@
 //! | `shift out of range` | `runtime.js:925` | `shift_*`, six files |
 //! | `random range is empty` | `runtime.js:1418` | `random_range_empty`, `random_range_inverted` |
 //!
-//! A program that runs out of stack says `Maximum call stack size exceeded.`,
-//! which is what bun says, from the fault handler in `overflow.rs`. The
-//! agreement tests in `cli/tests/native/agreement.rs` pin it.
+//! A program that runs out of stack says `stack exhausted`, from the fault
+//! handler in `overflow.rs`; the JavaScript backend says the same in place of
+//! the engine's own wording. The agreement tests in
+//! `cli/tests/native/agreement.rs` pin it.
 //!
 //! The others below are *not* pinned by the corpus, because the JavaScript
 //! backend has no counterpart: a list index out of bounds is unrepresentable
@@ -28,8 +29,10 @@
 //! only under `Profile::defensive_aborts`. Their wording is settled here so
 //! that it is settled in one place when it does become observable.
 //!
-//! The exit status is 1, and the message is followed by a single newline, which
-//! is what `generate.rs:336` writes on the JavaScript side.
+//! Every abort writes `abort: `, the message and a single newline, and exits
+//! [`ABORT_STATUS`], as `runtime.js`'s `$failed` does. Both set an abort apart
+//! from `main` answering `.Err(msg)`, which writes the bare message and exits
+//! 1: a script can tell a bug from a failure the program handled.
 //!
 //! ## Inside a test binary
 //!
@@ -55,7 +58,14 @@
 use crate::host::buri_rt_flush;
 use std::io::Write;
 
-/// Write `msg` and a newline to standard error, then exit 1. Never returns.
+/// The status every abort exits with: `EX_SOFTWARE`, which `.Err` never uses.
+pub(crate) const ABORT_STATUS: i32 = 70;
+
+/// What an abort's line starts with.
+pub(crate) const ABORT_PREFIX: &[u8] = b"abort: ";
+
+/// Write `abort: `, `msg` and a newline to standard error, then exit
+/// [`ABORT_STATUS`]. Never returns.
 ///
 /// Buffered standard output is flushed first, so that the last thing a program
 /// printed is on the terminal above the reason it stopped — the ordering
@@ -91,6 +101,7 @@ pub fn die(parts: &[&[u8]]) -> ! {
     crate::testing::note_failure(parts);
     let err = std::io::stderr();
     let mut err = err.lock();
+    let _ = err.write_all(ABORT_PREFIX);
     for part in parts {
         let _ = err.write_all(part);
     }
@@ -99,7 +110,7 @@ pub fn die(parts: &[&[u8]]) -> ! {
     // Free for a thread finishing a critical section to write to.
     drop(err);
     crate::sync::close();
-    std::process::exit(1)
+    std::process::exit(ABORT_STATUS)
 }
 
 /// Decimal digits of `n`, into a caller-owned buffer, no allocation.

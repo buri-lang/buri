@@ -423,8 +423,8 @@ fn an_abort_is_not_reported_as_a_leak() {
     let out = run_with(&["abort-div"], CHECKED, "");
     assert_eq!(
         out.status.code(),
-        Some(1),
-        "an abort exits 1, not the heap-check status"
+        Some(70),
+        "an abort exits 70, not the heap-check status"
     );
     assert!(
         !stderr(&out).contains("buri heap check"),
@@ -692,7 +692,8 @@ fn the_list_surface_copies_and_retains() {
 }
 
 /// The four messages `cli/tests/crash/` pins, byte for byte against
-/// `runtime.js`, plus the exit status `generate.rs:336` gives them.
+/// `runtime.js`, after `abort: `, plus the abort status, 70, which sets an
+/// abort apart from `main` answering `.Err` (status 1).
 ///
 /// A change to any of these on either backend breaks the other's corpus, which
 /// is the point: VALUE-MODEL.md §12 row 14 says the message and the status must
@@ -709,8 +710,8 @@ fn abort_messages_match_the_javascript_backend() {
         ("abort-entropy-count", "entropy count is negative"),
     ] {
         let out = run(&[mode]);
-        assert_eq!(stderr(&out), format!("{message}\n"), "mode {mode}");
-        assert_eq!(out.status.code(), Some(1), "mode {mode} must exit 1");
+        assert_eq!(stderr(&out), format!("abort: {message}\n"), "mode {mode}");
+        assert_eq!(out.status.code(), Some(70), "mode {mode} must exit 70");
     }
 }
 
@@ -724,9 +725,9 @@ fn the_unpinned_aborts_say_what_they_mean() {
     let out = run(&["abort-budget"]);
     assert_eq!(
         stderr(&out),
-        "allocation budget exhausted: 4096 bytes requested against a budget of 1024\n"
+        "abort: allocation budget exhausted: 4096 bytes requested against a budget of 1024\n"
     );
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(70));
 }
 
 /// Buffered output is flushed before an abort, so the last thing a program
@@ -738,8 +739,8 @@ fn an_abort_flushes_what_was_printed() {
     }
     let out = run(&["abort-after-print"]);
     assert_eq!(stdout(&out), "printed before the abort\n");
-    assert_eq!(stderr(&out), "division by zero\n");
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "abort: division by zero\n");
+    assert_eq!(out.status.code(), Some(70));
 }
 
 /// The text stream, the byte stream, and the ordering between them.

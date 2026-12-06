@@ -1470,8 +1470,8 @@ impl Jit<'_> {
                 );
             }
             // A `crt` stencil passes every float as a `double`, and an `F32`
-            // slot holds thirty-two bits. `buri_rt_show_f32` is `show_f64` of
-            // the widened value anyway, so widen it here and call that.
+            // slot holds thirty-two bits, so `buri_rt_show_f32` takes the
+            // widened value: widen it here.
             Prim::F32 => {
                 self.emit(
                     "cvt/f322f",
@@ -1482,7 +1482,7 @@ impl Jit<'_> {
                     ],
                 );
                 self.c_call(
-                    runtime::SHOW_F64,
+                    runtime::SHOW_F32,
                     st,
                     &[Src::Addr(dest)],
                     &[Src::Word(scr)],

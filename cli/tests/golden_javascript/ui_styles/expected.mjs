@@ -250,10 +250,14 @@ const IndexedDb = {
 };
 
 // `.Err(msg)` arrives as a thrown `Error`, and the message goes to the console.
-// Under a host with a process, such as bun, the process exits 1.
+// Under a host with a process, such as bun, the process exits 1. An abort, or
+// running out of stack, says `abort: ` first and exits 70, as on every backend.
 await main().catch((e) => {
-  console.error(e && e.message ? e.message : String(e));
-  if (typeof process !== "undefined") process.exitCode = 1;
+  const stack = e instanceof RangeError && /call stack|recursion/i.test(e.message);
+  const abort = stack || (e && e.$buri === true);
+  const message = stack ? "stack exhausted" : e && e.message ? e.message : String(e);
+  console.error((abort ? "abort: " : "") + message);
+  if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
 return { "HostLocation": HostLocation, "IndexedDb": IndexedDb };
 })();

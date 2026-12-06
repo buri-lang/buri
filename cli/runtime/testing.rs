@@ -5224,7 +5224,7 @@ mod tests {
             abort_once_blocked();
         }
         let (code, stderr) = exit_of("testing::tests::an_abort_ends_a_wait_for_the_runner");
-        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(code, Some(70), "{stderr}");
         assert!(stderr.contains("stopped\n"), "{stderr}");
     }
 
