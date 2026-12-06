@@ -17,7 +17,7 @@ fn return(n: Int): Int { n }
 A keyword such as `test`, `match` or `context` is reserved the same way, and
 gets the same error where a name goes.
 
-You get the error once per word. The body still reads `return` as the name,
-so its uses add nothing.
+You get the error once per word. Later uses read the word as that name, so
+they add nothing.
 
 `buri docs grammar` lists every reserved word under `ReservedWord`.

@@ -10,13 +10,8 @@ error: `while` is a reserved word and may not be used as an identifier [reserved
     A keyword such as test, match or context is reserved the same way, and gets
     the same error where a name goes.
 
+    You get the error once per word. Later uses read the word as that name, so
+    they add nothing.
+
     buri docs grammar lists every reserved word under ReservedWord.
 
-error: `while` is a reserved word and may not be used as an identifier [reserved-word]
- --> cmd/reserved_word_while_as_binding/main.buri:9:30
-  |
-9 |   let _ = io.println(ctx, "${while}").ignore();
-  |                              ^^^^^
-  |
-  = reserved for a future version of Buri
-  = fix: pick another name; `while` is not available
