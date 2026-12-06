@@ -95,8 +95,8 @@ a list's `sort`, `maximum`, `minimum` and `binarySearch`, and `OrderedMap` and
 from "core/math" import * as math;
 
 fn ordered(): Bool {
-    // -inf < ... < -0.0 < 0.0 < ... < inf < NaN
-    (-0.0).compare(0.0) == .Less && math.NAN.compare(math.INFINITY) == .Greater
+    // -inf < ... < -0.0 == 0.0 < ... < inf < NaN
+    (-0.0).compare(0.0) == .Equal && math.NAN.compare(math.INFINITY) == .Greater
 }
 ```
 

@@ -3375,7 +3375,7 @@ impl<'a> Gen<'a> {
 
     /// The ordering of two values of the described type. A shape with a float
     /// in it needs the descriptor, because `$cmp` cannot tell a float from an
-    /// integer and only a float orders `-0.0` below `0.0`.
+    /// integer and only a float orders NaN last.
     fn cmp_call(&self, desc: Option<usize>, mut args: Vec<Expr>) -> Expr {
         match desc {
             Some(d) if self.holds_float(d) => {

@@ -25,7 +25,7 @@ export trait Equal {
 /// value, `Bool` with `false` below `true`, `Char` by scalar value, and `Str`
 /// lexicographically by scalar value. `core/str` states that last one in full.
 ///
-/// A float's is a total order: `-inf < … < -0.0 < 0.0 < … < inf < NaN`, with
+/// A float's is a total order: `-inf < … < -0.0 == 0.0 < … < inf < NaN`, with
 /// every `NaN` `.Equal` to every other whatever its sign.
 export trait Ordered {
     fn compare(self, other: Self): Order;
@@ -174,7 +174,7 @@ export fn float(a: Float, b: Float): Order {
 /// **`-0.0` and `0.0` compare `.Equal`, and so do any two `NaN`s.** This is the
 /// total order Buri's `==` describes, not IEEE's `totalOrder` predicate: `==` is
 /// an equivalence relation here, and `-0.0 == 0.0` and `NaN == NaN` are both
-/// true (SPEC 6.2). A float's own `compare` is the same order with `-0.0` first.
+/// true (SPEC 6.2). A float's own `compare` is the same order.
 export fn totalFloat(a: Float, b: Float): Order {
     if (a < b) {
         .Less

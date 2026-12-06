@@ -186,9 +186,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             // A block whose last item is a `let` has no result. Its type is
             // left unknown, so a use of it reports nothing more.
             None => match stmts.last() {
-                Some(typed::Stmt::Let { pattern, span, .. })
-                    if !in_test_body && !block.broken =>
-                {
+                Some(typed::Stmt::Let { pattern, span, .. }) if !in_test_body && !block.broken => {
                     let fix = match &pattern.kind {
                         typed::PatKind::Bind { local, sub: None } => format!(
                             "end the block with the value it answers, such as `{}`",

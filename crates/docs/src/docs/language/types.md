@@ -471,13 +471,15 @@ error.
 
 - **A derived `Equal` is an equivalence relation, as is float `==`.** Since
   `NaN == NaN` (Section 6.2), a struct holding a `NaN` equals any copy of itself.
-- **A float's `compare` is a total order**, `-inf < … < -0.0 < 0.0 < … < inf <
-  NaN`, so sorts and `OrderedMap` keys don't depend on input order. Every `NaN` is `.Equal` to every other, whatever its sign or payload. That's
-  where it parts from IEEE-754's `totalOrder`, which orders `NaN`s by sign: the
-  sign of a `NaN` that arithmetic makes depends on the CPU. A derived `Ordered`
-  orders a float field the same way. `compare` and `==` disagree only at zero:
-  `-0.0 == 0.0`, but `-0.0` sorts first. The operators `<` `<=` `>` `>=` stay
-  IEEE-754's at a float, behind an `Ordered` bound too (Section 6.2).
+- **A float's `compare` is a total order**, `-inf < … < -0.0 == 0.0 < … < inf <
+  NaN`, so sorts and `OrderedMap` keys don't depend on input order. It agrees
+  with `==`: the two zeros are `.Equal`, and every `NaN` is `.Equal` to every
+  other, whatever its sign or payload. So `Map` and `OrderedMap` hold the same
+  keys. That's where it parts from IEEE-754's `totalOrder`, which orders zeros
+  and `NaN`s by sign: the sign of a `NaN` that arithmetic makes depends on the
+  CPU. A derived `Ordered` orders a float field the same way. The operators `<`
+  `<=` `>` `>=` stay IEEE-754's at a float, behind an `Ordered` bound too
+  (Section 6.2).
 - **A hand-written `impl Equal` need not be structural.** Nothing checks it's an
   equivalence, so a case-insensitive `Str` wrapper is possible, and so is a
   broken one.

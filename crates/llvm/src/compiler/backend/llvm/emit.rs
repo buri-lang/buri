@@ -8275,13 +8275,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         }
     }
 
-    /// `(x > y, x < y)` in `compare`'s order at a float: `-inf < … < -0.0 <
+    /// `(x > y, x < y)` in `compare`'s order at a float: `-inf < … < -0.0 ==
     /// 0.0 < … < inf < NaN`, every NaN equal to every other. `runtime.js`'s
     /// `$fcmp` and `stencil/emit.rs`'s `compare_float` are the twins.
     ///
     /// Rust's `total_cmp` on the bits, after every NaN becomes the one
-    /// positive quiet NaN: flipping every bit but the sign of a negative float
-    /// makes the signed integer order the float order.
+    /// positive quiet NaN and `-0.0` becomes `0.0` (adding `0.0` does that):
+    /// flipping every bit but the sign of a negative float makes the signed
+    /// integer order the float order.
     fn float_order(
         &self,
         b: At<'ctx>,
@@ -8295,6 +8296,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let int = self.int_of_width(bits);
         let key = |v: FloatValue<'ctx>| -> IntValue<'ctx> {
+            let v = b.fadd(v, v.get_type().const_zero(), "ord.zero");
             let is_nan = b.fcmp(FloatPredicate::UNO, v, v, "ord.nan");
             let raw = b.bitcast(v, int, "ord.bits").into_int_value();
             let canon = b

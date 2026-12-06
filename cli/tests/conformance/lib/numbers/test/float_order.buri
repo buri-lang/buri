@@ -1,8 +1,8 @@
 // `compare` on a float is a total order (#272):
 //
-//   -inf < ... < -0.0 < 0.0 < ... < inf < NaN
+//   -inf < ... < -0.0 == 0.0 < ... < inf < NaN
 //
-// Every NaN equals every other, whatever its sign or payload, because the sign
+// The two zeros compare equal, as they are by `==`. Every NaN equals every other, whatever its sign or payload, because the sign
 // of a NaN that arithmetic makes depends on the CPU. `==` and the ordering
 // operators stay as SPEC 6.2 has them.
 
@@ -50,12 +50,13 @@ test "sorting floats does not depend on their input order" {
     assert.isTrue(first.get(0) == second.get(0));
 }
 
-test "an ordered map keyed on F64 keeps -0.0 and 0.0 as two keys" {
+test "an ordered map keyed on F64 holds -0.0 and 0.0 as one key" {
     let ctx = context {
         Allocator: alloc(),
     };
     let map = ordmap.empty().insert(ctx, 0.0, 1).insert(ctx, -0.0, 2);
-    assert.equal(map.size, 2);
+    assert.equal(map.size, 1);
+    assert.equal(map.get(0.0), .Some(2));
 }
 
 // --- The order ---------------------------------------------------------------------
@@ -98,9 +99,9 @@ test "the infinities bound every finite float" {
     assert.equal(math.NEG_INFINITY.compare(math.NEG_INFINITY), Order.Equal);
 }
 
-test "-0.0 sorts before 0.0" {
-    assert.equal((-0.0).compare(0.0), Order.Less);
-    assert.equal(0.0.compare(-0.0), Order.Greater);
+test "-0.0 and 0.0 compare equal" {
+    assert.equal((-0.0).compare(0.0), Order.Equal);
+    assert.equal(0.0.compare(-0.0), Order.Equal);
     assert.equal((-0.0).compare(-0.0), Order.Equal);
     assert.equal(0.0.compare(0.0), Order.Equal);
     // Each zero still sits between the smallest floats either side of it.
@@ -122,10 +123,10 @@ test "an ordered map keyed on F64 iterates in compare's order" {
         (-1.0, "-one"),
         (madeNan(), "made nan"),
     ]);
-    assert.equal(map.size, 7);
-    assert.equal(shown(ctx, map.keys(ctx)), "[-inf, -1.0, -0.0, 0.0, 1.0, inf, NaN]");
+    assert.equal(map.size, 6);
+    assert.equal(shown(ctx, map.keys(ctx)), "[-inf, -1.0, -0.0, 1.0, inf, NaN]");
     assert.equal(map.get(math.NAN), .Some("made nan"));
-    assert.equal(map.get(-0.0), .Some("-zero"));
+    assert.equal(map.get(0.0), .Some("-zero"));
 }
 
 test "F32 compares in the same order" {
@@ -133,7 +134,7 @@ test "F32 compares in the same order" {
     let one: F32 = 1.0;
     let nan = zero / zero;
     let inf = one / zero;
-    assert.equal((-zero).compare(zero), Order.Less);
+    assert.equal((-zero).compare(zero), Order.Equal);
     assert.equal(nan.compare(inf), Order.Greater);
     assert.equal(nan.compare(-nan), Order.Equal);
     assert.equal((-inf).compare(-one), Order.Less);
@@ -203,10 +204,11 @@ test "number.min, max and clamp follow compare" {
     let ctx = context {
         Allocator: alloc(),
     };
-    assert.equal(number.min(0.0, -0.0).show(ctx), "-0.0");
+    // The zeros are equal, so each answers its first argument.
+    assert.equal(number.min(0.0, -0.0).show(ctx), "0.0");
     assert.equal(number.min(-0.0, 0.0).show(ctx), "-0.0");
     assert.equal(number.max(0.0, -0.0).show(ctx), "0.0");
-    assert.equal(number.max(-0.0, 0.0).show(ctx), "0.0");
+    assert.equal(number.max(-0.0, 0.0).show(ctx), "-0.0");
 }
 
 test "a list's maximum and minimum don't depend on its order" {
@@ -217,20 +219,20 @@ test "a list's maximum and minimum don't depend on its order" {
     assert.isTrue(math.isNan(assert.some([math.NAN, 1.0].maximum())));
     assert.equal([1.0, math.NAN].minimum(), .Some(1.0));
     assert.equal([math.NAN, 1.0].minimum(), .Some(1.0));
-    assert.equal(assert.some([0.0, -0.0].minimum()).show(ctx), "-0.0");
-    assert.equal(assert.some([-0.0, 0.0].maximum()).show(ctx), "0.0");
+    assert.equal(assert.some([0.0, -0.0].minimum()).show(ctx), "0.0");
+    assert.equal(assert.some([-0.0, 0.0].maximum()).show(ctx), "-0.0");
 }
 
 test "sort, binarySearch and distinct follow compare" {
     let ctx = context {
         Allocator: alloc(),
     };
-    let sorted = [math.NAN, 2.0, 0.0, -0.0, math.NEG_INFINITY].sort(ctx);
-    assert.equal(shown(ctx, sorted), "[-inf, -0.0, 0.0, 2.0, NaN]");
+    let sorted = [math.NAN, 2.0, 0.0, -1.0, math.NEG_INFINITY].sort(ctx);
+    assert.equal(shown(ctx, sorted), "[-inf, -1.0, 0.0, 2.0, NaN]");
     assert.equal(sorted.binarySearch(math.NAN), .Ok(4));
-    assert.equal(sorted.binarySearch(0.0), .Ok(2));
+    assert.equal(sorted.binarySearch(-0.0), .Ok(2));
     let kept = orderedset.distinct(ctx, [math.NAN, 1.0, math.NAN, -0.0, 0.0]);
-    assert.equal(shown(ctx, kept), "[NaN, 1.0, -0.0, 0.0]");
+    assert.equal(shown(ctx, kept), "[NaN, 1.0, -0.0]");
 }
 
 derive Equal, Ordered, Show for Reading;
@@ -249,7 +251,7 @@ test "a derived Ordered orders a float field by compare" {
     assert.equal(nan.compare(Reading { value: madeNan(), at: 1 }), Order.Equal);
     assert.equal(
         Reading { value: -0.0, at: 2 }.compare(Reading { value: 0.0, at: 1 }),
-        Order.Less,
+        Order.Greater,
     );
     let map = ordmap.empty().insert(ctx, one, "one").insert(ctx, nan, "nan");
     assert.equal(map.size, 2);
@@ -260,12 +262,12 @@ test "tuples, options and lists of floats order by compare" {
         Allocator: alloc(),
     };
     assert.equal(compareOf((math.NAN, 1), (1.0, 1)), Order.Greater);
-    assert.equal(compareOf((-0.0, 1), (0.0, 1)), Order.Less);
-    assert.equal(Option.Some(-0.0).compare(.Some(0.0)), Order.Less);
+    assert.equal(compareOf((-0.0, 1), (0.0, 1)), Order.Equal);
+    assert.equal(Option.Some(-0.0).compare(.Some(0.0)), Order.Equal);
     assert.equal(Option.Some(math.NAN).compare(.Some(math.INFINITY)), Order.Greater);
-    assert.equal([1.0, -0.0].compare([1.0, 0.0]), Order.Less);
+    assert.equal([1.0, -0.0].compare([1.0, 0.0]), Order.Equal);
     let map = ordmap.empty().insert(ctx, (0.0, 1), "a").insert(ctx, (-0.0, 1), "b");
-    assert.equal(map.size, 2);
+    assert.equal(map.size, 1);
 }
 
 // --- Past one node -------------------------------------------------------------------
