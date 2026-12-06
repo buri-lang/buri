@@ -73,6 +73,14 @@ pub fn hover(
                 signature = shape;
             }
         }
+        if let symbols::Symbol::Function(id) = found.symbol {
+            if let Some(with) = symbols::instantiation(analyzed, file, offset, id) {
+                if !docs.is_empty() {
+                    docs.insert(0, String::new());
+                }
+                docs.insert(0, with);
+            }
+        }
         // A generated declaration's prose is written in the input, not in the
         // text the generator printed — so the signature comes from the module
         // and the sentences come from the schema the reader would go and edit.

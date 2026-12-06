@@ -16,6 +16,7 @@ use super::convert::{self, Position};
 use super::state::Analyzed;
 use super::symbols::{self, Symbol};
 use crate::compiler::semantics::resolve::Sym;
+use crate::compiler::semantics::types::FnId;
 use crate::json::Value;
 use std::path::Path;
 
@@ -25,7 +26,19 @@ pub fn help(analyzed: &Analyzed, path: &Path, text: &str, position: Position) ->
     let name = &text
         .get(call.name.0 as usize..call.name.1 as usize)?
         .to_string();
-    let signature = callee(analyzed, path, text, call.name.0, name)?;
+    let (mut signature, id) = callee(analyzed, path, text, call.name.0, name)?;
+    let file = analyzed
+        .session
+        .map
+        .find(&analyzed.session.workspace.rel_of(path));
+    if let (Some(id), Some(file)) = (id, file) {
+        if let Some(with) = symbols::instantiation(analyzed, file, call.name.0, id) {
+            if !signature.docs.is_empty() {
+                signature.docs.insert(0, String::new());
+            }
+            signature.docs.insert(0, with);
+        }
+    }
     Some(Value::object(vec![
         ("signatures", Value::Array(vec![rendered(&signature)])),
         ("activeSignature", Value::number(0)),
@@ -60,19 +73,24 @@ fn rendered(signature: &symbols::Signature) -> Value {
     Value::object(fields)
 }
 
-/// The signature of what the name before the `(` calls.
+/// The signature of what the name before the `(` calls, and the function it
+/// is where it is one.
 fn callee(
     analyzed: &Analyzed,
     path: &Path,
     text: &str,
     at: u32,
     name: &str,
-) -> Option<symbols::Signature> {
+) -> Option<(symbols::Signature, Option<FnId>)> {
     // The resolver first: it is the one that knows a method call's receiver,
     // and it agrees with hover and definition by construction.
     if let Some(found) = symbols::at(analyzed, path, text, at) {
         if let Some(signature) = symbols::signature(analyzed, &found.symbol) {
-            return Some(signature);
+            let id = match found.symbol {
+                Symbol::Function(id) => Some(id),
+                _ => None,
+            };
+            return Some((signature, id));
         }
     }
     // Then the module's own scope, for the ordinary case this request exists
@@ -89,7 +107,10 @@ fn callee(
         .find(|m| m.file == file)?;
     let scope = analyzed.analysis.checked.scopes.get(module.id);
     match scope.name(name) {
-        Some(Sym::Fn(id)) => symbols::signature(analyzed, &Symbol::Function(*id)),
+        Some(Sym::Fn(id)) => Some((
+            symbols::signature(analyzed, &Symbol::Function(*id))?,
+            Some(*id),
+        )),
         _ => None,
     }
 }

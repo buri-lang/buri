@@ -559,6 +559,53 @@ pub fn describe(analyzed: &Analyzed, symbol: &Symbol) -> (String, Vec<String>) {
     }
 }
 
+/// What a generic function's parameters stand for at the call the offset is
+/// in: "with `B = I64`, `T = Item`". `None` for a function with no generics,
+/// or where no checked call to it holds the offset.
+pub fn instantiation(analyzed: &Analyzed, file: FileId, offset: u32, id: FnId) -> Option<String> {
+    let tables = &analyzed.analysis.checked.tables;
+    let mut best: Option<(u32, &[Ty])> = None;
+    for body in analyzed.analysis.checked.bodies.values() {
+        if body.expr.span.file != file || !within(body.expr.span, offset) {
+            continue;
+        }
+        typed::walk(&body.expr, &mut |e| {
+            let (func, written) = match &e.kind {
+                ExprKind::CallFn { func, args } => (func, Some(args.len())),
+                ExprKind::FnRef(func) => (func, None),
+                _ => return,
+            };
+            if func.id != id || !within(e.span, offset) {
+                return;
+            }
+            // A call still being typed has arguments missing, and what the
+            // checker settled its generics to is a guess.
+            if written.is_some_and(|n| n != tables.fn_info(id).params.len()) {
+                return;
+            }
+            let width = e.span.end.saturating_sub(e.span.start);
+            if best.is_none_or(|(w, _)| width < w) {
+                best = Some((width, &func.targs));
+            }
+        });
+    }
+    let (_, targs) = best?;
+    let generics = &tables.fn_info(id).generics;
+    let pairs: Vec<String> = generics
+        .iter()
+        .zip(targs.iter())
+        .map(|(g, ty)| {
+            let shown = if ty.has_error() {
+                "<unknown>".to_string()
+            } else {
+                types::show(tables, None, &[], ty)
+            };
+            format!("`{} = {shown}`", g.name)
+        })
+        .collect();
+    (!pairs.is_empty()).then(|| format!("with {}", pairs.join(", ")))
+}
+
 /// A struct as a hover shows it: its fields, or its tuple's types. Read from
 /// another module, only the exported ones; a hidden tuple position is `_`.
 pub fn struct_shape(analyzed: &Analyzed, con: TyConId, from: Option<ModuleId>) -> Option<String> {
