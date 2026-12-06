@@ -2216,8 +2216,8 @@ fn hierarchy_symbol(
 ///
 /// So a buffer that parses publishes nothing, and the analysis findings stay on
 /// screen with the client moving them as the text moves. A buffer that does not
-/// parse publishes its parse errors, and when it parses again what the analysis
-/// last said goes back.
+/// parse publishes its parse errors beside what the analysis last said, and
+/// when it parses again the parse errors go.
 fn parse_diagnostics(state: &mut State, path: &std::path::Path, text: &str) -> Vec<Value> {
     // A file in a language of its own is checked whole on every keystroke: the
     // check is the file's parse and its schema, and nothing else is needed.
@@ -2244,10 +2244,13 @@ fn parse_diagnostics(state: &mut State, path: &std::path::Path, text: &str) -> V
     }
     state.showing_parse_errors.insert(uri.clone());
     let lines = convert::Lines::new(text);
-    let items: Vec<Value> = errors
+    let mut items: Vec<Value> = errors
         .iter()
         .map(|d| convert::diagnostic(&lines, d, &uri))
         .collect();
+    items.extend(state.published.get(&uri).cloned().unwrap_or_default());
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|item| seen.insert(finding_key(item)));
     vec![publish(&uri, items)]
 }
 
@@ -2315,6 +2318,8 @@ fn full_diagnostics(state: &mut State, path: &std::path::Path) -> Vec<Value> {
     let mut published = seeded(state, Some(path));
     findings_for(state, path, &mut published);
     open_findings(state, &mut published);
+    // Forgotten so that `remember` does not hold it back as already shown.
+    state.published.remove(&convert::uri_of(path));
     remember(state, published)
 }
 
