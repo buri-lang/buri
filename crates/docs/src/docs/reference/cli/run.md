@@ -55,6 +55,11 @@ would break every deep link. A path whose last segment carries an extension is a
 instead: `/main.css` is the stylesheet, and `/theme.css`, which the build never
 wrote, is a 404 rather than HTML claiming to be a stylesheet.
 
+The dot is the whole test, so a route whose last segment holds one is a file
+too: `/releases/v1.2` and `/users/jane.doe` are 404s under `buri run`, even
+where a host in front of the same artifact would answer them with the shell.
+Keep dots out of the last segment of a route you want to link to.
+
 `--port` names another port, and `--port=0` takes whatever the operating system
 has free and prints the number it got. A port already in use is refused rather
 than quietly replaced.

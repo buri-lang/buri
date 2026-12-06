@@ -509,6 +509,11 @@ fn a_page_is_served_with_the_shell_for_every_route() {
     // stylesheet it asked for is HTML has been lied to.
     get(server.port, "/theme.css").missing();
 
+    // The dot is the whole test, so a route whose last segment holds one is a
+    // missing file too, and not the shell.
+    get(server.port, "/releases/v1.2").missing();
+    get(server.port, "/users/jane.doe").missing();
+
     // And a path climbing out of the artifact directory is refused rather than
     // normalised: nothing the compiler writes is reached through one.
     get(server.port, "/../../../etc/passwd").missing();
