@@ -735,15 +735,7 @@ export fn button<C>(config: Button<C>): Node<C> {
     let focus = Focus { signal: config.hasFocus, order: config.isInFocusOrder };
     match (config.kind) {
         .Some(.Submit) => {
-            Node(
-                .Submit(
-                    config.label,
-                    config.styles,
-                    config.isDisabled,
-                    focus,
-                    events,
-                ),
-            )
+            Node(.Submit(config.label, config.styles, config.isDisabled, focus, events))
         },
         _ => {
             Node(
@@ -2408,7 +2400,15 @@ fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): (
             // link's are: a `.When`/`.Computed` swap — how a nav rail marks the
             // current row — re-serialises in place rather than being frozen at
             // first render.
-            let at = openWatched(builder, "a", state, .Some(.Const(false)), [], styles, focus);
+            let at = openWatched(
+                builder,
+                "a",
+                state,
+                .Some(.Const(false)),
+                [],
+                styles,
+                focus,
+            );
             let _ = announce(builder, at, current, false);
             let _ = bindFocus(builder, focusKey(builder), true, focus);
             let _ = match (onFollow) {
@@ -2825,7 +2825,9 @@ fn focusable<C>(node: Node<C>): Bool {
         .Region(_role, _styles, children, _current, _label, focus, _events) => {
             asked(focus, false) || focusableIn(children, 0)
         },
-        .Link(_dest, _styles, _children, _onFollow, _current, focus, _events) => asked(focus, true),
+        .Link(_dest, _styles, _children, _onFollow, _current, focus, _events) => {
+            asked(focus, true)
+        },
         .Button(_label, _styles, _children, _onPress, _disabled, _expanded, _current, focus, _events) => {
             asked(focus, true)
         },
@@ -2842,10 +2844,14 @@ fn focusable<C>(node: Node<C>): Bool {
         .FilePicker(_label, _styles, _disabled, _accept, _admit, _land, focus, _events) => {
             asked(focus, true)
         },
-        .Picker(_label, options, _styles, _value, _style, _disabled, _focus, _events) => !options.isEmpty(),
+        .Picker(_label, options, _styles, _value, _style, _disabled, _focus, _events) => {
+            !options.isEmpty()
+        },
         .Disclosure(_summary, _open, _styles, _children, _focus, _events) => true,
         .Form(_onSubmit, _styles, children, _events) => focusableIn(children, 0),
-        .Progress(_label, _value, _styles, children, _events) => focusableIn(children, 0),
+        .Progress(_label, _value, _styles, children, _events) => {
+            focusableIn(children, 0)
+        },
         .Raw(_name, _styles, children, _events, _label) => focusableIn(children, 0),
         .Fragment(children) => focusableIn(children, 0),
         .Tooltip(_text, _styles, children, _events) => focusableIn(children, 0),
@@ -2989,7 +2995,12 @@ fn answered(painted: Painted, focus: Focus, natural: Bool): Painted {
 
 /// What a control answers for itself, read under `scope`: its `disabled`, and
 /// its focus when a `hasFocus` signal holds it.
-fn answering(ctx: Scope, state: Option<State>, disabled: Option<Prop<Bool>>, focus: Focus): Painted {
+fn answering(
+    ctx: Scope,
+    state: Option<State>,
+    disabled: Option<Prop<Bool>>,
+    focus: Focus,
+): Painted {
     let focused: Hold = match (focus.signal) {
         .Some(signal) => .Is(signal.get(ctx)),
         .None => .Open,
@@ -4138,7 +4149,12 @@ fn offeredBytes(builder: Builder): [U8];
 /// Mirrors the runtime's own render, minus the document: a box is an `e` line
 /// and its children are one level deeper, text is a `t` line, and the three
 /// reactive constructors are read once and expanded.
-fn nodeLines<C: Allocator>(ctx: C, state: Option<State>, node: Node<C>, depth: Int): [Str] {
+fn nodeLines<C: Allocator>(
+    ctx: C,
+    state: Option<State>,
+    node: Node<C>,
+    depth: Int,
+): [Str] {
     let scope = rootScope();
     match (node.0) {
         .Empty => [],
@@ -4851,7 +4867,13 @@ fn answers<C: Allocator>(ctx: C, painted: Painted): [Str] {
 /// `answers` past the `checked` one, after `checked`.
 fn stateAnswers<C: Allocator>(ctx: C, painted: Painted, checked: [Str]): [Str] {
     let refused = match (painted.disabled) {
-        .Is(on) => if (on) { checked.push(ctx, decl(ctx, "disabled", "true")) } else { checked },
+        .Is(on) => {
+            if (on) {
+                checked.push(ctx, decl(ctx, "disabled", "true"))
+            } else {
+                checked
+            }
+        },
         .Open => {
             if (asking(painted, [.Disabled])) {
                 checked.push(ctx, decl(ctx, "disabled", "open"))

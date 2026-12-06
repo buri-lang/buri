@@ -1,14 +1,11 @@
 error: `//tools/b` did not answer [tool-failed]
- --> lib/x/BUILD.buri:3:9
+ --> lib/x/BUILD.buri:2:18
   |
-3 |         { tool: "//tools/b", inputs: ["config.json"] },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//tools/b", inputs: ["config.json"] }]
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = its contract's types did not generate; `buri build //tools/b` says why
   = fix: fix what the note names; `buri test` on the tool runs its own tests
-
-      = the tool exited with 70
-        abort: stack exhausted
 
     The note says what went wrong: the tool didn't build, exited non-zero, was
     killed by a signal, wrote nothing, or wrote something that isn't an answer.

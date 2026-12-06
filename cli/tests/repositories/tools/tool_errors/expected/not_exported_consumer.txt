@@ -1,14 +1,11 @@
 error: `//tools/good` did not answer [tool-failed]
- --> lib/app/BUILD.buri:3:9
+ --> lib/app/BUILD.buri:2:18
   |
-3 |         { tool: "//tools/good", inputs: ["input.txt"] },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//tools/good", inputs: ["input.txt"] }]
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = the tool does not build: `tool.buri` exports no `check`
   = fix: fix what the note names; `buri test` on the tool runs its own tests
-
-      = the tool exited with 70
-        abort: stack exhausted
 
     The note says what went wrong: the tool didn't build, exited non-zero, was
     killed by a signal, wrote nothing, or wrote something that isn't an answer.

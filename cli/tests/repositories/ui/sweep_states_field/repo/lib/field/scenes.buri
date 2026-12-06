@@ -223,4 +223,3 @@ export fn responsive<C: Ui>(ctx: C): Node<C> {
         bareRow(ctx, "text", .Text),
     ])
 }
-

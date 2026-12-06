@@ -362,5 +362,8 @@ test "a field_presence protoc refuses is reported on the field that sets it" {
     let d = assert.some(out.diagnostics.first());
     assert.equal(d.code, "proto-misplaced-presence");
     assert.equal(d.message, "`ys` cannot set `features.field_presence`");
-    assert.equal(d.note, .Some("a repeated field has no presence: an absent one is empty"));
+    assert.equal(
+        d.note,
+        .Some("a repeated field has no presence: an absent one is empty"),
+    );
 }

@@ -4683,7 +4683,10 @@ test "the snapshot's Checked never reaches what a browser never checks" {
         ctx,
         ui.stack({ styles: [.On(.Checked, [.Opacity(0.25)])], children: [] }),
     );
-    assert.equal(ui.describe(ctx, box, .Checked), "buri-scene 1\nviewport 800 fit\ne 0 ");
+    assert.equal(
+        ui.describe(ctx, box, .Checked),
+        "buri-scene 1\nviewport 800 fit\ne 0 ",
+    );
     assert.equal(ui.describe(ctx, box, .Hover), "buri-scene 1\nviewport 800 fit\ne 0 ");
 }
 

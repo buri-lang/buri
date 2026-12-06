@@ -1,8 +1,8 @@
 0 passed, 0 failed, 0 skipped, 1 failed to compile (0.0s)
 error: a native build has no document for `ui_node.mount` [document-unavailable]
-  --> lib/graph/test/graph.buri:30:18
+  --> lib/graph/test/graph.buri:31:18
    |
-30 |     assert.equal(ui.mount(ctx, ui.text({ content: .Const("x") }), []), .Ok(()));
+31 |     assert.equal(ui.mount(ctx, ui.text({ content: .Const("x") }), []), .Ok(()));
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = the document half of `ui` is JavaScript's, which is `ui/web` and `ui/node`'s `mount`

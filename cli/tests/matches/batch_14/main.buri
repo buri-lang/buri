@@ -242,7 +242,7 @@ fn m14<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
             str.format(ctx, "a0 ${b2n} ${b4}")
         },
         .Ok(.Uniform { inner: (b6, b7), text: b8, .. }) if sized(b8) == 3
-            && b8.length() <= 1 => { str.format(ctx, "a1 ${b6} ${b7} ${b8}") },
+            && b8.length() <= 1 => str.format(ctx, "a1 ${b6} ${b7} ${b8}"),
         .Ok(b9) => {
             let b9n = match (b9) {
                 .Uniform { inner: (13, 0), body: b10, text: "a1" | "" } => "i0",
@@ -250,7 +250,7 @@ fn m14<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
                     str.format(ctx, "i1 ${b11} ${b12}")
                 },
                 .Uniform { inner: b13, body: .Juliet(.Ok(b14), false), text: "a1" } if b14
-                    != 3 => { str.format(ctx, "i2 ${b14}") },
+                    != 3 => str.format(ctx, "i2 ${b14}"),
                 .Uniform { body: .Juliet(.Ok(_), _) | .Echo(.None), text: "b2", .. } => {
                     "i3"
                 },

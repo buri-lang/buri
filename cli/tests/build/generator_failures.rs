@@ -500,11 +500,10 @@ fn an_editor_checks_an_input_under_the_contract_that_reads_it() {
     );
     run.ok()
         .says("`//tools/missing` names no tool")
-        .says(r#""message":"expected a string, found an integer""#)
-        .says("the schema says so at `tools/b/b.schema.json#/properties/names/items/type`");
+        .says(r#""message":"expected a string, found an integer\n\nthe schema says so at `tools/b/b.schema.json#/properties/names/items/type`""#);
     assert!(
         reply(&run, 2).contains(
-            r#""code":"schema-mismatch","message":"`data.json` is read under two contracts, `//tools/b/b.schema.json` and `//tools/c/c.schema.json`""#
+            r#""code":"schema-mismatch","message":"`data.json` is read under two contracts, `//tools/b/b.schema.json` and `//tools/c/c.schema.json`\n\na file is checked against one schema, so every tool that reads it must agree on which""#
         ),
         "the second contract was not refused:\n{}",
         indent(&run.all())

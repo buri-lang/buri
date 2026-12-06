@@ -2768,7 +2768,7 @@ fn turns(host: NativeHost, k: Int): () {
   let _ = io.println(host.stdout, "${bits.rotateLeftU32(word, 31 + k)} ${bits.rotateLeftU32(word, 32 + k)} ${bits.rotateRight(5, k - 1)}").ignore();
   let _ = io.println(host.stdout, "${bits.rotateLeftU8(1, 8 + k)} ${bits.rotateLeftU8(1, 9 + k)} ${bits.rotateLeftU8(1, k - 1)} ${bits.rotateRightU8(1, k - 1)}").ignore();
   let _ = io.println(host.stdout, "${bits.rotateLeft(1, 65 + k)} ${bits.rotateLeft(1, k - 65)} ${bits.rotateLeftU64(one, 64 + k)} ${bits.rotateRightU64(one, k - 1)}").ignore();
-  let _ = io.println(host.stdout, "${bits.rotateLeftU32(1, k - 32)} ${bits.rotateRightU32(1, 33 + k)}").ignore();
+  io.println(host.stdout, "${bits.rotateLeftU32(1, k - 32)} ${bits.rotateRightU32(1, 33 + k)}").ignore()
 }
 
 export fn main(host: NativeHost): Result<(), Str> {

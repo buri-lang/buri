@@ -203,4 +203,3 @@ export fn responsive<C>(): Node<C> {
         bareRow(),
     ])
 }
-

@@ -585,7 +585,10 @@ test "every state and screen a parameter hands a node scopes its classes" {
     assert.containsText(
         under(
             ctx,
-            ui.button({ label: .Const("go"), styles: [.On(.Disabled, [.Width(.Px(34))])] }),
+            ui.button({
+                label: .Const("go"),
+                styles: [.On(.Disabled, [.Width(.Px(34))])],
+            }),
             .Disabled,
         ),
         "e 0 class:disabled_w-34",

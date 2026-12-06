@@ -83,7 +83,7 @@ fn m1<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
         },
         Entry { body: b7 @ .Ok(-2), head: b8, inner: _ } if b7.isOk() => "a2",
         Entry { body: .Err([b9, ..]), head: b10, inner: b14 @ .Tango(b11, (b12, b13), 1) } if b12
-            >= limit => { str.format(ctx, "a3 ${b9} ${b12}") },
+            >= limit => str.format(ctx, "a3 ${b9} ${b12}"),
         Entry { body: b15, head: .Delta, inner: .Delta } => "a4",
         Entry { body: .Ok(-2), head: _, inner: .Tango(b18 @ (b16, _, b17), b19, 13), .. } => {
             "a5"
@@ -115,7 +115,7 @@ fn m3<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
             str.format(ctx, "a2 ${b5n}")
         },
         .Some((Entry { body: _, head: _, inner: _, .. }, b9)) if b9 <= 0
-            || b9 <= -1 => { "a3" },
+            || b9 <= -1 => "a3",
         .Some(b10) => "a4",
         .None => "a5",
     };
