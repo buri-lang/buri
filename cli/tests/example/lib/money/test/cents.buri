@@ -30,6 +30,14 @@ test "pads the cents place" {
     assert.equal(fromDollars(19).format(ctx), "$19.00");
 }
 
+test "a negative amount puts its sign in front" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(fromCents(-5).format(ctx), "-$0.05");
+    assert.equal(fromCents(-1905).format(ctx), "-$19.05");
+}
+
 // assert.equal(fromCents(300).toCents(), 300)
 //   ERROR: `toCents` is not on //lib/money's surface. Either it belongs there —
 //   in which case add it to lib.buri and every dependent gets it — or this test
