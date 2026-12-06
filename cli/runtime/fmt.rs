@@ -473,8 +473,9 @@ pub unsafe extern "C" fn buri_rt_show_char(c: u32, out: *mut BuriStr) {
 }
 
 /// One character of a `Char` or `Str` literal as `buri format` spells it: a
-/// backslash, `\n`, `\r`, `\t` and `\0` by name, every other C0 control and
-/// `DEL` as `\u{...}` in lowercase hex, and anything else as itself. The quote
+/// backslash, `\n`, `\r`, `\t` and `\0` by name, every other character
+/// `Char.isPrintable` refuses as `\u{...}` in lowercase hex, and anything
+/// else as itself. The quote
 /// is the caller's, because which one takes a backslash depends on the
 /// literal. `runtime.js`'s `$escape` is the same table.
 fn escape_into(c: char, out: &mut String) {
@@ -484,7 +485,7 @@ fn escape_into(c: char, out: &mut String) {
         '\r' => out.push_str("\\r"),
         '\t' => out.push_str("\\t"),
         '\0' => out.push_str("\\0"),
-        c if (c as u32) < 0x20 || c == '\u{7f}' => {
+        c if !crate::character::is_printable(c as u32) => {
             out.push_str(&format!("\\u{{{:x}}}", c as u32));
         }
         c => out.push(c),

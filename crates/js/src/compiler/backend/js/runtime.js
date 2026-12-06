@@ -360,11 +360,39 @@ function $hashInto(h, x) {
   return $mixBytes($mixBytes(h, $hashWords[$hashLo]), $hashWords[$hashHi]);
 }
 
+// `$hashInto` for a shape with an `Option` somewhere in it, which only the
+// descriptor can tell apart from its payload: `.Some(x)` is `x`. `.None`
+// mixes 0, and `.Some(x)` mixes 1 before `x`, as native `derives.rs`'s
+// `hash_option` does. The rest is `$hashInto`'s walk.
+function $hashd(h, x, d) {
+  const k = d[0];
+  if (k === 7) return x === undefined ? $mix(h, 0) : $hashd($mix(h, 1), $val(x), d[1]);
+  if (k === 2) return $hashEach($mix(h, x.length), x, d[4], 0);
+  if (k === 3 && !d[3]) return $hashEach($mix($mix(h, x.length), x[0]), x, d[2][x[0]][3], 1);
+  if (k === 4) {
+    h = $mix(h, x.length);
+    for (let i = 0; i < x.length; i++) h = $hashd(h, x[i], d[1]);
+    return h;
+  }
+  if (k === 5) return $hashEach($mix(h, x.length), x, d[1], 0);
+  return $hashInto(h, x);
+}
+
+// Components `from..` of a value into `h`, one descriptor per component.
+function $hashEach(h, x, types, from) {
+  for (let i = 0; i < types.length; i++) h = $hashd(h, x[i + from], types[i]);
+  return h;
+}
+
 // `Hash` answers a `U64`, which is a `BigInt`. The mixing above stays on
 // doubles — it is 32 bits wide and runs on every lookup — and only the answer
 // crosses over.
 function $hash(v) {
   return BigInt($hashInto(0x811c9dc5, v));
+}
+
+function $hashD(v, d) {
+  return BigInt($hashd(0x811c9dc5, v, d));
 }
 
 // The joins `$show` needs, as loops. Each of these was a `.map(…).join(", ")`,
@@ -399,29 +427,26 @@ function $showEach(xs, t) {
   return out;
 }
 
-// One character of a `Char` or `Str` literal as `buri format` spells it, the
-// table `cli/runtime/fmt.rs`'s `escape_into` holds. The quote is the caller's.
+// One scalar of a `Char` or `Str` literal as `buri format` spells it, the
+// table `cli/runtime/fmt.rs`'s `escape_into` holds: every character
+// `Char.isPrintable` refuses is an escape. The quote is the caller's.
 function $escape(c) {
   if (c === "\\") return "\\\\";
   if (c === "\n") return "\\n";
   if (c === "\r") return "\\r";
   if (c === "\t") return "\\t";
   if (c === "\0") return "\\0";
-  const n = c.charCodeAt(0);
-  if (n < 0x20 || n === 0x7f) return "\\u{" + n.toString(16) + "}";
-  return c;
+  if ($character_isPrintable(c)) return c;
+  return "\\u{" + c.codePointAt(0).toString(16) + "}";
 }
 
 // A `Str` as a literal that pastes back into source: `"` and a `$` before a
-// `{` take a backslash as well.
+// `{` take a backslash as well. `for..of` walks scalars, so a surrogate pair
+// is one character. No escape writes a `${`, so every one left was the text's.
 function $showStr(s) {
   let out = '"';
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '"' || (c === "$" && s[i + 1] === "{")) out += "\\" + c;
-    else out += $escape(c);
-  }
-  return out + '"';
+  for (const c of s) out += c === '"' ? '\\"' : $escape(c);
+  return out.replaceAll("${", "\\${") + '"';
 }
 
 function $show(v, d) {
