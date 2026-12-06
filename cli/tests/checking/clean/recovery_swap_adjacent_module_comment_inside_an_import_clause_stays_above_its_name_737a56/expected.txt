@@ -1,0 +1,9 @@
+error: expected `:`, found `Int` [unexpected-token]
+ --> main.buri:8:14
+  |
+8 | export fn f()Int : { 1 }
+  |              ^^^
+  |
+  = expected: `:`
+  = actual: `Int`
+  = fix: write `:` here

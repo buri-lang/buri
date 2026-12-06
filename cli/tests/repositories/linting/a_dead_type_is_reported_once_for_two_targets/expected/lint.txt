@@ -13,8 +13,7 @@ warning: nothing reaches `Spare` [dead-code]
     decide which applies:
 
     - It's meant to be published. Add it to the lib.buri re-export of its
-    module. The rule never reports a name on the surface.
-
+      module. The rule never reports a name on the surface.
     - It's dead. Delete it, along with whatever existed only to support it.
 
     A module under testing/ is measured against testing/lib.buri instead.
@@ -28,7 +27,8 @@ warning: nothing reaches `Spare` [dead-code]
     declarations are never reported. It also stays quiet:
 
     - in a binary, which has no surface;
-    - for a module imported with import * as, which reaches every name it exports;
+    - for a module imported with import * as, which reaches every name it
+      exports;
     - in a package with a file the parser couldn't read whole, since the missing
-    part might hold the import.
+      part might hold the import.
 

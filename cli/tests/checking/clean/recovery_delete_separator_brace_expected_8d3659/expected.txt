@@ -1,7 +1,0 @@
-error: an import name ends with `,` [missing-comma]
- --> main.buri:3:31
-  |
-3 | from "core/list" export { fold map };
-  |                               ^
-  |
-  = fix: write `,` here

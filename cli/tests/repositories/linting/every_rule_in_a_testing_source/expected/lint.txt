@@ -49,13 +49,12 @@ warning: this is a table of the sixteen hexadecimal digits [hand-rolled-hex-digi
      sixteen-call unrolled renderer with it. The library already has:
 
      - One digit: character.fromDigit(n, radix) and its inverse
-     character.toDigit(radix), up to base 36.
-
+       character.toDigit(radix), up to base 36.
      - Is this one?: character.isHexDigit().
      - A whole number: number.toHex(ctx, x, width), lowercase and zero-padded.
      - A byte string: bytes.toHex(ctx, b) and bytes.fromHex(ctx, s).
-     - Text to a number: str.toRadix(text, radix), which answers .None
-     rather than overflow an Int.
+     - Text to a number: str.toRadix(text, radix), which answers .None rather
+       than overflow an Int.
 
      If the output needs to differ, adjust the result: toUpper for uppercase,
      join for a separator. A genuinely different alphabet deserves a comment
@@ -92,20 +91,18 @@ warning: this spells the milliseconds to nanoseconds conversion out in integers 
            now.hasPassed(started.plus(time.minutes(5)))
        }
 
-     - Constructors: seconds, milliseconds, microseconds, nanoseconds,
-     minutes, hours.
-
+     - Constructors: seconds, milliseconds, microseconds, nanoseconds, minutes,
+       hours.
      - Arithmetic: add, subtract, multiply, negate, abs.
      - Readers: nanoseconds(), milliseconds() and the rest, in any unit.
 
      You never need a conversion factor. Two things come with the type:
 
      - The arithmetic saturates. An oversized length becomes the largest length,
-     not a negative one, so a deadline can't overflow into the past.
-
-     - The unit is in the type. Duration and Instant differ on purpose: a
-     length plus a point is a point, two points make a length, and adding two
-     points is a type error.
+       not a negative one, so a deadline can't overflow into the past.
+     - The unit is in the type. Duration and Instant differ on purpose: a length
+       plus a point is a point, two points make a length, and adding two points
+       is a type error.
 
      The rule fires on constants named as conversions, like
      NANOSECONDS_PER_MILLISECOND or MILLISECONDS_PER_SECOND, and on a
@@ -145,13 +142,12 @@ warning: nothing uses `Receipt` [unused-type]
      An unused type is usually one of three things:
 
      - A leftover. Delete it, with anything that only supported it: its impl,
-     its derive, the constructor nobody calls.
-
-     - Meant to be published. Re-export it from lib.buri. The rule never
-     reports a name on the surface. Types under testing/ are measured against
-     testing/lib.buri.
-
-     - Meant to be wired in. The code that builds it was never written. Write it.
+       its derive, the constructor nobody calls.
+     - Meant to be published. Re-export it from lib.buri. The rule never reports
+       a name on the surface. Types under testing/ are measured against
+       testing/lib.buri.
+     - Meant to be wired in. The code that builds it was never written. Write
+       it.
 
      A type's own impl and derive blocks don't count as uses, so a dead type
      with ten methods is still dead.
@@ -168,12 +164,10 @@ warning: nothing constructs or matches `Shade.Dark` [unused-variant]
      Every reader has to work out what could put a value in an unreachable case.
 
      - A _ arm keeps no variant alive, since it says you don't care which case
-     occurs.
-
-     - Naming the variant in a pattern does keep it alive, even if nothing constructs
-     it. Whoever wrote that arm thought the case could happen; check who's right
-     before deleting.
-
+       occurs.
+     - Naming the variant in a pattern does keep it alive, even if nothing
+       constructs it. Whoever wrote that arm thought the case could happen;
+       check who's right before deleting.
      - A derive keeps no variant alive.
 
      Enums on a surface (lib.buri, or testing/lib.buri for a fixture) are never
@@ -194,8 +188,7 @@ warning: nothing reaches `stale` [dead-code]
      decide which applies:
 
      - It's meant to be published. Add it to the lib.buri re-export of its
-     module. The rule never reports a name on the surface.
-
+       module. The rule never reports a name on the surface.
      - It's dead. Delete it, along with whatever existed only to support it.
 
      A module under testing/ is measured against testing/lib.buri instead.
@@ -209,9 +202,10 @@ warning: nothing reaches `stale` [dead-code]
      declarations are never reported. It also stays quiet:
 
      - in a binary, which has no surface;
-     - for a module imported with import * as, which reaches every name it exports;
-     - in a package with a file the parser couldn't read whole, since the missing
-     part might hold the import.
+     - for a module imported with import * as, which reaches every name it
+       exports;
+     - in a package with a file the parser couldn't read whole, since the
+       missing part might hold the import.
 
 warning: `total` takes 6 parameters [parameter-count]
   --> lib/money/testing/fakes.buri:48:4
@@ -226,17 +220,14 @@ warning: `total` takes 6 parameters [parameter-count]
      find it:
 
      - Look at the call sites and nearby functions for a type a group of these
-     parameters already belongs to. Values that keep appearing side by side are
-     usually one of the domain's nouns.
-
-     - If there's none, create it, and move the behaviour that uses those fields onto
-     it.
-
-     - If one value owns most of the parameters, the function may belong on it, or
-     should take it instead.
-
-     - Use the new type everywhere it fits, not just here. A call passing three of
-     its fields is the same concept under the threshold.
+       parameters already belongs to. Values that keep appearing side by side
+       are usually one of the domain's nouns.
+     - If there's none, create it, and move the behaviour that uses those fields
+       onto it.
+     - If one value owns most of the parameters, the function may belong on it,
+       or should take it instead.
+     - Use the new type everywhere it fits, not just here. A call passing three
+       of its fields is the same concept under the threshold.
 
      Try rewriting each call site with the signature that feels natural there,
      and let that shape the function.
@@ -264,12 +255,11 @@ warning: this is `order.int`, written out [hand-rolled-comparator]
      others about NaN. core/order has the whole set:
 
      - order.int(a, b), order.float(a, b), order.bool(a, b) with false below
-     true, order.char(a, b) by scalar value, and order.str(a, b), which is
-     a.compare(b).
-
+       true, order.char(a, b) by scalar value, and order.str(a, b), which is
+       a.compare(b).
      - order.reverse(cmp) flips any of them for a descending sort.
      - Order.then(next) chains a tie-break, and Order.flip, Order.isLess and
-     Order.isEqual read a result back.
+       Order.isEqual read a result back.
 
      a.compare(b) is the method and order.int(a, b) the free function. Both
      answer an Order, but sortBy wants the free function, and for Int, Bool,
@@ -278,13 +268,11 @@ warning: this is `order.int`, written out [hand-rolled-comparator]
      The rule doesn't fire on:
 
      - the chain with .Less and .Greater swapped, which is a reversed order
-     (order.reverse says it better);
-
+       (order.reverse says it better);
      - a chain with a fourth branch, such as a float order that sorts NaN on
-     purpose;
-
-     - types without an exact comparator, like U8 or I32, since order.int
-     takes an Int.
+       purpose;
+     - types without an exact comparator, like U8 or I32, since order.int takes
+       an Int.
 
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/money/testing/fakes.buri:56:24
@@ -308,13 +296,11 @@ warning: `ctx` is not used; the function is pure [unused-context]
      ─────────────────
 
      - A method supplied by an `impl`. The signature is the trait's, and an
-     implementation can't drop a parameter.
-
+       implementation can't drop a parameter.
      - A function with no body: a trait method's signature, an effect's
-     operation, a standard library intrinsic.
-
+       operation, a standard library intrinsic.
      - A lambda. A lambda can't capture a context (lambda-captures-effect), so
-     one that needs a context takes it as its own parameter.
+       one that needs a context takes it as its own parameter.
 
      The fix
      ───────
@@ -323,15 +309,13 @@ warning: `ctx` is not used; the function is pure [unused-context]
      and the editor quick fix make that edit, except when:
 
      - the name is on the library's surface. lib.buri publishes it, so callers
-     may live in packages this analysis never loaded. Decide whether the
-     signature is part of your published API first.
-
-     - something takes the function as a value. Where a fn(C, ...) is
-     expected, deleting the parameter makes it the wrong type.
-
+       may live in packages this analysis never loaded. Decide whether the
+       signature is part of your published API first.
+     - something takes the function as a value. Where a fn(C, ...) is expected,
+       deleting the parameter makes it the wrong type.
      - the package did not type-check. The list of call sites may be incomplete.
-     The finding still stands, because the rule falls back to looking for ctx in
-     the text.
+       The finding still stands, because the rule falls back to looking for ctx
+       in the text.
 
      Which effects the context carries is unused-context-bound's question. This
      rule only reports a context the body never names.
@@ -353,32 +337,27 @@ warning: bound `Allocator` on `C` is not used by this function [unused-context-b
      A body uses a bound in three ways:
 
      - A callee that asks for it. io.println(ctx, x) makes its own bounds
-     demands on C, so the bounds it names are used and the rest are not. This is
-     the only way an effect gets used: you call an effect through the module
-     that wraps it, not on the context (SPEC 10.2).
-
-     - An `impl` that asks for it. Given
-     impl<C: Allocator + Clock> Allocator for Wrap<C>, needs(Wrap { inner: ctx
-     }) uses Clock, because Wrap<C> is an Allocator only where C is a Clock.
-
-     - A function-typed parameter. render(ctx, label), where
-     render: fn(C, Str) => Str, hands the whole context to unseen code, so it
-     uses every bound.
+       demands on C, so the bounds it names are used and the rest are not. This
+       is the only way an effect gets used: you call an effect through the
+       module that wraps it, not on the context (SPEC 10.2).
+     - An `impl` that asks for it. Given impl<C: Allocator + Clock> Allocator
+       for Wrap<C>, needs(Wrap { inner: ctx }) uses Clock, because Wrap<C> is an
+       Allocator only where C is a Clock.
+     - A function-typed parameter. render(ctx, label), where render: fn(C, Str)
+       => Str, hands the whole context to unseen code, so it uses every bound.
 
      What is not asked
      ─────────────────
 
      - A method supplied by an `impl`. Its bounds must match the trait's, so a
-     dead bound there is dead on the trait.
-
+       dead bound there is dead on the trait.
      - A function with no body: a trait method's signature, an effect's
-     operation, a standard library intrinsic.
-
+       operation, a standard library intrinsic.
      - A parameter that is not a context. The rule only looks at a ctx
-     parameter's type parameter, and only when at least one bound is an effect.
-
+       parameter's type parameter, and only when at least one bound is an
+       effect.
      - A body that did not type-check. Without the typed tree, the rule can't
-     see which callee uses which bound, so it says nothing.
+       see which callee uses which bound, so it says nothing.
 
      The fix
      ───────
@@ -483,18 +462,18 @@ warning: this branch is nested 5 levels deep [deep-nesting]
      problem isn't the indentation; it's a function that branches too much in
      one place.
 
-     Read from the inside out and ask what the innermost block needs. Most
-     enclosing conditions are guards to check and bail on, not to wrap the real
-     work. Prefer, in order:
+     Read from the inside out and ask what the innermost block needs. Prefer, in
+     order:
 
-     1. Guard clauses. Invert a condition and return early. Each one lifts
-     everything below it a level. 2. Replace the structure. A deep if/else
-     ladder is often a lookup table, or an enum and a match. 3. Extract a
-     helper. Pull a coherent inner step into a named function.
+     1. Pass failures on. A branch that only hands back an .Err or a .None is a
+        ?, and everything after it moves up a level.
+     2. Match once. A deep if/else ladder is often one match, over a tuple or an
+        enum.
+     3. Extract a helper. Pull a coherent inner step into a named function.
 
      Don't merge conditions with && just to drop a level; that trades nesting
-     for an unreadable condition. When the algorithm really is deep, still keep
-     each function shallow by extracting inner loops into well-named helpers.
+     for an unreadable condition. When the algorithm really is deep, keep each
+     function shallow by giving each level a named helper of its own.
 
 warning: `tally` is 45 lines long [oversized-function]
   --> lib/money/testing/fakes.buri:95:4
@@ -529,7 +508,7 @@ warning: `unread` is bound and never used [unused-variable]
     |         ^^^^^^
     |
     = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
-    = fix: use it, delete the `let`, or write `_` in its place
+    = fix: use it, or delete the `let`
 
       An unused local is usually one of three things:
 
@@ -537,9 +516,10 @@ warning: `unread` is bound and never used [unused-variable]
       - A leftover from a refactor.
       - A value you meant to use and forgot to wire in. That's the real bug.
 
-      Decide which before deleting. If the right-hand side has side effects you
-      need, keep the call and drop the binding. If the value was meant to be
-      returned or passed on, finish that instead of silencing the warning.
+      Decide which before deleting. If the right-hand side does work you need,
+      its value says how that went: check it, pass it on, or return it. If the
+      value was meant to be returned or passed on, finish that instead of
+      silencing the warning.
 
 warning: this discards a `Result` [ignored-result]
    --> lib/money/testing/fakes.buri:148:13

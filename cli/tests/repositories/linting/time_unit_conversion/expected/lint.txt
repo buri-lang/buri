@@ -26,20 +26,18 @@ warning: this spells the milliseconds to nanoseconds conversion out in integers 
            now.hasPassed(started.plus(time.minutes(5)))
        }
 
-     - Constructors: seconds, milliseconds, microseconds, nanoseconds,
-     minutes, hours.
-
+     - Constructors: seconds, milliseconds, microseconds, nanoseconds, minutes,
+       hours.
      - Arithmetic: add, subtract, multiply, negate, abs.
      - Readers: nanoseconds(), milliseconds() and the rest, in any unit.
 
      You never need a conversion factor. Two things come with the type:
 
      - The arithmetic saturates. An oversized length becomes the largest length,
-     not a negative one, so a deadline can't overflow into the past.
-
-     - The unit is in the type. Duration and Instant differ on purpose: a
-     length plus a point is a point, two points make a length, and adding two
-     points is a type error.
+       not a negative one, so a deadline can't overflow into the past.
+     - The unit is in the type. Duration and Instant differ on purpose: a length
+       plus a point is a point, two points make a length, and adding two points
+       is a type error.
 
      The rule fires on constants named as conversions, like
      NANOSECONDS_PER_MILLISECOND or MILLISECONDS_PER_SECOND, and on a

@@ -1,0 +1,8 @@
+from "core/list" import {
+    map? ,
+    // the one that folds
+    fold,
+    zip, // and a pair
+};
+
+export fn f(): Int { 1 }

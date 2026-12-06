@@ -11,17 +11,14 @@ warning: `describe` takes 6 parameters [parameter-count]
     find it:
 
     - Look at the call sites and nearby functions for a type a group of these
-    parameters already belongs to. Values that keep appearing side by side are
-    usually one of the domain's nouns.
-
-    - If there's none, create it, and move the behaviour that uses those fields onto
-    it.
-
-    - If one value owns most of the parameters, the function may belong on it, or
-    should take it instead.
-
-    - Use the new type everywhere it fits, not just here. A call passing three of
-    its fields is the same concept under the threshold.
+      parameters already belongs to. Values that keep appearing side by side are
+      usually one of the domain's nouns.
+    - If there's none, create it, and move the behaviour that uses those fields
+      onto it.
+    - If one value owns most of the parameters, the function may belong on it,
+      or should take it instead.
+    - Use the new type everywhere it fits, not just here. A call passing three
+      of its fields is the same concept under the threshold.
 
     Try rewriting each call site with the signature that feels natural there,
     and let that shape the function.

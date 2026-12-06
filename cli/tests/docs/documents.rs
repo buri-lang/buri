@@ -1434,9 +1434,10 @@ fn a_builder_page_prints_its_config_struct() {
         let out = ran(&std::env::temp_dir(), &["docs", topic, "--color=never"]);
         assert!(out.status.success(), "`buri docs {topic}` failed");
         let page = String::from_utf8_lossy(&out.stdout);
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
         for want in *wants {
             assert!(
-                page.contains(want),
+                words.contains(want),
                 "`buri docs {topic}` never prints `{want}`:\n{page}"
             );
         }

@@ -573,12 +573,22 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
     let mut paragraph = String::new();
     let mut table: Vec<String> = Vec::new();
 
-    let flush = |out: &mut String, paragraph: &mut String| {
+    // A list item is a paragraph that hangs under its marker: `marker` is
+    // what the item's first line starts with, its indent included.
+    let mut marker = String::new();
+    let flush = |out: &mut String, paragraph: &mut String, marker: &mut String| {
         if !paragraph.is_empty() {
-            wrap_into(out, paragraph.trim(), width, "");
-            out.push('\n');
+            let hang = " ".repeat(marker.chars().count());
+            let mut wrapped = String::new();
+            wrap_into(&mut wrapped, paragraph.trim(), width, &hang);
+            out.push_str(marker);
+            out.push_str(wrapped.get(hang.len()..).unwrap_or(""));
+            if marker.is_empty() {
+                out.push('\n');
+            }
             paragraph.clear();
         }
+        marker.clear();
     };
 
     for line in text.lines() {
@@ -590,7 +600,7 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
         // wrapped program is not a program, and somebody will copy it.
         match state.feed(line) {
             Where::Delimiter => {
-                flush(&mut out, &mut paragraph);
+                flush(&mut out, &mut paragraph, &mut marker);
                 continue;
             }
             Where::Inside => {
@@ -600,7 +610,7 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
             Where::Outside => {}
         }
         if t.trim().is_empty() {
-            flush(&mut out, &mut paragraph);
+            flush(&mut out, &mut paragraph, &mut marker);
             out.push('\n');
             continue;
         }
@@ -609,7 +619,7 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
         }
 
         if let Some((hashes, heading)) = atx(trimmed) {
-            flush(&mut out, &mut paragraph);
+            flush(&mut out, &mut paragraph, &mut marker);
             let title = inline(heading, color);
             if hashes <= 2 {
                 let _ = writeln!(out, "{bold}{title}{reset}");
@@ -623,7 +633,7 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
         // A table is gathered whole so its columns can be aligned; a raw
         // `|---|---|` row is noise a reader has to look past.
         if trimmed.starts_with('|') {
-            flush(&mut out, &mut paragraph);
+            flush(&mut out, &mut paragraph, &mut marker);
             table.push(trimmed.to_string());
             continue;
         }
@@ -633,10 +643,17 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
         }
         // Lists and block quotes keep their shape; only their inline markup is
         // rendered.
-        if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with('>') {
-            flush(&mut out, &mut paragraph);
+        if trimmed.starts_with('>') {
+            flush(&mut out, &mut paragraph, &mut marker);
             let indent = t.strip_suffix(trimmed).unwrap_or("");
             let _ = writeln!(out, "{indent}{}", inline(trimmed, color));
+            continue;
+        }
+        if let Some(item) = list_marker(trimmed) {
+            flush(&mut out, &mut paragraph, &mut marker);
+            let indent = t.strip_suffix(trimmed).unwrap_or("");
+            marker = format!("{indent}{}", trimmed.get(..item).unwrap_or(""));
+            paragraph.push_str(trimmed.get(item..).unwrap_or(""));
             continue;
         }
         if !paragraph.is_empty() {
@@ -644,11 +661,21 @@ pub fn to_terminal(text: &str, width: super::Width, color: bool) -> String {
         }
         paragraph.push_str(trimmed);
     }
-    flush(&mut out, &mut paragraph);
+    flush(&mut out, &mut paragraph, &mut marker);
     if !table.is_empty() {
         render_table(&mut out, &table, width, color);
     }
     collapse_blank_runs(&out, false)
+}
+
+/// The length of the marker a list item starts with, its space included:
+/// `- `, `* `, or a number and `. `.
+fn list_marker(trimmed: &str) -> Option<usize> {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        return Some(2);
+    }
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && trimmed.get(digits..).is_some_and(|r| r.starts_with(". "))).then_some(digits + 2)
 }
 
 /// A pipe table as aligned columns, with the alignment row dropped and the

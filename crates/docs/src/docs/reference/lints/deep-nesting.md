@@ -9,16 +9,15 @@ adapted-from: habit-hooks (https://github.com/habit-hooks/habit-hooks) guides/de
 Deep nesting makes you hold every condition in your head at once. The problem
 isn't the indentation; it's a function that branches too much in one place.
 
-Read from the inside out and ask what the innermost block needs. Most enclosing
-conditions are guards to check and bail on, not to wrap the real work. Prefer,
-in order:
+Read from the inside out and ask what the innermost block needs. Prefer, in
+order:
 
-1. **Guard clauses.** Invert a condition and return early. Each one lifts
-   everything below it a level.
-2. **Replace the structure.** A deep `if`/`else` ladder is often a lookup table,
-   or an enum and a `match`.
+1. **Pass failures on.** A branch that only hands back an `.Err` or a
+   `.None` is a `?`, and everything after it moves up a level.
+2. **Match once.** A deep `if`/`else` ladder is often one `match`, over a tuple
+   or an enum.
 3. **Extract a helper.** Pull a coherent inner step into a named function.
 
 Don't merge conditions with `&&` just to drop a level; that trades nesting for
-an unreadable condition. When the algorithm really is deep, still keep each
-function shallow by extracting inner loops into well-named helpers.
+an unreadable condition. When the algorithm really is deep, keep each function
+shallow by giving each level a named helper of its own.
