@@ -2328,22 +2328,20 @@ fn multiplied_out(
 /// The unit one word of a name spells: `IDLE_TIMEOUT_MILLIS` and
 /// `startedNanos` each have one, and `SECONDARY` does not.
 fn unit_named(name: &str) -> Option<&'static str> {
+    // A word ends at `_` and where a lowercase letter meets an uppercase one.
     let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
     let mut prev_lower = false;
     for c in name.chars() {
-        if c == '_' {
-            prev_lower = false;
-            words.push(String::new());
-            continue;
-        }
-        if c.is_ascii_uppercase() && prev_lower || words.is_empty() {
-            words.push(String::new());
+        if c == '_' || c.is_ascii_uppercase() && prev_lower {
+            words.push(std::mem::take(&mut word));
         }
         prev_lower = c.is_ascii_lowercase();
-        if let Some(word) = words.last_mut() {
+        if c != '_' {
             word.push(c.to_ascii_uppercase());
         }
     }
+    words.push(word);
     words.iter().find_map(|word| {
         let exact = TIME_UNITS.iter().find(|(k, _)| k == word).map(|(_, u)| *u);
         let prefixed = || {

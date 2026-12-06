@@ -1,0 +1,1 @@
+{"severity":"error","message":"a type argument list holds one type or more","code":"empty-type-list","location":{"file":"cmd/call_an_empty_type_argument_list/main.buri","line":5,"column":7,"endLine":5,"endColumn":9,"text":"  same<>(1)"},"fix":"drop the `<>`","notes":[],"related":[]}

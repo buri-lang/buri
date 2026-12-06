@@ -1,0 +1,9 @@
+error: expected an expression, found `@` [unexpected-token]
+ --> cmd/array_a_stray_token_and_a_missing_comma/main.buri:3:12
+  |
+3 |   let a = [@ 1, 2 3];
+  |            ^
+  |
+  = expected: an expression
+  = actual: `@`
+  = fix: write a value here

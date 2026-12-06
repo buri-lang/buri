@@ -1,0 +1,22 @@
+error: expected `F32`, found `Int` [type-mismatch]
+ --> cmd/let_a_hex_integer_where_a_float_goes/main.buri:5:18
+  |
+5 |     let x: F32 = 0x10;
+  |                  ^^^^ the annotation is `F32`
+  |
+  = expected: `F32`
+  = actual: `Int`
+  = there is no implicit promotion of any kind
+  = fix: write it as a float literal, with a decimal point
+
+    Numbers don't convert on their own
+    ──────────────────────────────────
+
+    There is no implicit widening or narrowing, so convert explicitly. A
+    widening conversion such as .toI64() on an I32 is exact. A narrowing one
+    returns a Result, because not every value fits.
+
+    A bare literal is reported as Int or Float when nothing pins its type.
+    Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
+    of the same kind.
+

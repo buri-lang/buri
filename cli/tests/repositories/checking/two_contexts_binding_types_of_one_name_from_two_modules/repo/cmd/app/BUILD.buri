@@ -1,0 +1,4 @@
+binary {
+    sources: ["a.buri", "b.buri"]
+    outputs: [{ platform: "node" }]
+}

@@ -1,0 +1,22 @@
+error: expected `F32`, found `F64` [type-mismatch]
+ --> cmd/arithmetic_a_right_operand_of_another_float_type/main.buri:5:9
+  |
+5 |     a + b
+  |         ^ the left operand's type is `F32`
+  |
+  = expected: `F32`
+  = actual: `F64`
+  = there is no implicit promotion of any kind
+  = fix: convert explicitly with `.toF32()?`, which returns a `Result<F32, RangeError>` because not every `F64` fits
+
+    Numbers don't convert on their own
+    ──────────────────────────────────
+
+    There is no implicit widening or narrowing, so convert explicitly. A
+    widening conversion such as .toI64() on an I32 is exact. A narrowing one
+    returns a Result, because not every value fits.
+
+    A bare literal is reported as Int or Float when nothing pins its type.
+    Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
+    of the same kind.
+

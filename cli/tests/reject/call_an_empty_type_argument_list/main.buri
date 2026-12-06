@@ -1,0 +1,6 @@
+// EXPECT: holds one type or more
+fn same<T>(x: T): T { x }
+
+export fn f(): Int {
+  same<>(1)
+}

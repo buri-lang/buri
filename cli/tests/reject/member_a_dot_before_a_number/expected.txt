@@ -1,0 +1,9 @@
+error: expected an identifier, found `5` [unexpected-token]
+ --> cmd/member_a_dot_before_a_number/main.buri:3:5
+  |
+3 |   . 5
+  |     ^
+  |
+  = expected: an identifier
+  = actual: `5`
+  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

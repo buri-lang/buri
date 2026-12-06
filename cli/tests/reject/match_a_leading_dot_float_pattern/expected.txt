@@ -1,0 +1,7 @@
+error: a float literal starts with a digit, so `.` then a number is not one [leading-dot-float]
+ --> cmd/match_a_leading_dot_float_pattern/main.buri:4:5
+  |
+4 |     .5 => 1,
+  |     ^^
+  |
+  = fix: write `0.5`

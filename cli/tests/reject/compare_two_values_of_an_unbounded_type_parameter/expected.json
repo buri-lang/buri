@@ -1,0 +1,1 @@
+{"severity":"error","message":"`T` does not implement `Ordered`","code":"missing-impl","location":{"file":"cmd/compare_two_values_of_an_unbounded_type_parameter/main.buri","line":5,"column":5,"endLine":5,"endColumn":10,"text":"    a < b"},"fix":"add `Ordered` to the bounds of `T`, as in `<T: Ordered>`","notes":[],"related":[]}

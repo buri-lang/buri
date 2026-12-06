@@ -1,0 +1,7 @@
+// EXPECT: unexpected `@`
+fn add(a: Int, b: Int): Int { a + b }
+
+export fn f(): Int {
+  add(1, @  
+    2)
+}

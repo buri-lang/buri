@@ -1,0 +1,8 @@
+export struct Entry {
+    export cents: I64,
+    label: Str,
+}
+
+export fn shown(e: Entry): Str {
+    describe(e.label)
+}

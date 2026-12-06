@@ -767,10 +767,13 @@ impl<'a, 'b> Infer<'a, 'b> {
             return;
         }
         let broken = std::mem::take(&mut self.broken);
+        // Each pair compares the file first, so the two hold together only
+        // in the block's own file.
         self.c.diags.retract_from(self.mark, |d| {
-            broken
-                .iter()
-                .any(|r| d.span.file == r.file && d.span.start >= r.start && d.span.end <= r.end)
+            broken.iter().any(|r| {
+                (d.span.file, d.span.end) <= (r.file, r.end)
+                    && (d.span.file, d.span.start) >= (r.file, r.start)
+            })
         });
     }
 
@@ -1089,12 +1092,12 @@ impl<'a, 'b> Infer<'a, 'b> {
                     .with_sections(&["Numbers don't convert on their own"])
                     .with_note("there is no implicit promotion of any kind")
                     .with_fix(numeric_fix(&a, &b));
-                if let Some(written) = self.decimal_literal_at(span, actual) {
-                    if matches!(&b, Spelling::Code(name) if name == "Float"
-                        || Prim::named(name).is_some_and(Prim::is_float))
-                    {
-                        d = d.with_fix(format!("write `{written}.0`, a float literal"));
-                    }
+                // An integer literal fits every integer type, so a named type
+                // it does not fit is a float type.
+                if let (Some(written), Spelling::Code(_)) =
+                    (self.decimal_literal_at(span, actual), &b)
+                {
+                    d = d.with_fix(format!("write `{written}.0`, a float literal"));
                 }
             } else if let Some(note) = unpinned_literal_note(&a, &b) {
                 d = d.with_note(note);
@@ -1118,8 +1121,8 @@ impl<'a, 'b> Infer<'a, 'b> {
         let [lit] = self.subst.literals_of(*id) else {
             return None;
         };
-        let decimal =
-            !lit.raw.is_empty() && lit.raw.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+        // `raw` is the literal as written, so never empty.
+        let decimal = lit.raw.bytes().all(|b| b.is_ascii_digit() || b == b'_');
         (decimal && lit.span == span).then(|| {
             if lit.negative {
                 format!("-{}", lit.raw)
@@ -1190,8 +1193,8 @@ impl<'a, 'b> Infer<'a, 'b> {
         let found_shown = self.show_context(found);
         let wanted_shown = self.show_context(wanted);
         let note = if found_shown == wanted_shown {
-            "the two contexts were built separately, and a binding's type was not \
-             settled where one of them was built, so they cannot be shown to be the same"
+            "the two contexts bind different types that have the same name, such as \
+             two declared in different modules"
         } else {
             "two contexts are the same type only when they bind the same effects to the \
              same types"

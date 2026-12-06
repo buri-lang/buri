@@ -1,0 +1,4 @@
+// EXPECT: unexpected `export`
+from export "core/list" import { map };
+
+export fn f(): Int { 0 }

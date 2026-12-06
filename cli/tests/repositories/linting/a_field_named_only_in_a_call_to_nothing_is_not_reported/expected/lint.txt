@@ -1,0 +1,12 @@
+error: there is nothing named `describe` in scope [unknown-name]
+ --> lib/money/cents.buri:7:5
+  |
+7 |     describe(e.label)
+  |     ^^^^^^^^
+  |
+  = fix: declare `describe`, or import it — a name is in scope only from this module's own declarations and its imports
+
+    A module sees only what it declares, what its own imports name, and the
+    prelude, which is why the suggestion is trustworthy. buri docs
+    reference/standard-library lists what the prelude holds.
+

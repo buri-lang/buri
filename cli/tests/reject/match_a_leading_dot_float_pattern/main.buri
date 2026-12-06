@@ -1,0 +1,7 @@
+// EXPECT: a float literal starts with a digit
+export fn f(x: Float): Int {
+  match (x) {
+    .5 => 1,
+    _ => 2,
+  }
+}

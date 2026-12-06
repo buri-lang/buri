@@ -1,0 +1,16 @@
+error: expected `context { Random: Dice }`, found `context { Random: Dice }` [context-mismatch]
+  --> cmd/app/main.buri:11:9
+   |
+11 |         context {
+   |         ^^^^^^^^^ the element type is `context { Random: Dice }`
+   |
+   = expected: `context { Random: Dice }`
+   = actual: `context { Random: Dice }`
+   = the two contexts bind different types that have the same name, such as two declared in different modules
+   = fix: build one context and pass it to both, or bind the same effects to the same types
+
+     Each context { ... } has a type the compiler generates. Two contexts share
+     it when they bind the same effects to the same types, in any order, so
+     context { Clock: clock().at(1) } and context { Clock: clock().at(2) } are
+     interchangeable.
+

@@ -1,0 +1,10 @@
+// EXPECT: expected `F32`, found `F64`
+from "node" import { NodeHost };
+
+fn total(a: F32, b: F64): F32 {
+    a + b
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    .Ok(())
+}

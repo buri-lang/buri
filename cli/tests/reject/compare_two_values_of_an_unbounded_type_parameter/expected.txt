@@ -1,0 +1,12 @@
+error: `T` does not implement `Ordered` [missing-impl]
+ --> cmd/compare_two_values_of_an_unbounded_type_parameter/main.buri:5:5
+  |
+5 |     a < b
+  |     ^^^^^
+  |
+  = fix: add `Ordered` to the bounds of `T`, as in `<T: Ordered>`
+
+    A context binding and a bound both ask for an impl. Having the right methods
+    isn't enough: a type conforms only once an impl says so. That's why a test
+    double is a struct plus an impl block.
+

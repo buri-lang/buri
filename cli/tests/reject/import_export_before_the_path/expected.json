@@ -1,0 +1,1 @@
+{"severity":"error","message":"unexpected `export`","code":"stray-token","location":{"file":"cmd/import_export_before_the_path/main.buri","line":2,"column":6,"endLine":2,"endColumn":12,"text":"from export \"core/list\" import { map };"},"fix":"delete it","notes":[],"related":[]}

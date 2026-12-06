@@ -1,0 +1,13 @@
+from "//lib/loop/b.buri" export { thing };
+
+export fn real(): I64 {
+    1
+}
+
+export struct S {}
+
+impl S {
+    export fn thing(self): I64 {
+        2
+    }
+}

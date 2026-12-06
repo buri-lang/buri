@@ -1,0 +1,4 @@
+// EXPECT: unexpected `@`
+@fn f(): Int {
+  1
+}

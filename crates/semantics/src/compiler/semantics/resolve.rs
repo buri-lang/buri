@@ -568,6 +568,10 @@ pub struct TestCase {
     pub span: Span,
 }
 
+/// A re-export being followed: the module and the name it is re-exported
+/// as, and where that name is written.
+type Followed = ((ModuleId, String), Span);
+
 pub struct Checker<'a> {
     pub loaded: &'a Loaded,
     pub ws: Option<&'a dyn Packages>,
@@ -613,8 +617,9 @@ pub struct Checker<'a> {
     /// place because rule 26 asks two questions no earlier pass can answer
     /// (see `Checker::run`).
     pending_ctx_rules: Vec<PendingCtxRule>,
-    /// Guards re-export cycles.
-    resolving: Vec<(ModuleId, String)>,
+    /// Guards re-export cycles: each re-export being followed, with where
+    /// its name is written.
+    resolving: Vec<Followed>,
     /// Every re-exported name on a cycle already reported. A cycle is one
     /// mistake, so a re-export or import that reaches one is not another.
     cyclic_reexports: HashSet<(ModuleId, String)>,
@@ -1567,9 +1572,7 @@ impl<'a> Checker<'a> {
                         let local = t.name(spec.local()).to_string();
                         // What the re-export stands for was reported where it
                         // failed to load, or as the cycle it closes.
-                        if self.cyclic_reexports.contains(&(from, name.to_string()))
-                            || self.reexported_from_nothing(from, t.name(spec.name))
-                        {
+                        if self.reexported_from_nothing(from, t.name(spec.name)) {
                             self.scope_mut(module).failed.insert(local);
                             continue;
                         }
@@ -1658,11 +1661,7 @@ impl<'a> Checker<'a> {
         let t = self.tree(module);
         for spec in t.list(re.specs) {
             let Some(sym) = self.lookup_export(from, t.name(spec.name)) else {
-                if self
-                    .cyclic_reexports
-                    .contains(&(from, t.name(spec.name).to_string()))
-                    || self.reexported_from_nothing(from, t.name(spec.name))
-                {
+                if self.reexported_from_nothing(from, t.name(spec.name)) {
                     continue;
                 }
                 let path = re.path.clone();
@@ -1717,13 +1716,16 @@ impl<'a> Checker<'a> {
             None => None,
         };
         let key = (module, name.to_string());
-        if let Some(at) = self.resolving.iter().position(|k| *k == key) {
+        let cycle: Vec<_> = (self.resolving.iter())
+            .skip_while(|(k, _)| *k != key)
+            .cloned()
+            .collect();
+        if let Some((closes, rest)) = cycle.split_first() {
             if method.is_none() {
-                self.report_reexport_cycle(at);
+                self.report_reexport_cycle(closes, rest);
             }
             return method;
         }
-        self.resolving.push(key);
         // The re-export may not have been applied yet, if the modules were
         // visited in an unhelpful order. Resolve it on demand.
         let items = &self.module(module).ast.items;
@@ -1735,12 +1737,13 @@ impl<'a> Checker<'a> {
                     continue;
                 };
                 if let Some(from) = self.loaded.find(&re.path) {
+                    self.resolving.push((key, spec.name.span));
                     found = self.lookup_export(from, t.name(spec.name));
+                    self.resolving.pop();
                 }
                 break;
             }
         }
-        self.resolving.pop();
         if let Some(sym) = &found {
             self.scope_mut(module)
                 .exports
@@ -1749,60 +1752,37 @@ impl<'a> Checker<'a> {
         found.or(method)
     }
 
-    /// Reports the re-exports from `at` up the stack, which come back to
-    /// where they started without reaching a declaration, once.
+    /// Reports a cycle of re-exports, which comes back to where it started
+    /// without reaching a declaration, once: `closes` is the re-export it
+    /// closes on and `rest` the ones after it on the stack.
     ///
     /// The primary span is the re-export the cycle closes on; every other one
     /// on it gets a secondary span, since the cycle crosses files.
-    fn report_reexport_cycle(&mut self, at: usize) {
-        let chain: Vec<(ModuleId, String)> = self.resolving.iter().skip(at).cloned().collect();
-        if chain.iter().any(|k| self.cyclic_reexports.contains(k)) {
+    fn report_reexport_cycle(&mut self, closes: &Followed, rest: &[Followed]) {
+        let chain = || std::iter::once(closes).chain(rest);
+        if chain().any(|(k, _)| self.cyclic_reexports.contains(k)) {
             return;
         }
-        let spans: Vec<Span> = chain
-            .iter()
-            .filter_map(|(m, n)| self.reexport_span(*m, n))
-            .collect();
-        let written: Vec<String> = chain
-            .iter()
-            .map(|(m, n)| format!("`{n}` in \"{}\"", self.module(*m).path))
-            .collect();
-        let closes = written.first().cloned().unwrap_or_default();
-        let cycle = format!("{} -> {closes}", written.join(" -> "));
-        let name = chain.first().map(|(_, n)| n.clone()).unwrap_or_default();
-        if let Some((first, rest)) = spans.split_first() {
-            let d = self
-                .templated("circular-re-export", *first)
-                .bind("cycle", cycle)
-                .bind("name", name);
-            for span in rest {
-                d.secondary_span(*span, "the next re-export on the cycle");
-            }
+        let written = |((m, n), _): &Followed| format!("`{n}` in \"{}\"", self.module(*m).path);
+        let all: Vec<String> = chain().map(written).collect();
+        let cycle = format!("{} -> {}", all.join(" -> "), written(closes));
+        let ((_, name), first) = closes.clone();
+        let d = self
+            .templated("circular-re-export", first)
+            .bind("cycle", cycle)
+            .bind("name", name);
+        for (_, span) in rest {
+            d.secondary_span(*span, "the next re-export on the cycle");
         }
-        self.cyclic_reexports.extend(chain);
-    }
-
-    /// Where `module` re-exports something as `name`.
-    fn reexport_span(&self, module: ModuleId, name: &str) -> Option<Span> {
-        let t = self.tree(module);
-        self.module(module)
-            .ast
-            .items
-            .iter()
-            .find_map(|item| match item {
-                tree::Item::ReExport(re) => t
-                    .list(re.specs)
-                    .iter()
-                    .find(|s| t.name(s.local()) == name)
-                    .map(|s| s.name.span),
-                _ => None,
-            })
+        self.cyclic_reexports
+            .extend(chain().map(|(k, _)| k.clone()));
     }
 
     /// Whether `module` re-exports `name` from a module that did not load, or
-    /// one that re-exports it from such a module in turn. The failure was
-    /// reported where the path is written, and a second error about the
-    /// name would only send the reader after a symptom.
+    /// one that re-exports it from such a module in turn, or round a cycle of
+    /// re-exports. The failure was reported where the path is written, or as
+    /// the cycle, and a second error about the name would only send the
+    /// reader after a symptom.
     fn reexported_from_nothing(&self, module: ModuleId, name: &str) -> bool {
         let mut at = (module, name.to_string());
         let mut seen = Vec::new();
@@ -1823,7 +1803,7 @@ impl<'a> Checker<'a> {
                 Some(next) => at = (next, original),
             }
         }
-        false
+        true
     }
 
     /// Where a reader finds a module's whole surface, for the second half of a

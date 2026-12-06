@@ -1,0 +1,17 @@
+from "platform/effect" import { Random };
+
+export struct Dice(Int);
+
+impl Random for Dice {
+    fn nextInt(self, low: Int, high: Int): Int {
+        low + self.0
+    }
+
+    fn nextFloat(self): Float {
+        0.5
+    }
+}
+
+export fn dice(): Dice {
+    Dice(1)
+}

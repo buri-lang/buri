@@ -1,0 +1,21 @@
+error: expected `Int`, found `Bool` [type-mismatch]
+ --> cmd/let_a_literal_pattern/main.buri:3:7
+  |
+3 |   let true = 1;
+  |       ^^^^ the scrutinee is `Int`
+  |
+  = expected: `Int`
+  = actual: `Bool`
+  = an integer literal defaults to `Int` but takes any integer type, and `Bool` is not one
+error: this pattern does not match every value of its type [refutable-pattern]
+ --> cmd/let_a_literal_pattern/main.buri:3:7
+  |
+3 |   let true = 1;
+  |       ^^^^
+  |
+  = a `let` binds unconditionally, so its pattern has to be irrefutable
+  = fix: use `match`, which makes you say what the other cases do
+
+    Use match. No exception is thrown when the value doesn't fit, so you write
+    out the other cases.
+

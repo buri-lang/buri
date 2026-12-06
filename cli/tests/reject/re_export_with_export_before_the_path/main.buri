@@ -1,0 +1,4 @@
+// EXPECT: write `export` after `"core/list"`
+from export "core/list" { map };
+
+export fn f(): Int { 0 }

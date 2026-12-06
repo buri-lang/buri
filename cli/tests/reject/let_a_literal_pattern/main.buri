@@ -1,0 +1,5 @@
+// EXPECT: does not match every value
+export fn f(): Int {
+  let true = 1;
+  0
+}

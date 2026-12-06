@@ -1,0 +1,13 @@
+error: a type argument list holds one type or more [empty-type-list]
+ --> cmd/call_an_empty_type_argument_list/main.buri:5:7
+  |
+5 |   same<>(1)
+  |       ^^
+  |
+  = fix: drop the `<>`
+
+    A generic parameter list, and the type arguments written to a type or a
+    call, name at least one type. A type or function that takes none is written
+    without the angle brackets: same(1), fn one(): Int, Int. An editor's quick
+    fix and buri lint --fix both drop the <>.
+

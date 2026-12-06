@@ -1,0 +1,1 @@
+{"severity":"error","message":"expected an identifier, found `1`","code":"unexpected-token","location":{"file":"cmd/enum_a_number_where_a_variant_goes/main.buri","line":5,"column":5,"endLine":5,"endColumn":6,"text":"    1"},"expected":"an identifier","actual":"`1`","fix":"name it: a lowerCamelCase binding, or an UpperCamelCase type","notes":[],"related":[]}

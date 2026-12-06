@@ -1,0 +1,1 @@
+{"severity":"error","message":"a float literal starts with a digit, so `.` then a number is not one","code":"leading-dot-float","location":{"file":"cmd/match_a_leading_dot_float_pattern/main.buri","line":4,"column":5,"endLine":4,"endColumn":7,"text":"    .5 => 1,"},"fix":"write `0.5`","notes":[],"related":[]}

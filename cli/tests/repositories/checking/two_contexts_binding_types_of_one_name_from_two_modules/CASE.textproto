@@ -1,0 +1,9 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "two contexts that bind an effect to two types of one name, declared in two modules, are different types, and the error says why they print alike"
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "refused.txt"
+}

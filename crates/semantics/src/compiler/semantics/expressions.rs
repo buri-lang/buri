@@ -699,29 +699,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.error_expr(span)
             }
             None if self.c.scope(self.module).import_failed(name) => self.error_expr(span),
-            None if self.c.scope(self.module).namespaces.contains_key(name) => {
-                let Some(&ns) = self.c.scope(self.module).namespaces.get(name) else {
-                    return self.error_expr(span);
-                };
-                let mut members: Vec<&str> = self
-                    .c
-                    .scope(ns)
-                    .exports
-                    .iter()
-                    .filter(|(_, s)| matches!(s, Sym::Fn(_) | Sym::Const(_)))
-                    .map(|(k, _)| k.as_str())
-                    .collect();
-                members.sort_unstable();
-                let fix = match members.first() {
-                    Some(m) => format!("name one of its members, as in `{name}.{m}`"),
-                    None => "name one of its members".to_string(),
-                };
-                self.templated("namespace-not-value", span)
-                    .bind("name", name)
-                    .fix(fix);
-                self.error_expr(span)
-            }
             None => {
+                if let Some(&ns) = self.c.scope(self.module).namespaces.get(name) {
+                    return self.namespace_not_value(name, ns, span);
+                }
                 let _ = expected;
                 let note;
                 let fix;
@@ -746,6 +727,27 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.error_expr(span)
             }
         }
+    }
+
+    /// A namespace written where a value goes: what it names is its members.
+    fn namespace_not_value(&mut self, name: &str, ns: ModuleId, span: Span) -> typed::Expr {
+        let mut members: Vec<&str> = self
+            .c
+            .scope(ns)
+            .exports
+            .iter()
+            .filter(|(_, s)| matches!(s, Sym::Fn(_) | Sym::Const(_)))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        members.sort_unstable();
+        let fix = match members.first() {
+            Some(m) => format!("name one of its members, as in `{name}.{m}`"),
+            None => "name one of its members".to_string(),
+        };
+        self.templated("namespace-not-value", span)
+            .bind("name", name)
+            .fix(fix);
+        self.error_expr(span)
     }
 
     fn nearest_value(&self, name: &str) -> Option<String> {

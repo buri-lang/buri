@@ -1,0 +1,16 @@
+from "node" import { NodeHost };
+from "platform/effect" import { Random };
+from "//cmd/app/a.buri" import * as a;
+from "//cmd/app/b.buri" import * as b;
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let both = [
+        context {
+            Random: a.dice(),
+        },
+        context {
+            Random: b.dice(),
+        },
+    ];
+    .Ok(())
+}

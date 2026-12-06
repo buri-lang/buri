@@ -265,12 +265,6 @@ pub struct SecondarySpan {
 pub struct Template {
     page: &'static crate::documentation::frontmatter::Page,
     bindings: Vec<(String, String)>,
-    /// Set by the parser on what it reports, so a file's syntax errors print
-    /// before what the checker went on to find in it.
-    syntax: bool,
-    /// The page's `## ` sections that bear on this case, for a page whose
-    /// sections each answer a different one. `None` prints every section.
-    sections: Option<Vec<&'static str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -300,6 +294,12 @@ pub struct Diagnostic {
     /// Where the wording came from, for a diagnostic built by
     /// [`Diagnostic::templated`]. `None` for one whose site writes its own.
     pub template: Option<Template>,
+    /// Set by the parser on what it reports, so a file's syntax errors print
+    /// before what the checker went on to find in it.
+    pub syntax: bool,
+    /// The page's `## ` sections that bear on this case, for a page whose
+    /// sections each answer a different one. `None` prints every section.
+    pub sections: Option<Vec<&'static str>>,
 }
 
 /// A replacement of one byte range.
@@ -449,6 +449,8 @@ impl Diagnostic {
             code: None,
             edits: Vec::new(),
             template: None,
+            syntax: false,
+            sections: None,
         }
     }
 
@@ -483,8 +485,6 @@ impl Diagnostic {
                 d.template = Some(Template {
                     page,
                     bindings: Vec::new(),
-                    syntax: false,
-                    sections: None,
                 });
                 d.render_template();
             }
@@ -691,9 +691,7 @@ impl Diagnostic {
     /// without the `## `) when the explanation prints; the prose above the
     /// first section still prints. With none named, nothing prints.
     pub fn explain_sections(&mut self, headings: &[&'static str]) -> &mut Diagnostic {
-        if let Some(t) = &mut self.template {
-            t.sections = Some(headings.to_vec());
-        }
+        self.sections = Some(headings.to_vec());
         self
     }
 
@@ -704,13 +702,11 @@ impl Diagnostic {
 
     /// Marks this as the parser's, which [`Diagnostics::sort`] puts first.
     pub fn mark_syntax(&mut self) {
-        if let Some(t) = &mut self.template {
-            t.syntax = true;
-        }
+        self.syntax = true;
     }
 
     pub fn is_syntax(&self) -> bool {
-        self.template.as_ref().is_some_and(|t| t.syntax)
+        self.syntax
     }
 
     /// Moves every span in this diagnostic to file `to`. The one caller moves
@@ -1226,7 +1222,7 @@ impl SourceMap {
         }
         let code = d.code.as_deref()?;
         let page = crate::documentation::page_of_code(code)?;
-        let sections = d.template.as_ref().and_then(|t| t.sections.as_deref());
+        let sections = d.sections.as_deref();
         let body = crate::documentation::explanation_of_sections(page, sections);
         // Once per code, or per code and section where the case picks them.
         let key = match sections {

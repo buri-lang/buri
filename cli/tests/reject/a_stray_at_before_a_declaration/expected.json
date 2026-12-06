@@ -1,0 +1,1 @@
+{"severity":"error","message":"unexpected `@`","code":"stray-token","location":{"file":"cmd/a_stray_at_before_a_declaration/main.buri","line":2,"column":1,"endLine":2,"endColumn":2,"text":"@fn f(): Int {"},"fix":"delete it","notes":[],"related":[]}

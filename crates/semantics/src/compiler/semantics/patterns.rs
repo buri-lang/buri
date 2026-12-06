@@ -729,13 +729,14 @@ pub(crate) fn no_variant_advice(
                 &format!("`{ty}`'s declaration lists its variants"),
             )),
         ),
-        None if !variants.is_empty() => (
+        // An enum with no variant is never a pattern's or a value's type: a
+        // signature that names it gets the error type instead.
+        None => (
             Some(format!(
                 "its variants are {}",
                 crate::diagnostics::names(&variants)
             )),
             None,
         ),
-        None => (None, None),
     }
 }

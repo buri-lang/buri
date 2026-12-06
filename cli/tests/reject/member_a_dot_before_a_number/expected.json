@@ -1,0 +1,1 @@
+{"severity":"error","message":"expected an identifier, found `5`","code":"unexpected-token","location":{"file":"cmd/member_a_dot_before_a_number/main.buri","line":3,"column":5,"endLine":3,"endColumn":6,"text":"  . 5"},"expected":"an identifier","actual":"`5`","fix":"name it: a lowerCamelCase binding, or an UpperCamelCase type","notes":[],"related":[]}

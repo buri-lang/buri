@@ -1,0 +1,10 @@
+// EXPECT: `T` does not implement `Ordered`
+from "node" import { NodeHost };
+
+fn less<T>(a: T, b: T): Bool {
+    a < b
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    .Ok(())
+}

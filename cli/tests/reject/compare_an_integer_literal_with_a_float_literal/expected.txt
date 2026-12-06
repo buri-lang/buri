@@ -1,0 +1,22 @@
+error: expected `Int`, found `Float` [type-mismatch]
+ --> cmd/compare_an_integer_literal_with_a_float_literal/main.buri:5:21
+  |
+5 |     let same = 1 == 1.5;
+  |                     ^^^ the left operand's type is `Int`
+  |
+  = expected: `Int`
+  = actual: `Float`
+  = there is no implicit promotion of any kind
+  = fix: write both literals in the same kind, either both integers or both floats
+
+    Numbers don't convert on their own
+    ──────────────────────────────────
+
+    There is no implicit widening or narrowing, so convert explicitly. A
+    widening conversion such as .toI64() on an I32 is exact. A narrowing one
+    returns a Result, because not every value fits.
+
+    A bare literal is reported as Int or Float when nothing pins its type.
+    Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
+    of the same kind.
+

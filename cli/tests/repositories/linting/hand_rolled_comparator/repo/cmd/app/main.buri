@@ -60,7 +60,9 @@ fn compareOctets(left: U8, right: U8): Order {
 // knows: a second comparison of other operands or with another operator, a
 // chain with no second comparison, a branch answering the wrong variant, a
 // condition that is a call or a negation, the `Bool` chain over integers, and
-// the `Bool` chain testing the wrong operand or answering the wrong variants.
+// the `Bool` chain testing the wrong operand or answering the wrong variants,
+// and the `==` chain over floats, over other operands, or answering the wrong
+// variants.
 
 fn compareSwappedOperands(left: Int, right: Int): Order {
     if (left < right) { .Less } else if (right > left) { .Greater } else { .Equal }
@@ -114,6 +116,26 @@ fn compareBoolsNeverLess(left: Bool, right: Bool): Order {
     if (left == right) { .Equal } else if (left) { .Greater } else { .Equal }
 }
 
+fn compareFloatsByEquality(left: Float, right: Float): Order {
+    if (left == right) { .Equal } else if (left > right) { .Greater } else { .Less }
+}
+
+fn compareByEqualityMixed(left: Int, right: Int, low: Float, high: Float): Order {
+    if (left == right) { .Equal } else if (low > high) { .Greater } else { .Less }
+}
+
+fn compareByEqualitySwapped(left: Int, right: Int): Order {
+    if (left == right) { .Equal } else if (right > left) { .Greater } else { .Less }
+}
+
+fn compareByEqualityLessOnEqual(left: Int, right: Int): Order {
+    if (left == right) { .Less } else if (left > right) { .Greater } else { .Equal }
+}
+
+fn compareByEqualityReversed(left: Int, right: Int): Order {
+    if (left == right) { .Equal } else if (left > right) { .Less } else { .Greater }
+}
+
 fn label(ordered: Order): Str {
     match (ordered) {
         .Less => "less",
@@ -148,6 +170,11 @@ export fn main(host: NodeHost): Result<(), Str> {
         label(compareBoolsLessFirst(true, false)),
         label(compareBoolsLessOnEqual(true, false)),
         label(compareBoolsNeverLess(true, false)),
+        label(compareFloatsByEquality(1.0, 2.0)),
+        label(compareByEqualityMixed(1, 2, 1.0, 2.0)),
+        label(compareByEqualitySwapped(1, 2)),
+        label(compareByEqualityLessOnEqual(1, 2)),
+        label(compareByEqualityReversed(1, 2)),
     ];
     io
         .println(ctx, said.join(ctx, " "))

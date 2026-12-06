@@ -3569,8 +3569,8 @@ impl<'a> Parser<'a> {
     /// position is restored, and `trial` kept every diagnostic it would have
     /// reported from being reported.
     fn type_args_in_expr(&mut self) -> Option<TypeList> {
-        // `same<>(1)` has no comparison reading at all.
-        if self.is(Punctuation::Lt) && self.kind_at(self.pos.saturating_add(1)) == TokenKind::Gt {
+        // Called at a `<`. `same<>(1)` has no comparison reading at all.
+        if self.kind_at(self.pos.saturating_add(1)) == TokenKind::Gt {
             return self.type_args().ok();
         }
         if !self.scan_for_type_args() {

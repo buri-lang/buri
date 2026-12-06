@@ -1,0 +1,15 @@
+// EXPECT: expected an expression, found `@`
+fn add(a: Int, b: Int): Int { a + b }
+
+export fn f(): Int {
+  let a0 = add(1, @ 2);
+  let a1 = add(1, @ 2);
+  let a2 = add(1, @ 2);
+  let a3 = add(1, @ 2);
+  let a4 = add(1, @ 2);
+  let a5 = add(1, @ 2);
+  let a6 = add(1, @ 2);
+  let a7 = add(1, @ 2);
+  let a8 = add(1, @ 2);
+  0
+}

@@ -1,0 +1,69 @@
+error: unexpected `@` [stray-token]
+ --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:5:19
+  |
+5 |   let a0 = add(1, @ 2);
+  |                   ^
+  |
+  = fix: delete it
+
+    What follows the token is already what belongs there, so deleting it is the
+    whole fix. An editor's quick fix and buri lint --fix both delete it.
+
+error: unexpected `@` [stray-token]
+ --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:6:19
+  |
+6 |   let a1 = add(1, @ 2);
+  |                   ^
+  |
+  = fix: delete it
+error: unexpected `@` [stray-token]
+ --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:7:19
+  |
+7 |   let a2 = add(1, @ 2);
+  |                   ^
+  |
+  = fix: delete it
+error: unexpected `@` [stray-token]
+ --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:8:19
+  |
+8 |   let a3 = add(1, @ 2);
+  |                   ^
+  |
+  = fix: delete it
+error: unexpected `@` [stray-token]
+ --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:9:19
+  |
+9 |   let a4 = add(1, @ 2);
+  |                   ^
+  |
+  = fix: delete it
+error: unexpected `@` [stray-token]
+  --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:10:19
+   |
+10 |   let a5 = add(1, @ 2);
+   |                   ^
+   |
+   = fix: delete it
+error: unexpected `@` [stray-token]
+  --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:11:19
+   |
+11 |   let a6 = add(1, @ 2);
+   |                   ^
+   |
+   = fix: delete it
+error: unexpected `@` [stray-token]
+  --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:12:19
+   |
+12 |   let a7 = add(1, @ 2);
+   |                   ^
+   |
+   = fix: delete it
+error: expected an expression, found `@` [unexpected-token]
+  --> cmd/stray_tokens_past_the_eighth_are_not_skipped/main.buri:13:19
+   |
+13 |   let a8 = add(1, @ 2);
+   |                   ^
+   |
+   = expected: an expression
+   = actual: `@`
+   = fix: write a value here

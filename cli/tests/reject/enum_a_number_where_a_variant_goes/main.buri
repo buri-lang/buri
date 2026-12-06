@@ -1,0 +1,10 @@
+// EXPECT: expected an identifier, found `1`
+from "node" import { NodeHost };
+
+enum E {
+    1
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    .Ok(())
+}

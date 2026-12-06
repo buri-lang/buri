@@ -276,6 +276,11 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
         "a `//!` below a declaration, which `build::repositories::syntax` asks `buri format` to move up",
     ),
     (
+        "cli/tests/repositories/syntax/a_module_doc_inside_a_broken_declaration_leaves_the_file_as_written/repo/lib/notes",
+        "a `//!` inside a function that does not parse, which `build::repositories::syntax` \
+         asks `buri format` to leave as written",
+    ),
+    (
         "cli/tests/repositories/syntax/a_module_doc_below_a_stray_brace_moves_to_the_top/repo/lib/notes",
         "a `//!` below a stray `}`, which `build::repositories::syntax` asks `buri format` \
          to move up past the `}`",
@@ -349,6 +354,10 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
         "cli/tests/repositories/checking/a_spread_context_s_mistake_beside_an_unclosed_block/repo/lib/fixtures/testing",
         "a file that ends inside a block never closed, which is the case's subject, beside \
          the file whose mistake sits at the same offsets",
+    ),
+    (
+        "cli/tests/repositories/checking/a_stray_token_first_in_a_file/repo/cmd/app",
+        "a file whose first token is a stray `@`, which is the case's subject",
     ),
 ];
 

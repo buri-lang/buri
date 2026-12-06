@@ -1,0 +1,7 @@
+// EXPECT: expected `Int`, found `Float`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let same = 1 == 1.5;
+    .Ok(())
+}

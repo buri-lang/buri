@@ -1,6 +1,6 @@
 # Schema: the repository-case manifest, cli/tests/harness/case.rs.
 
-doc: "two modules that re-export a name from each other, with neither declaring it, are refused once as a circular re-export"
+doc: "two modules that re-export a name from each other, with neither declaring it, are refused once as a circular re-export, even where the name is imported through a third module"
 
 run {
   args: ["build", "//cmd/app"]

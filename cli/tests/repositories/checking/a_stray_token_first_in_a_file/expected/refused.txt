@@ -1,0 +1,11 @@
+error: unexpected `@` [stray-token]
+ --> cmd/app/main.buri:1:1
+  |
+1 | @from "node" import { NodeHost };
+  | ^
+  |
+  = fix: delete it
+
+    What follows the token is already what belongs there, so deleting it is the
+    whole fix. An editor's quick fix and buri lint --fix both delete it.
+

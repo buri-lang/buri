@@ -1,0 +1,7 @@
+// EXPECT: expected `F32`, found `Int`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let x: F32 = 0x10;
+    .Ok(())
+}

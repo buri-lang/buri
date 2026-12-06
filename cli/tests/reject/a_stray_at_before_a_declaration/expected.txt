@@ -1,0 +1,11 @@
+error: unexpected `@` [stray-token]
+ --> cmd/a_stray_at_before_a_declaration/main.buri:2:1
+  |
+2 | @fn f(): Int {
+  | ^
+  |
+  = fix: delete it
+
+    What follows the token is already what belongs there, so deleting it is the
+    whole fix. An editor's quick fix and buri lint --fix both delete it.
+

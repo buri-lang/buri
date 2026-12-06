@@ -1,0 +1,1 @@
+{"severity":"error","message":"expected an expression, found `@`","code":"unexpected-token","location":{"file":"cmd/array_a_stray_token_and_a_missing_comma/main.buri","line":3,"column":12,"endLine":3,"endColumn":13,"text":"  let a = [@ 1, 2 3];"},"expected":"an expression","actual":"`@`","fix":"write a value here","notes":[],"related":[]}

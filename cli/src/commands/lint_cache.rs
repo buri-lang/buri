@@ -654,6 +654,8 @@ pub(crate) fn read_diagnostic_with(
         // Not stored: the rendered fields are ordinary strings by now, and the
         // template is read only by a debug invariant about the emission site.
         template: None,
+        syntax: false,
+        sections: None,
     })
 }
 
@@ -708,6 +710,8 @@ mod tests {
                 replacement: String::new(),
             }],
             template: None,
+            syntax: false,
+            sections: None,
         };
 
         let mut bytes = FORMAT.to_vec();

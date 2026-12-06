@@ -1,0 +1,9 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "a stray token as the very first thing in a file is reported as stray, and the fix deletes it"
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "refused.txt"
+}

@@ -1,0 +1,22 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a field named only in the argument of a call to a name that does not exist: lint reports the unknown name and not the field, and once the call reads the field there is nothing to report"
+
+run {
+  args: ["lint", "//lib/money"]
+  exit: 1
+  golden: "lint.txt"
+}
+
+edit {
+  file: "lib/money/cents.buri"
+  replace: "    describe(e.label)\n"
+  with: "    e.label\n"
+}
+
+run {
+  args: ["lint", "//lib/money"]
+  exit: 0
+  golden: "clean.txt"
+}

@@ -1,0 +1,7 @@
+// EXPECT: write `-1.0`, a float literal
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let x: F32 = -1;
+    .Ok(())
+}

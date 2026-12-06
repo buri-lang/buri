@@ -1,0 +1,5 @@
+// EXPECT: expected an expression, found `@`
+export fn f(): Int {
+  let a = [@ 1, 2 3];
+  0
+}

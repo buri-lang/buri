@@ -1,0 +1,9 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "two modules that re-export a name from each other are not a cycle when one of them also exports a method of that name: the re-export finds the method, and the program runs"
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "ran.txt"
+}
