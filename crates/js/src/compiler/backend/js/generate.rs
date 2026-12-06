@@ -2920,9 +2920,20 @@ impl<'a> Gen<'a> {
                         self.cmp_call(desc, a)
                     }
                     "structuralHash" => {
+                        // An `Option` in the shape needs the descriptor, which
+                        // is last, to tell `.Some(x)` from `x`.
                         let mut a = a;
-                        a.pop();
-                        Expr::call(Expr::ident("$hash"), vec![a.remove(0)])
+                        let desc = a.pop();
+                        let v = a.remove(0);
+                        match desc {
+                            Some(Expr::Num(d))
+                                if self.holds(d as usize, |d| matches!(d, Desc::Option(_))) =>
+                            {
+                                let d = Expr::ident(descriptor_name(d as usize));
+                                Expr::call(Expr::ident("$hashD"), vec![v, d])
+                            }
+                            _ => Expr::call(Expr::ident("$hash"), vec![v]),
+                        }
                     }
                     // Both are emitted with a value and the descriptor of its
                     // type, and with nothing else.
@@ -3380,7 +3391,7 @@ impl<'a> Gen<'a> {
     /// integer and only a float orders NaN last.
     fn cmp_call(&self, desc: Option<usize>, mut args: Vec<Expr>) -> Expr {
         match desc {
-            Some(d) if self.holds_float(d) => {
+            Some(d) if self.holds(d, |d| matches!(d, Desc::Prim(p) if p.is_float())) => {
                 args.push(Expr::ident(descriptor_name(d)));
                 Expr::call(Expr::ident("$cmpd"), args)
             }
@@ -3388,8 +3399,9 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Whether a float is anywhere in the shape descriptor `root` describes.
-    fn holds_float(&self, root: usize) -> bool {
+    /// Whether a descriptor `wanted` accepts is anywhere in the shape `root`
+    /// describes.
+    fn holds(&self, root: usize, wanted: impl Fn(&Desc) -> bool) -> bool {
         let mut seen = vec![false; self.program.descriptors.len()];
         let mut todo = vec![root];
         while let Some(i) = todo.pop() {
@@ -3398,7 +3410,7 @@ impl<'a> Gen<'a> {
                 _ => continue,
             }
             match self.program.descriptors.get(i) {
-                Some(Desc::Prim(p)) if p.is_float() => return true,
+                Some(d) if wanted(d) => return true,
                 Some(Desc::Struct { fields, .. }) => todo.extend(fields.iter().map(|f| f.ty)),
                 Some(Desc::Enum { variants, .. }) => {
                     todo.extend(variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty)));

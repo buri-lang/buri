@@ -3331,7 +3331,7 @@ impl Generator {
                 let ptr = self.fn_ref(f, vec![acc, elem_ty], acc);
                 Some(self.intrinsic("deriveArrayHash", vec![elem_ty], vec![h, x, ptr], acc))
             }
-            Desc::Option(inner) => self.hash_option(desc, *inner, h, x, 0, frame),
+            Desc::Option(inner) => self.hash_option(desc, *inner, h, x, frame),
             Desc::Enum { variants, .. } => {
                 let ty = self.ty_of(desc);
                 let payloads = variants.iter().any(|v| !v.fields.is_empty());
@@ -3399,17 +3399,15 @@ impl Generator {
         }
     }
 
-    /// An `Option` under `depth` `.Some`s. `.Some(v)` hashes as `v`, and the
-    /// `.None` at the bottom mixes how many `.Some`s are above it: JavaScript's
-    /// `$hashInto` sees `.None` as `undefined`, and a `.None` inside `.Some`s
-    /// as the marker whose `$n` counts them, less one.
+    /// An `Option`: `.None` mixes 0, and `.Some(v)` mixes 1 and then hashes
+    /// `v`, so `.None` and `.Some(0)` differ, and so do `.Some(.None)` and
+    /// `.Some(.Some(1))`. `runtime.js`'s `$hashd` is the same walk.
     fn hash_option(
         &mut self,
         desc: usize,
         inner: usize,
         h: Expr,
         x: Expr,
-        depth: u128,
         frame: &mut Frame,
     ) -> Option<Expr> {
         let ty = self.ty_of(desc);
@@ -3417,18 +3415,13 @@ impl Generator {
         let v = frame.local("v", &inner_ty);
         let some = self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
         let value = self.local_expr(v, &inner_ty);
-        let body = match self.descs.get(inner) {
-            Some(Desc::Option(deeper)) => {
-                let deeper = *deeper;
-                self.hash_option(inner, deeper, h.clone(), value, depth + 1, frame)?
-            }
-            _ => self.at_hash(inner, h.clone(), value)?,
-        };
+        let tagged = self.mix(h.clone(), 1);
+        let body = self.at_hash(inner, tagged, value)?;
         Some(self.match_(
             x,
             vec![
                 self.arm(some, body),
-                self.arm(self.wild(&ty), self.mix(h, depth)),
+                self.arm(self.wild(&ty), self.mix(h, 0)),
             ],
             self.hash_ty(),
         ))

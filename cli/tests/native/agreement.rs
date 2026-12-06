@@ -1471,6 +1471,41 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
+/// **Derived `Show` escapes every character `Char.isPrintable` refuses, as
+/// `buri format` does**, not only C0 and `DEL`: a next line, a zero-width
+/// space, a no-break space, a bidirectional override, a line separator and a
+/// byte-order mark.
+#[test]
+fn derived_show_escapes_every_unprintable_character() {
+    rows_or_skip!();
+    agree(
+        "unprintable show",
+        r#"
+from "native" import { NativeHost };
+from "core/io" import * as io;
+
+export struct T { s: Str, cs: [Char] }
+derive Show for T;
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let t = T {
+    s: "a\u{85}b\u{200b}c\u{a0}d\u{202e}e\u{2028}f\u{feff}g\u{e9}",
+    cs: ['\u{85}', '\u{200b}', '\u{a0}', '\u{e000}', '\u{1F600}'],
+  };
+  let _ = io.println(host.stdout, t.show(host.alloc)).ignore();
+  .Ok(())
+}
+"#,
+        concat!(
+            r#"T { s: "a\u{85}b\u{200b}c\u{a0}d\u{202e}e\u{2028}f\u{feff}g"#,
+            "\u{e9}",
+            r#"", cs: ['\u{85}', '\u{200b}', '\u{a0}', '\u{e000}', '"#,
+            "\u{1F600}",
+            "'] }\n",
+        ),
+    );
+}
+
 /// The miscompile a row test found by refusing to build.
 ///
 /// `Str` widens to `Template` in argument position, and it does that by
@@ -1880,10 +1915,12 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// **An `Option` inside an `Option` hashes the same number on every backend.**
-/// Native hashed `.Some(.None)` as `.None`, so the two collided and the number
-/// was not JavaScript's. In order: `.None`, `.Some(.None)`, `.Some(.Some(.None))`,
-/// `.Some(.Some(1))`, and a derived struct holding `.Some(.None)`.
+/// **An `Option` inside an `Option` hashes the same number on every backend,
+/// and `.Some` is mixed in, so distinct small values hash apart.** In order:
+/// `.None`, `.Some(.None)`, `.Some(.Some(.None))`, `.Some(.Some(1))`, and a
+/// derived struct holding `.Some(.None)`; then whether `.None` and `.Some(0)`,
+/// `.Some(.None)` and `.Some(.Some(1))`, and `.Some(.Some(0))` and `.Some(.None)`
+/// hash alike.
 #[test]
 fn nested_options_hash_alike() {
     rows_or_skip!();
@@ -1908,10 +1945,17 @@ export fn main(host: NativeHost): Result<(), Str> {
   let d = one.hash();
   let e = boxed.hash();
   let _ = io.println(host.stdout, "${a} ${b} ${c} ${d} ${e}").ignore();
+  let noneInt: Option<Int> = .None;
+  let zero: Option<Int> = .Some(0);
+  let someZero: Option<Option<Int>> = .Some(.Some(0));
+  let x = noneInt.hash() == zero.hash();
+  let y = b == d;
+  let z = someZero.hash() == b;
+  let _ = io.println(host.stdout, "${x} ${y} ${z}").ignore();
   .Ok(())
 }
 "#,
-        "84696351 67918732 118251589 67918732 3967033079\n",
+        "84696351 3950255460 835501781 818724162 835501781\nfalse false false\n",
     );
 }
 
@@ -2008,7 +2052,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         "51662052 2186191668 210923880 266185427 3127566562 3901354779 3429563704 1282028472\n\
          3428180608 84696351 101473970 1347956511 2232179999 3745142943 206980928\n\
-         3725239745 2205798143 51662052\n",
+         3725239745 2205798143 3725239745\n",
     );
 }
 
