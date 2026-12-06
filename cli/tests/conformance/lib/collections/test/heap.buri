@@ -232,7 +232,7 @@ test "a merged heap drains the same as one built from both lists" {
 // `Ordered`, every assertion below would come out backwards.
 
 /// An `Int` that sorts backwards, so a heap of these drains largest first.
-struct Highest(export Int);
+struct Highest(Int);
 
 impl Equal for Highest {
     fn equal(self, other: Highest): Bool {

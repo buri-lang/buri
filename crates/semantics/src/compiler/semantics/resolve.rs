@@ -4090,8 +4090,32 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // A test source may not `export`, and may not be imported.
-                if role == Role::TestSource && item.is_exported() {
+                if role != Role::TestSource {
+                    continue;
+                }
+                if item.is_exported() {
                     self.templated("test-source-export", item.span());
+                }
+                // So may none of its struct fields.
+                if let tree::Item::Struct(d) = item {
+                    let t = self.tree(id);
+                    let fields: Vec<Span> = match &d.body {
+                        tree::StructBody::Record(fs) => t
+                            .list(*fs)
+                            .iter()
+                            .filter(|f| f.exported)
+                            .map(|f| f.span)
+                            .collect(),
+                        tree::StructBody::Tuple(fs) => t
+                            .list(*fs)
+                            .iter()
+                            .filter(|f| f.exported)
+                            .map(|f| f.span)
+                            .collect(),
+                    };
+                    for span in fields {
+                        self.templated("test-source-export", span);
+                    }
                 }
             }
         }
