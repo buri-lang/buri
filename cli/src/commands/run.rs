@@ -359,6 +359,16 @@ fn rebuild(
         return stalled(2);
     };
     let inputs = watch::inputs(&session, &[target]);
+    // A graph that does not describe the code builds nothing, on a rebuild as
+    // on the first build; the last page stays served.
+    if session.print(&crate::commands::lint::graph_errors(&session, &targets)) {
+        return watch::Pass {
+            code: 1,
+            inputs,
+            output: String::new(),
+            quiet: false,
+        };
+    }
     #[cfg(feature = "test-hooks")]
     REBUILDING.raised();
     let built = {

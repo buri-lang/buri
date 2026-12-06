@@ -1,0 +1,9 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "a repository a page builds stops on a file no rule lists, as `buri build` does"
+
+run {
+  args: ["docs", "test", "page.md"]
+  exit: 1
+  golden: "test.txt"
+}

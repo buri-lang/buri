@@ -1659,7 +1659,17 @@ fn build_repository(root: &std::path::Path) -> Result<Vec<BuildError>, String> {
     let flags = crate::commands::arguments::Flags::default();
     let mut session = crate::build::session::open_at(root, &flags)?;
     let mut reported = std::mem::take(&mut session.diagnostics);
-    for target in session.resolve_targets(&[])? {
+    let targets = session.resolve_targets(&[])?;
+    // A graph that does not describe the code builds nothing, as under
+    // `buri build`.
+    let graph = crate::commands::lint::graph_errors(&session, &targets);
+    let targets = if graph.has_errors() {
+        Vec::new()
+    } else {
+        targets
+    };
+    reported.extend(graph.items);
+    for target in targets {
         if target.kind != RuleKind::Binary {
             let mut diagnostics = crate::diagnostics::Diagnostics::new();
             actions::check_visibility(&session, target, &mut diagnostics);

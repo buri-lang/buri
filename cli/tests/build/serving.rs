@@ -654,6 +654,40 @@ fn a_watching_run_that_cannot_rebuild_keeps_serving_the_last_page() {
     );
 }
 
+/// A rebuild stops on a file no rule lists, as `buri build` does, and keeps
+/// serving the last page. Removing the file lets the next edit through.
+#[test]
+fn a_watching_run_stops_on_a_file_no_rule_lists() {
+    let scratch = page_repo("serving-watch-stray");
+    let server = serving(&scratch, "//cmd/site", &["--watch"]);
+    get(server.port, "/main.mjs").ok().holds("the front page");
+
+    let source = scratch.read("cmd/site/main.buri");
+    let edited = source.replace("the front page", "the edited front page");
+    assert_ne!(edited, source, "the edit changed nothing");
+    scratch.write(
+        "cmd/site/stray.buri",
+        "export fn stray(): Int {\n    1\n}\n",
+    );
+    scratch.write("cmd/site/main.buri", &edited);
+    server.complained_about("unused-source");
+    get(server.port, "/main.mjs").ok().holds("the front page");
+
+    std::fs::remove_file(scratch.path("cmd/site/stray.buri")).unwrap();
+    let repaired = source.replace("the front page", "the repaired front page");
+    scratch.write("cmd/site/main.buri", &repaired);
+    let served = until(DEADLINE, || {
+        get(server.port, "/main.mjs")
+            .body
+            .contains("the repaired front page")
+            .then_some(())
+    });
+    assert!(
+        served.is_some(),
+        "the repair was not served within {DEADLINE:?}"
+    );
+}
+
 /// A binary that declares a page *and* a worker serves the page.
 ///
 /// A worker is called by its platform, once per request, so there is nothing
