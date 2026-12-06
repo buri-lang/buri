@@ -754,6 +754,18 @@ pub fn references(analyzed: &Analyzed, symbol: &Symbol) -> Vec<Span> {
     out
 }
 
+/// The references that use the symbol: every one but the names an import or a
+/// re-export clause writes, which only pass it along.
+pub fn uses(analyzed: &Analyzed, symbol: &Symbol) -> Vec<Span> {
+    let mut clauses: Vec<Span> = Vec::new();
+    for module in &analyzed.analysis.loaded.modules {
+        import_names(analyzed, module, &mut |span, _| clauses.push(span));
+    }
+    let mut spans = references(analyzed, symbol);
+    spans.retain(|span| !clauses.contains(span));
+    spans
+}
+
 /// Every module-level `let`, with its value and the locals it binds inside
 /// it. Every constant was checked, and its locals kept with its value.
 pub(super) fn consts(

@@ -114,7 +114,8 @@ fn unresolved(text: &str, uri: &str, span: Span) -> Value {
     ])
 }
 
-/// The count, and the command that shows what was counted.
+/// The count of uses, and the command that shows what was counted. An import
+/// or a re-export only passes a name along, so it is not counted.
 ///
 /// The declaration itself is not in the list: the lens sits on it, and "3
 /// references" that included the line the lens is drawn above would be counting
@@ -137,7 +138,7 @@ pub fn resolve(analyzed: &Analyzed, path: &Path, text: &str, lens: &Value) -> Va
     let Some(found) = symbols::at(analyzed, path, text, offset) else {
         return lens.clone();
     };
-    let spans = symbols::references(analyzed, &found.symbol);
+    let spans = symbols::uses(analyzed, &found.symbol);
     let locations = super::features::locations(analyzed, spans);
     let count = match &locations {
         Value::Array(items) => items.len(),
