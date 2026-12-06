@@ -843,6 +843,11 @@ impl Tree {
         self.span_of(self.type_data(id).span)
     }
 
+    /// The name of every named type the file writes, in arena order.
+    pub fn type_heads(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..self.types.len() as u32).filter_map(|i| self.type_head(TypeId(i)))
+    }
+
     /// The trailing segment of a named type's path — the name itself.
     pub fn type_head(&self, id: TypeId) -> Option<&str> {
         match self.ty(id) {

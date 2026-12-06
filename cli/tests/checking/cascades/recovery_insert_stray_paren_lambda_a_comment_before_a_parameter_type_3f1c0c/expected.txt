@@ -13,7 +13,7 @@ error: this function takes 2 arguments, but 3 were given [argument-count]
   |
   = expected: 2
   = actual: 3
-  = fix: pass this function the following arguments: fn(I64, I64) => I64
+  = fix: pass this function the following arguments: fn(Int, Int) => Int
 error: there is nothing named `extra` in scope [unknown-name]
  --> main.buri:7:15
   |

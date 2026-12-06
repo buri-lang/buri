@@ -522,6 +522,15 @@ impl NumClass {
         }
     }
 
+    /// How an unpinned literal prints inside a type: in angle brackets, like
+    /// `<unknown>`, because no program writes it.
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            NumClass::Int => "<integer>",
+            NumClass::Float => "<float>",
+        }
+    }
+
     /// How a note names the literal itself, where the sentence is about the
     /// syntax rather than the type it stands for.
     pub fn literal_phrase(self) -> &'static str {
@@ -2368,14 +2377,13 @@ pub fn call_signature(
     out
 }
 
-/// How a diagnostic names a type. A literal is named by the type it defaults
-/// to (SPEC 5.1.1), so `Code` and `Literal` both render a spelling the program
-/// could have written; the class rides along only so the advice can tell a
-/// literal from a value that already has a type.
+/// How a diagnostic names a type. A literal is named as a literal, so it never
+/// reads as the type it defaults to (SPEC 5.1.1); the class also lets the
+/// advice tell a literal from a value that already has a type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spelling {
     Code(String),
-    /// A numeric literal, named by the type it takes when nothing pins it.
+    /// A numeric literal nothing has pinned yet.
     Literal(NumClass),
     /// A variable nothing in the body constrains; `finish` makes it `()`.
     Unconstrained,
@@ -2387,7 +2395,7 @@ impl Spelling {
     pub fn quoted(&self) -> String {
         match self {
             Spelling::Code(name) => format!("`{name}`"),
-            Spelling::Literal(class) => format!("`{}`", class.default_name()),
+            Spelling::Literal(class) => class.literal_phrase().to_string(),
             Spelling::Unconstrained => "an unknown type".to_string(),
         }
     }
@@ -2401,6 +2409,73 @@ impl Spelling {
             Spelling::Unconstrained => "_",
         }
     }
+}
+
+/// The four primitives with an everyday name, as `(sized, everyday)`.
+pub const EVERYDAY: [(Prim, &str); 4] = [
+    (Prim::I64, "Int"),
+    (Prim::F64, "Float"),
+    (Prim::U64, "Uint"),
+    (Prim::U8, "Byte"),
+];
+
+thread_local! {
+    /// Which of [`EVERYDAY`]'s primitives print by their sized name, one bit
+    /// each, while a diagnostic's module is being checked. `None` prints every
+    /// primitive by its sized name, as everything but a diagnostic does.
+    static SIZED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Prints [`EVERYDAY`]'s primitives the way a module spells them until the
+/// guard drops. `sized` comes from [`sized_spellings`].
+pub fn spell_as(sized: u8) -> SpellingGuard {
+    SpellingGuard(SIZED.with(|c| c.replace(Some(sized))))
+}
+
+/// Restores the spelling [`spell_as`] replaced.
+pub struct SpellingGuard(Option<u8>);
+
+impl Drop for SpellingGuard {
+    fn drop(&mut self) {
+        SIZED.with(|c| c.set(self.0));
+    }
+}
+
+/// The [`spell_as`] mask for a module: a primitive prints by its sized name
+/// when the module writes that name and never its everyday one.
+pub fn sized_spellings<'t>(names: impl Iterator<Item = &'t str>) -> u8 {
+    let (mut sized, mut everyday) = (0u8, 0u8);
+    for name in names {
+        for (bit, (p, alias)) in EVERYDAY.iter().enumerate() {
+            if name == *alias {
+                everyday |= 1 << bit;
+            } else if name == p.name() {
+                sized |= 1 << bit;
+            }
+        }
+    }
+    sized & !everyday
+}
+
+/// The name a primitive prints by in a diagnostic: see [`spell_as`].
+fn spelled(p: Prim) -> &'static str {
+    let Some(sized) = SIZED.with(std::cell::Cell::get) else {
+        return p.name();
+    };
+    EVERYDAY
+        .iter()
+        .enumerate()
+        .find(|(bit, (q, _))| *q == p && sized & (1 << bit) == 0)
+        .map_or(p.name(), |(_, (_, alias))| alias)
+}
+
+/// The sized name for an everyday one, which is what a conversion method is
+/// named for: `Int` is `I64`, so its conversion is `.toI64()`.
+pub fn sized_name(name: &str) -> &str {
+    EVERYDAY
+        .iter()
+        .find(|(_, alias)| *alias == name)
+        .map_or(name, |(p, _)| p.name())
 }
 
 /// `a` and `b` as a diagnostic names them, told apart where they print alike.
@@ -2502,11 +2577,12 @@ fn write_ty(
 ) {
     match ty.kind() {
         TyKind::Var(id) => {
-            // Nothing has pinned this literal yet, so the name to print is the
-            // one it would default to — a spelling a program can write. A type
-            // nothing has pinned is `_`; its number means nothing to a reader.
+            // Nothing has pinned this literal yet, so it prints as what it
+            // is rather than as a type the source might also have written. A
+            // type nothing has pinned is `_`; its number means nothing to a
+            // reader.
             match subst.and_then(|s| s.class_of(*id)) {
-                Some(class) => out.push_str(class.default_name()),
+                Some(class) => out.push_str(class.placeholder()),
                 None => out.push('_'),
             }
         }
@@ -2517,7 +2593,10 @@ fn write_ty(
             }
         },
         TyKind::Con(id, args) => {
-            out.push_str(&tables.tycon(*id).name);
+            match tables.tycon(*id).def {
+                TyDef::Prim(p) => out.push_str(spelled(p)),
+                _ => out.push_str(&tables.tycon(*id).name),
+            }
             if !args.is_empty() {
                 out.push('<');
                 for (i, a) in args.iter().enumerate() {

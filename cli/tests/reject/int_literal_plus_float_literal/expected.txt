@@ -1,11 +1,11 @@
-error: expected `F64`, found `Int` [type-mismatch]
+error: expected `Float`, found an integer literal [type-mismatch]
  --> cmd/int_literal_plus_float_literal/main.buri:7:3
   |
 7 |   1 + 1.0
-  |   ^ the expected result is `F64`
+  |   ^ the expected result is `Float`
   |
-  = expected: `F64`
-  = actual: `Int`
+  = expected: `Float`
+  = actual: an integer literal
   = there is no implicit promotion of any kind
   = fix: write `1.0`, a float literal
 

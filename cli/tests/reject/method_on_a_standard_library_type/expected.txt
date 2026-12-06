@@ -1,11 +1,11 @@
-error: `Result<I64, Str>` has no method `mapErrContext` [unknown-method]
+error: `Result<Int, Str>` has no method `mapErrContext` [unknown-method]
  --> cmd/method_on_a_standard_library_type/main.buri:9:9
   |
 9 |   value.mapErrContext(fn(e) => e)
   |         ^^^^^^^^^^^^^
   |
   = did you mean `mapErrCtx`?
-  = fix: if you meant `mapErrCtx`, use that; if not, `buri docs core/result` lists every method `Result<I64, Str>` has
+  = fix: if you meant `mapErrCtx`, use that; if not, `buri docs core/result` lists every method `Result<Int, Str>` has
 
     Methods live only in the module that declares the receiver's type. Nothing
     can add a method from outside, so for a toolchain type the fix points at its

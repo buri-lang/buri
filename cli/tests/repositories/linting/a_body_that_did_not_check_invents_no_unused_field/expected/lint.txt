@@ -19,12 +19,12 @@ warning: nothing reads `Entry.packer` [unused-field]
      - a derived Equal, Ordered, Hash or Show;
      - handing the value to the runtime, or comparing it structurally.
 
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
   --> lib/money/cents.buri:22:15
    |
 22 |     e.label + 1
    |               ^ the left operand's type is `Str`
    |
    = expected: `Str`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

@@ -10,27 +10,6 @@ error: this call is missing its closing `)` [unclosed-delimiter]
    |                               ^ opened here
    |
    = fix: write `)` here
-error: expected the rest of the string, found `}` [unexpected-token]
-  --> lib/recovery_delete_closer_paren_app_990236/main.buri:21:1
-   |
-21 | }
-   | ^
-   |
-   = expected: the rest of the string
-   = actual: `}`
-   = fix: close the template: every `${` needs a `}` and the string needs a closing quote
-error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_paren_app_990236/main.buri:22:1
-   |
-22 | 
-   | ^
-   |
-  --> lib/recovery_delete_closer_paren_app_990236/main.buri:13:49
-   |
-13 | export fn main(host: NodeHost): Result<(), Str> {
-   |                                                 ^ opened here
-   |
-   = fix: write `}` here
 warning: `total` takes 6 parameters [parameter-count]
  --> lib/recovery_delete_closer_paren_app_990236/main.buri:9:4
   |

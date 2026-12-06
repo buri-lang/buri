@@ -1,4 +1,4 @@
-// EXPECT: expected `Int`, found `Str`
+// EXPECT: expected an integer literal, found `Str`
 from "node" import { NodeHost };
 
 export fn main(host: NodeHost): Result<(), Str> {

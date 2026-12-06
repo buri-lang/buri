@@ -1,10 +1,3 @@
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_insert_stray_brace_app_d9731a/main.buri:37:10
-   |
-37 |     extra io.println(ctx, size(5000)).mapErr(fn(_e) => "could not write to standard output")
-   |          ^
-   |
-   = fix: write `;` here
 warning: this branch is nested 5 levels deep [deep-nesting]
   --> lib/recovery_insert_stray_brace_app_d9731a/main.buri:13:21
    |
@@ -20,7 +13,7 @@ error: an expression statement is legal only in a test source [statement-outside
    |     ^^^^^
    |
    = a block is `let`s followed by a result expression
-   = fix: bind it: `let _ = ...;`, or make it the block's result expression
+   = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
 error: there is nothing named `extra` in scope [unknown-name]
   --> lib/recovery_insert_stray_brace_app_d9731a/main.buri:37:5
    |

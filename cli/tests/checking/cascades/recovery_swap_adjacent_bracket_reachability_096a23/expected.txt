@@ -5,21 +5,21 @@ error: an array element ends with `,` [missing-comma]
    |                                     ^
    |
    = fix: write `,` here
-error: expected `I64`, found `fn(Reply, Bool) => I64` [type-mismatch]
+error: expected `Int`, found `fn(Reply, Bool) => Int` [type-mismatch]
   --> main.buri:36:37
    |
 36 |     assert.equal([graded(.Yes, true)graded ,(.Yes, false), graded(.No, true)], [
-   |                                     ^^^^^^ the element type is `I64`
+   |                                     ^^^^^^ the element type is `Int`
    |
-   = expected: `I64`
-   = actual: `fn(Reply, Bool) => I64`
-error: expected `I64`, found `(<unknown>, Bool)` [type-mismatch]
+   = expected: `Int`
+   = actual: `fn(Reply, Bool) => Int`
+error: expected `Int`, found `(<unknown>, Bool)` [type-mismatch]
   --> main.buri:36:45
    |
 36 |     assert.equal([graded(.Yes, true)graded ,(.Yes, false), graded(.No, true)], [
-   |                                             ^^^^^^^^^^^^^ the element type is `I64`
+   |                                             ^^^^^^^^^^^^^ the element type is `Int`
    |
-   = expected: `I64`
+   = expected: `Int`
    = actual: `(<unknown>, Bool)`
 error: `.Yes` needs a known expected type [untyped-variant]
   --> main.buri:36:46

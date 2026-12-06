@@ -1,4 +1,4 @@
-// EXPECT: expected `[Style]`, found `Int`
+// EXPECT: expected `[Style]`, found an integer literal
 //
 // The number is the one mistake. That it isn't a list of styles the
 // stylesheet can read is the same mistake, so it isn't reported again.

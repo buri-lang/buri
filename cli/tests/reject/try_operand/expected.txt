@@ -1,4 +1,4 @@
-error: `?` takes a `Result` or an `Option`, found `I64` [try-operand]
+error: `?` takes a `Result` or an `Option`, found `Int` [try-operand]
  --> cmd/try_operand/main.buri:3:11
   |
 3 |   let m = n?;

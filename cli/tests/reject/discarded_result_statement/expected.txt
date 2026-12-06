@@ -5,29 +5,21 @@ error: an expression statement is legal only in a test source [statement-outside
    |   ^^^^^^^^^^^^
    |
    = a block is `let`s followed by a result expression
-   = fix: consume it and bind what is left: `let _ = ....ignore();` — or `?` to propagate, `match` to handle both cases
+   = fix: consume it: `let value = ...?;` to propagate the error, or `match` to handle both cases
 
      A test source is the one exception, which lets assert.equal(...) stand
      alone: there any expression of type () may stand as a statement ending in
      ;, including a match or an if whose branches all assert.
 
-     A Result can't be dropped either way, per result-discarded, so a statement
-     of type Result needs both .ignore() and let _ =:
+     Outside a test, bind a statement's () with let () = ...;. A Result can't be
+     dropped, per result-discarded, so it needs .ignore() first:
 
        export fn main(host: NativeHost): Result<(), Str> {
            let ctx = context {
                Allocator: host.alloc,
                Stdout: host.stdout,
            };
-           let _ = io.println(ctx, "ready").ignore();
+           let () = io.println(ctx, "ready").ignore();
            .Ok(())
        }
 
-error: this statement has type `Result<I64, Str>`, not `()` [statement-not-unit]
-  --> cmd/discarded_result_statement/main.buri:14:3
-   |
-14 |   parse("hi");
-   |   ^^^^^^^^^^^^
-   |
-   = only an expression whose type is `()` may stand alone; bind anything else
-   = fix: consume it: `?` to propagate, `match` to handle both cases, `.withDefault(...)` to supply one — or, when you really mean to drop it, the explicit and greppable `.ignore()`

@@ -16,18 +16,18 @@ error: `Box<Str>` does not implement `Show` [missing-impl]
 43 |   let a = shown(ctx, Box { v: "s" });
    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Show` is for `Box<I64>`, and `Box<Str>` isn't one
-   = fix: pass a `Box<I64>`, or widen the `impl` to cover `Box<Str>`
+   = the `impl Show` is for `Box<Int>`, and `Box<Str>` isn't one
+   = fix: pass a `Box<Int>`, or widen the `impl` to cover `Box<Str>`
 
      A context binding and a bound both ask for an impl. Having the right
      methods isn't enough: a type conforms only once an impl says so. That's why
      a test double is a struct plus an impl block.
 
-error: `Pair<I64, Str>` does not implement `Show` [missing-impl]
+error: `Pair<Int, Str>` does not implement `Show` [missing-impl]
   --> cmd/impl_for_another_instance/main.buri:44:11
    |
 44 |   let b = shown(ctx, Pair { a: 1, b: "x" });
    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Show` is for `Pair<T, T>`, and `Pair<I64, Str>` isn't one
-   = fix: pass a `Pair<T, T>`, or widen the `impl` to cover `Pair<I64, Str>`
+   = the `impl Show` is for `Pair<T, T>`, and `Pair<Int, Str>` isn't one
+   = fix: pass a `Pair<T, T>`, or widen the `impl` to cover `Pair<Int, Str>`

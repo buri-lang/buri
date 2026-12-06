@@ -1,45 +1,45 @@
-error: `Wrap<I64>` does not implement `Size` [missing-impl]
+error: `Wrap<Int>` does not implement `Size` [missing-impl]
   --> lib/heads/test/heads.buri:33:18
    |
 33 |     assert.equal(sizeOf(Wrap { value: 5 }), 3);
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Size` is for `Wrap<(A, Str)>`, and `Wrap<I64>` isn't one
-   = fix: pass a `Wrap<(A, Str)>`, or widen the `impl` to cover `Wrap<I64>`
+   = the `impl Size` is for `Wrap<(A, Str)>`, and `Wrap<Int>` isn't one
+   = fix: pass a `Wrap<(A, Str)>`, or widen the `impl` to cover `Wrap<Int>`
 
      A context binding and a bound both ask for an impl. Having the right
      methods isn't enough: a type conforms only once an impl says so. That's why
      a test double is a struct plus an impl block.
 
-error: `Wrap<(I64, I64, I64)>` does not implement `Size` [missing-impl]
+error: `Wrap<(Int, Int, Int)>` does not implement `Size` [missing-impl]
   --> lib/heads/test/heads.buri:34:18
    |
 34 |     assert.equal(sizeOf(Wrap { value: (1, 2, 3) }), 3);
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Size` is for `Wrap<(A, Str)>`, and `Wrap<(I64, I64, I64)>` isn't one
-   = fix: pass a `Wrap<(A, Str)>`, or widen the `impl` to cover `Wrap<(I64, I64, I64)>`
-error: `Wrap<(I64, I64)>` does not implement `Size` [missing-impl]
+   = the `impl Size` is for `Wrap<(A, Str)>`, and `Wrap<(Int, Int, Int)>` isn't one
+   = fix: pass a `Wrap<(A, Str)>`, or widen the `impl` to cover `Wrap<(Int, Int, Int)>`
+error: `Wrap<(Int, Int)>` does not implement `Size` [missing-impl]
   --> lib/heads/test/heads.buri:35:18
    |
 35 |     assert.equal(sizeOf(Wrap { value: (1, 2) }), 3);
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Size` is for `Wrap<(A, Str)>`, and `Wrap<(I64, I64)>` isn't one
-   = fix: pass a `Wrap<(A, Str)>`, or widen the `impl` to cover `Wrap<(I64, I64)>`
-error: `Call<fn(I64, I64) => I64>` does not implement `Size` [missing-impl]
+   = the `impl Size` is for `Wrap<(A, Str)>`, and `Wrap<(Int, Int)>` isn't one
+   = fix: pass a `Wrap<(A, Str)>`, or widen the `impl` to cover `Wrap<(Int, Int)>`
+error: `Call<fn(Int, Int) => Int>` does not implement `Size` [missing-impl]
   --> lib/heads/test/heads.buri:37:18
    |
 37 |     assert.equal(sizeOf(Call { value: g }), 3);
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Size` is for `Call<fn(I64) => A>`, and `Call<fn(I64, I64) => I64>` isn't one
-   = fix: pass a `Call<fn(I64) => A>`, or widen the `impl` to cover `Call<fn(I64, I64) => I64>`
-error: `Call<fn(Str) => I64>` does not implement `Size` [missing-impl]
+   = the `impl Size` is for `Call<fn(Int) => A>`, and `Call<fn(Int, Int) => Int>` isn't one
+   = fix: pass a `Call<fn(Int) => A>`, or widen the `impl` to cover `Call<fn(Int, Int) => Int>`
+error: `Call<fn(Str) => Int>` does not implement `Size` [missing-impl]
   --> lib/heads/test/heads.buri:39:18
    |
 39 |     assert.equal(sizeOf(Call { value: h }), 3)
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the `impl Size` is for `Call<fn(I64) => A>`, and `Call<fn(Str) => I64>` isn't one
-   = fix: pass a `Call<fn(I64) => A>`, or widen the `impl` to cover `Call<fn(Str) => I64>`
+   = the `impl Size` is for `Call<fn(Int) => A>`, and `Call<fn(Str) => Int>` isn't one
+   = fix: pass a `Call<fn(Int) => A>`, or widen the `impl` to cover `Call<fn(Str) => Int>`

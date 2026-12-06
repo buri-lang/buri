@@ -1,10 +1,10 @@
-error: expected `Int`, found `Bool` [type-mismatch]
+error: expected an integer literal, found `Bool` [type-mismatch]
  --> cmd/let_a_literal_pattern/main.buri:3:7
   |
 3 |   let true = 1;
-  |       ^^^^ the scrutinee is `Int`
+  |       ^^^^ the scrutinee is an integer literal
   |
-  = expected: `Int`
+  = expected: an integer literal
   = actual: `Bool`
   = an integer literal defaults to `Int` but takes any integer type, and `Bool` is not one
 error: this pattern does not match every value of its type [refutable-pattern]

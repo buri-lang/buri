@@ -1,10 +1,3 @@
-error: a statement ends with `;` [missing-semicolon]
- --> main.buri:2:15
-  |
-2 |     7 + 10 + 0 0x0F +
-  |               ^
-  |
-  = fix: write `;` here
 error: expected an expression, found `}` [unexpected-token]
  --> main.buri:3:1
   |
@@ -21,12 +14,4 @@ error: an expression statement is legal only in a test source [statement-outside
   |     ^^^^^^^^^^
   |
   = a block is `let`s followed by a result expression
-  = fix: bind it: `let _ = ...;`, or make it the block's result expression
-error: this statement has type `Int`, not `()` [statement-not-unit]
- --> main.buri:2:5
-  |
-2 |     7 + 10 + 0 0x0F +
-  |     ^^^^^^^^^^
-  |
-  = only an expression whose type is `()` may stand alone; bind anything else
-  = fix: bind it with `let _ = ...;`
+  = fix: bind it: `let value = ...;`, or make it the block's result expression

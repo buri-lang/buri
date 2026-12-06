@@ -10,12 +10,12 @@ error: this call is missing its closing `)` [unclosed-delimiter]
    |                 ^ opened here
    |
    = fix: write `)` here
-error: expected `(Option<Str>, I64)`, found a variant `.Some` [type-mismatch]
+error: expected `(Option<Str>, Int)`, found a variant `.Some` [type-mismatch]
   --> main.buri:65:52
    |
 65 |     assert.equal((both.get(zero), both.length()), (.Some("zero", 2));
    |                                                    ^^^^^
    |
-   = expected: `(Option<Str>, I64)`
+   = expected: `(Option<Str>, Int)`
    = actual: a variant `.Some`
-   = a value written with a leading dot names a variant of the enum the position expects, and this position expects `(Option<Str>, I64)`
+   = a value written with a leading dot names a variant of the enum the position expects, and this position expects `(Option<Str>, Int)`

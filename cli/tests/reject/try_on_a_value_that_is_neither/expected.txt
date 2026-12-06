@@ -1,11 +1,11 @@
-error: `?` takes a `Result` or an `Option`, found `Box<I64>` [try-operand]
+error: `?` takes a `Result` or an `Option`, found `Box<Int>` [try-operand]
   --> cmd/try_on_a_value_that_is_neither/main.buri:10:11
    |
 10 |   let v = b?;
    |           ^^
    |
    = fix: `?` propagates a failure; this value is neither a `Result` nor an `Option`
-error: `?` takes a `Result` or an `Option`, found `Pair<I64, Str>` [try-operand]
+error: `?` takes a `Result` or an `Option`, found `Pair<Int, Str>` [try-operand]
   --> cmd/try_on_a_value_that_is_neither/main.buri:15:11
    |
 15 |   let v = p?;

@@ -1,4 +1,4 @@
-// EXPECT: `&` is defined on integers, not `Float`
+// EXPECT: `&` is defined on integers, not `<float>`
 //
 // An operand nobody declared is reported once, as an unknown name, and not
 // again as the wrong type for `~` or `|`.

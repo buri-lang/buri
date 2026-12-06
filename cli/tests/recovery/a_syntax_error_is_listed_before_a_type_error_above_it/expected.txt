@@ -4,5 +4,5 @@ fix: drop the parentheses for one element, or write `()` for none
 note: `(x)` is grouping and `()` is unit
 
 error [type-mismatch] 2:22-4:2
-message: expected `I64`, found `Str`
+message: expected `Int`, found `Str`
 

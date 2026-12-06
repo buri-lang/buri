@@ -1,10 +1,3 @@
-error: a statement ends with `;` [missing-semicolon]
-  --> main.buri:40:68
-   |
-40 |         let magnitude = if (self.0 < 0) { 0 - self.0 } else { extra self.0 };
-   |                                                                    ^
-   |
-   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
   --> main.buri:40:63
    |
@@ -12,7 +5,7 @@ error: an expression statement is legal only in a test source [statement-outside
    |                                                               ^^^^^
    |
    = a block is `let`s followed by a result expression
-   = fix: bind it: `let _ = ...;`, or make it the block's result expression
+   = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
 error: there is nothing named `extra` in scope [unknown-name]
   --> main.buri:40:63
    |

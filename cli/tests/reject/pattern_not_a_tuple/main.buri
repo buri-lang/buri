@@ -1,4 +1,4 @@
-// EXPECT: `I64` is not a 2-tuple
+// EXPECT: `Int` is not a 2-tuple
 fn go(n: Int): Int {
   match (n) {
     (a, b) => a,

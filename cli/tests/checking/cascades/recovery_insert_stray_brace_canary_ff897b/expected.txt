@@ -12,12 +12,12 @@ error: there is nothing named `extra` in scope [unknown-name]
    |                            ^^^^^
    |
    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: expected `[Int]`, found `Int` [type-mismatch]
+error: expected `[<integer>]`, found an integer literal [type-mismatch]
   --> main.buri:17:27
    |
 17 |     assert.equal(doubled, 6);
-   |                           ^ the parameter type is `[Int]`
+   |                           ^ the parameter type is `[<integer>]`
    |
-   = expected: `[Int]`
-   = actual: `Int`
-   = an integer literal defaults to `Int` but takes any integer type, and `[Int]` is not one
+   = expected: `[<integer>]`
+   = actual: an integer literal
+   = an integer literal defaults to `Int` but takes any integer type, and `[<integer>]` is not one

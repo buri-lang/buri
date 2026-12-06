@@ -1,8 +1,8 @@
-error: expected `(I64, I64)`, found `(Int, Int, Int)` [type-mismatch]
+error: expected `(Int, Int)`, found `(<integer>, <integer>, <integer>)` [type-mismatch]
  --> cmd/tuple_literal_longer_than_its_type/main.buri:3:23
   |
 3 |   let t: (Int, Int) = (1, 2, 3);
-  |                       ^^^^^^^^^ the annotation is `(I64, I64)`
+  |                       ^^^^^^^^^ the annotation is `(Int, Int)`
   |
-  = expected: `(I64, I64)`
-  = actual: `(Int, Int, Int)`
+  = expected: `(Int, Int)`
+  = actual: `(<integer>, <integer>, <integer>)`

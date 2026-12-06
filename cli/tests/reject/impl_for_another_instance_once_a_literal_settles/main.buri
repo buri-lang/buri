@@ -1,4 +1,4 @@
-// EXPECT: the `impl Equal` is for `Box<Str>`, and `Box<I64>` isn't one
+// EXPECT: the `impl Equal` is for `Box<Str>`, and `Box<Int>` isn't one
 //
 // A literal's type settles after the expression that holds it. `==` and a
 // context binding still meet an `impl` only at an instance its head covers.

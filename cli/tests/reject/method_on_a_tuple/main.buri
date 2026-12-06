@@ -1,4 +1,4 @@
-// EXPECT: `(Int, Int)` has no method `sum`
+// EXPECT: `(<integer>, <integer>)` has no method `sum`
 fn go(): Int {
   (1, 2).sum()
 }

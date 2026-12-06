@@ -1,8 +1,8 @@
-error: expected `fn(I64) => I64`, found `fn(_, _) => _` [type-mismatch]
+error: expected `fn(Int) => Int`, found `fn(_, _) => _` [type-mismatch]
  --> cmd/lambda_of_the_wrong_arity/main.buri:5:15
   |
 5 |   xs.map(ctx, fn(a, b) => a)
-  |               ^^^^^^^^^^^^^ the parameter type is `fn(I64) => I64`
+  |               ^^^^^^^^^^^^^ the parameter type is `fn(Int) => Int`
   |
-  = expected: `fn(I64) => I64`
+  = expected: `fn(Int) => Int`
   = actual: `fn(_, _) => _`

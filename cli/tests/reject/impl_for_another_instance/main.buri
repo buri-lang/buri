@@ -1,4 +1,4 @@
-// EXPECT: the `impl Show` is for `Box<I64>`, and `Box<Str>` isn't one
+// EXPECT: the `impl Show` is for `Box<Int>`, and `Box<Str>` isn't one
 //
 // An `impl` names one instance of its type, or a shape of them: `Box<Int>`,
 // or `Pair<T, T>`. A bound is met only at an instance the head covers, so the

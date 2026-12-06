@@ -1,4 +1,4 @@
-// EXPECT: `?` takes a `Result` or an `Option`, found `I64`
+// EXPECT: `?` takes a `Result` or an `Option`, found `Int`
 fn go(n: Int): Option<Int> {
   let m = n?;
   Option.Some(m)

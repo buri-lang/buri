@@ -68,12 +68,12 @@ error: an expression statement is legal only in a test source [statement-outside
    |         ^^^^^^^^^^^^^^^^^
    |
    = a block is `let`s followed by a result expression
-   = fix: bind it: `let _ = ...;`, or make it the block's result expression
-error: expected `fn(_, [_]) => I64`, found `(a context, [Int])` [type-mismatch]
+   = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
+error: expected `fn(_, [_]) => Int`, found `(a context, [<integer>])` [type-mismatch]
   --> lib/recovery_swap_adjacent_brace_app_c96373/main.buri:62:16
    |
 62 |         count +(ctx, [3])
-   |                ^^^^^^^^^^ the left operand's type is `fn(_, [_]) => I64`
+   |                ^^^^^^^^^^ the left operand's type is `fn(_, [_]) => Int`
    |
-   = expected: `fn(_, [_]) => I64`
-   = actual: `(a context, [Int])`
+   = expected: `fn(_, [_]) => Int`
+   = actual: `(a context, [<integer>])`

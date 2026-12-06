@@ -1,4 +1,4 @@
-// EXPECT: `(Int, Int)` has no field `first`
+// EXPECT: `(<integer>, <integer>)` has no field `first`
 //
 // A tuple's elements are read by position, as `pair.0`.
 from "node" import { NodeHost };

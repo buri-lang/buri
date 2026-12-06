@@ -1,4 +1,4 @@
-// EXPECT: `[I64]` does not implement `Named`
+// EXPECT: `[Int]` does not implement `Named`
 //
 // An array or a tuple satisfies only the structural traits, and only when its
 // parts do. A trait of the program's own is not one of them.

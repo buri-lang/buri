@@ -1,10 +1,3 @@
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:22:7
-   |
-22 |     io
-   |       ^
-   |
-   = fix: write `;` here
 warning: `platform/effect` is imported twice [duplicate-import]
   --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:12:6
    |
@@ -25,7 +18,7 @@ error: an expression statement is legal only in a test source [statement-outside
    |     ^^
    |
    = a block is `let`s followed by a result expression
-   = fix: bind it: `let _ = ...;`, or make it the block's result expression
+   = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
 error: `io` is a module namespace, not a value [namespace-not-value]
   --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:22:5
    |

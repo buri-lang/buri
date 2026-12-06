@@ -1,4 +1,4 @@
-// EXPECT: expected `I64`, found `Str`
+// EXPECT: expected `Int`, found `Str`
 //
 // The lambda's block never closes, so what's inside it is taken back. The
 // mismatch on the line before it is outside the block, and it stays.

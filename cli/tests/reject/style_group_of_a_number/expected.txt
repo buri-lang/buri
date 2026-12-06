@@ -1,9 +1,9 @@
-error: expected `[Style]`, found `Int` [type-mismatch]
+error: expected `[Style]`, found an integer literal [type-mismatch]
   --> cmd/style_group_of_a_number/main.buri:10:25
    |
 10 |   let s: Style = .Group(5);
    |                         ^ the parameter type is `[Style]`
    |
    = expected: `[Style]`
-   = actual: `Int`
+   = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `[Style]` is not one

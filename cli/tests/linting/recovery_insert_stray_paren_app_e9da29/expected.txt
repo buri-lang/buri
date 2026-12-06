@@ -61,11 +61,11 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `fn(a context, I64) => I64`, found `fn(_, _, _) => _` [type-mismatch]
+error: expected `fn(a context, Int) => Int`, found `fn(_, _, _) => _` [type-mismatch]
   --> lib/recovery_insert_stray_paren_app_e9da29/main.buri:64:23
    |
 64 |         + either(ctx, fn(extra _c, n) => n, 5)
-   |                       ^^^^^^^^^^^^^^^^^^^^ the parameter type is `fn(a context, I64) => I64`
+   |                       ^^^^^^^^^^^^^^^^^^^^ the parameter type is `fn(a context, Int) => Int`
    |
-   = expected: `fn(a context, I64) => I64`
+   = expected: `fn(a context, Int) => Int`
    = actual: `fn(_, _, _) => _`

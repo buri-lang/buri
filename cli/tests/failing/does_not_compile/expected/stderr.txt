@@ -1,9 +1,9 @@
-error: expected `Int`, found `Str` [type-mismatch]
+error: expected an integer literal, found `Str` [type-mismatch]
  --> lib/broken/test/broken.buri:9:21
   |
 9 |     assert.equal(1, "one");
-  |                     ^^^^^ the parameter type is `Int`
+  |                     ^^^^^ the parameter type is an integer literal
   |
-  = expected: `Int`
+  = expected: an integer literal
   = actual: `Str`
   = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

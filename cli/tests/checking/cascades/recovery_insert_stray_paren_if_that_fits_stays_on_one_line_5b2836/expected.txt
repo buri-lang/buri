@@ -10,11 +10,11 @@ error: this `if` condition is missing its closing `)` [unclosed-delimiter]
   |                               ^ opened here
   |
   = fix: write `)` here
-error: expected `Bool`, found `I64` [type-mismatch]
+error: expected `Bool`, found `Int` [type-mismatch]
  --> main.buri:1:32
   |
 1 | export fn f(x: Int): Str { if (x , > 0) { "yes" } else { "no" } }
   |                                ^ an `if` condition is `Bool`
   |
   = expected: `Bool`
-  = actual: `I64`
+  = actual: `Int`

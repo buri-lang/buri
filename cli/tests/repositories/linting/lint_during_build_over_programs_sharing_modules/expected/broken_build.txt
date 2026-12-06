@@ -1,8 +1,8 @@
-error: expected `I64`, found `Str` [type-mismatch]
+error: expected `Int`, found `Str` [type-mismatch]
  --> lib/shared/lib.buri:4:9
   |
 4 |     n + "40"
-  |         ^^^^ the left operand's type is `I64`
+  |         ^^^^ the left operand's type is `Int`
   |
-  = expected: `I64`
+  = expected: `Int`
   = actual: `Str`

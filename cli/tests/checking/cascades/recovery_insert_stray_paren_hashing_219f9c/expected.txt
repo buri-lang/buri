@@ -12,11 +12,11 @@ error: there is nothing named `extra` in scope [unknown-name]
    |                                            ^^^^^
    |
    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: expected `(Bool, Bool, U64, Bool)`, found `(Bool, Bool, Bool)` [type-mismatch]
+error: expected `(Bool, Bool, Uint, Bool)`, found `(Bool, Bool, Bool)` [type-mismatch]
   --> main.buri:52:9
    |
 52 |         (true, true, false),
-   |         ^^^^^^^^^^^^^^^^^^^ the parameter type is `(Bool, Bool, U64, Bool)`
+   |         ^^^^^^^^^^^^^^^^^^^ the parameter type is `(Bool, Bool, Uint, Bool)`
    |
-   = expected: `(Bool, Bool, U64, Bool)`
+   = expected: `(Bool, Bool, Uint, Bool)`
    = actual: `(Bool, Bool, Bool)`

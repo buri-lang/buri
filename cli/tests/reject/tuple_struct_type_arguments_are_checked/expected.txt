@@ -1,11 +1,11 @@
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Str`, found an integer literal [type-mismatch]
  --> cmd/tuple_struct_type_arguments_are_checked/main.buri:8:21
   |
 8 |   let w = Wrap<Str>(1);
   |                     ^ the parameter type is `Str`
   |
   = expected: `Str`
-  = actual: `Int`
+  = actual: an integer literal
   = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
 error: `Wrap` takes 1 type argument, but 2 were given [type-argument-count]
   --> cmd/tuple_struct_type_arguments_are_checked/main.buri:13:11

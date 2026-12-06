@@ -566,7 +566,7 @@ fn a_fail_block_must_actually_fail() {
                 let a: Int = \"not an int\";\n\
                 ```\n\
                 ```error\n\
-                expected `I64`, found `Str`\n\
+                expected `Int`, found `Str`\n\
                 ```\n";
     assert_eq!(check(good), "");
 
@@ -574,7 +574,7 @@ fn a_fail_block_must_actually_fail() {
                let a = 5;\n\
                ```\n\
                ```error\n\
-               expected `I64`, found `Str`\n\
+               expected `Int`, found `Str`\n\
                ```\n";
     assert!(
         check(bad).contains("compiles"),
@@ -586,7 +586,7 @@ fn a_fail_block_must_actually_fail() {
 fn an_error_annotation_is_compiled_on_its_own() {
     let doc = "```buri wrap=body\n\
                let ok: Int = 5;\n\
-               let bad: Int = \"nope\"; // ERROR: expected `I64`, found `Str`\n\
+               let bad: Int = \"nope\"; // ERROR: expected `Int`, found `Str`\n\
                let alsoOk = ok + 1;\n\
                ```\n";
     assert_eq!(
@@ -599,7 +599,7 @@ fn an_error_annotation_is_compiled_on_its_own() {
 #[test]
 fn an_error_annotation_that_does_not_hold_is_caught() {
     let doc = "```buri wrap=body\n\
-               let ok: Int = 5;                // ERROR: expected `I64`, found `Str`\n\
+               let ok: Int = 5;                // ERROR: expected `Int`, found `Str`\n\
                ```\n";
     let out = check(doc);
     assert!(out.contains("should not compile"), "{out}");

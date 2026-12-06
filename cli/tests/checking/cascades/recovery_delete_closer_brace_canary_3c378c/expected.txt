@@ -10,19 +10,19 @@ error: this array is missing its closing `]` [unclosed-delimiter]
    |                   ^ opened here
    |
    = fix: write `]` here
-error: `I64` has no method `fold` [unknown-method]
+error: `Int` has no method `fold` [unknown-method]
   --> main.buri:16:28
    |
 16 |     let doubled = [1, 2, 3.fold(fn(acc, x) => acc + x, 0);
    |                            ^^^^
    |
-   = fix: check the spelling — `buri docs core/number` lists every method `I64` has
-error: expected `[Int]`, found `Int` [type-mismatch]
+   = fix: check the spelling — `buri docs core/number` lists every method `Int` has
+error: expected `[<integer>]`, found an integer literal [type-mismatch]
   --> main.buri:17:27
    |
 17 |     assert.equal(doubled, 6);
-   |                           ^ the parameter type is `[Int]`
+   |                           ^ the parameter type is `[<integer>]`
    |
-   = expected: `[Int]`
-   = actual: `Int`
-   = an integer literal defaults to `Int` but takes any integer type, and `[Int]` is not one
+   = expected: `[<integer>]`
+   = actual: an integer literal
+   = an integer literal defaults to `Int` but takes any integer type, and `[<integer>]` is not one
