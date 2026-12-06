@@ -1,8 +1,8 @@
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
 {"jsonrpc": "2.0", "method": "initialized", "params": {}}
-{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/width.buri"}, "range": {"start": {"line": 5, "character": 26}, "end": {"line": 5, "character": 32}}, "context": {"diagnostics": [{"code": "unused-context", "message": "`ctx` is not used; the function is pure", "range": {"start": {"line": 5, "character": 26}, "end": {"line": 5, "character": 32}}}]}}}
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/width.buri"}, "range": {"start": {"line": 5, "character": 30}, "end": {"line": 5, "character": 36}}, "context": {"diagnostics": [{"code": "unused-context", "message": "`ctx` is not used; the function is pure", "range": {"start": {"line": 5, "character": 30}, "end": {"line": 5, "character": 36}}}]}}}
 !apply 2
-{"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/width.buri"}, "range": {"start": {"line": 5, "character": 26}, "end": {"line": 5, "character": 32}}, "context": {"diagnostics": [{"code": "unused-context", "message": "`ctx` is not used; the function is pure", "range": {"start": {"line": 5, "character": 26}, "end": {"line": 5, "character": 32}}}]}}}
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/width.buri"}, "range": {"start": {"line": 5, "character": 30}, "end": {"line": 5, "character": 36}}, "context": {"diagnostics": [{"code": "unused-context", "message": "`ctx` is not used; the function is pure", "range": {"start": {"line": 5, "character": 30}, "end": {"line": 5, "character": 36}}}]}}}
 {"jsonrpc": "2.0", "id": 4, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/report.buri"}}}
 {"jsonrpc": "2.0", "id": 5, "method": "shutdown"}
 {"jsonrpc": "2.0", "method": "exit"}

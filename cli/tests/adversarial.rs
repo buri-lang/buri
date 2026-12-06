@@ -776,7 +776,7 @@ fn a_position_the_client_made_up_is_answered_rather_than_indexed() {
     ));
     for (id, method, line, character) in [
         (2, "textDocument/hover", "4294967295", "4294967295"),
-        (3, "textDocument/hover", "1", "13"),
+        (3, "textDocument/hover", "1", "17"),
         (4, "textDocument/hover", "-5", "-9"),
         (5, "textDocument/definition", "999999", "0"),
         (6, "textDocument/completion", "1", "4294967295"),
@@ -784,12 +784,12 @@ fn a_position_the_client_made_up_is_answered_rather_than_indexed() {
         // Every other request that takes a position, on the character that
         // splits into a surrogate pair and on a line the file does not have.
         (8, "textDocument/typeDefinition", "1", "4294967295"),
-        (9, "textDocument/declaration", "1", "13"),
-        (10, "textDocument/documentHighlight", "1", "13"),
+        (9, "textDocument/declaration", "1", "17"),
+        (10, "textDocument/documentHighlight", "1", "17"),
         (11, "textDocument/references", "999999", "999999"),
-        (12, "textDocument/signatureHelp", "1", "13"),
+        (12, "textDocument/signatureHelp", "1", "17"),
         (13, "textDocument/signatureHelp", "4294967295", "0"),
-        (14, "textDocument/prepareRename", "1", "13"),
+        (14, "textDocument/prepareRename", "1", "17"),
     ] {
         push(&format!(
             r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}}}"#

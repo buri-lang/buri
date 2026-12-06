@@ -1,6 +1,6 @@
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
 {"jsonrpc": "2.0", "method": "initialized", "params": {}}
-{"jsonrpc": "2.0", "id": 2, "method": "textDocument/linkedEditingRange", "params": {"textDocument": {"uri": "file://<scratch>/lib/money/cents.buri"}, "position": {"line": 4, "character": 15}}}
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/linkedEditingRange", "params": {"textDocument": {"uri": "file://<scratch>/lib/money/cents.buri"}, "position": {"line": 5, "character": 14}}}
 {"jsonrpc": "2.0", "id": 3, "method": "textDocument/linkedEditingRange", "params": {"textDocument": {"uri": "file://<scratch>/lib/money/cents.buri"}, "position": {"line": 5, "character": 0}}}
 {"jsonrpc": "2.0", "id": 4, "method": "textDocument/inlineValue", "params": {"textDocument": {"uri": "file://<scratch>/lib/money/cents.buri"}, "range": {"start": {"line": 8, "character": 0}, "end": {"line": 8, "character": 47}}, "context": {"frameId": 1, "stoppedLocation": {"start": {"line": 8, "character": 0}, "end": {"line": 8, "character": 47}}}}}
 {"jsonrpc": "2.0", "id": 5, "method": "workspace/symbol", "params": {"query": "fromCents"}}

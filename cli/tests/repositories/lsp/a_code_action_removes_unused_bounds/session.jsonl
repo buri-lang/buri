@@ -1,6 +1,6 @@
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
 {"jsonrpc": "2.0", "method": "initialized", "params": {}}
-{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/announce.buri"}, "range": {"start": {"line": 5, "character": 30}, "end": {"line": 5, "character": 35}}, "context": {"diagnostics": [{"code": "unused-context-bound", "message": "bound `Clock` on `C` is not used by this function", "range": {"start": {"line": 5, "character": 30}, "end": {"line": 5, "character": 35}}}]}}}
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/announce.buri"}, "range": {"start": {"line": 5, "character": 34}, "end": {"line": 5, "character": 39}}, "context": {"diagnostics": [{"code": "unused-context-bound", "message": "bound `Clock` on `C` is not used by this function", "range": {"start": {"line": 5, "character": 34}, "end": {"line": 5, "character": 39}}}]}}}
 !apply 2
 {"jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/lib/one/announce.buri"}}}
 {"jsonrpc": "2.0", "id": 4, "method": "shutdown"}

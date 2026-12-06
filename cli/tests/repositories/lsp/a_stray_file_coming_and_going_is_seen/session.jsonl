@@ -12,35 +12,35 @@
 !wait 5
 !move libs/shapes/stray.json staging/stray.json
 {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "file://<scratch>/libs/shapes/stray.json", "type": 3}]}}
-{"jsonrpc": "2.0", "id": 6, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "3"}}
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "4"}}
 {"jsonrpc": "2.0", "id": 7, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}
 !wait 7
 !move staging/late.json libs/shapes/late.json
 {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "file://<scratch>/libs/shapes/late.json", "type": 1}]}}
-{"jsonrpc": "2.0", "id": 8, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "4"}}
+{"jsonrpc": "2.0", "id": 8, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "5"}}
 {"jsonrpc": "2.0", "id": 9, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}
 !wait 9
 !move libs/shapes/late.json libs/shapes/renamed.json
 {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "file://<scratch>/libs/shapes/late.json", "type": 3}, {"uri": "file://<scratch>/libs/shapes/renamed.json", "type": 1}]}}
-{"jsonrpc": "2.0", "id": 10, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "5"}}
+{"jsonrpc": "2.0", "id": 10, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "6"}}
 {"jsonrpc": "2.0", "id": 11, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}
 !wait 11
 !move libs/shapes/renamed.json libs/shapes/deep/nested.json
 {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "file://<scratch>/libs/shapes/renamed.json", "type": 3}, {"uri": "file://<scratch>/libs/shapes/deep/nested.json", "type": 1}]}}
-{"jsonrpc": "2.0", "id": 12, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "6"}}
+{"jsonrpc": "2.0", "id": 12, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "7"}}
 {"jsonrpc": "2.0", "id": 13, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}
 !wait 13
 !move libs/shapes/BUILD.buri staging/BUILD.plain
 !move staging/BUILD.declared libs/shapes/BUILD.buri
 {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "file://<scratch>/libs/shapes/BUILD.buri", "type": 2}]}}
-{"jsonrpc": "2.0", "id": 14, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "7"}}
+{"jsonrpc": "2.0", "id": 14, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "8"}}
 {"jsonrpc": "2.0", "id": 15, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}
 !wait 15
 !move libs/shapes/BUILD.buri staging/BUILD.declared
 !move staging/BUILD.plain libs/shapes/BUILD.buri
 {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "file://<scratch>/libs/shapes/BUILD.buri", "type": 2}]}}
-{"jsonrpc": "2.0", "id": 16, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "8"}}
+{"jsonrpc": "2.0", "id": 16, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "9"}}
 {"jsonrpc": "2.0", "id": 17, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}
-{"jsonrpc": "2.0", "id": 18, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "10"}}
+{"jsonrpc": "2.0", "id": 18, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/libs/shapes/BUILD.buri"}, "previousResultId": "12"}}
 {"jsonrpc": "2.0", "id": 19, "method": "shutdown"}
 {"jsonrpc": "2.0", "method": "exit"}
