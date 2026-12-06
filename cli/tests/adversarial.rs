@@ -761,8 +761,8 @@ fn a_position_the_client_made_up_is_answered_rather_than_indexed() {
     let s = app("adversarial-lsp-positions");
     let root = s.root.display().to_string();
     let uri = format!("file://{root}/app/main.buri");
-    // `café 🙂` puts a two-byte and a four-byte character on line 1.
-    let text = "from \"node\" import { NodeHost };\n\nexport fn main(host: NodeHost): Result<(), Str> {\\n  let s = \\\"café 🙂\\\";\\n  .Ok(())\\n}\\n";
+    // `café 🙂` puts a two-byte and a four-byte character on line 3.
+    let text = "from \"node\" import { NodeHost };\n\nexport fn main(host: NodeHost): Result<(), Str> {\\n    let s = \\\"café 🙂\\\";\\n    .Ok(())\\n}\\n";
     let mut session = String::new();
     let mut push = |line: &str| {
         session.push_str(&format!("Content-Length: {}\r\n\r\n{line}", line.len()));
@@ -776,20 +776,20 @@ fn a_position_the_client_made_up_is_answered_rather_than_indexed() {
     ));
     for (id, method, line, character) in [
         (2, "textDocument/hover", "4294967295", "4294967295"),
-        (3, "textDocument/hover", "1", "17"),
+        (3, "textDocument/hover", "3", "19"),
         (4, "textDocument/hover", "-5", "-9"),
         (5, "textDocument/definition", "999999", "0"),
-        (6, "textDocument/completion", "1", "4294967295"),
+        (6, "textDocument/completion", "3", "4294967295"),
         (7, "textDocument/hover", "0", "0"),
         // Every other request that takes a position, on the character that
         // splits into a surrogate pair and on a line the file does not have.
-        (8, "textDocument/typeDefinition", "1", "4294967295"),
-        (9, "textDocument/declaration", "1", "17"),
-        (10, "textDocument/documentHighlight", "1", "17"),
+        (8, "textDocument/typeDefinition", "3", "4294967295"),
+        (9, "textDocument/declaration", "3", "19"),
+        (10, "textDocument/documentHighlight", "3", "19"),
         (11, "textDocument/references", "999999", "999999"),
-        (12, "textDocument/signatureHelp", "1", "17"),
+        (12, "textDocument/signatureHelp", "3", "19"),
         (13, "textDocument/signatureHelp", "4294967295", "0"),
-        (14, "textDocument/prepareRename", "1", "17"),
+        (14, "textDocument/prepareRename", "3", "19"),
     ] {
         push(&format!(
             r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}}}"#
