@@ -4,7 +4,7 @@
 {"id":4,"jsonrpc":"2.0","result":null}
 {"id":5,"jsonrpc":"2.0","result":null}
 {"id":6,"jsonrpc":"2.0","result":null}
-{"id":7,"jsonrpc":"2.0","result":[{"kind":1,"range":{"end":{"character":42,"line":11},"start":{"character":38,"line":11}}}]}
+{"id":7,"jsonrpc":"2.0","result":[{"kind":2,"range":{"end":{"character":42,"line":11},"start":{"character":38,"line":11}}}]}
 {"id":8,"jsonrpc":"2.0","result":null}
 {"id":9,"jsonrpc":"2.0","result":null}
 {"id":10,"jsonrpc":"2.0","result":[{"identifier":"core/number:I64.show","kind":"export","scheme":"buri","unique":"scheme"}]}
@@ -17,7 +17,7 @@
 {"id":17,"jsonrpc":"2.0","result":null}
 {"id":18,"jsonrpc":"2.0","result":null}
 {"id":19,"jsonrpc":"2.0","result":[]}
-{"id":20,"jsonrpc":"2.0","result":[{"kind":1,"range":{"end":{"character":18,"line":9},"start":{"character":15,"line":9}}}]}
+{"id":20,"jsonrpc":"2.0","result":[{"kind":2,"range":{"end":{"character":18,"line":9},"start":{"character":15,"line":9}}}]}
 {"id":21,"jsonrpc":"2.0","result":null}
 {"id":22,"jsonrpc":"2.0","result":null}
 {"id":23,"jsonrpc":"2.0","result":null}

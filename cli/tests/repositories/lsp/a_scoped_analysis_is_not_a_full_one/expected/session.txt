@@ -15,7 +15,7 @@
 {"id":3,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfn total(count: I64): I64\n```\n\nWhat the basket comes to, in whole cents."},"range":{"end":{"character":15,"line":3},"start":{"character":10,"line":3}}}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/hover (3)","verbose":"answered in 0ms; analyses 1, lints 0, sessions opened 0, files hashed 5, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/documentHighlight (4)"}}
-{"id":4,"jsonrpc":"2.0","result":[{"kind":1,"range":{"end":{"character":15,"line":3},"start":{"character":10,"line":3}}}]}
+{"id":4,"jsonrpc":"2.0","result":[{"kind":3,"range":{"end":{"character":15,"line":3},"start":{"character":10,"line":3}}}]}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/documentHighlight (4)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 5, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/hover (5)"}}
 {"id":5,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\ncount: I64\n```"},"range":{"end":{"character":40,"line":3},"start":{"character":35,"line":3}}}}

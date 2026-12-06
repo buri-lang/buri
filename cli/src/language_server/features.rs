@@ -388,7 +388,8 @@ pub fn document_highlight(
     let mut spans = symbols::references(analyzed, &found.symbol);
     // The name rather than the whole declaration: a highlight is painted on
     // the identifier, and a field's declaration span is `export price: I64`.
-    spans.push(symbols::declaration_name(analyzed, &found.symbol));
+    let declared = symbols::declaration_name(analyzed, &found.symbol);
+    spans.push(declared);
     spans.retain(|span| !span.is_none() && span.file == file);
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
     spans.dedup_by_key(|span| (span.start, span.end));
@@ -396,10 +397,17 @@ pub fn document_highlight(
         spans
             .iter()
             .map(|span| {
+                // 3 = Write, where the name is bound; 2 = Read, every use.
+                let kind = if (span.start, span.end) == (declared.start, declared.end)
+                    && span.file == declared.file
+                {
+                    3
+                } else {
+                    2
+                };
                 Value::object(vec![
                     ("range", convert::range(text, *span)),
-                    // 1 = Text.
-                    ("kind", Value::number(1)),
+                    ("kind", Value::number(kind)),
                 ])
             })
             .collect(),

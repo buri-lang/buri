@@ -6,7 +6,7 @@
 {"id":5,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nlet plate: Plate\n```\n\nThe plate, and how wide it is."},"range":{"end":{"character":45,"line":0},"start":{"character":40,"line":0}}}}
 {"id":6,"jsonrpc":"2.0","result":{"range":{"end":{"character":13,"line":1},"start":{"character":0,"line":1}},"uri":"file://<scratch>/lib/wire/units.txt"}}
 {"id":7,"jsonrpc":"2.0","result":[{"range":{"end":{"character":39,"line":3},"start":{"character":34,"line":3}},"uri":"file://<scratch>/cmd/app/main.buri"},{"range":{"end":{"character":34,"line":14},"start":{"character":29,"line":14}},"uri":"file://<scratch>/cmd/app/main.buri"},{"range":{"end":{"character":45,"line":0},"start":{"character":40,"line":0}},"uri":"file://<scratch>/lib/wire/lib.buri"}]}
-{"id":8,"jsonrpc":"2.0","result":[{"kind":1,"range":{"end":{"character":45,"line":0},"start":{"character":40,"line":0}}}]}
+{"id":8,"jsonrpc":"2.0","result":[{"kind":2,"range":{"end":{"character":45,"line":0},"start":{"character":40,"line":0}}}]}
 {"id":9,"jsonrpc":"2.0","result":null}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/cmd/app/main.buri"}}
 {"id":10,"jsonrpc":"2.0","result":{"range":{"end":{"character":13,"line":1},"start":{"character":0,"line":1}},"uri":"file://<scratch>/lib/wire/units.txt"}}

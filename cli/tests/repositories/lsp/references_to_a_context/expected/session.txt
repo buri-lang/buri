@@ -4,5 +4,5 @@
 {"id":4,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\ncontext Program\n```\n\nWhat this program is allowed to do."},"range":{"end":{"character":15,"line":5},"start":{"character":8,"line":5}}}}
 {"id":5,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\ncontext Program\n```\n\nWhat this program is allowed to do."},"range":{"end":{"character":23,"line":15},"start":{"character":16,"line":15}}}}
 {"id":6,"jsonrpc":"2.0","result":{"range":{"end":{"character":15,"line":5},"start":{"character":8,"line":5}},"uri":"file://<scratch>/cmd/app/main.buri"}}
-{"id":7,"jsonrpc":"2.0","result":[{"kind":1,"range":{"end":{"character":15,"line":5},"start":{"character":8,"line":5}}},{"kind":1,"range":{"end":{"character":21,"line":11},"start":{"character":14,"line":11}}},{"kind":1,"range":{"end":{"character":23,"line":15},"start":{"character":16,"line":15}}}]}
+{"id":7,"jsonrpc":"2.0","result":[{"kind":3,"range":{"end":{"character":15,"line":5},"start":{"character":8,"line":5}}},{"kind":2,"range":{"end":{"character":21,"line":11},"start":{"character":14,"line":11}}},{"kind":2,"range":{"end":{"character":23,"line":15},"start":{"character":16,"line":15}}}]}
 {"id":8,"jsonrpc":"2.0","result":null}
