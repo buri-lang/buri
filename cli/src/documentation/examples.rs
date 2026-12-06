@@ -789,6 +789,9 @@ impl Compiland {
 /// The named blocks and harnesses a document's blocks may `use=`.
 pub struct Registry {
     named: HashMap<String, String>,
+    /// Whether the documents are the toolchain's own, the one place a harness
+    /// can be added.
+    toolchain: bool,
 }
 
 impl Registry {
@@ -797,7 +800,10 @@ impl Registry {
         for (name, text) in crate::documentation::harness::HARNESSES {
             named.insert((*name).to_string(), (*text).to_string());
         }
-        Registry { named }
+        Registry {
+            named,
+            toolchain: false,
+        }
     }
 
     /// Makes a `name=`d block available to the blocks after it.
@@ -836,9 +842,13 @@ pub fn assemble(
             return Err(Failure {
                 origin: block.origin.clone(),
                 what: format!("there is no preamble named `{name}`"),
-                detail: "name an earlier block with `name=...`, or add a file to \
-                         `crates/docs/src/docs/harness/` and register it in `documentation/harness.rs`"
-                    .into(),
+                detail: if registry.toolchain {
+                    "name an earlier block with `name=...`, or add a file to \
+                     `crates/docs/src/docs/harness/` and register it in `documentation/harness.rs`"
+                } else {
+                    "name an earlier block with `name=...`"
+                }
+                .into(),
             });
         };
         // A blank line after each, so one with no final newline still ends.
@@ -1039,13 +1049,14 @@ fn run_block_in(
             messages, errors, ..
         } => {
             if diagnostics.is_empty() && errors.is_empty() {
-                failures.push(Failure {
+                // What the block says it fails with is moot once it compiles.
+                return vec![Failure {
                     origin: block.origin.clone(),
                     what: "this block is marked `fail` but compiles".into(),
                     detail: "either the language changed and the document is now wrong, \
                              or the block needs to be retagged"
                         .into(),
-                });
+                }];
             }
             for want in messages {
                 if !diagnostics.iter().any(|d| d.contains(want.as_str())) {
@@ -1182,7 +1193,7 @@ fn run_block_in(
                         origin: block.origin.clone(),
                         what: "this example prints something else".into(),
                         detail: format!(
-                            "expected:\n{}\n  actual:\n{}",
+                            "expected:\n{}\nactual:\n{}",
                             indent(want),
                             indent(&stdout)
                         ),
@@ -1343,6 +1354,7 @@ fn run_file_with(
     let extracted = extract(file, text);
     let mut failures = extracted.failures;
     let mut registry = Registry::new();
+    registry.toolchain = crate::documentation::is_toolchain(root);
     let mut standalone = (SourceMap::new(), crate::parsing::parser::Cache::new());
     // One `Workspace` per repository named in this document, not per block:
     // loading a monorepo reads every build file in it, and running its
@@ -1404,6 +1416,8 @@ fn run_file_with(
         failures.extend(run_proto(proto));
     }
     failures.extend(run_repositories(root, &extracted.files));
+    // In the order a reader meets them on the page.
+    failures.sort_by_key(|f| f.origin.line);
     failures
 }
 

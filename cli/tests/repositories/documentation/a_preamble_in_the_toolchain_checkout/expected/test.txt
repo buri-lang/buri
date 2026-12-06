@@ -1,0 +1,3 @@
+page.md:4: there is no preamble named `nowhere`
+    name an earlier block with `name=...`, or add a file to `crates/docs/src/docs/harness/` and register it in `documentation/harness.rs`
+1 example(s) do not do what the documentation says

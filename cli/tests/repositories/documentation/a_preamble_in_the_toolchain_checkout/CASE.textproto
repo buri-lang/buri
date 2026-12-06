@@ -1,0 +1,9 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "in the toolchain's own checkout, a preamble nobody declared is answered with where a harness is added"
+
+run {
+  args: ["docs", "test", "page.md"]
+  exit: 1
+  golden: "test.txt"
+}
