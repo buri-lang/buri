@@ -1,0 +1,8 @@
+error: `Coin` derives `Add` only for a struct [derive-operator-not-newtype]
+  --> lib/coin/test/coin.buri:10:18
+   |
+10 |     assert.equal(Coin.Heads + Coin.Tails, Coin.Heads);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a derived operator applies the operation field by field, and an enum has no fields of its own
+   = fix: write the `impl` by hand

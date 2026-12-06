@@ -7,3 +7,12 @@ export struct Tagged {
 export fn both(a: Tagged, b: Tagged): Tagged {
     a + b
 }
+
+derive Equal, Subtract for Batch;
+export struct Batch {
+    export items: [Int],
+}
+
+export fn less(a: Batch, b: Batch): Batch {
+    a - b
+}

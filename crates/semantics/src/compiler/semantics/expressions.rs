@@ -173,12 +173,12 @@ impl<'a, 'b> Infer<'a, 'b> {
                                 && x.code.as_deref() == Some("missing-semicolon")
                                 && x.span == end
                         };
+                        // The parser's diagnostics sit below everything
+                        // the checker reports, so dropping one moves `at`.
                         let mut at = at;
                         if let Some(i) = self.c.diags.items.iter().position(is_it) {
                             self.c.diags.retract_from(i, is_it);
-                            if i < at {
-                                at = at.saturating_sub(1);
-                            }
+                            at = at.saturating_sub(1);
                             if unit {
                                 d.edit(Span::point(span.file, span.start as usize), "let () = ");
                                 d.edit(end, ";");

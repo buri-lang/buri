@@ -21,6 +21,12 @@ run {
 }
 
 run {
+  args: ["build", "//cmd/wrapped"]
+  exit: 1
+  golden: "wrapped.txt"
+}
+
+run {
   args: ["build", "//cmd/entry"]
   exit: 1
   golden: "entry.txt"

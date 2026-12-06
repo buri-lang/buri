@@ -351,8 +351,8 @@ fn repair(
 /// checker then reports the chain. A line that starts with `.`, `-`, `(` or
 /// `[` could start a statement of its own, so the `;` is tried at the end of
 /// the line before each such line in the statement, nearest first, in a copy
-/// read again. If that clears errors with none left near it, the `;` is
-/// reported there, and the copy is what the rest of the toolchain checks.
+/// read again. If that leaves no error near it, the `;` is reported there,
+/// and the copy is what the rest of the toolchain checks.
 fn early_semicolon(
     text: &str,
     tokens: &Tokens<'_>,
@@ -391,16 +391,19 @@ fn early_semicolon(
         let prev = t.checked_sub(1)?;
         let (before, here) = (tokens.span(prev).end, tokens.span(t).start);
         let gap = text.get(before as usize..here as usize).unwrap_or("");
-        if depth == 0 && continues && gap.contains('\n') && gap.starts_with([' ', '\n', '\t']) {
-            let head = text.get(..before as usize)?;
-            let tail = text.get(before as usize..)?.get(1..)?;
+        if depth == 0 && continues && gap.contains('\n') {
+            // The copy's `;` takes the place of the space or line break right
+            // before the line, so every later offset stays where it was; a
+            // break that ends a comment leaves the `;` in it, and errors.
+            let head = text.get(..here.checked_sub(1)? as usize)?;
+            let tail = text.get(here as usize..)?;
             let trial = format!("{head};{tail}");
             let shared = SourceText::from(trial.clone());
             let again = parse_inner(&trial, shared, file, allow_bodyless, Pass::Again)
                 .0
                 .errors;
             let near = again.iter().any(|e| e.span.start <= clear_to);
-            if !near && again.len() < errors.len() {
+            if !near {
                 let point = Span::point(file, before as usize);
                 let mut d = first.clone();
                 d.span = point;
@@ -2301,12 +2304,11 @@ impl<'a> Parser<'a> {
     /// later uses of it read as that name too.
     fn reserved_name(&mut self) -> Span {
         let span = self.span();
-        if let Some(word) = self.peek().as_keyword() {
-            self.templated("reserved-word", span)
-                .bind("word", word.text())
-                .bind("why", "it is a keyword of the language");
-        }
-        if self.trial == 0 && !self.renamed.contains(&self.cur) {
+        let word = self.peek().as_keyword().map_or("", |w| w.text());
+        self.templated("reserved-word", span)
+            .bind("word", word)
+            .bind("why", "it is a keyword of the language");
+        if !self.renamed.contains(&self.cur) {
             self.renamed.push(self.cur);
         }
         self.bump()
@@ -2326,8 +2328,7 @@ impl<'a> Parser<'a> {
                 return None;
             }
             let mut depth = 0usize;
-            let mut i = self.pos.saturating_add(1);
-            while i < self.tokens.len() {
+            for i in self.pos.saturating_add(1)..self.tokens.len() {
                 match self.kind_at(i) {
                     TokenKind::LParen => depth = depth.saturating_add(1),
                     TokenKind::RParen => {
@@ -2338,7 +2339,6 @@ impl<'a> Parser<'a> {
                     }
                     _ => {}
                 }
-                i = i.saturating_add(1);
             }
             None
         };

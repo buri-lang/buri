@@ -13,3 +13,10 @@ run {
   exit: 1
   golden: "refused.txt"
 }
+
+run {
+  args: ["test", "//lib/coin", "--force"]
+  exit: 1
+  golden: "coin.txt"
+  stream: ERR
+}

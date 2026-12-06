@@ -1,0 +1,8 @@
+// EXPECT: `match` is a reserved word and may not be used as an identifier
+fn match(left: Int, right: Int): Int {
+  left + right
+}
+
+export fn four(): Int {
+  match((2), 2)
+}

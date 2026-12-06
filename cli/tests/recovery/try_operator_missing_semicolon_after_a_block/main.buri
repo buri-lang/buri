@@ -1,0 +1,5 @@
+// EXPECT: a statement ends with `;`
+export fn twice(parsed: Result<Int, Str>): Result<Int, Str> {
+  let value = parsed.map(fn(x) => { let y = x; y })?
+  .Ok(value * 2)
+}

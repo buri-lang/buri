@@ -3953,7 +3953,7 @@ impl<'a> Checker<'a> {
                 }
                 .map(|imp| show(&self.tables, None, &imp.generics, &imp.head));
                 self.templated("underivable-field", span)
-                    .bind("type", c)
+                    .bind("type", c.clone())
                     .bind("trait", t.clone())
                     .bind("field", name)
                     .bind("field_type", shown.clone())
@@ -3966,6 +3966,11 @@ impl<'a> Checker<'a> {
                         format!(
                         "the `impl {t}` is for `{head}` only: widen it to cover `{lacking}`, or \
                          drop `{t}` from this `derive`"
+                    )
+                    } else if !matches!(lacking_ty.kind(), TyKind::Con(..)) {
+                        format!(
+                        "drop `{t}` from this `derive`, or write `impl {t} for {c}` by hand: no \
+                         `derive` or `impl` can give `{lacking}` the trait"
                     )
                     } else if crate::compiler::semantics::types::is_derive_only(&t) {
                         format!(
@@ -4057,6 +4062,9 @@ impl<'a> Checker<'a> {
     /// The innermost part of a component that cannot satisfy the trait: an
     /// argument of a type that has the trait, or the component itself.
     fn lacking(&self, ty: &Ty, tr: TraitId, owner: TyConId) -> Ty {
+        if Self::has_no_operators(ty) && self.is_derived_operator(tr) {
+            return *ty;
+        }
         let inner = match ty.kind() {
             TyKind::Array(e) => Some(*e),
             TyKind::Tuple(es) => es
@@ -4072,21 +4080,32 @@ impl<'a> Checker<'a> {
         inner.map_or(*ty, |t| self.lacking(&t, tr, owner))
     }
 
+    /// Whether `ty` is `()`, `[T]` or a tuple, which no operator applies to.
+    fn has_no_operators(ty: &Ty) -> bool {
+        matches!(
+            ty.kind(),
+            TyKind::Unit | TyKind::Array(_) | TyKind::Tuple(_)
+        )
+    }
+
+    /// Whether `tr` is one of the [`DERIVED_OPERATORS`].
+    fn is_derived_operator(&self, tr: TraitId) -> bool {
+        DERIVED_OPERATORS.contains(&self.tables.trait_(tr).name.as_str())
+    }
+
     /// Whether a component could satisfy the trait for some instantiation. A
     /// type parameter is decided at the use site; a function type never can.
     fn component_can_satisfy(&self, ty: &Ty, tr: TraitId, owner: TyConId) -> bool {
+        // A derived operator is the operation on each field, and `()`, `[T]`
+        // and a tuple have none of their own.
+        if Self::has_no_operators(ty) && self.is_derived_operator(tr) {
+            return false;
+        }
         match ty.kind() {
             // Undecidable here, and checked where the arguments are known.
             TyKind::Param(_) | TyKind::Var(_) | TyKind::SelfTy | TyKind::Error => true,
             TyKind::Fn(..) => false,
             TyKind::Ctx(..) => false,
-            // A derived operator is the operation on each field, and `()`,
-            // `[T]` and a tuple have none of their own.
-            TyKind::Unit | TyKind::Array(_) | TyKind::Tuple(_)
-                if DERIVED_OPERATORS.contains(&self.tables.trait_(tr).name.as_str()) =>
-            {
-                false
-            }
             TyKind::Unit => true,
             TyKind::Array(e) => self.component_can_satisfy(e, tr, owner),
             TyKind::Tuple(es) => es.iter().all(|e| self.component_can_satisfy(e, tr, owner)),

@@ -1,0 +1,11 @@
+from "core/testing/assert" import * as assert;
+
+derive Add, Equal for Coin;
+enum Coin {
+    Heads,
+    Tails,
+}
+
+test "two coins add" {
+    assert.equal(Coin.Heads + Coin.Tails, Coin.Heads);
+}

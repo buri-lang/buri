@@ -1,8 +1,8 @@
-error: a {{CROSS_VARIANT}} output built on macOS has no networking runtime, so `actor.start` cannot be compiled [cross-networking-unavailable]
-  --> cmd/actor/main.buri:13:19
+error: a {{CROSS_VARIANT}} output built on macOS has no networking runtime, so `Address.sendMessage` cannot be compiled [cross-networking-unavailable]
+  --> cmd/actor/main.buri:11:5
    |
-13 |     let counter = actor.start(ctx, actor.Actor {
-   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+11 |     counter.sendMessage(ctx, 2)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = the runtime this host builds for {{CROSS_VARIANT}} leaves out the `net` feature, which carries networking, tasks, timers and actors
    = fix: build this output on a {{CROSS_VARIANT}} host

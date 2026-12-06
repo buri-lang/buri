@@ -10,3 +10,11 @@ error: `Tagged` cannot derive `Add`: `on` has type `Bool` [underivable-field]
     Make the component's type satisfy the trait first, with a derive in its own
     module or an impl, or drop the trait from this derive.
 
+error: `Batch` cannot derive `Subtract`: `items` has type `[Int]` [underivable-field]
+  --> lib/refused/lib.buri:11:15
+   |
+11 | derive Equal, Subtract for Batch;
+   |               ^^^^^^^^
+   |
+   = a derived implementation is a fold over the type's components, and `[Int]` does not satisfy `Subtract`
+   = fix: drop `Subtract` from this `derive`, or write `impl Subtract for Batch` by hand: no `derive` or `impl` can give `[Int]` the trait

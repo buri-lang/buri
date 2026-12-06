@@ -1,0 +1,20 @@
+from "node" import { NodeHost };
+from "//lib/blue" import * as blue;
+from "//lib/red" import * as red;
+
+trait Roll {
+    fn roll(self): Option<(red.Dice, red.Dice)>;
+}
+
+struct Cup(Int);
+
+impl Roll for Cup {
+    fn roll(self): Option<(blue.Dice, blue.Dice)> {
+        .Some((blue.dice(), blue.dice()))
+    }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let rolled = Cup(1).roll();
+    .Ok(())
+}
