@@ -2210,7 +2210,9 @@ fn every_workspace_member_is_tested_by_a_job() {
 /// thing that would have noticed is this.
 #[test]
 fn every_deferral_names_a_job_that_still_asks_for_it() {
-    let text = workflow();
+    // Memcheck's workflow runs this suite too, under `BURI_MEMCHECK`.
+    let memcheck = repo_root().join(".github/workflows/memcheck.yml");
+    let text = workflow() + &std::fs::read_to_string(memcheck).unwrap();
     let names: Vec<&str> = text
         .lines()
         .filter_map(|line| line.trim().strip_prefix("name: "))

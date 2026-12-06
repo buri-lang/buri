@@ -89,14 +89,18 @@ pub fn ran_built(binary: &Path, build: &str) -> Ran {
 ///
 /// A `buri test` runs its test processes under that tool too.
 fn ran_as(cmd: &mut Command, build: &str) -> Ran {
+    let mut hosted = None;
     if Path::new(cmd.get_program()) == Path::new(env!("CARGO_BIN_EXE_buri")) {
         let line: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        crate::valgrind::hosts(cmd, &format!("buri {}", line.join(" ")));
+        hosted = crate::valgrind::hosts(cmd, &format!("buri {}", line.join(" ")));
     }
     let out = crate::valgrind::output(cmd, build).unwrap_or_else(|| cmd.capped_output().unwrap());
+    if let Some(name) = hosted {
+        crate::valgrind::hosted_again(cmd, &name);
+    }
     Ran {
         status: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).to_string(),

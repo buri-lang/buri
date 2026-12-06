@@ -63,6 +63,9 @@ impl Tool {
     /// Helgrind: a race is `report`'s to judge, because some are ordered by
     /// code it can't see ([`UNSEEN`]).
     ///
+    /// Memcheck runs without origins, which slow it most, and runs a program
+    /// that met an uninitialised value again with them ([`ORIGINS`]).
+    ///
     /// Neither sets `--error-exitcode`. An error reaches `report` through the
     /// XML, and the exit status stays the program's, so a test's own failure
     /// is never hidden behind Valgrind's.
@@ -80,7 +83,7 @@ impl Tool {
                 "--leak-check=full",
                 "--show-leak-kinds=definite",
                 "--errors-for-leak-kinds=definite",
-                "--track-origins=yes",
+                "--track-origins=no",
             ],
             Tool::Helgrind => &["--max-stackframe=262144"],
         }
@@ -106,6 +109,15 @@ impl Tool {
             Tool::Helgrind => concat!(env!("CARGO_MANIFEST_DIR"), "/tests/native/helgrind.supp"),
         }
     }
+}
+
+/// What a memcheck run adds to say where each uninitialised value came from.
+/// It finds the same errors without it.
+const ORIGINS: &str = "--track-origins=yes";
+
+/// `extra` with [`ORIGINS`].
+fn with_origins<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    extra.iter().copied().chain([ORIGINS]).collect()
 }
 
 /// Flags every tool runs with.
@@ -170,27 +182,23 @@ pub fn output(cmd: &Command, build: &str) -> Option<Output> {
     if !ours(Path::new(cmd.get_program())) {
         return None;
     }
-    let mut under = wrapped(tool, &dir, cmd, build, &again_for(tool), &[]);
-    Some(
-        under
-            .capped_output()
-            .unwrap_or_else(|e| panic!("cannot start valgrind: {e}")),
-    )
+    Some(run(tool, &dir, cmd, build, &again_for(tool), &[]))
 }
 
 /// `binary` under the tool the environment asks for, as a command the caller
 /// starts and talks to, such as a server. `None` when no tool is asked for.
 pub fn command(binary: &Path, build: &str) -> Option<Command> {
     let (tool, dir) = chosen()?;
+    // Its caller starts it and can't run it again, so it tracks origins now.
+    let extra = if tool == Tool::Memcheck {
+        vec![ORIGINS]
+    } else {
+        vec![]
+    };
     ours(binary).then(|| {
-        wrapped(
-            tool,
-            &dir,
-            &Command::new(binary),
-            build,
-            &again_for(tool),
-            &[],
-        )
+        let program = binary.display().to_string();
+        let name = named(tool, &dir, &program, build, &again_for(tool));
+        under(tool, &dir, &Command::new(binary), &name, &extra)
     })
 }
 
@@ -228,6 +236,8 @@ pub fn program_exited(pid: u32) -> bool {
 }
 
 /// Runs `cmd` under `tool` with `extra` flags, leaving its report in `dir/runs`.
+/// When memcheck meets an uninitialised value, `cmd` runs again with
+/// [`ORIGINS`] as `<run>.origins`. The first run's output is the answer.
 ///
 /// `again` is how to rerun it, for the report.
 pub fn run(
@@ -238,25 +248,54 @@ pub fn run(
     again: &str,
     extra: &[&str],
 ) -> Output {
-    wrapped(tool, dir, cmd, build, again, extra)
+    let program = Path::new(cmd.get_program()).display().to_string();
+    let name = named(tool, dir, &program, build, again);
+    let out = under(tool, dir, cmd, &name, extra)
         .capped_output()
-        .unwrap_or_else(|e| panic!("cannot start valgrind: {e}"))
+        .unwrap_or_else(|e| panic!("cannot start valgrind: {e}"));
+    if wants_origins(tool, dir, &name) {
+        let origins = format!("{name}.{AGAIN}");
+        let _ = under(tool, dir, cmd, &origins, &with_origins(extra)).capped_output();
+    }
+    out
 }
 
-/// `cmd` under `tool`, its report bound for `dir/runs`.
-fn wrapped(
-    tool: Tool,
-    dir: &Path,
-    cmd: &Command,
-    build: &str,
-    again: &str,
-    extra: &[&str],
-) -> Command {
+/// What a run's name gains when it runs again with [`ORIGINS`].
+const AGAIN: &str = "origins";
+
+/// Whether memcheck's run `name` in `dir`, any of its processes, met an
+/// uninitialised value.
+fn wants_origins(tool: Tool, dir: &Path, name: &str) -> bool {
+    let Ok(runs) = std::fs::read_dir(dir.join("runs")) else {
+        return false;
+    };
+    // `<name>.xml`, or `<name>.<pid>.xml` for a run of many processes.
+    let ours = |file: &str| {
+        file.strip_prefix(name)
+            .and_then(|f| f.strip_suffix(".xml"))
+            .is_some_and(|pid| {
+                pid.is_empty()
+                    || pid
+                        .strip_prefix('.')
+                        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            })
+    };
+    tool == Tool::Memcheck
+        && runs
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|f| ours(f))
+            .any(|f| {
+                let xml = std::fs::read_to_string(dir.join("runs").join(f)).unwrap_or_default();
+                errors(&xml).iter().any(Error::wants_origin)
+            })
+}
+
+/// `cmd` under `tool`, its report bound for `dir/runs` as the run `name`.
+fn under(tool: Tool, dir: &Path, cmd: &Command, name: &str, extra: &[&str]) -> Command {
     let program = Path::new(cmd.get_program());
-    let name = named(tool, dir, &program.display().to_string(), build, again);
     let mut wrapped = Command::new(valgrind());
     wrapped
-        .args(arguments(tool, dir, &name, extra))
+        .args(arguments(tool, dir, name, extra))
         .arg(program)
         .args(cmd.get_args());
     for (key, value) in cmd.get_envs() {
@@ -276,30 +315,48 @@ fn wrapped(
 pub const RUNNER: &str = "BURI_TEST_RUNNER";
 
 /// Has every test process `cmd`, a `buri test`, starts run under the tool the
-/// environment asks for, as this harness runs its own programs.
-/// A runner the caller set stays.
-pub fn hosts(cmd: &mut Command, build: &str) {
+/// environment asks for, as this harness runs its own programs, and answers
+/// the run's name for [`hosted_again`]. A runner the caller set stays.
+pub fn hosts(cmd: &mut Command, build: &str) -> Option<String> {
     if cmd.get_envs().any(|(key, _)| key == RUNNER) {
-        return;
+        return None;
     }
-    if let Some((tool, dir)) = chosen() {
-        cmd.env(RUNNER, runner(tool, &dir, build, &again_for(tool)));
+    let (tool, dir) = chosen()?;
+    let name = named(tool, &dir, TEST_PROCESS, build, &again_for(tool));
+    cmd.env(RUNNER, runner_of(tool, &dir, &name, &[]));
+    Some(name)
+}
+
+/// Runs `cmd`, the `buri test` [`hosts`] named `name`, again with [`ORIGINS`]
+/// when one of its test processes met an uninitialised value.
+pub fn hosted_again(cmd: &mut Command, name: &str) {
+    let Some((tool, dir)) = chosen() else {
+        return;
+    };
+    if wants_origins(tool, &dir, name) {
+        let runner = runner_of(tool, &dir, &format!("{name}.{AGAIN}"), &[ORIGINS]);
+        let _ = cmd.env(RUNNER, runner).capped_output();
     }
 }
+
+/// What [`named`] calls a test process `buri test` started.
+const TEST_PROCESS: &str = "a test process `buri test` started";
 
 /// [`RUNNER`]'s value for `tool`: each test process's report goes to
 /// `dir/runs`, one per process, all of them one run's.
 pub fn runner(tool: Tool, dir: &Path, build: &str, again: &str) -> String {
-    let name = named(
+    runner_of(
         tool,
         dir,
-        "a test process `buri test` started",
-        build,
-        again,
-    );
-    let name = format!("{name}.%p");
+        &named(tool, dir, TEST_PROCESS, build, again),
+        &[],
+    )
+}
+
+/// [`RUNNER`]'s value for the run `name`, with `extra` flags.
+fn runner_of(tool: Tool, dir: &Path, name: &str, extra: &[&str]) -> String {
     let mut words = vec![valgrind().display().to_string()];
-    words.extend(arguments(tool, dir, &name, &[]));
+    words.extend(arguments(tool, dir, &format!("{name}.%p"), extra));
     words.join(" ")
 }
 
@@ -360,7 +417,8 @@ fn valgrind() -> PathBuf {
 }
 
 /// Writes a report for each distinct error in `dir/runs` to `dir/errors`, and
-/// answers how many errors there were.
+/// answers how many errors there were. A run again with [`ORIGINS`] counts
+/// none: its errors only add where a value came from to the reports.
 pub fn report(dir: &Path) -> usize {
     let reports = dir.join("errors");
     std::fs::create_dir_all(&reports).unwrap();
@@ -368,7 +426,13 @@ pub fn report(dir: &Path) -> usize {
         .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
         .unwrap_or_default();
     runs.retain(|p| p.extension().is_some_and(|e| e == "xml"));
-    runs.sort();
+    let again = |p: &PathBuf| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.split('.').nth(1) == Some(AGAIN))
+    };
+    // The first runs, then those again with origins.
+    runs.sort_by_key(|p| (again(p), p.clone()));
     let mut count = 0;
     for xml in runs {
         // A run of many processes, as `buri test`'s, is `<run>.<pid>.xml`.
@@ -377,6 +441,7 @@ pub fn report(dir: &Path) -> usize {
             .and_then(|n| n.to_str())
             .and_then(|n| n.split('.').next())
             .unwrap_or_default();
+        let origins = again(&xml);
         let about =
             std::fs::read_to_string(xml.with_file_name(format!("{run}.about"))).unwrap_or_default();
         let mut lines = about.splitn(4, '\n');
@@ -393,10 +458,14 @@ pub fn report(dir: &Path) -> usize {
             {
                 continue;
             }
-            count += 1;
+            count += usize::from(!origins);
             let path = reports.join(format!("{}.md", error.signature()));
-            // The first program to meet a bug names it.
-            if !path.exists() {
+            // The first program to meet a bug names it, and a run again says
+            // where its value came from.
+            let told = |text: &str| text.contains(CREATED_BY);
+            if !path.exists()
+                || (told(&error.text) && !std::fs::read_to_string(&path).is_ok_and(|r| told(&r)))
+            {
                 std::fs::write(&path, error.report(tool, program, build, again)).unwrap();
             }
         }
@@ -661,6 +730,18 @@ impl Error {
             .flatten()
             .any(|f| f.contains("Arc") && f.contains("drop_slow"))
             .then_some("an Arc's last drop")
+    }
+}
+
+/// How memcheck with [`ORIGINS`] begins the stack of where an uninitialised
+/// value came from.
+const CREATED_BY: &str = "Uninitialised value was created by";
+
+impl Error {
+    /// Whether this error is an uninitialised value, which [`ORIGINS`] tells
+    /// the origin of.
+    pub fn wants_origin(&self) -> bool {
+        self.text.to_lowercase().contains("uninitialised")
     }
 }
 
@@ -1142,5 +1223,98 @@ fn a_report_counts_the_errors_and_summarizes_each_distinct_one() {
     std::fs::create_dir_all(clean.join("runs")).unwrap();
     assert_eq!(report(&clean), 0);
     assert_eq!(summary(&clean), "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A run again with origins adds where a value came from to the first run's
+/// report, and counts nothing more.
+#[test]
+fn a_run_again_with_origins_tells_the_first_runs_report_where_the_value_came_from() {
+    let dir = std::env::temp_dir().join(format!("buri-origins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("runs")).unwrap();
+    let frame =
+        "<frame><ip>0x1</ip><fn>buri_rt_list_get</fn><file>list.rs</file><line>12</line></frame>";
+    let without = format!(
+        "<valgrindoutput><error><kind>UninitCondition</kind>\
+         <what>Conditional jump or move depends on uninitialised value(s)</what>\
+         <stack>{frame}</stack></error></valgrindoutput>"
+    );
+    let with = format!(
+        "<valgrindoutput><error><kind>UninitCondition</kind>\
+         <what>Conditional jump or move depends on uninitialised value(s)</what>\
+         <stack>{frame}</stack>\
+         <auxwhat>Uninitialised value was created by a heap allocation</auxwhat>\
+         <stack><frame><ip>0x2</ip><fn>malloc</fn></frame></stack></error></valgrindoutput>"
+    );
+    std::fs::write(dir.join("runs/1-0.4.xml"), &without).unwrap();
+    std::fs::write(dir.join("runs/1-0.origins.5.xml"), &with).unwrap();
+    std::fs::write(
+        dir.join("runs/1-0.about"),
+        "memcheck\n/t/a\nstencil debug\ncargo test\n",
+    )
+    .unwrap();
+    assert!(errors(&without)[0].wants_origin());
+    assert_eq!(report(&dir), 1);
+    let text = summary(&dir);
+    assert_eq!(text.matches("### ").count(), 1, "{text}");
+    assert!(
+        text.contains("Uninitialised value was created by a heap allocation"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Memcheck runs a program without origins, and one that met an uninitialised
+/// value runs again with them, so its report says where the value came from.
+#[test]
+fn an_uninitialised_value_is_reported_with_where_it_came_from() {
+    if chosen_tool() != Some(Tool::Memcheck) {
+        crate::ci::deferred_to(
+            "native::valgrind",
+            "Memcheck",
+            "BURI_MEMCHECK isn't set, so valgrind may not be here",
+        );
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("buri-uninit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("uninit.c");
+    std::fs::write(
+        &source,
+        "#include <stdio.h>\n#include <stdlib.h>\n\
+         int main(void) {\n  int *p = malloc(sizeof *p);\n  \
+         if (*p > 0) puts(\"a\"); else puts(\"b\");\n  free(p);\n  return 0;\n}\n",
+    )
+    .unwrap();
+    let program = dir.join("uninit");
+    let compiled = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into()))
+        .args(["-O0", "-g", "-o"])
+        .arg(&program)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let reports = dir.join("reports");
+    let out = run(
+        Tool::Memcheck,
+        &reports,
+        &Command::new(&program),
+        "c",
+        "again",
+        &[],
+    );
+    assert!(out.status.success());
+    assert_eq!(report(&reports), 1);
+    let text = summary(&reports);
+    assert!(
+        text.contains("Uninitialised value was created by a heap allocation"),
+        "{text}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

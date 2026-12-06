@@ -631,6 +631,10 @@ nix develop .#perf -c cargo run -p buri --features backend-llvm,valgrind --examp
 - Memcheck: a definite leak is an error, except in the runtime's unit tests,
   some of which leave a block behind on purpose. `native/memcheck.supp` holds
   the suppressions, each with its reason.
+- Memcheck runs without `--track-origins`, which slows it most. A program that
+  meets an uninitialised value runs again with it, as `<run>.origins`, so the
+  report says where the value came from. A server can't run again, so it
+  tracks origins from the start.
 - Helgrind: a race with an access in tokio, `std`'s threads, locks and
   channels, or musl's `malloc` and threads is ordered by code helgrind can't
   see, and `report` drops it. `valgrind.rs`'s `UNSEEN` lists each with its
