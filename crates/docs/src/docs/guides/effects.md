@@ -101,6 +101,7 @@ value, and cannot use or pass on anything its bounds omit:
 fn logOnly<C: Stdout>(ctx: C, msg: Str, at: Path): () {
     let _ = io.println(ctx, msg).ignore();
     let _f = fs.readText(ctx, at); // ERROR: `C` does not implement `FileSystemRead`
+    ()
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
