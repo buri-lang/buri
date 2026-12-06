@@ -308,13 +308,14 @@ fn word_before(text: &str, at: u32) -> (&str, u32) {
 
 /// The offset of the `.` immediately before `at`, if there is one.
 ///
-/// Immediately: `x .f` is not a member access anybody writes, and a `.` after
-/// a digit is a number rather than a receiver. A `.` after another `.` is the
-/// end of a `..spread` or a range, and what follows it is a value.
+/// Immediately: `x .f` is not a member access anybody writes. A `.` after
+/// another `.` is the end of a `..spread` or a range, and what follows it is a
+/// value. A `.` after a digit never gets here: it is a number, and the caller
+/// has already answered it.
 fn dot_before(text: &str, at: u32) -> Option<u32> {
     let before = text.get(..at as usize)?;
     let dot = before.strip_suffix('.')?;
-    (!dot.ends_with(|c: char| c.is_ascii_digit() || c == '.')).then_some(dot.len() as u32)
+    (!dot.ends_with('.')).then_some(dot.len() as u32)
 }
 
 /// The module the file holds, if the analysis loaded one.
@@ -1015,12 +1016,8 @@ fn keywords(prefix: &str, text: &str, replacing: (u32, u32)) -> Vec<Value> {
 /// error starts on the keyword itself. What follows it is still unwritten, so
 /// an error after it says nothing about the keyword.
 fn accepted_at(text: &str, replacing: (u32, u32), keyword: &str) -> bool {
-    let (Some(head), Some(tail)) = (
-        text.get(..replacing.0 as usize),
-        text.get(replacing.1 as usize..),
-    ) else {
-        return false;
-    };
+    let head = text.get(..replacing.0 as usize).unwrap_or("");
+    let tail = text.get(replacing.1 as usize..).unwrap_or("");
     let written = format!("{head}{keyword}{tail}");
     let start = replacing.0;
     let end = start.saturating_add(keyword.len() as u32);

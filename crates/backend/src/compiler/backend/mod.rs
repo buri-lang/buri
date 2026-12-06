@@ -562,7 +562,7 @@ fn call_site(program: &Program, keys: &[String]) -> Span {
                 if reaching.get(func.to_index()) != Some(&true) {
                     return;
                 }
-                if !e.span.file.is_standard() && e.span.file != crate::diagnostics::FileId::NONE {
+                if !e.span.file.is_standard() {
                     let key = |s: Span| (s.file, s.start);
                     if found.is_none_or(|s| key(e.span) < key(s)) {
                         found = Some(e.span);

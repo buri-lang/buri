@@ -1,0 +1,10 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
+{"jsonrpc": "2.0", "method": "initialized", "params": {}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/kit.buri", "languageId": "buri", "version": 1, "text": "//! A kit.\n\n/// How a bill stands.\nexport enum Bill {\n    /// Settled.\n    Paid,\n    /// Not yet.\n    Owed(I64),\n}\n\nfn owed(n: I64): Bill {\n    Bill.Owed(n)\n}\n\n/// Whether a bill is settled, or owes less than ten.\nexport fn fine(n: I64): Bool {\n    match (owed(n)) {\n        Bill.Paid => true,\n        Bill.Owed(left) => left > 0 && 10 > left,\n    }\n}\n"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/kit.buri"}, "position": {"line": 17, "character": 10}}}
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/kit.buri"}, "position": {"line": 18, "character": 15}}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/desk.buri", "languageId": "buri", "version": 1, "text": "//! A desk.\n\nfrom \"//lib/kit/kit.buri\" import * as kit;\n\n/// Whether the bill is settled.\nexport fn settled(b: kit.Bill): Bool {\n    match (b) {\n        kit.Bill.Paid => true,\n        _ => false,\n    }\n}\n"}}}
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/desk.buri"}, "position": {"line": 7, "character": 9}}}
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/desk.buri"}, "position": {"line": 8, "character": 8}}}
+{"jsonrpc": "2.0", "id": 6, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

@@ -1,0 +1,7 @@
+doc: "an import of a schema a generators entry lists but no file holds says the path names no file"
+
+run {
+  args: ["build", "//apps/hello"]
+  exit: 1
+  golden: "gone.txt"
+}

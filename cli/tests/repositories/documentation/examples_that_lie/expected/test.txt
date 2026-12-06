@@ -69,4 +69,7 @@ page.md:214: this example does not produce `type-mismatch`
 
 page.md:215: this line should not compile: expected `expected `I64``
     it compiled cleanly
-20 example(s) do not do what the documentation says
+
+page.md:223: this example does not compile
+    page.md:222:5: `Allocator` is bound twice
+21 example(s) do not do what the documentation says

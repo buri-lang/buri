@@ -1,0 +1,9 @@
+doc: "a hover on the enum or namespace a pattern is qualified with names what it reads there, and the namespace answers with the variant the whole pattern matches"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

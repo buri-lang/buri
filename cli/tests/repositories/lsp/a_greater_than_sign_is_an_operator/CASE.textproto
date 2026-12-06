@@ -1,0 +1,9 @@
+doc: "a > that closes no generics is coloured as an operator wherever it stands"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

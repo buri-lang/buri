@@ -564,7 +564,7 @@ pub fn describe(analyzed: &Analyzed, symbol: &Symbol) -> (String, Vec<String>) {
 /// or where no checked call to it holds the offset.
 pub fn instantiation(analyzed: &Analyzed, file: FileId, offset: u32, id: FnId) -> Option<String> {
     let tables = &analyzed.analysis.checked.tables;
-    let mut best: Option<(u32, &[Ty])> = None;
+    let mut calls: Vec<(Span, &[Ty])> = Vec::new();
     for body in analyzed.analysis.checked.bodies.values() {
         if body.expr.span.file != file || !within(body.expr.span, offset) {
             continue;
@@ -575,7 +575,7 @@ pub fn instantiation(analyzed: &Analyzed, file: FileId, offset: u32, id: FnId) -
                 ExprKind::FnRef(func) => (func, None),
                 _ => return,
             };
-            if func.id != id || !within(e.span, offset) {
+            if func.id != id {
                 return;
             }
             // A call still being typed has arguments missing, and what the
@@ -583,25 +583,15 @@ pub fn instantiation(analyzed: &Analyzed, file: FileId, offset: u32, id: FnId) -
             if written.is_some_and(|n| n != tables.fn_info(id).params.len()) {
                 return;
             }
-            let width = e.span.end.saturating_sub(e.span.start);
-            if best.is_none_or(|(w, _)| width < w) {
-                best = Some((width, &func.targs));
-            }
+            calls.push((e.span, &func.targs));
         });
     }
-    let (_, targs) = best?;
+    let (_, (_, targs)) = narrowest_span(calls.into_iter(), |(span, _)| *span, offset)?;
     let generics = &tables.fn_info(id).generics;
     let pairs: Vec<String> = generics
         .iter()
         .zip(targs.iter())
-        .map(|(g, ty)| {
-            let shown = if ty.has_error() {
-                "<unknown>".to_string()
-            } else {
-                types::show(tables, None, &[], ty)
-            };
-            format!("`{} = {shown}`", g.name)
-        })
+        .map(|(g, ty)| format!("`{} = {}`", g.name, types::show(tables, None, &[], ty)))
         .collect();
     (!pairs.is_empty()).then(|| format!("with {}", pairs.join(", ")))
 }
@@ -1555,6 +1545,17 @@ fn narrowest_span<T>(
         .min_by_key(|(width, _)| *width)
 }
 
+/// The innermost of `items` around `offset`, in walk order: the first of the
+/// narrowest, or the last item sharing its span. A node the checker wrapped
+/// around what the source wrote, such as a `Str` passed where a `Template` is
+/// wanted, shares its span, and a walk meets the wrapper first and the written
+/// expression after it.
+pub fn innermost<T: Copy>(items: &[T], span: impl Fn(&T) -> Span, offset: u32) -> Option<T> {
+    let (_, first) = narrowest_span(items.iter(), |item| span(item), offset)?;
+    let at = span(first);
+    items.iter().rfind(|item| span(item) == at).copied()
+}
+
 fn sub_patterns(pattern: &typed::Pattern) -> Vec<&typed::Pattern> {
     match &pattern.kind {
         typed::PatKind::Bind { sub, .. } => sub.iter().map(std::convert::AsRef::as_ref).collect(),
@@ -1656,23 +1657,9 @@ fn narrowest<'a>(
     text: &str,
     offset: u32,
 ) -> Option<Found> {
-    let mut best: Option<(u32, &'a typed::Expr)> = None;
-    typed::walk(root, &mut |e| {
-        if e.span.start > offset || offset > e.span.end {
-            return;
-        }
-        let width = e.span.end.saturating_sub(e.span.start);
-        // A node the checker wrapped around what the source wrote, such as a
-        // `Str` passed where a `Template` is wanted, shares its span; the walk
-        // meets the wrapper first and the written expression after it.
-        if best
-            .as_ref()
-            .is_none_or(|(w, b)| width < *w || b.span == e.span)
-        {
-            best = Some((width, e));
-        }
-    });
-    let (_, expr) = best?;
+    let mut walked: Vec<&'a typed::Expr> = Vec::new();
+    typed::walk(root, &mut |e| walked.push(e));
+    let expr = innermost(&walked, |e| e.span, offset)?;
     let word = identifier_at(text, offset);
     let named = word.as_ref().map(|(n, _)| n.as_str());
     let symbol = symbol_of_expr(analyzed, locals, expr, named)?;

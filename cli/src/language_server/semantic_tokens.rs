@@ -414,10 +414,11 @@ fn resolved(analyzed: &Analyzed, resolver: &symbols::Resolver, span: Span) -> Op
     // still comes from `Found`, because the lexer here numbers every buffer
     // `FileId(0)` and the tables number them per session.
     let declared = symbols::declaration_name(analyzed, &found.symbol);
-    let mut modifiers = if declared.file == found.span.file
-        && declared.start == span.start
-        && declared.end == span.end
-    {
+    let mut modifiers = if declared
+        == (Span {
+            file: found.span.file,
+            ..span
+        }) {
         DECLARES
     } else {
         0

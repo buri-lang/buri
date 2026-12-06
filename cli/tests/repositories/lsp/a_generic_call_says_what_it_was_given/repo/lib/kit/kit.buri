@@ -1,0 +1,14 @@
+//! A kit.
+
+fn same<T>(x: T): T {
+    x
+}
+
+/// Two numbers that went through `same`.
+export fn twice(): I64 {
+    let a = same(1);
+    let b = same(same(2));
+    let f = fn(x: I64) => same(x);
+    let c = f(3);
+    a + b + c
+}

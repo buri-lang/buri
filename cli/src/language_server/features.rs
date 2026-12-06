@@ -113,23 +113,9 @@ pub fn hover(
             walked.extend(patterns.iter().map(|p| (p.span, p.ty)));
         });
     }
-    // A type that did not resolve is no answer; the squiggle says so. The
-    // first of equally narrow expressions wins, except over one it wraps: a
-    // node the checker added around what the source wrote shares its span and
-    // is walked first.
-    let mut best: Option<(crate::diagnostics::Span, _)> = None;
-    for (span, ty) in walked {
-        if span.start > offset || offset > span.end || ty.has_error() {
-            continue;
-        }
-        let width = span.end.saturating_sub(span.start);
-        if best.is_none_or(|(b, _): (crate::diagnostics::Span, _)| {
-            width < b.end.saturating_sub(b.start) || b == span
-        }) {
-            best = Some((span, ty));
-        }
-    }
-    if let Some((span, ty)) = best {
+    // A type that did not resolve is no answer; the squiggle says so.
+    walked.retain(|(_, ty)| !ty.has_error());
+    if let Some((span, ty)) = symbols::innermost(&walked, |(span, _)| *span, offset) {
         let ty = types::show(&analyzed.analysis.checked.tables, None, &[], &ty);
         return Some(rendered(text, "buri", &ty, &[], span, kind));
     }
@@ -423,13 +409,7 @@ pub fn document_highlight(
             .iter()
             .map(|span| {
                 // 3 = Write, where the name is bound; 2 = Read, every use.
-                let kind = if (span.start, span.end) == (declared.start, declared.end)
-                    && span.file == declared.file
-                {
-                    3
-                } else {
-                    2
-                };
+                let kind = if *span == declared { 3 } else { 2 };
                 Value::object(vec![
                     ("range", convert::range(text, *span)),
                     ("kind", Value::number(kind)),

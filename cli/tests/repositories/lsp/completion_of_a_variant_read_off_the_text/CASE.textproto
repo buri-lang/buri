@@ -1,0 +1,9 @@
+doc: "completion offers the variants of the enum a field holds, read off the text in front of a bare dot, wherever the brackets before it close"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

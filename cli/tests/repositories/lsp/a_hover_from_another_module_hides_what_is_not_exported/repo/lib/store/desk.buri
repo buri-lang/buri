@@ -1,0 +1,8 @@
+//! The desk.
+
+from "//lib/store/shapes.buri" import * as shapes;
+
+/// What the desk counts.
+export fn count(c: shapes.Crate, s: shapes.Sealed, p: shapes.Pair, q: shapes.Secret): I64 {
+    1
+}

@@ -1,0 +1,8 @@
+//! The counter.
+
+from "//lib/shop/orders.buri" import * as shop_orders;
+
+/// A delivery written up at the counter.
+export fn counter(): shop_orders.Delivery {
+    shop_orders.draft()
+}

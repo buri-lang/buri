@@ -1,0 +1,9 @@
+doc: "a hover on a struct read from another module shows only the fields it exports, a hidden tuple position as _, and no body where nothing is exported"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

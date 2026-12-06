@@ -1,0 +1,21 @@
+//! A kit.
+
+/// How a bill stands.
+export enum Bill {
+    /// Settled.
+    Paid,
+    /// Not yet.
+    Owed(I64),
+}
+
+fn owed(n: I64): Bill {
+    Bill.Owed(n)
+}
+
+/// Whether a bill is settled, or owes less than ten.
+export fn fine(n: I64): Bool {
+    match (owed(n)) {
+        Bill.Paid => true,
+        Bill.Owed(left) => left > 0 && 10 > left,
+    }
+}

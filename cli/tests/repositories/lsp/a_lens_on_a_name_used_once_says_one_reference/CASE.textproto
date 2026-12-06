@@ -1,0 +1,9 @@
+doc: "a lens on a name used exactly once reads 1 reference"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

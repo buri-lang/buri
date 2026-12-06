@@ -1,0 +1,31 @@
+//! Shapes.
+
+/// A crate with a hidden lid.
+export struct Crate {
+    /// The label.
+    export label: Str,
+    /// Whether the lid is on.
+    lid: Bool,
+}
+
+/// Nothing inside it shows.
+export struct Sealed {
+    /// What is inside.
+    inside: I64,
+}
+
+/// A pair whose second half is hidden.
+export struct Pair(export I64, Bool);
+
+/// A pair with nothing showing.
+export struct Secret(I64, Bool);
+
+/// A crate, a sealed box, a pair and a secret, made here.
+export fn make(): (Crate, Sealed, Pair, Secret) {
+    (Crate { label: "a", lid: true }, Sealed { inside: 1 }, Pair(1, true), Secret(2, false))
+}
+
+/// Whether the crate is shut and the box holds something.
+export fn shut(c: Crate, s: Sealed): Bool {
+    c.lid && s.inside > 0
+}

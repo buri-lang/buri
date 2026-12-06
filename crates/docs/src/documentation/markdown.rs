@@ -483,7 +483,7 @@ pub fn dense(text: &str) -> String {
             flush(&mut out, &mut paragraph);
             // A table or list ends at the blank line; without it, the next
             // paragraph would read as one more row or a lazy continuation.
-            if !out.is_empty() && !out.ends_with("\n\n") {
+            if out.len().saturating_sub(out.trim_end_matches('\n').len()) == 1 {
                 out.push('\n');
             }
             continue;

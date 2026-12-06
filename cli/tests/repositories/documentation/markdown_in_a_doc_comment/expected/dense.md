@@ -10,6 +10,8 @@ It has run at version 2. 3 settings since spring.
 
 Escapes: 1 \* 2 \_ 3 \q, a `code \* span`, and [a \] and \d key](keys.md).
 
+A bracket that never closes stays: press [Enter to bake.
+
 Emphasis: *soft*, _crisp_ and **dark**, but 2 * 3 * 4 and snake_case_name are text.
 
 Nested: *x **y** z*, *c\*d* and a *loose * star.

@@ -1,0 +1,12 @@
+doc: "format keeps the comments written inside the messages of a list in a build file, which puts the list on one entry per line"
+
+run {
+  args: ["format", "//lib/words"]
+  exit: 0
+  golden: "formatted.txt"
+}
+
+file {
+  path: "lib/words/BUILD.buri"
+  golden: "BUILD.buri"
+}

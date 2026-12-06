@@ -1,0 +1,9 @@
+doc: "a hover or signature help on a call of a generic function names what each type parameter stood for at that call"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

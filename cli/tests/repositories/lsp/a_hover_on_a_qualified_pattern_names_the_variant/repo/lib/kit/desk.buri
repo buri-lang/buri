@@ -1,0 +1,11 @@
+//! A desk.
+
+from "//lib/kit/kit.buri" import * as kit;
+
+/// Whether the bill is settled.
+export fn settled(b: kit.Bill): Bool {
+    match (b) {
+        kit.Bill.Paid => true,
+        _ => false,
+    }
+}

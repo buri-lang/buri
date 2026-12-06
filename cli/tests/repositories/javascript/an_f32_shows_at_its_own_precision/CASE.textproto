@@ -1,0 +1,15 @@
+doc: "an F32 a JavaScript program shows prints as the shortest text that reads back as that F32, not as the F64 holding it"
+
+run {
+  args: ["run", "//cmd/thirds"]
+  exit: 0
+  stream: OUT
+  golden: "run.txt"
+}
+
+run {
+  args: ["run", "--release", "//cmd/thirds"]
+  exit: 0
+  stream: OUT
+  golden: "run.txt"
+}

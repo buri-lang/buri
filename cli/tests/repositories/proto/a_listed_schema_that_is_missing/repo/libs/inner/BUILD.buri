@@ -1,0 +1,5 @@
+library {
+    sources: ["codec.buri"]
+    generators: [{ tool: "proto", inputs: ["msg.proto", "gone.proto"] }]
+    visibility: ["//visibility:public"]
+}

@@ -1,0 +1,45 @@
+//! Deliveries.
+
+/// How a delivery was paid for.
+export enum Payment {
+    /// Nothing has been paid yet.
+    Unpaid,
+    /// Paid in full.
+    Paid,
+}
+
+/// Where a delivery is going.
+export struct Address {
+    /// The street.
+    export street: Str,
+}
+
+/// How a parcel is wrapped.
+export enum Parcel {
+    /// In a box, paid for one way or another.
+    Boxed { wrap: Address, payment: Payment },
+    /// Not wrapped at all.
+    Loose,
+}
+
+/// One delivery.
+export struct Delivery {
+    /// Where it is going.
+    export destination: Address,
+    /// Labels on it.
+    export tags: [Str],
+    /// How many parcels.
+    export count: I64,
+    /// How it was paid for.
+    export payment: Payment,
+}
+
+/// An address on a street.
+export fn on(street: Str): Address {
+    Address { street }
+}
+
+/// A delivery being written up.
+export fn draft(): Delivery {
+    Delivery { destination: on("x"), tags: [], count: 1, payment: .Unpaid }
+}

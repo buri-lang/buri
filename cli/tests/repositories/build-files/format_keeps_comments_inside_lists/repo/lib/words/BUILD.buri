@@ -1,0 +1,14 @@
+library {
+    generators: [
+        { tool: "//tools/gen", inputs: ["a.json"] },
+        { tool: "//tools/gen", inputs: ["b.json"]
+          # Left for later.
+        },
+        {
+            # Where the tool lives.
+            tool: "//tools/gen"
+            inputs: ["c.json"]
+        },
+        {},
+    ]
+}

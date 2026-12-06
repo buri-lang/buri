@@ -1,0 +1,6 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
+{"jsonrpc": "2.0", "method": "initialized", "params": {}}
+{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/kit.buri", "languageId": "buri", "version": 1, "text": "//! A kit.\n\n/// How a bill stands.\nexport enum Bill {\n    /// Settled.\n    Paid,\n    /// Not yet.\n    Owed(I64),\n}\n\nfn owed(n: I64): Bill {\n    Bill.Owed(n)\n}\n\n/// Whether a bill is settled, or owes less than ten.\nexport fn fine(n: I64): Bool {\n    match (owed(n)) {\n        Bill.Paid => true,\n        Bill.Owed(left) => left > 0 && 10 > left,\n    }\n}\n"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "file://<scratch>/lib/kit/kit.buri"}}}
+{"jsonrpc": "2.0", "id": 3, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

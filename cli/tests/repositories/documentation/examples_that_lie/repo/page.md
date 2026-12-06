@@ -216,3 +216,9 @@ export fn five(): I64 {
     5
 }
 ```
+
+A fragment granted the same effect twice, which the wrapper around it cannot bind.
+
+```buri wrap=body ctx=alloc,alloc
+let _ = 1;
+```

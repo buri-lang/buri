@@ -1,0 +1,6 @@
+//! Words.
+
+/// One word.
+export fn word(): Str {
+    "hi"
+}
