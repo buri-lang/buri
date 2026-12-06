@@ -22,6 +22,10 @@
 //!
 //! |---|---|
 //!
+//! - a list item
+//!
+//! A paragraph after a list is not part of its last item.
+//!
 //! A lone backslash ends this paragraph \
 //!
 //! ``` text

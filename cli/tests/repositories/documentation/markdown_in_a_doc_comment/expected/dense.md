@@ -16,17 +16,24 @@ Nested: *x **y** z*, *c\*d* and a *loose * star.
 
 | name | |
 | ---- | |
+
 A delimiter row with an empty column makes no table.
 
 See [the \] key](keys.md) and [the dial](dial.md that never closes.
 
 |---|---|
+
+- a list item
+
+A paragraph after a list is not part of its last item.
+
 A lone backslash ends this paragraph \
 
 ``` text
 ```buri
 let quoted = 1;
 ```
+
 ## Why the oven is hot
 
 ## History
@@ -44,6 +51,7 @@ Bake.
 ```buri sig
 fn heat(): I64
 ```
+
 Pure.
 
 How hot the oven runs.
