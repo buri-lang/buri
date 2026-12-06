@@ -2604,7 +2604,7 @@ impl<'t> Build<'t> {
 
     fn expr(&mut self, e: ExprId) -> Doc<'t> {
         match self.tree().expr(e) {
-            ExprView::Int { raw, .. } | ExprView::Float { raw, .. } => text(raw),
+            ExprView::Int { raw, .. } | ExprView::Float { raw, .. } => text(number(raw)),
             ExprView::Str { value, .. } => text(quote(value)),
             ExprView::Char { value, .. } => text(quote_char(value)),
             ExprView::Bool { value, .. } => text(if value { "true" } else { "false" }),
@@ -4044,6 +4044,27 @@ fn control_escape(c: char) -> Option<String> {
 /// `core/buri/ast`'s `inEmojiSequence` is the same rule, and both read the
 /// one `PICTOGRAPHIC` table. A template's holes break a sequence: each text
 /// part is judged alone, in both printers.
+/// A number literal as written, less the zeros before its first digit:
+/// `007` is `7` and `00.5` is `0.5`. A prefixed literal such as `0x0F` keeps
+/// its digits, whose width is part of what it says.
+fn number(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    if bytes.len() > 1 && bytes[0] == b'0' && bytes[1].is_ascii_alphabetic() {
+        return raw;
+    }
+    let whole = raw
+        .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+        .unwrap_or(raw.len());
+    let first = raw[..whole]
+        .find(|c: char| c != '0' && c != '_')
+        .unwrap_or(whole);
+    match first {
+        0 => raw,
+        _ if first == whole => &raw[raw[..whole].rfind('0').unwrap_or(0)..],
+        _ => &raw[first..],
+    }
+}
+
 fn literal_escape(cs: &[char], i: usize) -> Option<String> {
     let before = cs.get(..i)?;
     let (&c, after) = cs.get(i..)?.split_first()?;
@@ -4131,11 +4152,8 @@ fn pattern_str(t: &Tree, p: PatId) -> String {
         },
         // `raw` is the literal token's own text, which for `-1` is `"1"`: the
         // node's span starts at the `-` and the sign is the `negative` flag.
-        PatView::LitInt { raw, negative, .. } => {
-            format!("{}{raw}", if negative { "-" } else { "" })
-        }
-        PatView::LitFloat { raw, negative, .. } => {
-            format!("{}{raw}", if negative { "-" } else { "" })
+        PatView::LitInt { raw, negative, .. } | PatView::LitFloat { raw, negative, .. } => {
+            format!("{}{}", if negative { "-" } else { "" }, number(raw))
         }
         PatView::LitStr { value, .. } => quote(value),
         PatView::LitChar { value, .. } => quote_char(value),

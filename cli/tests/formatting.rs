@@ -248,7 +248,8 @@ fn formatted(label: &str, path: &Path, text: &str) -> String {
 /// and a match arm body that will not fit beside their `=>` are wrapped in the
 /// block form the grammar already has — `e` and `{ e }` are the same
 /// expression, and choosing between them is layout. Order goes because the
-/// leading import run is sorted and so are the names inside a clause.
+/// leading import run is sorted and so are the names inside a clause. A
+/// number's leading zeros go, because `007` and `7` are the same literal.
 ///
 /// What is left is the claim that no name, keyword, operator or literal was
 /// invented or lost.
@@ -257,9 +258,31 @@ fn tokens(text: &str) -> Vec<Shape> {
     let mut out: Vec<Shape> = token_shape(text)
         .into_iter()
         .filter(|s| !matches!(s, Shape::Token(t) if LAYOUT.contains(&t.as_str())))
+        .map(|s| match s {
+            Shape::Token(t) => Shape::Token(unpadded(&t)),
+            other => other,
+        })
         .collect();
     out.sort();
     out
+}
+
+/// A described number token without the zeros before its first digit, and
+/// any other token as it is: "`007`" is "`7`", "`00.5`" is "`0.5`".
+fn unpadded(token: &str) -> String {
+    let Some(raw) = token.strip_prefix('`').and_then(|t| t.strip_suffix('`')) else {
+        return token.to_string();
+    };
+    let prefixed = raw.len() > 1 && raw.starts_with('0') && raw.as_bytes()[1].is_ascii_alphabetic();
+    if !raw.starts_with(|c: char| c.is_ascii_digit()) || prefixed {
+        return token.to_string();
+    }
+    let whole = raw
+        .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+        .unwrap_or(raw.len());
+    let digits = raw[..whole].trim_start_matches(['0', '_']);
+    let digits = if digits.is_empty() { "0" } else { digits };
+    format!("`{digits}{}`", &raw[whole..])
 }
 
 fn comments(text: &str) -> Vec<Shape> {
