@@ -273,7 +273,7 @@ fn severity(s: Severity) -> i64 {
 /// The `fix` becomes the first piece of `relatedInformation` rather than being
 /// appended to the message, because every diagnostic this compiler emits has
 /// one and a message with the fix glued on is a message that scrolls. Notes
-/// follow it.
+/// are paragraphs of the message.
 pub fn diagnostic(lines: &Lines<'_>, d: &Diagnostic, uri: &str) -> Value {
     let mut related = Vec::new();
     let mut add = |span: Span, message: String| {
@@ -288,9 +288,6 @@ pub fn diagnostic(lines: &Lines<'_>, d: &Diagnostic, uri: &str) -> Value {
     if let Some(fix) = &d.fix {
         add(d.span, format!("fix: {fix}"));
     }
-    for n in &d.notes {
-        add(d.span, n.clone());
-    }
     for secondary in &d.secondary_spans {
         // A secondary span may be in another file; the client resolves the URI,
         // a wrong one is worse than none, so only same-file spans are related.
@@ -299,10 +296,17 @@ pub fn diagnostic(lines: &Lines<'_>, d: &Diagnostic, uri: &str) -> Value {
         }
     }
 
+    // The notes explain the finding itself rather than point anywhere else,
+    // so they are paragraphs of the message and not related locations.
+    let mut message = d.message.clone();
+    for n in &d.notes {
+        message.push_str("\n\n");
+        message.push_str(n);
+    }
     let mut fields = vec![
         ("range", lines.range(d.span)),
         ("severity", Value::number(severity(d.severity))),
-        ("message", Value::str(&d.message)),
+        ("message", Value::str(message)),
         ("source", Value::str("buri")),
     ];
     if let Some(code) = &d.code {
