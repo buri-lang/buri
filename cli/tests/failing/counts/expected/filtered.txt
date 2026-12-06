@@ -2,16 +2,16 @@ FAIL //lib/mixed  test/mixed.buri  "two fails"
   assert.equal failed
     actual:   2
     expected: 20
-  --> lib/mixed/test/mixed.buri:13:1
+  --> lib/mixed/test/mixed.buri:14:5
 FAIL //lib/mixed  test/mixed.buri  "four fails"
   assert.equal failed
     actual:   4
     expected: 40
-  --> lib/mixed/test/mixed.buri:21:1
+  --> lib/mixed/test/mixed.buri:22:5
 FAIL //lib/mixed  test/mixed.buri  "six fails"
   assert.equal failed
     actual:   6
     expected: 60
-  --> lib/mixed/test/mixed.buri:29:1
+  --> lib/mixed/test/mixed.buri:30:5
 
 1 passed, 3 failed, 2 skipped (0.0s)

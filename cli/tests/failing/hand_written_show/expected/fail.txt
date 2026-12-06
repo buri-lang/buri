@@ -2,11 +2,11 @@ FAIL //lib/money  test/money.buri  "the report renders the value through its Sho
   assert.equal failed
     actual:   Money(hand written)
     expected: Money(hand written)
-  --> lib/money/test/money.buri:9:1
+  --> lib/money/test/money.buri:10:5
 FAIL //lib/money  test/money.buri  "the program's own Show says the same"
   assert.equal failed
     actual:   "Money(hand written)"
     expected: "not this"
-  --> lib/money/test/money.buri:13:1
+  --> lib/money/test/money.buri:17:5
 
 0 passed, 2 failed, 0 skipped (0.0s)

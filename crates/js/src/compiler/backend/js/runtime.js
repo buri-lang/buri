@@ -11653,9 +11653,17 @@ function $host_testing_spawnCalls(h) {
 //
 // A failure ends that test and no other, the way `crash` ends a program.
 
+// Where the assertion running now was written, `<module>:<byte>`: the
+// compiler calls `$test_at` in front of each one, and a failure carries it.
+let $site;
+
+function $test_at(site) {
+  $site = site;
+}
+
 function $fail(message, actual, expected) {
   const e = new Error(message);
-  e.$assert = { message, actual, expected };
+  e.$assert = { message, actual, expected, site: $site };
   throw e;
 }
 

@@ -96,6 +96,9 @@ struct Case {
     /// `None` until [`locate`] places it, and for a verdict served from the
     /// cache, which only ever passed.
     location: Option<String>,
+    /// Where the assertion that failed was written, `<module>:<byte>`, as the
+    /// runtime reported it. [`locate`] prefers it to the test's own line.
+    site: Option<String>,
     verdict: Verdict,
     /// How long the test took, in nanoseconds, as the runner timed it inside
     /// its process. `None` in a record cached before tests were timed.
@@ -3935,6 +3938,8 @@ enum Block {
         message: String,
         diff: Option<Diff>,
         order: Option<String>,
+        /// See [`Case::site`].
+        site: Option<String>,
         ns: Option<u64>,
     },
 }
@@ -4083,14 +4088,15 @@ fn run_blocks(
         while first + blocks.len() < at {
             blocks.push(passed(first + blocks.len()));
         }
-        let (diff, order, ns) = match noted {
-            Some(n) => (n.diff, n.order, n.ns),
-            None => (None, None, None),
+        let (diff, order, site, ns) = match noted {
+            Some(n) => (n.diff, n.order, n.site, n.ns),
+            None => (None, None, None, None),
         };
         blocks.push(Block::Failed {
             message,
             diff,
             order,
+            site,
             ns,
         });
         from = at + 1;
@@ -4248,6 +4254,7 @@ fn record_of(name: &str, module: &str, block: &Block) -> Value {
             message,
             diff,
             order,
+            site,
             ..
         } => {
             fields.push(("ok", Value::Bool(false)));
@@ -4255,6 +4262,9 @@ fn record_of(name: &str, module: &str, block: &Block) -> Value {
             if let Some(d) = diff {
                 error.push(("actual", Value::str(&d.actual)));
                 error.push(("expected", Value::str(&d.expected)));
+            }
+            if let Some(site) = site {
+                error.push(("site", Value::str(site)));
             }
             fields.push(("error", Value::object(error)));
             if let Some(note) = order {
@@ -5793,12 +5803,14 @@ fn run_pulled(
             message: n.message,
             diff: n.diff,
             order: n.order,
+            site: n.site,
             ns: n.ns,
         },
         _ if !returned => Block::Failed {
             message: how_it_ended(&status, &stderr),
             diff: None,
             order: None,
+            site: None,
             ns: None,
         },
         _ => return Pulled::Broken,
@@ -6043,6 +6055,8 @@ struct Noted {
     /// anything. `cli/runtime/testing.rs`'s `task_order_note` writes it and
     /// `note_failure` puts it on the line; this is the field it arrives in.
     order: Option<String>,
+    /// See [`Case::site`].
+    site: Option<String>,
     /// How long the block ran before it aborted.
     ns: Option<u64>,
 }
@@ -6071,6 +6085,7 @@ fn noted_of(line: &Value) -> Option<Noted> {
         message: text_of(line, "message").unwrap_or_default(),
         diff: diff_of(line),
         order: text_of(line, "order"),
+        site: text_of(line, "site"),
         ns: nanoseconds_of(line),
     })
 }
@@ -6098,12 +6113,25 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
         let test = roots
             .iter()
             .find(|t| (&t.name, &t.module) == (&c.name, &c.module));
-        c.location = test.filter(|t| !t.span.is_none()).map(|t| {
-            let f = session.map.get(t.span.file);
-            let (line, col) = f.line_col(t.span.start);
-            format!("{}:{line}:{col}", f.name)
+        let site = c.site.as_deref().and_then(|s| site_location(session, s));
+        c.location = site.or_else(|| {
+            test.filter(|t| !t.span.is_none()).map(|t| {
+                let f = session.map.get(t.span.file);
+                let (line, col) = f.line_col(t.span.start);
+                format!("{}:{line}:{col}", f.name)
+            })
         });
     }
+}
+
+/// An assertion's site, `//<file>:<byte>`, as `<file>:<line>:<col>`.
+fn site_location(session: &Session, site: &str) -> Option<String> {
+    let (module, byte) = site.rsplit_once(':')?;
+    let f = session
+        .map
+        .get(session.map.find(module.strip_prefix("//")?)?);
+    let (line, col) = f.line_col(byte.parse().ok()?);
+    Some(format!("{}:{line}:{col}", f.name))
 }
 
 /// The diagnostic a suite that ran past its own `timeout_seconds` gets.
@@ -6325,10 +6353,10 @@ fn cases_in(records: &[Value]) -> Vec<Case> {
     records
         .iter()
         .map(|record| {
+            let error = record.get("error");
             let verdict = if record.get("ok") == Some(&Value::Bool(true)) {
                 Verdict::Passed
             } else {
-                let error = record.get("error");
                 Verdict::Failed {
                     message: error
                         .and_then(|e| text_of(e, "message"))
@@ -6343,6 +6371,7 @@ fn cases_in(records: &[Value]) -> Vec<Case> {
                 module: text_of(record, "module").unwrap_or_default(),
                 verdict,
                 location: None,
+                site: error.and_then(|e| text_of(e, "site")),
                 ns: nanoseconds_of(record),
             }
         })
@@ -6624,6 +6653,7 @@ mod tests {
             message: String::from("assert.equal failed"),
             diff,
             order: order.map(str::to_string),
+            site: None,
             ns: None,
         };
         let record = Value::Array(vec![

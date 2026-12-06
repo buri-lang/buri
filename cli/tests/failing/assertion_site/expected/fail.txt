@@ -1,0 +1,30 @@
+FAIL //lib/site  test/site.buri  "the outer assertion fails"
+  assert.equal failed
+    actual:   1
+    expected: 2
+  --> lib/site/test/site.buri:9:5
+FAIL //lib/site  test/site.buri  "the inner assertion fails"
+  assert.some failed
+    actual:   .None
+    expected: .Some
+  --> lib/site/test/site.buri:13:18
+FAIL //lib/site  test/site.buri  "an assertion in a helper fails"
+  assert.equal failed
+    actual:   3
+    expected: 0
+  --> lib/site/test/site.buri:5:5
+FAIL //lib/site  test/site.buri  "an assertion on a later line fails"
+  assert.isTrue failed
+    actual:   false
+    expected: true
+  --> lib/site/test/site.buri:24:5
+FAIL //lib/site  test/site.buri  "a property fails"
+  assert.none failed
+    actual:   .Some(Counterexample { seed: 0, case: 7 })
+    expected: .None
+  --> lib/site/test/site.buri:30:5
+FAIL //lib/site  test/site.buri  "an abort after a passing assertion"
+  division by zero
+  --> lib/site/test/site.buri:33:1
+
+0 passed, 6 failed, 0 skipped (0.0s)

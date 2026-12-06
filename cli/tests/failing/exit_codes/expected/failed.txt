@@ -2,6 +2,6 @@ FAIL //lib/subject  test/subject.buri  "the answer"
   assert.equal failed
     actual:   41
     expected: 42
-  --> lib/subject/test/subject.buri:4:1
+  --> lib/subject/test/subject.buri:5:5
 
 0 passed, 1 failed, 0 skipped (0.0s)

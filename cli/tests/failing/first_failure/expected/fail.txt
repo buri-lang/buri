@@ -2,21 +2,21 @@ FAIL //lib/several  test/several.buri  "three failing assertions, one report"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/several/test/several.buri:8:1
+  --> lib/several/test/several.buri:9:5
 FAIL //lib/several  test/several.buri  "a passing assertion before a failing one"
   assert.equal failed
     actual:   "second"
     expected: "wrong"
-  --> lib/several/test/several.buri:14:1
+  --> lib/several/test/several.buri:16:5
 FAIL //lib/several  test/several.buri  "an abort after a failed assertion never happens"
   assert.equal failed
     actual:   "the assertion"
     expected: "fails first"
-  --> lib/several/test/several.buri:20:1
+  --> lib/several/test/several.buri:21:5
 FAIL //lib/several  test/several.buri  "the next test is unaffected"
   assert.equal failed
     actual:   7
     expected: 8
-  --> lib/several/test/several.buri:25:1
+  --> lib/several/test/several.buri:26:5
 
 0 passed, 4 failed, 0 skipped (0.0s)

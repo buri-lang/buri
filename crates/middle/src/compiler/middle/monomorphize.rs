@@ -728,6 +728,15 @@ pub struct Monomorphizer<'a> {
     /// Whether the body being built is outside the standard library, the only
     /// code whose reads and writes back `upsert.rs` rewrites.
     upsert_here: bool,
+    /// The module of the body being built when it is outside the standard
+    /// library: where an assertion it calls was written ([`Monomorphizer::sited`]).
+    site_module: Option<usize>,
+    /// By module index, whether a call into the module asserts: it is
+    /// `core/testing/assert` or `core/testing/check`.
+    asserting: Vec<bool>,
+    /// How many assertion sites have been marked, so a call can tell whether
+    /// its arguments hold one.
+    sites: usize,
 }
 
 pub fn run(
@@ -809,6 +818,10 @@ fn run_on(
             .iter()
             .map(|m| crate::compiler::standard_library::find(m).is_some())
             .collect(),
+        asserting: module_paths
+            .iter()
+            .map(|p| p == "core/testing/assert" || p == "core/testing/check")
+            .collect(),
         module_paths,
         engine_fns: HashMap::default(),
         taken: HashMap::default(),
@@ -834,6 +847,8 @@ fn run_on(
         ctx_canon: Default::default(),
         upserts,
         upsert_here: false,
+        site_module: None,
+        sites: 0,
     };
 
     let mut export = None;
@@ -1524,14 +1539,13 @@ fn instantiation_symbol_hashed(taken: &mut HashMap<String, u64>, base: &str, has
 
 impl Monomorphizer<'_> {
     fn build(&mut self, key: Key, slot: FuncIdx, f: &mut Func) {
-        self.upsert_here = match &key {
-            Key::Fn(id, _) => {
-                let module = self.checked.tables.fn_info(*id).module;
-                self.standard.get(module.index()) != Some(&true)
-            }
-            Key::Test(..) => true,
-            _ => false,
-        };
+        self.site_module = match &key {
+            Key::Fn(id, _) => Some(self.checked.tables.fn_info(*id).module.index()),
+            Key::Test(_, case) => Some(case.module.index()),
+            _ => None,
+        }
+        .filter(|m| self.standard.get(*m) != Some(&true));
+        self.upsert_here = self.site_module.is_some() || matches!(key, Key::Test(..));
         match key {
             Key::Fn(id, targs) => {
                 self.build_fn(id, targs, f);
@@ -1640,6 +1654,83 @@ impl Monomorphizer<'_> {
                 tail: Some(Box::new(replay)),
             },
             Ty::UNIT,
+            span,
+        )
+    }
+
+    /// Where a call that asserts was written, as `<module>:<byte>`, when it was
+    /// written outside the standard library.
+    fn site_of(&self, callee: FnId, span: Span) -> Option<String> {
+        let here = self.site_module?;
+        let module = self.checked.tables.fn_info(callee).module.index();
+        let path = self.module_paths.get(here)?;
+        (self.asserting.get(module) == Some(&true) && !span.is_none())
+            .then(|| format!("{path}:{}", span.start))
+    }
+
+    /// An assertion call that first tells the runner where it was written, so
+    /// a failure points at the assertion rather than at its `test`.
+    ///
+    /// The mark goes after the arguments when one of them asserts too, as in
+    /// `assert.equal(assert.some(x), 1)`: the inner assertion marks its own
+    /// site, and the outer one has to mark its own again after it.
+    fn sited(
+        &mut self,
+        site: String,
+        func: FuncIdx,
+        args: Vec<typed::Expr>,
+        nested: bool,
+        ty: Ty,
+        span: Span,
+    ) -> typed::Expr {
+        self.sites += 1;
+        let mark = typed::Expr::new(
+            ExprKind::Intrinsic {
+                name: Name::new("test.at"),
+                targs: Box::default(),
+                args: vec![typed::Expr::new(
+                    ExprKind::Str(site.as_str().into()),
+                    self.tables().prim(Prim::Str),
+                    span,
+                )],
+            },
+            Ty::UNIT,
+            span,
+        );
+        let mut stmts = Vec::new();
+        let args = if nested {
+            args.into_iter()
+                .enumerate()
+                .map(|(k, a)| {
+                    let id = self.new_local(&format!("__assert{k}"), a.ty, span);
+                    let pattern = typed::Pattern {
+                        kind: PatKind::Bind {
+                            local: id,
+                            sub: None,
+                        },
+                        ty: a.ty,
+                        span,
+                    };
+                    let local = typed::Expr::new(ExprKind::Local(id), a.ty, span);
+                    stmts.push(typed::Stmt::Let {
+                        pattern,
+                        value: a,
+                        span,
+                    });
+                    local
+                })
+                .collect()
+        } else {
+            args
+        };
+        stmts.push(typed::Stmt::Expr(mark));
+        let call = typed::Expr::new(ExprKind::CallFunc { func, args }, ty, span);
+        typed::Expr::new(
+            ExprKind::Block {
+                stmts,
+                tail: Some(Box::new(call)),
+            },
+            ty,
             span,
         )
     }
@@ -2289,7 +2380,9 @@ impl Monomorphizer<'_> {
                 if let Some(converted) = self.index_conversion(id, &resolved, args, span) {
                     return self.rewrite(&converted, targs);
                 }
+                let marked = self.sites;
                 let mut args = self.rewrite_all(args, targs);
+                let nested = self.sites != marked;
                 let mut resolved = resolved;
                 if let Some(erased) = self.erased(id, &resolved) {
                     args = self.erased_args(id, &erased, args);
@@ -2303,6 +2396,9 @@ impl Monomorphizer<'_> {
                     }
                 }
                 let slot = self.request(Key::Fn(id, resolved));
+                if let Some(site) = self.site_of(id, span) {
+                    return self.sited(site, slot, args, nested, ty, span);
+                }
                 ExprKind::CallFunc { func: slot, args }
             }
             ExprKind::CallTrait {

@@ -3,7 +3,7 @@ FAIL //lib/fan  test/fan.buri  "everyOrder reaches the sixth order of three task
     actual:   false
     expected: true
   the tasks completed in the order 2, 1, 0, order 6 of 6 — replay it with `tasks().seed(5)`
-  --> lib/fan/test/fan.buri:16:1
+  --> lib/fan/test/fan.buri:26:5
 FAIL //lib/fan  test/fan.buri  "a fault ends the block at the task it names"
   a task was failed by the plan: task(1): upstream went away
   --> lib/fan/test/fan.buri:29:1

@@ -2,11 +2,11 @@ FAIL //lib/noisy  test/noisy.buri  "what a failing test printed is not in its re
   assert.equal failed
     actual:   5
     expected: 99
-  --> lib/noisy/test/noisy.buri:11:1
+  --> lib/noisy/test/noisy.buri:17:5
 FAIL //lib/noisy  test/noisy.buri  "the captured text is only visible to an assertion"
   assert.equal failed
     actual:   "announcing beta\n"
     expected: "nothing was written"
-  --> lib/noisy/test/noisy.buri:20:1
+  --> lib/noisy/test/noisy.buri:27:5
 
 0 passed, 2 failed, 0 skipped (0.0s)

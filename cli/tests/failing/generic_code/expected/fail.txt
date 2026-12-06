@@ -2,31 +2,31 @@ FAIL //lib/generic  test/generic.buri  "instantiated at Int"
   assert.equal failed
     actual:   0
     expected: 1
-  --> lib/generic/test/generic.buri:8:1
+  --> lib/generic/test/generic.buri:9:5
 FAIL //lib/generic  test/generic.buri  "instantiated at Str"
   assert.equal failed
     actual:   "z"
     expected: "a"
-  --> lib/generic/test/generic.buri:12:1
+  --> lib/generic/test/generic.buri:13:5
 FAIL //lib/generic  test/generic.buri  "instantiated at Char"
   assert.equal failed
     actual:   'z'
     expected: 'a'
-  --> lib/generic/test/generic.buri:16:1
+  --> lib/generic/test/generic.buri:17:5
 FAIL //lib/generic  test/generic.buri  "instantiated at a list"
   assert.equal failed
     actual:   []
     expected: [1]
-  --> lib/generic/test/generic.buri:20:1
+  --> lib/generic/test/generic.buri:21:5
 FAIL //lib/generic  test/generic.buri  "a generic answering a tuple"
   assert.equal failed
     actual:   (7, 7)
     expected: (7, 8)
-  --> lib/generic/test/generic.buri:24:1
+  --> lib/generic/test/generic.buri:25:5
 FAIL //lib/generic  test/generic.buri  "a generic answering a tuple of strings"
   assert.equal failed
     actual:   ("s", "s")
     expected: ("s", "t")
-  --> lib/generic/test/generic.buri:28:1
+  --> lib/generic/test/generic.buri:29:5
 
 0 passed, 6 failed, 0 skipped (0.0s)

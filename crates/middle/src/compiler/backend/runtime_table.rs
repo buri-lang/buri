@@ -1745,6 +1745,10 @@ pub const ENTRIES: &[Entry] = &[
     // reruns are one tree on all three backends rather than a loop in each of
     // three entry points.
     e("test.replay", &[Scalar], Ret::Scalar(U8)),
+    // Where the assertion about to run was written, so a failure points at it.
+    // `middle::monomorphize::sited` puts it in front of each assertion call
+    // outside the standard library.
+    e("test.at", &[Str], Ret::Void),
     // `buri test --coverage`'s probe, which `middle::coverage` puts in front of
     // every line it counts. No declaration produces it either.
     e("coverage.hit", &[Scalar], Ret::Void),

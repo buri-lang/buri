@@ -1,0 +1,36 @@
+from "core/testing/assert" import * as assert;
+from "core/testing/check" import * as check;
+
+fn isZero(n: Int): () {
+    assert.equal(n, 0);
+}
+
+test "the outer assertion fails" {
+    assert.equal(assert.some(Option.Some(1)), 2);
+}
+
+test "the inner assertion fails" {
+    assert.equal(assert.some(Option.None), 2);
+}
+
+test "an assertion in a helper fails" {
+    isZero(0);
+    isZero(3);
+}
+
+test "an assertion on a later line fails" {
+    assert.equal(1, 1);
+
+    assert.isTrue(
+        false,
+    );
+}
+
+test "a property fails" {
+    check.forAll(check.int(0, 9), fn(n) => n < 0);
+}
+
+test "an abort after a passing assertion" {
+    assert.equal(1, 1);
+    assert.equal(1 / 0, 0);
+}

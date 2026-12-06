@@ -2949,6 +2949,7 @@ impl<'a> Gen<'a> {
                     // rather than in `$run` because `$run` is handed a compiled
                     // body and would not know the block's index.
                     "test.leave" => Expr::call(Expr::ident("$test_leave"), a),
+                    "test.at" => Expr::call(Expr::ident("$test_at"), a),
                     // The other half of the same lowering: whether to run this
                     // body again, which is `TestTasks.everyOrder`'s "once per
                     // completion order". The body calls itself when this

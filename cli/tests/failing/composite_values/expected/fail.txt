@@ -2,61 +2,61 @@ FAIL //lib/shapes  test/shapes.buri  "a tuple"
   assert.equal failed
     actual:   (1, "a", true)
     expected: (2, "b", false)
-  --> lib/shapes/test/shapes.buri:9:1
+  --> lib/shapes/test/shapes.buri:10:5
 FAIL //lib/shapes  test/shapes.buri  "a list"
   assert.equal failed
     actual:   [1, 2, 3]
     expected: [1, 2]
-  --> lib/shapes/test/shapes.buri:13:1
+  --> lib/shapes/test/shapes.buri:14:5
 FAIL //lib/shapes  test/shapes.buri  "an empty list"
   assert.equal failed
     actual:   [1]
     expected: []
-  --> lib/shapes/test/shapes.buri:17:1
+  --> lib/shapes/test/shapes.buri:18:5
 FAIL //lib/shapes  test/shapes.buri  "a list of lists"
   assert.equal failed
     actual:   [[1, 2], [3]]
     expected: [[9]]
-  --> lib/shapes/test/shapes.buri:21:1
+  --> lib/shapes/test/shapes.buri:22:5
 FAIL //lib/shapes  test/shapes.buri  "a list of strings"
   assert.equal failed
     actual:   ["a", "b"]
     expected: ["a"]
-  --> lib/shapes/test/shapes.buri:25:1
+  --> lib/shapes/test/shapes.buri:26:5
 FAIL //lib/shapes  test/shapes.buri  "a struct with named fields"
   assert.equal failed
     actual:   Point { x: 1, y: 2 }
     expected: Point { x: 3, y: 4 }
-  --> lib/shapes/test/shapes.buri:29:1
+  --> lib/shapes/test/shapes.buri:30:5
 FAIL //lib/shapes  test/shapes.buri  "a struct with positional fields"
   assert.equal failed
     actual:   Pair(1, "a")
     expected: Pair(2, "b")
-  --> lib/shapes/test/shapes.buri:33:1
+  --> lib/shapes/test/shapes.buri:34:5
 FAIL //lib/shapes  test/shapes.buri  "a struct with no fields"
   assert.notEqual failed
     actual:   Hollow {}
     expected: Hollow {}
-  --> lib/shapes/test/shapes.buri:37:1
+  --> lib/shapes/test/shapes.buri:38:5
 FAIL //lib/shapes  test/shapes.buri  "an enum whose variants carry nothing"
   assert.equal failed
     actual:   .Red
     expected: .Blue
-  --> lib/shapes/test/shapes.buri:41:1
+  --> lib/shapes/test/shapes.buri:42:5
 FAIL //lib/shapes  test/shapes.buri  "an enum variant with a positional payload"
   assert.equal failed
     actual:   .Circle(1.5)
     expected: .Circle(2.5)
-  --> lib/shapes/test/shapes.buri:45:1
+  --> lib/shapes/test/shapes.buri:46:5
 FAIL //lib/shapes  test/shapes.buri  "an enum variant with named fields"
   assert.equal failed
     actual:   .Circle(1.5)
     expected: .Rect { w: 1, h: 2 }
-  --> lib/shapes/test/shapes.buri:49:1
+  --> lib/shapes/test/shapes.buri:50:5
 FAIL //lib/shapes  test/shapes.buri  "a value nested four deep"
   assert.equal failed
     actual:   Deep { inner: Point { x: 1, y: 2 }, tags: ["a", "b"], maybe: .Some(3), both: (1, 'x') }
     expected: Deep { inner: Point { x: 0, y: 0 }, tags: [], maybe: .None, both: (2, 'y') }
-  --> lib/shapes/test/shapes.buri:53:1
+  --> lib/shapes/test/shapes.buri:54:5
 
 0 passed, 12 failed, 0 skipped (0.0s)

@@ -2,26 +2,26 @@ FAIL //lib/pair  test/first.buri  "first: a failure"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/pair/test/first.buri:6:1
+  --> lib/pair/test/first.buri:7:5
 FAIL //lib/pair  test/first.buri  "a title both modules use"
   assert.equal failed
     actual:   "first"
     expected: "wrong"
-  --> lib/pair/test/first.buri:14:1
+  --> lib/pair/test/first.buri:15:5
 FAIL //lib/pair  test/second.buri  "second: a failure"
   assert.equal failed
     actual:   3
     expected: 4
-  --> lib/pair/test/second.buri:5:1
+  --> lib/pair/test/second.buri:6:5
 FAIL //lib/pair  test/second.buri  "second: another failure"
   assert.equal failed
     actual:   5
     expected: 6
-  --> lib/pair/test/second.buri:9:1
+  --> lib/pair/test/second.buri:10:5
 FAIL //lib/pair  test/second.buri  "a title both modules use"
   assert.equal failed
     actual:   "second"
     expected: "wrong"
-  --> lib/pair/test/second.buri:13:1
+  --> lib/pair/test/second.buri:14:5
 
 1 passed, 5 failed, 0 skipped (0.0s)

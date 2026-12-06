@@ -2,119 +2,119 @@ FAIL //lib/asserts  test/asserts.buri  "eq"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/asserts/test/asserts.buri:15:1
+  --> lib/asserts/test/asserts.buri:16:5
 FAIL //lib/asserts  test/asserts.buri  "equalWith"
   assert.equalWith failed
     actual:   Map { root: .Branch(4096, [.Entry(3826002220, "a", 1)]), size: 1 }
     expected: Map { root: .Branch(4096, [.Entry(3826002220, "a", 2)]), size: 1 }
-  --> lib/asserts/test/asserts.buri:19:1
+  --> lib/asserts/test/asserts.buri:25:5
 FAIL //lib/asserts  test/asserts.buri  "notEqual"
   assert.notEqual failed
     actual:   5
     expected: 5
-  --> lib/asserts/test/asserts.buri:28:1
+  --> lib/asserts/test/asserts.buri:29:5
 FAIL //lib/asserts  test/asserts.buri  "isTrue"
   assert.isTrue failed
     actual:   false
     expected: true
-  --> lib/asserts/test/asserts.buri:32:1
+  --> lib/asserts/test/asserts.buri:33:5
 FAIL //lib/asserts  test/asserts.buri  "isFalse"
   assert.isFalse failed
     actual:   true
     expected: false
-  --> lib/asserts/test/asserts.buri:36:1
+  --> lib/asserts/test/asserts.buri:37:5
 FAIL //lib/asserts  test/asserts.buri  "contains"
   assert.contains failed
     actual:   [1, 2, 3]
     expected: [9]
-  --> lib/asserts/test/asserts.buri:40:1
+  --> lib/asserts/test/asserts.buri:41:5
 FAIL //lib/asserts  test/asserts.buri  "containsText"
   assert.containsText failed
     actual:   "hello, world"
     expected: "goodbye"
-  --> lib/asserts/test/asserts.buri:44:1
+  --> lib/asserts/test/asserts.buri:45:5
 FAIL //lib/asserts  test/asserts.buri  "startsWith"
   assert.startsWith failed
     actual:   "main.buri:3: no such name"
     expected: "lib.buri:"
-  --> lib/asserts/test/asserts.buri:48:1
+  --> lib/asserts/test/asserts.buri:49:5
 FAIL //lib/asserts  test/asserts.buri  "isEmpty"
   assert.isEmpty failed
     actual:   [1, 2]
     expected: []
-  --> lib/asserts/test/asserts.buri:52:1
+  --> lib/asserts/test/asserts.buri:53:5
 FAIL //lib/asserts  test/asserts.buri  "notEmpty"
   assert.notEmpty failed: the list is empty
-  --> lib/asserts/test/asserts.buri:56:1
+  --> lib/asserts/test/asserts.buri:57:5
 FAIL //lib/asserts  test/asserts.buri  "length"
   assert.length failed
     actual:   3
     expected: 2
-  --> lib/asserts/test/asserts.buri:60:1
+  --> lib/asserts/test/asserts.buri:61:5
 FAIL //lib/asserts  test/asserts.buri  "unordered"
   assert.unordered failed
     actual:   [1, 2, 3]
     expected: [1, 2, 4]
-  --> lib/asserts/test/asserts.buri:64:1
+  --> lib/asserts/test/asserts.buri:68:5
 FAIL //lib/asserts  test/asserts.buri  "gt"
   assert.greaterThan failed
     actual:   3
     expected: 5
-  --> lib/asserts/test/asserts.buri:71:1
+  --> lib/asserts/test/asserts.buri:72:5
 FAIL //lib/asserts  test/asserts.buri  "ge"
   assert.greaterOrEqual failed
     actual:   3
     expected: 5
-  --> lib/asserts/test/asserts.buri:75:1
+  --> lib/asserts/test/asserts.buri:76:5
 FAIL //lib/asserts  test/asserts.buri  "lt"
   assert.lessThan failed
     actual:   5
     expected: 3
-  --> lib/asserts/test/asserts.buri:79:1
+  --> lib/asserts/test/asserts.buri:80:5
 FAIL //lib/asserts  test/asserts.buri  "le"
   assert.lessOrEqual failed
     actual:   5
     expected: 3
-  --> lib/asserts/test/asserts.buri:83:1
+  --> lib/asserts/test/asserts.buri:84:5
 FAIL //lib/asserts  test/asserts.buri  "approximatelyEqual"
   assert.approximatelyEqual failed
     actual:   1.0
     expected: 1.5
-  --> lib/asserts/test/asserts.buri:87:1
+  --> lib/asserts/test/asserts.buri:88:5
 FAIL //lib/asserts  test/asserts.buri  "approximatelyEqualRelative"
   assert.approximatelyEqualRelative failed
     actual:   1000000.0
     expected: 1001000.0
-  --> lib/asserts/test/asserts.buri:91:1
+  --> lib/asserts/test/asserts.buri:92:5
 FAIL //lib/asserts  test/asserts.buri  "ok"
   assert.ok failed
     actual:   "boom"
     expected: .Ok
-  --> lib/asserts/test/asserts.buri:95:1
+  --> lib/asserts/test/asserts.buri:96:13
 FAIL //lib/asserts  test/asserts.buri  "err"
   assert.err failed
     actual:   7
     expected: .Err
-  --> lib/asserts/test/asserts.buri:99:1
+  --> lib/asserts/test/asserts.buri:100:13
 FAIL //lib/asserts  test/asserts.buri  "some"
   assert.some failed
     actual:   .None
     expected: .Some
-  --> lib/asserts/test/asserts.buri:103:1
+  --> lib/asserts/test/asserts.buri:104:13
 FAIL //lib/asserts  test/asserts.buri  "none"
   assert.none failed
     actual:   .Some(3)
     expected: .None
-  --> lib/asserts/test/asserts.buri:107:1
+  --> lib/asserts/test/asserts.buri:108:5
 FAIL //lib/asserts  test/asserts.buri  "eq on an Option"
   assert.equal failed
     actual:   .Some(1)
     expected: .None
-  --> lib/asserts/test/asserts.buri:111:1
+  --> lib/asserts/test/asserts.buri:112:5
 FAIL //lib/asserts  test/asserts.buri  "eq on a Result"
   assert.equal failed
     actual:   .Ok(1)
     expected: .Err("no")
-  --> lib/asserts/test/asserts.buri:115:1
+  --> lib/asserts/test/asserts.buri:116:5
 
 0 passed, 24 failed, 0 skipped (0.0s)

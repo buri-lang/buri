@@ -2,71 +2,71 @@ FAIL //lib/scalars  test/scalars.buri  "Int"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/scalars/test/scalars.buri:7:1
+  --> lib/scalars/test/scalars.buri:8:5
 FAIL //lib/scalars  test/scalars.buri  "a negative Int"
   assert.equal failed
     actual:   -7
     expected: 7
-  --> lib/scalars/test/scalars.buri:11:1
+  --> lib/scalars/test/scalars.buri:12:5
 FAIL //lib/scalars  test/scalars.buri  "Float"
   assert.equal failed
     actual:   1.5
     expected: 2.25
-  --> lib/scalars/test/scalars.buri:15:1
+  --> lib/scalars/test/scalars.buri:16:5
 FAIL //lib/scalars  test/scalars.buri  "a Float that is a whole number"
   assert.equal failed
     actual:   3.0
     expected: 4.0
-  --> lib/scalars/test/scalars.buri:19:1
+  --> lib/scalars/test/scalars.buri:20:5
 FAIL //lib/scalars  test/scalars.buri  "NaN"
   assert.equal failed
     actual:   NaN
     expected: 1.0
-  --> lib/scalars/test/scalars.buri:23:1
+  --> lib/scalars/test/scalars.buri:24:5
 FAIL //lib/scalars  test/scalars.buri  "negative zero"
   assert.equal failed
     actual:   -0.0
     expected: 0.5
-  --> lib/scalars/test/scalars.buri:27:1
+  --> lib/scalars/test/scalars.buri:28:5
 FAIL //lib/scalars  test/scalars.buri  "a Float infinity"
   assert.equal failed
     actual:   inf
     expected: 0.5
-  --> lib/scalars/test/scalars.buri:31:1
+  --> lib/scalars/test/scalars.buri:32:5
 FAIL //lib/scalars  test/scalars.buri  "Str"
   assert.equal failed
     actual:   "left"
     expected: "right"
-  --> lib/scalars/test/scalars.buri:35:1
+  --> lib/scalars/test/scalars.buri:36:5
 FAIL //lib/scalars  test/scalars.buri  "a Str holding the escapes JSON spells"
   assert.equal failed
     actual:   "a\tb\nc\"d\\e"
     expected: "z"
-  --> lib/scalars/test/scalars.buri:39:1
+  --> lib/scalars/test/scalars.buri:40:5
 FAIL //lib/scalars  test/scalars.buri  "a Str holding characters outside ASCII"
   assert.equal failed
     actual:   "héllo — 日本語 🎉"
     expected: "z"
-  --> lib/scalars/test/scalars.buri:43:1
+  --> lib/scalars/test/scalars.buri:44:5
 FAIL //lib/scalars  test/scalars.buri  "an empty Str"
   assert.equal failed
     actual:   ""
     expected: "z"
-  --> lib/scalars/test/scalars.buri:47:1
+  --> lib/scalars/test/scalars.buri:48:5
 FAIL //lib/scalars  test/scalars.buri  "Char"
   assert.equal failed
     actual:   'a'
     expected: 'b'
-  --> lib/scalars/test/scalars.buri:51:1
+  --> lib/scalars/test/scalars.buri:52:5
 FAIL //lib/scalars  test/scalars.buri  "Bool"
   assert.equal failed
     actual:   true
     expected: false
-  --> lib/scalars/test/scalars.buri:55:1
+  --> lib/scalars/test/scalars.buri:56:5
 FAIL //lib/scalars  test/scalars.buri  "unit"
   assert.notEqual failed
     actual:   ()
     expected: ()
-  --> lib/scalars/test/scalars.buri:59:1
+  --> lib/scalars/test/scalars.buri:60:5
 
 0 passed, 14 failed, 0 skipped (0.0s)
