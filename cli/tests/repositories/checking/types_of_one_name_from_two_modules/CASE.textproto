@@ -1,0 +1,27 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "two types of one name from two modules print with their modules wherever an error names both"
+
+run {
+  args: ["build", "//cmd/plain"]
+  exit: 1
+  golden: "plain.txt"
+}
+
+run {
+  args: ["build", "//cmd/nested"]
+  exit: 1
+  golden: "nested.txt"
+}
+
+run {
+  args: ["build", "//cmd/signature"]
+  exit: 1
+  golden: "signature.txt"
+}
+
+run {
+  args: ["build", "//cmd/entry"]
+  exit: 1
+  golden: "entry.txt"
+}

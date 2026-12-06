@@ -1,0 +1,1 @@
+from "//lib/blue/dice.buri" export { Dice, dice };

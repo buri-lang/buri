@@ -1069,9 +1069,10 @@ impl<'a, 'b> Infer<'a, 'b> {
             let holds = |x: &Ty, y: &Ty| matches!(self.subst.shallow(x).kind(), TyKind::Var(v) if self.subst.occurs(*v, y));
             // Which side holds the variable decides which side's type contains it.
             let cyclic = (holds(&a, &b), holds(&b, &a));
+            let (a_ty, b_ty) = (a, b);
             let a = show_in_diagnostic(&self.c.tables, &self.subst, &self.generics, &a);
             let b = show_in_diagnostic(&self.c.tables, &self.subst, &self.generics, &b);
-            let (found, wanted) = (a.quoted(), b.quoted());
+            let (found, wanted) = self.told_apart((&a_ty, a.quoted()), (&b_ty, b.quoted()));
             let found_shown = found.clone();
             let mut d = Diagnostic::templated("type-mismatch", span)
                 .with_bind("expected", wanted.clone())
@@ -1190,9 +1191,12 @@ impl<'a, 'b> Infer<'a, 'b> {
         wanted: CtxTypeId,
         what: &str,
     ) {
-        let found_shown = self.show_context(found);
-        let wanted_shown = self.show_context(wanted);
-        let note = if found_shown == wanted_shown {
+        let alike = self.show_context(found) == self.show_context(wanted);
+        let (found_shown, wanted_shown) = self.told_apart(
+            (&Ty::ctx(found), self.show_context(found)),
+            (&Ty::ctx(wanted), self.show_context(wanted)),
+        );
+        let note = if alike {
             "the two contexts bind different types that have the same name, such as \
              two declared in different modules"
         } else {
@@ -1328,6 +1332,14 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// type to ask.
     pub(crate) fn as_prim(&self, t: &Ty) -> Option<Prim> {
         self.c.tables.as_prim(&self.resolve(t))
+    }
+
+    /// Two quoted types, each same-named type followed by its module where
+    /// the two would otherwise print alike. See [`told_apart`].
+    pub(crate) fn told_apart(&self, a: (&Ty, String), b: (&Ty, String)) -> (String, String) {
+        told_apart(&self.c.tables, Some(&self.subst), a, b, |m| {
+            self.c.module(m).path.clone()
+        })
     }
 
     pub(crate) fn show_ty(&self, t: &Ty) -> String {

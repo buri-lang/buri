@@ -1,11 +1,11 @@
-error: expected `context { Random: Dice }`, found `context { Random: Dice }` [context-mismatch]
+error: expected `context { Random: Dice }` (`Dice` in "//cmd/app/a.buri"), found `context { Random: Dice }` (`Dice` in "//cmd/app/b.buri") [context-mismatch]
   --> cmd/app/main.buri:11:9
    |
 11 |         context {
-   |         ^^^^^^^^^ the element type is `context { Random: Dice }`
+   |         ^^^^^^^^^ the element type is `context { Random: Dice }` (`Dice` in "//cmd/app/a.buri")
    |
-   = expected: `context { Random: Dice }`
-   = actual: `context { Random: Dice }`
+   = expected: `context { Random: Dice }` (`Dice` in "//cmd/app/a.buri")
+   = actual: `context { Random: Dice }` (`Dice` in "//cmd/app/b.buri")
    = the two contexts bind different types that have the same name, such as two declared in different modules
    = fix: build one context and pass it to both, or bind the same effects to the same types
 

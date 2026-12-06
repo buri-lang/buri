@@ -2403,6 +2403,79 @@ impl Spelling {
     }
 }
 
+/// `a` and `b` as a diagnostic names them, told apart where they print alike.
+///
+/// Two modules may each declare a `Dice`, and then "expected `Dice`, found
+/// `Dice`" says nothing. So when `shown_a` and `shown_b` are the same text,
+/// each same-named type is followed by the module that declares it, as
+/// `path` spells it. Both strings come quoted and go back quoted.
+pub fn told_apart(
+    tables: &Tables,
+    subst: Option<&dyn Solved>,
+    (a, shown_a): (&Ty, String),
+    (b, shown_b): (&Ty, String),
+    path: impl Fn(ModuleId) -> String,
+) -> (String, String) {
+    if shown_a != shown_b {
+        return (shown_a, shown_b);
+    }
+    let (mut in_a, mut in_b) = (Vec::new(), Vec::new());
+    cons_in(tables, subst, a, &mut in_a);
+    cons_in(tables, subst, b, &mut in_b);
+    let alike = |own: &[TyConId], other: &[TyConId]| -> Vec<TyConId> {
+        own.iter()
+            .copied()
+            .filter(|x| {
+                other
+                    .iter()
+                    .any(|y| x != y && tables.tycon(*x).name == tables.tycon(*y).name)
+            })
+            .collect()
+    };
+    let qualify = |shown: String, cons: Vec<TyConId>| -> String {
+        let named: Vec<String> = cons
+            .iter()
+            .map(|c| {
+                let con = tables.tycon(*c);
+                format!("`{}` in \"{}\"", con.name, path(con.module))
+            })
+            .collect();
+        match (&cons[..], named.join(", ")) {
+            (_, n) if n.is_empty() => shown,
+            ([one], n) if shown == format!("`{}`", tables.tycon(*one).name) => n,
+            (_, n) => format!("{shown} ({n})"),
+        }
+    };
+    let (for_a, for_b) = (alike(&in_a, &in_b), alike(&in_b, &in_a));
+    (qualify(shown_a, for_a), qualify(shown_b, for_b))
+}
+
+/// Every type constructor `ty` names, once each, in the order written.
+fn cons_in(tables: &Tables, subst: Option<&dyn Solved>, ty: &Ty, out: &mut Vec<TyConId>) {
+    let ty = subst.map_or(*ty, |s| s.resolve(ty));
+    match ty.kind() {
+        TyKind::Con(id, args) => {
+            if !out.contains(id) {
+                out.push(*id);
+            }
+            args.iter().for_each(|t| cons_in(tables, subst, t, out));
+        }
+        TyKind::Array(e) => cons_in(tables, subst, e, out),
+        TyKind::Tuple(es) => es.iter().for_each(|t| cons_in(tables, subst, t, out)),
+        TyKind::Fn(ps, r) => {
+            ps.iter().for_each(|t| cons_in(tables, subst, t, out));
+            cons_in(tables, subst, r, out);
+        }
+        TyKind::Ctx(id, args) => {
+            for (_, t) in tables.ctx_type(*id).bindings.iter() {
+                cons_in(tables, subst, t, out);
+            }
+            args.iter().for_each(|t| cons_in(tables, subst, t, out));
+        }
+        _ => {}
+    }
+}
+
 /// How a type is named in a diagnostic: the same spelling `show` gives, plus
 /// whether it came from a literal. `show` stays the renderer everywhere else.
 pub fn show_in_diagnostic<L>(

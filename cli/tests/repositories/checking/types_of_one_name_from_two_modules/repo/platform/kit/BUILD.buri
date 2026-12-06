@@ -1,0 +1,7 @@
+platform {
+    entry {
+        name: "main"
+        backend: JS
+        js: "main.mjs"
+    }
+}

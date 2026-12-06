@@ -1,0 +1,7 @@
+from "platform/host" import { HostAllocator };
+
+export struct KitHost {
+    export alloc: HostAllocator,
+}
+
+export fn main(host: KitHost): Str;

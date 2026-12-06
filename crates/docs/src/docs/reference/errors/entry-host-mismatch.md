@@ -1,6 +1,6 @@
 ---
 title: An entry takes the host of the platform it is built for
-message: '`{entry}` takes `{taken}`, and the {platform} platform hands its entry a `{wanted}`'
+message: '`{entry}` takes {taken}, and the {platform} platform hands its entry a {wanted}'
 ---
 # An entry takes the host of the platform it is built for
 

@@ -1,0 +1,4 @@
+library {
+    sources: ["dice.buri"]
+    visibility: ["//visibility:public"]
+}

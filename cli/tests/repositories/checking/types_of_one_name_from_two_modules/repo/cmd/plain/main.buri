@@ -1,0 +1,8 @@
+from "node" import { NodeHost };
+from "//lib/red" import * as red;
+from "//lib/blue" import * as blue;
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let rolled: red.Dice = blue.dice();
+    .Ok(())
+}
