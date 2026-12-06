@@ -1155,7 +1155,8 @@ implicit promotion**: `a: I32 + b: I64` is an error, and so is `1.0 + 1`.
 Integer `/` truncates toward zero and `%` takes the dividend's sign, so
 `a == (a / b) * b + (a % b)` for every non-zero `b`.
 
-*Integer* division by zero **aborts**. Float division by zero follows IEEE-754:
+*Integer* division by zero **aborts**, and a literal zero divisor is a compile
+error. Float division by zero follows IEEE-754:
 `1.0 / 0.0` is `+inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0` is `NaN`.
 
 Integer overflow and underflow are **undefined behaviour**, not wrapping. In

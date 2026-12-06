@@ -8,8 +8,8 @@ BRDA:56,0,0,1
 BRDA:56,0,1,0
 BRF:6
 BRH:2
-MCDC:48,1,t,0,0,'bits.shiftLeftU8(n, 8)' in 'bits.shiftLeftU8(n, 8)'
-MCDC:48,1,f,0,0,'bits.shiftLeftU8(n, 8)' in 'bits.shiftLeftU8(n, 8)'
+MCDC:48,1,t,0,0,'bits.shiftLeftU8(n, PER_ROW * 2)' in 'bits.shiftLeftU8(n, PER_ROW * 2)'
+MCDC:48,1,f,0,0,'bits.shiftLeftU8(n, PER_ROW * 2)' in 'bits.shiftLeftU8(n, PER_ROW * 2)'
 MCDC:52,1,t,0,0,'n / d' in 'n / d'
 MCDC:52,1,f,0,0,'n / d' in 'n / d'
 MCDC:56,1,t,0,0,'(n + 1) / (d + 1)' in '(n + 1) / (d + 1)'

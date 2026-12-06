@@ -1,0 +1,71 @@
+error: dividing by a literal zero always aborts [divide-by-zero]
+ --> cmd/divide_by_literal_zero/main.buri:5:39
+  |
+5 | export fn quotient(n: Int): Int { n / 0 }
+  |                                       ^ this divisor is always zero
+  |
+  = fix: divide by a value that isn't zero, or check for zero first
+
+    An integer division by zero aborts the program, so a literal zero divisor is
+    an abort every time the line runs. The same goes for % and for the division
+    functions in core/number and Duration.divide.
+
+    Divide by the value you meant, or check for zero first. A divisor that's
+    only known at run time still aborts when it's zero.
+
+error: dividing by a literal zero always aborts [divide-by-zero]
+ --> cmd/divide_by_literal_zero/main.buri:7:35
+  |
+7 | export fn rest(n: I32): I32 { n % 0 }
+  |                                   ^ this divisor is always zero
+  |
+  = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+ --> cmd/divide_by_literal_zero/main.buri:9:56
+  |
+9 | export fn floored(n: Int): Int { number.divideFloor(n, 0) }
+  |                                                        ^ this divisor is always zero
+  |
+  = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:11:58
+   |
+11 | export fn ceiling(n: Int): Int { number.divideCeiling(n, 0) }
+   |                                                          ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:13:62
+   |
+13 | export fn euclidean(n: Int): Int { number.divideEuclidean(n, 0) }
+   |                                                              ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:15:64
+   |
+15 | export fn leftover(n: Int): Int { number.remainderEuclidean(n, 0) }
+   |                                                                ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:17:66
+   |
+17 | export fn both(n: Int): (Int, Int) { number.quotientRemainder(n, 0) }
+   |                                                                  ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:19:61
+   |
+19 | export fn split(d: time.Duration): time.Duration { d.divide(0) }
+   |                                                             ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:21:33
+   |
+21 | export fn literals(): Int { 7 / 0 }
+   |                                 ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first
