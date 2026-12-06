@@ -144,12 +144,7 @@ export fn board<C>(b: Board): Node<C> {
     ])
 }
 
-/// A keyed list of whatever the cell holds.
-///
-/// A row's colour comes from its key rather than from its position, because a
-/// key is what survives a reorder: a runtime moves a row it still has and
-/// never rebuilds it, so a row that took its colour from its index would paint
-/// one thing here and another in a browser.
+/// A keyed list of whatever the signal holds, each row coloured by its key.
 export fn rows<C>(b: Board): Node<C> {
     page([
         labelled(

@@ -15,8 +15,8 @@ path { path: "lib/reactive/test/__snapshots__/each-reordered.diff.png"  exists: 
 
 edit {
   file: "lib/reactive/test/reactive.buri"
-  replace: "snapshot(ctx, \"reactive-before\", board(b), .Hover, []);"
-  with: "snapshot(ctx, \"never-recorded\", board(b), .Hover, []);"
+  replace: "snapshot(ctx, \"reactive-before\", tree, .Hover, []);"
+  with: "snapshot(ctx, \"never-recorded\", tree, .Hover, []);"
 }
 
 run {

@@ -1,9 +1,7 @@
 // The derived tiers, before and after a write to the cells under them.
 //
-// A snapshot looks at the graph once and untracked, so what a picture shows is
-// what the derivation answers *now*. Two snapshots either side of a write are
-// therefore the assertion that the write reached the picture: the second is
-// the derived one, or the tier is not connected.
+// One tree, built before the writes and painted either side of them, so the
+// second picture is the write reaching what was already built.
 
 from "platform/effect" import { Allocator, Ui };
 from "platform/effect/testing" import { alloc, headless, snapshot };
@@ -15,12 +13,13 @@ test "every derived tier, before and after one batch of writes" {
         Ui: headless(),
     };
     let b = of(ctx);
-    snapshot(ctx, "reactive-before", board(b), .Hover, []);
+    let tree = board(b);
+    snapshot(ctx, "reactive-before", tree, .Hover, []);
     b.tone.set(ctx, 160);
     b.flag.set(ctx, true);
     b.count.set(ctx, 8);
     b.ratio.set(ctx, 0.5);
-    snapshot(ctx, "reactive-after", board(b), .Hover, []);
+    snapshot(ctx, "reactive-after", tree, .Hover, []);
 }
 
 test "a keyed list added to, taken from and reordered" {
@@ -29,11 +28,12 @@ test "a keyed list added to, taken from and reordered" {
         Ui: headless(),
     };
     let b = of(ctx);
-    snapshot(ctx, "each-rows", rows(b), .Hover, []);
+    let list = rows(b);
+    snapshot(ctx, "each-rows", list, .Hover, []);
     b.rows.set(ctx, ["alpha", "beta", "gamma", "delta"]);
-    snapshot(ctx, "each-added", rows(b), .Hover, []);
+    snapshot(ctx, "each-added", list, .Hover, []);
     b.rows.set(ctx, ["alpha", "gamma", "delta"]);
-    snapshot(ctx, "each-removed", rows(b), .Hover, []);
+    snapshot(ctx, "each-removed", list, .Hover, []);
     b.rows.set(ctx, ["delta", "alpha", "gamma"]);
-    snapshot(ctx, "each-reordered", rows(b), .Hover, []);
+    snapshot(ctx, "each-reordered", list, .Hover, []);
 }
