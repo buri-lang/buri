@@ -1057,10 +1057,13 @@ impl<'a, 'b> Infer<'a, 'b> {
                 return false;
             }
             // `bind`'s occurs check: the unknown type is one the other holds.
-            let cyclic = matches!(self.subst.shallow(&a).kind(), TyKind::Var(v) if self.subst.occurs(*v, &b));
+            let holds = |x: &Ty, y: &Ty| matches!(self.subst.shallow(x).kind(), TyKind::Var(v) if self.subst.occurs(*v, y));
+            // Which side holds the variable decides which side's type contains it.
+            let cyclic = (holds(&a, &b), holds(&b, &a));
             let a = show_in_diagnostic(&self.c.tables, &self.subst, &self.generics, &a);
             let b = show_in_diagnostic(&self.c.tables, &self.subst, &self.generics, &b);
             let (found, wanted) = (a.quoted(), b.quoted());
+            let found_shown = found.clone();
             let mut d = Diagnostic::templated("type-mismatch", span)
                 .with_bind("expected", wanted.clone())
                 .with_bind("found", found.clone())
@@ -1089,9 +1092,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 }
             } else if let Some(note) = unpinned_literal_note(&a, &b) {
                 d = d.with_note(note);
-            } else if cyclic {
+            } else if cyclic.0 || cyclic.1 {
+                let holder = if cyclic.0 { &wanted } else { &found_shown };
                 d = d.with_note(format!(
-                    "the unknown type appears inside {wanted}, and no type can contain itself"
+                    "the unknown type appears inside {holder}, and no type can contain itself"
                 ));
             }
             self.c.diags.push(d);
