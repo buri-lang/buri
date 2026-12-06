@@ -6931,10 +6931,12 @@ function $tree_shape(ctx, shape, parent, anchor) {
 }
 
 // Shows the bubble while the pointer is over the tooltip or the focus is inside
-// it, and hides it on an Escape nothing claimed until both have left.
+// it, and hides it on an Escape nothing claimed until both have left. The focus
+// can be inside already: a dialog it wraps took it as it opened, before these
+// listeners were there.
 function $tree_bubble(wrapper, bubble) {
   let over = false;
-  let within = false;
+  let within = !wrapper.$shim && wrapper.contains(wrapper.ownerDocument.activeElement);
   let dismissed = false;
   const sync = () => {
     if (!over && !within) dismissed = false;
@@ -6942,6 +6944,7 @@ function $tree_bubble(wrapper, bubble) {
     // Shown in the top layer, over the page, or taken out of it.
     $dom_settle();
   };
+  if (within) sync();
   $dom_listen(wrapper, "pointerenter", () => {
     over = true;
     sync();

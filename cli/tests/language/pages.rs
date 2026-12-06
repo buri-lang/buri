@@ -225,6 +225,104 @@ console.log(`hovered again ${shown()}`);
     );
 }
 
+/// A page holding one tooltip around `trigger`, written in Buri.
+fn tooltip_page(trigger: &str) -> String {
+    format!(
+        r#"from "platform/effect" import {{ Allocator, Ui }};
+from "ui/node" import * as ui;
+from "ui/shape" import * as shape;
+from "ui/signal" import {{ signal }};
+from "web" import {{ WebHost }};
+
+export fn main(host: WebHost): Result<(), Str> {{
+    let ctx = context {{
+        Allocator: host.alloc,
+        Ui: host.ui,
+    }};
+    ui.mount(
+        ctx,
+        ui.tooltip({{ text: .Const("Described"), styles: [], children: [{trigger}] }}),
+        [],
+    )
+}}
+"#
+    )
+}
+
+/// Whether the page's one bubble shows, after `driver` ran.
+const BUBBLE: &str = r#"
+const shown = () => (document.querySelector("[role=tooltip]").hasAttribute("hidden") ? "hidden" : "shown");
+"#;
+
+#[test]
+fn a_tooltip_around_an_open_dialog_shows_while_the_dialog_holds_the_focus() {
+    let printed = drive(
+        "tooltip-dialog-page",
+        &tooltip_page(
+            r#"ui.dialog({
+                isOpen: signal(ctx, true),
+                label: .Const("Settings"),
+                styles: [],
+                children: [ui.button({ label: .Const("Done"), styles: [], onPress: .Some(fn(_c) => ()) })],
+            })"#,
+        ),
+        &format!(
+            "{BUBBLE}{}",
+            r#"
+console.log(`opened ${document.activeElement.getAttribute("aria-label")} ${shown()}`);
+labelled("Done").blur();
+console.log(`blurred ${shown()}`);
+"#
+        ),
+    );
+    assert_eq!(printed, "opened Done shown\nblurred hidden\n");
+}
+
+#[test]
+fn a_tooltip_around_an_each_shows_while_one_of_its_rows_holds_the_focus() {
+    let printed = drive(
+        "tooltip-each-page",
+        &tooltip_page(
+            r#"ui.each(.Const(["Small", "Large"]), fn(s) => s, fn(_c, s, _i) => {
+                ui.button({ label: .Const(s), styles: [], onPress: .Some(fn(_c) => ()) })
+            })"#,
+        ),
+        &format!(
+            "{BUBBLE}{}",
+            r#"
+console.log(shown());
+labelled("Large").focus();
+console.log(`focused ${shown()}`);
+"#
+        ),
+    );
+    assert_eq!(printed, "hidden\nfocused shown\n");
+}
+
+#[test]
+fn a_tooltip_around_a_drawing_shows_while_a_labelled_shape_holds_the_focus() {
+    let printed = drive(
+        "tooltip-drawing-page",
+        &tooltip_page(
+            r#"ui.drawing({
+                alt: .Decorative,
+                size: .Const((10.0, 10.0)),
+                styles: [],
+                shapes: [shape.rect({ at: .Const((0.0, 0.0)), size: .Const((8.0, 10.0)), fill: .Some(.Const(.Rgb(37, 99, 235))), label: .Some(.Const("Jan")) })],
+            })"#,
+        ),
+        &format!(
+            "{BUBBLE}{}",
+            r#"
+console.log(shown());
+labelled("Jan").focus();
+console.log(`focused ${shown()}`);
+"#
+        ),
+    );
+    assert_eq!(printed, "hidden\nfocused shown\n");
+}
+
 /// A toolbar of two buttons, a button beside it, a row the pointer can enter
 /// and a drawing with one labelled bar. Each counts the times `onFocus` or
 /// `onHover` told it the focus or the pointer arrived and left, and a line

@@ -2796,12 +2796,12 @@ fn bubbleScene(): [Str] {
 
 /// Whether a snapshot taken in `state` draws a tooltip's bubble: in every state
 /// where the trigger is hovered or focused, which a press is too.
-fn tipShows<C>(state: Option<State>, trigger: [Node<C>]): Bool {
+fn tipShows<C>(ctx: C, state: Option<State>, trigger: [Node<C>]): Bool {
     match (state) {
         .Some(.Hover) => true,
         .Some(.Active) => true,
-        .Some(.Focus) => focusableIn(trigger, 0),
-        .Some(.FocusWithin) => focusableIn(trigger, 0),
+        .Some(.Focus) => focusableIn(ctx, trigger, 0),
+        .Some(.FocusWithin) => focusableIn(ctx, trigger, 0),
         _ => false,
     }
 }
@@ -2809,21 +2809,34 @@ fn tipShows<C>(state: Option<State>, trigger: [Node<C>]): Bool {
 /// Whether anything in `nodes` from `at` on can take the focus a snapshot
 /// asks about: a control or a link, or a box that asks for the focus, unless
 /// a `hasFocus` signal says it doesn't have it.
-fn focusableIn<C>(nodes: [Node<C>], at: Int): Bool {
+fn focusableIn<C>(ctx: C, nodes: [Node<C>], at: Int): Bool {
     match (nodes.get(at)) {
         .None => false,
-        .Some(node) => focusable(node) || focusableIn(nodes, at + 1),
+        .Some(node) => focusable(ctx, node) || focusableIn(ctx, nodes, at + 1),
     }
 }
 
-fn focusable<C>(node: Node<C>): Bool {
+/// Whether any of an `each`'s rows from `at` on can take the focus.
+fn rowFocusable<C>(ctx: C, rowAt: fn(C, Scope, Int) => Node<C>, count: Int, at: Int): Bool {
+    at < count && (focusable(ctx, rowAt(ctx, rootScope(), at)) || rowFocusable(ctx, rowAt, count, at + 1))
+}
+
+/// Whether any of `shapes` from `at` on takes the focus.
+fn shapeFocusable<C>(ctx: C, shapes: [Shape<C>], at: Int): Bool {
+    match (shapes.get(at)) {
+        .None => false,
+        .Some(shape) => shape.takesFocus(rootScope(), ctx) || shapeFocusable(ctx, shapes, at + 1),
+    }
+}
+
+fn focusable<C>(ctx: C, node: Node<C>): Bool {
     let scope = rootScope();
     match (node.0) {
         .Stack(_styles, children, _current, _decorative, focus, _events) => {
-            asked(focus, false) || focusableIn(children, 0)
+            asked(focus, false) || focusableIn(ctx, children, 0)
         },
         .Region(_role, _styles, children, _current, _label, focus, _events) => {
-            asked(focus, false) || focusableIn(children, 0)
+            asked(focus, false) || focusableIn(ctx, children, 0)
         },
         .Link(_dest, _styles, _children, _onFollow, _current, focus, _events) => {
             asked(focus, true)
@@ -2848,17 +2861,25 @@ fn focusable<C>(node: Node<C>): Bool {
             !options.isEmpty()
         },
         .Disclosure(_summary, _open, _styles, _children, _focus, _events) => true,
-        .Form(_onSubmit, _styles, children, _events) => focusableIn(children, 0),
+        .Form(_onSubmit, _styles, children, _events) => focusableIn(ctx, children, 0),
         .Progress(_label, _value, _styles, children, _events) => {
-            focusableIn(children, 0)
+            focusableIn(ctx, children, 0)
         },
         // `.Raw` and `.Fragment` are drawn from an open dialog and an open
         // disclosure, never written in a tree, so no trigger holds one.
-        .Tooltip(_text, _styles, children, _events) => focusableIn(children, 0),
+        .Tooltip(_text, _styles, children, _events) => focusableIn(ctx, children, 0),
         .When(cond, then, otherwise) => {
-            if (cond.read(scope)) { focusable(then) } else { focusable(otherwise) }
+            if (cond.read(scope)) { focusable(ctx, then) } else { focusable(ctx, otherwise) }
         },
-        .Computed(build) => focusable(build(scope)),
+        .Computed(build) => focusable(ctx, build(scope)),
+        .Each(count, _keyAt, rowAt) => rowFocusable(ctx, rowAt, count(scope), 0),
+        // `showModal` puts the focus inside an open dialog: on the first thing
+        // in it that takes the focus, or on the dialog itself.
+        .Dialog(open, _label, _styles, _children, _scrimStyles, _events) => open.get(scope),
+        // A labelled shape is a stop in the focus order.
+        .Drawing(_alt, _box, _artwork, _styles, shapes, _events, _lay) => {
+            shapeFocusable(ctx, shapes, 0)
+        },
         _ => false,
     }
 }
@@ -4457,7 +4478,7 @@ fn nodeLines<C: Allocator>(
                 ctx,
                 childLines(ctx, state, children, depth + 1, 0, []),
             );
-            if (tipShows(state, children)) {
+            if (tipShows(ctx, state, children)) {
                 head.concat(ctx, [
                     widgetLine(ctx, plain(state), bubbleScene(), styles, depth + 1),
                     textLine(ctx, depth + 2, text.read(scope)),

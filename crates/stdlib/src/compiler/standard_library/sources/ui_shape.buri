@@ -119,6 +119,18 @@ impl<C> Shape<C> {
         }
     }
 
+    /// Whether the shape, or one inside it, is labelled and so a stop in the
+    /// focus order, an `each`'s rows built through `c` and read through `ctx`.
+    ///
+    /// `ui/node` asks this of a drawing a tooltip wraps, whose bubble a
+    /// focused stop shows.
+    export fn takesFocus(self, ctx: Scope, c: C): Bool {
+        match (self.4) {
+            .Some(rows) => rowTakesFocus(ctx, c, rows.1, rows.0(ctx).length(), 0),
+            .None => self.6.isSome() || shapesTakeFocus(ctx, c, self.3, 0),
+        }
+    }
+
     /// Lays the shape out the way a document with no browser holds it: one
     /// element per shape, as a browser has.
     ///
@@ -208,6 +220,25 @@ fn rowsFrom<C>(
     } else {
         acc
     }
+}
+
+/// Whether any of `shapes` from `at` on takes the focus.
+fn shapesTakeFocus<C>(ctx: Scope, c: C, shapes: [Shape<C>], at: Int): Bool {
+    match (shapes.get(at)) {
+        .None => false,
+        .Some(shape) => shape.takesFocus(ctx, c) || shapesTakeFocus(ctx, c, shapes, at + 1),
+    }
+}
+
+/// Whether any of an `each`'s rows from `at` up to `count` takes the focus.
+fn rowTakesFocus<C>(
+    ctx: Scope,
+    c: C,
+    rowAt: fn(C, Scope, Int) => Shape<C>,
+    count: Int,
+    at: Int,
+): Bool {
+    at < count && (rowAt(c, ctx, at).takesFocus(ctx, c) || rowTakesFocus(ctx, c, rowAt, count, at + 1))
 }
 
 /// The item at `at` in `items`, which holds one there; `otherwise` stands in

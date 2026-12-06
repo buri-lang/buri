@@ -1,0 +1,89 @@
+from "platform/effect" import { Ui };
+from "ui/node" import * as ui;
+from "ui/node" import { Node };
+from "ui/shape" import * as shape;
+from "ui/signal" import { signal };
+from "ui/style" import { Style };
+
+export fn dialogTip<C: Ui>(ctx: C): Node<C> {
+    page(ui.tooltip({
+        text: .Const("Settings are saved"),
+        styles: bubble(),
+        children: [
+            ui.dialog({
+                isOpen: signal(ctx, true),
+                label: .Const("Settings"),
+                styles: [.Padding(.Px(12)), .Background(.Rgb(255, 255, 255))],
+                children: [ui.text({ content: .Const("Saved.") })],
+            }),
+        ],
+    }))
+}
+
+export fn eachTip<C>(): Node<C> {
+    page(ui.tooltip({
+        text: .Const("Pick a size"),
+        styles: bubble(),
+        children: [
+            ui.stack({
+                styles: [.Layout(.Row), .Gap(.Px(8))],
+                children: [
+                    ui.each(.Const(["Small", "Large"]), fn(s) => s, fn(_c, s, _i) => {
+                        ui.button({ label: .Const(s), styles: button(), onPress: .Some(fn(_c) => ()) })
+                    }),
+                ],
+            }),
+        ],
+    }))
+}
+
+export fn drawingTip<C>(): Node<C> {
+    page(ui.tooltip({
+        text: .Const("Sales by month"),
+        styles: bubble(),
+        children: [
+            ui.drawing({
+                alt: .Decorative,
+                size: .Const((20.0, 10.0)),
+                styles: [.Width(.Px(80)), .Height(.Px(40))],
+                shapes: [
+                    shape.rect({
+                        at: .Const((0.0, 2.0)),
+                        size: .Const((8.0, 8.0)),
+                        fill: .Some(.Const(.Rgb(37, 99, 235))),
+                        label: .Some(.Const("Jan")),
+                    }),
+                ],
+            }),
+        ],
+    }))
+}
+
+fn page<C>(tip: Node<C>): Node<C> {
+    ui.stack({
+        styles: [
+            .Padding(.Px(16)),
+            .Gap(.Px(8)),
+            .Width(.Px(320)),
+            .Height(.Px(120)),
+            .FontSize(.Px(13)),
+            .Background(.Rgb(255, 255, 255)),
+        ],
+        children: [tip, ui.text({ content: .Const("The line a showing bubble covers.") })],
+    })
+}
+
+fn button(): [Style] {
+    [.PaddingX(.Px(10)), .PaddingY(.Px(4)), .BorderWidth(.Px(1)), .BorderColor(.Rgb(220, 224, 232))]
+}
+
+fn bubble(): [Style] {
+    [
+        .Translate(.Px(0), .Px(4)),
+        .PaddingX(.Px(6)),
+        .PaddingY(.Px(2)),
+        .FontSize(.Px(11)),
+        .Background(.Rgb(24, 24, 27)),
+        .Foreground(.Rgb(250, 250, 250)),
+    ]
+}

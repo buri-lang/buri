@@ -1,0 +1,11 @@
+doc: "a focus snapshot shows a tooltip's bubble when what it wraps takes the focus in a browser: an open dialog, an each's buttons, a drawing's labelled shape"
+
+run {
+  args: ["test", "//lib/tips", "--force"]
+  exit: 0
+  golden: "pass.txt"
+}
+
+path { path: "lib/tips/test/__snapshots__/dialog-focused.diff.png"  exists: false }
+path { path: "lib/tips/test/__snapshots__/each-focused.diff.png"  exists: false }
+path { path: "lib/tips/test/__snapshots__/drawing-focused.diff.png"  exists: false }
