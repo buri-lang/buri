@@ -1522,7 +1522,9 @@ fn messageItem<C: Allocator>(
             why,
             remedy,
         );
-        messageBody(ctx, skipStatement(ctx, q), m)
+        // The rest of the field is read as written, so a mistake in its
+        // number or type is reported beside the label.
+        messageField(ctx, q, m)
     } else {
         messageField(ctx, p, m)
     }

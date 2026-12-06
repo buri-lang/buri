@@ -29,6 +29,13 @@ error: the `optional` label is not supported [proto-unsupported]
    |
    = editions replaced the labels with `features.field_presence`, whose default is EXPLICIT — so a singular field already tracks presence and `optional` would say it twice
    = fix: drop the label; write `[features.field_presence = IMPLICIT]` on the fields that should *not* track presence
+error: 0 is not a field number [proto-syntax]
+  --> lib/bad/broken.proto:11:26
+   |
+11 |   optional string name = 0;
+   |                          ^
+   |
+   = fix: field numbers run from 1 to 536870911
 error: `Unknown` names no message or enum [proto-unknown-type]
   --> lib/bad/broken.proto:12:3
    |
