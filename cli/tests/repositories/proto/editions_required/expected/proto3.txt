@@ -5,7 +5,7 @@ error: `syntax = "proto3"` is not accepted [proto-unsupported-edition]
   | ^^^^^^^^^^^^^^^^^
   |
   = this reader implements Protobuf Editions. proto2 and proto3 differ from it in field presence, in what a default means on the wire, and in whether an enum is open — so a `syntax` file is not a file it can read a little differently, it is a file it would read wrongly
-  = fix: migrate it: `edition = "2026";`, drop every `optional` and `required` label, and write `[features.field_presence = IMPLICIT]` on the fields that had none
+  = fix: migrate it: `edition = "2026";`, drop every `optional` and `required` label, and write `[features.field_presence = IMPLICIT]` on the singular scalar and enum fields that had none
 error: the `optional` label is not supported [proto-unsupported]
  --> lib/legacy/shape.proto:7:3
   |
@@ -13,4 +13,4 @@ error: the `optional` label is not supported [proto-unsupported]
   |   ^^^^^^^^
   |
   = editions replaced the labels with `features.field_presence`, whose default is EXPLICIT — so a singular field already tracks presence and `optional` would say it twice
-  = fix: drop the label; write `[features.field_presence = IMPLICIT]` on the fields that should *not* track presence
+  = fix: drop the label; write `[features.field_presence = IMPLICIT]` on the singular scalar and enum fields that should *not* track presence

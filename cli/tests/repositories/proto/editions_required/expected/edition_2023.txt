@@ -13,4 +13,4 @@ error: the `optional` label is not supported [proto-unsupported]
   |   ^^^^^^^^
   |
   = editions replaced the labels with `features.field_presence`, whose default is EXPLICIT — so a singular field already tracks presence and `optional` would say it twice
-  = fix: drop the label; write `[features.field_presence = IMPLICIT]` on the fields that should *not* track presence
+  = fix: drop the label; write `[features.field_presence = IMPLICIT]` on the singular scalar and enum fields that should *not* track presence
