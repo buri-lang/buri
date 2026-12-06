@@ -627,6 +627,8 @@ mod character;
 /// `core/hash`'s `crc32c`, through the processor's CRC instructions.
 mod checksum;
 mod child;
+/// `BURI_RT_COUNTS`: a program's allocations and copies.
+mod counts;
 /// `buri test --coverage`'s counts.
 mod coverage;
 /// `core/crypto`'s sealing and signature checks, through `ring`. Behind

@@ -1,0 +1,39 @@
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn safe(placed: [Int], col: Int, row: Int, i: Int): Bool {
+    if (i == row) {
+        true
+    } else {
+        let c = placed.get(i).withDefault(0);
+        let d = row - i;
+        if (c == col || c - col == d || col - c == d) {
+            false
+        } else {
+            safe(placed, col, row, i + 1)
+        }
+    }
+}
+
+fn place<C: Allocator>(ctx: C, placed: [Int], n: Int, col: Int, found: Int): Int {
+    if (col == n) {
+        found
+    } else {
+        let row = placed.length();
+        let more = if (safe(placed, col, row, 0)) { solve(ctx, placed.push(ctx, col), n) } else { 0 };
+        place(ctx, placed, n, col + 1, found + more)
+    }
+}
+
+fn solve<C: Allocator>(ctx: C, placed: [Int], n: Int): Int {
+    if (placed.length() == n) { 1 } else { place(ctx, placed, n, 0, 0) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let found = solve(ctx, [], 12);
+    let _ = io.println(host.stdout, str.fromInt(ctx, found)).ignore();
+    .Ok(())
+}

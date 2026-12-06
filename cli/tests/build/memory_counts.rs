@@ -1,0 +1,151 @@
+//! **`BURI_RT_COUNTS=1`: a program's allocations and copies, on its way out.**
+//!
+//! A native program run with the variable set prints one line to standard
+//! error when it exits, and one run without it prints nothing extra
+//! (`cli/runtime/counts.rs`). Each row reads that line as a person running
+//! `BURI_RT_COUNTS=1 buri run` sees it.
+//!
+//! ```text
+//! cargo test -p buri --test build memory_counts::
+//! ```
+
+use crate::harness::{ci, Run, Scratch};
+
+fn native_binary() -> String {
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    format!("binary {{\n  outputs: [{{ platform: \"native\", variant: \"{os}-{arch}\" }}]\n}}\n")
+}
+
+/// Builds a list with room to spare, then pushes onto it three times. The
+/// first push writes into its room, so the block is shared from then on, and
+/// each later push copies the three elements, 24 bytes.
+const SHARED: &str = r#"from "native" import { NativeHost };
+from "core/io" import * as io;
+from "platform/effect" import { Allocator };
+
+fn fill<C: Allocator>(ctx: C, xs: [Int], i: Int): [Int] {
+    if (i == 0) { xs } else { fill(ctx, xs.push(ctx, i), i - 1) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let xs = fill(host.alloc, [], 3);
+    let ys = xs.push(host.alloc, 4);
+    let zs = xs.push(host.alloc, 5);
+    let ws = xs.push(host.alloc, 6);
+    let _ = io.println(host.stdout, "${xs.length() + ys.length() + zs.length() + ws.length()}").ignore();
+    .Ok(())
+}
+"#;
+
+/// Builds a list by pushing onto the one list it holds, 1,000 times.
+const UNIQUE: &str = r#"from "native" import { NativeHost };
+from "core/io" import * as io;
+from "platform/effect" import { Allocator };
+
+fn fill<C: Allocator>(ctx: C, xs: [Int], i: Int): [Int] {
+    if (i == 0) { xs } else { fill(ctx, xs.push(ctx, i), i - 1) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let xs = fill(host.alloc, [], 1000);
+    let _ = io.println(host.stdout, "${xs.length()}").ignore();
+    .Ok(())
+}
+"#;
+
+fn run(name: &str, source: &str, flags: &[&str], env: &[(&str, &str)]) -> Run {
+    let scratch = Scratch::repo(name);
+    scratch.write("cmd/counted/BUILD.buri", &native_binary());
+    scratch.write("cmd/counted/main.buri", source);
+    let mut args = vec!["run", "//cmd/counted"];
+    args.extend(flags);
+    scratch.run_with_env(&args, env)
+}
+
+/// The counts line, or a failure naming what the run said instead.
+fn counts(name: &str, source: &str) -> String {
+    let run = run(name, source, &[], &[("BURI_RT_COUNTS", "1")]);
+    if !run.all().contains("buri counts:") {
+        ci::native_program_failed(
+            "build::memory_counts",
+            "the run printed no counts",
+            &run.all(),
+        );
+        return String::new();
+    }
+    run.ok();
+    run.stderr
+        .lines()
+        .find(|l| l.starts_with("buri counts: "))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// **A change to a list another name still reads is counted as a copy**, with
+/// the bytes it copied.
+#[test]
+fn a_push_onto_a_shared_list_is_counted_as_a_copy() {
+    let line = counts("counts-shared", SHARED);
+    if line.is_empty() {
+        return;
+    }
+    assert!(
+        line.contains(" copies=2 copied-bytes=48"),
+        "two copies of a shared list of three `Int`s: {line}"
+    );
+    assert!(!line.contains("allocations=0 "), "{line}");
+}
+
+/// **Growing a list the program alone holds copies nothing.** Its block grows
+/// in place or moves to a bigger one, which isn't a copy of a shared value.
+#[test]
+fn growing_a_list_held_once_counts_no_copies() {
+    let line = counts("counts-unique", UNIQUE);
+    if line.is_empty() {
+        return;
+    }
+    assert!(line.contains(" copies=0 copied-bytes=0"), "{line}");
+}
+
+/// **Without the variable a program prints no counts.**
+#[test]
+fn a_program_run_without_the_variable_prints_no_counts() {
+    let run = run("counts-off", SHARED, &[], &[]);
+    if !run.stdout.contains("15") {
+        ci::native_program_failed(
+            "build::memory_counts",
+            "the run printed no answer",
+            &run.all(),
+        );
+        return;
+    }
+    run.ok();
+    assert!(!run.all().contains("buri counts:"), "{}", run.all());
+}
+
+/// **A release build counts the same copies**, or is refused by name on a
+/// toolchain without the optimizing backend.
+#[test]
+fn a_release_build_counts_the_same_copies_or_is_refused_by_name() {
+    let run = run(
+        "counts-release",
+        SHARED,
+        &["--release"],
+        &[("BURI_RT_COUNTS", "1")],
+    );
+    if run.all().contains("buri counts:") {
+        run.ok().says(" copies=2 copied-bytes=48");
+        return;
+    }
+    assert_ne!(run.code, 0, "{}", run.all());
+    run.says("native-artifact-unavailable");
+}

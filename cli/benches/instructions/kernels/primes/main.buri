@@ -1,0 +1,29 @@
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+
+fn isPrime(n: Int, d: Int): Bool {
+    if (d * d > n) {
+        true
+    } else if (n % d == 0) {
+        false
+    } else {
+        isPrime(n, d + 2)
+    }
+}
+
+fn count(n: Int, end: Int, found: Int): Int {
+    if (n >= end) {
+        found
+    } else if (isPrime(n, 3)) {
+        count(n + 2, end, found + 1)
+    } else {
+        count(n + 2, end, found)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let found = count(3, 2000000, 1);
+    let _ = io.println(host.stdout, str.fromInt(host.alloc, found)).ignore();
+    .Ok(())
+}

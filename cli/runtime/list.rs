@@ -245,6 +245,19 @@ pub(crate) unsafe fn copy_retaining(
     }
 }
 
+/// [`block`], for a copy of the `copied` bytes of a list that couldn't be
+/// changed in place, which `BURI_RT_COUNTS` counts (`counts.rs`).
+#[inline]
+pub(crate) fn copied_block(count: usize, stride: usize, copied: usize) -> BuriList {
+    if count == 0 || stride == 0 {
+        return block(count, stride);
+    }
+    BuriList {
+        ptr: crate::memory::alloc_copy((count.saturating_mul(stride)) as u64, copied),
+        len: count as u64,
+    }
+}
+
 /// A fresh block of `count` elements, or the null descriptor when there are
 /// none. An empty `[T]` allocates nothing, which is what makes `list.empty`
 /// free.
@@ -398,12 +411,24 @@ unsafe fn append_grown(
     // SAFETY: the caller claimed it and wrote nothing through it.
     unsafe { buri_rt_unclaim(ptr) };
     // SAFETY: forwarded.
-    unsafe { roomy_copy(ptr, n, total, stride, regrown_capacity(needed, cap), retain) }
+    unsafe {
+        roomy_copy(
+            ptr,
+            n,
+            total,
+            stride,
+            regrown_capacity(needed, cap),
+            retain,
+            false,
+        )
+    }
 }
 
 /// A fresh block of `capacity >= total * stride` bytes holding the `n`
 /// elements at `ptr`, with the bytes past them zeroed where the element type
 /// holds references, so that they are [spare](append_dest#spare-slots).
+/// `shared` says the list couldn't be changed in place, so the block is a copy
+/// `BURI_RT_COUNTS` counts.
 ///
 /// # Safety
 /// `ptr` covers `n * stride` bytes and is null or a live payload pointer;
@@ -416,9 +441,14 @@ unsafe fn roomy_copy(
     stride: usize,
     capacity: u64,
     retain: Retain,
+    shared: bool,
 ) -> BuriList {
     let used = n.saturating_mul(stride);
-    let fresh = buri_rt_alloc(capacity);
+    let fresh = if shared {
+        crate::memory::alloc_copy(capacity, used)
+    } else {
+        buri_rt_alloc(capacity)
+    };
     // SAFETY: a fresh block of at least `total` elements, disjoint from the
     // source, which covers its own `n` elements. The zeroing runs to the
     // capacity the header records, because that is what the walks read.
@@ -447,7 +477,7 @@ unsafe fn append_exact(
     stride: usize,
     retain: Retain,
 ) -> BuriList {
-    let out = block(total, stride);
+    let out = copied_block(total, stride, n.saturating_mul(stride));
     // SAFETY: a fresh block of `total` elements, disjoint from the source.
     unsafe { copy_retaining(out.ptr, ptr, n, stride, retain) };
     out
@@ -691,7 +721,7 @@ unsafe fn push_fresh(
     // SAFETY: forwarded; the fresh block has room for `total` elements, and
     // `item` is outside it.
     unsafe {
-        let result = roomy_copy(ptr, n, total, stride, capacity, retain);
+        let result = roomy_copy(ptr, n, total, stride, capacity, retain, true);
         copy_small(item, result.ptr.add(n.saturating_mul(stride)), stride);
         out.write(result);
     }

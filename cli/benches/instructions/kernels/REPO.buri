@@ -1,0 +1,4 @@
+# The runtime kernels of design/PERFORMANCE.md §6.2, each with a C and a Rust
+# version of the same algorithm beside it. `--kernels` counts all three and
+# reads each Buri count as a multiple of C's. Each package is one
+# single-threaded program.
