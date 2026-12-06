@@ -101,7 +101,13 @@ pub const CROSS_HOMES: &str = "cross-homes";
 /// Swept like [`PROGRAMS`]: an entry nobody has held for the sweep's bound is
 /// taken, and one that is held is not.
 pub fn cross_home(key: &str) -> (PathBuf, File) {
-    let homes = Path::new(env!("CARGO_TARGET_TMPDIR")).join(CROSS_HOMES);
+    held(CROSS_HOMES, key)
+}
+
+/// The entry for `key` in the kept `store`, made when missing, and its lock,
+/// held shared so that no sweep takes the entry while the caller has it.
+fn held(store: &str, key: &str) -> (PathBuf, File) {
+    let homes = Path::new(env!("CARGO_TARGET_TMPDIR")).join(store);
     std::fs::create_dir_all(&homes).unwrap();
     let entry = homes.join(key);
     // A sweep can take the entry between two of these steps, so a failed step
@@ -135,10 +141,47 @@ pub fn cross_home(key: &str) -> (PathBuf, File) {
         touch(&entry);
         return (entry.join("home"), lock);
     }
-    panic!(
-        "could not hold a kept cross-build home at {}",
-        entry.display()
-    );
+    panic!("could not hold a kept entry at {}", entry.display());
+}
+
+/// The directory under the scratch root that holds what tests build once for
+/// every run with the same inputs, one entry per [`built_once`] key.
+pub const BUILDS: &str = "kept-builds";
+
+/// The file `name` that `build` writes, built once per `key` and kept from one
+/// run to the next.
+///
+/// `key` must cover every input of the build: a later call with the same key
+/// gets the file an earlier one built, in this run or an earlier one. One
+/// process builds at a time, under an exclusive lock in the entry; the others
+/// wait for it and then find the file. `build` gets the path to write and
+/// panics when it can't, so nothing is kept and the next call builds again.
+///
+/// A kept file also stays the same file, so macOS checks a kept executable
+/// once rather than once per run. Swept like [`PROGRAMS`].
+pub fn built_once(key: &str, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
+    let (dir, _held) = held(BUILDS, key);
+    let path = dir.join(name);
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join(".building"))
+        .unwrap_or_else(|e| panic!("could not open the build lock in {}: {e}", dir.display()));
+    lock.lock()
+        .unwrap_or_else(|e| panic!("could not lock {}: {e}", dir.display()));
+    if !path.exists() {
+        let partial = dir.join(format!(".{name}.{}", std::process::id()));
+        let _ = std::fs::remove_file(&partial);
+        build(&partial);
+        std::fs::rename(&partial, &path).unwrap_or_else(|e| {
+            panic!(
+                "could not keep {} as {}: {e}",
+                partial.display(),
+                path.display()
+            )
+        });
+    }
+    path
 }
 
 /// The code that builds a cross runtime and its sysroot. `include_str!`, so a
@@ -413,6 +456,40 @@ mod kept_tests {
             "p { color: blue }"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A second build with the same key gets the first one's file and builds
+    /// nothing; another key builds its own.
+    #[test]
+    fn a_key_is_built_once() {
+        let key = format!(
+            "built-once-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let builds = std::cell::Cell::new(0);
+        let build = |text: &'static str| {
+            let builds = &builds;
+            move |path: &Path| {
+                builds.set(builds.get() + 1);
+                std::fs::write(path, text).unwrap();
+            }
+        };
+        let first = built_once(&key, "file", build("first"));
+        let second = built_once(&key, "file", build("second"));
+        assert_eq!(builds.get(), 1, "the same key built twice");
+        assert_eq!(first, second);
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "first");
+        let other = built_once(&format!("{key}-other"), "file", build("other"));
+        assert_eq!(builds.get(), 2, "another key reused a build");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+        // `<store>/<key>/home/file`: the entry goes, the store stays
+        for path in [&first, &other] {
+            let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+        }
     }
 
     /// The sweep takes an entry nothing has used, and leaves one whose lock is

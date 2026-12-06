@@ -495,12 +495,11 @@ fn the_javascript_side_is_the_runtimes_own() {
     }
 }
 
-/// The runtime's own unit tests, run.
+/// The runtime's own unit tests, run with no features.
 ///
-/// `cli/runtime` is not a cargo crate — `cli/build.rs` drives `rustc` directly
-/// — so `cargo test` cannot reach the `#[cfg(test)]` modules inside it, and
-/// until this existed they were written and never executed. One `rustc --test`
-/// costs a few seconds and turns them back into tests.
+/// `buri-rt-tests` runs them with the default features; this is the runtime
+/// with none, which `cli/runtime` has `cfg`s for. The binary is built once per
+/// distinct input ([`runtime_test_binary`]) and its tests run every time.
 ///
 /// It is here rather than in `native/runtime.rs` because that file's whole
 /// argument is that what matters is the *C ABI*, and this is the opposite
@@ -513,27 +512,7 @@ fn the_javascript_side_is_the_runtimes_own() {
 // question to answer here, so it gets no test rather than a skipped one.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn the_runtimes_own_unit_tests_pass() {
-    let dir = workspace("unit");
-    let binary = dir.join("runtime-tests");
-    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/lib.rs");
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    let built = Command::new(&rustc)
-        .arg("--test")
-        .args(["--edition", "2024"])
-        .args(["-C", "opt-level=1"])
-        // As in `[profile.test]`: the in-crate ThinLTO pass was a quarter of the CPU.
-        .args(["-C", "lto=off"])
-        .arg("-o")
-        .arg(&binary)
-        .arg(&lib)
-        .capped_output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "the runtime did not build as a test binary:\n{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    crate::sweep::kept::settle(&binary);
+    let binary = runtime_test_binary();
     let out = Command::new(&binary).capped_output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(
@@ -560,4 +539,77 @@ fn the_runtimes_own_unit_tests_pass() {
         .unwrap_or(0);
     assert!(passed > 0, "the runtime ran no tests:\n{text}");
     eprintln!("runtime unit tests: {summary}");
+}
+
+/// The flags of the runtime's `rustc --test` build, beyond the output path.
+const RUNTIME_TEST_FLAGS: [&str; 7] = [
+    "--test",
+    "--edition",
+    "2024",
+    "-C",
+    "opt-level=1",
+    // As in `[profile.test]`: the in-crate ThinLTO pass was a quarter of the CPU.
+    "-C",
+    "lto=off",
+];
+
+/// The runtime built with no features as a test binary, once per distinct
+/// input (`kept::built_once`).
+///
+/// The key covers everything the build reads: every file under `cli/runtime`
+/// (the modules, the assembly and the fonts it embeds), the flags, and the
+/// `rustc -vV` of the compiler. The same inputs give the same binary, so a run
+/// whose inputs an earlier run built skips the 20-odd CPU-seconds of the build
+/// and runs that binary's tests.
+fn runtime_test_binary() -> PathBuf {
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let version = Command::new(&rustc).arg("-vV").capped_output().unwrap();
+    assert!(version.status.success(), "`{rustc} -vV` failed");
+    let mut key = version.stdout;
+    for flag in RUNTIME_TEST_FLAGS {
+        key.extend_from_slice(flag.as_bytes());
+        key.push(0);
+    }
+    let mut files = Vec::new();
+    let mut dirs = vec![runtime.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    for file in &files {
+        let bytes = std::fs::read(file).unwrap();
+        key.extend_from_slice(
+            file.strip_prefix(&runtime)
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
+        key.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        key.extend_from_slice(&bytes);
+    }
+    let digest = buri::build::sha256::hash_bytes(&key);
+    let key = format!("runtime-unit-tests-{}", digest.get(..16).unwrap_or(&digest));
+    crate::sweep::once();
+    crate::sweep::kept::built_once(&key, "runtime-tests", |binary| {
+        let built = Command::new(&rustc)
+            .args(RUNTIME_TEST_FLAGS)
+            .arg("-o")
+            .arg(binary)
+            .arg(runtime.join("lib.rs"))
+            .capped_output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "the runtime did not build as a test binary:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+    })
 }
