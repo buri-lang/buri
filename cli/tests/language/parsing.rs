@@ -127,7 +127,8 @@ fn nesting_and_chains_are_refused_one_past_their_limits() {
         )
     };
     // A shape at `n`: the items above `main`, and the statements in it.
-    let cases: Vec<(&str, Box<dyn Fn(usize) -> (String, String)>, usize, &str)> = vec![
+    type Shape = Box<dyn Fn(usize) -> (String, String)>;
+    let cases: Vec<(&str, Shape, usize, &str)> = vec![
         (
             "parentheses",
             Box::new(value("(", "1", ")")),
