@@ -805,6 +805,41 @@ fn pages() -> Vec<String> {
         .collect()
 }
 
+/// Every page of [`pages`] with what `buri docs <id> --format=markdown`
+/// printed for it, one process per id.
+///
+/// Fetched once per test run (`sweep::once_per_run`) for the tests that read
+/// the markdown: each runs in a process of its own, and fetching the pages
+/// again would print the same bytes.
+fn markdown_pages() -> &'static [(String, String)] {
+    static PAGES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    PAGES.get_or_init(|| {
+        let said = crate::sweep::once_per_run("docs-markdown-pages", || {
+            let ids = pages();
+            let texts = pool::map(&ids, |id| {
+                let page = ran(&std::env::temp_dir(), &["docs", id, "--format=markdown"]);
+                String::from_utf8_lossy(&page.stdout).to_string()
+            });
+            // `<id bytes> <page bytes>\n<id><page>` per page
+            ids.iter()
+                .zip(texts)
+                .map(|(id, text)| format!("{} {}\n{id}{text}", id.len(), text.len()))
+                .collect()
+        });
+        let mut pages = Vec::new();
+        let mut rest = said.as_str();
+        while let Some((head, after)) = rest.split_once('\n') {
+            let (id, text) = head.split_once(' ').expect("a page's header");
+            let (id, text) = (id.parse().unwrap(), text.parse().unwrap());
+            let (id_text, after) = after.split_at(id);
+            let (page, after) = after.split_at(text);
+            pages.push((id_text.to_string(), page.to_string()));
+            rest = after;
+        }
+        pages
+    })
+}
+
 /// `--color=always` changes a page by its escapes and nothing else: the same
 /// words, the same lines, a heading's rule as long as the heading.
 #[test]
@@ -834,19 +869,14 @@ fn colour_changes_nothing_but_the_escapes() {
 /// library one alike.
 #[test]
 fn no_page_shows_a_hidden_line() {
-    let ids = pages();
-    let shown = pool::map(&ids, |id| {
-        let page = ran(&std::env::temp_dir(), &["docs", id, "--format=markdown"]);
-        let page = String::from_utf8_lossy(&page.stdout).to_string();
-        markdown::fences(&page)
-            .iter()
-            .filter(|f| f.lang == "buri")
-            .any(|f| f.body.lines().any(|l| l == "#" || l.starts_with("# ")))
-    });
-    let mut broken: Vec<&String> = ids
+    let mut broken: Vec<&String> = markdown_pages()
         .iter()
-        .zip(shown)
-        .filter(|(_, s)| *s)
+        .filter(|(_, page)| {
+            markdown::fences(page)
+                .iter()
+                .filter(|f| f.lang == "buri")
+                .any(|f| f.body.lines().any(|l| l == "#" || l.starts_with("# ")))
+        })
         .map(|(id, _)| id)
         .collect();
     broken.sort();
@@ -875,29 +905,26 @@ fn strip_escapes(text: &str) -> String {
 /// not be.
 #[test]
 fn dense_keeps_every_example_verbatim() {
-    let pages = pages();
-    let abridged = pool::map(&pages, |id| {
-        let page = |dense: bool| {
-            let mut args = vec!["docs", id.as_str(), "--format=markdown"];
-            if dense {
-                args.push("--dense");
-            }
-            String::from_utf8_lossy(&ran(&std::env::temp_dir(), &args).stdout).to_string()
-        };
-        let (full, dense) = (page(false), page(true));
+    let pages = markdown_pages();
+    let abridged = pool::map(pages, |(id, full)| {
+        let dense = ran(
+            &std::env::temp_dir(),
+            &["docs", id, "--format=markdown", "--dense"],
+        );
+        let dense = String::from_utf8_lossy(&dense.stdout).to_string();
         let bodies = |text: &str| {
             markdown::fences(text)
                 .into_iter()
                 .map(|f| f.body)
                 .collect::<Vec<_>>()
         };
-        dense.len() > full.len() || bodies(&dense) != bodies(&full)
+        dense.len() > full.len() || bodies(&dense) != bodies(full)
     });
     let mut broken: Vec<&String> = pages
         .iter()
         .zip(abridged)
         .filter(|(_, a)| *a)
-        .map(|(id, _)| id)
+        .map(|((id, _), _)| id)
         .collect();
     broken.sort();
     assert!(
