@@ -6586,7 +6586,48 @@ fn reachingTriggers<C: Ui>(ctx: C): [Node<C>] {
         ui.tooltip({ text: .Const("inner"), styles: [], children: [go] }),
         ui.choose(.Const(true), go, note),
         ui.computed(fn(_scope) => go),
+        ui.dialog({
+            isOpen: signal(ctx, true),
+            label: .Const("Done"),
+            children: [note],
+            styles: [],
+        }),
+        ui.each(.Const(["note", "go"]), fn(name) => name, fn(_c, name, _i) => {
+            if (name == "go") {
+                ui.button({ label: .Const(name), styles: [] })
+            } else {
+                ui.text({ content: .Const(name) })
+            }
+        }),
+        drawingOf(
+            shape.group({
+                offset: .None,
+                shapes: [
+                    dotShape(),
+                    shape.group({ offset: .None, shapes: [barShape(.Some("Jan"))] }),
+                ],
+            }),
+        ),
+        drawingOf(
+            shape.each(.Const(["Jan"]), fn(month) => month, fn(_c, month, _i) => {
+                barShape(.Some(month))
+            }),
+        ),
     ]
+}
+
+/// A circle no reader can stop on.
+fn dotShape<C>(): Shape<C> {
+    shape.circle({ center: .Const((1.0, 2.0)), radius: .Const(1.0) })
+}
+
+/// A bar, a stop in the focus order when it has a `label`.
+fn barShape<C>(label: Option<Str>): Shape<C> {
+    shape.rect({
+        at: .Const((0.0, 0.0)),
+        size: .Const((8.0, 10.0)),
+        label: label.map(fn(l) => .Const(l)),
+    })
 }
 
 /// A box outside the focus order, or whose `hasFocus` says it has none, and
@@ -6607,6 +6648,41 @@ fn unreachedTriggers<C: Ui>(ctx: C): [Node<C>] {
         ui.form({ onSubmit: fn(_c) => (), children: [note], styles: [] }),
         ui.progress({ label: .Const("Busy"), styles: [] }),
         ui.choose(.Const(false), go, note),
+        ui.dialog({
+            isOpen: signal(ctx, false),
+            label: .Const("Done"),
+            children: [go],
+            styles: [],
+        }),
+        ui.each(.Const([]), fn(name) => name, fn(_c, name, _i) => {
+            ui.button({ label: .Const(name), styles: [] })
+        }),
+        ui.each(.Const(["note"]), fn(name) => name, fn(_c, name, _i) => {
+            ui.text({ content: .Const(name) })
+        }),
+        ui.drawing({
+            alt: .Decorative,
+            size: .Const((10.0, 10.0)),
+            styles: [],
+            shapes: [],
+        }),
+        drawingOf(
+            shape.group({
+                offset: .None,
+                shapes: [
+                    dotShape(),
+                    barShape(.None),
+                    shape.each(.Const([]), fn(month) => month, fn(_c, month, _i) => {
+                        barShape(.Some(month))
+                    }),
+                    shape.each(
+                        .Const(["Jan"]),
+                        fn(month) => month,
+                        fn(_c, _month, _i) => { barShape(.None) },
+                    ),
+                ],
+            }),
+        ),
     ]
 }
 
