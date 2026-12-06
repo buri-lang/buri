@@ -177,6 +177,7 @@ test "a step that stops its own actor stops it at once, and onStop runs after th
             assert.equal(counted.stop(c), .Ok(()));
             assert.equal(counted.stop(c), .Err(.Stopped));
             let _ = io.println(c, "step goes on").ignore();
+            ()
         }),
     );
     assert.equal(ran, .Ok(.Done));

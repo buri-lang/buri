@@ -159,7 +159,8 @@ backend.
 
 A block is zero or more `let` bindings followed by a result expression. The
 [grammar](./crates/docs/src/docs/grammar.ebnf) makes the result optional, but the checker
-rejects a block without one.
+rejects a block without one. A `test` body is the exception: it's a run of
+statements, not a value.
 
 ```buri
 # from "core/math" import * as math;

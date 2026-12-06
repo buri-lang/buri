@@ -53,11 +53,13 @@ fn matchesDescribe<C: Allocator + Ui>(ctx: C, tree: Node<C>): () {
 /// drops it, so it does not reach the markup.
 fn noPress<C>(c: C): () {
     let _ = c;
+    ()
 }
 
 fn noFollow<C>(c: C, dest: Str): () {
     let _ = c;
     let _ = dest;
+    ()
 }
 
 test "text, headings and a nested stack, styled" {

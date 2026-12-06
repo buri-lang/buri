@@ -361,6 +361,7 @@ export struct TestProcess(I64);
 impl Process for TestProcess {
     fn exitWith(self, code: Int): () {
         let _ = code;
+        ()
     }
 }
 

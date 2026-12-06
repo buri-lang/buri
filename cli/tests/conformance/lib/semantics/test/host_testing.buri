@@ -56,11 +56,13 @@ fn speak<C: Stdout>(ctx: C, what: Str): () {
     let _ = io.print(ctx, "[").ignore();
     let _ = io.print(ctx, what).ignore();
     let _ = io.println(ctx, "]").ignore();
+    ()
 }
 
 fn shout<C: Stderr>(ctx: C, what: Str): () {
     let _ = io.eprint(ctx, "<").ignore();
     let _ = io.eprintln(ctx, what).ignore();
+    ()
 }
 
 fn elapsed<C: Clock>(ctx: C, waiting: Int): I64 {

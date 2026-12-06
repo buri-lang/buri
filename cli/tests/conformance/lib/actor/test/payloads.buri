@@ -863,6 +863,7 @@ fn untouched<C: Allocator + Stdout + Tasks>(
 ): () {
     assert.equal(behind.sendMessage(ctx, .Get), .Ok(.Count(0)));
     let _ = io.println(ctx, "desk").ignore();
+    ()
 }
 
 test "every payload's actor stops itself from inside a step, and its hook runs after" {
@@ -905,6 +906,7 @@ test "every payload's actor stops itself from inside a step, and its hook runs a
             .Within(fn(c) => {
                 assert.equal(quiet.stop(c), .Ok(()));
                 let _ = io.println(c, "step goes on").ignore();
+                ()
             }),
         ),
         held.sendMessage(ctx, .Within(fn(c) => assert.equal(held.stop(c), .Ok(())))),
@@ -1071,6 +1073,7 @@ test "an errand's call that sends to the errand is refused, and its stop lands a
 /// The errand's hook: how many calls it still kept.
 fn keptCount<C: Stdout>(ctx: C, last: [fn(C) => ()]): () {
     let _ = io.println(ctx, "kept ${last.length()}").ignore();
+    ()
 }
 
 /// An errand's whole life, through a context of its own.

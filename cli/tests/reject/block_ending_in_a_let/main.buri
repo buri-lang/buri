@@ -1,0 +1,14 @@
+// EXPECT: this block has no result expression
+from "node" import { NodeHost };
+
+fn total(): Int {
+  let value = {
+    let a = 1;
+    let b = a + 1;
+  };
+  value
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (total() == 2) { .Ok(()) } else { .Err("wrong") }
+}

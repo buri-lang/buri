@@ -448,6 +448,7 @@ export fn install(themes: [Theme]): Str {
     let ui = headless();
     let _ = ui.watch(fn(scope) => {
         let _ = theme.installDoc(theme.documentUnder(scope, themes));
+        ()
     });
     theme.variables()
 }
