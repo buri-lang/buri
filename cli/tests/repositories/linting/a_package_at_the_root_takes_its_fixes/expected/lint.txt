@@ -1,4 +1,4 @@
-warning: lib/words/spare.buri belongs to no library or binary, so nothing builds it [unused-source]
+error: lib/words/spare.buri belongs to no library or binary, so nothing builds it [unused-source]
  --> lib/words/BUILD.buri:1:1
   |
 1 | library {

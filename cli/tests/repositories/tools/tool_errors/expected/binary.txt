@@ -7,10 +7,14 @@ error: `//cmd/bin` is a binary, and a generator is a `tool` rule [generator-not-
   = the build calls a tool's `generate` itself, so a generator has no `main` and reads no standard input
   = fix: make it a `tool` rule under //tools/: move `main.buri` to `tool.buri`, export `generate`, and declare `generate {}`
 
+    For example:
+
       # tools/routes/BUILD.buri
       tool {
           generate {}
       }
+
+    For example:
 
       from "core/tool" import { Generated, GenerateRequest };
 

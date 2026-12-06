@@ -1,17 +1,3 @@
-error: "//lib/deploy/server.txtpb" names no file (lib/deploy/server.txtpb.buri) [unknown-module]
- --> lib/deploy/lib.buri:1:6
-  |
-1 | from "//lib/deploy/server.txtpb" export { Server, server };
-  |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
 error: `Server` has no field `name` [textproto-unknown-field]
  --> lib/deploy/server.txtpb:5:1
   |
@@ -19,6 +5,8 @@ error: `Server` has no field `name` [textproto-unknown-field]
   | ^^^^
   |
   = fix: write one of `label`, `ports`, `limits`, `tier`, `token`, `ratio`, `big`, `on`, `weight`, `history`, `region`, `zone`
+
+    For example:
 
       # proto-file: server.proto
       # proto-message: Server

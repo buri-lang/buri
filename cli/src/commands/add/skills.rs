@@ -38,7 +38,7 @@ pub struct Skill {
 const OFFICIAL: &str = "buri-";
 
 /// Where a skill lands under the directory the command was pointed at.
-const SKILLS_DIRECTORY: &str = ".agent/skills";
+const SKILLS_DIRECTORY: &str = ".agents/skills";
 
 pub const SKILLS: &[Skill] = &[
     Skill {

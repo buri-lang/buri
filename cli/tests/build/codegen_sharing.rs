@@ -43,7 +43,7 @@ fn program(items: &str, body: &str) -> String {
 fn repo(name: &str) -> Scratch {
     let scratch = Scratch::repo(name);
     let binary = format!(
-        "binary {{\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+        "binary {{\n  dependencies: [\"//lib/shared\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
         host_variant()
     );
     scratch.write(
@@ -206,7 +206,7 @@ fn closures_with_the_same_body_in_different_parents_stay_apart() {
     scratch.write(
         "cmd/c/BUILD.buri",
         &format!(
-            "binary {{\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+            "binary {{\n  sources: [\"one.buri\", \"two.buri\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
             host_variant()
         ),
     );
@@ -404,10 +404,12 @@ fn a_unit_only_a_different_program_stored_is_lowered_again() {
         return;
     }
     let scratch = Scratch::repo("codegen-sharing-mixed");
-    let binary = format!(
-        "binary {{\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
-        host_variant()
-    );
+    let binary = |dependencies: &str| {
+        format!(
+            "binary {{\n  dependencies: [{dependencies}]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+            host_variant()
+        )
+    };
     let library = "library {\n  visibility: [\"//visibility:public\"]\n}\n";
     scratch.write("lib/shared/BUILD.buri", library);
     scratch.write("lib/shared/lib.buri", SHARED);
@@ -418,12 +420,20 @@ fn a_unit_only_a_different_program_stored_is_lowered_again() {
     );
     let extra = "from \"//lib/extra\" import { mixed };\n";
     let both = "mixed(1, mixed(2, scaled(3, scaled(1, shifted(2, 5)))))";
-    for (package, imports, body, fan_out) in [
-        ("cmd/a", "", "scaled(3, scaled(1, shifted(2, 5)))", true),
-        ("cmd/b", extra, both, false),
-        ("cmd/c", extra, both, true),
+    let shared = "\"//lib/shared\"";
+    let with_extra = "\"//lib/shared\", \"//lib/extra\"";
+    for (package, dependencies, imports, body, fan_out) in [
+        (
+            "cmd/a",
+            shared,
+            "",
+            "scaled(3, scaled(1, shifted(2, 5)))",
+            true,
+        ),
+        ("cmd/b", with_extra, extra, both, false),
+        ("cmd/c", with_extra, extra, both, true),
     ] {
-        scratch.write(&format!("{package}/BUILD.buri"), &binary);
+        scratch.write(&format!("{package}/BUILD.buri"), &binary(dependencies));
         scratch.write(
             &format!("{package}/main.buri"),
             &fanning_program(imports, body, fan_out),
@@ -478,7 +488,7 @@ fn programs_built_together_that_drop_the_same_records_are_built_alike() {
     }
     let scratch = Scratch::repo("codegen-sharing-rows");
     let binary = format!(
-        "binary {{\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+        "binary {{\n  dependencies: [\"//lib/rows\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
         host_variant()
     );
     scratch.write(

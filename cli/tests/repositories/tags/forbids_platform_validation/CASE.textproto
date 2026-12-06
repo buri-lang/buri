@@ -11,7 +11,7 @@ doc: "forbids rejects an unknown backend or platform, a duplicate, and one the s
 
 run {
   args: ["build", "//lib/ok"]
-  exit: 2
+  exit: 1
   golden: "duplicate.txt"
   stream: ERR
 }
@@ -24,7 +24,7 @@ edit {
 
 run {
   args: ["build", "//lib/ok"]
-  exit: 2
+  exit: 1
   golden: "unknown.txt"
   stream: ERR
 }
@@ -37,7 +37,7 @@ edit {
 
 run {
   args: ["build", "//lib/ok"]
-  exit: 2
+  exit: 1
   golden: "unknown_platform.txt"
   stream: ERR
 }
@@ -50,14 +50,14 @@ edit {
 
 run {
   args: ["build", "//lib/ok"]
-  exit: 2
+  exit: 1
   golden: "contradiction.txt"
   stream: ERR
 }
 
 run {
   args: ["build", "//lib/ok", "--error-format=json"]
-  exit: 2
+  exit: 1
   golden: "contradiction.json"
   stream: ERR
 }

@@ -27,7 +27,7 @@ fn a_generated_repository_builds_and_tests() {
         "the ignore file lands with its dot"
     );
     assert!(
-        scratch.path(".agent/skills/buri-cli/SKILL.md").is_file(),
+        scratch.path(".agents/skills/buri-cli/SKILL.md").is_file(),
         "`buri init` installs the agent skills"
     );
 

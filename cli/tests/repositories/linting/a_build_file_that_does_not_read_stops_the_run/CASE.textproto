@@ -20,7 +20,7 @@ edit {
 
 run {
   args: ["lint", "//lib/money"]
-  exit: 2
+  exit: 1
   golden: "refused.txt"
 }
 

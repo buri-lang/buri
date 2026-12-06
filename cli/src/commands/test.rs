@@ -362,7 +362,7 @@ fn one_pass(
     let broken = session.report();
     if broken && !watching {
         return watch::Pass {
-            code: 2,
+            code: 1,
             inputs: watch::Watched::default(),
             output: out.take(),
             quiet: false,
@@ -389,7 +389,18 @@ fn one_pass(
     };
     if broken {
         return watch::Pass {
-            code: 2,
+            code: 1,
+            inputs,
+            output: out.take(),
+            quiet: false,
+        };
+    }
+    // A graph that does not describe the code tests nothing: a file no rule
+    // lists, a dependency named twice, a cycle.
+    let graph = crate::commands::lint::graph_errors(&session, &targets);
+    if session.print(&graph) {
+        return watch::Pass {
+            code: 1,
             inputs,
             output: out.take(),
             quiet: false,
@@ -628,7 +639,20 @@ fn one_pass(
     // Only a failure prints between the lines, so `failed == 0` is also
     // nothing printed.
     let quiet = !args.flags.explain && !hard_error && failed == 0 && passed > 0 && cached == passed;
-    let code = if hard_error || failed > 0 { 1 } else { 0 };
+    // A filter that keeps no test ran nothing, which is no pass.
+    let unmatched = args
+        .flags
+        .filter
+        .as_deref()
+        .filter(|_| passed + failed == 0 && uncompiled == 0 && unrun == 0);
+    if let Some(filter) = unmatched {
+        eprintln!("error: no test name contains `{filter}`, so nothing ran");
+    }
+    let code = if hard_error || failed > 0 || unmatched.is_some() {
+        1
+    } else {
+        0
+    };
     watch::Pass {
         code,
         inputs,
@@ -860,7 +884,18 @@ fn plan(
     // (TAGS.md, "Tags and tests").
     for p in &checked {
         let held = session.workspace.suite_output_platform(target, *p);
-        actions::check_policy(session, target, &held, &mut refused);
+        let asked = suite.backends.iter().find(|b| match b.value {
+            crate::build::buildfile::Backend::Native => p.is_native(),
+            crate::build::buildfile::Backend::Js => {
+                crate::build::buildfile::Backend::Js.platforms().contains(p)
+            }
+        });
+        match asked {
+            Some(backend) => {
+                actions::check_suite_policy(session, target, &held, backend, &mut refused);
+            }
+            None => actions::check_policy(session, target, &held, &mut refused),
+        }
     }
     if refused.has_errors() {
         return Plan {

@@ -48,11 +48,6 @@ macro_rules! l {
 /// Every `buri lint` finding, in the order the index lists them.
 pub const LINTS: &[LintDoc] = &[
     l!(
-        "circular-dependency",
-        "Two targets may not depend on each other",
-        &["build/build-files"]
-    ),
-    l!(
         "ctx-rebinding",
         "`ctx` names the context a function was handed"
     ),
@@ -63,11 +58,6 @@ pub const LINTS: &[LintDoc] = &[
     ),
     l!("deep-nesting", "Branches nest shallowly"),
     l!("duplicate-import", "A module is imported once"),
-    l!(
-        "duplicate-source",
-        "A source file is listed by one rule",
-        &["build/build-files"]
-    ),
     l!(
         "empty-test-suite",
         "A `test` block declares the sources it tests"
@@ -89,11 +79,6 @@ pub const LINTS: &[LintDoc] = &[
         "ignored-result",
         "Every `ignore` of a `Result` is reported",
         &["language/expressions"]
-    ),
-    l!(
-        "missing-dependency",
-        "A package lists every library it uses",
-        &["build/build-files"]
     ),
     l!(
         "no-comments",
@@ -119,22 +104,12 @@ pub const LINTS: &[LintDoc] = &[
     l!("unused-field", "Every field is read"),
     l!("unused-import", "Every import is used"),
     l!(
-        "unused-source",
-        "Every source file belongs to a rule",
-        &["build/build-files"]
-    ),
-    l!(
         "unused-type",
         "Every declared type is used",
         &["build/libraries"]
     ),
     l!("unused-variable", "Every `let` binding is read"),
     l!("unused-variant", "Every variant is constructed or matched"),
-    l!(
-        "redundant-dependency",
-        "Each dependency is listed once, and never the package itself",
-        &["build/build-files"]
-    ),
 ];
 
 /// The `lint { rules { … } }` field a code is written as in a `REPO.buri`: the

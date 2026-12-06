@@ -338,6 +338,15 @@ impl Store {
         self.read().by_path.contains_key(path)
     }
 
+    /// Whether a generator of `target` failed, so a module it would have
+    /// written may be missing for that reason alone.
+    pub fn failed(&self, target: TargetId) -> bool {
+        self.read()
+            .by_target
+            .get(&target)
+            .is_some_and(|(_, o)| !o.diagnostics.is_empty() || !o.findings.is_empty())
+    }
+
     fn record(&self, workspace: &Workspace, target: TargetId, key: String, outcome: Outcome) {
         let package = workspace.package(target.package);
         let mut inner = self.read();

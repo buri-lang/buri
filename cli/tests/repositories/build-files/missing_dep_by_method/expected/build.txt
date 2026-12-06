@@ -1,0 +1,8 @@
+error: cmd/app/main.buri uses //lib/money, which is not in dependencies [missing-dependency]
+  --> cmd/app/main.buri:17:33
+   |
+17 |         .println(ctx, "price: ${priceOf(3).format(ctx)}")
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a method resolves through its receiver's type rather than through scope, so no import names it
+   = fix: add "//lib/money" to dependencies in cmd/app/BUILD.buri — `buri gen //cmd/app` does this automatically

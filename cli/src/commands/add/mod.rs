@@ -30,7 +30,7 @@ pub const COMMAND: Command = Command {
 pub const SUBCOMMANDS: &[Subcommand] = &[Subcommand {
     name: "skills",
     args: "[directory]",
-    blurb: "write the agent skills for this toolchain into .agent/skills",
+    blurb: "write the agent skills for this toolchain into .agents/skills",
     run: skills::command_add_skills,
 }];
 

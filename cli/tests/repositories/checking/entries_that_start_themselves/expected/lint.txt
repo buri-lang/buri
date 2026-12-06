@@ -100,6 +100,8 @@ error: `maybe` is `Option<HostQuiet>`, which is not a production struct [host-fi
    = the CLI builds the host, so each field is a struct with no fields: one from `platform/host`, or one the platform declares
    = fix: use a struct from `platform/host`, or declare one with no fields in `platform.buri`; hand anything else to the entry as a parameter
 
+     For example:
+
        export struct CloudflareHost {
            export alloc: HostAllocator,
            export kv: HostKv,

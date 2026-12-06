@@ -37,7 +37,7 @@ edit {
 
 run {
   args: ["build", "//tools/b"]
-  exit: 2
+  exit: 1
   golden: "incomplete.txt"
 }
 
@@ -49,7 +49,7 @@ edit {
 
 run {
   args: ["build", "//tools/b"]
-  exit: 2
+  exit: 1
   golden: "unknown_language.txt"
 }
 
@@ -61,7 +61,7 @@ edit {
 
 run {
   args: ["build", "//tools/b"]
-  exit: 2
+  exit: 1
   golden: "twice.txt"
 }
 
@@ -73,7 +73,7 @@ edit {
 
 run {
   args: ["build", "//tools/b"]
-  exit: 2
+  exit: 1
   golden: "without_generate.txt"
 }
 
@@ -86,7 +86,7 @@ edit {
 
 run {
   args: ["build", "//tools/b"]
-  exit: 2
+  exit: 1
   golden: "proto.txt"
 }
 

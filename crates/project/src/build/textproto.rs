@@ -433,7 +433,7 @@ impl<'a> Parser<'a> {
                 self.err(
                     span,
                     format!("expected a value, found `{found}`"),
-                    "write a string, a number, a bare word, a `[list]`, or a `{{ block }}`",
+                    "write a string, a number, a bare word, a `[list]`, or a `{ block }`",
                 );
                 None
             }

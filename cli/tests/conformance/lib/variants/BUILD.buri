@@ -1,5 +1,6 @@
 library {
     sources: []
+    visibility: ["//visibility:public"]
 
     test {
         sources: ["test/variants.buri", "test/stdlib.buri"]

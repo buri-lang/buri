@@ -292,7 +292,7 @@ impl Linting {
             regenerable.note(session, *target, &diagnostics, before);
         }
         store.flush(session);
-        check_cycles(session, &mut diagnostics);
+        check_cycles(session, None, &mut diagnostics);
 
         keep_what_the_repository_runs(session, &mut diagnostics);
         promote(session, &mut diagnostics);
@@ -306,8 +306,9 @@ impl Linting {
 pub struct Regenerable(BTreeSet<PackageId>);
 
 impl Regenerable {
-    /// Every regenerable finding a target's pass adds is about the target's own
-    /// package: its sources, its build file, its imports.
+    /// A regenerable finding is about the package its file is in: a source's
+    /// import, or the build file itself. A dependency's import can surface in
+    /// a dependent's pass, so the file says whose it is.
     fn note(
         &mut self,
         session: &Session,
@@ -315,14 +316,17 @@ impl Regenerable {
         diagnostics: &Diagnostics,
         from: usize,
     ) {
-        let rules = &session.workspace.repo.lint.rules;
         let added = diagnostics.items.get(from..).unwrap_or_default();
         self.0.extend(
             added
                 .iter()
-                .filter_map(|d| d.code.as_deref())
-                .filter(|c| REGENERABLE.contains(c) && rules.enabled(c))
-                .map(|_| target.package),
+                .filter(|d| d.code.as_deref().is_some_and(|c| REGENERABLE.contains(&c)))
+                .map(|d| {
+                    session
+                        .workspace
+                        .package_of_file(session.map.name(d.span.file))
+                        .unwrap_or(target.package)
+                }),
         );
     }
 }
@@ -378,7 +382,7 @@ fn findings_in(session: &Session, target: TargetId, part: &Part<'_>) -> Diagnost
         &mut Spoken::default(),
         &mut diagnostics,
     );
-    check_cycles(session, &mut diagnostics);
+    check_cycles(session, None, &mut diagnostics);
 
     keep_what_the_repository_runs(session, &mut diagnostics);
     promote(session, &mut diagnostics);
@@ -757,12 +761,41 @@ fn one_target(
     crate::build::actions::check_visibility(session, target, diagnostics);
     crate::build::actions::check_tags(session, target, diagnostics);
     check_target_platforms(session, target, diagnostics);
-    check_dependencies(session, target, analysis, spoken, diagnostics);
+    check_hygiene(session, target, analysis, spoken, diagnostics);
     Marks {
         start,
         analysis_end,
         package_end,
     }
+}
+
+/// The build graph's own errors over `targets`: a file no rule lists or two
+/// rules list, a dependency named twice or naming its own package, and a cycle
+/// among the targets they reach. `buri build` and `buri test` stop on these
+/// before compiling anything; `buri lint` reports them with its findings.
+pub fn graph_errors(session: &Session, targets: &[TargetId]) -> Diagnostics {
+    let mut diagnostics = Diagnostics::new();
+    // A file only a check elsewhere reads looks unlisted until every
+    // generator has run, and a build runs only its own. One that failed may
+    // not have read all it would, such as the schema a broken input names.
+    let ws = &session.workspace;
+    let every_file = crate::build::generators::all_prepared(ws)
+        && !ws.targets().into_iter().any(|t| ws.generated.failed(t));
+    let packages: BTreeSet<PackageId> = targets.iter().map(|t| t.package).collect();
+    for package in packages {
+        let declared = declared_sources(session, package);
+        check_duplicate_sources(&declared, &mut diagnostics);
+        report_unlisted(session, package, &declared, every_file, &mut diagnostics);
+        check_listed_dependencies(session, package, &mut diagnostics);
+    }
+    let reached: BTreeSet<TargetId> = targets
+        .iter()
+        .flat_map(|t| session.workspace.shared_closure(*t).to_vec())
+        .chain(targets.iter().copied())
+        .collect();
+    check_cycles(session, Some(&reached), &mut diagnostics);
+    diagnostics.sort(&session.map);
+    diagnostics
 }
 
 /// The rules asked once per package rather than once per target.
@@ -1092,8 +1125,16 @@ fn check_listed_dependencies(session: &Session, package: PackageId, diagnostics:
 /// library and no binary, so nothing ever builds it.
 fn check_sources_declared(session: &Session, package: PackageId, diagnostics: &mut Diagnostics) {
     let declared = declared_sources(session, package);
-    for (i, (first_name, first_span)) in declared.iter().enumerate() {
-        for (name, span) in declared.iter().skip(i + 1) {
+    check_duplicate_sources(&declared, diagnostics);
+    report_unlisted(session, package, &declared, true, diagnostics);
+}
+
+/// `duplicate-source`: a file two rules list, at the second listing.
+/// Only a `.buri` is a source: two generators may read one input.
+fn check_duplicate_sources(declared: &[(String, Span)], diagnostics: &mut Diagnostics) {
+    let sources = declared.iter().filter(|(name, _)| name.ends_with(".buri"));
+    for (i, (first_name, first_span)) in sources.clone().enumerate() {
+        for (name, span) in sources.clone().skip(i + 1) {
             if first_name == name {
                 diagnostics.push(
                     Diagnostic::templated("duplicate-source", *span)
@@ -1103,7 +1144,6 @@ fn check_sources_declared(session: &Session, package: PackageId, diagnostics: &m
             }
         }
     }
-    report_unlisted(session, package, &declared, diagnostics);
 }
 
 /// Every file a rule of the package lists, with where it is listed.
@@ -1157,7 +1197,7 @@ fn unlisted_files(
     declared: &[(String, Span)],
 ) -> Vec<String> {
     let p = session.workspace.package(package);
-    let mut on_disk = unclaimed(declared, package_files(session, package));
+    let mut on_disk = unclaimed(p, declared, package_files(session, package));
     if on_disk.is_empty() {
         return on_disk;
     }
@@ -1176,14 +1216,28 @@ fn unlisted_files(
 
 /// The files of [`package_files`] no rule lists, before asking whether a
 /// check elsewhere reads one.
-fn unclaimed(declared: &[(String, Span)], mut on_disk: Vec<String>) -> Vec<String> {
-    // The entry points are named by the rule kind rather than listed.
+fn unclaimed(
+    p: &crate::build::workspace::Package,
+    declared: &[(String, Span)],
+    mut on_disk: Vec<String>,
+) -> Vec<String> {
+    // The entry points are named by the rule kind rather than listed, so one
+    // is claimed only where its rule is: a `main.buri` beside only a library
+    // is a file nothing builds. A `testing/` directory without its block is
+    // `undeclared-testing-surface`'s to report, whatever it holds.
+    let testing_block = p.build.library().is_some_and(|l| l.testing.is_some());
     let mut known: BTreeSet<String> = declared.iter().map(|(n, _)| n.clone()).collect();
-    known.insert("lib.buri".into());
-    known.insert("main.buri".into());
-    known.insert("testing/lib.buri".into());
-    known.insert("tool.buri".into());
-    on_disk.retain(|rel| !known.contains(rel));
+    for (name, here) in [
+        ("lib.buri", p.has_library()),
+        ("main.buri", p.has_binary()),
+        ("tool.buri", p.has_tool()),
+        ("testing/lib.buri", testing_block),
+    ] {
+        if here {
+            known.insert(name.into());
+        }
+    }
+    on_disk.retain(|rel| !known.contains(rel) && (testing_block || !rel.starts_with("testing/")));
     on_disk
 }
 
@@ -1251,9 +1305,13 @@ pub fn package_reads(session: &Session, package: PackageId) -> (u64, Vec<PathBuf
         hasher.write_u8(0);
     }
     let mut files = Vec::new();
-    if unclaimed(&declared_sources(session, package), on_disk)
-        .iter()
-        .any(|rel| !rel.ends_with(".buri"))
+    if unclaimed(
+        session.workspace.package(package),
+        &declared_sources(session, package),
+        on_disk,
+    )
+    .iter()
+    .any(|rel| !rel.ends_with(".buri"))
     {
         for target in session.workspace.targets() {
             files.extend(crate::build::generators::worked_out_from(
@@ -1283,15 +1341,20 @@ pub fn needs_every_generator(session: &Session, targets: &[TargetId]) -> bool {
     })
 }
 
-/// `unused-source` for each file [`unlisted_files`] names.
+/// `unused-source` for each file [`unlisted_files`] names, or only for each
+/// `.buri` one unless `every_file`.
 fn report_unlisted(
     session: &Session,
     package: PackageId,
     declared: &[(String, Span)],
+    every_file: bool,
     diagnostics: &mut Diagnostics,
 ) {
     let p = session.workspace.package(package);
     for rel in unlisted_files(session, package, declared) {
+        if !every_file && !rel.ends_with(".buri") {
+            continue;
+        }
         // Which field a file belongs in follows from what it is, and the fix
         // has to say which — the rule is the same rule ("everything is
         // declared"), so the code is the same code. Anything that is not a
@@ -1359,125 +1422,6 @@ fn collect_package_sources(
     }
 }
 
-/// Whether `own` may not reach `label`, a dependency label, at all: an app's
-/// package outside `own`'s app. That is `cross-app-dependency` or
-/// `shared-depends-on-app`, not a missing entry.
-fn crosses_apps(session: &Session, own: crate::build::workspace::PackageId, label: &str) -> bool {
-    use crate::build::workspace::app_of;
-    let path = label.trim_start_matches("//");
-    match (app_of(&session.workspace.package(own).path), app_of(path)) {
-        (_, None) => false,
-        (Some(a), Some(b)) => a != b,
-        (None, Some(_)) => true,
-    }
-}
-
-/// `missing-dependency`. Use is what requires a dep, and an import is not the only way
-/// to use: a method resolving into a library counts too.
-fn check_dependencies(
-    session: &Session,
-    target: TargetId,
-    analysis: &Part<'_>,
-    spoken: &Spoken,
-    diagnostics: &mut Diagnostics,
-) {
-    // The hygiene rules ask about the same modules this analysis already
-    // loaded, so they ride along rather than paying for a second one.
-    check_hygiene(session, target, analysis, spoken, diagnostics);
-
-    let declared: Vec<crate::build::buildfile::Spanned<String>> =
-        session.workspace.declared_deps(target).to_vec();
-    let own = target.package;
-    let how = how_to_declare(session, target);
-    // Use is what requires a dep, and an import is not the only way to use: a
-    // method resolves through its receiver's type rather than through scope,
-    // so a call that lands in another library counts even though no import
-    // names it (BUILD-FILES.md, "Dependencies").
-    let resolved: BTreeSet<String> = reached_by_resolution(session, analysis, own);
-    // What an import already complained about, so a library reached both ways
-    // is reported once, at the import, where there is something to point at.
-    let mut reported: BTreeSet<String> = BTreeSet::new();
-    for m in analysis.package_modules(own) {
-        for item in &m.ast.items {
-            let (path, span) = match item {
-                crate::parsing::tree::Item::Import(i) => (i.path.clone(), i.path_span),
-                crate::parsing::tree::Item::ReExport(r) => (r.path.clone(), r.path_span),
-                _ => continue,
-            };
-            let Some(wanted) = session.workspace.dependency_label(own, &path) else {
-                continue;
-            };
-            // The loader already refused an import into another app, and
-            // declaring it would not make it legal.
-            if crosses_apps(session, own, &wanted) {
-                continue;
-            }
-            if !declared.iter().any(|d| d.value == wanted)
-                && !in_test_deps(session, target, &wanted)
-            {
-                let importer = session.map.name(m.file).to_string();
-                reported.insert(wanted.clone());
-                diagnostics.push(
-                    Diagnostic::templated("missing-dependency", span)
-                        .with_bind("user", importer)
-                        .with_bind("reaches", "imports")
-                        .with_bind("dependency", wanted.as_str())
-                        .with_bind("how", how.as_str())
-                        .with_bind("build_file", session.workspace.file_in(own, "BUILD.buri")),
-                );
-            }
-        }
-    }
-
-    // A library reached only through method resolution. No import names it, so
-    // there is nothing in a source file to point at — the claim that is wrong
-    // is the one the build file makes, and that is where the span goes
-    // (BUILD-FILES.md, "Dependencies": "an import is not the only way to use").
-    let own_label = session.workspace.package(own).label();
-    for wanted in &resolved {
-        if declared.iter().any(|d| &d.value == wanted)
-            || in_test_deps(session, target, wanted)
-            || reported.contains(wanted)
-            || crosses_apps(session, own, wanted)
-        {
-            continue;
-        }
-        diagnostics.push(
-            Diagnostic::templated(
-                "missing-dependency",
-                Span::point(session.workspace.package(own).build_file_id, 0),
-            )
-            .with_bind("user", own_label.as_str())
-            .with_bind("reaches", "uses")
-            .with_bind("dependency", wanted.as_str())
-            .with_bind("how", how.as_str())
-            .with_bind("build_file", session.workspace.file_in(own, "BUILD.buri"))
-            // Only this site: no import names the library, so the page cannot
-            // carry the note — the other site would print it wrongly.
-            .with_note(
-                "a method resolves through its receiver's type rather than through scope, \
-                 so no import names it",
-            ),
-        );
-    }
-}
-
-/// Who adds a missing dependency. `buri gen` writes a library's and a
-/// binary's `dependencies` and leaves a tool's alone, so a fix that sent a
-/// tool's author to it would leave the file exactly as it found it.
-fn how_to_declare(session: &Session, target: TargetId) -> String {
-    if target.kind == RuleKind::Tool {
-        "`buri gen` leaves a tool's build file alone, so write the entry by hand".to_string()
-    } else {
-        let path = &session.workspace.package(target.package).path;
-        format!("`buri gen //{path}` does this automatically")
-    }
-}
-
-/// The hygiene and shape rules — `unused-import`, `ignored-result`,
-/// `test-missing-assertion` and the rest. Every one of them asks about a
-/// package's own code rather than about the build graph, so they share the
-/// analysis `check_dependencies` has already paid for.
 /// The modules this package owns, which is what separates "my code" from
 /// everything the analysis loaded to check it.
 ///
@@ -4701,44 +4645,6 @@ const FAILING_TESTING_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("platform/effect/testing/world", "TestNetwork", "faults"),
 ];
 
-/// Every library a package's own code reaches through a resolved call, which
-/// the tool can compute because resolution is a single lookup.
-pub(crate) fn reached_by_resolution(
-    session: &Session,
-    analysis: &Part<'_>,
-    own: PackageId,
-) -> BTreeSet<String> {
-    let mine = modules_of(analysis, own);
-    let mut out = BTreeSet::new();
-    for (_, body) in analysis.bodies_of(&mine) {
-        crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {
-            let called = match &e.kind {
-                typed::ExprKind::CallFn { func, .. } | typed::ExprKind::FnRef(func) => {
-                    Some(func.id)
-                }
-                _ => None,
-            };
-            let Some(f) = called else { return };
-            let callee = analysis.checked.tables.fn_info(f);
-            let m = analysis.loaded.module(callee.module);
-            let Some(package) = m.pkg else { return };
-            if package == own {
-                return;
-            }
-            out.insert(session.workspace.module_label(package, &m.path));
-        });
-    }
-    out
-}
-
-fn in_test_deps(session: &Session, target: TargetId, label: &str) -> bool {
-    let p = session.workspace.package(target.package);
-    let suite = p.test_suite(target.kind);
-    let testing = p.build.library().and_then(|l| l.testing.as_ref());
-    suite.is_some_and(|t| t.dependencies.iter().any(|d| d.value == label))
-        || testing.is_some_and(|t| t.dependencies.iter().any(|d| d.value == label))
-}
-
 /// `circular-dependency`: two packages that depend on each other.
 ///
 /// One diagnostic per cycle, not one per edge in it. A cycle has no first end,
@@ -4748,9 +4654,16 @@ fn in_test_deps(session: &Session, target: TargetId, label: &str) -> bool {
 /// and that set is the same set whichever edge of the cycle is walked first.
 /// So the set is what deduplicates, and the first edge to reach it is the one
 /// the diagnostic points at.
-fn check_cycles(session: &Session, diagnostics: &mut Diagnostics) {
+fn check_cycles(
+    session: &Session,
+    within: Option<&BTreeSet<TargetId>>,
+    diagnostics: &mut Diagnostics,
+) {
     let mut reported: BTreeSet<Vec<TargetId>> = BTreeSet::new();
     for t in session.workspace.targets() {
+        if within.is_some_and(|within| !within.contains(&t)) {
+            continue;
+        }
         for (dep, span) in session.workspace.dep_edges(t) {
             if dep == t {
                 continue;

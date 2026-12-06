@@ -42,7 +42,7 @@ edit {
 
 run {
   args: ["build", "//cmd/hello"]
-  exit: 2
+  exit: 1
   golden: "variant_required.txt"
 }
 
@@ -54,7 +54,7 @@ edit {
 
 run {
   args: ["build", "//cmd/hello"]
-  exit: 2
+  exit: 1
   golden: "no_such_platform_variant.txt"
 }
 
@@ -66,7 +66,7 @@ edit {
 
 run {
   args: ["build", "//cmd/hello"]
-  exit: 2
+  exit: 1
   golden: "no_such_entry.txt"
 }
 

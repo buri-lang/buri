@@ -19,7 +19,7 @@ edit {
 # Exit 2: a build file naming the wrong thing stops every command.
 run {
   args: ["build", "//lib/app"]
-  exit: 2
+  exit: 1
   golden: "binary.txt"
 }
 
@@ -31,7 +31,7 @@ edit {
 
 run {
   args: ["build", "//lib/app"]
-  exit: 2
+  exit: 1
   golden: "nothing.txt"
 }
 
@@ -50,7 +50,7 @@ edit {
 
 run {
   args: ["build", "//lib/app"]
-  exit: 2
+  exit: 1
   golden: "no_entry_point.txt"
 }
 

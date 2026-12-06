@@ -51,6 +51,6 @@ edit {
 # A `REPO.buri` that does not read stops every command before it starts.
 run {
   args: ["build", "//lib/editor"]
-  exit: 2
+  exit: 1
   golden: "refused.txt"
 }

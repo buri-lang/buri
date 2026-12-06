@@ -15,7 +15,7 @@
 //!   * **`.git/`, `target/` and `node_modules/` are not watched**, without an
 //!     ignore list, because they are not inputs anybody declared.
 //!
-//! One crawl exists, and only under `check_during_build`: `unused-source` reads
+//! One crawl exists: `unused-source` reads
 //! a package's directory, so each selected package's is listed every sweep
 //! with the lint's own enumeration, which skips dot-directories, `.buri/`
 //! among them (buri-lang/buri#285).
@@ -79,7 +79,7 @@ static SWEPT: crate::hold::Point = crate::hold::Point::new("sweep");
 ///     its dependencies' sources, as `actions::platform_inputs` enumerates;
 ///   * every `BUILD.buri` in the repository;
 ///   * the repository's `REPO.buri`;
-///   * under `check_during_build`, what `unused-source` reads ([`listings`]).
+///   * what `unused-source` reads ([`listings`]).
 ///
 /// The first three are exactly the inputs the keys are computed from, so a change
 /// that does not move a key does not exist as far as the loop is concerned. The
@@ -148,14 +148,11 @@ pub fn inputs(session: &Session, targets: &[TargetId]) -> Watched {
     }
 }
 
-/// What `check_during_build`'s `unused-source` reads beyond the keys: each
+/// What `unused-source` reads beyond the keys: each
 /// selected package's directory, listed rather than stated, and, while one of
 /// them holds a file a check elsewhere may read, every file each generator rule
 /// is worked out from (buri-lang/buri#285).
 fn listings(session: &Session, targets: &[TargetId], out: &mut BTreeSet<PathBuf>) -> Vec<Listing> {
-    if !session.workspace.repo.lint.check_during_build {
-        return Vec::new();
-    }
     let packages: BTreeSet<_> = targets.iter().map(|t| t.package).collect();
     // The same every-generator set for whichever package needs it, so it is
     // worked out once.

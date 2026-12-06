@@ -51,13 +51,13 @@ pub fn command_query(args: &arguments::Args) -> i32 {
             .find(|t| t.package == id)
     };
 
-    // Five of the six queries take one label and refuse an unknown one
-    // identically, so the refusal is written once. `path` is the exception: it
-    // takes two, and says so rather than naming one of them.
+    // Every query refuses an unknown label the way every other command does.
     let operand = |label: &str| -> Option<TargetId> {
         let found = lookup(label);
         if found.is_none() {
-            eprintln!("error: no target `{label}`");
+            let path = label.trim_start_matches("//");
+            let why = crate::build::session::no_target(&session.root, label, path);
+            eprintln!("error: {why}");
         }
         found
     };
@@ -87,8 +87,7 @@ pub fn command_query(args: &arguments::Args) -> i32 {
                 eprintln!("error: `path` takes two targets");
                 return 2;
             };
-            let (Some(from), Some(to)) = (lookup(from_label), lookup(to_label)) else {
-                eprintln!("error: no such target");
+            let (Some(from), Some(to)) = (operand(from_label), operand(to_label)) else {
                 return 2;
             };
             match session.workspace.dep_path(from, to) {
@@ -114,7 +113,8 @@ pub fn command_query(args: &arguments::Args) -> i32 {
         "tags" => {
             let Some(t) = operand(first) else { return 2 };
             for (tag, by) in session.workspace.closure_tags(t) {
-                println!("{tag}  ({})", session.workspace.label(by));
+                let labels: Vec<String> = by.iter().map(|m| session.workspace.label(*m)).collect();
+                println!("{tag}  ({})", labels.join(", "));
             }
         }
         "platforms" => {

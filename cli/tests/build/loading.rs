@@ -19,7 +19,7 @@ fn app(extra: &str) -> Scratch {
     );
     scratch.write(
         "app/BUILD.buri",
-        "binary {\n    dependencies: [\"//lib/shared\"]\n    outputs: [{ platform: \"node\" }]\n}\n",
+        "binary {\n    sources: [\"a.buri\", \"b.buri\"]\n    dependencies: [\"//lib/shared\"]\n    outputs: [{ platform: \"node\" }]\n}\n",
     );
     for name in ["a", "b"] {
         scratch.write(
@@ -93,7 +93,15 @@ fn a_module_imported_from_many_places_and_spellings_is_one_module() {
 /// A module's imports are read side by side, so these eight are.
 fn wide(module: impl Fn(usize) -> Vec<u8>) -> Scratch {
     let scratch = Scratch::repo("loading-wide");
-    scratch.write("wide/BUILD.buri", JS_BINARY);
+    let sources: Vec<String> = (0..8).map(|i| format!("\"m{i}.buri\"")).collect();
+    scratch.write(
+        "wide/BUILD.buri",
+        &JS_BINARY.replacen(
+            "binary {",
+            &format!("binary {{\n  sources: [{}]", sources.join(", ")),
+            1,
+        ),
+    );
     let mut imports = String::new();
     let mut calls = Vec::new();
     for i in 0..8 {
@@ -158,7 +166,14 @@ fn modules_read_side_by_side_load_as_they_would_one_at_a_time() {
 /// `m1.buri` to `m3.buri`.
 fn large_then_small(small: impl Fn(usize) -> String) -> Scratch {
     let scratch = Scratch::repo("loading-lits");
-    scratch.write("lits/BUILD.buri", JS_BINARY);
+    scratch.write(
+        "lits/BUILD.buri",
+        &JS_BINARY.replacen(
+            "binary {",
+            "binary {\n  sources: [\"m0.buri\", \"m1.buri\", \"m2.buri\", \"m3.buri\"]",
+            1,
+        ),
+    );
     let mut large = String::new();
     for j in 0..3000 {
         large.push_str(&format!(
@@ -225,7 +240,10 @@ fn files_read_after_a_large_one_keep_their_own_text_and_literals() {
 /// `words.buri`, a file read from disk, and `io.println` from the library.
 fn names(call: &str, print: &str) -> Scratch {
     let scratch = Scratch::repo("loading-names");
-    scratch.write("names/BUILD.buri", JS_BINARY);
+    scratch.write(
+        "names/BUILD.buri",
+        &JS_BINARY.replacen("binary {", "binary {\n  sources: [\"words.buri\"]", 1),
+    );
     scratch.write(
         "names/words.buri",
         "export fn shout(word: Str): Str {\n    word\n}\n",

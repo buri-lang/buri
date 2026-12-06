@@ -22,7 +22,7 @@ wrote libs/greeting/greeting.buri
 wrote libs/greeting/test/greeting.buri
 wrote apps/hello/BUILD.buri
 wrote apps/hello/main.buri
-wrote .agent/skills/buri-language/SKILL.md
+wrote .agents/skills/buri-language/SKILL.md
 ```
 
 ## What it generates
@@ -88,5 +88,5 @@ ignores everything the build writes is left untouched:
 kept .gitignore
 ```
 
-The only other shared namespace is `.agent/skills/buri-*`, which follows
+The only other shared namespace is `.agents/skills/buri-*`, which follows
 `add skills`'s rules.

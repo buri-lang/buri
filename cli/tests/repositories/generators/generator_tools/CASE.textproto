@@ -21,7 +21,7 @@ edit {
 # than code that does not compile (CLI.md).
 run {
   args: ["build", "//lib/wire"]
-  exit: 2
+  exit: 1
   golden: "no_tool.txt"
 }
 
@@ -35,7 +35,7 @@ edit {
 
 run {
   args: ["build", "//lib/wire"]
-  exit: 2
+  exit: 1
   golden: "not_shipped.txt"
 }
 
@@ -49,7 +49,7 @@ edit {
 
 run {
   args: ["build", "//lib/wire"]
-  exit: 2
+  exit: 1
   golden: "not_a_tool.txt"
 }
 

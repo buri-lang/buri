@@ -16,19 +16,19 @@ doc: "a misspelled rule in REPO.buri's rules block: build-unknown-field with the
 
 run {
   args: ["build", "//lib/money", "--verbose"]
-  exit: 2
+  exit: 1
   golden: "build.txt"
 }
 
 run {
   args: ["test", "//lib/money"]
-  exit: 2
+  exit: 1
   golden: "test.txt"
 }
 
 run {
   args: ["lint", "//lib/money"]
-  exit: 2
+  exit: 1
   golden: "lint.txt"
 }
 

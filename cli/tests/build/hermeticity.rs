@@ -459,7 +459,7 @@ fn concurrent_native_builds_each_link_from_the_cache_and_run() {
     scratch.write(
         "cmd/c/BUILD.buri",
         &format!(
-            "binary {{\n  outputs: [{{ platform: \"native\", variant: \"{host}-{arch}\" }}]\n}}\n"
+            "binary {{\n  sources: [\"helper.buri\"]\n  outputs: [{{ platform: \"native\", variant: \"{host}-{arch}\" }}]\n}}\n"
         ),
     );
     scratch.write("cmd/c/helper.buri", "export fn answer(): Int { 6 * 7 }\n");
@@ -540,8 +540,13 @@ fn two_checkouts_link_a_program_of_many_libraries_into_identical_bytes() {
     let write = |scratch: &Scratch| {
         let mut imports = String::new();
         let mut sum = String::from("0");
+        let mut dependencies = String::new();
         for i in 0..n {
-            scratch.write(&format!("lib/l{i}/BUILD.buri"), "library {}\n");
+            dependencies.push_str(&format!("\"//lib/l{i}\", "));
+            scratch.write(
+                &format!("lib/l{i}/BUILD.buri"),
+                "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+            );
             scratch.write(
                 &format!("lib/l{i}/lib.buri"),
                 &format!("export fn part{i}(x: Int): Int {{\n  x * {i} + {i}\n}}\n"),
@@ -552,7 +557,7 @@ fn two_checkouts_link_a_program_of_many_libraries_into_identical_bytes() {
         scratch.write(
             "cmd/c/BUILD.buri",
             &format!(
-                "binary {{\n  outputs: [{{ platform: \"native\", variant: \"{host}-{arch}\" }}]\n}}\n"
+                "binary {{\n  dependencies: [{dependencies}]\n  outputs: [{{ platform: \"native\", variant: \"{host}-{arch}\" }}]\n}}\n"
             ),
         );
         scratch.write(

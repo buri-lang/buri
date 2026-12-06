@@ -1,17 +1,3 @@
-error: "//lib/routes/table" names no file (lib/routes/table.buri) [unknown-module]
- --> lib/routes/lib.buri:1:6
-  |
-1 | from "//lib/routes/table" export { shown, table };
-  |      ^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
 error: `port` is of type `int32`, and this is not a whole number [textproto-invalid-value]
  --> lib/routes/routes.txtpb:8:11
   |
@@ -19,6 +5,8 @@ error: `port` is of type `int32`, and this is not a whole number [textproto-inva
   |           ^^^^^^
   |
   = fix: write a whole number
+
+    For example:
 
       # proto-file: server.proto
       # proto-message: Server

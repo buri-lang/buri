@@ -7,6 +7,8 @@ error: this file has no `"$schema"` [json-missing-schema]
   = a JSON file a build reads is checked against its schema before any generator reads it
   = fix: add `"$schema": "<schema path>"` as its first key: a path relative to this file, or a `//` path
 
+    For example:
+
       {
           "$schema": "regions.schema.json",
           "regions": ["eu-west", "us-east"]

@@ -110,10 +110,11 @@ fn the_cache_cannot_serve_a_stale_answer() {
     eprintln!("cache: invalidates on edit, hits on revert, never stale");
 }
 
-/// A file no rule lists is still a module its own package can import, and
-/// editing it must not leave the artifact built from its old bytes.
+/// An import of a file no rule lists is refused with `unused-source` on every
+/// run, edited or not, and once the rule lists it the build answers from its
+/// current bytes.
 #[test]
-fn an_import_no_rule_lists_cannot_serve_a_stale_answer() {
+fn an_import_no_rule_lists_is_refused_every_run() {
     let scratch = Scratch::repo("cache-unlisted");
     let main = program(0).replace("fn answer(): Int { 0 }", "").replace(
         "from \"core/io\"",
@@ -122,23 +123,34 @@ fn an_import_no_rule_lists_cannot_serve_a_stale_answer() {
     scratch.binary_package("cmd/c", &main);
     scratch.write("cmd/c/helper.buri", "export fn answer(): Int { 1 }\n");
 
-    scratch.run(&["build", "//cmd/c"]).ok();
-    assert_eq!(scratch.exec_js("cmd/c").stdout, "answer=1\n");
-    scratch.run(&["build", "//cmd/c"]).says("cached");
+    for n in [1, 1, 2] {
+        scratch.write(
+            "cmd/c/helper.buri",
+            &format!("export fn answer(): Int {{ {n} }}\n"),
+        );
+        scratch
+            .run(&["build", "//cmd/c"])
+            .exits(1)
+            .says("[unused-source]")
+            .silent_about("cached");
+    }
 
-    scratch.write("cmd/c/helper.buri", "export fn answer(): Int { 2 }\n");
+    let build = std::fs::read_to_string(scratch.path("cmd/c/BUILD.buri")).unwrap();
+    scratch.write(
+        "cmd/c/BUILD.buri",
+        &build.replacen("binary {", "binary {\n  sources: [\"helper.buri\"]", 1),
+    );
     scratch.run(&["build", "//cmd/c"]).ok();
     assert_eq!(
         scratch.exec_js("cmd/c").stdout,
         "answer=2\n",
         "the cache served a stale artifact"
     );
-    scratch.run(&["build", "//cmd/c"]).says("cached");
 }
 
 /// The same, for a native output, whose record is read before the front end.
 #[test]
-fn a_native_import_no_rule_lists_cannot_serve_a_stale_answer() {
+fn a_native_import_no_rule_lists_is_refused_every_run() {
     let host = if cfg!(target_os = "macos") {
         "macos"
     } else {
@@ -174,21 +186,33 @@ fn a_native_import_no_rule_lists_cannot_serve_a_stale_answer() {
         String::from_utf8_lossy(&out.stdout).to_string()
     };
 
-    scratch.run(&["build", "//cmd/c"]).ok();
-    assert_eq!(answer(), "answer=1\n");
-    scratch.run(&["build", "//cmd/c"]).says("cached");
+    for n in [1, 1, 2] {
+        scratch.write(
+            "cmd/c/helper.buri",
+            &format!("export fn answer(): Int {{ {n} }}\n"),
+        );
+        scratch
+            .run(&["build", "//cmd/c"])
+            .exits(1)
+            .says("[unused-source]")
+            .silent_about("cached");
+    }
 
-    scratch.write("cmd/c/helper.buri", "export fn answer(): Int { 2 }\n");
+    scratch.write(
+        "cmd/c/BUILD.buri",
+        &format!(
+            "binary {{\n  sources: [\"helper.buri\"]\n  outputs: [{{ platform: \"native\", variant: \"{host}-{arch}\" }}]\n}}\n"
+        ),
+    );
     scratch.run(&["build", "//cmd/c"]).ok();
     assert_eq!(answer(), "answer=2\n", "the cache served a stale artifact");
 }
 
-/// A suite's verdict and its recorded build are keyed before anything loads,
-/// so a module no rule lists that the suite reaches has to be checked too.
-/// Each step's answer comes from a different record: a cached pass, a fresh
-/// failure, a recorded build run again, and a cached pass again.
+/// A suite reaching a module no rule lists is refused with `unused-source` on
+/// every run, whatever the module says: no verdict is recorded for it to serve
+/// stale.
 #[test]
-fn a_suite_reaching_a_module_no_rule_lists_cannot_serve_a_stale_verdict() {
+fn a_suite_reaching_a_module_no_rule_lists_is_refused_every_run() {
     let scratch = Scratch::repo("suite-unlisted");
     scratch.write(
         "lib/a/BUILD.buri",
@@ -209,24 +233,21 @@ fn a_suite_reaching_a_module_no_rule_lists_cannot_serve_a_stale_verdict() {
             &format!("export fn one(): Int {{ {n} }}\n"),
         )
     };
-    helper(2);
-    let run = scratch.run(&["test", "//lib/a"]);
-    if run.stderr.contains("native-run-not-available") {
-        return;
+    for n in [2, 1, 1, 2] {
+        helper(n);
+        scratch
+            .run(&["test", "//lib/a"])
+            .exits(1)
+            .says("[unused-source]")
+            .silent_about("cached");
     }
-    run.exits(1);
-    helper(1);
-    scratch.run(&["test", "//lib/a"]).ok();
-    scratch.run(&["test", "//lib/a"]).ok().says("cached");
-    helper(2);
-    scratch.run(&["test", "//lib/a"]).exits(1);
 }
 
-/// A suite that imports a library it doesn't declare compiles, since
-/// `missing-dependency` is a lint, and its key doesn't hold that library's
-/// sources. Editing them must still reach its verdict and its recorded build.
+/// A suite that imports a library it doesn't declare is refused with
+/// `missing-dependency` on every run, whatever that library says: no verdict
+/// is recorded for it to serve stale.
 #[test]
-fn a_suite_reaching_a_library_it_does_not_declare_cannot_serve_a_stale_verdict() {
+fn a_suite_reaching_a_library_it_does_not_declare_is_refused_every_run() {
     let scratch = Scratch::repo("suite-undeclared");
     scratch.write(
         "lib/b/BUILD.buri",
@@ -248,17 +269,14 @@ fn a_suite_reaching_a_library_it_does_not_declare_cannot_serve_a_stale_verdict()
             &format!("export fn one(): Int {{ {n} }}\n"),
         )
     };
-    library(2);
-    let run = scratch.run(&["test", "//lib/a"]);
-    if run.stderr.contains("native-run-not-available") {
-        return;
+    for n in [2, 1, 1, 2] {
+        library(n);
+        scratch
+            .run(&["test", "//lib/a"])
+            .exits(1)
+            .says("lib/a/test/a.buri imports //lib/b, which is not in dependencies [missing-dependency]")
+            .silent_about("cached");
     }
-    run.exits(1);
-    library(1);
-    scratch.run(&["test", "//lib/a"]).ok();
-    scratch.run(&["test", "//lib/a"]).ok().says("cached");
-    library(2);
-    scratch.run(&["test", "//lib/a"]).exits(1);
 }
 
 /// A tool's program is keyed on its rule's sources, and a module in its
@@ -280,8 +298,8 @@ fn a_tool_reaching_a_module_no_rule_lists_is_built_again() {
 }
 
 /// `buri build` of a library checks it, and a check that passed may be
-/// remembered. An edit to its sources, to a dependency's, or to a module no
-/// rule lists must still be checked.
+/// remembered. An edit to its entry point, to another of its sources, or to a
+/// dependency's must still be checked.
 #[test]
 fn a_remembered_library_check_cannot_hide_an_error() {
     let scratch = Scratch::repo("library-check");
@@ -290,7 +308,9 @@ fn a_remembered_library_check_cannot_hide_an_error() {
     scratch.write("lib/a/lib.buri", "export fn f(x: Int): Int { x }\n");
     scratch.write(
         "lib/b/BUILD.buri",
-        &format!("library {{\n  dependencies: [\"//lib/a\"]\n{public}}}\n"),
+        &format!(
+            "library {{\n  sources: [\"hidden.buri\"]\n  dependencies: [\"//lib/a\"]\n{public}}}\n"
+        ),
     );
     scratch.write(
         "lib/b/lib.buri",
@@ -306,7 +326,7 @@ fn a_remembered_library_check_cannot_hide_an_error() {
     scratch.write("lib/a/lib.buri", "export fn f(x: Int): Int { x }\n");
     scratch.run(&["build", "//lib/b"]).ok();
 
-    // A module no rule lists stops type-checking.
+    // Another of its sources stops type-checking.
     scratch.write("lib/b/hidden.buri", "export fn h(): Int { \"two\" }\n");
     scratch.run(&["build", "//lib/b"]).exits(1);
     scratch.run(&["build", "//lib/b"]).exits(1);

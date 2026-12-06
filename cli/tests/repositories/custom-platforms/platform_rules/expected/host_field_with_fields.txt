@@ -7,6 +7,8 @@ error: `dice` is `HostDice`, which is not a production struct [host-field-not-pr
   = the CLI builds the host, so each field is a struct with no fields: one from `platform/host`, or one the platform declares
   = fix: drop `HostDice`'s fields: the CLI builds the host, and has nothing to fill them with
 
+    For example:
+
       export struct CloudflareHost {
           export alloc: HostAllocator,
           export kv: HostKv,

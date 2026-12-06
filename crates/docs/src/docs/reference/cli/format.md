@@ -18,8 +18,9 @@ A **path** is a file or directory, and formats everything under it, markdown
 included. A **label** names packages, and formats the sources their rules
 declare plus their `BUILD.buri`, as it does for `buri gen` and `buri lint`.
 
-Both are repository-absolute and can be mixed in one invocation. A path that
-isn't there, or a label that names no package, exits `2`.
+A path is read from the directory you run in, like any shell path. A label is
+read from the repository root. Both can be mixed in one invocation. A path that
+isn't in the repository, or a label that names no package, exits `2`.
 
 Formatting is a fixed point: a second run changes nothing. That's what lets
 `buri gen` and `buri format` write the same file without fighting.

@@ -60,7 +60,7 @@ moment it lands:
 | `libs/greeting/test/` | Its test suite, importing the library by label the way a dependent does |
 | `apps/hello/` | A binary that depends on the library, with `main` and its context |
 | `.gitignore` | What the build writes |
-| `.agent/skills/` | The agent skills, one directory per skill |
+| `.agents/skills/` | The agent skills, one directory per skill |
 
 Run `init` rather than copying files out of a page: those skills are the
 release's own account of the toolchain, and each is a page here too, starting
@@ -85,7 +85,7 @@ buri add skills                            # here
 buri add skills ~/src/some-other-repository
 ```
 
-`buri add skills` writes the same skills into `.agent/skills/` and touches
+`buri add skills` writes the same skills into `.agents/skills/` and touches
 nothing else. The skills are compiled into the binary, so it works in any
 directory, Buri repository or not.
 

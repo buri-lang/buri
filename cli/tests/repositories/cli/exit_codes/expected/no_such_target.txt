@@ -1,1 +1,2 @@
-error: no target in `//cmd/nope`
+error: no target `//cmd/nope`
+  = there is no directory cmd/nope

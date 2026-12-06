@@ -1,24 +1,25 @@
 library {
-    sources: ["shapes.buri", "conditions.buri"]
+    sources: ["conditions.buri", "shapes.buri"]
 
     test {
         sources: [
-            "test/traits.buri",
-            "test/generics.buri",
-            "test/effects.buri",
-            "test/evaluation.buri",
-            "test/variance.buri",
-            "test/elision.buri",
-            "test/lambdas.buri",
             "test/anonymous.buri",
+            "test/conditions.buri",
+            "test/effects.buri",
+            "test/elision.buri",
+            "test/evaluation.buri",
+            "test/generics.buri",
+            "test/handed_on.buri",
             "test/host_testing.buri",
             "test/http.buri",
+            "test/lambdas.buri",
             "test/namespaces.buri",
-            "test/conditions.buri",
             "test/reachability.buri",
+            "test/traits.buri",
             "test/values.buri",
-            "test/handed_on.buri",
+            "test/variance.buri",
         ]
+        dependencies: ["//lib/variants"]
 
         # The reference run, on the reference backend: `native::conformance`
         # drives these same files through the stencil backend

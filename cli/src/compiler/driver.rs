@@ -268,11 +268,80 @@ fn check_on(
     .checking(bodies)
     .restylable(restylable)
     .run();
+    if let Some(ws) = ws {
+        undeclared_uses(ws, &loaded, &checked, &mut diagnostics);
+    }
     diagnostics.sort(map);
     Analysis {
         loaded,
         checked,
         diagnostics,
+    }
+}
+
+/// `missing-dependency` for a library no import names: a method resolves
+/// through its receiver's type rather than through scope, so a call can land
+/// in a library its rule never declared. Once per rule and library, at the
+/// first call; a library the rule imports is the import's to report.
+fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut Diagnostics) {
+    use crate::compiler::semantics::typed;
+    use std::collections::BTreeSet;
+    let target_of = |m: &ModuleData| {
+        let pkg = m.pkg?;
+        ws.target(pkg, ws.rule_of_module(pkg, &m.path)?)
+    };
+    let mut spoken: BTreeSet<(TargetId, String)> = BTreeSet::new();
+    for m in loaded.modules.iter() {
+        let Some(target) = target_of(m) else { continue };
+        for item in &m.ast.items {
+            let path = match item {
+                crate::parsing::tree::Item::Import(i) => &i.path,
+                crate::parsing::tree::Item::ReExport(r) => &r.path,
+                _ => continue,
+            };
+            if let Some(label) = ws.dependency_label(target.package, path) {
+                spoken.insert((target, label));
+            }
+        }
+    }
+    let mut bodies: Vec<_> = checked
+        .bodies
+        .iter()
+        .filter_map(|(f, body)| {
+            let m = loaded.module(checked.tables.fn_info(f).module);
+            Some((target_of(m)?, f, m, body))
+        })
+        .collect();
+    bodies.sort_by_key(|(_, f, _, _)| *f);
+    for (target, _, m, body) in bodies {
+        typed::walk(&body.expr, &mut |e| {
+            let (typed::ExprKind::CallFn { func, .. } | typed::ExprKind::FnRef(func)) = &e.kind
+            else {
+                return;
+            };
+            let callee = loaded.module(checked.tables.fn_info(func.id).module);
+            let Some(label) = callee
+                .pkg
+                .filter(|p| *p != target.package)
+                .and_then(|_| ws.dependency_label(target.package, &callee.path))
+            else {
+                return;
+            };
+            if ws.declares(target, &label)
+                || ws.crosses_apps(target.package, &label)
+                || !spoken.insert((target, label.clone()))
+            {
+                return;
+            }
+            let user = m.path.strip_prefix("//").unwrap_or(&m.path);
+            out.push(
+                ws.missing_dependency(target, e.span, user, "uses", &label)
+                    .with_note(
+                        "a method resolves through its receiver's type rather than through \
+                         scope, so no import names it",
+                    ),
+            );
+        });
     }
 }
 

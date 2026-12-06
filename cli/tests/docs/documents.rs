@@ -1855,10 +1855,9 @@ pub fn copy_tree(from: &Path, to: &Path) {
 /// checks that each page describes a real error, and this checks the other
 /// direction: that no error goes undescribed.
 ///
-/// Two catalogues, because there are two kinds of diagnostic. A compile error
-/// can be provoked by one program, so it earns a page with that program on it.
-/// A build-graph finding cannot — `circular-dependency` needs two packages — so it is a
-/// page under `reference/lints/` instead, registered in `documentation/lints.rs`.
+/// Two catalogues, because there are two kinds of diagnostic: an error, under
+/// `reference/errors/` and registered in `documentation/errors.rs`, and a lint
+/// finding, under `reference/lints/` and registered in `documentation/lints.rs`.
 ///
 /// There is no third place. A prose table used to be allowed to stand in for a
 /// page, and the CLI reference carried one; the catalogue now lives only in the

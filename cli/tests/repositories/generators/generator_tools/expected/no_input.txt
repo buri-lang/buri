@@ -6,17 +6,3 @@ error: gone.proto does not exist [unknown-source]
   |
   = every source is declared one path at a time; there are no globs
   = fix: create the file, or remove it from `generators`
-error: "//lib/wire/point.proto" names a schema, and no `generators` entry in //lib/wire hands it to a tool [unknown-module]
- --> lib/wire/lib.buri:1:6
-  |
-1 | from "//lib/wire/point.proto" export { defaultPoint, Point };
-  |      ^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-

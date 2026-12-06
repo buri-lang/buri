@@ -7,6 +7,7 @@ library {
             "test/payloads.buri",
             "test/scoped.buri",
         ]
+        dependencies: ["//lib/variants"]
 
         # The reference run, on the reference backend: `native::conformance`
         # drives these same files through the stencil backend

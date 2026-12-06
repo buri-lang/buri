@@ -18,5 +18,7 @@ error: `go` fills `//platform/ghost`'s entry `go`, which its `platform.buri` doe
           }
       }
 
+    For example:
+
       export fn go(host: GhostHost, name: Str): Str;
 

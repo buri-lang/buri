@@ -23,6 +23,8 @@ error: `radius` and `sides` both use field number 3 [proto-duplicate-field]
    = a number is what names a field on the wire, and a name what names it in JSON, so a second use would read as the first field
    = fix: give each field of a message its own number
 
+     For example:
+
        message Order {
          reserved 3, 10 to 19;
          reserved legacy_total;

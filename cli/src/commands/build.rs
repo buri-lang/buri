@@ -39,6 +39,13 @@ pub fn command_build(args: &arguments::Args) -> i32 {
         Ok(both) => both,
         Err(c) => return c as i32,
     };
+    // A graph that does not describe the code builds nothing: a file no rule
+    // lists, a dependency named twice, a cycle.
+    let graph = crate::commands::lint::graph_errors(&session, &targets);
+    if session.print(&graph) {
+        return 1;
+    }
+
     // `--explain` writes from every thread, so it has no block under it.
     let reporter = (!args.flags.explain).then(|| {
         let color = args
@@ -982,7 +989,7 @@ fn round_session(
 ) -> Result<(session::Session, crate::build::workspace::TargetId), i32> {
     let mut session = open_or_exit(flags).map_err(i32::from)?;
     if session.report() {
-        return Err(2);
+        return Err(1);
     }
     let Some(target) = session
         .workspace

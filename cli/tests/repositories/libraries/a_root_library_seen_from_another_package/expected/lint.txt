@@ -22,7 +22,7 @@ error: //shape.buri is internal to // [internal-import]
   |
   = only names re-exported by lib.buri are available
   = fix: import the library instead: from "//lib.buri" import { ... }
-warning: lib.buri imports //lib/money, which is not in dependencies [missing-dependency]
+error: lib.buri imports //lib/money, which is not in dependencies [missing-dependency]
  --> lib.buri:1:6
   |
 1 | from "//lib/money" import { cents };

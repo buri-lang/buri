@@ -13,6 +13,7 @@ library {
             "test/short_circuit.buri",
             "test/updates.buri",
         ]
+        dependencies: ["//lib/variants"]
 
         # The reference run, on the reference backend: `native::conformance`
         # drives these same files through the stencil backend

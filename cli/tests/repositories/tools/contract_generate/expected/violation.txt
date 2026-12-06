@@ -1,17 +1,3 @@
-error: "//lib/orders/tables" names no file (lib/orders/tables.buri) [unknown-module]
- --> lib/orders/lib.buri:1:6
-  |
-1 | from "//lib/orders/tables" export { shown, sql };
-  |      ^^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
 error: `"bool"` is not one of the values `enum` allows: `"int"`, `"text"` [json-schema-violation]
  --> lib/orders/schema.json:6:41
   |

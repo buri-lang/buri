@@ -3066,6 +3066,11 @@ pub fn begin_round() {
     ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The round [`begin_round`] last started.
+pub fn round() -> u64 {
+    ROUND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Flights {
     fn landed_map() -> std::sync::MutexGuard<'static, LandedMap> {
         static LANDED: std::sync::OnceLock<std::sync::Mutex<LandedMap>> =
@@ -4578,6 +4583,27 @@ pub fn check_policy(
     check_platform(session, target, platform, diagnostics);
 }
 
+/// [`check_policy`] for a test suite's run on `backend`: a platform the target
+/// does not admit is reported on the suite's `backends` entry, which is what
+/// asked for it.
+pub fn check_suite_policy(
+    session: &Session,
+    target: TargetId,
+    platform: &OutputPlatform,
+    backend: &crate::build::buildfile::Spanned<crate::build::buildfile::Backend>,
+    diagnostics: &mut Diagnostics,
+) {
+    check_visibility(session, target, diagnostics);
+    check_platform_visibility(session, platform, diagnostics);
+    check_tags_of(
+        session,
+        target,
+        &session.workspace.policy_members(target, platform),
+        diagnostics,
+    );
+    platform_violation(session, target, platform, Some(backend), diagnostics);
+}
+
 /// A repository platform's dependencies, held to visibility like a binary's:
 /// each is visible to the platform's package, and so is every edge below it.
 fn check_platform_visibility(
@@ -4805,6 +4831,18 @@ pub fn check_platform(
     platform: &OutputPlatform,
     diagnostics: &mut Diagnostics,
 ) {
+    platform_violation(session, target, platform, None, diagnostics);
+}
+
+/// `platform-violation` for `target` on `platform`, asked for by an output,
+/// or by a test suite's `backend` entry when there is one.
+fn platform_violation(
+    session: &Session,
+    target: TargetId,
+    platform: &OutputPlatform,
+    backend: Option<&crate::build::buildfile::Spanned<crate::build::buildfile::Backend>>,
+    diagnostics: &mut Diagnostics,
+) {
     let members = session.workspace.policy_members(target, platform);
     // A member that rules the platform out, read off the rules
     // [`Workspace::platforms_of`] reads.
@@ -4812,28 +4850,43 @@ pub fn check_platform(
         return;
     };
     let label = session.workspace.label(target);
-    let span = session
-        .workspace
-        .package(target.package)
-        .build
-        .binary()
-        .and_then(|b| b.outputs.iter().find(|o| &o.output_platform() == platform))
-        .map(|o| o.span)
-        .unwrap_or(Span::point(
-            session.workspace.package(target.package).build_file_id,
-            0,
-        ));
+    let span = match backend {
+        Some(backend) => backend.span,
+        None => session
+            .workspace
+            .package(target.package)
+            .build
+            .binary()
+            .and_then(|b| b.outputs.iter().find(|o| &o.output_platform() == platform))
+            .map(|o| o.span)
+            .unwrap_or(Span::point(
+                session.workspace.package(target.package).build_file_id,
+                0,
+            )),
+    };
 
-    let mut d = Diagnostic::templated("platform-violation", span)
-        .with_bind("target", label.as_str())
-        .with_bind("platform", platform.name());
+    let mut d = match backend {
+        Some(backend) => Diagnostic::templated("platform-violation", span)
+            .with_bind("target", format!("{label}'s test suite"))
+            .with_bind("platform", backend.value.proto()),
+        None => Diagnostic::templated("platform-violation", span)
+            .with_bind("target", label.as_str())
+            .with_bind("platform", platform.name()),
+    };
     let blocker = found.member;
     d = d.with_note(found.why);
-    if let Some(word) = found.forbidden {
-        d = d.with_fix(format!(
-            "drop the {} output, or take {word} out of the tag's `forbids` in REPO.buri",
-            platform.name()
-        ));
+    let drop = match backend {
+        Some(backend) => format!("take {} out of `test.backends`", backend.value.proto()),
+        None => format!("drop the {} output", platform.name()),
+    };
+    match found.forbidden {
+        Some(word) => {
+            d = d.with_fix(format!(
+                "{drop}, or take {word} out of the tag's `forbids` in REPO.buri"
+            ));
+        }
+        None if backend.is_some() => d = d.with_fix(drop),
+        None => {}
     }
     if let Some(path) = session.workspace.dep_path(target, blocker) {
         if path.len() > 1 {
@@ -5091,7 +5144,7 @@ mod tests {
                 gap.output,
                 format!("{}-{}", target.platform.machine(), arch.slug())
             );
-            assert!(gap.reason.contains("own host only"), "{}", gap.reason);
+            assert!(gap.reason.contains("only a macOS host"), "{}", gap.reason);
             assert!(
                 gap.fix.contains(&format!("on a {} host", gap.output)),
                 "the fix does not name the machine that could build it: {}",

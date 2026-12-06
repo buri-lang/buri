@@ -4,6 +4,11 @@ library {
 
     test {
         sources: ["test/app.buri"]
-        dependencies: ["//lib/one", "//lib/two"]
+        dependencies: [
+            "//lib/one",
+            "//lib/one/testing",
+            "//lib/two",
+            "//lib/two/testing",
+        ]
     }
 }

@@ -22,7 +22,7 @@ command.
 | `buri gen [targets]` | regenerate the fields of a `BUILD.buri` that restate the sources |
 | `buri query <expr>` | ask about the build graph |
 | `buri docs [topic]` | the language, the build system, and this CLI |
-| `buri add skills [directory]` | write these agent skills into `.agent/skills` |
+| `buri add skills [directory]` | write these agent skills into `.agents/skills` |
 | `buri lsp` | language server, over stdio |
 | `buri clean` | drop the local cache |
 | `buri version` | toolchain version; `--verbose` adds the executable's identity |
@@ -91,7 +91,7 @@ error: expected `I32`, found `I64` [type-mismatch]
 ```
 buri docs error type-mismatch    one diagnostic in full, with a program that provokes it
 buri docs error                  every compiler and build code, listed
-buri docs lint missing-dependency       the same for a `buri lint` finding
+buri docs lint unused-import           the same for a `buri lint` finding
 buri docs lint                   every lint code, listed
 ```
 
@@ -136,8 +136,7 @@ and prints one line per failure plus a summary. See the `buri-testing` skill.
 `sources` and `testing/` sources; every file its generators read; the suite's
 `sources`; every `BUILD.buri`; and `REPO.buri`. It polls every 150 ms, so a
 burst of writes is one run, and a run with nothing to do prints nothing. **A new
-file isn't watched until something declares it** — run `buri gen` — unless
-`check_during_build` is on: then a file `unused-source` would report appearing
+file isn't watched until something declares it** — run `buri gen` — but a file `unused-source` would report appearing
 in a selected package starts a run. A `BUILD.buri` that
 stops parsing prints its diagnostics and the loop keeps going. `--watch` is
 refused with `--force`, and for `test`, when stdout isn't a terminal.
@@ -172,8 +171,10 @@ from disk. It hands `missing-dependency`, `unused-source` and `duplicate-source`
 `buri gen`, and applies `unused-import` as bytes. It does **not** reformat. If
 two edits in one file overlap, it applies none of that file's.
 
-It exits 1 if it reported anything. Every finding is a warning, the catalogue
-is the same in every repository, and there's no per-file suppression comment.
+It exits 1 if it reported anything. Every lint finding is a warning, the
+build graph's errors (`missing-dependency`, `unused-source`, `duplicate-source`,
+`redundant-dependency`, `circular-dependency`) fail `build` and `test` too, the
+catalogue is the same in every repository, and there's no per-file suppression comment.
 `REPO.buri`'s `lint` block picks where it runs and which rules run; see the
 `buri-build` skill.
 
@@ -215,7 +216,7 @@ buri docs cli build                one command, flags generated from the dispatc
 buri docs error result-discarded   one diagnostic, with a program that provokes it
 buri docs core/list                a standard library module, rendered from its source
 buri docs core/list.map            one item of one module
-buri docs lint missing-dependency         one lint finding in full
+buri docs lint unused-import              one lint finding in full
 buri docs search compare ints      every page at once, by name or by intent
 buri docs manifest                 every id and output shape, for an agent
 ```
@@ -247,7 +248,7 @@ build's entries appended.
 
 ### `add skills`
 
-Writes the agent skills into `.agent/skills/<name>/SKILL.md`, under the working
+Writes the agent skills into `.agents/skills/<name>/SKILL.md`, under the working
 directory or one you name. Re-running refreshes every `buri-*` skill and leaves
 others alone.
 

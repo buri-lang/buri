@@ -10,6 +10,8 @@ warning: this discards a `Result` [ignored-result]
      A dropped Result is a failure nobody read. Sometimes that's the right call;
      this rule puts every such call in one report.
 
+     For example:
+
        fn say<C: Stdout>(ctx: C, line: Str): () {
            io.println(ctx, line).ignore()
        }

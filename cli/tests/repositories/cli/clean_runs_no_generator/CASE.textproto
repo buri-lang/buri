@@ -1,11 +1,3 @@
-# `buri clean` deletes `.buri/` state and does nothing else. In particular it
-# runs no generator: running one builds its tool into `.buri/out/tools`, so a
-# clean that ran `//lib/wire`'s generator in a fresh repository would report
-# dropping what it had just written, where there was nothing to clean.
-#
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "clean runs no generator: in a fresh repository there is nothing to clean, and nothing is left behind"
 
 run {
@@ -30,8 +22,6 @@ path {
   exists: false
 }
 
-# The negative twin: once a test has run the generator, its tool and the
-# cached answer are there to drop.
 run {
   args: ["test", "//lib/wire"]
   exit: 0
@@ -42,9 +32,6 @@ path {
   exists: true
 }
 
-# A suite that links a runner keeps its objects in `.buri/link`. A suite that
-# loads into the test host, as a debug one does on a macOS arm64 host, links
-# nothing there (design/PERFORMANCE.md §6.85).
 run {
   args: ["clean"]
   exit: 0

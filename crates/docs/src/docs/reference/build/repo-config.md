@@ -122,8 +122,8 @@ lint {
         # Nothing runs but what is named here.
         default: DISABLED
 
-        missing_dependency: true
         unused_import: true
+        unused_variable: true
     }
 }
 ```
@@ -142,7 +142,7 @@ Turning a rule off here turns it off everywhere: `buri lint`,
 says which rules this file turned off:
 
 ```
-REPO.buri turns off 2 of 25 lint rules: hand-rolled-hex-digits, ignored-result
+REPO.buri turns off 2 of 24 lint rules: hand-rolled-hex-digits, ignored-result
 ```
 
 Under `default: DISABLED` it prints the smaller side, the rules that still run.
@@ -214,9 +214,9 @@ in every repository. [`guides/json.md`](../../guides/json.md) covers that check.
   always. There's no repository-wide test timeout: a suite that needs longer
   writes `timeout_seconds` where its reader sees it.
 - **No per-file or per-directory lint suppression**, and no `severity` field.
-  [`rules`](#rules) turns a rule off for the whole repository. Every finding is
-  a warning ([`buri lint`](../cli/lint.md)), and only `fail_on_finding` changes
-  that, for every rule at once.
+  [`rules`](#rules) turns a rule off for the whole repository. Every lint finding
+  is a warning ([`buri lint`](../cli/lint.md)), and only `fail_on_finding`
+  changes that, for every rule at once.
 - **No compiler flags.** A repository-wide flag is a dialect: one source file
   would mean different things in different repositories.
 - **No dependency versions or lockfile.** Your only sources are this repository
