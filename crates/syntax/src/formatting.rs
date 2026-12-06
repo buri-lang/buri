@@ -250,7 +250,7 @@ fn region_text(text: &str, regions: &[Span]) -> Vec<String> {
 pub fn source_unchecked(text: &str) -> String {
     let (parsed, kept) = read(text, Dialect::Source);
     let broken = regions(&parsed);
-    let mut tv = Comments::read(text, kept, &parsed.module.tree);
+    let mut tv = Comments::read(text, kept, &parsed.module);
     render(
         &Build {
             tv: &mut tv,
@@ -300,9 +300,8 @@ pub fn formatted(text: &str, dialect: Dialect) -> Option<Formatted> {
     }
     // The comments the output must keep, read off the parse before the
     // printer takes them.
-    let tree = &parsed.module.tree;
-    let mut before = shapes_of(text, &kept, |d| tree.doc_lines(d));
-    let mut tv = Comments::read(text, kept, &parsed.module.tree);
+    let mut before = shapes_of(text, &kept, &parsed.module);
+    let mut tv = Comments::read(text, kept, &parsed.module);
     let out = render(
         &Build {
             tv: &mut tv,
@@ -333,8 +332,7 @@ pub fn formatted(text: &str, dialect: Dialect) -> Option<Formatted> {
     // in the output, which is the one place somebody might have looked. The
     // set is compared rather than the sequence, because the leading import run
     // is sorted and a comment travels with the import it sits above.
-    let tree = &check.module.tree;
-    let mut afterwards = shapes_of(&out, &kept, |d| tree.doc_lines(d));
+    let mut afterwards = shapes_of(&out, &kept, &check.module);
     drop(kept);
     before.sort();
     afterwards.sort();
@@ -1092,16 +1090,27 @@ enum Docs {
         /// when ordinary comments came first: a section heading, a blank line,
         /// and then the declaration's own documentation are three things.
         blank_above: bool,
+        /// No declaration took these, so they document nothing and are
+        /// printed as the `//` comments they are, where they were written.
+        stranded: bool,
     },
 }
 
 impl Docs {
-    fn read(lines: Vec<String>, blank_above: bool) -> Docs {
+    fn read(lines: Vec<String>, blank_above: bool, stranded: bool) -> Docs {
         if lines.is_empty() {
             Docs::None
         } else {
-            Docs::Lines { lines, blank_above }
+            Docs::Lines {
+                lines,
+                blank_above,
+                stranded,
+            }
         }
+    }
+
+    fn stranded(&self) -> bool {
+        matches!(self, Docs::Lines { stranded: true, .. })
     }
 
     fn lines(&self) -> &[String] {
@@ -1156,8 +1165,13 @@ impl Trivia {
     /// `at` is the token's offset, which the lexer's trivia table does not
     /// carry: it is keyed by token index, and the caller is the one holding
     /// the tokens.
-    fn read(at: u32, t: crate::parsing::lexer::Trivia, lines: Vec<String>) -> Trivia {
-        let docs = Docs::read(lines, t.docs_blank);
+    fn read(
+        at: u32,
+        t: crate::parsing::lexer::Trivia,
+        lines: Vec<String>,
+        stranded: bool,
+    ) -> Trivia {
+        let docs = Docs::read(lines, t.docs_blank, stranded);
         if t.comments.is_empty() && matches!(docs, Docs::None) {
             return Trivia::Blank { at };
         }
@@ -1199,7 +1213,7 @@ impl Trivia {
     fn documented(&self) -> bool {
         match self {
             Trivia::Blank { .. } => false,
-            Trivia::Run { docs, .. } => !docs.lines().is_empty(),
+            Trivia::Run { docs, .. } => !docs.lines().is_empty() && !docs.stranded(),
         }
     }
 }
@@ -1252,7 +1266,8 @@ struct Comments {
 }
 
 impl Comments {
-    fn read(text: &str, kept: Kept<'_>, tree: &Tree) -> Comments {
+    fn read(text: &str, kept: Kept<'_>, module: &Module) -> Comments {
+        let tree = &module.tree;
         let tokens = kept.tokens;
         let mut entries = Vec::new();
         let mut beside_code = Vec::new();
@@ -1278,8 +1293,9 @@ impl Comments {
             }
             let start = tokens.span(at).start;
             let lines = tree.doc_lines(t.docs).map(str::to_string).collect();
+            let stranded = stranded(text, module, t.docs);
             entries.push(Entry {
-                trivia: Trivia::read(start, t, lines),
+                trivia: Trivia::read(start, t, lines, stranded),
                 claimed: false,
             });
         }
@@ -1401,15 +1417,10 @@ impl Comments {
 
     /// The same, over the runs that carry no documentation.
     ///
-    /// One reason: a `///` stranded inside a declaration's head documents
-    /// nothing there, and printing it above the declaration, a field or a
-    /// binding would make it that line's documentation the next time the file
-    /// is read.
-    ///
-    /// So a stranded run holding a `///` is left unclaimed here and comes back
-    /// at the module's closing sweep instead, which is one emission with EOF
-    /// straight after it. That is also where the next read of the file puts
-    /// it, so the second run agrees with the first.
+    /// A `///` written inside a declaration's head is not documentation: no
+    /// declaration took it, so it is printed as a `//` comment like the rest
+    /// of the run. What is left unclaimed here is a run a declaration, field
+    /// or variant inside the range takes as its own.
     fn drain_undocumented(&mut self, lo: u32, hi: u32) -> Vec<Trivia> {
         self.drain_where(lo, hi, |t| !t.documented())
     }
@@ -1656,8 +1667,9 @@ impl<'t> Build<'t> {
                 lines.push(Doc::Blank);
             }
             documented = true;
+            let marker = if docs.stranded() { "//" } else { "///" };
             for d in docs.lines() {
-                let d = format!("/// {d}");
+                let d = format!("{marker} {d}");
                 lines.push(text(d.trim_end().to_string()));
                 lines.push(Doc::HardLine);
             }
@@ -4197,11 +4209,9 @@ enum Shape {
 
 /// The comments of a lexed file in source order, with `doc_lines` reading a run
 /// of `///` lines: what formatting must keep exactly.
-fn shapes_of<'s, I: Iterator<Item = &'s str>>(
-    text: &'s str,
-    lexed: &Kept<'_>,
-    doc_lines: impl Fn(crate::parsing::flat::Docs) -> I,
-) -> Vec<Shape> {
+/// A stranded `///` line is printed as the `//` comment it is, so that is
+/// what it is counted as here.
+fn shapes_of(text: &str, lexed: &Kept<'_>, module: &Module) -> Vec<Shape> {
     let mut out: Vec<Shape> = Vec::new();
     for (at, _) in &lexed.module_docs {
         let line = text.get(at.start as usize..at.end as usize).unwrap_or("");
@@ -4211,11 +4221,28 @@ fn shapes_of<'s, I: Iterator<Item = &'s str>>(
         for c in &tv.comments {
             out.push(Shape::Comment(trim_lines(c.text(text))));
         }
-        for d in doc_lines(tv.docs) {
-            out.push(Shape::Doc(d.trim().to_string()));
+        let stranded = stranded(text, module, tv.docs);
+        for d in module.tree.doc_lines(tv.docs) {
+            out.push(match stranded {
+                true => Shape::Comment(format!("// {d}").trim_end().to_string()),
+                false => Shape::Doc(d.trim().to_string()),
+            });
         }
     }
     out
+}
+
+/// Whether the doc run `d` is one no declaration took: see
+/// [`Module::stranded_docs`].
+fn stranded(text: &str, module: &Module, d: crate::parsing::flat::Docs) -> bool {
+    let first = module.tree.doc_locations(d).first();
+    let marker = first.and_then(|l| text.get(..l.start as usize)?.rfind("///"));
+    marker.is_some_and(|m| {
+        module
+            .stranded_docs
+            .binary_search_by_key(&m, |s| s.start as usize)
+            .is_ok()
+    })
 }
 
 fn trim_lines(s: &str) -> String {
@@ -4247,8 +4274,7 @@ mod tests {
     /// The comments of `text`, read the way [`formatted`] reads them.
     fn comment_shape(text: &str) -> Vec<Shape> {
         let (parsed, kept) = read(text, Dialect::Source);
-        let tree = &parsed.module.tree;
-        shapes_of(text, &kept, |d| tree.doc_lines(d))
+        shapes_of(text, &kept, &parsed.module)
     }
 
     /// Every line of `out` is inside the margin.

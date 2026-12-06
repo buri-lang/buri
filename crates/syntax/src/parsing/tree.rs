@@ -50,6 +50,9 @@ pub struct Module {
     /// is no other representation of any of them, and reading one back needs
     /// this.
     pub tree: crate::parsing::flat::Tree,
+    /// The `///` of every doc line no declaration, field or variant took,
+    /// which documents nothing where it was written.
+    pub stranded_docs: Vec<Span>,
 }
 
 /// A declaration.
@@ -140,6 +143,7 @@ impl Module {
             }
         }
         self.tree.refile(to);
+        self.stranded_docs.iter_mut().for_each(at);
     }
 }
 

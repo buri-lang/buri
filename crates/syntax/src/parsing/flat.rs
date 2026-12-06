@@ -883,6 +883,11 @@ impl Tree {
             .map(|at| self.text(*at))
     }
 
+    /// Where each line of a run is.
+    pub fn doc_locations(&self, d: Docs) -> &[Location] {
+        self.slice(&self.docs, d.start, d.len)
+    }
+
     /// The same, owned: for the documentation and hover text that outlives
     /// the tree.
     pub fn docs(&self, d: Docs) -> Vec<String> {

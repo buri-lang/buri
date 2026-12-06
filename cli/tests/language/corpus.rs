@@ -326,6 +326,16 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
          laying this file out would delete the question the case asks",
     ),
     (
+        "cli/tests/repositories/documentation/docs_between_commented_bodies/repo/lib/shop",
+        "the case asks whether a `///` on a local lends its words to the next item, and \
+         `buri format` prints that `///` as a `//` comment, which would leave nothing to ask",
+    ),
+    (
+        "cli/tests/repositories/linting/stranded_doc_comment/repo/cmd/app",
+        "the stranded `///` lines `buri lint` reports, which `buri format` would print as \
+         `//` comments and so leave nothing to report",
+    ),
+    (
         "cli/tests/repositories/cli/format_check",
         "the case that runs `buri format` itself: its repository is checked in misformatted \
          and its goldens record both halves of what the command did about that",

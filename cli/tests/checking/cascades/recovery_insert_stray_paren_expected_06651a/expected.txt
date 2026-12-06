@@ -1,0 +1,14 @@
+error: a tuple-struct field ends with `,` [missing-comma]
+ --> main.buri:5:28
+  |
+5 | struct Trio(Int, Int, extra Int);
+  |                            ^
+  |
+  = fix: write `,` here
+error: there is no type `extra` [unknown-type]
+ --> main.buri:5:23
+  |
+5 | struct Trio(Int, Int, extra Int);
+  |                       ^^^^^
+  |
+  = fix: declare it, import it, or correct the spelling

@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
- --> main.buri:3:18
-  |
-3 | struct Trio(Int, ? Int, Int);
-  |                  ^
-  |
-  = fix: delete it

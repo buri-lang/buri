@@ -10,3 +10,27 @@ error: this function body is missing its closing `}` [unclosed-delimiter]
    |                                                  ^ opened here
    |
    = fix: write `}` here
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_module_expected_1b6f78/main.buri:46:1
+   |
+46 | /// A function-typed parameter, which uses **every** bound. `render` is handed
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_module_expected_1b6f78/main.buri:47:1
+   |
+47 | /// the whole context and nothing here can say which part of it the callback
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_module_expected_1b6f78/main.buri:48:1
+   |
+48 | /// reaches, so `Clock` stays even though no line below names a clock.
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents

@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> main.buri:7:1
+  |
+7 | @ export fn g(): Int { 1 }
+  | ^
+  |
+  = fix: delete it

@@ -1,3 +1,0 @@
-// and the one that maps
-from "core/list" export { fold, map }
-/// the one that folds

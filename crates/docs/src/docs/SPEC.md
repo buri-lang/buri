@@ -104,10 +104,13 @@ literals may contain any Unicode scalar value.
 Whitespace only separates tokens. Buri has no significant newlines, automatic
 semicolons, or offside rule.
 
-```buri wrap=body
+```buri
 // line comment
 /* block comment /* which nests */ still a comment */
 /// doc comment; attaches to the declaration that follows
+fn answer(): Int {
+    42
+}
 ```
 
 `//!` documents the module itself and is legal only above its first item;

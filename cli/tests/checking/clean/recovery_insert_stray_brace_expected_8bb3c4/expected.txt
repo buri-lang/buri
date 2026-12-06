@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
- --> main.buri:2:31
-  |
-2 | from "core/list" export { fold? , map };
-  |                               ^
-  |
-  = fix: delete it

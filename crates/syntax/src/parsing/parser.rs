@@ -220,6 +220,7 @@ fn parse_inner(
         tokens: lexed.tokens,
         trivia: lexed.trivia,
         trivia_seen: 0,
+        documented: Vec::new(),
         pos: 0,
         reported: lexed
             .errors
@@ -238,6 +239,7 @@ fn parse_inner(
         constructs: (pass == Pass::Recording).then(Vec::new),
     };
     let mut module = p.module();
+    module.stranded_docs = p.stranded_docs(text, &module.tree);
     // `//!` documents the module, so it belongs above everything. One that
     // appears later is almost always a mistyped `///`, and silently attaching
     // it to the module would publish a comment somebody wrote about a
@@ -1100,6 +1102,8 @@ struct Parser<'a> {
     /// How many of those are behind every declaration read so far — see
     /// [`Parser::docs`].
     trivia_seen: usize,
+    /// The tokens whose `///` lines [`Parser::docs`] handed to a declaration.
+    documented: Vec<u32>,
     /// The index of the `Eof` every stream ends with, so that clamping a read
     /// to the end of the stream is one comparison rather than a length
     /// lookup and a subtraction on every token access.
@@ -1276,9 +1280,32 @@ impl<'a> Parser<'a> {
         let behind = rest.iter().take_while(|(a, _)| *a < at).count();
         self.trivia_seen = self.trivia_seen.wrapping_add(behind);
         match rest.get(behind) {
-            Some((a, t)) if *a == at => t.docs,
+            Some((a, t)) if *a == at => {
+                if !t.docs.is_empty() {
+                    self.documented.push(at);
+                }
+                t.docs
+            }
             _ => Docs::default(),
         }
+    }
+
+    /// The `///` of each doc line [`Parser::docs`] never handed out.
+    fn stranded_docs(&mut self, text: &str, tree: &Tree) -> Vec<Span> {
+        self.documented.sort_unstable();
+        let mut out = Vec::new();
+        for (at, t) in &self.trivia {
+            if t.docs.is_empty() || self.documented.binary_search(at).is_ok() {
+                continue;
+            }
+            for line in tree.doc_locations(t.docs) {
+                let before = text.get(..line.start as usize).unwrap_or("");
+                if let Some(marker) = before.rfind("///") {
+                    out.push(Span::new(self.file, marker, marker.saturating_add(3)));
+                }
+            }
+        }
+        out
     }
 
     /// The source under a span, empty if it does not describe one.
@@ -2379,6 +2406,7 @@ impl<'a> Parser<'a> {
             items,
             docs: Docs::default(),
             tree: std::mem::take(&mut self.tree),
+            stranded_docs: Vec::new(),
         }
     }
 

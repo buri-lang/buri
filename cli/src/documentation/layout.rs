@@ -24,13 +24,15 @@
 //!
 //! # What is not asked
 //!
-//! Three kinds of fence have no canonical form, and each is a silence with a
+//! Four kinds of fence have no canonical form, and each is a silence with a
 //! reason rather than an omission ([`Verdict::Silent`]):
 //!
 //!   * a block the formatter cannot read whole. A page about a syntax error
 //!     shows the syntax error, and `buri format` says the same thing about the
 //!     same file: what it could not read it does not vouch for.
 //!   * an empty one.
+//!   * a `lint` fence. It shows a finding, and laying it out could fix it:
+//!     `buri format` prints a stranded `///` as a `//` comment.
 //!   * `wrap=expr`, whose layout is the layout of the expression it is bound
 //!     into rather than anything the fence owns.
 
@@ -70,6 +72,9 @@ pub fn verdict(block: &Block) -> Verdict {
     // does not say what that is.
     if block.wrap == Wrap::Expr {
         return Verdict::Silent("an expression fragment has no layout of its own");
+    }
+    if matches!(block.claim, Claim::Lint { .. }) {
+        return Verdict::Silent("a lint fence shows a finding laying it out could fix");
     }
     match laid_out(&written, block) {
         None => Verdict::Silent("the formatter cannot read this block whole"),

@@ -204,6 +204,9 @@ message Rules {
 
   // Each dependency is listed once, and never the package itself. `buri docs lint redundant-dependency`.
   bool redundant_dependency = 30;
+
+  // A doc comment sits above what it documents. `buri docs lint stranded-doc-comment`.
+  bool stranded_doc_comment = 31;
 }
 
 // Whether a rule the `rules` block does not name runs.

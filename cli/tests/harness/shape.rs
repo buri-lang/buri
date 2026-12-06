@@ -11,7 +11,8 @@ pub enum Shape {
     /// `//` and `/* */`, with each line trimmed: re-indenting a block comment
     /// is a layout change, not a loss.
     Comment(String),
-    /// `///`
+    /// `///`, where a declaration, field or variant takes it. One nothing
+    /// takes documents nothing, and is counted as the `//` comment it prints as.
     Doc(String),
     /// `//!`
     ModuleDoc(String),
@@ -35,6 +36,12 @@ fn shapes(text: &str, tokens: bool) -> Vec<Shape> {
     for (at, _) in &lexed.module_docs {
         out.push(Shape::ModuleDoc(slice(at.start, at.end).trim().to_string()));
     }
+    let stranded: Vec<usize> = buri::parsing::parser::parse(text, FileId(0))
+        .module
+        .stranded_docs
+        .iter()
+        .map(|s| s.start as usize)
+        .collect();
     let mut trivia = lexed.trivia.iter().peekable();
     for i in 0..lexed.tokens.len() {
         if let Some((_, tv)) = trivia.next_if(|(at, _)| *at as usize == i) {
@@ -44,7 +51,12 @@ fn shapes(text: &str, tokens: bool) -> Vec<Shape> {
             }
             let (from, len) = (tv.docs.start as usize, tv.docs.len as usize);
             for at in lexed.docs.get(from..from + len).unwrap_or(&[]) {
-                out.push(Shape::Doc(slice(at.start, at.end).trim().to_string()));
+                let line = slice(at.start, at.end);
+                let marker = text.get(..at.start as usize).and_then(|b| b.rfind("///"));
+                out.push(match marker.is_some_and(|m| stranded.contains(&m)) {
+                    true => Shape::Comment(format!("// {line}").trim_end().to_string()),
+                    false => Shape::Doc(line.trim().to_string()),
+                });
             }
         }
         if tokens && lexed.tokens.kind(i) != TokenKind::Eof {

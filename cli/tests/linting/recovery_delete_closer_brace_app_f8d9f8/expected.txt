@@ -1,0 +1,43 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_app_f8d9f8/main.buri:22:89
+   |
+22 |     io.println(ctx, same("hello").mapErr(fn(_e) => "could not write to standard output")
+   |                                                                                         ^
+   |
+  --> lib/recovery_delete_closer_brace_app_f8d9f8/main.buri:22:15
+   |
+22 |     io.println(ctx, same("hello").mapErr(fn(_e) => "could not write to standard output")
+   |               ^ opened here
+   |
+   = fix: write `)` here
+warning: this `///` documents nothing here [stranded-doc-comment]
+ --> lib/recovery_delete_closer_brace_app_f8d9f8/main.buri:5:5
+  |
+5 |     /// what is written to
+  |     ^^^
+  |
+  = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+  = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_brace_app_f8d9f8/main.buri:11:5
+   |
+11 |     /// any type at all
+   |     ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+error: expected `Str`, found `IoError` [type-mismatch]
+  --> lib/recovery_delete_closer_brace_app_f8d9f8/main.buri:17:49
+   |
+17 | export fn main(host: NodeHost): Result<(), Str> {
+   |                                                 ^ the declared return type is `Str`
+   |
+   = expected: `Str`
+   = actual: `IoError`
+error: `Str` has no method `mapErr` [unknown-method]
+  --> lib/recovery_delete_closer_brace_app_f8d9f8/main.buri:22:35
+   |
+22 |     io.println(ctx, same("hello").mapErr(fn(_e) => "could not write to standard output")
+   |                                   ^^^^^^
+   |
+   = fix: check the spelling — `buri docs core/str` lists every method `Str` has

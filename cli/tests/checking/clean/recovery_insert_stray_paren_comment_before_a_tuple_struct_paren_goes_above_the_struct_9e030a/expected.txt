@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+ --> main.buri:3:32
+  |
+3 | struct Pair /* two of them */ (? Int, Int);
+  |                                ^
+  |
+  = fix: delete it

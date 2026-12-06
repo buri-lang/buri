@@ -1,0 +1,19 @@
+doc: "a `///` inside an import's braces and one inside a generic parameter list document nothing: stranded-doc-comment, which --fix turns into `//` comments, and the doc comment above the function stays"
+
+run {
+  args: ["lint", "//cmd/app"]
+  exit: 1
+  golden: "lint.txt"
+}
+
+run {
+  args: ["lint", "//cmd/app", "--fix"]
+  exit: 0
+  golden: "fix.txt"
+}
+
+run {
+  args: ["lint", "//..."]
+  exit: 0
+  golden: "clean.txt"
+}

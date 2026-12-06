@@ -19,3 +19,43 @@ error: this function body is missing its closing `}` [unclosed-delimiter]
    |                                             ^ opened here
    |
    = fix: write `}` here
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_paren_expected_f53f34/main.buri:27:1
+   |
+27 | /// Another parameter names `C`, so the finding stands.
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_paren_expected_f53f34/main.buri:32:1
+   |
+32 | /// The answer's type names `C`, so the finding stands.
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_paren_expected_f53f34/main.buri:37:1
+   |
+37 | /// A call writes type arguments, so the finding stands.
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_paren_expected_f53f34/main.buri:46:1
+   |
+46 | /// The context's type is no type parameter, so the parameter goes alone, from
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_delete_closer_paren_expected_f53f34/main.buri:47:1
+   |
+47 | /// the declaration and from the call in `scope`.
+   | ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents

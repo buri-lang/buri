@@ -1,7 +1,0 @@
-error: a re-export declaration ends with `;` [missing-semicolon]
- --> main.buri:2:38
-  |
-2 | from "core/list" export { fold, map }
-  |                                      ^
-  |
-  = fix: write `;` here

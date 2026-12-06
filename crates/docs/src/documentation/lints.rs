@@ -101,6 +101,10 @@ pub const LINTS: &[LintDoc] = &[
         &["build/repo-config"]
     ),
     l!("oversized-function", "A function is one responsibility"),
+    l!(
+        "stranded-doc-comment",
+        "A doc comment sits above what it documents"
+    ),
     l!("test-missing-assertion", "A test asserts something"),
     l!("test-title-newline", "A test title is one line"),
     l!("time-unit-conversion", "A length of time is a `Duration`"),

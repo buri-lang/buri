@@ -1779,8 +1779,9 @@ struct Text {
     hash: u64,
     role: crate::compiler::modules::Role,
     /// `duplicate-import`, `todo-comment`, `no-comments`,
-    /// `hand-rolled-hex-digits`, `time-unit-conversion`, `parameter-count` and
-    /// `oversized-function`, in the order they are asked.
+    /// `stranded-doc-comment`, `hand-rolled-hex-digits`,
+    /// `time-unit-conversion`, `parameter-count` and `oversized-function`, in
+    /// the order they are asked.
     findings: Vec<Diagnostic>,
     /// Where every identifier token is. What it says is the text under it.
     idents: Vec<Span>,
@@ -1819,6 +1820,7 @@ impl Text {
         check_duplicate_imports(m, &mut found);
         check_warning_comments(lexes, m, &mut found);
         check_comments(lexes, m, &mut found);
+        check_stranded_docs(m, &mut found);
         check_hex_digit_tables(lexes, m, &mut found);
         check_time_unit_conversions(lexes, m, &mut found);
         check_function_shapes(lexes.session, m, &mut found);
@@ -2155,6 +2157,16 @@ fn check_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnosti
             let span = Span::new(m.file, c.at.start as usize, c.at.end as usize);
             diagnostics.push(Diagnostic::templated("no-comments", span));
         }
+    }
+}
+
+/// `stranded-doc-comment`: a `///` the parser handed to no declaration, field
+/// or variant, with the edit that makes it the `//` comment `buri format`
+/// prints it as.
+fn check_stranded_docs(m: &ModuleData, diagnostics: &mut Diagnostics) {
+    for marker in &m.ast.stranded_docs {
+        diagnostics
+            .push(Diagnostic::templated("stranded-doc-comment", *marker).with_edit(*marker, "//"));
     }
 }
 

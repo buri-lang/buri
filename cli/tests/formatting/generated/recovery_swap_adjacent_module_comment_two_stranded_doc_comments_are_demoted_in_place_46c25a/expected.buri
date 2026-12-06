@@ -1,0 +1,5 @@
+// stranded
+struct Pair(Int, Int);
+
+Trio struct /// stranded too
+(Int, Int, Int);

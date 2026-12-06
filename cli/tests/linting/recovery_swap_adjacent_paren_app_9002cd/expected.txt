@@ -1,0 +1,37 @@
+error: this lambda parameter list is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_swap_adjacent_paren_app_9002cd/main.buri:22:48
+   |
+22 |     io.println(ctx, same("hello")).mapErr(fn(_e=> ) "could not write to standard output")
+   |                                                ^^
+   |
+  --> lib/recovery_swap_adjacent_paren_app_9002cd/main.buri:22:45
+   |
+22 |     io.println(ctx, same("hello")).mapErr(fn(_e=> ) "could not write to standard output")
+   |                                             ^ opened here
+   |
+   = fix: write `)` here
+error: expected `=>`, found a string literal [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_app_9002cd/main.buri:22:53
+   |
+22 |     io.println(ctx, same("hello")).mapErr(fn(_e=> ) "could not write to standard output")
+   |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: `=>`
+   = actual: a string literal
+   = fix: write `=>` here
+warning: this `///` documents nothing here [stranded-doc-comment]
+ --> lib/recovery_swap_adjacent_paren_app_9002cd/main.buri:5:5
+  |
+5 |     /// what is written to
+  |     ^^^
+  |
+  = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+  = fix: make it a `//` comment, or move it above what it documents
+warning: this `///` documents nothing here [stranded-doc-comment]
+  --> lib/recovery_swap_adjacent_paren_app_9002cd/main.buri:11:5
+   |
+11 |     /// any type at all
+   |     ^^^
+   |
+   = only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
+   = fix: make it a `//` comment, or move it above what it documents
