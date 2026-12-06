@@ -211,7 +211,7 @@ fn collect_value(value: &textproto::Value, spans: &mut Vec<(usize, usize, &'stat
             push_span(*span, class, spans);
         }
         textproto::Value::Message(message, _) => collect_fields(&message.fields, spans),
-        textproto::Value::List(values, _) => {
+        textproto::Value::List(values, ..) => {
             for value in values {
                 collect_value(value, spans);
             }
