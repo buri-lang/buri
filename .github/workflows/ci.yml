@@ -106,7 +106,7 @@ jobs:
   # request's cache is its own, which no other pull request can read. So each
   # job of a pull request uploads the runtime archives and compiled crates it
   # used (.github/actions/build-cache), and this job saves those of the tree's
-  # passing CI, Memcheck and Races runs: one cache per architecture, holding
+  # passing CI and Memcheck runs: one cache per architecture, holding
   # what the tree uses. Then it deletes main's older ones. It runs on Linux
   # for macOS too: the cache holds files, and its paths are the same relative
   # to the checkout on both.
@@ -125,7 +125,7 @@ jobs:
           TREE: ${{ github.event.head_commit.tree_id }}
         run: |
           set -euo pipefail
-          for workflow in ci.yml memcheck.yml races.yml; do
+          for workflow in ci.yml memcheck.yml; do
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=pull_request&status=success&per_page=100" \
               --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .id][0] // empty")
             if [ -z "$run" ]; then
@@ -232,7 +232,68 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Two architectures must not share a key: the artifacts are the host's.
           shared-key: ${{ matrix.os }}-${{ matrix.arch }}
+      # `cargo install buri` on a machine with nothing installed on it.
+      # `--no-default-features` is the dependency-free build `cli/Cargo.toml`'s
+      # bar is about, so it builds before anything below installs a C
+      # toolchain or musl, and without `CC`. Its own job until it was folded
+      # in here, where the dependencies are already built.
+      - if: matrix.arch == 'x86_64'
+        name: buri builds with no default features
+        run: env -u CC cargo build -p buri --no-default-features
       - uses: ./.github/actions/test-tools
+      # **protobuf's own conformance suite** against the codecs the proto
+      # generator writes, on x86_64. The runner is a C++ test binary nixpkgs
+      # doesn't package, so the flake builds it from the pinned release
+      # (`packages.conformance-runner`), and the suite below runs it in
+      # `vectors::proto::the_conformance_runner_passes`. Every other leg and
+      # job defers that test here and replays the recording of it instead.
+      # It had a job of its own, which built `buri`'s tests a second time
+      # (about 6 runner-minutes a run).
+      #
+      # **The runner is cached under its derivation's path**, because building
+      # it took 254-486 s (runs 42330592979 to 42365863889). The key is
+      # exactly right. A `.drv` path hashes every input of the build: the
+      # source tarball's hash, the build script and flags, the system, and
+      # every dependency's own `.drv`, compiler and abseil included. So any
+      # change that could change the runner, a `flake.lock` bump among them,
+      # is a new key, and nothing else is: an edit elsewhere in `flake.nix`
+      # leaves the path alone, where `hashFiles('flake.nix')` would miss. The
+      # output path is a function of that same derivation, so whatever is
+      # stored under a key is a build of exactly it. The cache holds the
+      # runner and its run-time closure, as a `file://` binary cache.
+      - if: matrix.arch == 'x86_64'
+        uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+      - if: matrix.arch == 'x86_64'
+        id: runner
+        run: |
+          set -euo pipefail
+          echo "drv=$(basename "$(nix eval --raw .#conformance-runner.drvPath)" .drv)" >> "$GITHUB_OUTPUT"
+          echo "out=$(nix eval --raw .#conformance-runner.outPath)" >> "$GITHUB_OUTPUT"
+      # Restored here and saved on main only, as the Lean caches are.
+      - if: matrix.arch == 'x86_64'
+        id: runner-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: proto-runner
+          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
+      # Unsigned, because this job wrote it; the runner user is trusted.
+      - if: matrix.arch == 'x86_64' && steps.runner-cache.outputs.cache-hit == 'true'
+        run: nix copy --from "file://$PWD/proto-runner" --no-check-sigs '${{ steps.runner.outputs.out }}'
+      - if: matrix.arch == 'x86_64'
+        name: protobuf conformance
+        run: |
+          set -euo pipefail
+          nix build .#conformance-runner -o runner
+          echo "CONFORMANCE_TEST_RUNNER=$PWD/runner/bin/conformance_test_runner" >> "$GITHUB_ENV"
+      - if: matrix.arch == 'x86_64' && steps.runner-cache.outputs.cache-hit != 'true'
+        run: nix copy --to "file://$PWD/proto-runner?compression=zstd" ./runner
+      - if: github.ref == 'refs/heads/main' && matrix.arch == 'x86_64' && steps.runner-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: proto-runner
+          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
       - if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -367,6 +428,21 @@ jobs:
         run: |
           cargo test -p buri-rt-tests
           cargo test -p buri --test native -- runtime:: float_parity::
+      # **The editor grammars**: the generated grammar compiles, every
+      # highlight query compiles, and the tree-sitter parse of every test
+      # source agrees with the compiler's own verdict. `check.sh` is the
+      # grammar directory's own test runner, which a contributor runs by hand,
+      # and not CI machinery, which is why it is the one script this workflow
+      # still calls. Its own job until it was folded in here, where `buri`'s
+      # dependencies are already built.
+      - if: matrix.arch == 'x86_64'
+        name: tree-sitter
+        run: |
+          set -euo pipefail
+          npm install -g tree-sitter-cli
+          cargo build -p buri --example parse_verdicts
+          (cd editors/tree-sitter-buri && ./check.sh)
+          (cd editors/tree-sitter-buri-build && ./check.sh)
       # The runtime's other feature, on one job of the whole workflow. `net-h3`
       # is off by default (`cli/runtime/manifest.toml` argues why); what has to
       # stay true is that it compiles, that the archive stays inside the same
@@ -914,22 +990,6 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # `cargo install buri` on a machine with nothing installed on it.
-  # `--no-default-features` is the dependency-free build `cli/Cargo.toml`'s bar is
-  # about, and this runner is deliberately the one with no clang and no musl.
-  minimal:
-    needs: tested
-    if: needs.tested.outputs.skip != 'true'
-    timeout-minutes: 30
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build -p buri --no-default-features
-
   # The formal development: the build must succeed, the audit must record no
   # sorryAx, and no proof may contain `sorry`/`admit`.
   lean:
@@ -990,35 +1050,6 @@ jobs:
           path: formal/.lake
           key: ${{ steps.lake-cache.outputs.cache-primary-key }}
 
-  # The editor grammars: the generated grammar compiles, every highlight query
-  # compiles, and the tree-sitter parse of every test source agrees with the
-  # compiler's own verdict. `check.sh` is the grammar directory's own test runner
-  # — a contributor runs it by hand — and not CI machinery, which is why it is the
-  # one script this workflow still calls.
-  tree-sitter:
-    needs: tested
-    if: needs.tested.outputs.skip != 'true'
-    timeout-minutes: 30
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: ./.github/actions/build-cache
-        with:
-          step: restore
-      - run: npm install -g tree-sitter-cli
-      - run: cargo build -p buri --example parse_verdicts
-      - run: ./check.sh
-        working-directory: editors/tree-sitter-buri
-      - run: ./check.sh
-        working-directory: editors/tree-sitter-buri-build
-      - uses: ./.github/actions/build-cache
-        with:
-          step: keep
-
   # Packaging: the flake evaluates and the from-source toolchain builds. The
   # derivation carries its own runtime-archive assertion in `postBuild`, because
   # the sandbox is the only place that archive exists. No binary cache action:
@@ -1070,82 +1101,6 @@ jobs:
             echo "BURI_HOLD set a test's time in a shipped build" >&2
             exit 1
           fi
-
-  # protobuf's own conformance suite against the codecs the proto generator
-  # writes. The runner is a C++ test binary nixpkgs doesn't package, so the
-  # flake builds it from the pinned release (`packages.conformance-runner`), and
-  # `vectors::proto::the_conformance_runner_passes` runs it. Every other job
-  # defers that test here; they replay the recording of it instead.
-  proto-conformance:
-    needs: tested
-    if: needs.tested.outputs.skip != 'true'
-    name: protobuf conformance
-    timeout-minutes: 30
-    runs-on: ubuntu-24.04
-    env:
-      CC: clang
-    steps:
-      - uses: actions/checkout@v7
-      - uses: DeterminateSystems/nix-installer-action@v23
-        with:
-          determinate: false
-      # **The runner is cached under its derivation's path**, because building
-      # it took 254-486 s of this job (runs 42330592979 to 42365863889). The
-      # key is exactly right. A `.drv` path hashes every input of the build:
-      # the source tarball's hash, the build script and flags, the system, and
-      # every dependency's own `.drv`, compiler and abseil included. So any
-      # change that could change the runner, a `flake.lock` bump among them,
-      # is a new key, and nothing else is: an edit elsewhere in `flake.nix`
-      # leaves the path alone, where `hashFiles('flake.nix')` would miss. The
-      # output path is a function of that same derivation, so whatever is
-      # stored under a key is a build of exactly it. The cache holds the
-      # runner and its run-time closure, as a `file://` binary cache.
-      - id: runner
-        run: |
-          set -euo pipefail
-          echo "drv=$(basename "$(nix eval --raw .#conformance-runner.drvPath)" .drv)" >> "$GITHUB_OUTPUT"
-          echo "out=$(nix eval --raw .#conformance-runner.outPath)" >> "$GITHUB_OUTPUT"
-      # Restored here and saved on main only, as the Lean caches are.
-      - id: runner-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: proto-runner
-          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
-      # Unsigned, because this job wrote it; the runner user is trusted.
-      - if: steps.runner-cache.outputs.cache-hit == 'true'
-        run: nix copy --from "file://$PWD/proto-runner" --no-check-sigs '${{ steps.runner.outputs.out }}'
-      - run: nix build .#conformance-runner -o runner
-      - if: steps.runner-cache.outputs.cache-hit != 'true'
-        run: nix copy --to "file://$PWD/proto-runner?compression=zstd" ./runner
-      - if: github.ref == 'refs/heads/main' && steps.runner-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: proto-runner
-          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: ./.github/actions/build-cache
-        with:
-          step: restore
-      - run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang musl-dev musl-tools
-          rustup target add "$(uname -m)-unknown-linux-musl"
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-      - run: cargo test -p buri --test vectors -- proto::the_conformance_runner_passes --nocapture
-        env:
-          CONFORMANCE_TEST_RUNNER: ${{ github.workspace }}/runner/bin/conformance_test_runner
-      - uses: ./.github/actions/build-cache
-        with:
-          step: keep
 
   # The standard library's MC/DC from the conformance corpus on JavaScript,
   # JavaScript --release, the stencil backend and LLVM --release, which must

@@ -1,10 +1,11 @@
 name: Memcheck
 
-# Compiled Buri programs and the native runtime under Valgrind's memcheck, on
-# every commit to main and every pull request, the way ci.yml runs
-# (design/native/MEMORY.md §8, cli/tests/README.md "Valgrind"). An error fails
-# the shard that met it, and each distinct error is printed in the job's log
-# and its summary.
+# Compiled Buri programs and the native runtime under Valgrind's memcheck, and
+# the concurrent ones under helgrind, on every commit to main and every pull
+# request, the way ci.yml runs (design/native/MEMORY.md §8, cli/tests/README.md
+# "Valgrind"). An error, a data race or a lock-order inversion fails the shard
+# that met it, and each distinct one is printed in the job's log and its
+# summary.
 #
 # * **The workload** is the native conformance set built three ways, the
 #   backend-agreement and at-scale rows on both native backends, every other
@@ -14,10 +15,18 @@ name: Memcheck
 #   program, run by `cli/examples/valgrind.rs`.
 # * **`--features valgrind`** builds a runtime that, under memcheck, takes
 #   every block from the system allocator one at a time, annotated where
-#   memcheck can't see `malloc` (`cli/runtime/valgrind.rs`).
+#   memcheck can't see `malloc` (`cli/runtime/valgrind.rs`). Under helgrind it
+#   tells helgrind what it can't see for itself: `std`'s futex locks, and the
+#   atomics the runtime hands work between threads with (`cli/runtime/sync.rs`).
+# * **`races`** runs the fan-out, task, scope and actor rows, `process.start`
+#   with several children, and the runtime's `rt::` tests under helgrind, on
+#   stencil and LLVM. `BURI_HELGRIND` makes `cli/tests/native/shared.rs` run
+#   each program it built under helgrind, and each test process a `buri test`
+#   starts.
 # * **Built once per architecture.** The `build` job compiles the test
-#   binaries and the shards run them. Each shard used to build them itself:
-#   about 200 s of each of 15 jobs (run 42365863930).
+#   binaries, and memcheck's and races' shards run them. Each shard used to
+#   build them itself: about 200 s of each of memcheck's 15 jobs (run
+#   42365863930), and of races' three.
 # * **A test's own failure is reported on its own.** Valgrind's errors never
 #   change a program's exit status, so a failed test is the test's, and
 #   `failed` writes it up from the step's output.
@@ -294,5 +303,80 @@ jobs:
         with:
           name: memcheck-${{ matrix.shard }}-${{ matrix.arch }}
           path: target/memcheck
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # Helgrind, on x86_64's build, run as `cargo test` would, from `cli/`.
+  races:
+    name: races (${{ matrix.shard }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # The fan-outs, and the scopes, actors and shared values agreement
+        # asks about, an actor driven from inside a scope, headless timers,
+        # `process.start`, the check that `buri test`'s test processes run
+        # under helgrind, and the two server rows whose workers and websocket
+        # ends wake on another thread. Not the other servers: their rows hold
+        # them to deadlines a server twenty times slower misses, and nearly all
+        # they share between threads is tokio's. Not `at_scale`'s trees: at
+        # that size helgrind takes past the hour.
+        include:
+          - shard: tasks
+            filters: >-
+              fan_out:: at_scale::fan_outs_of_every_width started:: actor_scoped:: headless_timers:: test_processes::
+              e2e::a_server_worker_that_wakes_on_another_thread_still_answers
+              e2e::websockets_whose_ends_wake_on_other_threads_still_carry_every_message
+          - { shard: agreement, filters: "agreement::" }
+          - { shard: runtime }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BURI_HELGRIND: ${{ github.workspace }}/target/helgrind
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@v8
+        with:
+          name: tests-memcheck-x86_64
+      - run: tar -I zstd -xf memcheck-tests.tar.zst && rm memcheck-tests.tar.zst
+      # Four at a time: a program under helgrind holds gigabytes.
+      - name: Programs that run on more than one thread
+        if: matrix.shard != 'runtime'
+        run: |
+          set -euo pipefail
+          mkdir -p "$BURI_HELGRIND" target/tmp
+          native="$PWD/$(cat target/memcheck-tests/native)"
+          nix develop .#perf -c env -C cli NIX_HARDENING_ENABLE= "$native" ${{ matrix.filters }} --test-threads=4 \
+            2>&1 | tee -a "$BURI_HELGRIND/tests.log"
+      # Ten thousand parked tasks' stacks are more address space than
+      # Valgrind gives a program; a thousand still asks the same question.
+      - name: The scheduler's unit tests
+        if: matrix.shard == 'runtime'
+        run: |
+          set -euo pipefail
+          mkdir -p "$BURI_HELGRIND"
+          nix develop .#perf -c env BURI_B9_PARKED=1000 target/debug/examples/valgrind tests helgrind "$BURI_HELGRIND" 'runtime unit tests' \
+            "$(cat target/memcheck-tests/runtime)" rt:: --test-threads=1 2>&1 | tee -a "$BURI_HELGRIND/tests.log"
+      # The steps of the same names in `memcheck`.
+      - name: Tests that failed on their own
+        if: always()
+        run: |
+          [ -e "$BURI_HELGRIND/tests.log" ] || exit 0
+          nix develop .#perf -c target/debug/examples/valgrind failed helgrind "$BURI_HELGRIND" '${{ matrix.shard }}' \
+            "$BURI_HELGRIND/tests.log"
+      - name: Report
+        if: always()
+        run: nix develop .#perf -c target/debug/examples/valgrind report "$BURI_HELGRIND"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: helgrind-${{ matrix.shard }}
+          path: target/helgrind
           retention-days: 14
           if-no-files-found: ignore

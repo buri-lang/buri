@@ -587,11 +587,12 @@ types. The three jobs this document is about:
   and relinks `buri`, so anything after it would be measuring a toolchain no
   other job has.
 
-- **`minimal`** — `cargo build -p buri --no-default-features` on
-  `ubuntu-latest`, plus
+- **`buri builds with no default features`** — `cargo build -p buri
+  --no-default-features`, the x86_64 `test` leg's first step, before it
+  installs a C toolchain or musl, plus
   `cli/tests/ci.rs::the_published_crate_ships_the_runtime`, the other half of
   "`cargo install buri` works": the tarball has to carry what `cli/build.rs`
-  compiles. It is a job rather than an assertion because "it builds without
+  compiles. It is a step rather than an assertion because "it builds without
   the optional system library" is only true if something builds it that way.
   The default-feature build needs no job of its own: every `test` leg is one.
 - **`backend-llvm`** — the coverage shards run the suite with it, and

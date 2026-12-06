@@ -1152,10 +1152,10 @@ the one property the module has: that the numbers agree.
 
 ## 8. Under Valgrind
 
-Two workflows run compiled programs and the runtime's tests under Valgrind on
-every commit to main and every pull request, and fail on any error:
-`memcheck.yml` for memory errors and `races.yml` for data races and lock-order
-inversions. cli/tests/README.md,
+`memcheck.yml` runs compiled programs and the runtime's tests under Valgrind on
+every commit to main and every pull request, and fails on any error: its
+`memcheck` jobs for memory errors and its `races` jobs for data races and
+lock-order inversions. cli/tests/README.md,
 "Valgrind", says how to run them.
 
 ### Memcheck

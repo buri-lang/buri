@@ -34,7 +34,7 @@ nix build .#conformance-runner
 CONFORMANCE_TEST_RUNNER=$PWD/result/bin/conformance_test_runner cli/tests/proto/run.sh
 ```
 
-CI's `protobuf conformance` job does the same on every push, through
+CI's `protobuf conformance` step, in the x86_64 `test` leg, does the same on every push, through
 `vectors::proto::the_conformance_runner_passes`.
 
 `./run.sh --update` writes any unexpected failure to `unexpected.txt` for

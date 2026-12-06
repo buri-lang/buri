@@ -14,8 +14,8 @@
 //! run it again. `report` turns each error into `errors/<signature>.md`, a
 //! title line and a body. The signature is the error's kind and the first
 //! function past the allocator, so one bug met by a hundred programs is one
-//! report. The workflows (`.github/workflows/memcheck.yml` and `races.yml`)
-//! print the reports, add them to the job's summary, and fail the job.
+//! report. The workflow (`.github/workflows/memcheck.yml`) prints the reports,
+//! adds them to the job's summary, and fails the job.
 
 // The example uses `report`, `run` and `Tool`, and the test binary the rest.
 #![allow(dead_code)]

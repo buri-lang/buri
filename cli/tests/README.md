@@ -598,7 +598,7 @@ error fails the shard that met it.
 | Workflow | Tool | Shards |
 |---|---|---|
 | `memcheck.yml`, every commit to main and every pull request | memcheck | `native::conformance`'s native set built as `stencil-debug`, `llvm-debug` and `llvm-release`; `agreement::` and `at_scale::`; `e2e::`; `llvm::` and `stencil::`; every other module but `float_parity` and `differential`; `buri-rt-tests`, with `paint::` at opt-level 0 on arm64 |
-| `races.yml`, every commit to main and every pull request | helgrind | `fan_out::`, `at_scale::fan_outs_of_every_width`, `started::`, `actor_scoped::`, `headless_timers::`, `test_processes::` and the two `e2e::` rows whose server workers and websockets wake on another thread; `agreement::`; `buri-rt-tests`'s `rt::`. On stencil and LLVM, x86_64 only |
+| `memcheck.yml`'s `races`, every commit to main and every pull request | helgrind | `fan_out::`, `at_scale::fan_outs_of_every_width`, `started::`, `actor_scoped::`, `headless_timers::`, `test_processes::` and the two `e2e::` rows whose server workers and websockets wake on another thread; `agreement::`; `buri-rt-tests`'s `rt::`. On stencil and LLVM, x86_64 only |
 
 ```
 nix develop .#perf -c env BURI_MEMCHECK=/tmp/memcheck BURI_CONFORMANCE_BUILD=llvm-release \

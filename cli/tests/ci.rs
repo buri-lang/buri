@@ -407,8 +407,8 @@ fn jobs(text: &str) -> BTreeMap<String, String> {
 /// The one exception is named rather than pattern-matched. `check.sh` in the two
 /// `editors/tree-sitter-*` directories is the grammar's own test runner — a
 /// contributor runs it by hand, it lives beside the grammar it checks, and it is
-/// not CI machinery — so the `tree-sitter` job calls it exactly as a person
-/// would.
+/// not CI machinery — so the `test` job's `tree-sitter` step calls it exactly
+/// as a person would.
 #[test]
 fn no_step_runs_a_script_from_the_repository() {
     let text = workflow();
@@ -1020,8 +1020,8 @@ fn workflow_files() -> Vec<(PathBuf, String)> {
 /// **No workflow files an issue.**
 ///
 /// A failure fails its run, and every landing waits for main's runs to pass,
-/// so an issue for it says nothing the red run did not. Memcheck and Races
-/// filed one per error until 2026-11-17.
+/// so an issue for it says nothing the red run did not. Memcheck and the
+/// races workflow filed one per error until 2026-11-17.
 #[test]
 fn no_workflow_files_an_issue() {
     let files = workflow_files();
@@ -1057,14 +1057,14 @@ fn no_workflow_files_an_issue() {
 /// **A Valgrind error fails its job.**
 ///
 /// `valgrind report` exits 1 when memcheck or helgrind found an error, and
-/// prints each one in the log and the job's summary. Each Valgrind workflow
-/// runs it after every other step, whatever they did, and nothing turns its
+/// prints each one in the log and the job's summary. Each Valgrind job runs
+/// it after every other step, whatever they did, and nothing turns its
 /// failure into a pass.
 #[test]
 fn a_valgrind_error_fails_its_job() {
     for (file, job, dir) in [
         ("memcheck.yml", "memcheck", "$BURI_MEMCHECK"),
-        ("races.yml", "races", "$BURI_HELGRIND"),
+        ("memcheck.yml", "races", "$BURI_HELGRIND"),
     ] {
         let text =
             std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
@@ -1087,16 +1087,16 @@ fn a_valgrind_error_fails_its_job() {
             .unwrap_or_else(|| panic!("{file}'s `{job}` job has no step named `Report`"));
         assert!(
             report.contains("\n        if: always()\n"),
-            "{file}'s `Report` runs only when the steps before it passed:\n{report}"
+            "{file}'s `{job}` runs `Report` only when the steps before it passed:\n{report}"
         );
         assert!(
             report.contains(&format!("valgrind report \"{dir}\"")),
-            "{file}'s `Report` does not run `valgrind report \"{dir}\"`:\n{report}"
+            "{file}'s `{job}` `Report` does not run `valgrind report \"{dir}\"`:\n{report}"
         );
         // `tested` runs before the others and reads no artifact.
         assert_eq!(
             jobs.keys().filter(|name| *name != "tested").count(),
-            if file == "memcheck.yml" { 2 } else { 1 },
+            3,
             "{file}'s jobs are {:?}; a job after the runs that reads their artifacts is how \
              issues used to be filed",
             jobs.keys().collect::<Vec<_>>()
@@ -1107,7 +1107,7 @@ fn a_valgrind_error_fails_its_job() {
 /// **A push to main of a tree a pull request already passed checks nothing again.**
 ///
 /// Main moves only by fast-forwarding to a `land/*` pull request that passed,
-/// so in `ci.yml`, `memcheck.yml` and `races.yml` every job waits for
+/// so in `ci.yml` and `memcheck.yml` every job waits for
 /// `tested` and is skipped when it found that tree's passing run. A job that
 /// waits for another is skipped with it. A new job without either would run
 /// the whole check again on every landing. The one job that runs only for
@@ -1116,7 +1116,7 @@ fn a_valgrind_error_fails_its_job() {
 fn every_job_is_skipped_for_a_tree_that_already_passed() {
     let guard = "    needs: tested\n    if: needs.tested.outputs.skip != 'true'\n";
     let only_then = "    needs: tested\n    if: needs.tested.outputs.skip == 'true'\n";
-    for file in ["ci.yml", "memcheck.yml", "races.yml"] {
+    for file in ["ci.yml", "memcheck.yml"] {
         let text =
             std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
         let jobs = jobs(&text);
@@ -1146,10 +1146,10 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
     }
 }
 
-/// **The nightly refuses to publish while main's Memcheck or Races is red.**
+/// **The nightly refuses to publish while main's Memcheck is red.**
 ///
-/// They are as much main's checks as `ci.yml`, so the step that reads main's
-/// CI reads all three.
+/// Its memcheck and helgrind jobs are as much main's checks as `ci.yml`, so
+/// the step that reads main's CI reads both.
 #[test]
 fn the_nightly_refuses_while_any_check_on_main_is_red() {
     let nightly =
@@ -1159,11 +1159,10 @@ fn the_nightly_refuses_while_any_check_on_main_is_red() {
         .find(|step| step.starts_with("name: Refuse to release while main CI is red\n"))
         .expect("nightly.yml has no step named `Refuse to release while main CI is red`");
     assert!(
-        step.contains("for workflow in ci.yml memcheck.yml races.yml; do")
+        step.contains("for workflow in ci.yml memcheck.yml; do")
             && step.contains("--workflow=\"$workflow\"")
             && step.contains("if [ \"$conclusion\" != \"success\" ]; then"),
-        "nightly.yml's gate does not refuse when any of ci.yml, memcheck.yml and races.yml \
-         is red on main:\n{step}"
+        "nightly.yml's gate does not refuse when ci.yml or memcheck.yml is red on main:\n{step}"
     );
 }
 
@@ -1410,7 +1409,8 @@ fn build_scripts_do_not_assume_the_cargo_registry() {
 
 /// **The protobuf conformance runner is cached under its derivation's path.**
 ///
-/// Building it was most of the `proto-conformance` job. The `.drv` path
+/// Building it was most of the `proto-conformance` job, now the `test` job's
+/// x86_64 steps. The `.drv` path
 /// hashes every input of the build, so it changes exactly when the runner
 /// could. A key made of anything else, like a hash of `flake.lock` or
 /// `flake.nix`, either misses on edits that can't change the runner or hits
@@ -1419,11 +1419,11 @@ fn build_scripts_do_not_assume_the_cargo_registry() {
 fn the_conformance_runner_is_cached_by_its_derivation() {
     let text = workflow();
     let body = jobs(&text)
-        .remove("proto-conformance")
-        .unwrap_or_else(|| panic!("ci.yml has no `proto-conformance` job"));
+        .remove("test")
+        .unwrap_or_else(|| panic!("ci.yml has no `test` job"));
     assert!(
         body.contains("nix eval --raw .#conformance-runner.drvPath"),
-        "the `proto-conformance` job no longer reads the runner's derivation path"
+        "the `test` job no longer reads the runner's derivation path"
     );
     let keys: Vec<&str> = body
         .lines()
@@ -1434,7 +1434,7 @@ fn the_conformance_runner_is_cached_by_its_derivation() {
             && keys
                 .iter()
                 .all(|key| *key == "proto-conformance-runner-${{ steps.runner.outputs.drv }}"),
-        "the `proto-conformance` job's cache key is {keys:?}; it must be the runner's \
+        "the `test` job's cache keys are {keys:?}; the runner's must be its \
          derivation path and nothing else"
     );
 }
@@ -1475,9 +1475,9 @@ fn every_job_testing_buri_outside_nix_builds_a_native_backend() {
         );
     }
     assert!(
-        checked >= 4,
+        checked >= 3,
         "only {checked} job(s) were found testing `buri` outside a `nix develop` shell, and there \
-         were four when this was written; the reading above has stopped seeing them"
+         were three when this was written; the reading above has stopped seeing them"
     );
 }
 
@@ -1493,7 +1493,7 @@ fn every_job_testing_buri_outside_nix_builds_a_native_backend() {
 #[test]
 fn the_build_cache_is_one_per_architecture() {
     let mut keeping = 0;
-    for file in ["ci.yml", "memcheck.yml", "races.yml"] {
+    for file in ["ci.yml", "memcheck.yml"] {
         let text =
             std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
         for (name, body) in jobs(&text) {
@@ -1533,8 +1533,8 @@ fn the_build_cache_is_one_per_architecture() {
         }
     }
     assert!(
-        keeping >= 14,
-        "only {keeping} job(s) were found building `buri`, and there were fourteen when this was \
+        keeping >= 10,
+        "only {keeping} job(s) were found building `buri`, and there were ten when this was \
          written; the reading above has stopped seeing them"
     );
     let text = workflow();
@@ -1553,12 +1553,12 @@ fn the_build_cache_is_one_per_architecture() {
 ///
 /// A pull request's cache is its own, which no other pull request can read,
 /// and it counts against GitHub's 10 GB cap all the same, so it pushes main's
-/// out. Every cache in CI, Memcheck and Races is saved on main only: by
+/// out. Every cache in CI and Memcheck is saved on main only: by
 /// rust-cache's `save-if`, by an `actions/cache/save` step whose `if:` names
 /// main, or by ci.yml's `cache` job, which runs only on main.
 #[test]
 fn a_pull_request_saves_no_cache() {
-    for file in ["ci.yml", "memcheck.yml", "races.yml"] {
+    for file in ["ci.yml", "memcheck.yml"] {
         let text =
             std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
         for (name, body) in jobs(&text) {

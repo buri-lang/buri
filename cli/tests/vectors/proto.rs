@@ -209,7 +209,7 @@ fn replay(scratch: &Scratch) {
 /// The runner is the ground truth the recording comes from: it fails on a test
 /// that fails unlisted and on a listed test that passes. It is a C++ binary
 /// `nix build .#conformance-runner` makes, so this runs where
-/// `CONFORMANCE_TEST_RUNNER` names it, which CI's `protobuf conformance` job
+/// `CONFORMANCE_TEST_RUNNER` names it, which CI's `protobuf conformance` step
 /// does.
 #[test]
 fn the_conformance_runner_passes() {
