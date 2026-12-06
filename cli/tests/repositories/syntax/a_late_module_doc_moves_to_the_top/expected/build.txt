@@ -1,7 +1,7 @@
 error: `//!` documents the module, so it must come first [module-doc-not-first]
- --> lib/notes/lib.buri:3:1
+ --> lib/notes/lib.buri:5:1
   |
-3 | //! a module doc, written below a declaration
+5 | //! a module doc, written below a declaration
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = fix: move it above the first declaration, or write `///` to document the declaration below it

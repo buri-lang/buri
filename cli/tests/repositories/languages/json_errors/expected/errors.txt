@@ -49,12 +49,11 @@ error: `#/$defs/nothing` points at nothing in the schema [json-invalid-schema]
     schema. Two refusals are valid 2020-12:
 
     - A draft-07 keyword with a 2020-12 replacement, such as dependencies or
-    additionalItems. 2020-12 silently ignores it, so data the author meant to
-    refuse would pass.
-
+      additionalItems. 2020-12 silently ignores it, so data the author meant to
+      refuse would pass.
     - A pattern this toolchain can't read. Patterns are ECMA-262 regular
-    expressions over code points, without lookbehind, back-references or \p{…}.
-    buri docs guides/json lists the supported syntax.
+      expressions over code points, without lookbehind, back-references or
+      \p{…}. buri docs guides/json lists the supported syntax.
 
 error: JSON has no comments [json-syntax]
  --> lib/bad/comment.json:1:1

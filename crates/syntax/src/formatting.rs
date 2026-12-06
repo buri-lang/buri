@@ -155,7 +155,7 @@ fn regions(parsed: &crate::parsing::parser::Parsed) -> Vec<Span> {
     }
     let (items, skipped) = shape(parsed);
     let mut broken = skipped.clone();
-    for e in &parsed.errors {
+    for e in parsed.errors.iter().filter(|e| !moved_up(e)) {
         if let Some(b) = holder(&items, &skipped, e).and_then(|i| broken.get_mut(i)) {
             *b = true;
         }
@@ -227,7 +227,13 @@ fn placed(parsed: &crate::parsing::parser::Parsed) -> bool {
     parsed
         .errors
         .iter()
-        .all(|e| holder(&items, &skipped, e).is_some())
+        .all(|e| moved_up(e) || holder(&items, &skipped, e).is_some())
+}
+
+/// Whether a parse error is a `//!` written below a declaration, which the
+/// printer fixes rather than leaves: it moves the line to the top of the file.
+fn moved_up(e: &Diagnostic) -> bool {
+    e.code.as_deref() == Some("module-doc-not-first")
 }
 
 /// What each region says, line by line with trailing spaces off — the form the
@@ -1263,11 +1269,24 @@ struct Comments {
     /// Where every token but a comma begins, in source order: where to look
     /// for the bracket that closes a list the tree keeps no span of.
     tokens: Vec<u32>,
+    /// Every `//!` line's text, in source order. One written below a
+    /// declaration is still the module's: it goes back to the top, after the
+    /// ones already there.
+    module_docs: Vec<String>,
 }
 
 impl Comments {
     fn read(text: &str, kept: Kept<'_>, module: &Module) -> Comments {
         let tree = &module.tree;
+        let module_docs = kept
+            .module_docs
+            .iter()
+            .map(|(at, _)| {
+                text.get(at.start as usize..at.end as usize)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
         let tokens = kept.tokens;
         let mut entries = Vec::new();
         let mut beside_code = Vec::new();
@@ -1307,6 +1326,7 @@ impl Comments {
             entries,
             beside_code,
             tokens,
+            module_docs,
         }
     }
 
@@ -1823,7 +1843,8 @@ impl<'t> Build<'t> {
         let mut parts: Vec<Doc<'t>> = Vec::new();
         // The module's own documentation comes back first, and is separated
         // from the first declaration by a blank line.
-        for line in self.tree().doc_lines(m.docs) {
+        let documented = !self.tv.module_docs.is_empty();
+        for line in std::mem::take(&mut self.tv.module_docs) {
             parts.push(text(if line.is_empty() {
                 "//!".to_string()
             } else {
@@ -1831,7 +1852,7 @@ impl<'t> Build<'t> {
             }));
             parts.push(Doc::HardLine);
         }
-        if !m.docs.is_empty() {
+        if documented {
             parts.push(Doc::Blank);
         }
         // The leading import run is sorted rather than preserved. Import order
@@ -1872,7 +1893,7 @@ impl<'t> Build<'t> {
         head.sort_by_key(|(_, i)| import_key(self.tree(), i));
 
         for (i, (item, _)) in head.iter().enumerate() {
-            let first = i == 0 && m.docs.is_empty() && !header;
+            let first = i == 0 && !documented && !header;
             // The run is one block. The standard library still sorts before
             // the repository, because that order says something — what every
             // module may assume, and then what this one is — but a blank line
@@ -1911,7 +1932,7 @@ impl<'t> Build<'t> {
             // printed above a `derive` is documentation *of* the derive the
             // next time the file is read, and formatting would not be a fixed
             // point.
-            let first = i == 0 && m.docs.is_empty() && run == 0;
+            let first = i == 0 && !documented && run == 0;
             // What the group leads with is the token the gap above it ends at.
             let head = derives.first().map_or(decl, |d| d).span().start;
             let mut ts: Vec<Trivia> = self.tv.take(head).into_iter().collect();

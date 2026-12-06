@@ -59,12 +59,11 @@ error: an extension or `Any` field, written `[name]`, is not supported [textprot
       [pkg.ext]: 1
       [type.googleapis.com/pkg.Point] { x: 1 }
 
-    - `# proto-import:`. The specification gives it no meaning. proto-file
-    names the schema, and the schema's own imports bring in what it uses.
-
+    - `# proto-import:`. The specification gives it no meaning. proto-file names
+      the schema, and the schema's own imports bring in what it uses.
     - `[name]` fields. An extension or an expanded Any. The schemas this
-    toolchain reads declare no extensions, and an Any names a type its schema
-    does not.
+      toolchain reads declare no extensions, and an Any names a type its schema
+      does not.
 
 error: `# proto-import:` is not supported [textproto-unsupported]
  --> lib/bad/import.txtpb:3:17

@@ -1,0 +1,11 @@
+//! a module doc, written below a stray brace
+
+export fn one(): Int {
+    1
+}
+
+}
+
+export fn two(): Int {
+    2
+}

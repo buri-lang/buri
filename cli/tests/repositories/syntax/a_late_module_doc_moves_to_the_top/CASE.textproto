@@ -1,0 +1,33 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a `//!` written below a declaration: buri build says the module doc must come first, and buri format moves it to the top of the file, after the `//!` lines already there, so the build passes"
+
+run {
+  args: ["build", "//lib/notes"]
+  exit: 1
+  golden: "build.txt"
+}
+
+run {
+  args: ["format", "--check"]
+  exit: 1
+  golden: "check.txt"
+}
+
+run {
+  args: ["format"]
+  exit: 0
+  golden: "format.txt"
+}
+
+file {
+  path: "lib/notes/lib.buri"
+  golden: "lib.buri"
+}
+
+run {
+  args: ["build", "//lib/notes"]
+  exit: 0
+  golden: "built.txt"
+}

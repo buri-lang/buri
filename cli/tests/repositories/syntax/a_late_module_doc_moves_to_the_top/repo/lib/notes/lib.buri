@@ -1,3 +1,5 @@
+//! the notes library
+
 export fn one(): Int { 1 }
 
 //! a module doc, written below a declaration

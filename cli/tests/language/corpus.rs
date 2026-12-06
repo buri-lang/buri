@@ -272,13 +272,13 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
          checks that `buri format --check` finds it from inside and not from the repository around it",
     ),
     (
-        "cli/tests/repositories/syntax/a_late_module_doc_leaves_the_file_as_written/repo/lib/notes",
-        "a `//!` below a declaration, which `build::repositories::syntax` asks `buri format` about",
+        "cli/tests/repositories/syntax/a_late_module_doc_moves_to_the_top/repo/lib/notes",
+        "a `//!` below a declaration, which `build::repositories::syntax` asks `buri format` to move up",
     ),
     (
-        "cli/tests/repositories/syntax/a_module_doc_below_a_stray_brace_is_left_as_written/repo/lib/notes",
-        "a `//!` below a stray `}`, a comment the layout would drop, which \
-         `build::repositories::syntax` asks `buri format` about",
+        "cli/tests/repositories/syntax/a_module_doc_below_a_stray_brace_moves_to_the_top/repo/lib/notes",
+        "a `//!` below a stray `}`, which `build::repositories::syntax` asks `buri format` \
+         to move up past the `}`",
     ),
     (
         "cli/tests/repositories/syntax/an_open_comment_is_left_as_written/repo/lib/notes",

@@ -14,9 +14,8 @@ error: a lambda may not capture `x`, whose type `T` could be a context [lambda-c
      Two kinds of type parameter are exempt:
 
      - One with an ordinary trait bound. A T: Equal is data, never a context, so
-     xs.any(fn(x) => x == needle) is fine inside impl<T: Equal> [T].
-
-     - A function type, because this rule already checks what that closure captured.
-     fn compose<A, B, C>(f: fn(A) => B, g: fn(B) => C): fn(A) => C { fn(x) =>
-     g(f(x)) } is fine.
+       xs.any(fn(x) => x == needle) is fine inside impl<T: Equal> [T].
+     - A function type, because this rule already checks what that closure
+       captured. fn compose<A, B, C>(f: fn(A) => B, g: fn(B) => C): fn(A) => C {
+       fn(x) => g(f(x)) } is fine.
 
