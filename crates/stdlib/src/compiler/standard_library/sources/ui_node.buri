@@ -4879,7 +4879,9 @@ fn stateAnswers<C: Allocator>(ctx: C, painted: Painted, checked: [Str]): [Str] {
     };
     match (painted.focused) {
         .Is(on) => refused.push(ctx, decl(ctx, "focused", boolName(on))),
-        .Open => refused.concat(ctx, opened(painted, [.Focus, .FocusWithin], "focused:open")),
+        .Open => {
+            refused.concat(ctx, opened(painted, [.Focus, .FocusWithin], "focused:open"))
+        },
         .Never => refused,
     }
 }

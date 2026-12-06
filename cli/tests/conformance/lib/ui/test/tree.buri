@@ -6528,7 +6528,7 @@ fn bubbledOnFocus<C: Allocator>(ctx: C, trigger: Node<C>): Bool {
 }
 
 /// A trigger of every kind that holds something the keyboard reaches.
-fn reachingTriggers<C: Allocator + Ui>(ctx: C): [Node<C>] {
+fn reachingTriggers<C: Ui>(ctx: C): [Node<C>] {
     let note: Node<C> = ui.text({ content: .Const("note") });
     let go: Node<C> = ui.button({ label: .Const("Go"), styles: [] });
     [
@@ -6591,7 +6591,7 @@ fn reachingTriggers<C: Allocator + Ui>(ctx: C): [Node<C>] {
 
 /// A box outside the focus order, or whose `hasFocus` says it has none, and
 /// containers with nothing inside that the keyboard reaches.
-fn unreachedTriggers<C: Allocator + Ui>(ctx: C): [Node<C>] {
+fn unreachedTriggers<C: Ui>(ctx: C): [Node<C>] {
     let note: Node<C> = ui.text({ content: .Const("note") });
     let go: Node<C> = ui.button({ label: .Const("Go"), styles: [] });
     [
