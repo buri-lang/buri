@@ -7,6 +7,8 @@ error: `//platform/lambda` needs a variant [missing-platform-variant]
   = available: linux-arm64, macos-arm64
   = fix: add `variant: "linux-arm64"`
 
+    For example:
+
       binary {
           outputs: [
               { platform: "//platform/lambda", variant: "linux-arm64" },

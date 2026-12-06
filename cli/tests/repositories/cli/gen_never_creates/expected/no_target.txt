@@ -1,1 +1,2 @@
-error: no target in `//lib/orphan`
+error: no target `//lib/orphan`
+  = lib/orphan has no BUILD.buri

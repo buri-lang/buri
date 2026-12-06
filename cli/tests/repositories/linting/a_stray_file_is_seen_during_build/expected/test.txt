@@ -1,5 +1,5 @@
 no test suites
-warning: libs/shapes/stray.json belongs to no library or binary, so nothing builds it [unused-source]
+error: libs/shapes/stray.json belongs to no library or binary, so nothing builds it [unused-source]
  --> libs/shapes/BUILD.buri:1:1
   |
 1 | library {

@@ -1562,9 +1562,14 @@ fn doctest_command(paths: &[&str], presentation: &Presentation) -> i32 {
         return 0;
     }
     eprint!("{}", crate::documentation::examples::report(&failures));
+    // An example with two problems is still one example.
+    let examples: std::collections::BTreeSet<(&str, usize)> = failures
+        .iter()
+        .map(|f| (f.origin.file.as_str(), f.origin.line))
+        .collect();
     eprintln!(
         "{} example(s) do not do what the documentation says",
-        failures.len()
+        examples.len()
     );
     1
 }

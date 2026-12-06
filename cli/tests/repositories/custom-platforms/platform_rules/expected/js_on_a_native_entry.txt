@@ -7,6 +7,8 @@ error: `right` is a `NATIVE` entry with a `js` file [js-outside-js-entry]
    = a `js` file is how a host calls a `JS` entry, and a `NATIVE` entry starts itself
    = fix: remove `js`, or build the entry with `backend: JS`
 
+     For example:
+
        # platform/lambda/BUILD.buri
        platform {
            entry {

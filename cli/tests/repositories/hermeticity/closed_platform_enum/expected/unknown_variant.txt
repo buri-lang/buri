@@ -7,6 +7,8 @@ error: `linux-riscv` is not a variant of `native` [unknown-platform-variant]
   = available: linux-arm64, linux-x86_64, macos-arm64, macos-x86_64
   = fix: write `variant: "linux-arm64"`
 
+    For example:
+
       binary {
           outputs: [
               { platform: "native", variant: "linux-x86_64" },

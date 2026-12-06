@@ -1,1 +1,2 @@
 error: no target `//lib/rate/clock/lib/tick`
+  = lib/rate/clock is a repository of its own; run buri inside lib/rate/clock to reach its targets

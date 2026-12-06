@@ -7,6 +7,8 @@ warning: this is `order.int`, written out [hand-rolled-comparator]
    = `core/order` keeps one comparator per primitive — `order.int`, `order.float`, `order.bool`, `order.char`, `order.str` — and a comparator value is what `sortBy` and an `Ordered` impl both take
    = fix: call `order.int` with the two operands, and delete the chain
 
+     For example:
+
        fn compareInts(left: Int, right: Int): Order {
            if (left < right) { .Less } else if (left > right) { .Greater } else { .Equal }
        }

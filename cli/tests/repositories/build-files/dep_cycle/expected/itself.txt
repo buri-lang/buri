@@ -1,4 +1,4 @@
-warning: //lib/b depends on itself [redundant-dependency]
+error: //lib/b depends on itself [redundant-dependency]
  --> lib/b/BUILD.buri:5:20
   |
 5 |     dependencies: ["//lib/b"]

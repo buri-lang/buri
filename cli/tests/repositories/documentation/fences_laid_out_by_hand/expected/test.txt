@@ -5,7 +5,7 @@ README.md:6: this example is not laid out the way `buri format` lays out source
       | export fn trailing(): [Int] {
       |     [1]
       | }
-      actual:
+    actual:
       | export fn trailing(): [Int] {
       |     [
       |         1
@@ -20,7 +20,7 @@ README.md:17: this example is not laid out the way `buri format` lays out source
       | export fn folded(): [Int] {
       |     [1]
       | }
-      actual:
+    actual:
       | export fn folded(): [Int] {
       |     [
       |         1

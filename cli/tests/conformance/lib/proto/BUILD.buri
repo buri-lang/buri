@@ -22,6 +22,7 @@ library {
             "test/wellknown.buri",
             "test/wire.buri",
         ]
+        dependencies: ["//lib/variants"]
 
         # The reference run, on the reference backend: `native::conformance`
         # drives these same files through the stencil backend

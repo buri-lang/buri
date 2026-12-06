@@ -1,4 +1,5 @@
 binary {
+    dependencies: ["//lib/loop"]
     outputs: [
         { platform: "node" },
     ]

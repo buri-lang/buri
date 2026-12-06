@@ -1,4 +1,4 @@
-warning: lib/wire/point.proto belongs to no library or binary, so nothing builds it [unused-source]
+error: lib/wire/point.proto belongs to no library or binary, so nothing builds it [unused-source]
  --> lib/wire/BUILD.buri:1:1
   |
 1 | library {

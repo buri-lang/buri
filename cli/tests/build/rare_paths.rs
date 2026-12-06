@@ -132,14 +132,15 @@ fn a_test_dependency_on_a_platform_reaches_no_library() {
     );
     scratch
         .run(&["build", "//lib/a"])
-        .exits(2)
+        .exits(1)
         .says("`//lib/zz/testing` names no library [unknown-dependency]")
         .says("no package is at `lib/zz/testing`");
 }
 
-/// Two libraries depending on each other build, and `lint` names the cycle.
+/// Two libraries depending on each other are an error: `build`, `test` and
+/// `lint` each name the cycle once.
 #[test]
-fn a_dependency_cycle_builds_and_lint_names_it() {
+fn a_dependency_cycle_is_an_error_everywhere() {
     let scratch = Scratch::repo("rare-cycle");
     for (me, other) in [("c1", "c2"), ("c2", "c1")] {
         scratch.write(
@@ -148,24 +149,71 @@ fn a_dependency_cycle_builds_and_lint_names_it() {
         );
         scratch.write(&format!("lib/{me}/lib.buri"), ONE);
     }
-    scratch.run(&["build", "//lib/c1"]).ok();
-    scratch
-        .run(&["lint", "//lib/c1"])
-        .exits(1)
-        .says("//lib/c1 and //lib/c2 depend on each other [circular-dependency]");
+    for command in ["build", "test", "lint"] {
+        scratch
+            .run(&[command, "//lib/c1"])
+            .exits(1)
+            .says("error: //lib/c1 and //lib/c2 depend on each other [circular-dependency]")
+            .says_once("[circular-dependency]");
+    }
 }
 
-/// A suite naming one backend twice runs once on it.
+/// A suite naming one backend twice is refused, as every other list's
+/// duplicate is.
 #[test]
-fn a_backend_named_twice_runs_the_suite_once() {
+fn a_backend_named_twice_is_an_error() {
     let scratch = Scratch::repo("rare-backend-twice");
     scratch.write("lib/a/BUILD.buri", "library {\n    test {\n        sources: [\"test/a.buri\"]\n        backends: [JS, JS]\n    }\n}\n");
     scratch.write("lib/a/lib.buri", ONE);
     scratch.write("lib/a/test/a.buri", SUITE);
     scratch
         .run(&["test", "//lib/a"])
-        .ok()
-        .says("1 passed, 0 failed, 0 skipped");
+        .exits(1)
+        .says("error: `JS` is listed twice in `backends` [duplicate-list-entry]")
+        .says("first listed here");
+}
+
+/// A library's `platforms` and `tags` name each entry once too.
+#[test]
+fn a_rule_list_entry_named_twice_is_an_error() {
+    let scratch = Scratch::repo("rare-list-twice");
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n    platforms: [\"node\", \"node\"]\n}\n",
+    );
+    scratch.write("lib/a/lib.buri", ONE);
+    scratch
+        .run(&["build", "//lib/a"])
+        .exits(1)
+        .says("error: `node` is listed twice in `platforms` [duplicate-list-entry]");
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n    tags: [\"fast\", \"fast\"]\n}\n",
+    );
+    scratch
+        .run(&["build", "//lib/a"])
+        .says("error: `fast` is listed twice in `tags` [duplicate-list-entry]");
+}
+
+/// A `main.buri` beside only a library is a file nothing builds, and so is a
+/// `lib.buri` beside only a binary.
+#[test]
+fn an_entry_point_s_name_without_its_rule_is_an_unused_source() {
+    let scratch = Scratch::repo("rare-entry-without-rule");
+    scratch.write("lib/a/BUILD.buri", "library {\n}\n");
+    scratch.write("lib/a/lib.buri", ONE);
+    scratch.write("lib/a/main.buri", ONE);
+    scratch.write("cmd/b/BUILD.buri", JS_BINARY);
+    scratch.write("cmd/b/main.buri", NODE_MAIN);
+    scratch.write("cmd/b/lib.buri", ONE);
+    scratch
+        .run(&["build", "//lib/a"])
+        .exits(1)
+        .says("error: lib/a/main.buri belongs to no library or binary, so nothing builds it [unused-source]");
+    scratch
+        .run(&["build", "//cmd/b"])
+        .exits(1)
+        .says("error: cmd/b/lib.buri belongs to no library or binary, so nothing builds it [unused-source]");
 }
 
 /// A JSON file a generator lists is checked as it's typed, even when the
@@ -414,18 +462,30 @@ fn a_source_that_stops_being_utf_8_between_analyses_is_reported() {
         .says("cannot read lib/a/b.buri: stream did not contain valid UTF-8");
 }
 
-/// A link's record keeps the digest of each module no rule lists. A record
-/// damaged there is a miss: the link runs again and the program still runs.
+/// A link's record keeps the digest of each module no rule lists, which a
+/// dependency's package can hold. A record damaged there is a miss: the link
+/// runs again and the program still runs.
 #[test]
 fn a_damaged_record_of_unlisted_reads_links_again() {
     let scratch = Scratch::repo("rare-damaged-reads");
-    scratch.write("cmd/b/BUILD.buri", JS_BINARY);
+    scratch.write(
+        "cmd/b/BUILD.buri",
+        &JS_BINARY.replacen("binary {", "binary {\n    dependencies: [\"//lib/l\"]", 1),
+    );
     scratch.write(
         "cmd/b/main.buri",
-        "from \"node\" import { NodeHost };\nfrom \"//cmd/b/lib.buri\" import { one };\n\n\
+        "from \"node\" import { NodeHost };\nfrom \"//lib/l\" import { one };\n\n\
          export fn main(_host: NodeHost): Result<(), Str> {\n    let _ = one();\n    .Ok(())\n}\n",
     );
-    scratch.write("cmd/b/lib.buri", ONE);
+    scratch.write(
+        "lib/l/BUILD.buri",
+        "library {\n    visibility: [\"//...\"]\n}\n",
+    );
+    scratch.write(
+        "lib/l/lib.buri",
+        "from \"//lib/l/extra.buri\" import { extra };\n\nexport fn one(): Int {\n    extra()\n}\n",
+    );
+    scratch.write("lib/l/extra.buri", "export fn extra(): Int {\n    1\n}\n");
     scratch.run(&["build", "//cmd/b"]).ok();
     scratch
         .run(&["build", "--explain", "//cmd/b"])
@@ -443,11 +503,11 @@ fn a_damaged_record_of_unlisted_reads_links_again() {
             let Ok(bytes) = std::fs::read(entry.path()) else {
                 continue;
             };
-            let Some(at) = bytes.windows(15).position(|w| w == b"cmd/b/lib.buri\t") else {
+            let Some(at) = bytes.windows(17).position(|w| w == b"lib/l/extra.buri\t") else {
                 continue;
             };
             let mut bytes = bytes;
-            bytes[at + 14] = b' ';
+            bytes[at + 16] = b' ';
             std::fs::write(entry.path(), bytes).unwrap();
             damaged += 1;
         }
@@ -558,7 +618,7 @@ fn a_platform_rule_outside_platform_is_misplaced() {
     scratch.write("cmd/x/main.buri", NODE_MAIN);
     scratch
         .run(&["build", "//..."])
-        .exits(2)
+        .exits(1)
         .says("//lib/p declares a `platform` rule outside //platform/ [misplaced-rule]")
         .says("`//lib/p` is not a platform [unknown-platform]");
 }
@@ -580,10 +640,10 @@ fn format_on_a_label_reaches_the_testing_surface() {
     );
 }
 
-/// A schema a generator lists and nobody wrote is missing twice over: as the
-/// generator's input, and as the module an import names.
+/// A schema a generator lists and nobody wrote is reported once, as the
+/// generator's input, and not again as the module an import names.
 #[test]
-fn a_listed_schema_that_is_not_there_is_reported_where_it_is_imported() {
+fn a_listed_schema_that_is_not_there_is_reported_once() {
     let scratch = Scratch::repo("rare-missing-proto");
     scratch.write(
         "lib/g/BUILD.buri",
@@ -597,7 +657,7 @@ fn a_listed_schema_that_is_not_there_is_reported_where_it_is_imported() {
         .run(&["build", "//lib/g"])
         .exits(1)
         .says("s.proto does not exist [unknown-source]")
-        .says("\"//lib/g/s.proto\" names no file (lib/g/s.proto) [unknown-module]");
+        .silent_about("[unknown-module]");
 }
 
 /// **A build file or a `REPO.buri` that can't be read is refused by name**,

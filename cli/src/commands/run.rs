@@ -34,6 +34,11 @@ pub fn command_run(args: &arguments::Args) -> i32 {
             Ok(both) => both,
             Err(c) => return c as i32,
         };
+    // A graph that does not describe the code runs nothing, as it builds
+    // nothing.
+    if session.print(&crate::commands::lint::graph_errors(&session, &targets)) {
+        return 1;
+    }
     // Each binary with its outputs, which it always has: one it declares no
     // output for still builds for the host.
     let binaries: Vec<(TargetId, (Output, Vec<Output>))> = targets

@@ -1,4 +1,5 @@
 binary {
+    dependencies: ["//lib/size"]
     outputs: [
         { platform: "node" },
     ]

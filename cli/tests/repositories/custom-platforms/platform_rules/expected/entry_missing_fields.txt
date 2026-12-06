@@ -7,6 +7,8 @@ error: this `entry` has no `name` [platform-entry-missing-field]
   = an entry is named by `name`, which the function filling it matches, and built by `backend`
   = fix: add `name: "main"`
 
+    For example:
+
       # platform/cloudflare_worker/BUILD.buri
       platform {
           entry {

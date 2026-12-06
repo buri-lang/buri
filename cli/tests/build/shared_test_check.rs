@@ -115,10 +115,10 @@ fn a_suites_bundle_does_not_depend_on_what_else_is_tested() {
     }
 }
 
-/// **A type error in a shared library is reported for each suite that
-/// reaches it**, as each reports it alone, and the same way on every run.
+/// **A type error in a shared library is reported once, however many suites
+/// reach it**, as each reports it alone, and the same way on every run.
 #[test]
-fn a_type_error_in_a_shared_library_is_reported_for_each_suite() {
+fn a_type_error_in_a_shared_library_is_reported_once_for_all_suites() {
     let scratch = repository("shared-test-check-error");
     let lib = scratch
         .read("lib/look/lib.buri")
@@ -127,7 +127,7 @@ fn a_type_error_in_a_shared_library_is_reported_for_each_suite() {
     let run = scratch.run(&["test", "//..."]);
     run.exits(1).says("1 passed");
     let at = "--> lib/look/lib.buri:9:23";
-    assert_eq!(run.stderr.matches(at).count(), 2, "{}", indent(&run.all()));
+    assert_eq!(run.stderr.matches(at).count(), 1, "{}", indent(&run.all()));
     for pkg in ["a", "b"] {
         let alone = scratch.run(&["test", &format!("//lib/{pkg}")]);
         assert_eq!(
@@ -230,10 +230,10 @@ fn a_cold_test_run_walks_each_styled_declaration_once() {
     assert_eq!(styles_walked(&scratch, "//...", 4), alone);
 }
 
-/// **A style a shared library can't make static is refused for each suite
-/// that reaches it**, as each refuses it alone, and the same way on every run.
+/// **A style a shared library can't make static is refused once, however many
+/// suites reach it**, as each refuses it alone, and the same way on every run.
 #[test]
-fn a_style_a_shared_library_cant_make_static_is_refused_for_each_suite() {
+fn a_style_a_shared_library_cant_make_static_is_refused_once() {
     let scratch = Scratch::repo("shared-test-check-style-refused");
     ui_chain(&scratch, 3);
     let lib = scratch
@@ -250,7 +250,7 @@ fn a_style_a_shared_library_cant_make_static_is_refused_for_each_suite() {
     let run = scratch.run(&["test", "//..."]);
     run.exits(1).says("3 failed to compile");
     let at = "--> lib/u0/lib.buri:16:18";
-    assert_eq!(run.stderr.matches(at).count(), 3, "{}", indent(&run.all()));
+    assert_eq!(run.stderr.matches(at).count(), 1, "{}", indent(&run.all()));
     std::fs::remove_dir_all(scratch.path(".buri")).unwrap();
     let alone = scratch.run(&["test", "//lib/u2"]);
     assert_eq!(

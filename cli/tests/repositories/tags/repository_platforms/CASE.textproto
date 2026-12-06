@@ -88,6 +88,6 @@ edit {
 
 run {
   args: ["build", "//cmd/worker"]
-  exit: 2
+  exit: 1
   golden: "no_such_platform.txt"
 }

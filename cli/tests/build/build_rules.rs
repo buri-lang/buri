@@ -17,7 +17,7 @@ fn a_platform_rule_inside_platform_effect_is_misplaced() {
     scratch.write("platform/effect/p/BUILD.buri", PLATFORM);
     scratch
         .run(&["build", "//..."])
-        .exits(2)
+        .exits(1)
         .says("//platform/effect declares a `platform` rule inside //platform/effect/, which holds effect packages")
         .says("fix: move this package to //platform/<name>")
         .says("//platform/effect/p declares a `platform` rule inside //platform/effect/")
@@ -109,7 +109,7 @@ fn outputs_that_collide_or_name_no_platform_are_refused() {
     scratch.write("cmd/x/main.buri", "export fn main() {}\n");
     scratch
         .run(&["build", "//cmd/x"])
-        .exits(2)
+        .exits(1)
         .says(
             "two artifacts of //cmd/x write `.buri/out/node/cmd/x/x.mjs` [duplicate-artifact-path]",
         )
@@ -160,7 +160,7 @@ fn a_language_checked_by_a_binary_names_no_tool() {
     scratch.write("cmd/b/main.buri", "export fn main() {}\n");
     scratch
         .run(&["build", "//cmd/b"])
-        .exits(2)
+        .exits(1)
         .says("`//cmd/b` names no tool [unknown-tool]");
 }
 
@@ -488,7 +488,7 @@ fn outputs_that_share_a_path_say_how() {
     );
     scratch.write("cmd/d/main.buri", NODE_MAIN);
     let run = scratch.run(&["build", "//cmd/a", "//cmd/b", "//cmd/c", "//cmd/d"]);
-    run.exits(2)
+    run.exits(1)
         .says("two artifacts of //cmd/a write `.buri/out/platform/many/cmd/a/same.mjs` [duplicate-artifact-path]")
         .says("`//platform/many` has several entries, and `artifact_name` names each of them `same`")
         .says("`//platform/page` names its own artifacts [misplaced-artifact-name]")
@@ -594,7 +594,7 @@ fn a_dependency_that_names_no_library_is_refused() {
         "export struct KitHost {}\nexport fn e(host: KitHost): Result<(), Str>;\n",
     );
     let run = scratch.run(&["build", "//lib/money"]);
-    run.exits(2)
+    run.exits(1)
         .says("error: `//lib/mony` names no library [unknown-dependency]")
         .says("--> lib/a/BUILD.buri:2:20")
         .says("fix: if you meant `//lib/money`, use that")

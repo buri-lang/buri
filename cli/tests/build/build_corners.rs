@@ -321,9 +321,9 @@ fn a_forced_test_that_lints_prepares_every_generator_again() {
     scratch.write("lib/a/stray.json", "{}\n");
     scratch
         .run(&["test", "--force", "//lib/a"])
-        .ok()
+        .exits(1)
         .says("1 passed, 0 failed")
-        .says("lib/a/stray.json");
+        .says_once("lib/a/stray.json");
 }
 
 /// The same forced test with no file left out of a rule: the lint has nothing

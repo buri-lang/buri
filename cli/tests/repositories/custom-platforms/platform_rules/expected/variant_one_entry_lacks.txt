@@ -7,6 +7,8 @@ error: `firefox` is not a variant of `//platform/pair` [unknown-platform-variant
   = its entry `right` declares: chrome
   = fix: name a variant every entry declares, or add `firefox` to `right`'s
 
+    For example:
+
       binary {
           outputs: [
               { platform: "native", variant: "linux-x86_64" },

@@ -1,16 +1,3 @@
-# The summary line's arithmetic, with failures in it. `repositories/testing/filter`
-# already pins `--filter` over a suite that passes; this is the other half —
-# what the three counts read when some tests failed and a filter left others
-# out at the same time.
-#
-# The failures are interleaved with the passes so that a runner that stopped at
-# the first one could not produce this file, and the blank line before the
-# summary is part of the record: `one_pass` prints it only when something was
-# printed above.
-#
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "the summary line's three counts with failures in them, alone and under a --filter"
 
 run {
@@ -20,8 +7,6 @@ run {
   stream: OUT
 }
 
-# A filter that keeps two failures and one pass: three left out, and the
-# failures reported are only the ones the filter kept.
 run {
   args: ["test", "//lib/mixed", "--force", "--filter=f", "--output=js"]
   exit: 1
@@ -29,8 +14,6 @@ run {
   stream: OUT
 }
 
-# A filter that keeps only passing tests: nothing is reported, and the run
-# succeeds even though the suite holds failures.
 run {
   args: ["test", "//lib/mixed", "--force", "--filter=passes", "--output=js"]
   exit: 0
@@ -38,16 +21,13 @@ run {
   stream: OUT
 }
 
-# A filter that keeps nothing at all.
 run {
   args: ["test", "//lib/mixed", "--force", "--filter=nonesuch", "--output=js"]
-  exit: 0
+  exit: 1
   golden: "nothing.txt"
   stream: OUT
 }
 
-# The negative twin: with the three wrong constants corrected the same suite is
-# silent and exits 0, so the report above cannot go stale.
 edit {
   file: "lib/mixed/test/mixed.buri"
   replace: "assert.equal(2, 20);"

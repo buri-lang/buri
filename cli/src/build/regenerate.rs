@@ -420,9 +420,14 @@ fn derive_dependencies(
             }
         };
         seen.reads(&session.workspace, read);
-        if seen.reported.iter().any(Diagnostic::is_error) {
-            // Without a clean check there is no method-resolution information,
-            // so the imports alone would be an incomplete answer.
+        // Without a clean check there is no method-resolution information,
+        // so the imports alone would be an incomplete answer. A dependency
+        // the build file leaves out is the error this writes the answer to.
+        if seen
+            .reported
+            .iter()
+            .any(|d| d.is_error() && d.code.as_deref() != Some("missing-dependency"))
+        {
             return None;
         }
         let mut production = BTreeSet::new();

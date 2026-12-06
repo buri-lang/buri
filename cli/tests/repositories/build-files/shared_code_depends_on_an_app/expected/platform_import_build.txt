@@ -7,6 +7,8 @@ error: //platform/kit imports //apps/api, which belongs to an app [shared-depend
   = an app's packages are for that app alone, and //platform/kit lives outside apps/
   = fix: move the code //platform/kit needs out of //apps/api into a library under libs/, and depend on that instead
 
+    For example:
+
       # libs/bridge/BUILD.buri
       library {
           dependencies: ["//apps/api"]

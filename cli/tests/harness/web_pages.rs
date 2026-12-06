@@ -290,13 +290,20 @@ fn build_pages(case: &Path) -> Result<Pages, Rendered> {
     let mut sources = Vec::new();
     collect_sources(&scratch.root, &mut sources);
     widen_surfaces(&scratch.root, &scratch.root);
+    scratch.write("buri_web/snapshot/BUILD.buri", LIBRARY_BUILD);
+    scratch.write("buri_web/snapshot/lib.buri", SNAPSHOT_LIB);
+    scratch.write("buri_web/assert/BUILD.buri", LIBRARY_BUILD);
+    scratch.write("buri_web/assert/lib.buri", ASSERT_LIB);
     let mut targets = Vec::new();
     let mut counts = Vec::new();
     for source in sources {
         let text = std::fs::read_to_string(&source).unwrap();
         let Some(page) = page_of(&text) else { continue };
         let package = format!("buri_web/page_{}", targets.len());
-        scratch.write(&format!("{package}/BUILD.buri"), PAGE_BUILD);
+        scratch.write(
+            &format!("{package}/BUILD.buri"),
+            &page_build(&scratch.root, &page.source),
+        );
         scratch.write(&format!("{package}/main.buri"), &page.source);
         counts.push(page.snapshots);
         targets.push(package);
@@ -309,10 +316,6 @@ fn build_pages(case: &Path) -> Result<Pages, Rendered> {
     if targets.is_empty() {
         return Err(rendered);
     }
-    scratch.write("buri_web/snapshot/BUILD.buri", LIBRARY_BUILD);
-    scratch.write("buri_web/snapshot/lib.buri", SNAPSHOT_LIB);
-    scratch.write("buri_web/assert/BUILD.buri", LIBRARY_BUILD);
-    scratch.write("buri_web/assert/lib.buri", ASSERT_LIB);
 
     let mut args = vec!["build".to_string()];
     args.extend(targets.iter().map(|t| format!("//{t}")));
@@ -355,6 +358,20 @@ impl Pages {
             .capped_output()
             .expect("the javascript runtime runs")
     }
+}
+
+/// Makes the library in `build` visible to every page.
+fn open_to_pages(build: &Path) {
+    let text = std::fs::read_to_string(build).unwrap();
+    let open = "visibility: [\"//visibility:public\", ";
+    let text = if text.contains("//visibility:public") {
+        return;
+    } else if text.contains("visibility: [") {
+        text.replacen("visibility: [", open, 1)
+    } else {
+        text.replacen("library {", &format!("library {{\n    {open}]"), 1)
+    };
+    std::fs::write(build, text).unwrap();
 }
 
 /// Puts every method a library's sources export on its surface, under `dir`.
@@ -700,9 +717,43 @@ fn blank(source: &str) -> Vec<u8> {
     out
 }
 
-const PAGE_BUILD: &str = "binary {\n    outputs: [\n        { platform: \"web\" },\n    ]\n}\n";
+/// A page's build file: a `web` binary that declares each package its
+/// source imports, as a build file a person wrote would. The test the page
+/// came from was inside the package it imports, and the page is outside, so
+/// each package it imports is made visible to it.
+fn page_build(root: &Path, source: &str) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    for rest in source.split("from \"//").skip(1) {
+        let Some(end) = rest.find('"') else { continue };
+        let path = &rest[..end];
+        let mut package = path;
+        while !package.is_empty() && !root.join(package).join("BUILD.buri").is_file() {
+            package = package.rsplit_once('/').map_or("", |(head, _)| head);
+        }
+        if package.is_empty() {
+            continue;
+        }
+        let label = if path[package.len()..].starts_with("/testing") {
+            format!("//{package}/testing")
+        } else {
+            format!("//{package}")
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+            open_to_pages(&root.join(package).join("BUILD.buri"));
+        }
+    }
+    let dependencies: String = labels
+        .iter()
+        .map(|l| format!("        \"{l}\",\n"))
+        .collect();
+    format!(
+        "binary {{\n    dependencies: [\n{dependencies}    ]\n    outputs: [\n        {{ platform: \"web\" }},\n    ]\n}}\n"
+    )
+}
 
-const LIBRARY_BUILD: &str = "library {\n    sources: []\n}\n";
+const LIBRARY_BUILD: &str =
+    "library {\n    sources: []\n    visibility: [\"//visibility:public\"]\n}\n";
 
 /// `snapshot` and `snapshotWide` as a page has them: the tree is mounted, after
 /// a text the driver reads its state, its name and its scene from. A second

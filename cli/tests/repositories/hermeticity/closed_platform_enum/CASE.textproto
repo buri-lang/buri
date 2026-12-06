@@ -26,7 +26,7 @@ edit {
 
 run {
   args: ["build", "//cmd/ok"]
-  exit: 2
+  exit: 1
   golden: "unknown_platform.txt"
 }
 
@@ -38,7 +38,7 @@ edit {
 
 run {
   args: ["build", "//cmd/ok"]
-  exit: 2
+  exit: 1
   golden: "unknown_variant.txt"
 }
 
@@ -58,7 +58,7 @@ edit {
 
 run {
   args: ["build", "//cmd/ok"]
-  exit: 2
+  exit: 1
   golden: "unknown_tag_backend.txt"
 }
 
@@ -70,7 +70,7 @@ edit {
 
 run {
   args: ["build", "//cmd/ok"]
-  exit: 2
+  exit: 1
   golden: "unknown_tag_platform.txt"
 }
 

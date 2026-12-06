@@ -172,6 +172,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A character literal holds one scalar value"
     ),
     e!(
+        "circular-dependency",
+        "Two targets may not depend on each other",
+        &["build/build-files"]
+    ),
+    e!(
         "circular-generator",
         "A generator's tool never builds from its output",
         &["build/generators"]
@@ -303,6 +308,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A language is declared once",
         &["build/repo-config"]
     ),
+    e!(
+        "duplicate-list-entry",
+        "A rule's list names each entry once",
+        &["build/build-files"]
+    ),
     e!("duplicate-method", "A type has one method of each name"),
     e!(
         "duplicate-pattern-binding",
@@ -312,6 +322,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         "duplicate-platform-entry",
         "A platform names each entry once",
         &["build/platforms"]
+    ),
+    e!(
+        "duplicate-source",
+        "A source file is listed by one rule",
+        &["build/build-files"]
     ),
     e!("duplicate-tag", "A tag is declared once", &["build/tags"]),
     e!("duplicate-test", "A test name is used once per file"),
@@ -645,6 +660,11 @@ pub const ERRORS: &[ErrorDoc] = &[
     ),
     e!("missing-comma", "A list separates its elements with `,`"),
     e!(
+        "missing-dependency",
+        "A package lists every library it uses",
+        &["build/build-files"]
+    ),
+    e!(
         "missing-else",
         "`if` is an expression, so it needs an `else`"
     ),
@@ -841,6 +861,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["build/proto"]
     ),
     e!("reassignment", "A binding is given its value once"),
+    e!(
+        "redundant-dependency",
+        "Each dependency is listed once, and never the package itself",
+        &["build/build-files"]
+    ),
     e!(
         "refutable-pattern",
         "A `let` pattern must match every value"
@@ -1204,6 +1229,11 @@ pub const ERRORS: &[ErrorDoc] = &[
     e!(
         "untyped-variant",
         "A `.Variant` needs a known expected type"
+    ),
+    e!(
+        "unused-source",
+        "Every source file belongs to a rule",
+        &["build/build-files"]
     ),
     e!(
         "variant-export",

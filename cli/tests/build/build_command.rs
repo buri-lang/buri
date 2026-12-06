@@ -72,7 +72,7 @@ fn check_reproducible_reports_a_broken_build_file() {
     scratch.write("lib/bad/BUILD.buri", "library {\n  nonsense: 1\n}\n");
     scratch
         .run(&["build", "--check-reproducible", "//cmd/app"])
-        .exits(2)
+        .exits(1)
         .says("unknown field `nonsense` in a `library` rule");
 }
 

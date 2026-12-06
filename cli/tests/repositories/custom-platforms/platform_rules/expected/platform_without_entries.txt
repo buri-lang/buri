@@ -7,6 +7,8 @@ error: this `platform` rule declares no entries [platform-missing-entry]
   = an output builds one artifact per entry, so a platform without one has nothing to build
   = fix: add one, as `entry { name: "main"  backend: JS }`
 
+    For example:
+
       # platform/cli/BUILD.buri
       platform {
           entry {

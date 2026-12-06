@@ -8,6 +8,8 @@ error: `//platform/deno_deploy` is not a platform [unknown-platform]
   = a repository's platform is a `platform` rule in a package under `//platform/`, and `//platform/deno_deploy` holds none
   = fix: name one of "//platform/cloudflare_worker", "native", "node", "web"
 
+    For example:
+
       binary {
           outputs: [
               { platform: "node" },

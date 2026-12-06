@@ -31,7 +31,7 @@ page.md:64: `buri lint` does not report `todo-comment` about this example
 page.md:70: this example prints something else
     expected:
       | a mocha
-      actual:
+    actual:
       | a latte
 
 page.md:88: `package=//lib/nowhere` is not a package of this repository
@@ -58,7 +58,7 @@ page.md:185: this example is not laid out the way `buri format` lays out source
       | export fn spaced(): I64 {
       |     1
       | }
-      actual:
+    actual:
       | export fn  spaced(): I64 { 1 }
 
 page.md:191: this block is marked `fail` but compiles
@@ -66,4 +66,4 @@ page.md:191: this block is marked `fail` but compiles
 
 page.md:191: this example does not produce `type-mismatch`
     it produced no coded diagnostic
-19 example(s) do not do what the documentation says
+17 example(s) do not do what the documentation says

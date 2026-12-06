@@ -91,13 +91,13 @@ edit {
 
 run {
   args: ["build", "//apps/kitted"]
-  exit: 2
+  exit: 1
   golden: "platform_dependency.txt"
 }
 
 run {
   args: ["lint", "//libs/greeting"]
-  exit: 2
+  exit: 1
   golden: "platform_dependency_lint.txt"
 }
 

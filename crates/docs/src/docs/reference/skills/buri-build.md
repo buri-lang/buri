@@ -277,7 +277,7 @@ If you reach for `buri clean` to fix a build, report it as a bug.
 buri gen //...            rewrite the fields that restate the sources
 buri gen //... --check    exit 1 if anything would change; write nothing
 buri format               canonical layout for sources and build files
-buri lint //...           the graph rules: missing-dependency, visibility, tags
+buri lint //...           the lint catalogue, with visibility and tags
 ```
 
 `gen` rewrites exactly six fields, sorted: `sources`, `dependencies`,

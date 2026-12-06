@@ -763,7 +763,15 @@ impl<'a> Loader<'a> {
                 let reported = ["lib.buri", "platform.buri"]
                     .into_iter()
                     .any(|root| self.rootless.contains(&(path.to_string(), root)));
-                if msg != crate::build::workspace::SCHEMA_HAS_ERRORS && !reported {
+                // Nor is a module in a package whose generator failed: that
+                // failure is reported, and is likely why the module is missing.
+                let generator_failed = ws
+                    .package_of_file(path.trim_start_matches("//"))
+                    .is_some_and(|p| ws.targets_of(p).any(|t| ws.generated.failed(t)));
+                if msg != crate::build::workspace::SCHEMA_HAS_ERRORS
+                    && !reported
+                    && !generator_failed
+                {
                     self.diags.push(
                         Diagnostic::templated("unknown-module", span)
                             .with_bind("problem", msg.clone())
@@ -1320,6 +1328,27 @@ impl<'a> Loader<'a> {
                 }
             }
             _ => {}
+        }
+
+        // A legal import of another package's library is still a use the
+        // importing rule has to declare. Not where the import already crossed
+        // an app: declaring it would not make it legal.
+        if let Some(from) = importer_pkg {
+            let label = ws.dependency_label(from, path);
+            let target = ws
+                .rule_of_module(from, importer_path)
+                .and_then(|kind| ws.target(from, kind));
+            if let (Some(label), Some(target)) = (label, target) {
+                if !ws.declares(target, &label) && !ws.crosses_apps(from, &label) {
+                    self.diags.push(ws.missing_dependency(
+                        target,
+                        span,
+                        source_file_of(importer_path).as_str(),
+                        "imports",
+                        &label,
+                    ));
+                }
+            }
         }
         true
     }

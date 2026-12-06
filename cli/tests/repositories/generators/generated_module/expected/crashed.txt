@@ -30,9 +30,6 @@ error: `//tools/gen` did not answer [tool-failed]
     division by zero
   = fix: fix what the note names; `buri test` on the tool runs its own tests
 
-      = the tool exited with 1
-        Maximum call stack size exceeded.
-
     The note says what went wrong: the tool didn't build, exited non-zero, was
     killed by a signal, wrote nothing, or wrote something that isn't an answer.
 
@@ -42,18 +39,4 @@ error: `//tools/gen` did not answer [tool-failed]
 
     A slow tool isn't this error. The build waits for a tool as long as it runs,
     the way it waits for a compiler.
-
-error: "//lib/wire/units" names no file (lib/wire/units.buri) [unknown-module]
- --> lib/wire/lib.buri:1:6
-  |
-1 | from "//lib/wire/units" export { height, width };
-  |      ^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
 

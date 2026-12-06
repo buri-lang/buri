@@ -1,4 +1,4 @@
-warning: tools/gen/tool.buri imports //lib/money, which is not in dependencies [missing-dependency]
+error: tools/gen/tool.buri imports //lib/money, which is not in dependencies [missing-dependency]
  --> tools/gen/tool.buri:5:6
   |
 5 | from "//lib/money" import { Cents, fromCents };

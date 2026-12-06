@@ -1,17 +1,3 @@
-error: "//lib/routes/table" names no file (lib/routes/table.buri) [unknown-module]
- --> lib/routes/lib.buri:1:6
-  |
-1 | from "//lib/routes/table" export { shown, table };
-  |      ^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
 error: `other.proto` is not `//tools/routes/routes.proto`, what the tool reading this file checks it against [schema-mismatch]
  --> lib/routes/routes.txtpb:1:15
   |
@@ -21,7 +7,11 @@ error: `other.proto` is not `//tools/routes/routes.proto`, what the tool reading
   = under a contract a file may leave out its headers, or name the contract's schema and message
   = fix: delete the header, or name `//tools/routes/routes.proto`
 
+    For example:
+
       { "$schema": "orders.schema.json", "tables": [] }
+
+    For example:
 
       # proto-file: other.proto
       # proto-message: Route

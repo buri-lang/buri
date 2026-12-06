@@ -379,6 +379,17 @@ impl Run {
         self
     }
 
+    pub fn says_once(&self, needle: &str) -> &Run {
+        assert_eq!(
+            self.all().matches(needle).count(),
+            1,
+            "`{}` should say {needle:?} exactly once:\n{}",
+            self.what,
+            indent(&self.all())
+        );
+        self
+    }
+
     pub fn silent_about(&self, needle: &str) -> &Run {
         assert!(
             !self.all().contains(needle),

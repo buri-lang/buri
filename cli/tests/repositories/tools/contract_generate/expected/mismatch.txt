@@ -1,17 +1,3 @@
-error: "//lib/orders/tables" names no file (lib/orders/tables.buri) [unknown-module]
- --> lib/orders/lib.buri:1:6
-  |
-1 | from "//lib/orders/tables" export { shown, sql };
-  |      ^^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
-
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
-
 error: `"$schema": "orders.schema.json"` is not `//tools/database_schema_codegen/config.schema.json`, the schema the tool reading this file checks it against [schema-mismatch]
  --> lib/orders/schema.json:2:16
   |
@@ -21,7 +7,11 @@ error: `"$schema": "orders.schema.json"` is not `//tools/database_schema_codegen
   = under a contract a file may leave out `"$schema"`, or name the same schema
   = fix: delete `"$schema"`, or name `//tools/database_schema_codegen/config.schema.json`
 
+    For example:
+
       { "$schema": "orders.schema.json", "tables": [] }
+
+    For example:
 
       # proto-file: other.proto
       # proto-message: Route

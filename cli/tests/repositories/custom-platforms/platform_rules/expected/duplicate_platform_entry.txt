@@ -7,6 +7,8 @@ error: the platform declares `left` twice [duplicate-platform-entry]
   = an output fills each entry by its name, so two entries can't share one
   = fix: rename one of them, or delete it
 
+    For example:
+
       # platform/desktop/BUILD.buri
       platform {
           entry {

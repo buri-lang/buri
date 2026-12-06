@@ -5,10 +5,10 @@ README.md:7: this example is not laid out the way `buri format` lays out source
       | export fn broken(): Int {
       |     "not a number"
       | }
-      actual:
+    actual:
       | export fn broken(): Int {   "not a number"
       | }
 
 README.md:7: this example does not compile
     README.md:7:25: expected `I64`, found `Str`
-2 example(s) do not do what the documentation says
+1 example(s) do not do what the documentation says

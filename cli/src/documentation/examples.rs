@@ -1182,7 +1182,7 @@ fn run_block_in(
                         origin: block.origin.clone(),
                         what: "this example prints something else".into(),
                         detail: format!(
-                            "expected:\n{}\n  actual:\n{}",
+                            "expected:\n{}\nactual:\n{}",
                             indent(want),
                             indent(&stdout)
                         ),

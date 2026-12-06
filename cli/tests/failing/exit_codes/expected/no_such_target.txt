@@ -1,1 +1,2 @@
-error: no target in `//lib/nope`
+error: no target `//lib/nope`
+  = there is no directory lib/nope

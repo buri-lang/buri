@@ -26,27 +26,3 @@ error: expected `I64`, found `Str` [type-mismatch]
     names the variant, not a type, because the compiler won't guess an enum from
     the payload.
 
-error: expected `I64`, found `Str` [type-mismatch]
- --> lib/shared/lib.buri:4:9
-  |
-4 |     n + "40"
-  |         ^^^^ the left operand's type is `I64`
-  |
-  = expected: `I64`
-  = actual: `Str`
-error: expected `I64`, found `Str` [type-mismatch]
- --> lib/shared/lib.buri:4:9
-  |
-4 |     n + "40"
-  |         ^^^^ the left operand's type is `I64`
-  |
-  = expected: `I64`
-  = actual: `Str`
-error: expected `I64`, found `Str` [type-mismatch]
- --> lib/shared/lib.buri:4:9
-  |
-4 |     n + "40"
-  |         ^^^^ the left operand's type is `I64`
-  |
-  = expected: `I64`
-  = actual: `Str`

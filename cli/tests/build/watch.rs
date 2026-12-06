@@ -542,7 +542,7 @@ fn a_broken_build_file_keeps_the_loop_watching() {
         },
     );
 
-    assert_eq!(codes[0], 2, "an unparseable build file was not exit 2");
+    assert_eq!(codes[0], 1, "an unparseable build file was not exit 1");
     assert_eq!(
         triggers[1],
         vec!["lib/a/BUILD.buri".to_string()],
@@ -1059,19 +1059,13 @@ fn stray_repo(name: &str, check_during_build: bool) -> Scratch {
     scratch
 }
 
-/// **Without `check_during_build` no directory is listed**, so a stray file
-/// moves nothing: nothing in the pass would report it.
+/// **A stray file moves the sweep without `check_during_build` too**: a file
+/// no rule lists fails the build whatever the lint settings say.
 #[test]
-fn a_stray_file_moves_nothing_without_check_during_build() {
+fn a_stray_file_moves_the_sweep_without_check_during_build() {
     let scratch = stray_repo("watch-stray-off", false);
     let set = declared_set_of(&scratch.root, "//libs/shapes");
-    let listed = buri::commands::lint::directories_listed();
     let before = Snapshot::sweep(&set);
-    assert_eq!(
-        buri::commands::lint::directories_listed(),
-        listed,
-        "a sweep listed a directory"
-    );
 
     std::fs::rename(
         scratch.path("staging/stray.json"),
@@ -1079,8 +1073,8 @@ fn a_stray_file_moves_nothing_without_check_during_build() {
     )
     .unwrap();
     assert!(
-        before.difference(&Snapshot::sweep(&set)).is_empty(),
-        "a stray file moved the sweep without check_during_build"
+        !before.difference(&Snapshot::sweep(&set)).is_empty(),
+        "a stray file did not move the sweep without check_during_build"
     );
 }
 

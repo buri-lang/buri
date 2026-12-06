@@ -1,4 +1,4 @@
-REPO.buri turns off 1 of 29 lint rules: unused-variable
+REPO.buri turns off 1 of 24 lint rules: unused-variable
 error: expected `Str`, found `Int` [type-mismatch]
  --> lib/money/cents.buri:8:31
   |
@@ -28,12 +28,12 @@ error: expected `Str`, found `Int` [type-mismatch]
     names the variant, not a type, because the compiler won't guess an enum from
     the payload.
 
-error: expected `Str`, found `Int` [type-mismatch]
+error: expected `Int`, found `Str` [type-mismatch]
   --> lib/money/cents.buri:10:28
    |
 10 |     if (n == 0) { 0 } else { "some" }
-   |                            ^^^^^^^^^^ the other branch is `Str`
+   |                            ^^^^^^^^^^ the other branch is `Int`
    |
-   = expected: `Str`
-   = actual: `Int`
+   = expected: `Int`
+   = actual: `Str`
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

@@ -1,4 +1,3 @@
-.buri/out/node/apps/hello/hello.mjs (N bytes)
 error: apps/hello/main.buri imports //libs/outer, which is not in dependencies [missing-dependency]
  --> apps/hello/main.buri:4:6
   |

@@ -8,7 +8,7 @@
 #   * `buri add skills` writes the skills, and a second run rewrites them,
 #     which is the upgrade path.
 #
-# The refusals come first so that the `.agent/skills` check between them and
+# The refusals come first so that the `.agents/skills` check between them and
 # the run that works means something: a refusal that had written the skills
 # anyway would pass every later step.
 #
@@ -34,7 +34,7 @@ run {
 # Nothing above wrote anything. Without this, every step below would pass for
 # a refusal that installed the skills first.
 path {
-  path: ".agent/skills"
+  path: ".agents/skills"
   exists: false
 }
 
@@ -45,7 +45,7 @@ run {
 }
 
 file {
-  path: ".agent/skills/buri-cli/SKILL.md"
+  path: ".agents/skills/buri-cli/SKILL.md"
   contains: "name: buri-cli"
 }
 

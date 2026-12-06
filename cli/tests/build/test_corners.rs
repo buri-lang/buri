@@ -888,6 +888,7 @@ fn a_filtered_suite_with_a_missing_source_says_so() {
         "        sources: [\"test/missing.buri\"]\n",
         &blocks("a", 1),
     );
+    std::fs::remove_file(scratch.path("lib/a/test/t.buri")).unwrap();
     scratch
         .run(&["test", "//lib/a", "--filter=nothing"])
         .exits(1)
@@ -907,15 +908,20 @@ fn a_filter_that_leaves_nothing_in_a_txt_source_skips_it() {
         "        sources: [\"test/t.txt\"]\n",
         &blocks("a", 1),
     );
-    scratch.write("lib/a/test/t.txt", &blocks("a", 1));
+    std::fs::rename(
+        scratch.path("lib/a/test/t.buri"),
+        scratch.path("lib/a/test/t.txt"),
+    )
+    .unwrap();
     scratch
         .run(&["test", "//lib/a"])
         .ok()
         .says("1 passed, 0 failed, 0 skipped");
     scratch
         .run(&["test", "//lib/a", "--filter=nothing"])
-        .ok()
-        .says("0 passed, 0 failed, 1 skipped");
+        .exits(1)
+        .says("0 passed, 0 failed, 1 skipped")
+        .says("no test name contains `nothing`");
 }
 
 /// A suite that asks for the native backend and reaches what it has no body

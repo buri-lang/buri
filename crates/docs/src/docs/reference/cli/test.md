@@ -8,7 +8,8 @@ test may do. That is the whole mocking story: a test double is a struct with
 methods, bound in a context the way `main` binds the platform's implementations.
 
 Exit status is `0` when every test passed and `1` when any did not, so you can
-use `buri test` directly as a gate.
+use `buri test` directly as a gate. A `--filter` that no test name contains
+also exits `1`, since nothing ran.
 
 Suites build and run side by side, and print in label order. A suite's own tests
 run side by side too, even when you name only that suite. `--jobs` caps how many
@@ -350,7 +351,7 @@ The loop does watch the `BUILD.buri` that will name it: run `buri gen`, and the
 loop sees the build file change and picks the new source up with everything
 else.
 
-**With `lint { check_during_build: true }`**, the loop also lists each selected
+The loop also lists each selected
 package's directory every sweep, so a file `unused-source` would report
 appearing or going away starts a run. It reads no file to do it. When such a
 file could be a schema another package's check reads, the loop also watches

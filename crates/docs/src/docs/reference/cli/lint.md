@@ -5,13 +5,17 @@ buri lint //...
 ```
 
 Runs the static checks that aren't type errors: declared sources that are
-missing, a source no rule names, a dependency that's unused or undeclared, a
-visibility or tag violation, a package cycle, and the hygiene rules (an unused
+missing, a visibility or tag violation, and the hygiene rules (an unused
 import, an `export` nothing reaches, a type nothing names or builds, a field
 nothing reads, a variant nothing constructs, a test that asserts nothing).
 
-Every finding is a warning with a stable code, and the code names its page:
-`buri docs lint <code>` reads one, `buri docs lint` lists them all.
+Every lint finding is a warning with a stable code, and the code names its
+page: `buri docs lint <code>` reads one, `buri docs lint` lists them all.
+
+The report also holds the build graph's errors, which `buri build` and
+`buri test` stop on too: a source no rule names or two rules name, a dependency
+that's undeclared or listed twice, and a package cycle. `buri docs error <code>`
+reads one.
 
 `REPO.buri`'s [`lint` block](../build/repo-config.md#lint) sets the rest.
 `check_during_build` runs these checks during `buri build` and `buri test`.
@@ -25,7 +29,7 @@ suppression comment, so that one file answers "is this rule on here".
 A rule that's off drops out of the report, and the report says so:
 
 ```
-REPO.buri turns off 2 of 25 lint rules: hand-rolled-hex-digits, ignored-result
+REPO.buri turns off 2 of 24 lint rules: hand-rolled-hex-digits, ignored-result
 no findings
 ```
 

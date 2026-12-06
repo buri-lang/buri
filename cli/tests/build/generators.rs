@@ -373,6 +373,7 @@ fn an_input_that_is_not_text_is_reported_as_unreadable_rather_than_absent() {
         b"export fn beside(): Int { \xff\xfe }\n",
     )
     .expect("a source that is not UTF-8");
+    std::fs::remove_file(scratch.path("lib/wire/point.proto")).unwrap();
     scratch.write(
         "lib/wire/BUILD.buri",
         "library {\n    sources: [\"beside.buri\"]\n}\n",

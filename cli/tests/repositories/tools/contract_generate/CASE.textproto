@@ -109,6 +109,6 @@ edit {
 
 run {
   args: ["build", "//lib/orders"]
-  exit: 2
+  exit: 1
   golden: "not_accepted.txt"
 }

@@ -6,7 +6,7 @@ Answers questions about the build graph without building anything.
 deps(//cmd/server)              what it depends on, transitively
 rdeps(//lib/money)              what depends on it
 path(//cmd/web, //lib/store)    why — the edge chain, with the line that declares each
-tags(//cmd/server)              every tag in its closure, and which target contributed it
+tags(//cmd/server)              every tag in its closure, and every target that contributed it
 platforms(//cmd/web)            the platforms its closure permits
 sources(//lib/money)            the files the rule names
 ```

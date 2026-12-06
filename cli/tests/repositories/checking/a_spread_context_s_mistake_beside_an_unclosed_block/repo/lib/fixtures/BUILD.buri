@@ -3,6 +3,6 @@ library {
     visibility: ["//visibility:public"]
 
     testing {
-        sources: []
+        sources: ["testing/base.buri"]
     }
 }
