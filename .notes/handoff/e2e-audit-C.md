@@ -29,3 +29,5 @@ Ambiguous calls:
 - C8 accepts the program by unifying binding types when either context was built with a type still unknown. A context built in a generic body (non-empty args) isn't covered.
 - C9 evaluates binding values in effect order, the way a struct literal evaluates fields in declaration order.
 - An operand mismatch keeps both operands in the tree as an error-typed block, so the language server still colours them.
+
+Landing: not started, because of the 02:43 to 05:00 quiet window. The branch is rebased on origin/main (349affb7b), and the checking, failing, linting, recovery, formatting, build, language and docs suites pass. Still to do: run coverage, then `/tmp/buri-land.sh --name e2e-audit-C`.
