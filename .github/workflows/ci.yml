@@ -39,11 +39,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # caches.yml runs it in full on main.
+  workflow_call:
 
 # A newer push cancels a branch's or a pull request's run. On main each commit
-# has its own group, so every commit there keeps its own run and result.
+# has its own group, so every commit there keeps its own run and result. A run
+# caches.yml calls is named after caches.yml, so it has a group of its own too.
 concurrency:
-  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -64,7 +67,9 @@ jobs:
   # passed on it, so a push to main is usually a tree a pull request run
   # already passed. Then every other job is skipped and the run is still
   # green, which is what the nightly reads. A push of any other tree, or a
-  # failed lookup, runs every job. A pull request run never skips.
+  # failed lookup, runs every job. A pull request run never skips, and
+  # neither does a run caches.yml calls: its lookup is of caches.yml, which
+  # never runs on a pull request.
   #
   # A pull request run checks out the merge of its head into main. That
   # merge's tree is the head's own whenever the head contains main, and a
@@ -96,25 +101,25 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  # **Main's caches, saved when main moves to a tree that already passed.**
-  # Every job above skips then, so none of them saves; and a pull request's
-  # cache is its own, which no other pull request can read. So each job of a
-  # pull request uploads the runtime archives it used
-  # (.github/actions/runtime-archives), and this job saves those of the
-  # tree's passing CI, Memcheck and Races runs: one cache per architecture,
-  # holding what the tree uses. Then it deletes main's older ones. It runs
-  # on Linux for macOS too: the archives are files, and the cache's paths
-  # are the same relative to the checkout on both.
+  # **Main's build cache, saved when main moves to a tree that already
+  # passed.** Every job above skips then, so none of them saves; and a pull
+  # request's cache is its own, which no other pull request can read. So each
+  # job of a pull request uploads the runtime archives and compiled crates it
+  # used (.github/actions/build-cache), and this job saves those of the tree's
+  # passing CI, Memcheck and Races runs: one cache per architecture, holding
+  # what the tree uses. Then it deletes main's older ones. It runs on Linux
+  # for macOS too: the cache holds files, and its paths are the same relative
+  # to the checkout on both.
   cache:
     needs: tested
     if: needs.tested.outputs.skip == 'true'
-    name: save the runtime archives
+    name: save the build cache
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: write
     steps:
-      - name: The archives the tree's pull request runs used
+      - name: What the tree's pull request runs used
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.head_commit.tree_id }}
@@ -128,20 +133,10 @@ jobs:
               continue
             fi
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.name | startswith("buri-runtime-")) | .name' \
+              --jq '.artifacts[] | select(.name | startswith("buri-build-")) | .name' \
               | while read -r name; do
                   gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/kept/$name"
                 done
-          done
-          for arch in Linux-X64 Linux-ARM64 macOS-ARM64; do
-            mkdir -p "$RUNNER_TEMP/arch/$arch"
-            for kept in "$RUNNER_TEMP"/kept/buri-runtime-"$arch"-*/*; do
-              if [ -d "$kept" ]; then cp -R "$kept" "$RUNNER_TEMP/arch/$arch/"; fi
-            done
-            # Fresh for `cli/build.rs`'s week-long prune.
-            find "$RUNNER_TEMP/arch/$arch" -name used -exec touch {} +
-            echo "$arch: $(ls "$RUNNER_TEMP/arch/$arch" | wc -l) archive(s), $(du -sh "$RUNNER_TEMP/arch/$arch" | cut -f1)" \
-              | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Stage Linux-X64
         id: x64
@@ -149,16 +144,26 @@ jobs:
           ARCH: Linux-X64
         run: &stage |
           set -euo pipefail
-          store="$HOME/.buri/toolchain-build/runtime"
-          rm -rf "$store"
-          mkdir -p "$(dirname "$store")"
-          cp -R "$RUNNER_TEMP/arch/$ARCH" "$store"
-          if [ -n "$(ls -A "$store")" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
+          runtime="$HOME/.buri/toolchain-build/runtime"
+          crates="$HOME/.cache/sccache"
+          rm -rf "$runtime" "$crates"
+          mkdir -p "$runtime" "$crates"
+          for kept in "$RUNNER_TEMP"/kept/buri-build-"$ARCH"-*; do
+            if [ -d "$kept/runtime" ]; then cp -R "$kept/runtime/." "$runtime/"; fi
+            if [ -d "$kept/sccache" ]; then cp -R "$kept/sccache/." "$crates/"; fi
+          done
+          # Fresh for `cli/build.rs`'s week-long prune.
+          find "$runtime" -name used -exec touch {} +
+          echo "$ARCH: $(ls "$runtime" | wc -l) runtime archive(s), $(du -sh "$runtime" | cut -f1); $(find "$crates" -type f | wc -l) compiled crate(s), $(du -sh "$crates" | cut -f1)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -n "$(find "$runtime" "$crates" -type f -print -quit)" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
       - if: steps.x64.outputs.any
         uses: actions/cache/save@v6
         with:
-          path: ~/.buri/toolchain-build/runtime
-          key: buri-runtime-Linux-X64-${{ github.sha }}
+          path: &paths |
+            ~/.buri/toolchain-build/runtime
+            ~/.cache/sccache
+          key: buri-build-Linux-X64-${{ github.sha }}
       - name: Stage Linux-ARM64
         id: arm64
         env:
@@ -167,8 +172,8 @@ jobs:
       - if: steps.arm64.outputs.any
         uses: actions/cache/save@v6
         with:
-          path: ~/.buri/toolchain-build/runtime
-          key: buri-runtime-Linux-ARM64-${{ github.sha }}
+          path: *paths
+          key: buri-build-Linux-ARM64-${{ github.sha }}
       - name: Stage macOS-ARM64
         id: macos
         env:
@@ -177,21 +182,23 @@ jobs:
       - if: steps.macos.outputs.any
         uses: actions/cache/save@v6
         with:
-          path: ~/.buri/toolchain-build/runtime
-          key: buri-runtime-macOS-ARM64-${{ github.sha }}
+          path: *paths
+          key: buri-build-macOS-ARM64-${{ github.sha }}
       # One cache per architecture: main's older ones go once a newer one is
-      # saved.
-      - name: Delete main's older runtime archives
+      # saved, and so do the runtime-only caches these replaced.
+      - name: Delete main's older build caches
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           for arch in Linux-X64 Linux-ARM64 macOS-ARM64; do
-            saved=$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "buri-runtime-$arch-$GITHUB_SHA" --json id --jq length)
+            saved=$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "buri-build-$arch-$GITHUB_SHA" --json id --jq length)
             if [ "$saved" = 0 ]; then continue; fi
-            gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "buri-runtime-$arch-" --limit 100 --json id,key \
-              --jq ".[] | select(.key != \"buri-runtime-$arch-$GITHUB_SHA\") | .id" \
-              | while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+            for prefix in buri-build buri-runtime; do
+              gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix-$arch-" --limit 100 --json id,key \
+                --jq ".[] | select(.key != \"buri-build-$arch-$GITHUB_SHA\") | .id" \
+                | while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+            done
           done
 
   # The whole suite, on every host this toolchain supports. Compiled programs are
@@ -240,11 +247,12 @@ jobs:
           # one naming the same target twice downloads it twice at once.
           rustup target add x86_64-unknown-linux-musl
       # The runtime archives `cli/build.rs` keeps by stamp, each a fat-LTO
-      # build of `cli/runtime`: one cache per architecture, which the `cache`
-      # job saves when main moves (.github/actions/runtime-archives). A cache
-      # of each job's `target/*/build` held them before, 100-500 MB a copy and
-      # ten copies an architecture, over GitHub's 10 GB cap.
-      - uses: ./.github/actions/runtime-archives
+      # build of `cli/runtime`, and sccache's compiled workspace crates: one
+      # cache per architecture, which the `cache` job saves when main moves
+      # (.github/actions/build-cache). A cache of each job's `target/*/build`
+      # held the archives before, 100-500 MB a copy and ten copies an
+      # architecture, over GitHub's 10 GB cap.
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       # **The suite, with its binaries overlapped**, because `cargo test` runs
@@ -427,7 +435,7 @@ jobs:
             done
             du -sh "$build"
           done
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
       # A failing test's scratch tree is its evidence (cli/tests/README.md). A
@@ -470,7 +478,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ${{ matrix.os }}-${{ matrix.arch }}-clippy
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - run: |
@@ -481,7 +489,7 @@ jobs:
       - run: cargo clippy --workspace --exclude buri-llvm --all-targets
       # Without its tests, `buri` builds as it ships: without `test-hooks`.
       - run: cargo clippy -p buri
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -511,7 +519,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ${{ matrix.os }}-${{ matrix.arch }}-validate
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - run: |
@@ -520,7 +528,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang musl-dev musl-tools
           rustup target add "$(uname -m)-unknown-linux-musl"
       - run: cargo bench -p buri --bench compiler --profile validate -- --validate --quick
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -549,8 +557,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-arm-goals
-      # The runtime archives, as in the `test` job.
-      - uses: ./.github/actions/runtime-archives
+      # The build cache, as in the `test` job.
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - run: nix develop .#perf -c cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci
@@ -560,7 +568,7 @@ jobs:
       - if: always()
         run: nix develop .#perf -c cargo bench -p buri --bench instructions -- --runs=2
       - *prune
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
       # This run's figures, at their lowest: the file to commit when a change
@@ -609,8 +617,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: llvm-conformance-${{ matrix.arch }}
-      # The runtime archives, as in the `test` job.
-      - uses: ./.github/actions/runtime-archives
+      # The build cache, as in the `test` job.
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       # The `.proto` generator runs under a JavaScript runtime.
@@ -621,7 +629,7 @@ jobs:
       # would ask musl for fortify's `__*_chk`.
       - run: nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm --test native -- conformance::the_native_set_passes
       - *prune
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -646,7 +654,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-x86_64-release
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - uses: oven-sh/setup-bun@v2
@@ -701,7 +709,7 @@ jobs:
           touch target/units.printed
           cargo test -p buri -p buri-llvm --features buri/backend-llvm --doc
           exit "$status"
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
       - if: failure()
@@ -730,7 +738,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-arm-release
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - run: |
@@ -752,7 +760,7 @@ jobs:
           cargo test --release -p buri --test build -- \
             repositories::language_server_speed repositories::monorepo_test_budget \
             --nocapture --test-threads=1
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -778,15 +786,15 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-x86_64-instructions
-      # The runtime archives, as in the `test` job.
-      - uses: ./.github/actions/runtime-archives
+      # The build cache, as in the `test` job.
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       # Twice each, so a count that stops being repeatable fails here rather
       # than passing or failing by chance later.
       - run: nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2
       - *prune
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
       # What this run measured, as a baseline file: commit it to re-bless,
@@ -840,8 +848,8 @@ jobs:
           workspaces: |
             . -> target/coverage
             . -> target/coverage-buri
-      # The runtime archives, as in the `test` job.
-      - uses: ./.github/actions/runtime-archives
+      # The build cache, as in the `test` job.
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       # On arm64 the shell's clang wrapper adds `-target-cpu armv8-a` to every
@@ -859,7 +867,7 @@ jobs:
           path: target/coverage/build
           retention-days: 7
       - *prune
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -1013,9 +1021,11 @@ jobs:
       # elan and the toolchain named in `lean-toolchain` live in `~/.elan`.
       # Caching it on that file means a warm run downloads nothing, so an
       # outage at releases.lean-lang.org can't fail the job; only a toolchain
-      # bump reaches the network.
+      # bump reaches the network. These caches are restored here and saved
+      # on main only, by the run caches.yml makes when their keys move: a pull
+      # request's cache is its own, which no other pull request can read.
       - id: elan-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/.elan
           key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
@@ -1025,8 +1035,14 @@ jobs:
           curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz
           ./elan-init -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$(cat formal/lean-toolchain)"
+      - if: github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.elan
+          key: ${{ steps.elan-cache.outputs.cache-primary-key }}
       - run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - uses: actions/cache@v6
+      - id: lake-cache
+        uses: actions/cache/restore@v6
         with:
           path: formal/.lake
           key: lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}
@@ -1047,6 +1063,11 @@ jobs:
             echo "::error::sorry or admit appears in formal/Buri/ (listed above)"
             exit 1
           fi
+      - if: github.ref == 'refs/heads/main' && steps.lake-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: formal/.lake
+          key: ${{ steps.lake-cache.outputs.cache-primary-key }}
 
   # The editor grammars: the generated grammar compiles, every highlight query
   # compiles, and the tree-sitter parse of every test source agrees with the
@@ -1064,7 +1085,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - run: npm install -g tree-sitter-cli
@@ -1073,7 +1094,7 @@ jobs:
         working-directory: editors/tree-sitter-buri
       - run: ./check.sh
         working-directory: editors/tree-sitter-buri-build
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -1163,8 +1184,9 @@ jobs:
           set -euo pipefail
           echo "drv=$(basename "$(nix eval --raw .#conformance-runner.drvPath)" .drv)" >> "$GITHUB_OUTPUT"
           echo "out=$(nix eval --raw .#conformance-runner.outPath)" >> "$GITHUB_OUTPUT"
+      # Restored here and saved on main only, as the Lean caches are.
       - id: runner-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: proto-runner
           key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
@@ -1174,11 +1196,16 @@ jobs:
       - run: nix build .#conformance-runner -o runner
       - if: steps.runner-cache.outputs.cache-hit != 'true'
         run: nix copy --to "file://$PWD/proto-runner?compression=zstd" ./runner
+      - if: github.ref == 'refs/heads/main' && steps.runner-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: proto-runner
+          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - run: |
@@ -1195,7 +1222,7 @@ jobs:
       - run: cargo test -p buri --test vectors -- proto::the_conformance_runner_passes --nocapture
         env:
           CONFORMANCE_TEST_RUNNER: ${{ github.workspace }}/runner/bin/conformance_test_runner
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
 
@@ -1218,7 +1245,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-x86_64-stdlib-coverage
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: restore
       - uses: oven-sh/setup-bun@v2
@@ -1253,7 +1280,7 @@ jobs:
           esac
           echo "LLVM_SYS_211_PREFIX=$(llvm-config-21 --prefix)" >> "$GITHUB_ENV"
       - run: cargo run -p buri-stdlib-coverage
-      - uses: ./.github/actions/runtime-archives
+      - uses: ./.github/actions/build-cache
         with:
           step: keep
       # What this run measured. The next landing raises the baseline from it,

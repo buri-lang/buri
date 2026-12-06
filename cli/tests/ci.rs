@@ -1466,7 +1466,10 @@ fn the_conformance_runner_is_cached_by_its_derivation() {
         .filter_map(|line| line.trim().strip_prefix("key: "))
         .collect();
     assert!(
-        keys == ["proto-conformance-runner-${{ steps.runner.outputs.drv }}"],
+        !keys.is_empty()
+            && keys
+                .iter()
+                .all(|key| *key == "proto-conformance-runner-${{ steps.runner.outputs.drv }}"),
         "the `proto-conformance` job's cache key is {keys:?}; it must be the runner's \
          derivation path and nothing else"
     );
@@ -1514,17 +1517,17 @@ fn every_job_testing_buri_outside_nix_builds_a_native_backend() {
     );
 }
 
-/// **The runtime archives are cached once per architecture, not once per job.**
+/// **The build cache is one per architecture, not one per job.**
 ///
 /// Each job used to cache its own `target/*/build` for the fat-LTO runtime
 /// archive in it: 100-500 MB a copy, about ten copies an architecture, which
 /// filled GitHub's 10 GB cap. `cli/build.rs` keeps each archive by stamp in
-/// `~/.buri/toolchain-build/runtime`, so every job that builds `buri`
-/// restores that one cache before its first build and uploads what it used
-/// after its last, and ci.yml's `cache` job saves those, one key an
-/// architecture, when main moves.
+/// `~/.buri/toolchain-build/runtime`, and sccache keeps the compiled workspace
+/// crates, so every job that builds `buri` restores that one cache before its
+/// first build and uploads what it used after its last, and ci.yml's `cache`
+/// job saves those, one key an architecture, when main moves.
 #[test]
-fn the_runtime_archives_are_cached_once_per_architecture() {
+fn the_build_cache_is_one_per_architecture() {
     let mut keeping = 0;
     for file in ["ci.yml", "memcheck.yml", "races.yml"] {
         let text =
@@ -1541,7 +1544,7 @@ fn the_runtime_archives_are_cached_once_per_architecture() {
                             .any(|end| line.ends_with(end))
                 }),
                 "{file}'s `{name}` job caches a `build/` directory of its own; restore \
-                 .github/actions/runtime-archives instead"
+                 .github/actions/build-cache instead"
             );
             let builds = body.lines().map(code).any(|line| {
                 let words: Vec<&str> = line.split_whitespace().collect();
@@ -1559,9 +1562,9 @@ fn the_runtime_archives_are_cached_once_per_architecture() {
             keeping += 1;
             assert!(
                 restore.is_some_and(|r| keep.is_some_and(|k| r < k)),
-                "{file}'s `{name}` job builds without restoring the runtime archives before its \
-                 first build and keeping them after its last:\n  - uses: \
-                 ./.github/actions/runtime-archives\n    with:\n      step: restore"
+                "{file}'s `{name}` job builds without restoring the build cache before its first \
+                 build and keeping it after its last:\n  - uses: \
+                 ./.github/actions/build-cache\n    with:\n      step: restore"
             );
         }
     }
@@ -1576,9 +1579,52 @@ fn the_runtime_archives_are_cached_once_per_architecture() {
         .unwrap_or_else(|| panic!("ci.yml has no `cache` job"));
     for arch in ["Linux-X64", "Linux-ARM64", "macOS-ARM64"] {
         assert!(
-            cache.contains(&format!("key: buri-runtime-{arch}-${{{{ github.sha }}}}")),
-            "ci.yml's `cache` job doesn't save the {arch} runtime archives"
+            cache.contains(&format!("key: buri-build-{arch}-${{{{ github.sha }}}}")),
+            "ci.yml's `cache` job doesn't save the {arch} build cache"
         );
+    }
+}
+
+/// **A pull request saves no cache.**
+///
+/// A pull request's cache is its own, which no other pull request can read,
+/// and it counts against GitHub's 10 GB cap all the same, so it pushes main's
+/// out. Every cache in CI, Memcheck and Races is saved on main only: by
+/// rust-cache's `save-if`, by an `actions/cache/save` step whose `if:` names
+/// main, or by ci.yml's `cache` job, which runs only on main.
+#[test]
+fn a_pull_request_saves_no_cache() {
+    for file in ["ci.yml", "memcheck.yml", "races.yml"] {
+        let text =
+            std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
+        for (name, body) in jobs(&text) {
+            let lines: Vec<&str> = body.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                let line = line.trim().trim_start_matches("- ");
+                assert!(
+                    !line.starts_with("uses: actions/cache@"),
+                    "{file}'s `{name}` job uses actions/cache, which saves on a pull request's \
+                     miss; restore with actions/cache/restore and save on main only"
+                );
+                if line.starts_with("uses: Swatinem/rust-cache@") {
+                    assert!(
+                        lines[at..]
+                            .iter()
+                            .take(4)
+                            .any(|l| l.trim() == "save-if: ${{ github.ref == 'refs/heads/main' }}"),
+                        "{file}'s `{name}` job's rust-cache saves on a pull request"
+                    );
+                }
+                if line.starts_with("uses: actions/cache/save@") && name != "cache" {
+                    assert!(
+                        lines[..at]
+                            .last()
+                            .is_some_and(|l| l.contains("if: github.ref == 'refs/heads/main'")),
+                        "{file}'s `{name}` job saves a cache on a pull request"
+                    );
+                }
+            }
+        }
     }
 }
 

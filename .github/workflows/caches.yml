@@ -1,0 +1,43 @@
+name: Caches
+
+# **Main's dependency caches, rebuilt when what keys them changes.** A push to
+# main is a tree a `land/*` pull request already passed, so CI, Memcheck and
+# Races skip every job there (see `tested` in ci.yml), and a pull request's
+# cache is its own, which no other pull request can read. So nothing would
+# ever save rust-cache's dependencies, the Lean toolchain or the protobuf
+# conformance runner again once their keys moved, and every landing after
+# that would build them from scratch. This runs the three workflows in full
+# on main whenever one of those keys' inputs changes, and their jobs save on
+# main as they always did. None of them skips: each looks for a passing pull
+# request run of caches.yml, which never runs on one. Its own name keeps the
+# landing script, which waits for CI, Memcheck and Races on main, from
+# waiting for it.
+#
+# What a key hashes: rust-cache, the toolchain and the lockfile (`Cargo.lock`,
+# `rust-toolchain.toml`, `.cargo/`); the Lean caches, `formal/lean-toolchain`
+# and `formal/lakefile.toml`; the conformance runner, its derivation, which
+# moves with `flake.lock`. The runtime archives and sccache's crates aren't
+# here: ci.yml's `cache` job saves those on every landing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - flake.lock
+      - formal/lean-toolchain
+      - formal/lakefile.toml
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  memcheck:
+    uses: ./.github/workflows/memcheck.yml
+  races:
+    uses: ./.github/workflows/races.yml

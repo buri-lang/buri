@@ -1,0 +1,91 @@
+name: Build cache
+description: >
+  Main's per-architecture cache of what a build reuses across landings: the
+  runtime archives `cli/build.rs` keeps by stamp in
+  ~/.buri/toolchain-build/runtime, one fat-LTO build of `cli/runtime` per
+  variant, and sccache's compiled crates in ~/.cache/sccache. `restore`, before
+  the first build, brings back what this architecture's last landing used and
+  puts sccache in front of rustc. `keep`, after the last build, uploads what
+  this job used or built, in a pull request only. The `cache` job of ci.yml
+  saves it when main moves to that pull request's tree.
+
+inputs:
+  step:
+    description: "`restore` before the first cargo build, `keep` after the last."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The stamp hashes every input of the nested build, the toolchain and the
+    # environment included, so an archive restored here is either the one this
+    # build would make or a miss (cli/build.rs, `SharedArchive`). An sccache
+    # key hashes the compiler, its arguments and its inputs in the same way.
+    # Restore only: a pull request's own cache no other pull request can read.
+    - if: inputs.step == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.buri/toolchain-build/runtime
+          ~/.cache/sccache
+        key: buri-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: buri-build-${{ runner.os }}-${{ runner.arch }}-
+    # **sccache for the workspace crates.** rust-cache brings back the
+    # dependencies, which cargo finds fresh, so rustc runs only for the
+    # workspace's own crates, and sccache answers for each one no change
+    # reached. It goes in after rust-cache, whose key hashes the `RUST*`
+    # variables. The server starts here with no idle timeout, so the nested
+    # runtime build, which gets only the variables `cli/build.rs` passes it,
+    # reaches this server and this store.
+    - if: inputs.step == 'restore'
+      uses: mozilla-actions/sccache-action@v0.0.11
+      with:
+        version: v0.20.1
+        disable_annotations: true
+    - if: inputs.step == 'restore'
+      shell: bash
+      run: |
+        set -euo pipefail
+        touch "$RUNNER_TEMP/buri-build.since"
+        export SCCACHE_DIR="$HOME/.cache/sccache" SCCACHE_IDLE_TIMEOUT=0
+        {
+          echo "SCCACHE_DIR=$SCCACHE_DIR"
+          echo "SCCACHE_IDLE_TIMEOUT=0"
+          echo "RUSTC_WRAPPER=$SCCACHE_PATH"
+        } >> "$GITHUB_ENV"
+        "$SCCACHE_PATH" --start-server
+    # Stopping the server prints its hits and misses to the job's log.
+    - if: inputs.step == 'keep'
+      shell: bash
+      run: '"$SCCACHE_PATH" --stop-server'
+    # An archive is used when `cli/build.rs` read or wrote it, which writes its
+    # `used`; a crate when sccache read or wrote its entry, which sets the
+    # entry's mtime. Only those go, so the cache holds what the tree uses and
+    # no more.
+    - if: inputs.step == 'keep' && github.event_name == 'pull_request'
+      id: kept
+      shell: bash
+      run: |
+        set -euo pipefail
+        since="$RUNNER_TEMP/buri-build.since"
+        kept="$RUNNER_TEMP/buri-build-kept"
+        mkdir -p "$kept/runtime" "$kept/sccache"
+        store="$HOME/.buri/toolchain-build/runtime"
+        if [ -d "$store" ]; then
+          find "$store" -mindepth 2 -maxdepth 2 -name used -newer "$since" \
+            | while read -r used; do cp -R "$(dirname "$used")" "$kept/runtime/"; done
+        fi
+        if [ -d "$SCCACHE_DIR" ]; then
+          (cd "$SCCACHE_DIR" && find . -type f -newer "$since" -print0 | tar --null -T - -cf -) | tar -xf - -C "$kept/sccache"
+        fi
+        echo "kept $(ls "$kept/runtime" | wc -l) runtime archive(s) and $(find "$kept/sccache" -type f | wc -l) compiled crate(s): $(du -sh "$kept" | cut -f1)"
+        if [ -n "$(find "$kept" -type f -print -quit)" ]; then
+          echo "name=buri-build-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_JOB-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.kept.outputs.name
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.kept.outputs.name }}
+        path: ${{ runner.temp }}/buri-build-kept
+        retention-days: 1
+        if-no-files-found: error
