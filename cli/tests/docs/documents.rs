@@ -700,6 +700,33 @@ fn a_json_search_hit_carries_its_command() {
     );
 }
 
+/// `cli/docs.md` shows a search and what it printed; the lines it shows are the
+/// lines the search prints first, up to the `…` that stands for the rest.
+#[test]
+fn the_search_transcript_in_the_cli_page_is_what_search_prints() {
+    let page =
+        std::fs::read_to_string(repo_root().join("crates/docs/src/docs/reference/cli/docs.md"))
+            .expect("the cli/docs page reads");
+    let fence = markdown::fences(&page)
+        .into_iter()
+        .find(|f| f.body.starts_with("$ buri docs search "))
+        .expect("cli/docs.md shows a `buri docs search` transcript");
+    let mut lines = fence.body.lines();
+    let command = lines.next().unwrap().strip_prefix("$ buri ").unwrap();
+    let shown: Vec<&str> = lines.take_while(|l| *l != "…").collect();
+
+    let mut argv: Vec<&str> = command.split_whitespace().collect();
+    argv.push("--color=never");
+    let out = ran(&std::env::temp_dir(), &argv);
+    assert!(out.status.success(), "`buri {command}` failed");
+    let printed = String::from_utf8_lossy(&out.stdout).to_string();
+    let first: Vec<&str> = printed.lines().take(shown.len()).collect();
+    assert_eq!(
+        first, shown,
+        "cli/docs.md's transcript of `buri {command}` is not what it prints:\n{printed}"
+    );
+}
+
 /// A query of nothing but filler is searched as written rather than as
 /// nothing. Which pages win is a judgement that will keep changing, so what
 /// is held is that it answers, with commands.
