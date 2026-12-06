@@ -2801,12 +2801,17 @@ fn scanNumber<C: Allocator>(ctx: C, lx: Lex): Lex {
             )
         } else if (radixFits(digits.chars(ctx), 0, radix, 0)) {
             pushed
+        } else if (digits.chars(ctx).all(fn(c) => c.toDigit(radix).isSome())) {
+            refuse(
+                ctx,
+                pushed,
+                str.format(ctx, "`${raw}` does not fit in 128 bits"),
+                start,
+                end.at,
+            )
         } else {
             let base = radix.show(ctx);
-            let message = str.format(
-                ctx,
-                "`${raw}` is not a valid base-${base} integer, or does not fit in 128 bits",
-            );
+            let message = str.format(ctx, "`${raw}` is not a valid base-${base} integer");
             refuse(ctx, pushed, message, start, end.at)
         }
     } else {
@@ -2867,6 +2872,9 @@ fn bitLength(n: Int): Int {
 /// The widest integer a literal may spell, 2^128 - 1.
 let U128_MAX: Str = "340282366920938463463374607431768211455";
 
+/// The largest finite `F64`. A float literal past it reads as infinity.
+let F64_MAX: Float = 1.7976931348623157e308;
+
 /// Whether decimal `digits` fit in 128 bits.
 fn decimalFits(digits: Str): Bool {
     let significant = digits.slice(leadingZeros(digits, 0), digits.length());
@@ -2915,7 +2923,19 @@ fn scanDecimal<C: Allocator>(ctx: C, lx: Lex): Lex {
         afterPoint
     };
     if (float || hasExponent) {
-        pushToken(ctx, lx, TokenKind.Float, end)
+        let raw = lx.source.slice(lx.index, end.index);
+        let pushed = pushToken(ctx, lx, TokenKind.Float, end);
+        if (floatOf(ctx, raw) > F64_MAX) {
+            refuse(
+                ctx,
+                pushed,
+                str.format(ctx, "`${raw}` is too large for any float type"),
+                lx.at,
+                end.at,
+            )
+        } else {
+            pushed
+        }
     } else {
         let start = lx.at;
         let raw = lx.source.slice(lx.index, end.index);

@@ -1610,9 +1610,14 @@ impl<'a> Lexer<'a> {
                 Ok(v) => self.int(v),
                 Err(_) => {
                     let span = self.span(start);
-                    self.templated("invalid-integer", span)
-                        .bind("literal", raw)
-                        .bind("radix", radix.to_string());
+                    if digits.chars().all(|c| c.is_digit(radix)) {
+                        self.templated("integer-too-wide", span)
+                            .bind("literal", raw);
+                    } else {
+                        self.templated("invalid-integer", span)
+                            .bind("literal", raw)
+                            .bind("radix", radix.to_string());
+                    }
                     self.int(0)
                 }
             };
@@ -1652,6 +1657,11 @@ impl<'a> Lexer<'a> {
         let clean = without_underscores(raw);
         if is_float {
             match clean.parse::<f64>() {
+                Ok(v) if v.is_infinite() => {
+                    let span = self.span(start);
+                    self.templated("float-too-large", span).bind("literal", raw);
+                    self.float(0.0)
+                }
                 Ok(v) => self.float(v),
                 Err(_) => {
                     let span = self.span(start);

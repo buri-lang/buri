@@ -409,6 +409,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ),
     e!("flags-not-struct", "Only a struct derives `Flags`"),
     e!("flags-too-wide", "A `Flags` type has at most 64 fields"),
+    e!("float-too-large", "A float literal is finite"),
     e!(
         "float-tuple-index",
         "Two tuple indices in a row lex as a float"

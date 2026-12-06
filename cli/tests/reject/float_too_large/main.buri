@@ -1,0 +1,10 @@
+// EXPECT: `1e999` is too large for any float type
+from "platform/effect" import { Allocator, Stdout };
+from "node" import { NodeHost };
+from "core/io" import * as io;
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let x = 1e999;
+  .Ok(())
+}

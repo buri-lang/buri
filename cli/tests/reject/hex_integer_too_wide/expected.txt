@@ -1,0 +1,7 @@
+error: `0x1_0000_0000_0000_0000_0000_0000_0000_0000` does not fit in 128 bits [integer-too-wide]
+ --> cmd/hex_integer_too_wide/main.buri:8:11
+  |
+8 |   let n = 0x1_0000_0000_0000_0000_0000_0000_0000_0000;
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = fix: write a smaller value; 128 bits is the widest integer type

@@ -1,0 +1,7 @@
+error: `1e999` is too large for any float type [float-too-large]
+ --> cmd/float_too_large/main.buri:8:11
+  |
+8 |   let x = 1e999;
+  |           ^^^^^
+  |
+  = fix: write a smaller exponent; `F64` holds values up to about `1.8e308`

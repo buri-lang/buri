@@ -212,13 +212,13 @@ test "a digit its base does not have is refused, the whole word with it" {
         Allocator: alloc(),
     };
     assert.equal(refused(ctx, "let n: Int = 0b12;\n"), [
-        ("`0b12` is not a valid base-2 integer, or does not fit in 128 bits", 13, 17),
+        ("`0b12` is not a valid base-2 integer", 13, 17),
     ]);
     assert.equal(refused(ctx, "let n: Int = 0o9;\n"), [
-        ("`0o9` is not a valid base-8 integer, or does not fit in 128 bits", 13, 16),
+        ("`0o9` is not a valid base-8 integer", 13, 16),
     ]);
     assert.equal(refused(ctx, "let n: Int = 0xfg;\n"), [
-        ("`0xfg` is not a valid base-16 integer, or does not fit in 128 bits", 13, 17),
+        ("`0xfg` is not a valid base-16 integer", 13, 17),
     ]);
     assert.equal(texts(ctx, "0xfg 0b12"), ["0xfg", "0b12"]);
 }
@@ -232,6 +232,16 @@ test "a base prefix reads in either case" {
         [],
     );
     assert.equal(texts(ctx, "0X1F 0O17 0B101"), ["0X1F", "0O17", "0B101"]);
+}
+
+test "a float literal past the largest F64 is refused, and the largest is not" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(refused(ctx, "let x: Float = 1e999;\n"), [
+        ("`1e999` is too large for any float type", 15, 20),
+    ]);
+    assert.equal(refused(ctx, "let x: Float = 1.7976931348623157e308;\n"), []);
 }
 
 test "an integer wider than 128 bits is refused, and one exactly 128 bits wide is not" {
@@ -249,7 +259,7 @@ test "an integer wider than 128 bits is refused, and one exactly 128 bits wide i
         refused(ctx, "let n: Int = 0x1_0000_0000_0000_0000_0000_0000_0000_0000;\n"),
         [
             (
-                "`0x1_0000_0000_0000_0000_0000_0000_0000_0000` is not a valid base-16 integer, or does not fit in 128 bits",
+                "`0x1_0000_0000_0000_0000_0000_0000_0000_0000` does not fit in 128 bits",
                 13,
                 56,
             ),
@@ -259,7 +269,7 @@ test "an integer wider than 128 bits is refused, and one exactly 128 bits wide i
         refused(ctx, "let n: Int = 0o4000000000000000000000000000000000000000000;\n"),
         [
             (
-                "`0o4000000000000000000000000000000000000000000` is not a valid base-8 integer, or does not fit in 128 bits",
+                "`0o4000000000000000000000000000000000000000000` does not fit in 128 bits",
                 13,
                 58,
             ),
@@ -272,7 +282,7 @@ test "an integer wider than 128 bits is refused, and one exactly 128 bits wide i
         ),
         [
             (
-                "`0b111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111` is not a valid base-2 integer, or does not fit in 128 bits",
+                "`0b111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111` does not fit in 128 bits",
                 13,
                 144,
             ),

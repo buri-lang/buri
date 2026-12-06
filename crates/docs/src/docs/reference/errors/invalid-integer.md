@@ -1,7 +1,7 @@
 ---
 title: An integer's digits match its base prefix
-message: '`{literal}` is not a valid base-{radix} integer, or does not fit in 128 bits'
-fix: use digits base-{radix} admits, and a value inside 128 bits
+message: '`{literal}` is not a valid base-{radix} integer'
+fix: use only digits base-{radix} admits
 ---
 
 ```buri fail code=invalid-integer wrap=body

@@ -472,18 +472,32 @@ fn diagnostics_in_one_enormous_line_do_not_fill_the_disk() {
 #[test]
 fn absurd_literals_are_diagnostics() {
     let s = app("adversarial-literals");
-    for (what, value) in [
-        ("four hundred digits", "9".repeat(400)),
+    for (what, value, says) in [
+        (
+            "four hundred digits",
+            "9".repeat(400),
+            "does not fit in 128 bits [integer-too-wide]",
+        ),
         (
             "a hexadecimal of the same size",
             format!("0x{}", "f".repeat(400)),
+            "does not fit in 128 bits [integer-too-wide]",
         ),
         (
             "a binary of the same size",
             format!("0b{}", "1".repeat(4000)),
+            "does not fit in 128 bits [integer-too-wide]",
         ),
-        ("an exponent that overflows", "1e999999".to_string()),
-        ("a huge tuple index", format!("(1, 2).{}", "9".repeat(30))),
+        (
+            "an exponent that overflows",
+            "1e999999".to_string(),
+            "`1e999999` is too large for any float type [float-too-large]",
+        ),
+        (
+            "a huge tuple index",
+            format!("(1, 2).{}", "9".repeat(30)),
+            "is not a tuple index [invalid-tuple-index]",
+        ),
     ] {
         s.write(
             "app/main.buri",
@@ -491,6 +505,7 @@ fn absurd_literals_are_diagnostics() {
         );
         let run = s.run(&["build", "//app"]);
         survived(&run, what);
+        run.exits(1).says(says);
     }
 }
 
