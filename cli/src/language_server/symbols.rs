@@ -285,6 +285,11 @@ pub fn declaration_name(analyzed: &Analyzed, symbol: &Symbol) -> Span {
                 _ => None,
             }
         }
+        // A parameter's binding covers `name: Type`; the name comes first.
+        Symbol::Local { name, span, .. } => Some(Span {
+            end: span.end.min(span.start + name.len() as u32),
+            ..*span
+        }),
         _ => None,
     };
     narrowed.unwrap_or_else(|| declaration(analyzed, symbol))
@@ -1522,7 +1527,13 @@ fn narrowest<'a>(
             return;
         }
         let width = e.span.end.saturating_sub(e.span.start);
-        if best.as_ref().is_none_or(|(w, _)| width < *w) {
+        // A node the checker wrapped around what the source wrote, such as a
+        // `Str` passed where a `Template` is wanted, shares its span; the walk
+        // meets the wrapper first and the written expression after it.
+        if best
+            .as_ref()
+            .is_none_or(|(w, b)| width < *w || b.span == e.span)
+        {
             best = Some((width, e));
         }
     });

@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "a generator input edited on disk asks the client to pull diagnostics again, as a source edited on disk does (buri-lang/buri#281)"
 
 run {

@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "a client that names no folder and cannot be asked for one is served from the directory it started the server in"
 
 run {

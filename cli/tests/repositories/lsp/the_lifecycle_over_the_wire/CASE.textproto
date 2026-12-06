@@ -1,10 +1,5 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "the lifecycle as a client can get it wrong: a second initialize, a request that arrives before the first one, a request after shutdown, and an exit nobody asked to shut down for — the wire shape of each, and the exit code"
 
-# Four sessions rather than four requests: each of these ends the server in a
-# state the next one has to start over from.
 run {
   args: ["lsp"]
   exit: 0

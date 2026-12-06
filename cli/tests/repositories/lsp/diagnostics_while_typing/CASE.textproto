@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "what the editor is shown as a file is typed in: a keystroke may add parse errors and may never erase what the analysis found, a save republishes everything, and REPO.buri's fail_on_finding makes a lint finding arrive as an error"
 
 run {
@@ -11,8 +8,6 @@ run {
   golden: "typing.txt"
 }
 
-# The type error goes. The unused import was published beside it all along and
-# is still there afterwards, which is what says the two are separate answers.
 edit {
   file: "lib/counter/counter.buri"
   replace: "let myStr: Str = 1;"

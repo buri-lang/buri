@@ -1173,7 +1173,7 @@ fn frame_requests(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() {
             continue;
         }
         out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", line.len()).as_bytes());
@@ -1237,7 +1237,13 @@ fn drive_session(case: &str, dir: &Path, args: &[&str], session: &str) -> super:
     let mut pending = String::new();
     for line in session.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        // A case's answers have to say what they check on their own: a note
+        // beside a request goes stale without failing anything.
+        assert!(
+            !line.starts_with('#'),
+            "{case}: a session holds requests and `!` directives, not comments: `{line}`"
+        );
+        if line.is_empty() {
             continue;
         }
         let Some(directive) = line.strip_prefix('!') else {
@@ -1304,7 +1310,7 @@ impl Heard {
         let last = block
             .lines()
             .map(str::trim)
-            .rfind(|line| !line.is_empty() && !line.starts_with('#'))
+            .rfind(|line| !line.is_empty())
             .and_then(|line| buri::json::parse(line).ok());
         self.last_request = last
             .filter(|message| message.get("method").is_some())

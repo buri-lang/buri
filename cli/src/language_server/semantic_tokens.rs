@@ -174,6 +174,11 @@ fn pieces(analyzed: Option<&Analyzed>, path: &Path, text: &str) -> Vec<Piece> {
     let lexed = crate::parsing::lexer::lex(text, FileId(0));
     let mut out = Vec::new();
     let mut cursor = 0u32;
+    // The name before this token and what it was coloured, for telling a
+    // generic list's `<` from a comparison.
+    let mut previous: Option<(Span, Option<u32>)> = None;
+    // How many generic lists are open: their `>`s are brackets too.
+    let mut open = 0u32;
     for i in 0..lexed.tokens.len() {
         let span = lexed.tokens.span(i);
         comments(text, cursor, span.start, &mut out);
@@ -182,13 +187,42 @@ fn pieces(analyzed: Option<&Analyzed>, path: &Path, text: &str) -> Vec<Piece> {
         if matches!(kind, TokenKind::Eof) {
             continue;
         }
-        let Some((token, modifiers)) = classify(analyzed, resolver.as_ref(), kind, span) else {
+        let classified = classify(analyzed, resolver.as_ref(), kind, span);
+        let named = std::mem::replace(
+            &mut previous,
+            matches!(kind, TokenKind::Ident).then_some((span, classified.map(|(k, _)| k))),
+        );
+        match kind {
+            TokenKind::Lt if named.is_some_and(|(name, k)| opens_generics(name, k, span)) => {
+                open += 1;
+                continue;
+            }
+            TokenKind::Gt if open > 0 => {
+                open -= 1;
+                continue;
+            }
+            TokenKind::Semi => open = 0,
+            _ => {}
+        }
+        let Some((token, modifiers)) = classified else {
             continue;
         };
         split(text, span.start, span.end, token, modifiers, &mut out);
     }
     comments(text, cursor, text.len() as u32, &mut out);
     out
+}
+
+/// Whether a `<` after a name opens a generic list rather than comparing.
+///
+/// A generic list follows a type, a trait or a function. A name nothing
+/// resolved, in a file with no analysis, opens one when the `<` touches it,
+/// which is how a formatted file writes one and never a comparison.
+fn opens_generics(name: Span, kind: Option<u32>, lt: Span) -> bool {
+    match kind {
+        Some(k) => matches!(k, TYPE | INTERFACE | FUNCTION | METHOD),
+        None => name.end == lt.start,
+    }
 }
 
 /// What a token is, before any analysis.

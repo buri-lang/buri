@@ -1,6 +1,3 @@
-# One JSON-RPC request per line. `<scratch>` becomes the copied repository.
-# Everything asked of the method `show` on a number, and of the type `I64`: names the
-# compiler declares itself, so none has a declaration in a file.
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
 {"jsonrpc": "2.0", "method": "initialized", "params": {}}
 {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/cmd/app/main.buri"}, "position": {"line": 11, "character": 39}}}

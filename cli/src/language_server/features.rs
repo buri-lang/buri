@@ -87,11 +87,21 @@ pub fn hover(
         });
     }
     // A type that did not resolve is no answer; the squiggle says so. The
-    // first of equally narrow expressions wins.
-    let best = walked
-        .into_iter()
-        .filter(|(span, ty)| span.start <= offset && offset <= span.end && !ty.has_error())
-        .min_by_key(|(span, _)| span.end.saturating_sub(span.start));
+    // first of equally narrow expressions wins, except over one it wraps: a
+    // node the checker added around what the source wrote shares its span and
+    // is walked first.
+    let mut best: Option<(crate::diagnostics::Span, _)> = None;
+    for (span, ty) in walked {
+        if span.start > offset || offset > span.end || ty.has_error() {
+            continue;
+        }
+        let width = span.end.saturating_sub(span.start);
+        if best.is_none_or(|(b, _): (crate::diagnostics::Span, _)| {
+            width < b.end.saturating_sub(b.start) || b == span
+        }) {
+            best = Some((span, ty));
+        }
+    }
     if let Some((span, ty)) = best {
         let ty = types::show(&analyzed.analysis.checked.tables, None, &[], &ty);
         return Some(rendered(text, "buri", &ty, &[], span, kind));
@@ -179,7 +189,7 @@ pub fn definition(
         return import_target(analyzed, &module_path);
     }
     let found = symbols::at(analyzed, path, text, offset)?;
-    location(analyzed, symbols::declaration(analyzed, &found.symbol))
+    location(analyzed, symbols::declaration_name(analyzed, &found.symbol))
 }
 
 /// The module path of the import or re-export whose path string covers the
@@ -258,7 +268,7 @@ pub fn references(
     let found = symbols::at(analyzed, path, text, offset)?;
     let mut spans = symbols::references(analyzed, &found.symbol);
     if include_declaration {
-        spans.push(symbols::declaration(analyzed, &found.symbol));
+        spans.push(symbols::declaration_name(analyzed, &found.symbol));
     }
     Some(locations(analyzed, spans))
 }

@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "a buffer that does not parse still gets its keywords, literals and comments — layer one is the lexer and asks nothing of the analysis"
 
 run {

@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "inlay hints for the arguments and bindings at the edges of the rules, and resolving hints whose data names nothing a location can be given for"
 
 run {

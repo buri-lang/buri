@@ -1,6 +1,3 @@
-# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
-# but not a Buri file: only repo/ below is a Buri repository.
-
 doc: "the file operations the server answers with nothing or with less than a full rewrite: build files, files outside any package or the repository, a broken build file, and an open buffer following its rename"
 
 run {
