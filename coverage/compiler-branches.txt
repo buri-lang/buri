@@ -3,13 +3,13 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17387 17464 99.56%
+total 17409 17486 99.56%
 area cli/build 1812 1814 99.89%
 area cli/documentation 487 488 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
 area cli/lint 570 570 100.00%
-area cli/other 635 640 99.22%
+area cli/other 641 646 99.23%
 area cli/run 58 58 100.00%
 area cli/serve+watch 68 68 100.00%
 area cli/test 486 496 97.98%
@@ -20,7 +20,7 @@ area crates/hash 18 18 100.00%
 area crates/js 1096 1116 98.21%
 area crates/llvm 580 580 100.00%
 area crates/middle 2729 2752 99.16%
-area crates/project 1352 1354 99.85%
+area crates/project 1368 1370 99.85%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1550 1556 99.61%
@@ -70,7 +70,7 @@ area crates/syntax 1268 1268 100.00%
 0 0 cli/src/compiler/backend/mod.rs
 1 2 cli/src/compiler/backend/runtime_native.rs
 72 72 cli/src/compiler/driver.rs
-219 220 cli/src/compiler/modules.rs
+225 226 cli/src/compiler/modules.rs
 4 4 cli/src/compiler/snapshot.rs
 4 4 cli/src/documentation/assemble.rs
 171 172 cli/src/documentation/examples.rs
@@ -171,7 +171,7 @@ area crates/syntax 1268 1268 100.00%
 60 60 crates/middle/src/compiler/middle/vacate.rs
 188 188 crates/project/src/build/buildfile.rs
 1 2 crates/project/src/build/platforms.rs
-94 94 crates/project/src/build/textproto.rs
+110 110 crates/project/src/build/textproto.rs
 22 22 crates/project/src/build/workspace.rs
 28 28 crates/project/src/languages/json/format.rs
 46 46 crates/project/src/languages/json/mod.rs
