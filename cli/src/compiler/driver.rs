@@ -285,52 +285,54 @@ fn check_on(
 /// first call; a library the rule imports is the import's to report.
 fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut Diagnostics) {
     use crate::compiler::semantics::typed;
-    use std::collections::BTreeSet;
-    let target_of = |m: &ModuleData| {
-        let pkg = m.pkg?;
-        ws.target(pkg, ws.rule_of_module(pkg, &m.path)?)
+    use std::collections::{BTreeSet, HashMap};
+    let mut targets = loaded.modules.per_module(None);
+    let mut target_of = |id: ModuleId| {
+        *targets.get_mut(id).get_or_insert_with(|| {
+            let m = loaded.module(id);
+            let pkg = m.pkg?;
+            ws.target(pkg, ws.rule_of_module(pkg, &m.path)?)
+        })
     };
-    let mut spoken: BTreeSet<(TargetId, String)> = BTreeSet::new();
-    for m in loaded.modules.iter() {
-        let Some(target) = target_of(m) else { continue };
-        for item in &m.ast.items {
-            let path = match item {
-                crate::parsing::tree::Item::Import(i) => &i.path,
-                crate::parsing::tree::Item::ReExport(r) => &r.path,
-                _ => continue,
-            };
-            if let Some(label) = ws.dependency_label(target.package, path) {
-                spoken.insert((target, label));
-            }
-        }
-    }
     let mut bodies: Vec<_> = checked
         .bodies
         .iter()
         .filter_map(|(f, body)| {
-            let m = loaded.module(checked.tables.fn_info(f).module);
-            Some((target_of(m)?, f, m, body))
+            let id = checked.tables.fn_info(f).module;
+            Some((target_of(id)?, f, id, body))
         })
         .collect();
     bodies.sort_by_key(|(_, f, _, _)| *f);
-    for (target, _, m, body) in bodies {
+    // Asked once per rule and callee module: most calls repeat a few pairs.
+    let mut undeclared: HashMap<(TargetId, ModuleId), bool> = HashMap::new();
+    // What the rules' imports already named, built only once a use is
+    // undeclared, which a repository whose graph is right never reaches.
+    let mut spoken: Option<BTreeSet<(TargetId, String)>> = None;
+    for (target, _, id, body) in bodies {
+        let m = loaded.module(id);
         typed::walk(&body.expr, &mut |e| {
             let (typed::ExprKind::CallFn { func, .. } | typed::ExprKind::FnRef(func)) = &e.kind
             else {
                 return;
             };
-            let callee = loaded.module(checked.tables.fn_info(func.id).module);
-            let Some(label) = callee
-                .pkg
-                .filter(|p| *p != target.package)
-                .and_then(|_| ws.dependency_label(target.package, &callee.path))
-            else {
+            let callee_id = checked.tables.fn_info(func.id).module;
+            let missing = *undeclared.entry((target, callee_id)).or_insert_with(|| {
+                let callee = loaded.module(callee_id);
+                callee.pkg.is_some_and(|p| {
+                    p != target.package
+                        && ws.dependency_label(target.package, &callee.path).is_some()
+                        && ws.undeclared(target, p, &callee.path)
+                })
+            });
+            if !missing {
+                return;
+            }
+            let callee = loaded.module(callee_id);
+            let Some(label) = ws.dependency_label(target.package, &callee.path) else {
                 return;
             };
-            if ws.declares(target, &label)
-                || ws.crosses_apps(target.package, &label)
-                || !spoken.insert((target, label.clone()))
-            {
+            let spoken = spoken.get_or_insert_with(|| imported(ws, loaded, &mut target_of));
+            if !spoken.insert((target, label.clone())) {
                 return;
             }
             let user = m.path.strip_prefix("//").unwrap_or(&m.path);
@@ -343,6 +345,32 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
             );
         });
     }
+}
+
+/// Every (rule, dependency label) a module's imports or re-exports name.
+fn imported(
+    ws: &Workspace,
+    loaded: &Loaded,
+    target_of: &mut impl FnMut(ModuleId) -> Option<TargetId>,
+) -> std::collections::BTreeSet<(TargetId, String)> {
+    let mut spoken = std::collections::BTreeSet::new();
+    for id in loaded.modules.ids() {
+        let Some(target) = target_of(id) else {
+            continue;
+        };
+        let m = loaded.module(id);
+        for item in &m.ast.items {
+            let path = match item {
+                crate::parsing::tree::Item::Import(i) => &i.path,
+                crate::parsing::tree::Item::ReExport(r) => &r.path,
+                _ => continue,
+            };
+            if let Some(label) = ws.dependency_label(target.package, path) {
+                spoken.insert((target, label));
+            }
+        }
+    }
+    spoken
 }
 
 /// Loads one unit and checks the bodies the *repository* wrote, leaving the

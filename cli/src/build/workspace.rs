@@ -809,6 +809,41 @@ impl Workspace {
         }
     }
 
+    /// Whether `target`'s use of `path`, a module of `package`, is a missing
+    /// dependency: the package is another one, not a platform, in reach of
+    /// `target`'s app, and no `dependencies` entry names it. The answer
+    /// [`Self::dependency_label`], [`Self::declares`] and
+    /// [`Self::crosses_apps`] give together, without building the label,
+    /// because the loader and the checker ask it of every cross-package use.
+    pub fn undeclared(&self, target: TargetId, package: PackageId, path: &str) -> bool {
+        if package == target.package {
+            return false;
+        }
+        let dir = self.package(package).path.as_str();
+        let own = self.package(target.package).path.as_str();
+        match (app_of(own), app_of(dir)) {
+            (Some(a), Some(b)) if a != b => return false,
+            (None, Some(_)) => return false,
+            _ => {}
+        }
+        let suffix = match self.package_relative(package, path) {
+            Some(rel) if rel.starts_with("testing/") => "/testing",
+            _ => "",
+        };
+        let names = |d: &Spanned<String>| {
+            d.value
+                .strip_prefix("//")
+                .and_then(|r| r.strip_prefix(dir))
+                .is_some_and(|r| r == suffix)
+        };
+        let p = self.package(target.package);
+        let testing = p.build.library().and_then(|l| l.testing.as_ref());
+        !(self.declared_deps(target).iter().any(names)
+            || p.test_suite(target.kind)
+                .is_some_and(|t| t.dependencies.iter().any(names))
+            || testing.is_some_and(|t| t.dependencies.iter().any(names)))
+    }
+
     /// `missing-dependency`: `user` reaches `dependency`, which `target` does
     /// not declare. `reaches` is the verb: `imports`, or `uses` for a method.
     pub fn missing_dependency(
