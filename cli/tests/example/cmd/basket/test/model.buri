@@ -70,6 +70,7 @@ test "a draft quotes back an amount it could not read" {
 
 test "an amount below zero is refused rather than clamped" {
     assert.equal(draft("refund", "-4.50"), .BadAmount("-4.50"));
+    assert.equal(draft("refund", "-0.50"), .BadAmount("-0.50"));
 }
 
 test "a complete draft is a line, trimmed" {
