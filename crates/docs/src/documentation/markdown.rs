@@ -816,8 +816,12 @@ fn emphasized(s: &str, open: usize) -> Option<usize> {
         let at = open + 1 + k;
         let prior = s.get(..at)?.chars().next_back()?;
         let after = s.get(at + 1..)?.chars().next();
-        (c == mark && !prior.is_whitespace() && prior != '\\' && after != Some(mark) && !(mark == '_' && word(after)))
-            .then_some(at)
+        (c == mark
+            && !prior.is_whitespace()
+            && prior != '\\'
+            && after != Some(mark)
+            && !(mark == '_' && word(after)))
+        .then_some(at)
     })
 }
 
