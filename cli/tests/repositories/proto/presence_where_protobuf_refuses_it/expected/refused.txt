@@ -1,0 +1,32 @@
+error: `ys` cannot set `features.field_presence` [proto-misplaced-presence]
+  --> lib/wire/point.proto:11:3
+   |
+11 |   repeated int32 ys = 2 [features.field_presence = IMPLICIT];
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a repeated field has no presence: an absent one is empty
+   = fix: drop the `features.field_presence` option from the field
+error: `zs` cannot set `features.field_presence` [proto-misplaced-presence]
+  --> lib/wire/point.proto:12:3
+   |
+12 |   map<string, int32> zs = 3 [features.field_presence = EXPLICIT];
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a map field has no presence: an absent one is empty
+   = fix: drop the `features.field_presence` option from the field
+error: `tag` cannot set `features.field_presence` [proto-misplaced-presence]
+  --> lib/wire/point.proto:13:3
+   |
+13 |   Tag tag = 4 [features.field_presence = IMPLICIT];
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a message field always tracks whether it was set
+   = fix: drop the `features.field_presence` option from the field
+error: `radius` cannot set `features.field_presence` [proto-misplaced-presence]
+  --> lib/wire/point.proto:16:5
+   |
+16 |     int32 radius = 5 [features.field_presence = IMPLICIT];
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a oneof case's presence is whether it is the case that is set
+   = fix: drop the `features.field_presence` option from the field

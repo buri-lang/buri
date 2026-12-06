@@ -1,0 +1,19 @@
+edition = "2026";
+
+package wire.v1;
+
+message Tag {
+  string name = 1;
+}
+
+message Point {
+  int32 x = 1 [features.field_presence = IMPLICIT];
+  repeated int32 ys = 2 [features.field_presence = IMPLICIT];
+  map<string, int32> zs = 3 [features.field_presence = EXPLICIT];
+  Tag tag = 4 [features.field_presence = IMPLICIT];
+  Tag kept = 7 [features.field_presence = EXPLICIT];
+  oneof shape {
+    int32 radius = 5 [features.field_presence = IMPLICIT];
+    Tag label = 6;
+  }
+}

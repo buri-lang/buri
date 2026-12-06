@@ -853,6 +853,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["build/proto"]
     ),
     e!(
+        "proto-misplaced-presence",
+        "A field sets its presence only where presence means something",
+        &["build/proto"]
+    ),
+    e!(
         "proto-missing-edition",
         "A schema declares its edition",
         &["build/proto"]

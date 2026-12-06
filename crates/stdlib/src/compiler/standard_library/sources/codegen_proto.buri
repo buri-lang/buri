@@ -3461,6 +3461,59 @@ fn resolveType<C: Allocator>(
     }
 }
 
+/// Why protoc refuses the `field_presence` a field sets for itself, if it does:
+/// presence means something only on a singular field, and a message field
+/// always has it.
+fn presenceRefusal(f: ResolvedField, p: schema.Presence, isCase: Bool): Option<Str> {
+    if (isCase) {
+        .Some("a oneof case's presence is whether it is the case that is set")
+    } else if (isRepeated(f)) {
+        .Some("a repeated field has no presence: an absent one is empty")
+    } else if (mapKey(f).isSome()) {
+        .Some("a map field has no presence: an absent one is empty")
+    } else {
+        match (p) {
+            .Implicit => {
+                if (isMessageField(f)) {
+                    .Some("a message field always tracks whether it was set")
+                } else {
+                    .None
+                }
+            },
+            .Explicit => .None,
+        }
+    }
+}
+
+fn checkPresence<C: Allocator>(
+    ctx: C,
+    g: Gen,
+    own: schema.Features,
+    f: ResolvedField,
+    isCase: Bool,
+): Gen {
+    let why: Option<Str> = match (own.fieldPresence) {
+        .None => .None,
+        .Some(p) => presenceRefusal(f, p, isCase),
+    };
+    match (why) {
+        .None => g,
+        .Some(note) => {
+            let d = Diagnostic {
+                code: "proto-misplaced-presence",
+                message: str.format(
+                    ctx,
+                    "`${f.declared}` cannot set `features.field_presence`",
+                ),
+                note: .Some(note),
+                fix: .Some("drop the `features.field_presence` option from the field"),
+                origin: .Some(f.origin),
+            };
+            Gen { ..g, diagnostics: g.diagnostics.push(ctx, d) }
+        },
+    }
+}
+
 fn buildField<C: Allocator>(
     ctx: C,
     name: Str,
@@ -3518,22 +3571,17 @@ fn resolveFields<C: Allocator>(
                 match (found.1) {
                     .None => (found.0, out),
                     .Some(t) => {
-                        (
-                            found.0,
-                            out.push(
-                                c,
-                                buildField(
-                                    c,
-                                    f.name,
-                                    f.number,
-                                    f.label,
-                                    f.features,
-                                    t,
-                                    inherited,
-                                    origin,
-                                ),
-                            ),
-                        )
+                        let built = buildField(
+                            c,
+                            f.name,
+                            f.number,
+                            f.label,
+                            f.features,
+                            t,
+                            inherited,
+                            origin,
+                        );
+                        (checkPresence(c, found.0, f.features, built, false), out.push(c, built))
                     },
                 }
             },
@@ -3568,12 +3616,10 @@ fn resolveOneofs<C: Allocator>(
                             match (found.1) {
                                 .None => (found.0, ks),
                                 .Some(t) => {
+                                    let built = buildCase(d, k, t, inherited, origin);
                                     (
-                                        found.0,
-                                        ks.push(
-                                            d,
-                                            buildCase(d, k, t, inherited, origin),
-                                        ),
+                                        checkPresence(d, found.0, k.features, built, true),
+                                        ks.push(d, built),
                                     )
                                 },
                             }

@@ -1,0 +1,37 @@
+doc: "a field_presence that protoc refuses is refused where it is written: on a repeated or map field, on a oneof case, and IMPLICIT on a message field"
+
+run {
+  args: ["lint", "//lib/wire"]
+  exit: 1
+  golden: "refused.txt"
+}
+
+edit {
+  file: "lib/wire/point.proto"
+  replace: "repeated int32 ys = 2 [features.field_presence = IMPLICIT];"
+  with: "repeated int32 ys = 2;"
+}
+
+edit {
+  file: "lib/wire/point.proto"
+  replace: "map<string, int32> zs = 3 [features.field_presence = EXPLICIT];"
+  with: "map<string, int32> zs = 3;"
+}
+
+edit {
+  file: "lib/wire/point.proto"
+  replace: "Tag tag = 4 [features.field_presence = IMPLICIT];"
+  with: "Tag tag = 4;"
+}
+
+edit {
+  file: "lib/wire/point.proto"
+  replace: "int32 radius = 5 [features.field_presence = IMPLICIT];"
+  with: "int32 radius = 5;"
+}
+
+run {
+  args: ["lint", "//lib/wire"]
+  exit: 0
+  golden: "accepted.txt"
+}
