@@ -1,8 +1,8 @@
 error: // has a testing/ directory and no `testing` block [undeclared-testing-surface]
- --> BUILD.buri:1:1
+ --> BUILD.buri:3:1
   |
-1 | # Visible to //lib/... and to nothing else, and missing the `testing` block
-  | ^
+3 | library {
+  | ^^^^^^^
   |
   = the block is what puts the surface in the build; without it nothing compiles testing/lib.buri and no dependent can name it
   = fix: add a `testing { }` block to the library rule in BUILD.buri — empty if the entry point is the whole of it — or delete the directory

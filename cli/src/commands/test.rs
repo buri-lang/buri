@@ -1692,7 +1692,7 @@ fn solo(
     // The lint reads a share from the pass's check.
     let keep = pre.promise(target) && matches!(check, Check::Own(_));
     let output = crate::build::buildfile::Output::for_platform(platform, Span::NONE);
-    let limit = suite.timeout_seconds;
+    let limit = suite.timeout_seconds.as_ref().map(|t| t.value);
     let js = bundle_path(session, target);
     let job = FrontJob {
         slot: i,
@@ -3572,7 +3572,7 @@ fn rerun(
         slot.queued = true;
         let target = slot.target;
         let suite = Suite::clone(&slot.suite);
-        let limit = suite.timeout_seconds;
+        let limit = suite.timeout_seconds.as_ref().map(|t| t.value);
         let linked = match again {
             Again::Linked(linked) => linked,
             Again::Bundled(bundled) => {
@@ -6112,9 +6112,10 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
 /// The diagnostic a suite that ran past its own `timeout_seconds` gets.
 fn timed_out(session: &Session, target: TargetId, suite: &Suite) -> Diagnostics {
     let mut diagnostics = Diagnostics::new();
-    let seconds = suite.timeout_seconds.unwrap_or(0);
+    let (seconds, span) =
+        (suite.timeout_seconds.as_ref()).map_or((0, suite.span), |t| (t.value, t.span));
     diagnostics.push(
-        Diagnostic::templated("test-timeout", suite.span)
+        Diagnostic::templated("test-timeout", span)
             .with_bind("target", session.workspace.label(target))
             .with_bind("seconds", seconds.to_string()),
     );

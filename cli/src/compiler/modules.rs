@@ -452,12 +452,9 @@ impl<'a> Loader<'a> {
             return;
         }
         self.diags.push(
-            Diagnostic::templated(
-                "undeclared-testing-surface",
-                Span::point(pkg.build_file_id, 0),
-            )
-            .with_bind("package", pkg.label())
-            .with_bind("build_file", ws.file_in(target.package, "BUILD.buri")),
+            Diagnostic::templated("undeclared-testing-surface", ws.rule(target).keyword())
+                .with_bind("package", pkg.label())
+                .with_bind("build_file", ws.file_in(target.package, "BUILD.buri")),
         );
     }
 

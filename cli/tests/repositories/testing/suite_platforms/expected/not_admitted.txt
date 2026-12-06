@@ -1,4 +1,4 @@
-error: //lib/codec's test suite cannot be built for NATIVE [platform-violation]
+error: //lib/codec's suite cannot be built for NATIVE [platform-violation]
   --> lib/codec/BUILD.buri:10:24
    |
 10 |         backends: [JS, NATIVE]
@@ -6,7 +6,7 @@ error: //lib/codec's test suite cannot be built for NATIVE [platform-violation]
    |
    = //lib/codec is tagged "browser", which requires backends JS
    = "browser": runs in a web page, and nowhere else
-   = fix: take NATIVE out of `test.backends`
+   = fix: drop NATIVE from the suite's `backends`, or widen the list the note names
 
      Every library a binary reaches, and every tag those libraries carry, must
      admit the platform each output names. The note says which member rules it

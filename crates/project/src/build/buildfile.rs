@@ -687,7 +687,8 @@ impl Output {
 pub struct TestSuite {
     pub sources: Vec<Spanned<String>>,
     pub dependencies: Vec<Spanned<String>>,
-    pub timeout_seconds: Option<u32>,
+    /// The limit, and where the field that sets it is written.
+    pub timeout_seconds: Option<Spanned<u32>>,
     /// The backends to run the suite on, one run each. Empty is one run,
     /// natively.
     pub backends: Vec<Spanned<Backend>>,
@@ -738,7 +739,8 @@ pub struct Library {
     /// `empty-test-suite` lint exists to tell them apart.
     pub test: Option<TestSuite>,
     pub testing: Option<TestingSurface>,
-    pub span: Span,
+    /// The `library` keyword.
+    pub keyword: Span,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1030,6 +1032,26 @@ pub enum Rule {
     Library(Library),
     Binary(Binary),
     Tool(Tool),
+}
+
+impl Rule {
+    /// The rule's suite, where the build file writes a `test` block.
+    pub fn test(&self) -> Option<&TestSuite> {
+        match self {
+            Rule::Library(l) => l.test.as_ref(),
+            Rule::Binary(b) => b.test.as_ref(),
+            Rule::Tool(t) => t.test.as_ref(),
+        }
+    }
+
+    /// Where the rule is written: its keyword, or a tool's block.
+    pub fn keyword(&self) -> Span {
+        match self {
+            Rule::Library(l) => l.keyword,
+            Rule::Binary(b) => b.span,
+            Rule::Tool(t) => t.span,
+        }
+    }
 }
 
 impl BuildFile {
@@ -1426,40 +1448,6 @@ impl Reader {
         out
     }
 
-    /// `duplicate-list-entry`: a list in a rule names each entry once.
-    fn listed_once<'w>(&mut self, field: &str, words: impl IntoIterator<Item = (&'w str, Span)>) {
-        let words: Vec<(&str, Span)> = words.into_iter().collect();
-        for (i, (word, span)) in words.iter().enumerate() {
-            if let Some((_, first)) = words.iter().take(i).find(|(w, _)| w == word) {
-                self.templated("duplicate-list-entry", *span)
-                    .bind("entry", *word)
-                    .bind("field", field)
-                    .secondary_span(*first, "first listed here");
-            }
-        }
-    }
-
-    /// A rule's `backends` and `platforms`, each entry named once.
-    fn rule_admitted(&mut self, message: &Message) -> Admitted {
-        let admitted = self.admitted(message);
-        self.listed_once(
-            "backends",
-            admitted.backends.iter().map(|b| (b.value.proto(), b.span)),
-        );
-        self.listed_once(
-            "platforms",
-            admitted.platforms.iter().map(|p| (p.value.name(), p.span)),
-        );
-        admitted
-    }
-
-    /// A rule's list of strings, each entry named once.
-    fn strings_once(&mut self, message: &Message, name: &str) -> Vec<Spanned<String>> {
-        let out = self.strings(message, name);
-        self.listed_once(name, out.iter().map(|s| (s.value.as_str(), s.span)));
-        out
-    }
-
     fn admitted(&mut self, message: &Message) -> Admitted {
         Admitted {
             backends: self.backends(message),
@@ -1729,15 +1717,13 @@ impl Reader {
         Some(TestSuite {
             sources: self.strings(m, "sources"),
             dependencies: self.strings(m, "dependencies"),
-            timeout_seconds: self.u32_field(m, "timeout_seconds"),
-            backends: {
-                let backends = self.backends(m);
-                self.listed_once(
-                    "backends",
-                    backends.iter().map(|b| (b.value.proto(), b.span)),
-                );
-                backends
-            },
+            timeout_seconds: (self.u32_field(m, "timeout_seconds"))
+                .zip(m.get("timeout_seconds"))
+                .map(|(value, f)| Spanned {
+                    value,
+                    span: f.span,
+                }),
+            backends: self.backends(m),
             span,
         })
     }
@@ -2077,7 +2063,7 @@ pub fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     for k in known {
         let d = edit_distance(word, k);
         // Only suggest something genuinely close.
-        let limit = (word.len().max(k.len()) / 3).max(1);
+        let limit = (word.len().max(k.len()) / 3).max(1).saturating_add(1);
         if d > limit {
             continue;
         }
@@ -2092,30 +2078,26 @@ pub fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     best.map(|(_, k)| k)
 }
 
-/// Edits between `a` and `b`, where swapping two neighbouring characters is
-/// one edit, since `biuld` is one slip from `build`, not two.
 fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut before: Vec<usize> = Vec::new();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = Vec::with_capacity(prev.len());
-        cur.push(i.saturating_add(1));
-        let at = |row: &[usize], k: usize| row.get(k).copied().unwrap_or(usize::MAX);
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            let mut d = at(&prev, j.saturating_add(1))
+    let mut cur: Vec<usize> = Vec::with_capacity(prev.len());
+    for (i, ca) in a.chars().enumerate() {
+        cur.clear();
+        // `left` is the entry to the left in the row being built, and the
+        // zipped pair is the two entries above it — the whole recurrence,
+        // with no index to get off by one.
+        let mut left = i.saturating_add(1);
+        cur.push(left);
+        for (cb, (diagonal, up)) in b.iter().zip(prev.iter().zip(prev.iter().skip(1))) {
+            let cost = usize::from(ca != *cb);
+            left = up
                 .saturating_add(1)
-                .min(at(&cur, j).saturating_add(1))
-                .min(at(&prev, j).saturating_add(cost));
-            let back = |v: &[char], k: usize| k.checked_sub(1).and_then(|k| v.get(k)).copied();
-            if back(&a, i) == Some(*cb) && back(&b, j) == Some(*ca) {
-                d = d.min(at(&before, j.wrapping_sub(1)).saturating_add(1));
-            }
-            cur.push(d);
+                .min(left.saturating_add(1))
+                .min(diagonal.saturating_add(cost));
+            cur.push(left);
         }
-        before = std::mem::replace(&mut prev, cur);
+        std::mem::swap(&mut prev, &mut cur);
     }
     prev.last().copied().unwrap_or(0)
 }
@@ -2134,25 +2116,32 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
     let message = parsed.document.as_message();
     reader.check_known(&message, BUILD_FILE_RULES, &[], "a build file");
 
-    let library = reader.sub_message(&message, "library").map(|(m, span)| {
-        reader.check_known(
-            m,
-            textproto::schema_order("library"),
-            &[],
-            "a `library` rule",
-        );
-        Library {
-            sources: reader.strings(m, "sources"),
-            generators: reader.generators(m),
-            dependencies: reader.strings(m, "dependencies"),
-            tags: reader.strings_once(m, "tags"),
-            admits: reader.rule_admitted(m),
-            visibility: reader.visibility(m),
-            test: reader.test_suite(m),
-            testing: reader.testing_surface(m),
-            span,
-        }
-    });
+    let library = message
+        .get("library")
+        .and_then(|f| {
+            reader
+                .sub_message(&message, "library")
+                .map(|(m, _)| (m, f.name_span))
+        })
+        .map(|(m, keyword)| {
+            reader.check_known(
+                m,
+                textproto::schema_order("library"),
+                &[],
+                "a `library` rule",
+            );
+            Library {
+                sources: reader.strings(m, "sources"),
+                generators: reader.generators(m),
+                dependencies: reader.strings(m, "dependencies"),
+                tags: reader.strings(m, "tags"),
+                admits: reader.admitted(m),
+                visibility: reader.visibility(m),
+                test: reader.test_suite(m),
+                testing: reader.testing_surface(m),
+                keyword,
+            }
+        });
 
     // At the `binary` keyword: a binary's own rule is where a missing
     // main.buri is reported, and the block's brace says nothing.
@@ -2194,7 +2183,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
                 sources: reader.strings(m, "sources"),
                 generators: reader.generators(m),
                 dependencies: reader.strings(m, "dependencies"),
-                tags: reader.strings_once(m, "tags"),
+                tags: reader.strings(m, "tags"),
                 outputs,
                 written,
                 test: reader.test_suite(m),

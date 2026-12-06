@@ -1,4 +1,4 @@
-error: //lib/store's test suite cannot be built for JS [platform-violation]
+error: //lib/store's suite cannot be built for JS [platform-violation]
   --> lib/store/BUILD.buri:10:16
    |
 10 |     backends: [JS]
@@ -6,7 +6,7 @@ error: //lib/store's test suite cannot be built for JS [platform-violation]
    |
    = //lib/store is tagged "server", which requires backends NATIVE
    = "server": runs on infrastructure we operate
-   = fix: take JS out of `test.backends`
+   = fix: drop JS from the suite's `backends`, or widen the list the note names
 
      Every library a binary reaches, and every tag those libraries carry, must
      admit the platform each output names. The note says which member rules it

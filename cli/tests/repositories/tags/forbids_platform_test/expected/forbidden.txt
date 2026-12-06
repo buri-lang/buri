@@ -1,4 +1,4 @@
-error: //lib/codec's test suite cannot be built for JS [platform-violation]
+error: //lib/codec's suite cannot be built for JS [platform-violation]
  --> lib/codec/BUILD.buri:8:20
   |
 8 |         backends: [JS]
@@ -6,7 +6,7 @@ error: //lib/codec's test suite cannot be built for JS [platform-violation]
   |
   = //lib/codec is tagged "native", which forbids JS
   = "native": calls into the host's C library, which JavaScript cannot reach
-  = fix: take JS out of `test.backends`, or take JS out of the tag's `forbids` in REPO.buri
+  = fix: drop JS from the suite's `backends`, or take JS out of the tag's `forbids` in REPO.buri
 
     Every library a binary reaches, and every tag those libraries carry, must
     admit the platform each output names. The note says which member rules it
