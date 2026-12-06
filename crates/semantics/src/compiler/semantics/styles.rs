@@ -4233,8 +4233,11 @@ fn declaration(variant: usize, args: &[Value], digest: Digest) -> Option<Declara
             let on = first?.as_bool()?;
             // `clip` rather than `hidden`: both stop the paint, and only
             // `hidden` also makes a scroll container a keyboard can land in.
-            let css = if on { "clip" } else { "visible" };
-            Some(("clip", css.into(), one("overflow", css)))
+            // `false` declares nothing, so it never cancels a `Scroll`.
+            if !on {
+                return Some(("clip", "visible".into(), Vec::new()));
+            }
+            Some(("clip", "clip".into(), one("overflow", "clip")))
         }
         58 => {
             let on = first?.as_bool()?;

@@ -153,11 +153,9 @@ export fn corners<C>(): Node<C> {
     // to the corners its parent has.
 }
 
-/// Two properties over one declaration. `Clip` is declared after `Scroll`, so
-/// the sheet writes its rule later and `Clip` decides — whichever order the
-/// program wrote them in. The first two rows are `Clip(false)`, which is the
-/// value that says *visible*, so an element that asked a `Scroll` to clip
-/// paints its overflow anyway.
+/// Two properties over one declaration. The first two rows are `Clip(false)`,
+/// which declares nothing, so the `Scroll` beside it scrolls whichever order
+/// the program wrote them in.
 export fn against<C>(): Node<C> {
     page([
         band("Scroll(.Both) then Clip(false)", holder([.Scroll(.Both), .Clip(false)])),

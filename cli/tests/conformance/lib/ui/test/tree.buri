@@ -1012,7 +1012,8 @@ test "a clip cuts a child to its parent's box, and asks for no scrollbar" {
     // `clip` rather than `hidden`: content outside the box is not painted, and
     // nothing here becomes a scroll container a keyboard can land in.
     assert.isTrue(sheet.contains(".clip-clip{overflow:clip}"));
-    assert.isTrue(sheet.contains(".clip-visible{overflow:visible}"));
+    // `false` declares nothing, so it never cancels a `Scroll`.
+    assert.isFalse(sheet.contains(".clip-visible{"));
 }
 
 test "a clip and a scroll are two slots, and the clip is the later rule" {
@@ -1059,8 +1060,8 @@ test "a clip takes a state and a breakpoint, and a run-time one picks its class"
         "e 0 class:clip-clip pos-flow hover_clip-visible md_clip-visible",
     );
     let sheet = stylesheet();
-    assert.isTrue(sheet.contains(".hover_clip-visible:hover{overflow:visible}"));
-    assert.isTrue(sheet.contains(".md_clip-visible{overflow:visible}"));
+    assert.isFalse(sheet.contains(".hover_clip-visible:hover{"));
+    assert.isFalse(sheet.contains(".md_clip-visible{"));
     // `get` takes a context, so the folder stops there, and the node picks the
     // value's class when it runs.
     let cut = signal(ctx, 1);

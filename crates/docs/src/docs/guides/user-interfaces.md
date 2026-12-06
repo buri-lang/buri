@@ -537,7 +537,8 @@ export fn lapped<C>(letter: Str): Node<C> {
 
 `Clip(Bool)` cuts what runs past the box, corners included, and makes no scroll
 container while it does — that is the whole of what separates it from
-`Scroll(Axis)`. `Passthrough(Bool)` says the pointer goes to whatever is behind
+`Scroll(Axis)`. `Clip(false)` is no clip at all, so it never cancels a `Scroll`.
+`Passthrough(Bool)` says the pointer goes to whatever is behind
 this element instead. Both inherit the way the platform does, so a subtree opts
 out and a child opts back in.
 

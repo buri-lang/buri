@@ -1201,6 +1201,20 @@ fn a_wide_button_starts_its_label() {
     assert!(shown.is_empty(), "{shown:?}");
 }
 
+/// The `overflow` a browser gives `sweep_layout_clip`'s rows of a clip beside
+/// a scroll: a `Clip(false)` leaves the scroll to scroll, as the painter draws
+/// it.
+#[test]
+fn a_clip_false_leaves_a_scroll_scrolling() {
+    let case = tests_dir().join("repositories/ui/sweep_layout_clip");
+    let shown: Vec<String> = crate::harness::web_pages::computed(&case, "overflow", "visible")
+        .iter()
+        .filter(|(name, _)| name == "clip-against-scroll")
+        .map(|(name, values)| format!("{name}: {values}"))
+        .collect();
+    assert_eq!(shown, ["clip-against-scroll: div=auto div=auto div=clip"]);
+}
+
 /// The `overscroll-behavior` a browser gives `a_rail_keeps_its_overscroll`:
 /// the rail keeps its scroll and nothing else on the page does.
 #[test]

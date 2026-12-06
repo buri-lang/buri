@@ -316,9 +316,11 @@ export enum Style {
     /// A pinned box inside is cut only when the box it's measured from is this
     /// one or inside it, as in a browser.
     ///
-    /// Declared after `Scroll`, which writes the same declaration, so an
-    /// element carrying both gets this one's answer — `.Clip(false)` included,
-    /// which paints the overflow a `Scroll` beside it asked to cut.
+    /// `.Clip(false)` declares nothing: it is the absence of a clip, so a
+    /// `Scroll` beside it still scrolls, and in a state or at a breakpoint it
+    /// doesn't undo a `.Clip(true)`. `.Clip(true)` is declared after `Scroll`,
+    /// which writes the same declaration, so an element carrying both is
+    /// clipped.
     Clip(Bool),
 
     /// Whether the pointer passes through this element to whatever is behind
