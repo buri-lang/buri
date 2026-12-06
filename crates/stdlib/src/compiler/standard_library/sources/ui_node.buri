@@ -2232,7 +2232,10 @@ export fn renderInto<C>(ctx: C, builder: Builder, node: Node<C>): () {
 /// moves the text and not the node.
 fn emitReactiveText(builder: Builder, content: Prop<Str>): () {
     match (content) {
-        .Const(v) => { let _ = emitText(builder, v); },
+        .Const(v) => {
+            let _ = emitText(builder, v);
+            ()
+        },
         _ => {
             let at = openText(builder);
             reactive(fn(scope) => patchText(builder, at, content.read(scope)))

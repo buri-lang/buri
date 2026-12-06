@@ -130,6 +130,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         "bitwise-non-integer",
         "The bitwise operators are defined on integers"
     ),
+    e!("block-without-result", "A block ends in its result"),
     e!("bound-not-trait", "A bound names a trait or an effect"),
     e!(
         "build-field-mismatch",

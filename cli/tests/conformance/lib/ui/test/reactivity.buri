@@ -41,6 +41,7 @@ struct Person(Str, Int);
 /// value needs somewhere for the value to go.
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 
 /// Reads a prop twice inside one computation. A memo that recomputed per read
@@ -254,10 +255,12 @@ test "watchers run in the order they were registered" {
 
 fn firstOf(log: Recorder, value: Int): () {
     let _ = log.record("first");
+    ()
 }
 
 fn secondOf(log: Recorder, value: Int): () {
     let _ = log.record("second");
+    ()
 }
 
 // --- memos ---------------------------------------------------------------------------
@@ -501,6 +504,7 @@ fn yesNo(flag: Bool): Str {
 
 fn noteStr(log: Recorder, text: Str): () {
     let _ = log.record(text);
+    ()
 }
 
 test "a generic effect method instantiates through its wrapper" {

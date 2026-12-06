@@ -430,6 +430,7 @@ fn check_tests(c: &mut Checker) {
             if c.wants_file(c.module(module).file) {
                 let mut inf = Infer::new(c, module, Default::default(), Ty::UNIT);
                 inf.in_main = true;
+                inf.in_test_body = true;
                 let _body = inf.push_scope();
                 let expr = inf.check_block(t.body, None);
                 let body = inf.finish(expr);
@@ -552,6 +553,10 @@ pub struct Infer<'a, 'b> {
     /// There may be more than one entry: a binary declaring a page and a worker
     /// enters through `main` and through `fetch`, and both build their own.
     pub(crate) in_main: bool,
+    /// Whether the body being checked is a `test`'s. A test body is a run of
+    /// statements rather than an expression, so it is the one block that may
+    /// end without a result (`expressions.md` 6.3).
+    pub(crate) in_test_body: bool,
     /// The or-pattern being checked, if any.
     pub(crate) or_scope: Option<OrScope>,
     /// Names bound by the pattern currently being checked, so a duplicate
@@ -669,6 +674,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             role,
             in_effect_impl: false,
             in_main: false,
+            in_test_body: false,
             or_scope: None,
             pattern_names,
             broken: Vec::new(),

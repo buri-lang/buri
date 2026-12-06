@@ -19,25 +19,25 @@ error: `T` cannot be interpolated [not-interpolatable]
        }
 
 error: `()` cannot be interpolated [not-interpolatable]
-  --> cmd/holes_that_cannot_render/main.buri:34:30
+  --> cmd/holes_that_cannot_render/main.buri:35:30
    |
-34 |   let _ = io.println(ctx, "${u} ${ctx} ${r}").ignore();
+35 |   let _ = io.println(ctx, "${u} ${ctx} ${r}").ignore();
    |                              ^
    |
    = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
    = fix: drop the hole: there's nothing in it to show
 error: `a context` cannot be interpolated [not-interpolatable]
-  --> cmd/holes_that_cannot_render/main.buri:34:35
+  --> cmd/holes_that_cannot_render/main.buri:35:35
    |
-34 |   let _ = io.println(ctx, "${u} ${ctx} ${r}").ignore();
+35 |   let _ = io.println(ctx, "${u} ${ctx} ${r}").ignore();
    |                                   ^^^
    |
    = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
    = fix: drop the hole: there's nothing in it to show
 error: `Reading` cannot be interpolated [not-interpolatable]
-  --> cmd/holes_that_cannot_render/main.buri:34:42
+  --> cmd/holes_that_cannot_render/main.buri:35:42
    |
-34 |   let _ = io.println(ctx, "${u} ${ctx} ${r}").ignore();
+35 |   let _ = io.println(ctx, "${u} ${ctx} ${r}").ignore();
    |                                          ^
    |
    = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived

@@ -1,0 +1,10 @@
+// EXPECT: this block has no result expression
+from "node" import { NodeHost };
+
+fn doubled(n: Int): Int {
+  let twice = n * 2;
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (doubled(1) == 2) { .Ok(()) } else { .Err("wrong") }
+}

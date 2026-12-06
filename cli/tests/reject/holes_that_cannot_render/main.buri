@@ -25,6 +25,7 @@ derive Show for Reading;
 
 fn param<C: Stdout, T>(ctx: C, x: T): () {
   let _ = io.println(ctx, "${x}").ignore();
+  ()
 }
 
 export fn main(host: NodeHost): Result<(), Str> {
