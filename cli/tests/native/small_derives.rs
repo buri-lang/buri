@@ -84,7 +84,7 @@ fn a_small_struct_compares_field_by_field() {
         "1 <",       // calls' answers beside structs built around calls
         "1 >",       // a struct of such structs
         "0 >",       // a struct of one such struct
-        "1 < <",     // floats: `NaN` equal to itself, last in order, `-0.0` first
+        "1 < =",     // floats: `NaN` equal to itself, last in order, zeros equal
         "1 0",       // tuples
         "0 1 <",     // inside an option's and a list's derives
         r#"[Key { name: "ab", n: 1 }, Key { name: "ab", n: 2 }, Key { name: "ac", n: 0 }]"#,

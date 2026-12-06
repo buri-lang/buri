@@ -894,13 +894,15 @@ error.
 
 - **A derived `Equal` is an equivalence relation, as is float `==`.** Since
   `NaN == NaN` (Section 6.2), a struct holding a `NaN` equals any copy of itself.
-- **A float's `compare` is a total order**, `-inf < … < -0.0 < 0.0 < … < inf <
-  NaN`, so sorts and `OrderedMap` keys don't depend on input order. Every `NaN` is `.Equal` to every other, whatever its sign or payload. That's
-  where it parts from IEEE-754's `totalOrder`, which orders `NaN`s by sign: the
-  sign of a `NaN` that arithmetic makes depends on the CPU. A derived `Ordered`
-  orders a float field the same way. `compare` and `==` disagree only at zero:
-  `-0.0 == 0.0`, but `-0.0` sorts first. The operators `<` `<=` `>` `>=` stay
-  IEEE-754's at a float, behind an `Ordered` bound too (Section 6.2).
+- **A float's `compare` is a total order**, `-inf < … < -0.0 == 0.0 < … < inf <
+  NaN`, so sorts and `OrderedMap` keys don't depend on input order. It agrees
+  with `==`: the two zeros are `.Equal`, and every `NaN` is `.Equal` to every
+  other, whatever its sign or payload. So `Map` and `OrderedMap` hold the same
+  keys. That's where it parts from IEEE-754's `totalOrder`, which orders zeros
+  and `NaN`s by sign: the sign of a `NaN` that arithmetic makes depends on the
+  CPU. A derived `Ordered` orders a float field the same way. The operators `<`
+  `<=` `>` `>=` stay IEEE-754's at a float, behind an `Ordered` bound too
+  (Section 6.2).
 - **A hand-written `impl Equal` need not be structural.** Nothing checks it's an
   equivalence, so a case-insensitive `Str` wrapper is possible, and so is a
   broken one.
@@ -1154,8 +1156,8 @@ The **ordering** operators stay IEEE-754's: any `<`, `<=`, `>` or `>=` with a
 That holds behind an `Ordered` bound too: `a < b` at a `T` that is a float is
 IEEE's, not `compare`'s.
 
-`compare` is the total order (Section 5.11): `-0.0` before `0.0`, and every
-`NaN` after `inf` and `.Equal` to every other `NaN`.
+`compare` is the total order (Section 5.11): `-0.0` and `0.0` are `.Equal`,
+and every `NaN` comes after `inf` and is `.Equal` to every other `NaN`.
 
 A `NaN`'s payload isn't part of its value, so nothing preserves one:
 `bytes.f64FromBytes` answers the canonical quiet NaN for every NaN pattern, which
@@ -1257,7 +1259,8 @@ backend.
 
 A block is zero or more `let` bindings followed by a result expression. The
 [grammar](./crates/docs/src/docs/grammar.ebnf) makes the result optional, but the checker
-rejects a block without one.
+rejects a block without one. A `test` body is the exception: it's a run of
+statements, not a value.
 
 ```buri
 # from "core/math" import * as math;

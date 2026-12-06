@@ -2192,7 +2192,7 @@ impl Monomorphizer<'_> {
     /// `a < b` behind an `Ordered` bound, at a `T` that turned out to be a float.
     ///
     /// The operator is IEEE's at a float wherever it is written (SPEC 6.2), and
-    /// `compare` is not: it orders `-0.0` below `0.0` and NaN last. So the test
+    /// `compare` is not: it orders NaN last. So the test
     /// on the `Order` that `semantics`'s `order_test` built becomes the
     /// primitive operator it stands for. Its match, its arms and its call all
     /// carry the operator's span, which a `match` someone wrote cannot.

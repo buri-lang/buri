@@ -3808,46 +3808,31 @@ impl Jit<'_> {
         );
     }
 
-    /// [`Self::compare_prim`] at a float: `-inf < … < -0.0 < 0.0 < … < inf <
+    /// [`Self::compare_prim`] at a float: `-inf < … < -0.0 == 0.0 < … < inf <
     /// NaN`, every NaN equal to every other. `llvm/emit.rs`'s `float_order` is
     /// the twin.
     ///
     /// A run of guarded stores into the answer, each later one overriding the
     /// earlier. `eq` at a float is SPEC 7.2's, where every NaN equals every
-    /// other, so `x == NaN` is how a NaN is found, and `1 / x` is how a zero's
-    /// sign is read.
+    /// other, so `x == NaN` is how a NaN is found; two equal numbers, the two
+    /// zeros included, keep the `EQUAL` stored first.
     fn compare_float(&mut self, st: &mut Fn2, prim: Scalar, a: u32, b: u32, dest: u32, w: u32) {
         let (tag, _, _) = prim_tag(prim);
         let word = |k: u32| st.scratch + (super::rtcall::RAW_WORD + k) * 8;
-        let (raw, constant, ia, ib) = (word(0), word(1), word(2), word(3));
-        let (one, nan) = if prim == Scalar::F32 {
-            (u64::from(1.0f32.to_bits()), u64::from(f32::NAN.to_bits()))
+        let (raw, constant) = (word(0), word(1));
+        let nan = if prim == Scalar::F32 {
+            u64::from(f32::NAN.to_bits())
         } else {
-            (1.0f64.to_bits(), f64::NAN.to_bits())
+            f64::NAN.to_bits()
         };
         let bin = |op: &str| key!["bin/", op, "/", tag, "/ff/f"];
-        self.imm_to(constant, one);
-        for (from, to) in [(a, ia), (b, ib)] {
-            self.emit(
-                &bin("div"),
-                &[
-                    Lit::D.of(u64::from(to)),
-                    Lit::A.of(u64::from(constant)),
-                    Lit::B.of(u64::from(from)),
-                    Jump::Cont.to(V::Fall),
-                ],
-            );
-        }
         self.imm_to(constant, nan);
         self.imm_to(raw, EQUAL);
         // Each row's tests, all of which must hold, then the answer it stores.
         type Test<'t> = (&'t str, u32, u32);
-        let rows: [(&[Test<'_>], u64); 7] = [
+        let rows: [(&[Test<'_>], u64); 5] = [
             (&[("lt", a, b)], LESS),
             (&[("gt", a, b)], GREATER),
-            // Equal by `==`: a zero against a zero is told apart by its sign.
-            (&[("eq", a, b), ("lt", ia, ib)], LESS),
-            (&[("eq", a, b), ("gt", ia, ib)], GREATER),
             (&[("eq", b, constant)], LESS),
             (&[("eq", a, constant)], GREATER),
             (&[("eq", a, constant), ("eq", b, constant)], EQUAL),
