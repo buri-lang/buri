@@ -21,5 +21,4 @@ error: there is nothing named `str` in scope [unknown-name]
 40 |     str.fromChars(ctx, [nibble(octet, 16), nibble(octet, 1)])
    |     ^^^
    |
-   = did you mean `ctx`?
-   = fix: if you meant `ctx`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `str`, or import it — a name is in scope only from this module's own declarations and its imports

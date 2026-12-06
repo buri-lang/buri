@@ -4,7 +4,7 @@ error: `T` does not implement `Equal` [missing-impl]
 17 |   ui.each(items, name, fn(c, item, index) => ui.text({ content: .Const(name(item)) }))
    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = fix: bound the type parameter with `Equal`, or use a type that has one
+   = fix: add `Equal` to the bounds of `T`, as in `<T: Equal>`
 
      A context binding and a bound both ask for an impl. Having the right
      methods isn't enough: a type conforms only once an impl says so. That's why

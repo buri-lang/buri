@@ -1136,6 +1136,35 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
+    /// The note and fix for `ty` lacking `trait_name` when `ty` has no
+    /// declaration of its own to change: a function, a type parameter, an
+    /// array or a tuple.
+    pub(crate) fn unnamed_type_fix(
+        &self,
+        ty: &Ty,
+        trait_name: &str,
+        shown: &str,
+    ) -> (Option<String>, String) {
+        match ty.kind() {
+            TyKind::Fn(..) => (
+                Some("a function implements no trait, so two functions can't be compared, ordered, hashed or shown".to_string()),
+                match trait_name {
+                    "Equal" | "Ordered" => "call the functions and compare what they return".to_string(),
+                    _ => format!("pass a value whose type implements `{trait_name}` instead of a function"),
+                },
+            ),
+            TyKind::Param(_) => (
+                None,
+                format!("add `{trait_name}` to the bounds of `{shown}`, as in `<{shown}: {trait_name}>`"),
+            ),
+            TyKind::Array(_) | TyKind::Tuple(_) => (
+                None,
+                format!("wrap the value in a struct that implements `{trait_name}`, or pass a type that does"),
+            ),
+            _ => (None, format!("pass a value whose type implements `{trait_name}`")),
+        }
+    }
+
     /// Two different context types where one was expected.
     ///
     /// Every context type prints as "a context" elsewhere, so a type mismatch
@@ -1150,21 +1179,12 @@ impl<'a, 'b> Infer<'a, 'b> {
     ) {
         let found_shown = self.show_context(found);
         let wanted_shown = self.show_context(wanted);
-        let found_bindings = &self.c.tables.ctx_type(found).bindings;
-        let wanted_bindings = &self.c.tables.ctx_type(wanted).bindings;
-        let reordered = found_bindings.len() == wanted_bindings.len()
-            && found_bindings
-                .iter()
-                .all(|b| wanted_bindings.as_slice().contains(b));
         let note = if found_shown == wanted_shown {
             "the two contexts were built separately, and a binding's type was not \
              settled where one of them was built, so they cannot be shown to be the same"
-        } else if reordered {
-            "a context's bindings are laid out in the order they are written, so the \
-             same bindings in another order are another type"
         } else {
-            "two contexts are the same type only when they bind the same effects, in the \
-             same order, to the same types"
+            "two contexts are the same type only when they bind the same effects to the \
+             same types"
         };
         let mut d = Diagnostic::templated("context-mismatch", span)
             .with_bind("expected", wanted_shown.clone())
@@ -1336,6 +1356,16 @@ impl<'a, 'b> Infer<'a, 'b> {
                 continue;
             }
             let trait_name = self.c.tables.trait_(tr).name.clone();
+            if let TyKind::Ctx(id, _) = ty.kind() {
+                let shown = self.show_context(*id).trim_matches('`').to_string();
+                self.templated("missing-impl", span)
+                    .bind("type", shown)
+                    .bind("trait", trait_name.clone())
+                    .fix(format!(
+                        "bind `{trait_name}` in the `context {{ ... }}` this call is handed"
+                    ));
+                continue;
+            }
             let shown = self.show_ty(&ty);
             let mut note = None;
             let mut fix = None;
@@ -1464,7 +1494,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                 }
             }
             let fix = fix.unwrap_or_else(|| {
-                format!("bound the type parameter with `{trait_name}`, or use a type that has one")
+                let (n, fix) = self.unnamed_type_fix(&ty, &trait_name, &shown);
+                note = note.take().or(n);
+                fix
             });
             let d = self.templated("missing-impl", span);
             d.bind("type", shown).bind("trait", trait_name);

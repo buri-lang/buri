@@ -24,7 +24,7 @@ const $k22=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k23=[0,false];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-spin{to{rotate:360deg}}\n.lay-row{display:flex;flex-direction:row}\n.gap-8{gap:8px}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-spin{animation:buri-spin 1s linear infinite}}\n@media (prefers-reduced-motion:no-preference){.hover_anim-spin:hover{animation:buri-spin 1s linear infinite}}\n@media (min-width:48rem){\n@media (prefers-reduced-motion:no-preference){.md_anim-spin{animation:buri-spin 1s linear infinite}}\n}\n';
 function __cmd_x_main_buri$main$withHost(host_0){
-  const ctx_1=[host_0[0],host_0[1],host_0[10],host_0[11]];
+  const ctx_1=[host_0[0],host_0[1],host_0[11],host_0[10]];
   const self_4=$host_HostStdout_println(ctx_1[1],'spinning');
   let $t1;
   if(self_4[0]===0){
@@ -34,7 +34,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  const events_8=ui_node$listen$f6at44(void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0);
+  const events_8=ui_node$listen$npfqdy(void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0);
   const $t7=$share($k13);
   const children_9=$fromShared($k14,void 0);
   let $t3;
@@ -45,13 +45,13 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  return $ui_node_mount(ctx_1,ui_node$stack$f6at44([$k5,[[[17,$k6,void 0,$t7,$t3,events_8]],ui_node$stack$f6at44($k21)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[[[17,$k6,void 0,$t7,$t3,events_8]],ui_node$stack$npfqdy($k21)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
 function __cmd_x_main_buri$main(){
   return __cmd_x_main_buri$main$withHost($k22);
 }
-function ui_node$stack$f6at44(config_0){
-  const events_1=ui_node$listen$f6at44(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
+function ui_node$stack$npfqdy(config_0){
+  const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
   let $t1;
   const $t2=config_0[4];
   if($t2!==void 0){
@@ -82,7 +82,7 @@ function ui_node$stack$f6at44(config_0){
     $abort('no arm matched');
   }
 }
-function ui_node$listen$f6at44(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
+function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
   return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7];
 }
 const $buri$program={main:async ()=>{

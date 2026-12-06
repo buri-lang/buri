@@ -2036,7 +2036,7 @@ pub fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     for k in known {
         let d = edit_distance(word, k);
         // Only suggest something genuinely close.
-        let limit = (word.len().max(k.len()) / 3).max(1).saturating_add(1);
+        let limit = (word.len().max(k.len()) / 3).max(1);
         if d > limit {
             continue;
         }
@@ -2051,26 +2051,30 @@ pub fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     best.map(|(_, k)| k)
 }
 
+/// Edits between `a` and `b`, where swapping two neighbouring characters is
+/// one edit, since `biuld` is one slip from `build`, not two.
 fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    let mut before: Vec<usize> = Vec::new();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur: Vec<usize> = Vec::with_capacity(prev.len());
-    for (i, ca) in a.chars().enumerate() {
-        cur.clear();
-        // `left` is the entry to the left in the row being built, and the
-        // zipped pair is the two entries above it — the whole recurrence,
-        // with no index to get off by one.
-        let mut left = i.saturating_add(1);
-        cur.push(left);
-        for (cb, (diagonal, up)) in b.iter().zip(prev.iter().zip(prev.iter().skip(1))) {
-            let cost = usize::from(ca != *cb);
-            left = up
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = Vec::with_capacity(prev.len());
+        cur.push(i.saturating_add(1));
+        let at = |row: &[usize], k: usize| row.get(k).copied().unwrap_or(usize::MAX);
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let mut d = at(&prev, j.saturating_add(1))
                 .saturating_add(1)
-                .min(left.saturating_add(1))
-                .min(diagonal.saturating_add(cost));
-            cur.push(left);
+                .min(at(&cur, j).saturating_add(1))
+                .min(at(&prev, j).saturating_add(cost));
+            let back = |v: &[char], k: usize| k.checked_sub(1).and_then(|k| v.get(k)).copied();
+            if back(&a, i) == Some(*cb) && back(&b, j) == Some(*ca) {
+                d = d.min(at(&before, j.wrapping_sub(1)).saturating_add(1));
+            }
+            cur.push(d);
         }
-        std::mem::swap(&mut prev, &mut cur);
+        before = std::mem::replace(&mut prev, cur);
     }
     prev.last().copied().unwrap_or(0)
 }

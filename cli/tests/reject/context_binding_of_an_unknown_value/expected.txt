@@ -4,9 +4,9 @@ error: there is nothing named `allocator` in scope [unknown-name]
 9 |   let ctx = context { Allocator: allocator };
   |                                  ^^^^^^^^^
   |
-  = did you mean `Allocator`?
-  = fix: if you meant `Allocator`, use that; if not, a name is in scope only from this module's own declarations and its imports
+  = fix: declare `allocator`, or import it — a name is in scope only from this module's own declarations and its imports
 
-    There is no prelude. A module sees only what it declares and what its own
-    imports name, which is why the suggestion is trustworthy.
+    A module sees only what it declares, what its own imports name, and the
+    prelude, which is why the suggestion is trustworthy. buri docs
+    reference/standard-library lists what the prelude holds.
 

@@ -12,7 +12,7 @@ error: `C` does not implement `Allocator` [missing-impl]
 7 |     str.format(ctx, "db/${name}")
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = fix: bound the type parameter with `Allocator`, or use a type that has one
+  = fix: add `Allocator` to the bounds of `C`, as in `<C: Allocator>`
 
     A context binding and a bound both ask for an impl. Having the right methods
     isn't enough: a type conforms only once an impl says so. That's why a test
@@ -27,26 +27,6 @@ error: expected `Str`, found `Int` [type-mismatch]
    = expected: `Str`
    = actual: `Int`
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
-
-     Numbers don't convert on their own
-     ──────────────────────────────────
-
-     There is no implicit widening or narrowing, so convert explicitly. A
-     widening conversion such as .toI64() on an I32 is exact. A narrowing one
-     returns a Result, because not every value fits.
-
-     A bare literal is reported as Int or Float when nothing pins its type.
-     Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
-     of the same kind.
-
-     A .Variant is a variant
-     ───────────────────────
-
-     A leading dot takes its enum from its position, so a position that isn't an
-     enum can't resolve it. expected is the type to write instead. The found
-     side names the variant, not a type, because the compiler won't guess an
-     enum from the payload.
-
 error: `Fs` is not a declared effect [unknown-effect]
   --> lib/db/test/residency.buri:14:9
    |
@@ -77,7 +57,7 @@ error: `C` does not implement `Allocator` [missing-impl]
 7 |     str.format(ctx, "fake/${name}")
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = fix: bound the type parameter with `Allocator`, or use a type that has one
+  = fix: add `Allocator` to the bounds of `C`, as in `<C: Allocator>`
 error: expected `Str`, found `Int` [type-mismatch]
   --> lib/db/testing/fakes.buri:10:28
    |

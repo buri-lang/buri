@@ -362,7 +362,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             Some((ns, second, tail)) => {
                 let found = self.c.lookup_export(ns, second);
                 if found.is_none() {
-                    self.c.report_no_such_member(ns, second, span);
+                    self.c.report_no_such_member(ns, second, span, Sym::is_type);
                     self.poisoned_payload(payload);
                     return typed::PatKind::Error;
                 }

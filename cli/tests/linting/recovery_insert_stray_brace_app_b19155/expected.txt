@@ -38,7 +38,7 @@ error: `C` does not implement `Allocator` [missing-impl]
 40 |     str.fromChars(ctx, [nibble(octet, 16), nibble(octet, 1)])
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = fix: bound the type parameter with `Allocator`, or use a type that has one
+   = fix: add `Allocator` to the bounds of `C`, as in `<C: Allocator>`
 error: `Allocator` is an effect, but this file does not import it [effect-not-imported]
   --> lib/recovery_insert_stray_brace_app_b19155/main.buri:45:9
    |

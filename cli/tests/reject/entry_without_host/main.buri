@@ -1,4 +1,4 @@
-// EXPECT: `main` takes no host
+// EXPECT: `main` must take its platform's host
 //
 // The shape every program had before entries took a host: `main` built its
 // context from `core/host`. It is refused outright, and the fix shows the new

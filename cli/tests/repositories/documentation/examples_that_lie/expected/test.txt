@@ -44,7 +44,7 @@ page.md:145: this example does not compile
     page.md:145:26: expected `I64`, found `Str`
 
 page.md:151: this example does not compile
-    page.md:151:1: `main` takes no host
+    page.md:151:1: `main` must take its platform's host
     page.md:151:19: `main` must return `Result<(), Str>`
     page.md:151:23: expected `I64`, found `Str`
 

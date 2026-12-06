@@ -5,8 +5,7 @@ error: "core/order" does not export `Ordering` [unknown-export]
   |                     ^^^^^^^^
   |
   = the module exports 19 names
-  = did you mean `Order`?
-  = fix: if you meant `Order`, use that; if not, `buri docs core/order` lists what the module exports
+  = fix: correct the member name, or check `buri docs core/order`
 
     A re-export names only what its module exports, so a library's surface is
     never wider than the modules behind it. A namespace like fs stands for the

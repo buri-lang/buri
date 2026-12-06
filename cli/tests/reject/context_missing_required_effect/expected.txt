@@ -1,10 +1,10 @@
-error: `a context` does not implement `FileSystemRead` [missing-impl]
+error: `context { Allocator: HostAllocator, Stdout: HostStdout }` does not implement `FileSystemRead` [missing-impl]
   --> cmd/context_missing_required_effect/main.buri:15:12
    |
 15 |   let ok = check(ctx, "x");
    |            ^^^^^^^^^^^^^^^
    |
-   = fix: bound the type parameter with `FileSystemRead`, or use a type that has one
+   = fix: bind `FileSystemRead` in the `context { ... }` this call is handed
 
      A context binding and a bound both ask for an impl. Having the right
      methods isn't enough: a type conforms only once an impl says so. That's why

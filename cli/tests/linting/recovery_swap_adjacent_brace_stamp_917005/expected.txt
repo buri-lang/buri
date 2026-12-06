@@ -45,7 +45,7 @@ error: `C` does not implement `Stdout` [missing-impl]
 18 |   io.println(ctx, "-- ${label}")
    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = fix: bound the type parameter with `Stdout`, or use a type that has one
+   = fix: add `Stdout` to the bounds of `C`, as in `<C: Stdout>`
 error: `Allocator` is not a trait or effect [bound-not-trait]
   --> lib/recovery_swap_adjacent_brace_stamp_917005/lib.buri:24:19
    |
@@ -75,7 +75,7 @@ error: `C` does not implement `Stdout` [missing-impl]
 26 |   io.println(ctx, ".. ${label}")
    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = fix: bound the type parameter with `Stdout`, or use a type that has one
+   = fix: add `Stdout` to the bounds of `C`, as in `<C: Stdout>`
 error: `Allocator` is not a trait or effect [bound-not-trait]
   --> lib/recovery_swap_adjacent_brace_stamp_917005/lib.buri:32:3
    |

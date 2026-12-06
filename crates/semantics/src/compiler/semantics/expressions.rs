@@ -684,7 +684,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             }
             None if self.c.scope(self.module).import_failed(name) => self.error_expr(span),
             None if self.c.scope(self.module).namespaces.contains_key(name) => {
-                let ns = self.c.scope(self.module).namespaces[name];
+                let Some(&ns) = self.c.scope(self.module).namespaces.get(name) else {
+                    return self.error_expr(span);
+                };
                 let mut members: Vec<&str> = self
                     .c
                     .scope(ns)
@@ -736,7 +738,13 @@ impl<'a, 'b> Infer<'a, 'b> {
             .iter()
             .map(|(_, id)| self.local(*id).name.as_str())
             .collect();
-        refs.extend(self.c.scope(self.module).visible().map(|(k, _)| k));
+        refs.extend(
+            self.c
+                .scope(self.module)
+                .visible()
+                .filter(|(_, s)| s.is_value())
+                .map(|(k, _)| k),
+        );
         nearest(name, &refs).map(|s| s.to_string())
     }
 
@@ -2279,7 +2287,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             return false;
         };
         match self.c.lookup_export(ns, name) {
-            None => self.c.report_no_such_member(ns, name, name_span),
+            None => self
+                .c
+                .report_no_such_member(ns, name, name_span, |s| s.is_value() || s.is_type()),
             // `json.Json` as a value is refused the way `Json` is; going on
             // would check `json` as a value and call it unknown.
             Some(Sym::Ty(_) | Sym::Trait(_) | Sym::Alias(..)) => {
@@ -3235,9 +3245,11 @@ impl<'a, 'b> Infer<'a, 'b> {
         };
         // The operands' mismatch is the one mistake; the result's type is
         // unknown rather than the left operand's, which nothing else should
-        // be held to.
+        // be held to. The operands stay, for what reads names off the tree.
         if !agreed {
-            return self.error_expr(span);
+            let stmts = vec![typed::Stmt::Expr(l), typed::Stmt::Expr(r)];
+            let kind = typed::ExprKind::Block { stmts, tail: None };
+            return typed::Expr::new(kind, Ty::ERROR, span);
         }
         let ty = self.resolve(&l.ty);
         let prim = self.as_prim(&ty);
@@ -3366,9 +3378,11 @@ impl<'a, 'b> Infer<'a, 'b> {
                          write `impl {trait_name} for {shown} {{ ... }}` there"
                     ));
             } else {
-                d = d.with_fix(format!(
-                    "bound the type parameter with `{trait_name}`, so the method is available"
-                ));
+                let (note, fix) = self.unnamed_type_fix(&ty, trait_name, &shown);
+                if let Some(note) = note {
+                    d = d.with_note(note);
+                }
+                d = d.with_fix(fix);
             }
             self.c.diags.push(d);
             return self.error_expr(span);
@@ -3844,7 +3858,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
 
         // The constructed value satisfies exactly the effects bound and
-        // nothing else.
+        // nothing else. Its slots go in one order whatever order the bindings
+        // were written in, as a struct literal's fields go in the order they
+        // are declared, so the order written doesn't make another type.
+        bindings.sort_by_key(|(t, _)| *t);
         let ctx_ty = CtxType {
             bindings: bindings
                 .iter()

@@ -5,8 +5,7 @@ error: "core/list" does not export `Vector` [unknown-export]
    |           ^^^^^^^^^^^^^^^^
    |
    = the module exports 93 names
-   = did you mean `getOr`?
-   = fix: if you meant `getOr`, use that; if not, `buri docs core/list` lists what the module exports
+   = fix: correct the member name, or check `buri docs core/list`
 
      A re-export names only what its module exports, so a library's surface is
      never wider than the modules behind it. A namespace like fs stands for the

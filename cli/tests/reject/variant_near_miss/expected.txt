@@ -4,8 +4,8 @@ error: `Colour` has no variant `Grene` [unknown-variant]
 12 |   let c: Colour = .Grene;
    |                   ^^^^^^
    |
-   = did you mean `.Green`?
-   = fix: if you meant `.Green`, use that; if not, `Colour`'s declaration lists its variants
+   = its variants are `Red`, `Green` and `Blue`
+   = fix: name a variant the enum declares
 
      The fix names a near miss when there is one. Otherwise the diagnostic
      prints the enum's declaration.

@@ -23,5 +23,4 @@ error: there is nothing named `extra` in scope [unknown-name]
 21 |     Entry { cents, tax: extra 0, packer: "till" }
    |                         ^^^^^
    |
-   = did you mean `entry`?
-   = fix: if you meant `entry`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports

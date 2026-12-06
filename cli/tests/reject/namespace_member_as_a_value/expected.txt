@@ -5,8 +5,7 @@ error: "core/fs" does not export `appendBytes` [unknown-export]
    |                   ^^^^^^^^^^^
    |
    = the module exports 31 names
-   = did you mean `readBytes`?
-   = fix: if you meant `readBytes`, use that; if not, `buri docs core/fs` lists what the module exports
+   = fix: correct the member name, or check `buri docs core/fs`
 
      A re-export names only what its module exports, so a library's surface is
      never wider than the modules behind it. A namespace like fs stands for the

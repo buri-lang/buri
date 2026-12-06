@@ -28,8 +28,7 @@ error: there is nothing named `pickGuard` in scope [unknown-name]
 104 |     pickGuard(n - 1 > 0, n)
     |     ^^^^^^^^^
     |
-    = did you mean `pickHeld`?
-    = fix: if you meant `pickHeld`, use that; if not, a name is in scope only from this module's own declarations and its imports
+    = fix: declare `pickGuard`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is nothing named `pickOr` in scope [unknown-name]
    --> main.buri:108:5
     |
@@ -44,5 +43,4 @@ error: there is nothing named `pickMixed` in scope [unknown-name]
 116 |     pickMixed(n - 1 > 0, n * 2 < 7, n + 5 == 5)
     |     ^^^^^^^^^
     |
-    = did you mean `pickHeld`?
-    = fix: if you meant `pickHeld`, use that; if not, a name is in scope only from this module's own declarations and its imports
+    = fix: declare `pickMixed`, or import it — a name is in scope only from this module's own declarations and its imports

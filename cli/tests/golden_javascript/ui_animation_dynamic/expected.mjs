@@ -11,8 +11,8 @@ const $k9=[0,false];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-pulse{50%{opacity:0.5}}\n@keyframes buri-spin{to{rotate:360deg}}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-var{animation:var(--buri-anim)}}\n';
 $tree_declare_hook=$tree_motion();
 function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[10],$k0[11]];
-  const busy_2=[$host_HostUi_signal(ctx_1[2],true)];
+  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
+  const busy_2=[$host_HostUi_signal(ctx_1[3],true)];
   const self_7=$host_HostStdout_println(ctx_1[1],'busy');
   let $t1;
   if(self_7[0]===0){
@@ -22,8 +22,8 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const config_12=[[$k4,$k8,[62,$host_HostWatch_read(ctx_1[3],busy_2[0])?1:0]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
-  const events_13=ui_node$listen$f6at44(config_12[8],config_12[9],config_12[10],config_12[11],config_12[12],config_12[13],config_12[14],config_12[15]);
+  const config_12=[[$k4,$k8,[62,$host_HostWatch_read(ctx_1[2],busy_2[0])?1:0]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+  const events_13=ui_node$listen$npfqdy(config_12[8],config_12[9],config_12[10],config_12[11],config_12[12],config_12[13],config_12[14],config_12[15]);
   const current_14=ui_node$orFalse(config_12[4]);
   const focus_15=[config_12[6],config_12[7]];
   let $t3;
@@ -47,7 +47,7 @@ function __cmd_x_main_buri$main(){
   }
   return $ui_node_mount(ctx_1,$t3,[]);
 }
-function ui_node$listen$f6at44(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
+function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
   return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7];
 }
 function ui_node$orFalse(flag_0){

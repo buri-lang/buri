@@ -13,8 +13,7 @@ error: there is no type `Point` [unknown-type]
 7 | fn origin(): Point {
   |              ^^^^^
   |
-  = did you mean `Uint`?
-  = fix: if you meant `Uint`, use that; if not, a name is in scope only from this module's own declarations and its imports
+  = fix: declare it, import it, or correct the spelling
 error: the head of a struct literal must be a struct or an enum variant [struct-literal-head]
  --> main.buri:8:5
   |

@@ -1,32 +1,19 @@
-error: "//lib/loop/b.buri" does not export `thing` [unknown-export]
+error: circular re-export: `thing` in "//lib/loop/a.buri" -> `thing` in "//lib/loop/b.buri" -> `thing` in "//lib/loop/a.buri" [circular-re-export]
  --> lib/loop/a.buri:1:35
   |
 1 | from "//lib/loop/b.buri" export { thing };
   |                                   ^^^^^
   |
-  = a re-export may name only what its module path exports
-  = fix: check the spelling, or drop `thing` from this list
-
-    A re-export names only what its module exports, so a library's surface is
-    never wider than the modules behind it. A namespace like fs stands for the
-    module its import named, and only that module's exports may follow the dot.
-    This covers types, bounds and impl heads too, such as list.Vector<Int> and
-    <T: order.Comparable>. If no import bound the namespace at all, the error is
-    unknown-name instead.
-
-error: "//lib/loop/a.buri" does not export `thing` [unknown-export]
  --> lib/loop/b.buri:1:35
   |
 1 | from "//lib/loop/a.buri" export { thing };
-  |                                   ^^^^^
+  |                                   ^^^^^ the next re-export on the cycle
   |
-  = a re-export may name only what its module path exports
-  = fix: check the spelling, or drop `thing` from this list
-error: "//lib/loop/a.buri" does not export `thing` [unknown-export]
- --> lib/loop/lib.buri:1:41
-  |
-1 | from "//lib/loop/a.buri" export { real, thing };
-  |                                         ^^^^^
-  |
-  = a re-export may name only what its module path exports
-  = fix: check the spelling, or drop `thing` from this list
+  = following these re-exports comes back to where it started, and no module on the way declares `thing`
+  = fix: declare `thing` in one of these modules, or re-export it from the module that declares it
+
+    from "//lib/loop/b.buri" export { thing }; passes along what b.buri exports
+    under that name. When b.buri passes it back, neither module ever has a thing
+    to give. The cycle is one mistake, so the re-exports and imports that reach
+    it get no error of their own.
+

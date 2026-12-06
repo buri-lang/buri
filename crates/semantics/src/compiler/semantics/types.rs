@@ -1555,13 +1555,13 @@ impl Tables {
     /// The type of a `context { ... }` expression: the one an earlier context
     /// with the same bindings already has, or a new one.
     ///
-    /// Two contexts that bind the same effects, in the same order, to the same
-    /// implementing types are one type. They have the same layout and resolve
+    /// Two contexts that bind the same effects to the same implementing types
+    /// are one type. They have the same layout and resolve
     /// every effect call to the same method, so nothing can tell a value of
     /// one from a value of the other — and a value built under one (a reader
     /// generic over `C`) is usable under the other, which is what a test that
-    /// swaps in a fresh double partway through needs. Order counts because a
-    /// context's slots are laid out in the order its bindings were written.
+    /// swaps in a fresh double partway through needs. A literal's bindings
+    /// arrive sorted by effect, so the order they were written in doesn't count.
     ///
     /// A binding still holding an inference variable or a generic parameter
     /// keeps the context its own type: either is local to one body, so an
@@ -2039,6 +2039,21 @@ impl<L> Subst<L> {
                     self.unify(tables, p, q)?;
                 }
                 self.unify(tables, xr, yr)
+            }
+            // Two contexts built apart, where a binding's type was still being
+            // inferred, are one type once their bindings agree.
+            (TyKind::Ctx(x, xs), TyKind::Ctx(y, ys)) if xs.is_empty() && ys.is_empty() => {
+                let (xb, yb) = (&tables.ctx_type(*x).bindings, &tables.ctx_type(*y).bindings);
+                let open = xb.iter().chain(yb).any(|(_, t)| t.has_vars());
+                let same_effects =
+                    xb.len() == yb.len() && xb.iter().zip(yb).all(|((p, _), (q, _))| p == q);
+                if !open || !same_effects {
+                    return Err((a, b));
+                }
+                for ((_, p), (_, q)) in xb.iter().zip(yb) {
+                    self.unify(tables, p, q).map_err(|_| (a, b))?;
+                }
+                Ok(())
             }
             _ => Err((a, b)),
         }

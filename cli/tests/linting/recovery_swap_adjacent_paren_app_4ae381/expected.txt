@@ -33,5 +33,4 @@ error: there is nothing named `rendered` in scope [unknown-name]
 51 |         .println(ctx, rendered(ctx, fn(c, l) => str.format(c, "<${l}>"), label))
    |                       ^^^^^^^^
    |
-   = did you mean `Ordered`?
-   = fix: if you meant `Ordered`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `rendered`, or import it — a name is in scope only from this module's own declarations and its imports

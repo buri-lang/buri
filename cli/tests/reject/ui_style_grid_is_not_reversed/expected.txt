@@ -4,8 +4,8 @@ error: `Layout` has no variant `GridReverse` [unknown-variant]
 16 |   ui.mount(ctx, ui.stack({ styles: [.Layout(.GridReverse)], children: [] }), [])
    |                                             ^^^^^^^^^^^^
    |
-   = did you mean `.RowReverse`?
-   = fix: if you meant `.RowReverse`, use that; if not, `Layout`'s declaration lists its variants
+   = its variants are `Column`, `Row`, `ColumnReverse`, `RowReverse`, `Grid`, `Layers` and `Flow`
+   = fix: name a variant the enum declares
 
      The fix names a near miss when there is one. Otherwise the diagnostic
      prints the enum's declaration.

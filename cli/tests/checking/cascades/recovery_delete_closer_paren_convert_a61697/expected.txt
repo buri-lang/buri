@@ -34,5 +34,4 @@ error: `F64` has no method `toInt` [unknown-method]
 19 |     assert.equal(simd.f32x4(1.9, -1.9, 0.0, 7.0.toInt(), simd.i32x4(1, -1, 0, 7));
    |                                                 ^^^^^
    |
-   = did you mean `toI16`?
-   = fix: if you meant `toI16`, use that; if not, `buri docs core/number` lists every method `F64` has
+   = fix: check the spelling — `buri docs core/number` lists every method `F64` has

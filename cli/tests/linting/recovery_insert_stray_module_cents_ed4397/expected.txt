@@ -27,5 +27,4 @@ error: there is nothing named `Cents` in scope [unknown-name]
 8 |     Cents(c)
   |     ^^^^^
   |
-  = did you mean `fromCents`?
-  = fix: if you meant `fromCents`, use that; if not, a name is in scope only from this module's own declarations and its imports
+  = fix: declare `Cents`, or import it — a name is in scope only from this module's own declarations and its imports

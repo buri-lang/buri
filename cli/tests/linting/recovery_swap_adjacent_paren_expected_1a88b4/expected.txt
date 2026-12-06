@@ -25,16 +25,14 @@ error: there is nothing named `ctxfn` in scope [unknown-name]
 68 |     whisper(ctx, rendered(ctxfn ,(c, l) => str.format(c, "<${l}>"), label)).mapErr(
    |                           ^^^^^
    |
-   = did you mean `ctx`?
-   = fix: if you meant `ctx`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `ctxfn`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is nothing named `c` in scope [unknown-name]
   --> lib/recovery_swap_adjacent_paren_expected_1a88b4/main.buri:68:35
    |
 68 |     whisper(ctx, rendered(ctxfn ,(c, l) => str.format(c, "<${l}>"), label)).mapErr(
    |                                   ^
    |
-   = did you mean `ctx`?
-   = fix: if you meant `ctx`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `c`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is nothing named `l` in scope [unknown-name]
   --> lib/recovery_swap_adjacent_paren_expected_1a88b4/main.buri:68:38
    |

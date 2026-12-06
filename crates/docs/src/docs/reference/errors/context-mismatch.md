@@ -1,12 +1,12 @@
 ---
 title: Two contexts are one type when their bindings match
 message: expected {expected}, found {found}
-fix: build one context and pass it to both, or bind the same effects to the same types in the same order
+fix: build one context and pass it to both, or bind the same effects to the same types
 ---
 # Two contexts are one type when their bindings match
 
 ```text
-error: expected `context { Allocator: HostAllocator, Stdout: HostStdout }`, found `context { Stdout: HostStdout, Allocator: HostAllocator }` [context-mismatch]
+error: expected `context { Allocator: HostAllocator, Stdout: HostStdout }`, found `context { Stdout: HostStdout }` [context-mismatch]
 ```
 
 ```buri fail code=context-mismatch
@@ -33,7 +33,6 @@ export fn main(host: NativeHost): Result<(), Str> {
     };
     let second = context {
         Stdout: host.stdout,
-        Allocator: host.alloc,
     };
     let _ = greetWith(second, greeter(first));
     .Ok(())
@@ -41,9 +40,6 @@ export fn main(host: NativeHost): Result<(), Str> {
 ```
 
 Each `context { ... }` has a type the compiler generates. Two contexts share it
-when they bind the same effects, in the same order, to the same types, so
+when they bind the same effects to the same types, in any order, so
 `context { Clock: clock().at(1) }` and `context { Clock: clock().at(2) }` are
 interchangeable.
-
-Order counts because a context's bindings are laid out in the order you write
-them.

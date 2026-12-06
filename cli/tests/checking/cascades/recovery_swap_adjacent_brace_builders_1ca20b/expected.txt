@@ -23,5 +23,4 @@ error: there is nothing named `kind` in scope [unknown-name]
 32 |     ast.Type { kind. :Named(n(text), []), origin: ast.nowhere() }
    |                ^^^^
    |
-   = did you mean `id`?
-   = fix: if you meant `id`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `kind`, or import it — a name is in scope only from this module's own declarations and its imports

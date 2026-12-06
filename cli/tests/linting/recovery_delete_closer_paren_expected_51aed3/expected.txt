@@ -57,5 +57,4 @@ error: there is nothing named `either` in scope [unknown-name]
 64 |         + either(ctx, fn(_c, n) => n, 5)
    |           ^^^^^^
    |
-   = did you mean `later`?
-   = fix: if you meant `later`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `either`, or import it — a name is in scope only from this module's own declarations and its imports

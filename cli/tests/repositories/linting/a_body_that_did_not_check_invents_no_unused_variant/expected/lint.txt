@@ -6,6 +6,7 @@ error: there is nothing named `nowhere` in scope [unknown-name]
    |
    = fix: declare `nowhere`, or import it — a name is in scope only from this module's own declarations and its imports
 
-     There is no prelude. A module sees only what it declares and what its own
-     imports name, which is why the suggestion is trustworthy.
+     A module sees only what it declares, what its own imports name, and the
+     prelude, which is why the suggestion is trustworthy. buri docs
+     reference/standard-library lists what the prelude holds.
 

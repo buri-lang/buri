@@ -1,12 +1,12 @@
 ---
 title: An entry takes its platform's host
-message: '`{entry}` takes no host'
+message: "`{entry}` must take its platform's host"
 note: the host is the platform's effects, one field each, and the program binds the ones it needs
 ---
 # An entry takes its platform's host
 
 ```text
-error: `main` takes no host [entry-missing-host]
+error: `main` must take its platform's host [entry-missing-host]
 fix: take the platform's host and bind its fields:
      export fn main(host: NativeHost): Result<(), Str> {
          run(context { Allocator: host.alloc, Stdout: host.stdout })

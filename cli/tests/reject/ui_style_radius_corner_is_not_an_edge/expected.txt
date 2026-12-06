@@ -4,8 +4,8 @@ error: `Corner` has no variant `Top` [unknown-variant]
 14 | let rounded: Style = .RadiusCorner(.Top, .Px(4));
    |                                    ^^^^
    |
-   = did you mean `.TopEnd`?
-   = fix: if you meant `.TopEnd`, use that; if not, `Corner`'s declaration lists its variants
+   = its variants are `TopStart`, `TopEnd`, `BottomStart` and `BottomEnd`
+   = fix: name a variant the enum declares
 
      The fix names a near miss when there is one. Otherwise the diagnostic
      prints the enum's declaration.

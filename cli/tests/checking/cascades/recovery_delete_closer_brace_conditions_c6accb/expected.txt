@@ -25,8 +25,7 @@ error: there is nothing named `pickNested` in scope [unknown-name]
 59 |     pickNested(n - 1 > 0, n * 2 < 5)
    |     ^^^^^^^^^^
    |
-   = did you mean `pickNot`?
-   = fix: if you meant `pickNot`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `pickNested`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is nothing named `pickHeld` in scope [unknown-name]
   --> main.buri:92:5
    |
@@ -40,16 +39,14 @@ error: there is nothing named `pickAny` in scope [unknown-name]
 96 |     pickAny(n - 1 > 0, 1, 2)
    |     ^^^^^^^
    |
-   = did you mean `pick`?
-   = fix: if you meant `pick`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `pickAny`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is nothing named `pickAny` in scope [unknown-name]
    --> main.buri:100:5
     |
 100 |     pickAny(n + 1 > 2, "yes", "no")
     |     ^^^^^^^
     |
-    = did you mean `pick`?
-    = fix: if you meant `pick`, use that; if not, a name is in scope only from this module's own declarations and its imports
+    = fix: declare `pickAny`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is nothing named `pickGuard` in scope [unknown-name]
    --> main.buri:104:5
     |
@@ -71,5 +68,4 @@ error: there is nothing named `pickMixed` in scope [unknown-name]
 116 |     pickMixed(n - 1 > 0, n * 2 < 7, n + 5 == 5)
     |     ^^^^^^^^^
     |
-    = did you mean `pickOnce`?
-    = fix: if you meant `pickOnce`, use that; if not, a name is in scope only from this module's own declarations and its imports
+    = fix: declare `pickMixed`, or import it — a name is in scope only from this module's own declarations and its imports

@@ -41,7 +41,7 @@ const $k40=[void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.grow-1{flex-grow:1}\n.shrink-0{flex-shrink:0}\n.gap-8{gap:8px}\n.p-r1{padding:1rem}\n.px-r0_5{padding-inline:0.5rem}\n.w-var{width:var(--buri-w)}\n.h-var{height:var(--buri-h)}\n.bg-f0f0f5{background-color:rgb(240,240,245)}\n.hover_bg-18181b:hover{background-color:rgb(24,24,27)}\n.fg-18181b{color:rgb(24,24,27)}\n.hover_fg-f0f0f5:hover{color:rgb(240,240,245)}\n.r-6{border-radius:6px}\n@media (min-width:40rem){\n.sm_hover_r-4:hover{border-radius:4px}\n}\n@media (min-width:48rem){\n.md_gap-16{gap:16px}\n.md_p-r2{padding:2rem}\n}\n@media (min-width:64rem){\n.lg_maxw-r64{max-width:64rem}\n}\n';
 $tree_declare_hook=$tree_declare;
 function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[10],$k0[11]];
+  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
   const self_4=$host_HostStdout_println(ctx_1[1],'styled');
   let $t1;
   if(self_4[0]===0){
@@ -51,20 +51,20 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const $t5=ui_node$stack$f6at44([$k22,[ui_node$text$f6at44([[0,'one'],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
-  const $t6=ui_node$stack$f6at44($k28);
+  const $t5=ui_node$stack$npfqdy([$k22,[ui_node$text$npfqdy([[0,'one'],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
+  const $t6=ui_node$stack$npfqdy($k28);
   let $t3;
   const $t4=void 0;
   if($t4!==void 0){
-    $t3=[[3,[[24,$t4],[25,$t4],$k33],[],$k34,false,ui_node$noFocus(),ui_node$noEvents$f6at44()]];
+    $t3=[[3,[[24,$t4],[25,$t4],$k33],[],$k34,false,ui_node$noFocus(),ui_node$noEvents$npfqdy()]];
   }else if($t4===void 0){
-    $t3=[[3,$k38,[],$k34,false,ui_node$noFocus(),ui_node$noEvents$f6at44()]];
+    $t3=[[3,$k38,[],$k34,false,ui_node$noFocus(),ui_node$noEvents$npfqdy()]];
   }else{
     $abort('no arm matched');
   }
-  return $ui_node_mount(ctx_1,ui_node$stack$f6at44([$k11,[$t5,$t6,$t3],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k11,[$t5,$t6,$t3],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
-function ui_node$stack$f6at44(config_0){
+function ui_node$stack$npfqdy(config_0){
   const events_1=[config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]];
   let $t1;
   const $t2=config_0[4];
@@ -99,10 +99,10 @@ function ui_node$stack$f6at44(config_0){
 function ui_node$noFocus(){
   return $k39;
 }
-function ui_node$noEvents$f6at44(){
+function ui_node$noEvents$npfqdy(){
   return $k40;
 }
-function ui_node$text$f6at44(config_0){
+function ui_node$text$npfqdy(config_0){
   const $t1=config_0[1];
   if($t1!==void 0){
     const styles_2=$share(config_0[2]);

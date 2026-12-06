@@ -4,7 +4,8 @@ error: `fn(I64) => I64` does not implement `Equal` [missing-impl]
 7 |   double == double
   |   ^^^^^^^^^^^^^^^^
   |
-  = fix: bound the type parameter with `Equal`, so the method is available
+  = a function implements no trait, so two functions can't be compared, ordered, hashed or shown
+  = fix: call the functions and compare what they return
 
     A context binding and a bound both ask for an impl. Having the right methods
     isn't enough: a type conforms only once an impl says so. That's why a test

@@ -19,7 +19,7 @@ const $k17=[5,$k16];
 const $k18=[$k17];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n:where(button){appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.px-r0_5{padding-inline:0.5rem}\n.bg-f0f0f5{background-color:rgb(240,240,245)}\n.hover_bg-18181b:hover{background-color:rgb(24,24,27)}\n.fg-18181b{color:rgb(24,24,27)}\n.hover_fg-f0f0f5:hover{color:rgb(240,240,245)}\n.r-6{border-radius:6px}\n';
 function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[10],$k0[11]];
+  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
   const self_4=$host_HostStdout_println(ctx_1[1],'mounted');
   let $t1;
   if(self_4[0]===0){
@@ -30,11 +30,11 @@ function __cmd_x_main_buri$main(){
     $abort('no arm matched');
   }
   const label_8='clicks';
-  const count_9=[$host_HostUi_signal(ctx_1[2],0n)];
-  return $ui_node_mount(ctx_1,ui_node$stack$f6at44([$k5,[ui_node$button$f6at44([[0,label_8],[],void 0,c_10=>$host_HostUi_write(c_10[2],count_9[0],(n_11=>n_11+1n)($host_HostUi_read(c_10[2],count_9[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$f6at44([0,label_8],[1,count_9]),__cmd_x_main_buri$badge$f6at44($k6,[2,c_12=>ui_signal$Signal_get$prr42g(count_9,c_12)*2n])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  const count_9=[$host_HostUi_signal(ctx_1[3],0n)];
+  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[ui_node$button$npfqdy([[0,label_8],[],void 0,c_10=>$host_HostUi_write(c_10[3],count_9[0],(n_11=>n_11+1n)($host_HostUi_read(c_10[3],count_9[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_8],[1,count_9]),__cmd_x_main_buri$badge$npfqdy($k6,[2,c_12=>ui_signal$Signal_get$prr42g(count_9,c_12)*2n])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
-function ui_node$button$f6at44(config_0){
-  const events_1=ui_node$listen$f6at44(config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17]);
+function ui_node$button$npfqdy(config_0){
+  const events_1=ui_node$listen$npfqdy(config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17]);
   const focus_2=[config_0[8],config_0[9]];
   const $t1=config_0[4];
   if($t1!==void 0&&$t1===1){
@@ -101,8 +101,8 @@ function ui_node$button$f6at44(config_0){
     return [[5,$t8,$t9,$t6,$t10,$t12,$t14,$t16,focus_2,events_1]];
   }
 }
-function __cmd_x_main_buri$badge$f6at44(title_0,count_1){
-  return ui_node$stack$f6at44([$k18,[ui_node$text$f6at44([title_0,void 0,void 0]),ui_node$text$f6at44([[2,c_2=>{
+function __cmd_x_main_buri$badge$npfqdy(title_0,count_1){
+  return ui_node$stack$npfqdy([$k18,[ui_node$text$npfqdy([title_0,void 0,void 0]),ui_node$text$npfqdy([[2,c_2=>{
     let $t1;
     if(count_1[0]===0){
       $t1=count_1[1];
@@ -119,8 +119,8 @@ function __cmd_x_main_buri$badge$f6at44(title_0,count_1){
 function ui_signal$Signal_get$prr42g(self_0,ctx_1){
   return $effect_Scope_read(ctx_1,self_0[0]);
 }
-function ui_node$stack$f6at44(config_0){
-  const events_1=ui_node$listen$f6at44(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
+function ui_node$stack$npfqdy(config_0){
+  const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
   let $t1;
   const $t2=config_0[4];
   if($t2!==void 0){
@@ -151,10 +151,10 @@ function ui_node$stack$f6at44(config_0){
     $abort('no arm matched');
   }
 }
-function ui_node$listen$f6at44(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
+function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
   return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7];
 }
-function ui_node$text$f6at44(config_0){
+function ui_node$text$npfqdy(config_0){
   const $t1=config_0[1];
   if($t1!==void 0){
     const styles_2=$share(config_0[2]);

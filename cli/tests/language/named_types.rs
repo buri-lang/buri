@@ -112,3 +112,50 @@ fn a_body_minting_thousands_of_type_variables_checks() {
     scratch.run(&["build", "//app"]).ok();
     scratch.exec_js("app").ok().says("4498500");
 }
+
+/// **A context's type doesn't depend on the order its bindings are
+/// written in**: a greeter built for one context greets with another that
+/// binds the same effects the other way round.
+#[test]
+fn contexts_binding_the_same_effects_in_another_order_are_one_type() {
+    let items = "struct Greeter<C> {\n    greet: fn(C) => (),\n}\n\n\
+                 fn greeter<C: Stdout>(ctx: C): Greeter<C> {\n    \
+                 Greeter { greet: fn(c) => io.println(c, \"hi\").ignore() }\n}\n";
+    let source = format!(
+        "{HEADER}{items}\n\
+         export fn main(host: NodeHost): Result<(), Str> {{\n    \
+         let first = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+         let second = context {{ Stdout: host.stdout, Allocator: host.alloc }};\n    \
+         let g = greeter(second);\n    \
+         let _ = (g.greet)(first);\n    \
+         .Ok(())\n}}\n"
+    );
+    let scratch = app(&source);
+    scratch.run(&["build", "//app"]).ok();
+    scratch.exec_js("app").ok().says("hi");
+}
+
+/// **A context whose binding's type settles later is the type it settles
+/// to**: two contexts that end up binding the same type are one.
+#[test]
+fn a_context_whose_binding_settles_later_matches_one_built_settled() {
+    let items = "from \"platform/effect\" import { Clock };\n\
+                 from \"core/time\" import * as time;\n\n\
+                 struct Stopped<T> {\n    at: Option<T>,\n}\n\n\
+                 impl<T> Clock for Stopped<T> {\n    \
+                 fn nowMilliseconds(self): I64 {\n        7\n    }\n\n    \
+                 fn sleepMilliseconds(self, milliseconds: Int): () {}\n\n    \
+                 fn monotonicNanoseconds(self): I64 {\n        0\n    }\n}\n\n\
+                 struct Pair<C> {\n    first: C,\n    second: C,\n}\n\n\
+                 fn nothing<T>(): Option<T> {\n    .None\n}\n";
+    let shown = "{\n        let at = nothing();\n        \
+                 let first = context { Clock: Stopped { at } };\n        \
+                 let unset: Option<Int> = .None;\n        \
+                 let second = context { Clock: Stopped { at: unset } };\n        \
+                 let pinned: Option<Int> = at;\n        \
+                 let pair = Pair { first, second };\n        \
+                 \"${time.now(pair.first).hasPassed(time.now(pair.second))}\"\n    }";
+    let scratch = app(&printing(items, shown));
+    scratch.run(&["build", "//app"]).ok();
+    scratch.exec_js("app").ok().says("true");
+}

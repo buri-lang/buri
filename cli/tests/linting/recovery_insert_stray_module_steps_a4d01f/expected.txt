@@ -13,5 +13,4 @@ error: there is nothing named `step` in scope [unknown-name]
 26 |     step(.Increment, n)
    |     ^^^^
    |
-   = did you mean `Step`?
-   = fix: if you meant `Step`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `step`, or import it — a name is in scope only from this module's own declarations and its imports

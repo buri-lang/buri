@@ -15,8 +15,8 @@ $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{bor
 $tree_declare_hook=$tree_declare;
 $ui_theme_hook=$ui_theme_install;
 function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[10],$k0[11]];
-  const width_2=[$host_HostUi_signal(ctx_1[2],40n)];
+  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
+  const width_2=[$host_HostUi_signal(ctx_1[3],40n)];
   const self_8=$host_HostStdout_println(ctx_1[1],'both');
   let $t1;
   if(self_8[0]===0){
@@ -26,10 +26,10 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const $t5=ui_node$stack$f6at44([$k6,[ui_node$stack$f6at44([[$k10,[4,scope_3=>[[24,[0,$effect_Scope_read(scope_3,width_2[0])]]]]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
+  const $t5=ui_node$stack$npfqdy([$k6,[ui_node$stack$npfqdy([[$k10,[4,scope_3=>[[24,[0,$effect_Scope_read(scope_3,width_2[0])]]]]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
   return $ui_node_mount(ctx_1,$t5,[ui_theme$themed([[[2,['both','bg']],__cmd_x_main_buri$light(0)]])]);
 }
-function ui_node$stack$f6at44(config_0){
+function ui_node$stack$npfqdy(config_0){
   const events_1=[config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]];
   let $t1;
   const $t2=config_0[4];

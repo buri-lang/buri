@@ -91,8 +91,8 @@ Effects and contexts:
     exported; a method supplied to a trait may not (Section 6.7.1).
 29. There is no cast operator: `as` is legal only in an import specifier
     (`grammar-rationale.md` 12.5).
-30. `main` has the signature Section 11 requires: no parameters, no generic
-    parameters, returning `Result<(), Str>`.
+30. `main` has the signature Section 11 requires: one parameter, its
+    platform's host, no generic parameters, returning `Result<(), Str>`.
 
 Contexts (Section 11.3):
 

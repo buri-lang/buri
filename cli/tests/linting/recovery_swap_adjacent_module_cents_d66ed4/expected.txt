@@ -45,8 +45,7 @@ error: there is nothing named `Cents` in scope [unknown-name]
 5 |     Cents(c)
   |     ^^^^^
   |
-  = did you mean `fromCents`?
-  = fix: if you meant `fromCents`, use that; if not, a name is in scope only from this module's own declarations and its imports
+  = fix: declare `Cents`, or import it — a name is in scope only from this module's own declarations and its imports
 error: there is no type `Cents` [unknown-type]
   --> lib/recovery_swap_adjacent_module_cents_d66ed4/lib.buri:11:24
    |

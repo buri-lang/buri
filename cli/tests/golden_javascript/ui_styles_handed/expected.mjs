@@ -15,7 +15,7 @@ const $k13=[3n,'bottomend'];
 const $k14=[0,61n,0n,'vh','on'];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n.p-8{padding:8px}\n.w-12{width:12px}\n';
 function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[10],$k0[11]];
+  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
   const self_4=$host_HostStdout_println(ctx_1[1],'handed');
   let $t1;
   if(self_4[0]===0){
@@ -25,13 +25,13 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  return $ui_node_mount(ctx_1,ui_node$stack$f6at44([[],[__cmd_x_main_buri$badge$f6at44($k2),__cmd_x_main_buri$badge$f6at44($k4)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([[],[__cmd_x_main_buri$badge$npfqdy($k2),__cmd_x_main_buri$badge$npfqdy($k4)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
-function __cmd_x_main_buri$badge$f6at44(look_0){
+function __cmd_x_main_buri$badge$npfqdy(look_0){
   [$alloc_newCounter(-1n)];
-  return ui_node$stack$f6at44([[ui_style_classify$classifyOne$htol58(0,look_0,$k7,false,ui_style$extracted,-1n,-1n)],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
+  return ui_node$stack$npfqdy([[ui_style_classify$classifyOne$htol58(0,look_0,$k7,false,ui_style$extracted,-1n,-1n)],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
-function ui_node$stack$f6at44(config_0){
+function ui_node$stack$npfqdy(config_0){
   const events_1=[config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]];
   let $t1;
   const $t2=config_0[4];

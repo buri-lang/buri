@@ -20,5 +20,6 @@ fn root(x: Float): Float {
 }
 ```
 
-There is no prelude. A module sees only what it declares and what its own
-imports name, which is why the suggestion is trustworthy.
+A module sees only what it declares, what its own imports name, and the
+prelude, which is why the suggestion is trustworthy.
+`buri docs reference/standard-library` lists what the prelude holds.

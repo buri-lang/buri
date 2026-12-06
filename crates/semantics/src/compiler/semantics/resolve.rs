@@ -58,6 +58,18 @@ pub enum Sym {
     Alias(ModuleId, String, Span),
 }
 
+impl Sym {
+    /// Whether the name can stand where a value goes.
+    pub(crate) fn is_value(&self) -> bool {
+        matches!(self, Sym::Fn(_) | Sym::Const(_) | Sym::Context(_))
+    }
+
+    /// Whether the name can stand where a type goes.
+    pub(crate) fn is_type(&self) -> bool {
+        matches!(self, Sym::Ty(_) | Sym::Alias(..))
+    }
+}
+
 /// One module's own type, by name, when this compilation loaded the module.
 ///
 /// `None` for every compilation that did not, which is every program that is
@@ -603,6 +615,9 @@ pub struct Checker<'a> {
     pending_ctx_rules: Vec<PendingCtxRule>,
     /// Guards re-export cycles.
     resolving: Vec<(ModuleId, String)>,
+    /// Every re-exported name on a cycle already reported. A cycle is one
+    /// mistake, so a re-export or import that reaches one is not another.
+    cyclic_reexports: HashSet<(ModuleId, String)>,
     /// The aliases being expanded, outermost first, each as the module that
     /// declares it, the name it is declared under and where that name is
     /// written. Guards alias cycles, the way `resolving` guards re-export ones.
@@ -818,6 +833,7 @@ impl<'a> Checker<'a> {
             index_set: None,
             pending_ctx_rules: Vec::new(),
             resolving: Vec::new(),
+            cyclic_reexports: HashSet::default(),
             expanding: Vec::new(),
             cyclic_aliases: HashSet::default(),
             valueless: HashSet::default(),
@@ -1548,6 +1564,11 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let Some(sym) = self.lookup_export(from, t.name(spec.name)) else {
+                        if self.cyclic_reexports.contains(&(from, name.to_string())) {
+                            let local = t.name(spec.local()).to_string();
+                            self.scope_mut(module).failed.insert(local);
+                            continue;
+                        }
                         let module_path = imp.path.clone();
                         let name = t.name(spec.name).to_string();
                         let mut note = None;
@@ -1558,7 +1579,7 @@ impl<'a> Checker<'a> {
                             note = Some(format!(
                                 "`{name}` is declared in \"{module_path}\" but not exported"
                             ));
-                        } else if let Some(n) = self.nearest_export(from, &name) {
+                        } else if let Some(n) = self.nearest_export(from, &name, None) {
                             note = Some(format!("did you mean `{n}`?"));
                             near = Some(n);
                         }
@@ -1615,6 +1636,12 @@ impl<'a> Checker<'a> {
         let t = self.tree(module);
         for spec in t.list(re.specs) {
             let Some(sym) = self.lookup_export(from, t.name(spec.name)) else {
+                if self
+                    .cyclic_reexports
+                    .contains(&(from, t.name(spec.name).to_string()))
+                {
+                    continue;
+                }
                 let path = re.path.clone();
                 let name = t.name(spec.name).to_string();
                 // A name held back is a different mistake from a name that is
@@ -1628,7 +1655,7 @@ impl<'a> Checker<'a> {
                         "add `export` to `{name}`'s declaration in \"{path}\", or drop it from \
                          this list"
                     )
-                } else if let Some(n) = self.nearest_export(from, &name) {
+                } else if let Some(n) = self.nearest_export(from, &name, None) {
                     note = Some(format!("did you mean `{n}`?"));
                     crate::diagnostics::candidate_fix(&n, &Self::where_the_surface_is(&path))
                 } else {
@@ -1667,7 +1694,10 @@ impl<'a> Checker<'a> {
             None => None,
         };
         let key = (module, name.to_string());
-        if self.resolving.contains(&key) {
+        if let Some(at) = self.resolving.iter().position(|k| *k == key) {
+            if method.is_none() {
+                self.report_reexport_cycle(at);
+            }
             return method;
         }
         self.resolving.push(key);
@@ -1694,6 +1724,56 @@ impl<'a> Checker<'a> {
                 .insert(name.to_string(), sym.clone());
         }
         found.or(method)
+    }
+
+    /// Reports the re-exports from `at` up the stack, which come back to
+    /// where they started without reaching a declaration, once.
+    ///
+    /// The primary span is the re-export the cycle closes on; every other one
+    /// on it gets a secondary span, since the cycle crosses files.
+    fn report_reexport_cycle(&mut self, at: usize) {
+        let chain: Vec<(ModuleId, String)> = self.resolving.iter().skip(at).cloned().collect();
+        if chain.iter().any(|k| self.cyclic_reexports.contains(k)) {
+            return;
+        }
+        let spans: Vec<Span> = chain
+            .iter()
+            .filter_map(|(m, n)| self.reexport_span(*m, n))
+            .collect();
+        let written: Vec<String> = chain
+            .iter()
+            .map(|(m, n)| format!("`{n}` in \"{}\"", self.module(*m).path))
+            .collect();
+        let closes = written.first().cloned().unwrap_or_default();
+        let cycle = format!("{} -> {closes}", written.join(" -> "));
+        let name = chain.first().map(|(_, n)| n.clone()).unwrap_or_default();
+        if let Some((first, rest)) = spans.split_first() {
+            let d = self
+                .templated("circular-re-export", *first)
+                .bind("cycle", cycle)
+                .bind("name", name);
+            for span in rest {
+                d.secondary_span(*span, "the next re-export on the cycle");
+            }
+        }
+        self.cyclic_reexports.extend(chain);
+    }
+
+    /// Where `module` re-exports something as `name`.
+    fn reexport_span(&self, module: ModuleId, name: &str) -> Option<Span> {
+        let t = self.tree(module);
+        self.module(module)
+            .ast
+            .items
+            .iter()
+            .find_map(|item| match item {
+                tree::Item::ReExport(re) => t
+                    .list(re.specs)
+                    .iter()
+                    .find(|s| t.name(s.local()) == name)
+                    .map(|s| s.name.span),
+                _ => None,
+            })
     }
 
     /// Where a reader finds a module's whole surface, for the second half of a
@@ -1726,19 +1806,27 @@ impl<'a> Checker<'a> {
         path.strip_suffix("/lib.buri").unwrap_or(path).to_string()
     }
 
-    /// The export nearest `name`, counting each re-export the module lists
-    /// whether or not it has been applied yet. A re-export of `name` itself
-    /// isn't one: it names what its module doesn't export.
-    pub(crate) fn nearest_export(&self, module: ModuleId, name: &str) -> Option<String> {
+    /// The export nearest `name` of a kind `wanted` accepts, or of any kind,
+    /// counting each re-export the module lists whether or not it has been
+    /// applied yet when any kind will do. A re-export of `name` itself isn't one: it names what
+    /// its module doesn't export.
+    pub(crate) fn nearest_export(
+        &self,
+        module: ModuleId,
+        name: &str,
+        wanted: Option<fn(&Sym) -> bool>,
+    ) -> Option<String> {
         let t = self.tree(module);
+        let any = wanted.is_none();
         let listed = (self.module(module).ast.items.iter())
             .flat_map(|item| match item {
-                tree::Item::ReExport(re) => t.list(re.specs),
+                tree::Item::ReExport(re) if any => t.list(re.specs),
                 _ => &[],
             })
             .filter(|s| t.name(s.local()) != name);
-        let names: Vec<&str> = (self.scope(module).exports.keys())
-            .map(|s| s.as_str())
+        let names: Vec<&str> = (self.scope(module).exports.iter())
+            .filter(|(_, s)| wanted.is_none_or(|w| w(s)))
+            .map(|(k, _)| k.as_str())
             .chain(listed.map(|s| t.name(s.local())))
             .collect();
         crate::build::buildfile::nearest(name, &names).map(|s| s.to_string())
@@ -1756,7 +1844,16 @@ impl<'a> Checker<'a> {
     /// import is the one part that was right.
     ///
     /// A member the module declares without `export` is private, and says so.
-    pub(crate) fn report_no_such_member(&mut self, ns: ModuleId, name: &str, span: Span) {
+    ///
+    /// `wanted` says which kinds of name fit where the member was written, so
+    /// a suggestion is one that would compile there.
+    pub(crate) fn report_no_such_member(
+        &mut self,
+        ns: ModuleId,
+        name: &str,
+        span: Span,
+        wanted: fn(&Sym) -> bool,
+    ) {
         if self.scope(ns).own.contains_key(name) {
             let path = self.import_path(ns);
             self.report_private(name, &path, span);
@@ -1772,7 +1869,7 @@ impl<'a> Checker<'a> {
             1..=12 => crate::diagnostics::names(&exports),
             n => format!("{n} names"),
         };
-        let near = self.nearest_export(ns, name);
+        let near = self.nearest_export(ns, name, Some(wanted));
         let d = self
             .templated("unknown-export", span)
             .bind("path", path.clone())
@@ -2888,7 +2985,9 @@ impl<'a> Checker<'a> {
         if self.lookup_export(from, member).is_some() {
             return false;
         }
-        self.report_no_such_member(from, member, span);
+        self.report_no_such_member(from, member, span, |s| {
+            s.is_type() || matches!(s, Sym::Trait(_))
+        });
         true
     }
 

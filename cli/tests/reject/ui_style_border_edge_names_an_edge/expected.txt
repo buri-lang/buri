@@ -4,8 +4,8 @@ error: `Edge` has no variant `TopStart` [unknown-variant]
 15 | let hairline: Style = .BorderEdge(.TopStart, .Px(1));
    |                                   ^^^^^^^^^
    |
-   = did you mean `.Start`?
-   = fix: if you meant `.Start`, use that; if not, `Edge`'s declaration lists its variants
+   = its variants are `Top`, `Bottom`, `Start` and `End`
+   = fix: name a variant the enum declares
 
      The fix names a near miss when there is one. Otherwise the diagnostic
      prints the enum's declaration.

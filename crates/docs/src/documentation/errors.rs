@@ -191,6 +191,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["language/programs"]
     ),
     e!(
+        "circular-re-export",
+        "A re-export reaches a declaration",
+        &["language/modules"]
+    ),
+    e!(
         "circular-type-alias",
         "A type alias never expands to itself",
         &["language/types"]
