@@ -1466,7 +1466,7 @@ fn contribute_all(session: &Session, members: &[TargetId], k: &mut KeyBuilder, c
         for module in crate::build::generators::modules_of(workspace, *member) {
             k.input(
                 &format!("{}/{}", package.label(), module.name),
-                module.text.as_bytes(),
+                module.digest().as_bytes(),
             );
         }
     }
@@ -1604,6 +1604,34 @@ fn digests(
         *known = Some(digest);
     }
     digests.into_iter().map(Option::flatten).collect()
+}
+
+/// Works out the [`parts`] of every rule the test keys of `targets` read, in
+/// one batch, ahead of the keys themselves.
+///
+/// The keys are taken side by side, and their closures overlap: left to
+/// themselves, two keys reaching one rule at once would each read and hash it.
+/// A no-op on a process that didn't call [`remember_reads`], which has nowhere
+/// to keep them.
+pub fn prepare_test_keys(session: &Session, targets: &[TargetId]) {
+    let remembering = READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    if !remembering {
+        return;
+    }
+    let workspace = &session.workspace;
+    let mut members: Vec<TargetId> = Vec::new();
+    for &target in targets {
+        members.extend(workspace.closure(target));
+        for (dep, _) in workspace.test_dep_edges(target) {
+            members.extend(workspace.closure(dep));
+        }
+    }
+    members.sort();
+    members.dedup();
+    parts(session, &members, Content::Program);
 }
 
 /// Below this many files a key reads them on its own thread.

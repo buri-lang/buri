@@ -810,6 +810,8 @@ fn verdict_keys(
         .zip(&platforms)
         .flat_map(|((t, suite), ps)| ps.iter().map(move |&p| (*t, suite, p)))
         .collect();
+    let targets: Vec<TargetId> = suites.iter().map(|(t, _)| *t).collect();
+    actions::prepare_test_keys(session, &targets);
     let keys = crate::parallel::map_items(&runs, |_, &(target, suite, platform)| {
         let output = crate::build::buildfile::Output::for_platform(platform, Span::NONE);
         actions::test_key(session, target, suite, &output, flags)

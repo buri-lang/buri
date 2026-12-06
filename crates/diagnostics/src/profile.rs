@@ -236,6 +236,9 @@ pub enum Work {
     /// Rules whose identity and source digests a cache key worked out
     /// (`build/actions.rs`).
     RulesKeyed,
+    /// Generated modules whose text was hashed for cache keys
+    /// (`build/generators.rs`).
+    GeneratedModulesHashed,
     /// Function bodies lint walked for an assertion a test reaches (`lint.rs`).
     BodiesWalkedForAssertions,
     /// Functions, and the runtime's operations, read for which of their type
@@ -289,6 +292,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "trait calls followed for endless calls",
     "sources hashed for keys",
     "rules keyed",
+    "generated modules hashed",
     "bodies walked for assertions",
     "functions read for erasure",
     "runtime keys spelled",

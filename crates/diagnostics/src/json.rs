@@ -340,44 +340,33 @@ impl<'a> Parser<'a> {
         self.eat(b'"')?;
         let mut out = String::new();
         loop {
-            let Some(&c) = self.b.get(self.i) else {
-                return Err("a string is never closed".into());
+            // A run with no quote or escape in it is copied whole. It starts and
+            // ends beside an ASCII byte, so both ends are character boundaries.
+            let rest = self.b.get(self.i..).unwrap_or(&[]);
+            let (run, &c) = (rest.iter().enumerate())
+                .find(|&(_, &c)| c == b'"' || c == b'\\')
+                .ok_or("a string is never closed")?;
+            let end = self.i.saturating_add(run);
+            out.push_str(self.text.get(self.i..end).unwrap_or(""));
+            self.i = end.saturating_add(1);
+            if c == b'"' {
+                return Ok(out);
+            }
+            let Some(&e) = self.b.get(self.i) else {
+                return Err("an escape is never completed".into());
             };
             self.bump();
-            match c {
-                b'"' => return Ok(out),
-                b'\\' => {
-                    let Some(&e) = self.b.get(self.i) else {
-                        return Err("an escape is never completed".into());
-                    };
-                    self.bump();
-                    match e {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => out.push(self.unicode_escape()?),
-                        _ => return Err(format!("unknown escape `\\{}`", e as char)),
-                    }
-                }
-                c if c < 0x80 => out.push(c as char),
-                // Multi-byte UTF-8: the whole character rather than each byte.
-                // The input is a `str` and every step lands on a character's
-                // first byte, so this byte starts one.
-                _ => {
-                    let start = self.i.saturating_sub(1);
-                    let c = self
-                        .text
-                        .get(start..)
-                        .and_then(|rest| rest.chars().next())
-                        .unwrap_or('\u{fffd}');
-                    self.i = start.saturating_add(c.len_utf8());
-                    out.push(c);
-                }
+            match e {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'b' => out.push('\u{8}'),
+                b'f' => out.push('\u{c}'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' => out.push(self.unicode_escape()?),
+                _ => return Err(format!("unknown escape `\\{}`", e as char)),
             }
         }
     }
@@ -541,7 +530,16 @@ mod tests {
 
     #[test]
     fn malformed_input_is_reported_rather_than_guessed_at() {
-        for bad in ["{", "[1,", r#"{"a"}"#, r#""unclosed"#, "tru", "{,}"] {
+        for bad in [
+            "{",
+            "[1,",
+            r#"{"a"}"#,
+            r#""unclosed"#,
+            r#""ab\"#,
+            r#""a\q""#,
+            "tru",
+            "{,}",
+        ] {
             assert!(parse(bad).is_err(), "`{bad}` should not parse");
         }
     }

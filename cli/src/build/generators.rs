@@ -85,9 +85,27 @@ pub struct GeneratedModule {
     /// Buri source, as `buri format` would leave it.
     pub text: String,
     pub anchors: Vec<Anchor>,
+    /// The SHA-256 of `text`. A module is in the key of every suite whose
+    /// closure reaches its rule, so its text is hashed once, not once a key.
+    digest: String,
 }
 
 impl GeneratedModule {
+    pub fn new(name: String, text: String, anchors: Vec<Anchor>) -> GeneratedModule {
+        let digest = crate::build::cache::hash_bytes(text.as_bytes());
+        crate::profile::work(crate::profile::Work::GeneratedModulesHashed, 1);
+        GeneratedModule {
+            name,
+            text,
+            anchors,
+            digest,
+        }
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
     /// The innermost anchor covering a byte offset in [`Self::text`], if there
     /// is one. This is what turns a position in generated text into a position
     /// in the input the generator read.
@@ -214,11 +232,11 @@ impl Response {
                     span,
                 });
             }
-            modules.push(GeneratedModule {
-                name: name.to_string(),
-                text: module_text.to_string(),
+            modules.push(GeneratedModule::new(
+                name.to_string(),
+                module_text.to_string(),
                 anchors,
-            });
+            ));
         }
         Ok(Response {
             modules,
@@ -1381,20 +1399,17 @@ fn needed_outside(path: &str) -> Diagnostic {
 
 /// A module the `json` tool generated, under `name`.
 fn module_of(name: &str, module: crate::languages::json::types::Module) -> GeneratedModule {
-    GeneratedModule {
-        name: name.to_string(),
-        text: module.text,
-        anchors: module
-            .anchors
-            .into_iter()
-            .map(|(start, end, file, span)| Anchor {
-                start,
-                end,
-                file,
-                span,
-            })
-            .collect(),
-    }
+    let anchors = module
+        .anchors
+        .into_iter()
+        .map(|(start, end, file, span)| Anchor {
+            start,
+            end,
+            file,
+            span,
+        })
+        .collect();
+    GeneratedModule::new(name.to_string(), module.text, anchors)
 }
 
 /// Whether a generator's tool is built from the target that declares it.
@@ -1996,15 +2011,14 @@ mod tests {
             modules: hard_strings()
                 .iter()
                 .enumerate()
-                .map(|(i, s)| GeneratedModule {
-                    name: format!("m{i}"),
-                    text: s.clone(),
-                    anchors: vec![Anchor {
+                .map(|(i, s)| {
+                    let anchor = Anchor {
                         start: 0,
                         end: s.len(),
                         file: format!("lib/x/{i}.schema"),
                         span: (3, 9),
-                    }],
+                    };
+                    GeneratedModule::new(format!("m{i}"), s.clone(), vec![anchor])
                 })
                 .collect(),
             diagnostics: vec![
@@ -2210,30 +2224,18 @@ mod tests {
 
     #[test]
     fn the_innermost_anchor_wins() {
-        let module = GeneratedModule {
-            name: "m".to_string(),
-            text: "0123456789".to_string(),
-            anchors: vec![
-                Anchor {
-                    start: 0,
-                    end: 10,
-                    file: "a".into(),
-                    span: (0, 1),
-                },
-                Anchor {
-                    start: 0,
-                    end: 4,
-                    file: "a".into(),
-                    span: (2, 3),
-                },
-                Anchor {
-                    start: 6,
-                    end: 8,
-                    file: "a".into(),
-                    span: (4, 5),
-                },
-            ],
+        let anchor = |start, end, span| Anchor {
+            start,
+            end,
+            file: "a".into(),
+            span,
         };
+        let anchors = vec![
+            anchor(0, 10, (0, 1)),
+            anchor(0, 4, (2, 3)),
+            anchor(6, 8, (4, 5)),
+        ];
+        let module = GeneratedModule::new("m".to_string(), "0123456789".to_string(), anchors);
         assert_eq!(module.anchor_at(1).map(|a| a.span), Some((2, 3)));
         assert_eq!(module.anchor_at(5).map(|a| a.span), Some((0, 1)));
         assert_eq!(module.anchor_at(7).map(|a| a.span), Some((4, 5)));

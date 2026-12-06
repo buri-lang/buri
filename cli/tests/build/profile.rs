@@ -1253,6 +1253,86 @@ fn a_test_run_keys_each_rule_once() {
     );
 }
 
+/// **A test run on many threads keys each rule once, as one thread does.**
+/// The suites' keys are taken side by side, and two of them reaching one rule
+/// at the same moment each read, hashed and keyed it: on eight cores a warm
+/// run of a large repository did three times the keying one thread did.
+#[test]
+fn a_test_run_on_many_threads_keys_each_rule_once() {
+    let scratch = tested_chain(16);
+    scratch.run(&["test", "//..."]).ok();
+    // Warm runs, which do nothing but key.
+    let counts = |threads: &str| {
+        let run = scratch.run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", threads)],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), 16, "{}", indent(&run.all()));
+        let all = run.all();
+        ["rules keyed", "sources hashed for keys"].map(|work| work_count(&all, work))
+    };
+    let alone = counts("1");
+    assert_eq!(counts("8"), alone, "rules keyed, sources hashed");
+}
+
+/// `n` libraries with a suite each, all depending on `//lib/wire`, whose
+/// module the `proto` generator writes.
+fn tested_over_generated(n: usize) -> Scratch {
+    let scratch = Scratch::repo("profile-tested-over-generated");
+    scratch.write(
+        "lib/wire/BUILD.buri",
+        "library {\n    generators: [{ tool: \"proto\", inputs: [\"point.proto\"] }]\n\n    \
+         visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write(
+        "lib/wire/point.proto",
+        "edition = \"2026\";\n\npackage wire.v1;\n\nmessage Point {\n  int32 x = 1;\n}\n",
+    );
+    scratch.write(
+        "lib/wire/lib.buri",
+        "from \"//lib/wire/point.proto\" export { defaultPoint, Point };\n",
+    );
+    for i in 0..n {
+        scratch.write(
+            &format!("lib/p{i}/BUILD.buri"),
+            "library {\n    dependencies: [\"//lib/wire\"]\n\n    \
+             test {\n        sources: [\"test/point.buri\"]\n    }\n}\n",
+        );
+        scratch.write(
+            &format!("lib/p{i}/lib.buri"),
+            "export fn one(): Int {\n    1\n}\n",
+        );
+        scratch.write(
+            &format!("lib/p{i}/test/point.buri"),
+            &format!(
+                "from \"core/testing/assert\" import * as assert;\n\
+                 from \"//lib/wire\" import {{ defaultPoint, Point }};\n\n\
+                 test \"p{i}\" {{\n    assert.equal(defaultPoint(), Point {{ x: .None }});\n}}\n"
+            ),
+        );
+    }
+    scratch
+}
+
+/// **A test run hashes a generated module once, however many suites reach
+/// it.** Every suite's keys folded in the whole text of each generated module
+/// in its closure, so a warm run of a repository whose suites share a
+/// generated codec hashed it twice a suite.
+#[test]
+fn a_test_run_hashes_a_generated_module_once() {
+    let hashed = |n: usize| {
+        let run = tested_over_generated(n).run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), n, "{}", indent(&run.all()));
+        work_count(&run.all(), "generated modules hashed")
+    };
+    assert_eq!(hashed(8), hashed(2), "generated modules hashed");
+}
+
 /// `n` libraries with a suite each, every one of them dropping a record of
 /// lists that `//lib/row` declares.
 fn rows_dropped(n: usize) -> Scratch {
