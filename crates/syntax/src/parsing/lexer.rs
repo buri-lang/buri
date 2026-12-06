@@ -1001,9 +1001,6 @@ pub struct Lexer<'a> {
     /// keeps that stack's guarantee: there is one structure, so there is
     /// nothing to disagree with.
     holes: Vec<u32>,
-    /// The reserved words already reported. Each is reported where it is
-    /// first written: every later use is the same mistake.
-    reserved_seen: Vec<&'a str>,
     /// Whether anything is waiting to be attached to the next token: a
     /// documentation line, a comment, or a blank line above it.
     ///
@@ -1138,7 +1135,6 @@ pub fn lex(text: &str, file: FileId) -> Lexed<'_> {
         trivia: Vec::with_capacity(text.len() / 200),
         errors: Vec::new(),
         holes: Vec::new(),
-        reserved_seen: Vec::new(),
         has_trivia: false,
         // About one `///` line in every 190 bytes, as the goals workspace has.
         docs: Vec::with_capacity(text.len() / 180),
@@ -1445,10 +1441,15 @@ impl<'a> Lexer<'a> {
     fn reserved(&mut self, start: usize) {
         let span = self.span(start);
         let word = self.slice(start, self.pos);
-        if self.reserved_seen.contains(&word) {
+        // Reported where it is first written: every later use is the same
+        // mistake.
+        let seen = self.errors.iter().any(|d| {
+            d.code.as_deref() == Some("reserved-word")
+                && self.slice(d.span.start as usize, d.span.end as usize) == word
+        });
+        if seen {
             return;
         }
-        self.reserved_seen.push(word);
         self.templated("reserved-word", span)
             .bind("word", word)
             .bind("why", "reserved for a future version of Buri");

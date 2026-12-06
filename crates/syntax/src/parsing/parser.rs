@@ -2319,7 +2319,15 @@ impl<'a> Parser<'a> {
     ///
     /// `match (x) {` still opens a `match`, and `fn(a) => a` a lambda: only a
     /// keyword whose construct can't start here is read as the name.
+    #[inline]
     fn at_renamed(&self) -> bool {
+        !self.renamed.is_empty() && self.renamed_here()
+    }
+
+    /// [`Parser::at_renamed`] in a file that has renamed a keyword.
+    #[cold]
+    #[inline(never)]
+    fn renamed_here(&self) -> bool {
         if !self.renamed.contains(&self.cur) {
             return false;
         }
