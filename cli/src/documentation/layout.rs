@@ -530,18 +530,24 @@ pub fn documents_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>)
         }
         return;
     }
-    files_under(dir, &markdown, out);
+    files_under(dir, &markdown, out, &mut Vec::new());
 }
 
 /// Every file under `dir` that `keep` wants, in path order, with nothing hidden
-/// and nothing built. A directory that can't be read has nothing to give.
+/// and nothing built. A directory that can't be read goes in `unreadable`, with
+/// why.
 pub fn files_under(
     dir: &std::path::Path,
     keep: &dyn Fn(&std::path::Path) -> bool,
     out: &mut Vec<std::path::PathBuf>,
+    unreadable: &mut Vec<(std::path::PathBuf, std::io::Error)>,
 ) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            unreadable.push((dir.to_path_buf(), e));
+            return;
+        }
     };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
     entries.sort_by_key(std::fs::DirEntry::path);
@@ -556,7 +562,7 @@ pub fn files_under(
         }
         if p.is_dir() {
             if !crate::build::workspace::is_root(&p) {
-                files_under(&p, keep, out);
+                files_under(&p, keep, out, unreadable);
             }
         } else if keep(&p) {
             out.push(p);
