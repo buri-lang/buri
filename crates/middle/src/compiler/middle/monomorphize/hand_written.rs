@@ -228,13 +228,7 @@ impl Monomorphizer<'_> {
     /// the two callers: neither may require the trait, so a type with no `impl`
     /// is walked as it always was. Answers the generated function.
     fn unbounded_fn(&mut self, op: Op, ty: Ty, ctx: Option<Ty>) -> Option<FuncIdx> {
-        let module_paths = &self.module_paths;
-        let (trait_id, _) = self.tables().traits.entries().find(|(_, t)| {
-            t.name == op.name()
-                && module_paths
-                    .get(t.module.index())
-                    .is_some_and(|m| m == "core/order")
-        })?;
+        let trait_id = self.order_trait(op)?;
         if !self.hand_written(trait_id, &ty) && !self.reaches_hand_written(trait_id, &ty, true) {
             return None;
         }
@@ -250,6 +244,18 @@ impl Monomorphizer<'_> {
             unbounded: true,
         });
         Some(slot)
+    }
+
+    /// `core/order`'s trait that `op` is the method of.
+    fn order_trait(&self, op: Op) -> Option<TraitId> {
+        let module_paths = &self.module_paths;
+        let (trait_id, _) = self.tables().traits.entries().find(|(_, t)| {
+            t.name == op.name()
+                && module_paths
+                    .get(t.module.index())
+                    .is_some_and(|m| m == "core/order")
+        })?;
+        Some(trait_id)
     }
 
     /// Gives `testing_assert.report` or `failExpected` at `slot` a body that
@@ -326,13 +332,30 @@ impl Monomorphizer<'_> {
     }
 
     /// Records the comparison a reactive cell of `ty` is written with, where
-    /// `ty` reaches a hand-written `Equal`. A cell whose type reaches none
-    /// compares by shape, as it always has.
+    /// `ty` reaches a hand-written `Equal` or has no `Equal` at all, which
+    /// makes every write a change. A cell whose type's `Equal` is derived all
+    /// the way down compares by shape, which is the same answer.
     pub(super) fn cell_through_equal(&mut self, ty: Ty) {
         if self.cell_equal.contains_key(&ty) {
             return;
         }
-        if let Some(f) = self.unbounded_fn(Op::Equal, ty, None) {
+        let Some(trait_id) = self.order_trait(Op::Equal) else {
+            return;
+        };
+        let f = if self.satisfies(trait_id, &ty, &mut Vec::new()) {
+            self.unbounded_fn(Op::Equal, ty, None)
+        } else {
+            Some(self.request(Key::Derived {
+                derive: Derivable {
+                    trait_id,
+                    op: Op::Equal,
+                },
+                ty,
+                ctx: None,
+                unbounded: true,
+            }))
+        };
+        if let Some(f) = f {
             self.cell_equal.insert(ty, f);
         }
     }
@@ -584,6 +607,13 @@ impl Monomorphizer<'_> {
         params.extend(d.ctx.map(|(c, _)| c));
         let (a, b) = (local(x, ty), y.map(|y| local(y, ty)));
         let body = match ty.kind() {
+            // A cell's type with no `Equal`: no write is the value already there.
+            _ if unbounded
+                && d.op == Op::Equal
+                && !self.satisfies(d.trait_id, &ty, &mut Vec::new()) =>
+            {
+                self.bool_lit(false)
+            }
             // At a hand-written type the `impl` is the whole answer, wrapped so
             // a caller that needs a function, such as a signal, has one.
             _ if self.hand_written(d.trait_id, &ty) => {
