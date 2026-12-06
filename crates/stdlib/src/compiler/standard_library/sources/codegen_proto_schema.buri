@@ -1272,7 +1272,7 @@ fn syntaxDeclaration<C: Allocator>(ctx: C, p: P, start: Int): P {
         fix: .Some(
             str.format(
                 ctx,
-                "migrate it: `edition = \"${REQUIRED_EDITION}\";`, drop every `optional` and `required` label, and write `[features.field_presence = IMPLICIT]` on the fields that had none",
+                "migrate it: `edition = \"${REQUIRED_EDITION}\";`, drop every `optional` and `required` label, and write `[features.field_presence = IMPLICIT]` on the singular scalar and enum fields that had none",
             ),
         ),
         origin: .Some(span(p3, start, atLeastOne(p3, valueAt))),
@@ -1512,7 +1512,7 @@ fn messageItem<C: Allocator>(
         let remedy = if (w == "required") {
             "drop the label; a singular field already has presence"
         } else {
-            "drop the label; write `[features.field_presence = IMPLICIT]` on the fields that should *not* track presence"
+            "drop the label; write `[features.field_presence = IMPLICIT]` on the singular scalar and enum fields that should *not* track presence"
         };
         let q = unsupported(
             ctx,
