@@ -5,7 +5,7 @@ error: `wbe` is not a platform [unknown-platform]
   |                     ^^^^^
   |
   = the platforms bundled with the toolchain are `"native"`, `"node"` and `"web"`, and a repository's own is a `//platform/` label
-  = fix: name one of them
+  = fix: did you mean `"web"`?
 
       binary {
           outputs: [{ platform: "node" }, { platform: "//platform/worker" }]
