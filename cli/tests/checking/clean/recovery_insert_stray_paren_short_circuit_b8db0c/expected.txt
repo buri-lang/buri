@@ -1,0 +1,9 @@
+error: expected an expression, found `@` [unexpected-token]
+  --> main.buri:35:59
+   |
+35 |     assert.equal([a, b, c, d, e, f, g, h, i, j].length(), @ 10);
+   |                                                           ^
+   |
+   = expected: an expression
+   = actual: `@`
+   = fix: write a value here

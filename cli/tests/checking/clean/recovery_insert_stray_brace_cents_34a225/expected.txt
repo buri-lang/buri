@@ -1,0 +1,9 @@
+error: expected a pattern, found `@` [unexpected-token]
+  --> main.buri:40:13
+   |
+40 |         let @ magnitude = if (self.0 < 0) { 0 - self.0 } else { self.0 };
+   |             ^
+   |
+   = expected: a pattern
+   = actual: `@`
+   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`

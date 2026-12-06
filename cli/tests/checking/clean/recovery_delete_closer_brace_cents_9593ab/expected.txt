@@ -1,0 +1,12 @@
+error: this parameter list is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:27:37
+   |
+27 |     export fn add(self, other: Cents: Cents {
+   |                                     ^
+   |
+  --> main.buri:27:18
+   |
+27 |     export fn add(self, other: Cents: Cents {
+   |                  ^ opened here
+   |
+   = fix: write `)` here

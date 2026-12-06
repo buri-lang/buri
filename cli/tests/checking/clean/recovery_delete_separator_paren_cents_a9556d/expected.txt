@@ -1,0 +1,7 @@
+error: a tuple type element ends with `,` [missing-comma]
+  --> main.buri:58:32
+   |
+58 |     export fn parts(self): (I64 I64) {
+   |                                ^
+   |
+   = fix: write `,` here

@@ -1,0 +1,30 @@
+error: `equal` takes 2 arguments, but 1 was given [argument-count]
+  --> main.buri:76:5
+   |
+76 |     assert.equal(hit.get(ctx, "waiting");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 2
+   = actual: 1
+   = fix: pass `equal` the following arguments: equal<T: Equal>(actual: T, expected: T)
+error: `get` takes 1 argument, but 2 were given [argument-count]
+  --> main.buri:76:18
+   |
+76 |     assert.equal(hit.get(ctx, "waiting");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 1
+   = actual: 2
+   = fix: pass `get` the following arguments: get<C: Watch>(self, ctx: C)
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:76:41
+   |
+76 |     assert.equal(hit.get(ctx, "waiting");
+   |                                         ^
+   |
+  --> main.buri:76:17
+   |
+76 |     assert.equal(hit.get(ctx, "waiting");
+   |                 ^ opened here
+   |
+   = fix: write `)` here

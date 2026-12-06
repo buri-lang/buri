@@ -1,0 +1,21 @@
+error: expected an identifier, found a string literal [unexpected-token]
+  --> main.buri:39:37
+   |
+39 |         let sign = if (self.0 < 0 { "-" } else { "" };
+   |                                     ^^^
+   |
+   = expected: an identifier
+   = actual: a string literal
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+error: this `impl` body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:69:1
+   |
+69 | 
+   | ^
+   |
+  --> main.buri:26:12
+   |
+26 | impl Cents {
+   |            ^ opened here
+   |
+   = fix: write `}` here

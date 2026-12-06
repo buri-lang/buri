@@ -1,5 +1,7 @@
-error [type-mismatch] 2:61-5:2
-message: expected `Result<I64, Str>`, found `()`
+error [block-without-result] 3:3-4:17
+message: this block has no result expression
+fix: end the block with the value it answers, such as `value`
+note: a block is `let`s followed by the expression it answers, and a `let` can't come last
 
 error [unknown-method] 4:4-4:6
 message: `I64` has no method `Ok`

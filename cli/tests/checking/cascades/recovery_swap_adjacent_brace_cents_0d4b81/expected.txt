@@ -1,0 +1,17 @@
+error: expected a pattern, found `=` [unexpected-token]
+  --> main.buri:43:13
+   |
+43 |         let = pad if (rest < 10) { "0" } else { "" };
+   |             ^
+   |
+   = expected: a pattern
+   = actual: `=`
+   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
+error: there is nothing named `pad` in scope [unknown-name]
+  --> main.buri:44:46
+   |
+44 |         str.format(ctx, "${sign}\$${whole}.${pad}${rest}")
+   |                                              ^^^
+   |
+   = did you mean `Add`?
+   = fix: if you meant `Add`, use that; if not, a name is in scope only from this module's own declarations and its imports

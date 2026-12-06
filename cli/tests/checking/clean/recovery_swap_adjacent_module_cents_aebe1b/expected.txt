@@ -1,0 +1,16 @@
+error: a derived trait ends with `,` [missing-comma]
+  --> main.buri:12:28
+   |
+12 | derive Equal, Ordered, Show Cents for;
+   |                            ^
+   |
+   = fix: write `,` here
+error: expected an identifier, found `;` [unexpected-token]
+  --> main.buri:12:38
+   |
+12 | derive Equal, Ordered, Show Cents for;
+   |                                      ^
+   |
+   = expected: an identifier
+   = actual: `;`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

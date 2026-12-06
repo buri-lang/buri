@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:42:35
+   |
+42 |         let rest = magnitude % 100
+   |                                   ^
+   |
+   = fix: write `;` here

@@ -1,0 +1,22 @@
+error: this block has no result expression [block-without-result]
+  --> main.buri:92:9
+   |
+92 |         let _ = hit.set(c, "fired")
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = a block is `let`s followed by the expression it answers, and a `let` can't come last
+   = fix: end the block with the value it answers
+error: `()` is not callable [not-callable]
+  --> main.buri:92:17
+   |
+92 |         let _ = hit.set(c, "fired")
+   |                 ^^^^^^^^^^^^^^^^^^^
+   |
+   = fix: call a function, a lambda, or a field holding one — `(x.f)(...)` for a field
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:93:11
+   |
+93 |         ()
+   |           ^
+   |
+   = fix: write `;` here
