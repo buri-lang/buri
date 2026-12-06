@@ -1,0 +1,167 @@
+// What a program passes on to its children of the signals it was started
+// ignoring, and what it does itself with one.
+//
+// `child NAME` sends NAME to a child the program ran, and to one it started,
+// from inside the child, and says how each ended. `self` has a child send
+// `SIGHUP` to the program, and says it survived if it did. `unchanged` starts
+// children every other way a command can, and says what each saw.
+
+from "core/bytes" import * as bytes;
+from "core/env" import * as env;
+from "core/fs" import { FileSystemRead };
+from "core/io" import * as io;
+from "core/path" import * as path;
+from "core/process" import * as process;
+from "core/process" import { Child, Command, Signal, Spawn, Status };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, IoError, Stdout };
+
+fn why(error: IoError): Str {
+    match (error) {
+        .NotFound => "NotFound",
+        .PermissionDenied => "PermissionDenied",
+        .ReadOnly => "ReadOnly",
+        .AlreadyExists => "AlreadyExists",
+        .NotADirectory => "NotADirectory",
+        .CrossDevice => "CrossDevice",
+        .Other(_message) => "Other",
+    }
+}
+
+fn signalName<C: Allocator>(ctx: C, signal: Signal): Str {
+    match (signal) {
+        .Interrupt => "Interrupt",
+        .Terminate => "Terminate",
+        .Kill => "Kill",
+        .Stop => "Stop",
+        .Continue => "Continue",
+        .Other(n) => str.format(ctx, "Other(${n})"),
+    }
+}
+
+fn shown<C: Allocator>(ctx: C, status: Status): Str {
+    match (status) {
+        .Exited(code) => str.format(ctx, "Exited(${code})"),
+        .Signaled(signal) => str.format(ctx, "Signaled(${signalName(ctx, signal)})"),
+    }
+}
+
+fn say<C: Stdout>(ctx: C, line: Template): Result<(), Str> {
+    io.println(ctx, line).mapErr(fn(_e) => "print")
+}
+
+fn found<C: Allocator + Environment + FileSystemRead>(
+    ctx: C,
+    program: Str,
+): Result<Str, Str> {
+    match (process.which(ctx, program)) {
+        .Some(at) => .Ok(at.text()),
+        .None => .Err(str.format(ctx, "no `${program}` on PATH")),
+    }
+}
+
+fn child<C: Allocator + Environment + FileSystemRead + Spawn + Stdout>(
+    ctx: C,
+    name: Str,
+): Result<(), Str> {
+    let sh = found(ctx, "sh")?;
+    let ran = process
+        .run(
+            ctx,
+            process.command(sh, [
+                "-c",
+                str.format(ctx, "kill -${name} \$\$; echo survived"),
+            ]),
+        )
+        .mapErr(fn(e) => why(e))?;
+    let said = bytes.fromUtf8Lossy(ctx, ran.stdout).trim();
+    let _ = say(ctx, "run ${name} code ${ran.code} said ${said}")?;
+    let started = process
+        .start(
+            ctx,
+            process.command(sh, ["-c", str.format(ctx, "kill -${name} \$\$; exit 7")]),
+        )
+        .mapErr(fn(e) => why(e))?;
+    let status = started.wait(ctx).mapErr(fn(e) => why(e))?;
+    say(ctx, "start ${name} ${shown(ctx, status)}")
+}
+
+fn myself<C: Allocator + Environment + FileSystemRead + Spawn + Stdout>(
+    ctx: C,
+): Result<(), Str> {
+    let sh = found(ctx, "sh")?;
+    let _ = process
+        .run(ctx, process.command(sh, ["-c", "kill -HUP $PPID"]))
+        .mapErr(fn(e) => why(e))?;
+    say(ctx, "survived")
+}
+
+fn outcome(started: Result<Child, IoError>): Str {
+    match (started) {
+        .Ok(_child) => "started",
+        .Err(e) => why(e),
+    }
+}
+
+fn unchanged<C: Allocator + Environment + FileSystemRead + Spawn + Stdout>(
+    ctx: C,
+): Result<(), Str> {
+    let sh = found(ctx, "sh")?;
+    let printer = found(ctx, "env")?;
+    let alone = process
+        .run(ctx, Command {
+            ..process.command(printer, []),
+            environment: .Some([("ONLY", "1")]),
+        })
+        .mapErr(fn(e) => why(e))?;
+    // macOS adds `__CF_USER_TEXT_ENCODING` to some processes' environments.
+    let variables = bytes
+        .fromUtf8Lossy(ctx, alone.stdout)
+        .trim()
+        .lines(ctx)
+        .filter(ctx, fn(line) => !line.startsWith("__CF_"));
+    let _ = say(ctx, "environment ${variables.join(ctx, " ")}")?;
+    let echoed = process
+        .run(
+            ctx,
+            process.command(sh, [
+                "-c",
+                "printf '%s|' \"$@\"",
+                "x",
+                "a b",
+                "-i",
+                "",
+                "A=B",
+            ]),
+        )
+        .mapErr(fn(e) => why(e))?;
+    let _ = say(ctx, "arguments ${bytes.fromUtf8Lossy(ctx, echoed.stdout)}")?;
+    let missing = process.start(ctx, process.command("buri-no-such-program", []));
+    let nowhere = process.start(ctx, Command {
+        ..process.command(sh, ["-c", "true"]),
+        workingDirectory: .Some(path.of(ctx, "/buri-no-such-directory")),
+    });
+    say(ctx, "refused ${outcome(missing)} ${outcome(nowhere)}")
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Environment: host.env,
+        FileSystemRead: host.fs,
+        Spawn: host.spawn,
+        Stdout: host.stdout,
+    };
+    let arguments = env.arguments(ctx);
+    let mode = arguments.get(0).withDefault("");
+    if (mode == "child") {
+        child(ctx, arguments.get(1).withDefault(""))
+    } else if (mode == "unchanged") {
+        unchanged(ctx)
+    } else if (mode == "self") {
+        myself(ctx)
+    } else {
+        .Err(str.format(ctx, "unknown mode ${mode}"))
+    }
+}
