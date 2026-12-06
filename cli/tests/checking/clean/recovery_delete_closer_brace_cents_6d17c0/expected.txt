@@ -1,8 +1,8 @@
 error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:29:5
+  --> main.buri:28:31
    |
-29 |     }
-   |     ^
+28 |         Cents(self.0 + other.0
+   |                               ^
    |
   --> main.buri:28:14
    |

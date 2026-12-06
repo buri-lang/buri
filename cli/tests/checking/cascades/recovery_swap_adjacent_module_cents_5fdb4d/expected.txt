@@ -13,5 +13,4 @@ error: there is nothing named `str` in scope [unknown-name]
 44 |         str.format(ctx, "${sign}\$${whole}.${pad}${rest}")
    |         ^^^
    |
-   = did you mean `ctx`?
-   = fix: if you meant `ctx`, use that; if not, a name is in scope only from this module's own declarations and its imports
+   = fix: declare `str`, or import it — a name is in scope only from this module's own declarations and its imports

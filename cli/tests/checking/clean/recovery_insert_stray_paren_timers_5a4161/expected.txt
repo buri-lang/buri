@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+  --> main.buri:22:22
+   |
+22 | fn toaster<C: Ui>(ctx? : C): Node<C> {
+   |                      ^
+   |
+   = fix: delete it

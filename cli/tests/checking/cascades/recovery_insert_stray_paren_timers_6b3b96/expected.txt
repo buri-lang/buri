@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> main.buri:33:60
+   |
+33 |                     let _ = after(c, time.milliseconds(3000extra ), fn(c2) => {
+   |                                                            ^
+   |
+   = fix: write `,` here
 error: `milliseconds` takes 1 argument, but 2 were given [argument-count]
   --> main.buri:33:38
    |
@@ -7,13 +14,6 @@ error: `milliseconds` takes 1 argument, but 2 were given [argument-count]
    = expected: 1
    = actual: 2
    = fix: pass `milliseconds` the following arguments: milliseconds(count: Int)
-error: a call argument ends with `,` [missing-comma]
-  --> main.buri:33:60
-   |
-33 |                     let _ = after(c, time.milliseconds(3000extra ), fn(c2) => {
-   |                                                            ^
-   |
-   = fix: write `,` here
 error: there is nothing named `extra` in scope [unknown-name]
   --> main.buri:33:60
    |

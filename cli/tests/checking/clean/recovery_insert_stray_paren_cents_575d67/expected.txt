@@ -1,9 +1,7 @@
-error: expected an expression, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> main.buri:40:29
    |
 40 |         let magnitude = if (@ self.0 < 0) { 0 - self.0 } else { self.0 };
    |                             ^
    |
-   = expected: an expression
-   = actual: `@`
-   = fix: write a value here
+   = fix: delete it

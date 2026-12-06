@@ -1,9 +1,7 @@
-error: expected a function body, found `@` [unexpected-token]
+error: unexpected `@` [stray-token]
   --> main.buri:58:39
    |
 58 |     export fn parts(self): (I64, I64) @ {
    |                                       ^
    |
-   = expected: a function body
-   = actual: `@`
-   = fix: write `{ ... }` after the return type
+   = fix: delete it
