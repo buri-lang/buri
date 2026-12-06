@@ -134,6 +134,7 @@ test "pressing with the repository effect in the context" {
             styles: [],
             onPress: .Some(fn(c) => {
                 let _ = pressed.set(c, pressed.get(c) + 1);
+                ()
             }),
         }),
     );
@@ -430,6 +431,7 @@ test "a press reads the file through the context it was rendered with" {
                             .Err(_) => "unreadable",
                         };
                         let _ = seen.set(c, read);
+                        ()
                     }),
                 }),
             ],

@@ -2773,10 +2773,12 @@ from "core/io" import * as io;
 
 fn wide(host: NativeHost, w: U64): () {
   let _ = io.println(host.stdout, "${bits.rotateLeftU64(w, 63)} ${bits.rotateRightU64(w, 63)} ${bits.shiftRightU64(w, 63)}").ignore();
+  ()
 }
 
 fn whole(host: NativeHost, w: Int): () {
   let _ = io.println(host.stdout, "${bits.rotateLeft(w, 63)} ${bits.rotateRight(w, 63)} ${bits.shiftLeft(w, 63)}").ignore();
+  ()
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
@@ -5922,6 +5924,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     let _ = io.println(c, "first stop: ${stopped(direct.stop(c))}").ignore();
     let _ = io.println(c, "second stop: ${stopped(direct.stop(c))}").ignore();
     let _ = io.println(c, "send inside: ${sent(direct.sendMessage(c, .Tick))}").ignore();
+    ()
   }));
   let _ = io.println(ctx, "run: ${sent(ran)}").ignore();
   let _ = io.println(ctx, "late: ${sent(direct.sendMessage(ctx, .Tick))}").ignore();
@@ -5931,6 +5934,7 @@ export fn main(host: NativeHost): Result<(), Str> {
   let started = fanned.sendMessage(ctx, .Run(fn(c) => {
     let said = tasks.parallel(c, [0], fn(c2, i, n) => stopped(fanned.stop(c2)));
     let _ = io.println(c, "fanned stop: ${said.join(c, ",")}").ignore();
+    ()
   }));
   let _ = io.println(ctx, "run: ${sent(started)}").ignore();
   let _ = io.println(ctx, "late: ${sent(fanned.sendMessage(ctx, .Tick))}").ignore();

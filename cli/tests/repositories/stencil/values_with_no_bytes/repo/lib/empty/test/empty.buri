@@ -22,6 +22,7 @@ test "a write of a value with no bytes still asks its Equal" {
     watch(ctx, fn(s) => {
         let _ = cell.get(s);
         let _ = seen.note(1);
+        ()
     });
     cell.set(ctx, Pulse {});
     cell.set(ctx, Pulse {});

@@ -248,6 +248,7 @@ test "a write its Equal calls equal fires nothing" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(cell.get(s).noise);
+        ()
     });
     cell.set(ctx, Tag { label: "a", noise: 2 });
     assert.equal(seen.noted(), [1]);
@@ -261,6 +262,7 @@ test "a write its Equal calls different fires" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(cell.get(s).value);
+        ()
     });
     cell.set(ctx, Never { value: 1 });
     assert.equal(seen.noted(), [1, 1]);
@@ -272,6 +274,7 @@ test "a derived Equal over a hand-written one" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(cell.get(s).tag.noise);
+        ()
     });
     cell.set(ctx, Item { tag: Tag { label: "a", noise: 2 }, count: 1 });
     cell.set(ctx, Item { tag: Tag { label: "b", noise: 3 }, count: 1 });
@@ -285,6 +288,7 @@ test "a list and a tuple" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(list.get(s).length() + pair.get(s).1);
+        ()
     });
     list.set(ctx, [Tag { label: "a", noise: 2 }]);
     pair.set(ctx, (Tag { label: "a", noise: 2 }, 1));
@@ -300,6 +304,7 @@ test "a type with no Equal is compared field by field" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(loose.get(s).tag.noise + plain.get(s).value);
+        ()
     });
     loose.set(ctx, Loose { tag: Tag { label: "a", noise: 2 } });
     plain.set(ctx, Plain { value: 1 });
@@ -315,6 +320,7 @@ test "a recursive type with no Equal" {
     watch(ctx, fn(s) => {
         let _ = cell.get(s);
         let _ = seen.note(1);
+        ()
     });
     cell.set(ctx, Tree.Node([.Leaf(Tag { label: "a", noise: 7 })]));
     assert.equal(seen.noted(), [1]);
@@ -329,6 +335,7 @@ test "a value holding a function" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(cell.get(s).tag.noise);
+        ()
     });
     cell.set(ctx, Held { tag: Tag { label: "b", noise: 2 }, run: f });
     assert.equal(seen.noted(), [1, 2]);
@@ -373,6 +380,7 @@ test "an Equal the program calls once is still the signal's" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(cell.get(s).noise);
+        ()
     });
     cell.set(ctx, Tag { label: "a", noise: 2 });
     cell.set(ctx, Tag { label: "b", noise: 3 });
@@ -439,6 +447,7 @@ test "a bag in a signal" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(weight(cell.get(s), 1));
+        ()
     });
     cell.set(ctx, Bag { items: ordmap.empty().insert(alloc(), 1, Item { weight: 4 }) });
     assert.equal(seen.noted(), [0, 4]);
@@ -523,6 +532,7 @@ test "a signal of addresses" {
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(weight(cell.get(s), 1));
+        ()
     });
     cell.set(ctx, empty());
     assert.equal(seen.noted().length() > 0, true);

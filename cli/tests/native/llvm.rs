@@ -5180,6 +5180,7 @@ test "a watcher runs when it is registered and again on every change" {
 
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 "#;
     let binary = build_tests("graph", source);

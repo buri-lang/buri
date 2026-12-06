@@ -444,8 +444,8 @@ fn an_edit_reaches_its_own_target_and_the_link_above_it() {
     // A body edit inside //lib/money, in a module //lib/ledger does not name.
     example.edit(
         "lib/money/cents.buri",
-        "let whole = self.0 / 100;",
-        "let whole = (self.0) / 100;",
+        "let whole = magnitude / 100;",
+        "let whole = (magnitude) / 100;",
     );
     let after = keys(example.run(&["build", "//cmd/web", "--explain"]).ok());
 
@@ -623,8 +623,8 @@ fn a_test_suite_is_cached_and_force_re_runs_it() {
     // move: the code under test, and the suite's own source.
     example.edit(
         "lib/money/cents.buri",
-        "let whole = self.0 / 100;",
-        "let whole = (self.0) / 100;",
+        "let whole = magnitude / 100;",
+        "let whole = (magnitude) / 100;",
     );
     let edited = example.run(&["test", "//lib/money", "--explain"]);
     edited.ok();
@@ -1895,8 +1895,8 @@ fn a_dependency_reaches_its_dependent_as_a_key_and_not_as_contents() {
 
     example.edit(
         "lib/money/cents.buri",
-        "let whole = self.0 / 100;",
-        "let whole = (self.0) / 100;",
+        "let whole = magnitude / 100;",
+        "let whole = (magnitude) / 100;",
     );
     let after = keys(example.run(&["build", "//cmd/web", "--explain"]).ok());
 

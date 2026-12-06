@@ -175,6 +175,7 @@ test "a change that reads another name" {
 // The change runs a statement before its value.
 fn ignored(n: Int): () {
     let _ = n;
+    ()
 }
 
 fn noted<C: Allocator>(

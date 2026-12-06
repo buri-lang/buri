@@ -167,6 +167,7 @@ fn spawning<C: Allocator + Clock + Tasks>(ctx: C, here: Scope, left: Int): Int {
     let _ = tasks.spawn(ctx, here, fn(c) => {
       let _ = time.sleep(c, time.milliseconds(1));
       let _ = tasks.parallel(c, list.range(c, 0, 64), fn(c2, i, x) => x * 2 + i);
+      ()
     });
     1 + spawning(ctx, here, left - 1)
   }

@@ -46,6 +46,7 @@ from "ui/signal" import { Signal };
 export fn flash<C: Ui>(ctx: C, shown: Signal<Bool>): () {
     let _ = shown.set(ctx, true);
     let _ = after(ctx, time.milliseconds(100), fn(c) => shown.set(c, false));
+    ()
 }
 "#,
     );
@@ -78,10 +79,12 @@ test "timers fire in due order, and ties in the order they were scheduled" {
     let _ = after(ctx, time.milliseconds(100), fn(c) => {
         log.record("a at 100");
         let _ = after(c, time.milliseconds(50), fn(_c) => log.record("a's child at 150"));
+        ()
     });
     let _ = after(ctx, time.milliseconds(100), fn(c) => {
         log.record("b at 100");
         let _ = after(c, time.milliseconds(500), fn(_c) => log.record("b's child at 600"));
+        ()
     });
     let dropped = after(ctx, time.milliseconds(50), fn(_c) => log.record("cancelled"));
     let _ = after(ctx, time.milliseconds(0), fn(_c) => log.record("zero"));
@@ -111,14 +114,17 @@ test "a zero delay waits for elapse, and each timer settles the graph on its own
     let seen = recorder();
     watch(ctx, fn(s) => {
         let _ = seen.note(count.get(s));
+        ()
     });
     let _ = after(ctx, time.milliseconds(0), fn(c) => {
         let _ = count.set(c, count.get(c) + 1);
         let _ = count.set(c, count.get(c) + 1);
+        ()
     });
     let _ = after(ctx, time.milliseconds(0), fn(c) => {
         let _ = count.set(c, count.get(c) + 10);
         let _ = count.set(c, count.get(c) + 10);
+        ()
     });
     assert.equal(seen.noted(), [0]);
     elapse(0);
@@ -139,6 +145,7 @@ test "a timer reads a file through the context it was scheduled with" {
             .Err(_) => "unreadable",
         };
         let _ = seen.set(c, read);
+        ()
     });
     elapse(10);
     assert.equal(seen.get(ctx), "from disk");
@@ -149,6 +156,7 @@ test "a timer still pending at the end of a test is given back" {
     let held = ["a", "list", "the", "timer", "keeps"];
     let _ = after(ctx, time.milliseconds(1000000), fn(_c) => {
         let _ = held.length();
+        ()
     });
 }
 "#,
