@@ -11653,8 +11653,9 @@ function $host_testing_spawnCalls(h) {
 //
 // A failure ends that test and no other, the way `crash` ends a program.
 
-// Where the assertion running now was written, `<module>:<token>`: the
-// compiler calls `$test_at` in front of each one, and a failure carries it.
+// Where the assertion running now was written, as the number
+// `middle::monomorphize::assertion_site` makes: the compiler calls `$test_at`
+// in front of each one, and a failure carries it.
 let $site;
 
 function $test_at(site) {
@@ -11663,7 +11664,7 @@ function $test_at(site) {
 
 function $fail(message, actual, expected) {
   const e = new Error(message);
-  e.$assert = { message, actual, expected, site: $site };
+  e.$assert = { message, actual, expected, site: $site === undefined ? undefined : String($site) };
   throw e;
 }
 

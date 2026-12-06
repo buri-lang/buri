@@ -1748,7 +1748,7 @@ pub const ENTRIES: &[Entry] = &[
     // Where the assertion about to run was written, so a failure points at it.
     // `middle::monomorphize::sited` puts it in front of each assertion call
     // outside the standard library.
-    e("test.at", &[Str], Ret::Void),
+    e("test.at", &[Scalar], Ret::Void),
     // `buri test --coverage`'s probe, which `middle::coverage` puts in front of
     // every line it counts. No declaration produces it either.
     e("coverage.hit", &[Scalar], Ret::Void),

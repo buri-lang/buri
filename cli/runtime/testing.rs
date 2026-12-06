@@ -4281,38 +4281,23 @@ pub unsafe extern "C" fn buri_rt_test_fail_expected(
     crate::abort::die(&[b"assert.", kind, b" failed"])
 }
 
-/// Where the assertion running now was written, `<module>:<token>`: a literal
-/// the compiler emits, so its bytes live as long as the program.
-static SITE: (
-    std::sync::atomic::AtomicPtr<u8>,
-    std::sync::atomic::AtomicU64,
-) = (
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
-    std::sync::atomic::AtomicU64::new(0),
-);
+/// Where the assertion running now was written, as
+/// `middle::monomorphize::assertion_site` numbers it, with the top bit set
+/// once one is marked: a site is never negative.
+static SITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// `test.at(site)`: `middle::monomorphize` calls it in front of every
 /// assertion written outside the standard library, so a failure can say where
 /// the assertion is.
-///
-/// # Safety
-/// `ptr` must address `len & BURI_RT_STR_LEN_MASK` bytes that outlive the
-/// process: a string literal.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn buri_rt_test_at(_base: *mut u8, ptr: *const u8, len: u64) {
-    use std::sync::atomic::Ordering::Relaxed;
-    SITE.0.store(ptr.cast_mut(), Relaxed);
-    SITE.1
-        .store(len & crate::value::BURI_RT_STR_LEN_MASK, Relaxed);
+pub extern "C" fn buri_rt_test_at(site: i64) {
+    SITE.store(site as u64 | 1 << 63, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The site [`buri_rt_test_at`] last marked, if any.
 fn site() -> Option<String> {
-    use std::sync::atomic::Ordering::Relaxed;
-    let (ptr, len) = (SITE.0.load(Relaxed), SITE.1.load(Relaxed));
-    // SAFETY: `buri_rt_test_at` stored a literal's address and length.
-    let bytes = unsafe { view(ptr, len) };
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned())
+    let site = SITE.load(std::sync::atomic::Ordering::Relaxed);
+    (site >> 63 == 1).then(|| (site & !(1 << 63)).to_string())
 }
 
 /// Keeps both rendered sides for the line [`note_failure`] is about to write.

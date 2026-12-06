@@ -625,6 +625,10 @@ fn shapes_of(tables: &Tables) -> Shapes {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Key {
     Fn(FnId, Vec<Ty>),
+    /// An assertion as code outside the standard library calls it: `Fn`'s
+    /// instance with one more parameter, the call's site, which its body
+    /// hands `test.at` before anything else ([`Monomorphizer::site_of`]).
+    Sited(FnId, Vec<Ty>),
     /// A named `context` declaration and its constructor.
     CtxCtor(ContextDeclId, FnId),
     /// A test body, and where it sits in `checked.tests`.
@@ -733,18 +737,39 @@ pub struct Monomorphizer<'a> {
     /// The module of the body being built when it is outside the standard
     /// library: where an assertion it calls was written ([`Monomorphizer::sited`]).
     site_module: Option<usize>,
+    /// Whether the body being built is a `test`'s own, whose sites are
+    /// [`assertion_site`]'s short form.
+    site_in_test: bool,
     /// By module index, whether a call into the module asserts: it is
     /// `core/testing/assert` or `core/testing/check`.
     asserting: Vec<bool>,
-    /// How many assertion sites have been marked, so a call can tell whether
-    /// its arguments hold one.
-    sites: usize,
     /// Each module's text by index, for naming an assertion's site. Empty
     /// for a program that is not a test's, which marks no sites.
     sources: Vec<SourceText>,
     /// Where each token of a module starts, lexed the first time one of its
     /// assertions is marked.
     token_starts: HashMap<usize, Vec<u32>>,
+}
+
+/// An assertion's site written outside a `test`'s own body, as one `I64`:
+/// the [`module_tag`] of the module it was written in, above the index of the
+/// token the call starts at.
+///
+/// An assertion in a `test`'s body is the short form, the token's index alone,
+/// in the module of the test that failed. Under 2^32 it is a 32-bit immediate,
+/// where this form is a 64-bit word the stencil backend pools.
+pub fn assertion_site(module: &str, token: u32) -> u64 {
+    (module_tag(module) << 32) | u64::from(token)
+}
+
+/// A module path's FNV-1a hash in 31 bits and never 0, so a site in the long
+/// form stays a positive `I64` at or above 2^32. `buri test` finds the file by
+/// the tag of each file it loaded.
+pub fn module_tag(module: &str) -> u64 {
+    let hash = module.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    u64::from(hash & 0x7fff_ffff).max(1)
 }
 
 pub fn run(
@@ -866,7 +891,7 @@ fn run_on(
         upserts,
         upsert_here: false,
         site_module: None,
-        sites: 0,
+        site_in_test: false,
         sources,
         token_starts: HashMap::default(),
     };
@@ -1018,7 +1043,7 @@ fn run_on(
         .index
         .iter()
         .filter_map(|(key, slot)| match key {
-            Key::Fn(f, targs) => Some((*slot, (*f, targs.clone()))),
+            Key::Fn(f, targs) | Key::Sited(f, targs) => Some((*slot, (*f, targs.clone()))),
             _ => None,
         })
         .collect();
@@ -1317,7 +1342,7 @@ impl<'a> Monomorphizer<'a> {
     /// handed out to widen the two that meet.
     fn name_of(&mut self, key: &Key) -> (String, String, Span) {
         match key {
-            Key::Fn(f, targs) => {
+            Key::Fn(f, targs) | Key::Sited(f, targs) => {
                 let info = self.tables().fn_info(*f);
                 let span = info.span;
                 let (base, debug) = match self.names.get(f) {
@@ -1328,11 +1353,15 @@ impl<'a> Monomorphizer<'a> {
                         named
                     }
                 };
-                let symbol = if targs.is_empty() {
+                let mut symbol = if targs.is_empty() {
                     base
                 } else {
                     self.instantiation(&base, targs)
                 };
+                // No identifier holds a `$`, so no function spells this.
+                if let Key::Sited(..) = key {
+                    symbol.push_str("$at");
+                }
                 (symbol, debug, span)
             }
             Key::CtxCtor(c, _) => {
@@ -1565,8 +1594,43 @@ impl Monomorphizer<'_> {
             _ => None,
         }
         .filter(|m| self.standard.get(*m) != Some(&true));
-        self.upsert_here = self.site_module.is_some() || matches!(key, Key::Test(..));
+        self.site_in_test = matches!(key, Key::Test(..));
+        self.upsert_here = self.site_module.is_some() || self.site_in_test;
         match key {
+            Key::Sited(id, targs) => {
+                self.build_fn(id, targs, f);
+                let span = f.span;
+                let site = f.locals.push(typed::Local {
+                    name: Name::new("__site"),
+                    ty: self.tables().prim(Prim::I64),
+                    span,
+                });
+                f.params.push(site);
+                if let Some(body) = f.take_body() {
+                    let at = typed::Expr::new(
+                        ExprKind::Intrinsic {
+                            name: Name::new("test.at"),
+                            targs: Box::default(),
+                            args: vec![typed::Expr::new(
+                                ExprKind::Local(site),
+                                self.tables().prim(Prim::I64),
+                                span,
+                            )],
+                        },
+                        Ty::UNIT,
+                        span,
+                    );
+                    let ty = body.ty;
+                    f.set_body(typed::Expr::new(
+                        ExprKind::Block {
+                            stmts: vec![typed::Stmt::Expr(at)],
+                            tail: Some(Box::new(body)),
+                        },
+                        ty,
+                        span,
+                    ));
+                }
+            }
             Key::Fn(id, targs) => {
                 self.build_fn(id, targs, f);
                 if f.body().is_some() && self.engine_answers(id) {
@@ -1678,12 +1742,17 @@ impl Monomorphizer<'_> {
         )
     }
 
-    /// Where a call that asserts was written, as `<module>:<token>`, when it was
+    /// Where a call that asserts was written ([`assertion_site`]), when it was
     /// written outside the standard library.
-    fn site_of(&mut self, callee: FnId, span: Span) -> Option<String> {
+    fn site_of(&mut self, callee: FnId, span: Span) -> Option<u64> {
         let here = self.site_module?;
         let module = self.checked.tables.fn_info(callee).module.index();
-        if self.asserting.get(module) != Some(&true) || span.is_none() {
+        // Only a body can hand its site on: a call to an operation the
+        // runtime supplies stays as written.
+        if self.asserting.get(module) != Some(&true)
+            || span.is_none()
+            || !self.extracted.bodies.contains_key(&callee)
+        {
             return None;
         }
         let text = self.sources.get(here)?;
@@ -1696,73 +1765,18 @@ impl Monomorphizer<'_> {
         // The token the call starts at, which a comment or a blank line above
         // it does not move: a build kept across such an edit still names it.
         let token = starts.partition_point(|&start| start < span.start);
+        if self.site_in_test {
+            return Some(token as u64);
+        }
         let path = self.module_paths.get(here)?;
-        Some(format!("{path}:{token}"))
+        Some(assertion_site(path, token as u32))
     }
 
-    /// An assertion call that first tells the runner where it was written, so
-    /// a failure points at the assertion rather than at its `test`.
-    ///
-    /// The mark goes after the arguments when one of them asserts too, as in
-    /// `assert.equal(assert.some(x), 1)`: the inner assertion marks its own
-    /// site, and the outer one has to mark its own again after it.
-    fn sited(
-        &mut self,
-        site: String,
-        func: FuncIdx,
-        args: Vec<typed::Expr>,
-        nested: bool,
-        ty: Ty,
-        span: Span,
-    ) -> typed::Expr {
-        self.sites += 1;
-        let mark = typed::Expr::new(
-            ExprKind::Intrinsic {
-                name: Name::new("test.at"),
-                targs: Box::default(),
-                args: vec![typed::Expr::new(
-                    ExprKind::Str(site.as_str().into()),
-                    self.tables().prim(Prim::Str),
-                    span,
-                )],
-            },
-            Ty::UNIT,
-            span,
-        );
-        let mut stmts = Vec::new();
-        let args = if nested {
-            args.into_iter()
-                .enumerate()
-                .map(|(k, a)| {
-                    let id = self.new_local(&format!("__assert{k}"), a.ty, span);
-                    let pattern = typed::Pattern {
-                        kind: PatKind::Bind {
-                            local: id,
-                            sub: None,
-                        },
-                        ty: a.ty,
-                        span,
-                    };
-                    let local = typed::Expr::new(ExprKind::Local(id), a.ty, span);
-                    stmts.push(typed::Stmt::Let {
-                        pattern,
-                        value: a,
-                        span,
-                    });
-                    local
-                })
-                .collect()
-        } else {
-            args
-        };
-        stmts.push(typed::Stmt::Expr(mark));
-        let call = typed::Expr::new(ExprKind::CallFunc { func, args }, ty, span);
+    /// A site as the trailing argument of a [`Key::Sited`] call.
+    fn site_arg(&self, site: u64, span: Span) -> typed::Expr {
         typed::Expr::new(
-            ExprKind::Block {
-                stmts,
-                tail: Some(Box::new(call)),
-            },
-            ty,
+            ExprKind::Int(typed::Magnitude::new(u128::from(site)), false),
+            self.tables().prim(Prim::I64),
             span,
         )
     }
@@ -2412,9 +2426,7 @@ impl Monomorphizer<'_> {
                 if let Some(converted) = self.index_conversion(id, &resolved, args, span) {
                     return self.rewrite(&converted, targs);
                 }
-                let marked = self.sites;
                 let mut args = self.rewrite_all(args, targs);
-                let nested = self.sites != marked;
                 let mut resolved = resolved;
                 if let Some(erased) = self.erased(id, &resolved) {
                     args = self.erased_args(id, &erased, args);
@@ -2427,10 +2439,14 @@ impl Monomorphizer<'_> {
                         resolved = narrowed;
                     }
                 }
-                let slot = self.request(Key::Fn(id, resolved));
-                if let Some(site) = self.site_of(id, span) {
-                    return self.sited(site, slot, args, nested, ty, span);
-                }
+                let key = match self.site_of(id, span) {
+                    Some(site) => {
+                        args.push(self.site_arg(site, span));
+                        Key::Sited(id, resolved)
+                    }
+                    None => Key::Fn(id, resolved),
+                };
+                let slot = self.request(key);
                 ExprKind::CallFunc { func: slot, args }
             }
             ExprKind::CallTrait {

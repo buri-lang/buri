@@ -41,7 +41,7 @@ use crate::compiler::middle::monomorphize;
 use crate::compiler::modules::Unit;
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::FuncIdx;
-use crate::diagnostics::{Diagnostic, Diagnostics, Span};
+use crate::diagnostics::{Diagnostic, Diagnostics, FileId, Span};
 use crate::json::Value;
 use crate::progress::{self, Kind};
 use std::io::Write;
@@ -6120,7 +6120,8 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
         let test = roots
             .iter()
             .find(|t| (&t.name, &t.module) == (&c.name, &c.module));
-        let site = c.site.as_deref().and_then(|s| site_location(session, s));
+        let site =
+            (c.site.as_deref()).and_then(|s| site_location(session, s, test.map(|t| t.span.file)));
         c.location = site.or_else(|| {
             test.filter(|t| !t.span.is_none()).map(|t| {
                 let f = session.map.get(t.span.file);
@@ -6131,16 +6132,24 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
     }
 }
 
-/// An assertion's site, `//<file>:<token>`, as `<file>:<line>:<col>` in the
-/// file as it is now. The token is the one the call starts at, which a comment
-/// or whitespace edit since the build does not move.
-fn site_location(session: &Session, site: &str) -> Option<String> {
-    let (module, token) = site.rsplit_once(':')?;
-    let f = session
-        .map
-        .get(session.map.find(module.strip_prefix("//")?)?);
-    let lexed = crate::parsing::lexer::lex(&f.text, crate::diagnostics::FileId::NONE);
-    let token: usize = token.parse().ok()?;
+/// An assertion's site, the number `middle::monomorphize::assertion_site`
+/// makes, as `<file>:<line>:<col>` in the file as it is now. The token is the
+/// one the call starts at, which a comment or whitespace edit since the build
+/// does not move. A short site is in `test_file`, the failing test's; a long
+/// one is in the one loaded file with its module tag, or nowhere.
+fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Option<String> {
+    let site: u64 = site.parse().ok()?;
+    let (tag, token) = (site >> 32, (site & u64::from(u32::MAX)) as usize);
+    let f = if tag == 0 {
+        session.map.get(test_file?)
+    } else {
+        let mut tagged = session
+            .map
+            .entries()
+            .filter(|(_, f)| monomorphize::module_tag(&format!("//{}", f.name)) == tag);
+        tagged.next().filter(|_| tagged.next().is_none())?.1
+    };
+    let lexed = crate::parsing::lexer::lex(&f.text, FileId::NONE);
     let start = (token < lexed.tokens.len()).then(|| lexed.tokens.loc(token).start)?;
     let (line, col) = f.line_col(start);
     Some(format!("{}:{line}:{col}", f.name))
