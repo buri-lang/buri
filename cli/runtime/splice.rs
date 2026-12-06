@@ -26,8 +26,8 @@
 )]
 
 use crate::list::{
-    Release, Retain, block, copy_retaining, copy_small, move_small, regrown_capacity, shift_up,
-    spare,
+    Release, Retain, copied_block, copy_retaining, copy_small, move_small, regrown_capacity,
+    shift_up, spare,
 };
 use crate::memory::{buri_rt_alloc, buri_rt_cap, buri_rt_free, buri_rt_unique_cap, decref_dies};
 use crate::value::BuriList;
@@ -237,7 +237,7 @@ unsafe fn insert_slow(
                 len: total as u64,
             }
         }
-        None => block(total, s),
+        None => copied_block(total, s, n * s),
     };
     // SAFETY: the fresh block covers `total` elements and is disjoint from the
     // source and the item; the headroom past them is zeroed to the capacity
@@ -386,7 +386,7 @@ unsafe fn replace_slow(
         return;
     }
     let at = at as usize;
-    let fresh = block(n, s);
+    let fresh = copied_block(n, s, n * s);
     // SAFETY: the fresh block covers `n` elements, disjoint from the source.
     // The whole list is one copy, and every element but the one at `at`
     // takes a count; the item moves in over that one.
@@ -606,7 +606,7 @@ pub unsafe extern "C" fn buri_rt_map_remove_at(
         }
         return;
     }
-    let fresh = block(total, s);
+    let fresh = copied_block(total, s, total * s);
     // SAFETY: the fresh block covers `total` elements, disjoint from the
     // source; an empty one is null and takes nothing.
     unsafe {
@@ -691,7 +691,7 @@ pub unsafe extern "C" fn buri_rt_list_slice_owned(
         }
         return;
     }
-    let fresh = block(total, s);
+    let fresh = copied_block(total, s, total * s);
     // SAFETY: the fresh block covers `total` elements, disjoint from the
     // source; an empty one is null and takes nothing.
     unsafe {

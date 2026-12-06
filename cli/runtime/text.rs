@@ -1275,11 +1275,18 @@ unsafe fn concat_slow(
         return;
     }
     // Path 2 where the block was unique, and path 3 where it wasn't.
-    let block = buri_rt_alloc(match (room, unique) {
+    let size = match (room, unique) {
         (Some(room), _) => room,
         (None, Some(_)) => grown(n as u64),
         (None, None) => n as u64,
-    });
+    };
+    // A left operand in a block nobody else let go of is a shared string,
+    // copied rather than changed, which `BURI_RT_COUNTS` counts.
+    let block = if unique.is_none() && !a_base.is_null() {
+        crate::memory::alloc_copy(size, la)
+    } else {
+        buri_rt_alloc(size)
+    };
     // SAFETY: a fresh block of at least `n` bytes, disjoint from both sources,
     // and each source covers its own length.
     unsafe {

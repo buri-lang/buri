@@ -1,0 +1,56 @@
+//! Counting a program's memory work: `BURI_RT_COUNTS=1`.
+//!
+//! A program run with `BURI_RT_COUNTS=1` set prints one line to standard
+//! error on the way out:
+//!
+//! ```text
+//! buri counts: allocations=1204 copies=3 copied-bytes=96
+//! ```
+//!
+//! * `allocations`: heap blocks allocated, the heap's own total.
+//! * `copies`: fresh blocks the runtime filled from a value it couldn't change
+//!   in place. That's an append, insert, replace or removal on a shared list,
+//!   a concatenation onto a shared string, and a scope's copy out.
+//! * `copied-bytes`: the bytes those copies took from the values they copied.
+//!
+//! Retains and releases aren't counted: both backends open-code them, so the
+//! runtime never sees most of them. A release build also open-codes string
+//! concatenation, so only a dev build counts copies of shared strings.
+//!
+//! **Off costs a shipped program nothing.** A copy allocates through
+//! [`crate::memory::alloc_copy`], whose fast path is `buri_rt_alloc`'s. Only a
+//! cache miss asks whether counting is on. Counting sets a bit in the heap's
+//! gate, so that every allocation takes the miss path and every copy is seen.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Copies counted, and the bytes they copied.
+static COPIES: AtomicU64 = AtomicU64::new(0);
+static COPIED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Whether this process was asked to count.
+pub(crate) fn asked() -> bool {
+    std::env::var_os("BURI_RT_COUNTS").is_some_and(|v| v == "1")
+}
+
+/// A copy of `bytes` bytes, seen while counting.
+pub(crate) fn copied(bytes: usize) {
+    COPIES.fetch_add(1, Ordering::Relaxed);
+    COPIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+/// Prints the counts. Registered with `atexit` when counting starts.
+pub(crate) extern "C" fn report() {
+    use std::io::Write as _;
+    crate::host::buri_rt_flush();
+    let err = std::io::stderr();
+    let mut err = err.lock();
+    let _ = writeln!(
+        err,
+        "buri counts: allocations={} copies={} copied-bytes={}",
+        crate::memory::allocated_blocks(),
+        COPIES.load(Ordering::Relaxed),
+        COPIED_BYTES.load(Ordering::Relaxed),
+    );
+    let _ = err.flush();
+}

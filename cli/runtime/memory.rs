@@ -833,6 +833,33 @@ pub extern "C" fn buri_rt_alloc(payload: u64) -> *mut u8 {
     alloc_cached::<false>(payload)
 }
 
+/// [`buri_rt_alloc`] for a copy of `copied` bytes of an existing value: the
+/// same block, and counted under `BURI_RT_COUNTS` (`counts.rs`).
+///
+/// The fast path is [`buri_rt_alloc`]'s, so a shipped program pays nothing on
+/// a cache hit. Counting gates every allocation, so each copy misses.
+#[inline(always)]
+pub(crate) fn alloc_copy(payload: u64, copied: usize) -> *mut u8 {
+    match alloc_hit(payload) {
+        Some(p) => p,
+        None => alloc_copy_missed(payload, copied),
+    }
+}
+
+/// [`alloc_copy`] past the cache.
+#[inline(never)]
+fn alloc_copy_missed(payload: u64, copied: usize) -> *mut u8 {
+    if copied != 0 && gated(GATE_COUNTS) {
+        crate::counts::copied(copied);
+    }
+    buri_rt_alloc(payload)
+}
+
+/// Heap blocks allocated since the process started, by every thread.
+pub(crate) fn allocated_blocks() -> u64 {
+    tallied()[2]
+}
+
 /// [`buri_rt_alloc`], with the payload zeroed.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_alloc_zeroed(payload: u64) -> *mut u8 {
@@ -3155,9 +3182,12 @@ const GATE_HEAP_CHECK: u8 = 1;
 const GATE_SCOPES: u8 = 2;
 /// [`GATE`]'s bit for a process that has built a scalar index.
 pub(crate) const GATE_INDEXED: u8 = 4;
+/// [`GATE`]'s bit for a process counting its memory work (`counts.rs`), so
+/// that every copy's allocation reaches [`alloc_copy_missed`].
+const GATE_COUNTS: u8 = 8;
 
 /// The bits that send an allocation the long way round.
-const ALLOC_GATE: u8 = GATE_HEAP_CHECK | GATE_SCOPES;
+const ALLOC_GATE: u8 = GATE_HEAP_CHECK | GATE_SCOPES | GATE_COUNTS;
 /// The bits that send a free the long way round.
 const FREE_GATE: u8 = GATE_HEAP_CHECK | GATE_INDEXED;
 
@@ -3247,6 +3277,11 @@ fn heap_check_once(cell: &OnceLock<HeapCheck>) -> HeapCheck {
             // and returning normally, which is the whole of `atexit`'s
             // contract.
             unsafe { atexit(heap_audit) };
+        }
+        if crate::counts::asked() {
+            gate(GATE_COUNTS);
+            // SAFETY: as `heap_audit` above.
+            unsafe { atexit(crate::counts::report) };
         }
         mode
     })
@@ -4676,7 +4711,7 @@ pub unsafe extern "C" fn buri_rt_copy_block(
     }
     // SAFETY: the caller promises a live payload pointer.
     let cap = unsafe { cap_of(header(p)) };
-    let fresh = buri_rt_alloc(cap);
+    let fresh = alloc_copy(cap, cap as usize);
     // SAFETY: both blocks have `cap` usable bytes and they do not overlap —
     // `fresh` is an allocation nothing else holds.
     unsafe { std::ptr::copy_nonoverlapping(p.cast_const(), fresh, cap as usize) };
