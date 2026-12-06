@@ -177,7 +177,7 @@ pub fn check(block: &Block) -> Option<Failure> {
         what: "this example is not laid out the way `buri format` lays out source".into(),
         detail: format!(
             "what a reader copies out of a page is the house style, so it is the house \
-             style that is printed there.\n{fix}\nexpected:\n{}\n  actual:\n{}",
+             style that is printed there.\n{fix}\nexpected:\n{}\nactual:\n{}",
             indent(&canonical),
             indent(&unmarked(&block.body))
         ),

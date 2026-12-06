@@ -2,7 +2,7 @@ page.md:6: this example does not compile
     page.md:6:25: expected `I64`, found `Str`
 
 page.md:12: there is no preamble named `nowhere`
-    name an earlier block with `name=...`, or add a file to `crates/docs/src/docs/harness/` and register it in `documentation/harness.rs`
+    name an earlier block with `name=...`
 
 page.md:18: this example does not produce `type-mismatch`
     it produced: example-missing-main
@@ -16,9 +16,6 @@ page.md:30: no diagnostic contains `a message nobody prints`
 page.md:40: this block is marked `fail` but compiles
     either the language changed and the document is now wrong, or the block needs to be retagged
 
-page.md:40: no diagnostic contains `a message nobody prints`
-    it compiled cleanly
-
 page.md:51: this line should not compile: expected `expected a mismatch`
     it compiled cleanly
 
@@ -31,7 +28,7 @@ page.md:64: `buri lint` does not report `todo-comment` about this example
 page.md:70: this example prints something else
     expected:
       | a mocha
-      actual:
+    actual:
       | a latte
 
 page.md:88: `package=//lib/nowhere` is not a package of this repository
@@ -58,12 +55,9 @@ page.md:185: this example is not laid out the way `buri format` lays out source
       | export fn spaced(): I64 {
       |     1
       | }
-      actual:
+    actual:
       | export fn  spaced(): I64 { 1 }
 
 page.md:191: this block is marked `fail` but compiles
     either the language changed and the document is now wrong, or the block needs to be retagged
-
-page.md:191: this example does not produce `type-mismatch`
-    it produced no coded diagnostic
-19 example(s) do not do what the documentation says
+17 example(s) do not do what the documentation says

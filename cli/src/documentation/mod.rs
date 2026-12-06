@@ -1562,9 +1562,13 @@ fn doctest_command(paths: &[&str], presentation: &Presentation) -> i32 {
         return 0;
     }
     eprint!("{}", crate::documentation::examples::report(&failures));
+    let examples: std::collections::BTreeSet<_> = failures
+        .iter()
+        .map(|f| (&f.origin.file, f.origin.line))
+        .collect();
     eprintln!(
         "{} example(s) do not do what the documentation says",
-        failures.len()
+        examples.len()
     );
     1
 }
@@ -1635,16 +1639,15 @@ fn command_assemble(check_only: bool) -> i32 {
 /// `crates/docs/src/docs/`. `find_root` looks for `REPO.buri`, which this repository
 /// does not have at its root.
 fn repo_root_of(from: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut dir = Some(from);
-    while let Some(d) = dir {
-        if d.join("crates/docs/src/docs/SPEC.md").is_file()
-            && d.join("crates/docs/src/docs/language").is_dir()
-        {
-            return Some(d.to_path_buf());
-        }
-        dir = d.parent();
-    }
-    None
+    from.ancestors()
+        .find(|d| is_toolchain(d))
+        .map(std::path::Path::to_path_buf)
+}
+
+/// Whether `dir` is the root of the toolchain's own checkout.
+pub(crate) fn is_toolchain(dir: &std::path::Path) -> bool {
+    dir.join("crates/docs/src/docs/SPEC.md").is_file()
+        && dir.join("crates/docs/src/docs/language").is_dir()
 }
 
 #[cfg(test)]
