@@ -490,9 +490,9 @@ pub struct Infer<'a, 'b> {
     pub(crate) module: ModuleId,
     pub(crate) generics: std::sync::Arc<[GenericInfo]>,
     pub(crate) ret: Ty,
-    /// The method call being resolved, as the source writes its receiver and
-    /// arguments: what a fix that rewrites the call quotes.
-    pub(crate) call_text: (&'b str, Vec<&'b str>),
+    /// The method call being resolved, its receiver and arguments: what a fix
+    /// that rewrites the call quotes. Read as text only for that fix.
+    pub(crate) call: (flat::ExprId, &'b [flat::ExprId]),
     pub(crate) subst: Subst<LitCheck<'b>>,
     /// Every local in scope, innermost last: its name's hash and its id. A
     /// local's name is the one it was bound under, so a lookup compares the
@@ -655,7 +655,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             module,
             generics,
             ret,
-            call_text: ("", Vec::new()),
+            call: (flat::ExprId(0), &[]),
             subst,
             scopes,
             shadows,

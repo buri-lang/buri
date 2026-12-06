@@ -1036,7 +1036,7 @@ impl<'a, 'b> Infer<'a, 'b> {
     fn check_call(
         &mut self,
         callee: ExprId,
-        args: &[ExprId],
+        args: &'b [ExprId],
         span: Span,
         expected: Option<&Ty>,
     ) -> typed::Expr {
@@ -1512,7 +1512,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         base: ExprId,
         name: &'b str,
         name_span: Span,
-        args: &[ExprId],
+        args: &'b [ExprId],
         explicit: Option<Vec<Ty>>,
         span: Span,
         expected: Option<&Ty>,
@@ -1570,13 +1570,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             }
         }
 
-        let t = self.tree();
-        self.call_text = (
-            t.text(flat::Location::of(t.span(base))),
-            args.iter()
-                .map(|a| t.text(flat::Location::of(t.span(*a))))
-                .collect(),
-        );
+        self.call = (base, args);
         match self.resolve_method(&recv_ty, name, name_span) {
             Some(MethodTarget::Direct(f)) => {
                 self.call_fn(f, explicit, args, span, Some(recv), expected)
@@ -1689,9 +1683,11 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if let Some((prev, prev_index)) = found {
                     let a = self.c.tables.trait_(prev).name.clone();
                     let c = self.c.tables.trait_(*b).name.clone();
-                    let (recv, args) = &self.call_text;
-                    let call = std::iter::once(*recv)
+                    let (recv, args) = self.call;
+                    let t = self.tree();
+                    let call = std::iter::once(recv)
                         .chain(args.iter().copied())
+                        .map(|e| t.text(flat::Location::of(t.span(e))))
                         .collect::<Vec<_>>()
                         .join(", ");
                     self.templated("ambiguous-trait-method", span)
