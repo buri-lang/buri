@@ -501,7 +501,7 @@ pub struct Jit<'a> {
     /// generated helpers take their local symbols from
     /// ([`super::glue::symbol`]).
     part: usize,
-    bufs: Bufs,
+    bufs: Box<Bufs>,
     /// Whether the program can fan out (`runtime::shares_counts`), so every
     /// count reads `buri_rt_shared_mask` (`emit.rs`'s `count_stencil`).
     pub(crate) shares: bool,
@@ -590,7 +590,8 @@ pub(crate) struct Scratch<'a> {
     layouts: Layouts<'a>,
     counts: Counts,
     /// Storage, not answers: every table in it is cleared before it is read.
-    bufs: Bufs,
+    /// Boxed, because a part moves its scratch in and out by value.
+    bufs: Box<Bufs>,
 }
 
 /// The per-function tables the analyses below fill, kept from one function to
@@ -722,7 +723,7 @@ impl<'a> Scratch<'a> {
         Scratch {
             layouts: Layouts::with_cycles(tables, cycles),
             counts: Counts::default(),
-            bufs: Bufs::default(),
+            bufs: Box::default(),
         }
     }
 }
@@ -3870,7 +3871,7 @@ impl<'a> Jit<'a> {
     ) {
         let Bufs {
             loops, vars, calls, ..
-        } = &mut self.bufs;
+        } = &mut *self.bufs;
         let tables = Reads { code, opnd, uses };
         promote(loops, vars, tables, calls, out, wt, cross, region, spills)
     }
