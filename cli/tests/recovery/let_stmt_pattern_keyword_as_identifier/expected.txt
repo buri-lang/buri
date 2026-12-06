@@ -1,8 +1,5 @@
-error [unexpected-token] 3:8-3:13
-message: expected a pattern, found `match`
-fix: write a pattern: a binding, a literal, `.Variant`, or `_`
-
-error [unexpected-token] 4:9-4:10
-message: expected `(`, found `+`
-fix: write `(` here
+error [reserved-word] 3:8-3:13
+message: `match` is a reserved word and may not be used as an identifier
+fix: pick another name; `match` is not available
+note: it is a keyword of the language
 

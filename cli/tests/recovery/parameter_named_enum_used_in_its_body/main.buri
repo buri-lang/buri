@@ -1,0 +1,9 @@
+// EXPECT: `enum` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(enum: Int): Int {
+    let twice = [enum, id(enum)];
+    if (enum > 0) { enum + enum } else { id(enum) }
+}

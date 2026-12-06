@@ -1,0 +1,9 @@
+// EXPECT: `from` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(from: Int): Int {
+    let twice = [from, id(from)];
+    if (from > 0) { from + from } else { id(from) }
+}

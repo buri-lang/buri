@@ -1,0 +1,7 @@
+// EXPECT: `export` is a reserved word and may not be used as an identifier
+export fn first(items: [Int]): Int {
+    match (items) {
+        [export, ..] => export + export,
+        _ => 0,
+    }
+}

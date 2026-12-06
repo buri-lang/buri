@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn pick(pair: (Int, Int)): Int {
   match (pair) {
     (0, match) => match,

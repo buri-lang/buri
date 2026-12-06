@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn size(match: Int): Str {
   match (match) {
     match if match > 10 => "large",

@@ -1,0 +1,9 @@
+// EXPECT: `fn` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(fn: Int): Int {
+    let twice = [fn, id(fn)];
+    if (fn > 0) { fn + fn } else { id(fn) }
+}

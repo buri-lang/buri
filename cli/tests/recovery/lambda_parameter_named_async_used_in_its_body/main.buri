@@ -1,0 +1,5 @@
+// EXPECT: `async` is a reserved word and may not be used as an identifier
+export fn double(n: Int): Int {
+    let twice = fn(async, other) => async + async + other;
+    twice(n, 0)
+}

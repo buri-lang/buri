@@ -1,0 +1,9 @@
+// EXPECT: `trait` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(trait: Int): Int {
+    let twice = [trait, id(trait)];
+    if (trait > 0) { trait + trait } else { id(trait) }
+}

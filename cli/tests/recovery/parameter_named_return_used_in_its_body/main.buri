@@ -1,0 +1,9 @@
+// EXPECT: `return` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(return: Int): Int {
+    let twice = [return, id(return)];
+    if (return > 0) { return + return } else { id(return) }
+}

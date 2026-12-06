@@ -1,0 +1,9 @@
+// EXPECT: `in` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(in: Int): Int {
+    let twice = [in, id(in)];
+    if (in > 0) { in + in } else { id(in) }
+}

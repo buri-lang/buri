@@ -1,0 +1,5 @@
+error [reserved-word] 4:10-4:16
+message: `export` is a reserved word and may not be used as an identifier
+fix: pick another name; `export` is not available
+note: it is a keyword of the language
+

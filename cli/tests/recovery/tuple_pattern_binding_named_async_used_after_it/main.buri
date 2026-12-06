@@ -1,0 +1,5 @@
+// EXPECT: `async` is a reserved word and may not be used as an identifier
+export fn sum(pair: (Int, Int)): Int {
+    let (async, right) = pair;
+    async + right + async
+}

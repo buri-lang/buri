@@ -1,0 +1,9 @@
+// EXPECT: `while` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(while: Int): Int {
+    let twice = [while, id(while)];
+    if (while > 0) { while + while } else { id(while) }
+}

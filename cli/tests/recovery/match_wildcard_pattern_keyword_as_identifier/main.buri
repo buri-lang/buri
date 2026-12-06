@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn name(n: Int): Str {
   match (n) {
     1 => "one",

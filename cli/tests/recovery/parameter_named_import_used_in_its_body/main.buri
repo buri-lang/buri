@@ -1,0 +1,9 @@
+// EXPECT: `import` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(import: Int): Int {
+    let twice = [import, id(import)];
+    if (import > 0) { import + import } else { id(import) }
+}

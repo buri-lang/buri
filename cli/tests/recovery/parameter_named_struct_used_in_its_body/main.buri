@@ -1,0 +1,9 @@
+// EXPECT: `struct` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(struct: Int): Int {
+    let twice = [struct, id(struct)];
+    if (struct > 0) { struct + struct } else { id(struct) }
+}

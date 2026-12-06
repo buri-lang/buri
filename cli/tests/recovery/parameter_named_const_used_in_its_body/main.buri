@@ -1,0 +1,9 @@
+// EXPECT: `const` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(const: Int): Int {
+    let twice = [const, id(const)];
+    if (const > 0) { const + const } else { id(const) }
+}

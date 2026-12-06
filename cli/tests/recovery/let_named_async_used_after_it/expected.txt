@@ -1,0 +1,5 @@
+error [reserved-word] 3:9-3:14
+message: `async` is a reserved word and may not be used as an identifier
+fix: pick another name; `async` is not available
+note: reserved for a future version of Buri
+

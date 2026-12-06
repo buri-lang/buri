@@ -1,0 +1,9 @@
+// EXPECT: `effect` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(effect: Int): Int {
+    let twice = [effect, id(effect)];
+    if (effect > 0) { effect + effect } else { id(effect) }
+}

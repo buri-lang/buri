@@ -1,0 +1,9 @@
+// EXPECT: `derive` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(derive: Int): Int {
+    let twice = [derive, id(derive)];
+    if (derive > 0) { derive + derive } else { id(derive) }
+}

@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn ordered(match: Int, b: Int, c: Bool, d: Bool): Bool {
   (match < b) == (c >= d)
 }

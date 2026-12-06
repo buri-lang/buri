@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn head(xs: [Int]): Int {
   match (xs) {
     [match, ..rest] => match + rest.length(),

@@ -1,2 +1,2 @@
-// EXPECT: expected an identifier, found `export`
+// EXPECT: `export` is a reserved word and may not be used as an identifier
 export fn double(export: Int): Int { 2 }

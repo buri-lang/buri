@@ -1,0 +1,7 @@
+// EXPECT: `async` is a reserved word and may not be used as an identifier
+export fn first(items: [Int]): Int {
+    match (items) {
+        [async, ..] => async + async,
+        _ => 0,
+    }
+}

@@ -2242,10 +2242,17 @@ impl<'a> Parser<'a> {
                 matches!(next, TokenKind::LBrace | TokenKind::Lt)
             }
             TokenKind::KeywordType => matches!(next, TokenKind::Eq | TokenKind::Lt),
+            // `fn f(export: Int)` and `fn(match) => ...`: a parameter.
+            TokenKind::LParen | TokenKind::Comma => {
+                matches!(
+                    next,
+                    TokenKind::Colon | TokenKind::Comma | TokenKind::RParen
+                )
+            }
             _ => false,
         };
         // `named` says a token came before this one.
-        if named && self.peek().as_keyword().is_some() {
+        if named && self.at_bindable_keyword() {
             return Ok(self.reserved_name());
         }
         let found = self.found();
@@ -2281,6 +2288,15 @@ impl<'a> Parser<'a> {
     /// The same, as the [`Name`] a declaration holds.
     fn expect_ident(&mut self) -> PResult<Name> {
         Ok(Name::new(self.expect_name()?))
+    }
+
+    /// Whether the token under the cursor is a keyword that a name can be
+    /// mistaken for. `true` and `false` are values wherever they are written,
+    /// so neither is taken as a name.
+    fn at_bindable_keyword(&self) -> bool {
+        self.peek()
+            .as_keyword()
+            .is_some_and(|k| !matches!(k, Keyword::True | Keyword::False))
     }
 
     /// The keyword under the cursor, read as the name a declaration gives it:
@@ -2335,6 +2351,23 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KeywordContext => {
                 self.kind_at(self.pos.saturating_add(1)) == TokenKind::LBrace
+            }
+            TokenKind::KeywordLet => {
+                let next = self.kind_at(self.pos.saturating_add(1));
+                matches!(
+                    next,
+                    TokenKind::Ident
+                        | TokenKind::Underscore
+                        | TokenKind::LParen
+                        | TokenKind::LBracket
+                ) || next.as_keyword().is_some()
+            }
+            // `export fn`, `struct Point {` and `test "name"`: what follows a
+            // declaration's keyword is a keyword, a name or a string, and
+            // none of those continues an expression.
+            kind if starts_declaration(kind) => {
+                let next = self.kind_at(self.pos.saturating_add(1));
+                matches!(next, TokenKind::Ident | TokenKind::Str) || next.as_keyword().is_some()
             }
             _ => false,
         };
@@ -3945,7 +3978,7 @@ impl<'a> Parser<'a> {
         while !self.is(Punctuation::RBrace) && !self.at_eof() {
             // A declaration cannot be a statement, so one here means the block
             // ended and its `}` is what is missing.
-            if starts_declaration(self.peek()) {
+            if starts_declaration(self.peek()) && !self.at_renamed() {
                 break;
             }
             let Some(_read) = self.statement(&mut tail, &mut broken)? else {
@@ -3982,7 +4015,8 @@ impl<'a> Parser<'a> {
     /// read. `None` where the block ends with it.
     fn statement(&mut self, tail: &mut u32, broken: &mut u32) -> PResult<Option<Consumed>> {
         let save = self.save();
-        let read = if self.is_keyword(Keyword::Let) || self.exchanged_binding() {
+        let binds = self.is_keyword(Keyword::Let) && !self.at_renamed();
+        let read = if binds || self.exchanged_binding() {
             match self.let_stmt() {
                 Ok((s, read)) => {
                     // A `let` that recovered stands for a value nobody
@@ -4218,7 +4252,7 @@ impl<'a> Parser<'a> {
         // A lambda is top-level-only: its body extends as far right as
         // possible, so allowing it as an operand would make
         // `2 * fn(x) => x + 1` ambiguous (design/grammar-rationale.md 12.11).
-        if self.is_keyword(Keyword::Fn) {
+        if self.is_keyword(Keyword::Fn) && !self.at_renamed() {
             return self.lambda();
         }
         self.binary_expr(0)
@@ -5421,6 +5455,35 @@ impl<'a> Parser<'a> {
                     return Ok(self.tree.ppush(
                         PatternKind::Bind,
                         [span.start, span.end, NONE, 0],
+                        span,
+                        at,
+                    ));
+                }
+                // `let (match, b) = ...` and `match @ 1 =>`: a keyword where a
+                // binding goes, reported once and bound under it.
+                if self.at_bindable_keyword()
+                    && matches!(
+                        self.kind_at(self.pos.saturating_add(1)),
+                        TokenKind::Comma
+                            | TokenKind::RParen
+                            | TokenKind::RBracket
+                            | TokenKind::RBrace
+                            | TokenKind::At
+                            | TokenKind::FatArrow
+                            | TokenKind::Eq
+                            | TokenKind::Colon
+                    )
+                {
+                    let first = self.reserved_name();
+                    let sub = if self.eat(Punctuation::At) {
+                        self.pattern_primary()?.0
+                    } else {
+                        NONE
+                    };
+                    let span = start.to(self.prev_span());
+                    return Ok(self.tree.ppush(
+                        PatternKind::Bind,
+                        [first.start, first.end, sub, 0],
                         span,
                         at,
                     ));

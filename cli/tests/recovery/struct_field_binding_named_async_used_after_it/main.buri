@@ -1,0 +1,9 @@
+// EXPECT: `async` is a reserved word and may not be used as an identifier
+struct Point {
+    x: Int,
+}
+
+export fn double(point: Point): Int {
+    let Point { x: async } = point;
+    async + async
+}

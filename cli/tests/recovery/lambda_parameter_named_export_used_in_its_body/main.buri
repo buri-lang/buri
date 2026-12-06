@@ -1,0 +1,5 @@
+// EXPECT: `export` is a reserved word and may not be used as an identifier
+export fn double(n: Int): Int {
+    let twice = fn(export, other) => export + export + other;
+    twice(n, 0)
+}

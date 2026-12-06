@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn sum(match: (Int, Int)): Int {
   match.0 + match.1
 }

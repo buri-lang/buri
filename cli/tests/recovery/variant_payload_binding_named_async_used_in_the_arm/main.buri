@@ -1,0 +1,12 @@
+// EXPECT: `async` is a reserved word and may not be used as an identifier
+enum Slot {
+    Full(Int),
+    Empty,
+}
+
+export fn pick(slot: Slot): Int {
+    match (slot) {
+        .Full(async) => async + async,
+        .Empty => 0,
+    }
+}

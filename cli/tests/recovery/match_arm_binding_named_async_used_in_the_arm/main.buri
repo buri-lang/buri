@@ -1,0 +1,7 @@
+// EXPECT: `async` is a reserved word and may not be used as an identifier
+export fn pick(n: Int): Int {
+    match (n) {
+        async @ 1 => async + async,
+        other => other,
+    }
+}

@@ -1,0 +1,9 @@
+// EXPECT: `Self` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(Self: Int): Int {
+    let twice = [Self, id(Self)];
+    if (Self > 0) { Self + Self } else { id(Self) }
+}

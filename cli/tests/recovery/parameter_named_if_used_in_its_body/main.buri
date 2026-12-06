@@ -1,0 +1,9 @@
+// EXPECT: `if` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(if: Int): Int {
+    let twice = [if, id(if)];
+    if (if > 0) { if + if } else { id(if) }
+}

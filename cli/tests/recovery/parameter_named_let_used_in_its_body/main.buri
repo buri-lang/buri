@@ -1,0 +1,9 @@
+// EXPECT: `let` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(let: Int): Int {
+    let twice = [let, id(let)];
+    if (let > 0) { let + let } else { id(let) }
+}

@@ -1,0 +1,9 @@
+// EXPECT: `for` is a reserved word and may not be used as an identifier
+fn id(n: Int): Int {
+    n
+}
+
+export fn double(for: Int): Int {
+    let twice = [for, id(for)];
+    if (for > 0) { for + for } else { id(for) }
+}
