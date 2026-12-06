@@ -256,26 +256,19 @@ fn parse_inner(
         p.errors
             .push(Diagnostic::templated("module-doc-not-first", *span));
     }
-    let (mut errors, repaired) = if p.errors.is_empty() || pass != Pass::First {
-        (p.errors, None)
+    let errors = if p.errors.is_empty() {
+        p.errors
     } else {
-        match missing_closer(text, &p.tokens, &p.errors, file, allow_bodyless) {
-            Some(found) => found,
-            None => deleted_strays(text, &p.tokens, p.errors, file, allow_bodyless),
-        }
+        repair(
+            text,
+            &p.tokens,
+            p.errors,
+            file,
+            allow_bodyless,
+            pass,
+            &mut module,
+        )
     };
-    for e in &mut errors {
-        e.mark_syntax();
-    }
-    // The tree is the repaired copy's when the repair kept every offset: what
-    // the rest of the toolchain checks is then the program with the one
-    // mistake undone, so nothing downstream reports a cascade of it.
-    if let Some(repaired) = repaired.filter(|r| r.len() == text.len()) {
-        let shared = SourceText::from(repaired.clone());
-        module = parse_inner(&repaired, shared, file, allow_bodyless, Pass::Again)
-            .0
-            .module;
-    }
     let kept = Kept {
         tokens: p.tokens,
         trivia: p.trivia,
@@ -283,6 +276,45 @@ fn parse_inner(
         constructs: p.constructs.unwrap_or_default(),
     };
     (Parsed { module, errors }, kept)
+}
+
+/// The errors of a file that didn't read, each marked a syntax error. On the
+/// [`Pass::First`] read they are narrowed to the one mistake a repair finds,
+/// and when the repair kept every offset `module` becomes the repaired copy's
+/// tree: what the rest of the toolchain checks is then the program with the
+/// one mistake undone, so nothing downstream reports a cascade of it.
+///
+/// Out of line and cold, so the read of a file that does read stays as small
+/// as it was before there was a repair.
+#[cold]
+#[inline(never)]
+fn repair(
+    text: &str,
+    tokens: &Tokens<'_>,
+    errors: Vec<Diagnostic>,
+    file: FileId,
+    allow_bodyless: bool,
+    pass: Pass,
+    module: &mut Module,
+) -> Vec<Diagnostic> {
+    let (mut errors, repaired) = if pass != Pass::First {
+        (errors, None)
+    } else {
+        match missing_closer(text, tokens, &errors, file, allow_bodyless) {
+            Some(found) => found,
+            None => deleted_strays(text, tokens, errors, file, allow_bodyless),
+        }
+    };
+    for e in &mut errors {
+        e.mark_syntax();
+    }
+    if let Some(repaired) = repaired.filter(|r| r.len() == text.len()) {
+        let shared = SourceText::from(repaired.clone());
+        *module = parse_inner(&repaired, shared, file, allow_bodyless, Pass::Again)
+            .0
+            .module;
+    }
+    errors
 }
 
 /// A closing delimiter the indentation says is missing.
