@@ -194,3 +194,25 @@ export fn main(host: NativeHost): Result<(), Str> {
     .Ok(())
 }
 ```
+
+A failing line that fails, under a message nothing else prints.
+
+```buri fail
+export fn four(): I64 {
+    let unused: I64 = "four"; // ERROR: expected `I64`
+    4
+}
+```
+
+```error
+a message nobody prints
+```
+
+A failure that names a code, for a line that compiles.
+
+```buri fail code=type-mismatch
+export fn five(): I64 {
+    let unused: I64 = 5; // ERROR: expected `I64`
+    5
+}
+```

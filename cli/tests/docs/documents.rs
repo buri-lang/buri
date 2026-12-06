@@ -415,6 +415,33 @@ fn a_directory_that_cannot_be_read_fails_the_docs_test() {
     );
 }
 
+/// In colour, a passing `buri docs test` dims the aside after its count.
+#[test]
+fn a_passing_docs_test_dims_its_aside_in_colour() {
+    let dir = std::env::temp_dir().join(format!("buri-dimmed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    std::fs::write(dir.join("REPO.buri"), "").expect("the repository");
+    std::fs::write(
+        dir.join("page.md"),
+        "```buri\nexport fn one(): I64 {\n    1\n}\n```\n",
+    )
+    .expect("the page");
+    let tested = ran(&dir, &["docs", "test", "--color=always"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (
+            tested.status.code(),
+            String::from_utf8_lossy(&tested.stdout).to_string()
+        ),
+        (
+            Some(0),
+            "1 example(s) in 1 document(s) compile\x1b[2m — and the ones that print \
+             something were run\x1b[0m\n"
+                .to_string()
+        )
+    );
+}
+
 /// Every file of `cli/tests/tutorial/` appears verbatim as a fence body of
 /// the tutorial page. The harness already compiles the page's fences against
 /// that repository, so a broken import fails on both sides — but a

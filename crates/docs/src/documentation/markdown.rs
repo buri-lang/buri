@@ -665,8 +665,9 @@ fn render_table(out: &mut String, rows: &[String], width: usize, color: bool) {
     let (bold, reset) = if color { (BOLD, RESET) } else { ("", "") };
     let cells: Vec<Vec<String>> = rows
         .iter()
-        .filter(|r| !is_alignment_row(r))
-        .map(|r| {
+        .enumerate()
+        .filter(|(n, _)| *n != 1)
+        .map(|(_, r)| {
             r.trim()
                 .trim_matches('|')
                 .split('|')
@@ -674,9 +675,6 @@ fn render_table(out: &mut String, rows: &[String], width: usize, color: bool) {
                 .collect()
         })
         .collect();
-    if cells.is_empty() {
-        return;
-    }
     let columns = cells.iter().map(|r| r.len()).max().unwrap_or(0);
     // Every column but the last is sized to its widest cell; the last takes
     // what is left.
@@ -802,7 +800,8 @@ fn inline(s: &str, color: bool) -> String {
 
 /// Where the `*` or `_` closing an emphasis opened at `open` is, as GitHub
 /// reads one: the opener is followed by text, the closer follows text, and an
-/// `_` inside a word, as in `snake_case`, is a letter.
+/// `_` inside a word, as in `snake_case`, is a letter. A closer is never half
+/// of a `**`, so a strong span nests inside.
 fn emphasized(s: &str, open: usize) -> Option<usize> {
     let mark = s.get(open..)?.chars().next()?;
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -819,6 +818,7 @@ fn emphasized(s: &str, open: usize) -> Option<usize> {
         (c == mark
             && !prior.is_whitespace()
             && prior != '\\'
+            && prior != mark
             && after != Some(mark)
             && !(mark == '_' && word(after)))
         .then_some(at)

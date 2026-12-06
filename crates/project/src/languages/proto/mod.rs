@@ -483,9 +483,6 @@ fn options_group(open: &Piece, inside: &[Piece], close: &Piece) -> Doc {
         }
         let option = inside.get(start..i).unwrap_or_default();
         inner.push(pieces(option));
-        if option.last().is_some_and(ends_line) {
-            inner.push(Doc::Indent(vec![Doc::HardLine]));
-        }
         inner.push(piece(p));
         inner.push(Doc::Line);
         start = i + 1;

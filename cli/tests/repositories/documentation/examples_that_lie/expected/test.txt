@@ -60,4 +60,13 @@ page.md:185: this example is not laid out the way `buri format` lays out source
 
 page.md:191: this block is marked `fail` but compiles
     either the language changed and the document is now wrong, or the block needs to be retagged
-17 example(s) do not do what the documentation says
+
+page.md:201: no diagnostic contains `a message nobody prints`
+    it compiled cleanly
+
+page.md:214: this example does not produce `type-mismatch`
+    it produced no coded diagnostic
+
+page.md:215: this line should not compile: expected `expected `I64``
+    it compiled cleanly
+20 example(s) do not do what the documentation says

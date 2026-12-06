@@ -11,6 +11,8 @@
 //! Emphasis: *soft*, _crisp_ and **dark**, but 2 * 3 * 4 and snake_case_name
 //! are text.
 //!
+//! Nested: *x **y** z*, *c\*d* and a *loose * star.
+//!
 //! See [the \] key](keys.md) and [the dial](dial.md that never closes.
 //!
 //! |---|---|
