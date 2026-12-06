@@ -622,8 +622,8 @@ fn a_suite_with_a_timeout_records_its_snapshot() {
 }
 
 /// A suite that didn't build says why again on the next run, from what the
-/// build recorded: an error in a file that doesn't lex, and one at the top of
-/// a build file, before its first token.
+/// build recorded: an error in a file that doesn't lex, and one on a build
+/// file's rule, below a comment.
 #[test]
 fn a_refused_suite_says_why_again() {
     let scratch = Scratch::repo("corners-refused-again");
@@ -652,7 +652,7 @@ fn a_refused_suite_says_why_again() {
             .exits(1)
             .says("error: unterminated string literal [unterminated-string]")
             .says("error: //lib/d has a testing/ directory and no `testing` block")
-            .says("--> lib/d/BUILD.buri:1:1")
+            .says("--> lib/d/BUILD.buri:2:1")
             .says("0 passed, 0 failed, 0 skipped, 2 failed to compile");
     }
 }

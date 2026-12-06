@@ -18,7 +18,7 @@ error: //lib/tools has a testing/ directory and no `testing` block [undeclared-t
  --> lib/tools/BUILD.buri:1:1
   |
 1 | library {
-  | ^
+  | ^^^^^^^
   |
   = the block is what puts the surface in the build; without it nothing compiles testing/lib.buri and no dependent can name it
   = fix: add a `testing { }` block to the library rule in lib/tools/BUILD.buri — empty if the entry point is the whole of it — or delete the directory
