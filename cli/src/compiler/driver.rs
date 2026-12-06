@@ -1205,9 +1205,9 @@ fn execute(name: &str, source: &str, chunks: &[String]) -> Result<String, Diagno
             ));
         }
     }
-    let out = match crate::build::spawn::output(
+    let out = match crate::build::spawn::output(crate::build::spawn::pass_ignored_signals(
         Command::new(crate::commands::test::js_runtime()).arg(&path),
-    ) {
+    )) {
         Ok(o) => o,
         Err(e) => {
             return Err(fail(

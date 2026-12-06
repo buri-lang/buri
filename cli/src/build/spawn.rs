@@ -170,6 +170,64 @@ pub fn writing_executable<T>(write: impl FnOnce() -> T) -> T {
 
 /// How many times [`start`] tries again after `ETXTBSY`.
 ///
+/// The variable a JavaScript runtime `buri` starts reads the signals it
+/// passes on from: their numbers, comma-separated.
+///
+/// A native program is exec'd with the dispositions `buri` was started with,
+/// so a child it starts inherits each signal it was started ignoring. Bun and
+/// node give their own children the default of every signal, and bun takes
+/// over some before a program runs, so the program can't read them itself.
+/// `buri` reads them for it, before it takes any signal of its own.
+pub const IGNORED_SIGNALS: &str = "BURI_IGNORED_SIGNALS";
+
+/// The signals `buri` was started ignoring, as [`IGNORED_SIGNALS`] spells
+/// them; empty for none.
+static IGNORED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Reads which signals this process was started ignoring. Called once, first
+/// thing in `main`, before anything of `buri`'s takes a signal.
+///
+/// `SIGPIPE` is left out: Rust ignores it in every program it starts, and a
+/// native child gets its default whatever its program has.
+pub fn note_ignored_signals() {
+    unsafe extern "C" {
+        fn sigaction(sig: i32, act: *const u8, old: *mut u64) -> i32;
+    }
+    const SIGPIPE: i32 = 13;
+    const SIG_IGN: u64 = 1;
+    let ignored = (1..32)
+        .filter(|&sig| sig != SIGPIPE)
+        .filter(|&sig| {
+            // Larger than `struct sigaction` on both platforms, each of which
+            // starts it with the handler.
+            let mut old = [0u64; 32];
+            // SAFETY: a null `act` only reads the disposition, into a buffer
+            // larger than what the call writes.
+            let read = unsafe { sigaction(sig, std::ptr::null(), old.as_mut_ptr()) };
+            read == 0 && old[0] == SIG_IGN
+        })
+        .map(|sig| sig.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let _ = IGNORED.set(ignored);
+}
+
+/// Whether `buri` was started ignoring `sig`.
+pub fn started_ignoring(sig: i32) -> bool {
+    IGNORED
+        .get()
+        .is_some_and(|all| all.split(',').any(|n| n == sig.to_string()))
+}
+
+/// Tells the JavaScript runtime `command` starts which signals to pass on to
+/// the program's children.
+pub fn pass_ignored_signals(command: &mut Command) -> &mut Command {
+    if let Some(ignored) = IGNORED.get().filter(|all| !all.is_empty()) {
+        command.env(IGNORED_SIGNALS, ignored);
+    }
+    command
+}
+
 /// A backstop for descriptors [`FORKS`] can't see, such as another process's.
 /// The waits double from 1 ms, about half a second in all.
 const BUSY_RETRIES: u32 = 9;

@@ -3790,6 +3790,7 @@ function $crypto_rsaPkcs1Sha256Verify(n, e, message, signature) {
 // Where `variable` and `allVariables` read: the process environment, where
 // the engine has one.
 function $environmentVariables() {
+  $passedSignals();
   return typeof process !== "undefined" ? process.env : {};
 }
 
@@ -3843,6 +3844,7 @@ function $childProcessOrNull() {
 // A signal name as the number a shell reports, so `Output.code` is `128 +
 // signal` on both backends.
 function $signalNumber(name) {
+  if (typeof name === "number") return name;
   try {
     const os = typeof $require === "function" ? $require("node:os") : require("node:os");
     return os.constants.signals[name] || 0;
@@ -3866,6 +3868,7 @@ async function $host_HostSpawn_spawnProcess(self, plan, environment, replace, in
   } catch (e) {
     return $err($ioErr(e));
   }
+  if (typeof Bun !== "undefined") return await $bunSpawnProcess(spawning, input);
   return await new Promise(function (resolve) {
     let child;
     try {
@@ -3913,6 +3916,43 @@ async function $host_HostSpawn_spawnProcess(self, plan, environment, replace, in
     child.stdin.on("error", function () {});
     child.stdin.end(Uint8Array.from(input));
   });
+}
+
+// **On bun, a child is started with `Bun.spawn`**, because bun's
+// `child_process` reports a child ended by a signal node has no name for —
+// `SIGEMT`, on macOS — as one that exited 0, and `Bun.spawn` reports the
+// signal's number. Node's reports the same 0, and has nothing else to ask.
+function $bunSpawn(spawning, stdin) {
+  const options = spawning.options;
+  try {
+    return Bun.spawn([spawning.program, ...spawning.args], {
+      cwd: options.cwd,
+      env: options.env === undefined ? process.env : options.env,
+      stdin,
+      stdout: options.stdio[1],
+      stderr: options.stdio[2],
+    });
+  } finally {
+    $closeFiles(spawning.files);
+  }
+}
+
+// `$host_HostSpawn_spawnProcess`, on bun.
+async function $bunSpawnProcess(spawning, input) {
+  let child;
+  try {
+    child = $bunSpawn(spawning, Uint8Array.from(input));
+  } catch (e) {
+    return $err($ioErr(e));
+  }
+  const drained = function (stream) {
+    return stream instanceof ReadableStream ? new Response(stream).bytes() : new Uint8Array(0);
+  };
+  const [out, err] = await Promise.all([drained(child.stdout), drained(child.stderr)]);
+  await child.exited;
+  const code = child.exitCode;
+  const status = code === null ? 128 + $signalNumber(child.signalCode) : code;
+  return $ok([BigInt(status), Array.from(out), Array.from(err)]);
 }
 
 // `effect Spawn`'s encoding as `child_process.spawn`'s arguments. `plan` is the
@@ -3969,37 +4009,26 @@ function $spawnOptions(plan, environment, replace, out, err) {
 // default of every signal, so `$spawnOptions` starts such a child through
 // `sh`, which ignores them again and execs it.
 //
-// Natively a child gets `SIGPIPE`'s default whatever the program has, so it is
-// never passed. Bun ignores `SIGXFSZ` itself and catches `SIGILL`, `SIGTRAP`,
-// `SIGABRT` and `SIGFPE`, so whether the program was started ignoring those
-// cannot be read, and a child gets their default. Node resets every signal to
-// its default as it starts, so under node nothing is ignored to pass on.
+// Bun takes some signals over before the program runs, and node resets every
+// one, so the program can't read which it was started ignoring. `buri`, which
+// starts the engine, reads them and names them in `BURI_IGNORED_SIGNALS`.
+// The variable is `buri`'s message to this runtime and not part of the
+// program's environment, so it is taken out of it before the program reads it.
 const $shPath = "/bin/sh";
 const $envPath = "/usr/bin/env";
-const $neverPassed = [13, 25];
 let $passed = null;
 
-// The numbers of the signals this program ignores that a child inherits,
-// read once.
+// The numbers of the signals this program was started ignoring, read once.
 function $passedSignals() {
   if ($passed !== null) return $passed;
   $passed = [];
-  if (typeof Bun === "undefined" || process.platform === "win32") return $passed;
-  try {
-    const ffi = typeof $require === "function" ? $require("bun:ffi") : require("bun:ffi");
-    const libc = ffi.dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
-      sigaction: { args: [ffi.FFIType.i32, ffi.FFIType.ptr, ffi.FFIType.ptr], returns: ffi.FFIType.i32 },
-    });
-    // A `struct sigaction` starts with its handler on both platforms, and
-    // `SIG_IGN` is 1.
-    const action = new BigUint64Array(32);
-    for (let sig = 1; sig < 32; sig++) {
-      action[0] = 0n;
-      const ignored = libc.symbols.sigaction(sig, null, action) === 0 && action[0] === 1n;
-      if (ignored && !$neverPassed.includes(sig)) $passed.push(sig);
-    }
-    libc.close();
-  } catch {}
+  if (typeof process === "undefined" || !process.env) return $passed;
+  const named = process.env.BURI_IGNORED_SIGNALS;
+  delete process.env.BURI_IGNORED_SIGNALS;
+  if (typeof named !== "string") return $passed;
+  // `SIGPIPE`, which a native child gets the default of whatever its program
+  // has.
+  $passed = named.split(",").filter((n) => /^[0-9]+$/.test(n) && n !== "13");
   return $passed;
 }
 
@@ -4063,6 +4092,22 @@ async function $host_HostSpawn_startProcess(self, plan, environment, replace, in
     return $err($ioErr(e));
   }
   if (input.length === 0) spawning.options.stdio[0] = "ignore";
+  if (typeof Bun !== "undefined") {
+    let child;
+    try {
+      child = $bunSpawn(spawning, input.length === 0 ? "ignore" : Uint8Array.from(input));
+    } catch (e) {
+      return $err($ioErr(e));
+    }
+    const entry = { child, status: null, exited: null };
+    entry.exited = child.exited.then(function () {
+      entry.status = $childStatus(child.exitCode, child.signalCode);
+    });
+    child.unref();
+    const handle = $nextChild++;
+    $children.set(handle, entry);
+    return $ok(BigInt(handle));
+  }
   return await new Promise(function (resolve) {
     let child;
     try {

@@ -172,7 +172,7 @@ pub fn command_run(args: &arguments::Args) -> i32 {
         std::process::Command::new(&artifact.path)
     } else {
         let mut c = std::process::Command::new(crate::commands::test::js_runtime());
-        c.arg(&artifact.path);
+        crate::build::spawn::pass_ignored_signals(c.arg(&artifact.path));
         c
     };
     command.args(&args.passthrough);
@@ -680,6 +680,15 @@ mod stopping {
         use std::os::unix::process::CommandExt as _;
 
         let shares = a_terminal_in_front();
+        // A signal `buri` was started ignoring stays ignored, here and in the
+        // program, as it would be had the program been started without `buri`:
+        // what `nohup` asks of `buri run` it asks of the program.
+        let mut caught = CAUGHT;
+        for sig in &mut caught {
+            if crate::build::spawn::started_ignoring(*sig) {
+                *sig = 0;
+            }
+        }
         // The program keeps this group where a terminal is shared, and gets a
         // group of its own otherwise.
         // SAFETY: this reads the calling process's own group and nothing else.
@@ -697,7 +706,7 @@ mod stopping {
         // closure may call.
         unsafe {
             command.pre_exec(move || {
-                for sig in CAUGHT {
+                for sig in caught.into_iter().filter(|&sig| sig != 0) {
                     signal(sig, SIG_DFL);
                 }
                 setpgid(0, group);
@@ -723,7 +732,7 @@ mod stopping {
         // child to forward to. [`remember`] and [`published`] are the answer to
         // that: the signal is kept in [`STATE`] until there is one, and sent on
         // the moment there is.
-        for sig in CAUGHT {
+        for sig in caught.into_iter().filter(|&sig| sig != 0) {
             // SAFETY: an ordinary `signal` call with a function this module
             // owns. None of the three is a signal that may not be caught.
             let previous = unsafe { signal(sig, forward as *const () as usize) };

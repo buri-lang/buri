@@ -32,6 +32,10 @@ basket total: $36.50
 the runtime `BURI_JS` names. You need nothing else: no
 `package.json`, no bundler, no runtime dependency to install.
 
+Under `buri run` and `buri test`, the program's children inherit the signals
+it was started ignoring, such as `nohup`'s `SIGHUP`, as a native program's do.
+Started with `bun` or `node` directly, they don't.
+
 A binary that declares no `outputs` at all builds `node`, which is why
 `buri run` works in a fresh `buri init` repository.
 
