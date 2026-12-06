@@ -50,6 +50,7 @@ use crate::build::cache::ActionKey;
 use crate::compiler::middle::ir;
 use crate::compiler::middle::monomorphize::Program;
 use crate::compiler::semantics::layered::{Dense, DenseId};
+use crate::compiler::semantics::typed;
 use crate::compiler::semantics::types::Tables;
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 
@@ -532,6 +533,57 @@ fn no_document(operations: &[String], span: Span) -> Diagnostic {
         .with_bind("operations", crate::diagnostics::names(operations))
 }
 
+/// The first place the program's own source reaches one of `keys`, so a
+/// refusal of a platform's operation points at the line that asked for it.
+///
+/// A call inside the standard library is not that line: the walk widens from
+/// the operations to the library functions that reach them until a call
+/// outside the library names one. `Span::NONE` when none does.
+fn call_site(program: &Program, keys: &[String]) -> Span {
+    let funcs = program.funcs.as_slice();
+    let mut reaching: Vec<bool> = funcs
+        .iter()
+        .map(|f| {
+            f.intrinsic_key()
+                .is_some_and(|k| keys.iter().any(|m| m == k))
+        })
+        .collect();
+    loop {
+        let mut found: Option<Span> = None;
+        let mut widened = Vec::new();
+        for (i, f) in funcs.iter().enumerate() {
+            let Some(body) = f.body() else { continue };
+            typed::walk(body, &mut |e| {
+                let (typed::ExprKind::CallFunc { func, .. } | typed::ExprKind::FuncRef(func)) =
+                    &e.kind
+                else {
+                    return;
+                };
+                if !reaching[func.to_index()] {
+                    return;
+                }
+                if !e.span.file.is_standard() && e.span.file != crate::diagnostics::FileId::NONE {
+                    let key = |s: Span| (s.file, s.start);
+                    if found.is_none_or(|s| key(e.span) < key(s)) {
+                        found = Some(e.span);
+                    }
+                } else if !reaching[i] {
+                    widened.push(i);
+                }
+            });
+        }
+        if let Some(span) = found {
+            return span;
+        }
+        if widened.is_empty() {
+            return Span::NONE;
+        }
+        for i in widened {
+            reaching[i] = true;
+        }
+    }
+}
+
 /// The sentence one cause of a missing key refuses its keys with.
 type Refusal<'a> = &'a dyn Fn(&[String]) -> Diagnostic;
 
@@ -560,8 +612,12 @@ pub fn refusals(
     let causes: [(Vec<String>, Refusal<'_>); 5] = [
         (networking, &|keys| no_networking(keys, Span::NONE)),
         (cryptography, &|keys| no_cryptography(keys, Span::NONE)),
-        (unsupplied, &|keys| no_supplier(keys, Span::NONE)),
-        (document, &|keys| no_document(keys, Span::NONE)),
+        (unsupplied, &|keys| {
+            no_supplier(keys, call_site(program, keys))
+        }),
+        (document, &|keys| {
+            no_document(keys, call_site(program, keys))
+        }),
         (rest, no_body),
     ];
     let mut diagnostics = Diagnostics::new();
