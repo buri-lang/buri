@@ -1,5 +1,6 @@
 from "core/testing/assert" import * as assert;
 from "core/testing/check" import * as check;
+from "//lib/testing" import { isPositive };
 
 fn isZero(n: Int): () {
     assert.equal(n, 0);
@@ -33,4 +34,9 @@ test "a property fails" {
 test "an abort after a passing assertion" {
     assert.equal(1, 1);
     assert.equal(1 / 0, 0);
+}
+
+test "an assertion in another module fails" {
+    isPositive(1);
+    isPositive(0);
 }

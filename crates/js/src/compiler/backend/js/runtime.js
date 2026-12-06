@@ -11654,8 +11654,9 @@ function $host_testing_spawnCalls(h) {
 // A failure ends that test and no other, the way `crash` ends a program.
 
 // Where the assertion running now was written, as the number
-// `middle::monomorphize::assertion_site` makes: the compiler calls `$test_at`
-// in front of each one, and a failure carries it.
+// `middle::monomorphize::assertion_site` makes: an assertion called from
+// outside the standard library starts with `$test_at`, and a failure carries
+// it.
 let $site;
 
 function $test_at(site) {

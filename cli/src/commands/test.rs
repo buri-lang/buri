@@ -96,8 +96,8 @@ struct Case {
     /// `None` until [`locate`] places it, and for a verdict served from the
     /// cache, which only ever passed.
     location: Option<String>,
-    /// Where the assertion that failed was written, `<module>:<token>`, as the
-    /// runtime reported it. [`locate`] prefers it to the test's own line.
+    /// Where the assertion that failed was written, as the runtime reported
+    /// it ([`site_location`]). [`locate`] prefers it to the test's own line.
     site: Option<String>,
     verdict: Verdict,
     /// How long the test took, in nanoseconds, as the runner timed it inside

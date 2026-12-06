@@ -1,5 +1,6 @@
 library {
     test {
         sources: ["test/site.buri"]
+        dependencies: ["//lib/testing"]
     }
 }

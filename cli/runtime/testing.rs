@@ -4286,9 +4286,9 @@ pub unsafe extern "C" fn buri_rt_test_fail_expected(
 /// once one is marked: a site is never negative.
 static SITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// `test.at(site)`: `middle::monomorphize` calls it in front of every
-/// assertion written outside the standard library, so a failure can say where
-/// the assertion is.
+/// `test.at(site)`: an assertion called from outside the standard library
+/// starts with it (`middle::monomorphize`'s `Key::Sited`), so a failure can
+/// say where the call is.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_test_at(site: i64) {
     SITE.store(site as u64 | 1 << 63, std::sync::atomic::Ordering::Relaxed);

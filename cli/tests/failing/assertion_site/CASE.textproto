@@ -1,6 +1,13 @@
 doc: "a failed assertion points at the assertion that failed, and an abort at its test"
 
 run {
+  args: ["test", "//lib/site", "--force"]
+  exit: 1
+  golden: "fail.txt"
+  stream: OUT
+}
+
+run {
   args: ["test", "//lib/site", "--force", "--output=js"]
   exit: 1
   golden: "fail.txt"

@@ -1,0 +1,5 @@
+from "core/testing/assert" import * as assert;
+
+export fn isPositive(n: Int): () {
+    assert.isTrue(n > 0)
+}
