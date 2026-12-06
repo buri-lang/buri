@@ -60,7 +60,19 @@ pub fn hover(
     // what a function is, and the type of the name is the least interesting
     // thing about it.
     if let Some(found) = symbols::at(analyzed, path, text, offset) {
-        let (signature, mut docs) = symbols::describe(analyzed, &found.symbol);
+        let (mut signature, mut docs) = symbols::describe(analyzed, &found.symbol);
+        if let symbols::Symbol::Type(con) = found.symbol {
+            let from = analyzed
+                .analysis
+                .loaded
+                .modules
+                .iter()
+                .find(|m| m.file == file)
+                .map(|m| m.id);
+            if let Some(shape) = symbols::struct_shape(analyzed, con, from) {
+                signature = shape;
+            }
+        }
         // A generated declaration's prose is written in the input, not in the
         // text the generator printed — so the signature comes from the module
         // and the sentences come from the schema the reader would go and edit.

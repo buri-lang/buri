@@ -7,7 +7,7 @@
 {"id":7,"jsonrpc":"2.0","result":{"range":{"end":{"character":17,"line":9},"start":{"character":10,"line":9}},"uri":"file://<scratch>/lib/counter/counter.buri"}}
 {"id":8,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nfrom \"//lib/counter/lib.buri\"\n```"},"range":{"end":{"character":20,"line":1},"start":{"character":5,"line":1}}}}
 {"id":9,"jsonrpc":"2.0","result":{"range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}},"uri":"file://<scratch>/lib/counter/lib.buri"}}
-{"id":10,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nstruct Tally\n```\n\nA running count of things that happened."},"range":{"end":{"character":30,"line":9},"start":{"character":25,"line":9}}}}
+{"id":10,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nstruct Tally {\n    total: I64,\n}\n```\n\nA running count of things that happened."},"range":{"end":{"character":30,"line":9},"start":{"character":25,"line":9}}}}
 {"id":11,"jsonrpc":"2.0","result":{"range":{"end":{"character":19,"line":1},"start":{"character":14,"line":1}},"uri":"file://<scratch>/lib/counter/counter.buri"}}
 {"id":12,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nI64\n```"},"range":{"end":{"character":36,"line":9},"start":{"character":33,"line":9}}}}
 {"id":13,"jsonrpc":"2.0","result":null}

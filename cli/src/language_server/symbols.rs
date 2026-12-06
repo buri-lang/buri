@@ -559,6 +559,59 @@ pub fn describe(analyzed: &Analyzed, symbol: &Symbol) -> (String, Vec<String>) {
     }
 }
 
+/// A struct as a hover shows it: its fields, or its tuple's types. Read from
+/// another module, only the exported ones; a hidden tuple position is `_`.
+pub fn struct_shape(analyzed: &Analyzed, con: TyConId, from: Option<ModuleId>) -> Option<String> {
+    let info = analyzed.analysis.checked.tables.tycon(con);
+    let Some((t, Item::Struct(d))) = declaration_syntax(analyzed, info.module, info.span) else {
+        return None;
+    };
+    let own = from == Some(info.module);
+    let head = format!(
+        "struct {}{}",
+        t.name(d.name),
+        formatting::generics(t, t.list(d.generics))
+    );
+    Some(match &d.body {
+        tree::StructBody::Record(fields) => {
+            let shown: Vec<String> = t
+                .list(*fields)
+                .iter()
+                .filter(|f| f.exported || own)
+                .map(|f| {
+                    format!(
+                        "    {}: {},\n",
+                        t.name(f.name),
+                        formatting::type_text(t, f.ty)
+                    )
+                })
+                .collect();
+            if shown.is_empty() {
+                head
+            } else {
+                format!("{head} {{\n{}}}", shown.concat())
+            }
+        }
+        tree::StructBody::Tuple(fields) => {
+            let fields = t.list(*fields);
+            if fields.iter().all(|f| !(f.exported || own)) {
+                return Some(head);
+            }
+            let shown: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    if f.exported || own {
+                        formatting::type_text(t, f.ty)
+                    } else {
+                        "_".to_string()
+                    }
+                })
+                .collect();
+            format!("{head}({})", shown.join(", "))
+        }
+    })
+}
+
 /// The type a `let` wrote for the one name it binds at `name`. A local's span
 /// is only its name, so the annotation beside it is the syntax's to give.
 fn let_annotation(analyzed: &Analyzed, name: Span) -> Option<String> {
