@@ -745,11 +745,6 @@ impl Tree {
             .unwrap_or("")
     }
 
-    /// The whole text the spans index.
-    pub fn source(&self) -> &SourceText {
-        &self.src
-    }
-
     pub fn span_of(&self, at: Location) -> Span {
         Span {
             file: self.file,

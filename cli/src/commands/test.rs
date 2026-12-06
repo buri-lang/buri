@@ -2890,11 +2890,11 @@ impl Front {
             .iter()
             .map(|m| m.path.clone())
             .collect();
-        let sources = analysis
+        let trees = analysis
             .loaded
             .modules
             .iter()
-            .map(|m| m.ast.tree.source().clone())
+            .map(|m| &m.ast.tree)
             .collect();
         let (extracted, roots) = match self {
             Front::Own(analysis) => (
@@ -2914,7 +2914,7 @@ impl Front {
             roots,
             erase,
             narrow,
-            sources,
+            trees,
         )
     }
 
@@ -6133,13 +6133,15 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
 }
 
 /// An assertion's site, the number `middle::monomorphize::assertion_site`
-/// makes, as `<file>:<line>:<col>` in the file as it is now. The token is the
-/// one the call starts at, which a comment or whitespace edit since the build
-/// does not move. A short site is in `test_file`, the failing test's; a long
-/// one is in the one loaded file with its module tag, or nowhere.
+/// makes, as `<file>:<line>:<col>` in the file as it is now. The site names
+/// the call's node in the file's syntax tree, which a comment or whitespace
+/// edit since the build does not move. A short site is in `test_file`, the
+/// failing test's; a long one is in the one loaded file with its module tag,
+/// or nowhere.
 fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Option<String> {
+    use crate::parsing::flat::{ExprId, Kind};
     let site: u64 = site.parse().ok()?;
-    let (tag, token) = (site >> 32, (site & u64::from(u32::MAX)) as usize);
+    let (tag, node) = (site >> 32, ExprId(site as u32));
     let f = if tag == 0 {
         session.map.get(test_file?)
     } else {
@@ -6149,9 +6151,11 @@ fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Op
             .filter(|(_, f)| monomorphize::module_tag(&format!("//{}", f.name)) == tag);
         tagged.next().filter(|_| tagged.next().is_none())?.1
     };
-    let lexed = crate::parsing::lexer::lex(&f.text, FileId::NONE);
-    let start = (token < lexed.tokens.len()).then(|| lexed.tokens.loc(token).start)?;
-    let (line, col) = f.line_col(start);
+    let tree = crate::parsing::parser::parse(&f.text, FileId::NONE)
+        .module
+        .tree;
+    let call = node.index() < tree.nodes().len() && tree.kind(node) == Kind::Call;
+    let (line, col) = f.line_col(call.then(|| tree.span(node).start)?);
     Some(format!("{}:{line}:{col}", f.name))
 }
 

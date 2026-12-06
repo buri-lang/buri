@@ -30,10 +30,9 @@ use crate::compiler::semantics::resolve::{
 };
 use crate::compiler::semantics::typed::{self, ExprKind, PatKind};
 use crate::compiler::semantics::types::*;
-use crate::diagnostics::{
-    invariant_with, Diagnostic, Diagnostics, Invariant as _, SourceText, Span,
-};
+use crate::diagnostics::{invariant_with, Diagnostic, Diagnostics, Invariant as _, Span};
 use crate::hash::Map as HashMap;
+use buri_syntax::parsing::flat;
 
 mod erase;
 mod hand_written;
@@ -735,7 +734,7 @@ pub struct Monomorphizer<'a> {
     /// code whose reads and writes back `upsert.rs` rewrites.
     upsert_here: bool,
     /// The module of the body being built when it is outside the standard
-    /// library: where an assertion it calls was written ([`Monomorphizer::sited`]).
+    /// library: where an assertion it calls was written ([`Monomorphizer::site_of`]).
     site_module: Option<usize>,
     /// Whether the body being built is a `test`'s own, whose sites are
     /// [`assertion_site`]'s short form.
@@ -743,12 +742,12 @@ pub struct Monomorphizer<'a> {
     /// By module index, whether a call into the module asserts: it is
     /// `core/testing/assert` or `core/testing/check`.
     asserting: Vec<bool>,
-    /// Each module's text by index, for naming an assertion's site. Empty
-    /// for a program that is not a test's, which marks no sites.
-    sources: Vec<SourceText>,
-    /// Where each token of a module starts, lexed the first time one of its
-    /// assertions is marked.
-    token_starts: HashMap<usize, Vec<u32>>,
+    /// Each module's syntax tree by index, for naming an assertion's site.
+    /// Empty for a program that is not a test's, which marks no sites.
+    trees: Vec<&'a flat::Tree>,
+    /// A module's calls by span, each with its node in the module's tree:
+    /// listed the first time one of its assertions is marked.
+    calls: HashMap<usize, Vec<(u32, u32, u32)>>,
 }
 
 /// An assertion's site written outside a `test`'s own body, as one `I64`:
@@ -806,9 +805,9 @@ pub fn run_erasing(
 /// [`run_erasing`], building from `extracted` rather than `checked`'s own:
 /// one program's restyled bodies in a compilation several share.
 ///
-/// `sources` is each module's text, by the index `module_paths` gives it. A
-/// test program passes them so that each assertion names the token it was
-/// written at; any other program passes none.
+/// `trees` is each module's syntax tree, by the index `module_paths` gives
+/// it. A test program passes them so that each assertion names the call it
+/// was written as; any other program passes none.
 #[allow(clippy::too_many_arguments)]
 pub fn run_extracted(
     checked: &Checked,
@@ -818,7 +817,7 @@ pub fn run_extracted(
     roots: Roots<'_>,
     erase: bool,
     narrow: bool,
-    sources: Vec<SourceText>,
+    trees: Vec<&flat::Tree>,
 ) -> Program {
     run_on(
         checked,
@@ -828,7 +827,7 @@ pub fn run_extracted(
         roots,
         erase,
         narrow,
-        sources,
+        trees,
     )
 }
 
@@ -841,7 +840,7 @@ fn run_on(
     roots: Roots<'_>,
     erase: bool,
     narrow: bool,
-    sources: Vec<SourceText>,
+    trees: Vec<&flat::Tree>,
 ) -> Program {
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
@@ -892,8 +891,8 @@ fn run_on(
         upsert_here: false,
         site_module: None,
         site_in_test: false,
-        sources,
-        token_starts: HashMap::default(),
+        trees,
+        calls: HashMap::default(),
     };
 
     let mut export = None;
@@ -1755,21 +1754,33 @@ impl Monomorphizer<'_> {
         {
             return None;
         }
-        let text = self.sources.get(here)?;
-        let starts = self.token_starts.entry(here).or_insert_with(|| {
-            let lexed = buri_syntax::parsing::lexer::lex(text, crate::diagnostics::FileId::NONE);
-            (0..lexed.tokens.len())
-                .map(|i| lexed.tokens.loc(i).start)
-                .collect()
+        let tree = self.trees.get(here)?;
+        let calls = self.calls.entry(here).or_insert_with(|| {
+            let mut calls: Vec<(u32, u32, u32)> = (0..tree.nodes().len() as u32)
+                .filter(|&i| tree.kind(flat::ExprId(i)) == flat::Kind::Call)
+                .map(|i| {
+                    (
+                        tree.span(flat::ExprId(i)).start,
+                        tree.span(flat::ExprId(i)).end,
+                        i,
+                    )
+                })
+                .collect();
+            calls.sort_unstable();
+            calls
         });
-        // The token the call starts at, which a comment or a blank line above
-        // it does not move: a build kept across such an edit still names it.
-        let token = starts.partition_point(|&start| start < span.start);
+        // The call's node in the tree, which a comment or a blank line does
+        // not move: a build kept across such an edit still names it.
+        let at = calls.partition_point(|&(start, end, _)| (start, end) < (span.start, span.end));
+        let token = match calls.get(at) {
+            Some(&(start, end, node)) if (start, end) == (span.start, span.end) => node,
+            _ => return None,
+        };
         if self.site_in_test {
-            return Some(token as u64);
+            return Some(u64::from(token));
         }
         let path = self.module_paths.get(here)?;
-        Some(assertion_site(path, token as u32))
+        Some(assertion_site(path, token))
     }
 
     /// A site as the trailing argument of a [`Key::Sited`] call.
