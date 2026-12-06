@@ -1,7 +1,13 @@
-doc: "a cell whose value is a list holds the list, at three element widths, and through a write"
+doc: "a signal whose value is a list holds the list, at three element widths, and through a write, natively and on JavaScript"
 
 run {
   args: ["test", "//lib/store", "--force"]
+  exit: 0
+  golden: "pass.txt"
+}
+
+run {
+  args: ["test", "//lib/store", "--output=js", "--force"]
   exit: 0
   golden: "pass.txt"
 }
@@ -14,6 +20,12 @@ edit {
 
 run {
   args: ["test", "//lib/store", "--force"]
+  exit: 1
+  golden: "changed.txt"
+}
+
+run {
+  args: ["test", "//lib/store", "--output=js", "--force"]
   exit: 1
   golden: "changed.txt"
 }
