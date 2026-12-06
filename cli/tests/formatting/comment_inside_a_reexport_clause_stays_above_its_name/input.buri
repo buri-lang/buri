@@ -1,0 +1,3 @@
+from "//lib/shapes" export { square,
+  // the round one
+  circle };

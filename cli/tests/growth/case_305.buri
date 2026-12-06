@@ -18,7 +18,7 @@ fn g305_add<C: Allocator>(ctx: C, items: [Str], code: Int): [Str] {
 
 fn g305_step<C: Allocator>(ctx: C, acc: (Int, [Str]), i: Int): (Int, [Str]) {
     match (acc) {
-        (n, items) => { (n + 1, g305_add(ctx, items, i * 3 + 4)) },
+        (n, items) => (n + 1, g305_add(ctx, items, i * 3 + 4)),
     }
 }
 

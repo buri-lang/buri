@@ -211,7 +211,7 @@ fn m13<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
             str.format(ctx, "a0 ${b0n} ${b0.length()}")
         },
         .Tango { inner: Entry { parts: [b6, _], name: "e5", held: (b7, b8) }, .. } if b8.length()
-            == 4 => { str.format(ctx, "a1 ${b6} ${b7} ${b8}") },
+            == 4 => str.format(ctx, "a1 ${b6} ${b7} ${b8}"),
         _ => "a2",
     };
     str.format(ctx, "<${answer}>")

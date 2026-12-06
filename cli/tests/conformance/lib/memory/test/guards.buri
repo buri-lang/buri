@@ -131,7 +131,7 @@ test "a guard with a let of its own leaves the list its arm grows alive" {
         .Some(next) if {
             let alias = held;
             !alias.contains(next)
-        } => { held.push(ctx, next) },
+        } => held.push(ctx, next),
         _ => held,
     };
     assert.equal(grown, ["ab", "cd"]);

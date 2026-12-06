@@ -3000,9 +3000,7 @@ fn jsonRead<C: Allocator>(
         },
         .Named(e) => {
             match (e.kind) {
-                .Enum => {
-                    callName(str.format(ctx, "decode${e.buri}Json"), [doc, path])
-                },
+                .Enum => callName(str.format(ctx, "decode${e.buri}Json"), [doc, path]),
                 .Message => {
                     callName(str.format(ctx, "decode${e.buri}JsonAt"), [c, doc, path])
                 },

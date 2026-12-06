@@ -1877,19 +1877,19 @@ impl<'t> Build<'t> {
             // the repository, because that order says something — what every
             // module may assume, and then what this one is — but a blank line
             // between the two says it a second time, in whitespace.
-            // An import prints no comment of its own, so what was written
-            // inside its clause comes with it, above it. One that did not
-            // parse is printed as written, comments and all, so its inside is
-            // left to `verbatim`.
+            // A comment among the names of its clause stays there; what else
+            // was written inside the import, which nothing printed, comes
+            // with it, above it. One that did not parse is printed as written,
+            // comments and all, so its inside is left to `verbatim`.
             let at = item.span();
             let inside = if self.broken.contains(&at) {
                 at.start
             } else {
                 at.end.saturating_sub(1)
             };
+            let d = self.item(item);
             let t = self.import_trivia(at.start, inside, first);
             parts.push(t);
-            let d = self.item(item);
             parts.push(d);
             // An import's own aside travels with it, the same way the comment
             // above it does — and the run is sorted, so it has to.
@@ -2169,7 +2169,52 @@ impl<'t> Build<'t> {
     /// was written in by hand: a brace on the head line, the names filled
     /// across as many lines as they need, and a trailing comma so that adding
     /// a name is a one-line diff.
+    ///
+    /// A comment among the names stays above or beside the name it was
+    /// written by, and puts each name on a line of its own, the way it does
+    /// in every other list. The names are still sorted, and each carries its
+    /// comments with it.
     fn name_list(&mut self, head: &str, specs: &[ImportSpec]) -> Doc<'t> {
+        let span = |_: &Tree, s: &ImportSpec| (s.span.start, s.span.end);
+        if let Some((lo, hi)) = self.commented(specs, span) {
+            let t = self.tree();
+            let mut l = self.list_of(specs, span, lo, hi, |_, s| {
+                text(spec_list(t, std::slice::from_ref(s)).concat())
+            });
+            let mut order: Vec<usize> = (0..specs.len()).collect();
+            let keys = specs
+                .iter()
+                .map(|s| spec_list(t, std::slice::from_ref(s)).concat())
+                .collect::<Vec<_>>();
+            order.sort_by(|&a, &b| {
+                let (a, b) = (&keys[a], &keys[b]);
+                a.to_lowercase()
+                    .cmp(&b.to_lowercase())
+                    .then_with(|| a.cmp(b))
+            });
+            let mut pairs: Vec<Option<(Doc<'t>, Doc<'t>)>> = l
+                .items
+                .drain(..)
+                .zip(l.besides.drain(..))
+                .map(Some)
+                .collect();
+            for i in order {
+                if let Some((item, beside)) = pairs.get_mut(i).and_then(Option::take) {
+                    l.items.push(item);
+                    l.besides.push(beside);
+                }
+            }
+            return cat(vec![
+                listed_between(
+                    text(format!("{head} {{")),
+                    l,
+                    text("}"),
+                    Doc::Line,
+                    trailing_comma(),
+                ),
+                text(";"),
+            ]);
+        }
         let names = spec_list(self.tree(), specs);
         if names.is_empty() {
             return text(format!("{head} {{}};"));
@@ -3199,6 +3244,23 @@ impl<'t> Build<'t> {
         group(cat(v))
     }
 
+    /// The one expression of a block `e` that holds nothing else: no
+    /// statement and no comment, and a closing `}` that was written.
+    fn lone_tail(&self, e: ExprId) -> Option<ExprId> {
+        let t = self.tree();
+        let ExprView::Block { block, .. } = t.expr(e) else {
+            return None;
+        };
+        let b = t.block(block);
+        if b.stmts_len != 0
+            || b.broken
+            || self.tv.any_in(b.span.start, b.span.end.saturating_sub(1))
+        {
+            return None;
+        }
+        t.opt(b.tail)
+    }
+
     fn match_expr(&mut self, scrutinee: ExprId, arms: &[ArmData], span: Span) -> Doc<'t> {
         let s = self.expr(scrutinee);
         let head = group(cat(vec![
@@ -3235,46 +3297,24 @@ impl<'t> Build<'t> {
                 h.push(text(" if "));
                 h.push(d);
             }
-            // Braces, unless the body fits beside the arrow — the same rule
-            // a lambda body gets, and for the same reason. An arm body is an
-            // expression, so the braced form is a block expression, which is
-            // what the arm would have held anyway.
-            //
-            // The head belongs **inside** every candidate and never in front
-            // of them. A guard is a group, a group is measured against what
-            // the printer already has stacked behind it, and `fits`'s
-            // `Doc::Alt` arm reads an `Alt` behind it as its *first*
-            // candidate. A head in front is therefore measured against a body
-            // that is about to be rejected, and breaks to make room the chosen
-            // candidate does not need — while the second run, whose body is a
-            // `Kind::Block` and whose arm has no `Alt` at all, measures the
-            // head against `" => {"` and does not break it. Inside the
-            // candidates both runs ask the head the same question, which is
-            // what makes the output a fixed point.
-            //
-            // The braces are [`block_doc`]'s and not this function's, for the
-            // other half of the same reason. Braces written here as a `{`, a
-            // `HardLine` and a `}` are braces that can only break — and the
-            // next read of the file finds a `Kind::Block` body, takes the
-            // branch above, and prints it through `block_doc`, which *can* be
-            // flat. A head long enough to rule out the first candidate on its
-            // own, with a body that would fit beside the arrow, therefore came
-            // out broken once and flat the second time, forever: a wrapped
-            // guard over `""` printed `=> {` / `""` / `}` and then
-            // `=> { "" }`. One document for both runs is the whole of the fix.
+            // The body sits bare beside the arrow when it fits on the line the
+            // head ends on, and braced on lines of its own when it doesn't. A
+            // block holding one expression and nothing else prints as that
+            // expression, so both spellings come out alike.
             let head = cat(h);
-            let body = self.expr(ExprId(a.body));
-            let arm = if self.tree().kind(ExprId(a.body)) == Kind::Block {
-                cat(vec![pattern, head, text(" => "), body])
+            let lone = self.lone_tail(ExprId(a.body));
+            let body = self.expr(lone.unwrap_or(ExprId(a.body)));
+            let body = if lone.is_none() && self.tree().kind(ExprId(a.body)) == Kind::Block {
+                body
             } else {
-                cat(vec![
-                    pattern,
-                    alt(
-                        cat(vec![head.clone(), text(" => "), body.clone()]),
-                        cat(vec![head, text(" => "), block_doc(body)]),
-                    ),
-                ])
+                group(cat(vec![
+                    if_break(text("{"), Doc::Nil),
+                    nest(cat(vec![Doc::SoftLine, body])),
+                    Doc::SoftLine,
+                    if_break(text("}"), Doc::Nil),
+                ]))
             };
+            let arm = cat(vec![pattern, head, text(" => "), body]);
             // After the comma: the comma belongs to the list and the comment
             // to the line, and a comment before it would be read as ending the
             // arm the next time the file is laid out.

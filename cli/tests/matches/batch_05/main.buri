@@ -167,7 +167,7 @@ fn m9<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
     match (v) {
         Point { held: ("", "e5", b0), held2: .Oscar([_, ..]) | .India("a1" | "a1"), size: 5 } if b0
             <= 0
-            && b0 >= 0 => { "a0" },
+            && b0 >= 0 => "a0",
         Point { held: ("", "", 1), held2: b1, size: _ } => {
             let b1n = match (b1) {
                 .Oscar(b2) => "i0",

@@ -191,9 +191,7 @@ export fn cookies<C: Allocator>(ctx: C, request: Request): [(Str, Str)] {
 fn crumb(one: Str): Option<(Str, Str)> {
     match (one.trim().splitOnce("=")) {
         .None => .None,
-        .Some((name, value)) => {
-            if (name == "") { .None } else { .Some((name, value)) }
-        },
+        .Some((name, value)) => if (name == "") { .None } else { .Some((name, value)) },
     }
 }
 

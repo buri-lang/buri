@@ -36,9 +36,7 @@ fn g097_run<C: Allocator>(ctx: C, acc: G097Box, base: Int, count: Int): G097Box 
             ctx,
             fn(c, acc: G097Box, i) => {
                 match (acc) {
-                    .Full(n, items) => {
-                        G097Box.Full(n + 1, items.push(c, i * 7 + 9))
-                    },
+                    .Full(n, items) => G097Box.Full(n + 1, items.push(c, i * 7 + 9)),
                     .Empty => G097Box.Empty,
                 }
             },

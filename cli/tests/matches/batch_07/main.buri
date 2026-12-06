@@ -137,7 +137,7 @@ fn s6<C: Allocator + Stdout>(ctx: C, v: Signal, limit: Int): () {
     let _ = match (v) {
         .Romeo { head: .Err(13 | 3), inner: b0 } => say(ctx, "s6 a0"),
         .Romeo { head: b1, inner: .Sierra([], b2, Point { label: b3 }) } if b3.length()
-            == 3 => { say(ctx, "s6 a1") },
+            == 3 => say(ctx, "s6 a1"),
         .November(b4 @ .Some("b2")) => say(ctx, "s6 a2"),
         .Romeo { head: .Err(13 | 8), inner: .Echo } => say(ctx, "s6 a3"),
         b5 => say(ctx, "s6 a4"),

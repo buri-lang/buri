@@ -9,7 +9,7 @@ export fn describe(n: Int, tag: Tag): Str {
             .trimmed
             .lowercased
             .stem
-            .present => { "hit" },
+            .present => "hit",
         m => "other",
     }
 }

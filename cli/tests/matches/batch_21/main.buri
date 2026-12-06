@@ -97,7 +97,7 @@ fn s2<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
     let _ = match (held.1) {
         Entry { held: .None, parts: b0, .. } => say(ctx, "s2 a0"),
         Entry { held: .None | .Some(true), parts: [1, ..] | [8, 3 | 3, ..], body: .Err(b1) } if b1
-            <= 0 => { say(ctx, "s2 a1") },
+            <= 0 => say(ctx, "s2 a1"),
         Entry { held: b8, parts: b9 @ [], body: _ } => say(ctx, "s2 a2"),
         Entry { parts: [_, ..b10], .. } => {
             say(ctx, str.format(ctx, "s2 a3 ${b10.length()}"))
@@ -169,7 +169,7 @@ fn m8<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
     let answer = match (make(v, limit)) {
         .Some((b0, 2)) => "a0",
         .Some((Entry { parts: _, .. } | Entry { held: _, parts: _, body: _, .. }, b1)) if b1
-            < 3 => { str.format(ctx, "a1 ${b1}") },
+            < 3 => str.format(ctx, "a1 ${b1}"),
         .Some(_) => "a2",
         .None => "a3",
     };

@@ -1062,7 +1062,7 @@ test "a guard ending in a method call or a field, inside another arm's block" {
             .None => 0,
             .Some(inner) => {
                 let (a, b) = match (inner) {
-                    .Circle(_) if limit.isSome() => { (1, 2) },
+                    .Circle(_) if limit.isSome() => (1, 2),
                     .Square(n) if n >= at.x => (3, 4),
                     _ => (0, 0),
                 };

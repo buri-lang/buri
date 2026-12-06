@@ -1,5 +1,7 @@
-// what is left of the clause
-from "core/list" export { fold };
+from "core/list" export {
+    fold,
+    // what is left of the clause
+};
 
 // about g
 export fn g(): Int {

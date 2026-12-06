@@ -45,7 +45,8 @@ A type reads the same at one member as at ten, and adding a member is a one-line
 diff. An empty body stays shut (`struct S {}`, `enum E {}`), and a tuple struct
 like `struct Meters(F64);` stays as written.
 
-Struct literals and match arms break on width like everything else.
+Struct literals and match arms break on width like everything else. An arm whose
+body is one expression drops its braces when that expression fits beside the `=>`.
 
 ## A comment beside the code
 

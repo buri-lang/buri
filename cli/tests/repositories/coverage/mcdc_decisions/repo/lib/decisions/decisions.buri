@@ -43,7 +43,7 @@ export fn guardedByMatch(n: Int, flag: Bool): Str {
         0 if match (flag) {
             true => true,
             false => false,
-        } => { "zero" },
+        } => "zero",
         _ => "other",
     }
 }

@@ -215,11 +215,11 @@ fn s10<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
                 Point { body: (0, "ab3"), text: b9, parts: [2, ..] } if b9.startsWith(
                     "c",
                 )
-                    || b9.startsWith("c") => { str.format(ctx, "i2 ${b9}") },
+                    || b9.startsWith("c") => str.format(ctx, "i2 ${b9}"),
                 Point { body: b10, text: "a1" | "b2", parts: [b11, ..b12] } if b11
-                    == limit => { str.format(ctx, "i3 ${b12.length()}") },
+                    == limit => str.format(ctx, "i3 ${b12.length()}"),
                 Point { body: (b13, "ab3"), text: _, parts: [2, ..b14] } if b13
-                    == 1 => { str.format(ctx, "i4 ${b13} ${b14.length()}") },
+                    == 1 => str.format(ctx, "i4 ${b13} ${b14.length()}"),
                 Point { body: _, parts: [2, ..], .. } => "i5",
                 b15 => "i6",
             };

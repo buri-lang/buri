@@ -270,7 +270,7 @@ fn m15<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
                 .Mike(0, ("b2", 2, _), b15) => "i0",
                 .Mike(1 | 0, ("b2", 2, 3) | ("", _, 3), .Delta(5, .Ok(b16))) if b16
                     != -3
-                    && b16 != -1 => { str.format(ctx, "i1 ${b16}") },
+                    && b16 != -1 => str.format(ctx, "i1 ${b16}"),
                 .Mike(0, (_, _, b17), b18) if b17 == 3 => str.format(ctx, "i2 ${b17}"),
                 .Mike(0, (_, b19, 3 | 8), b20) => str.format(ctx, "i3 ${b19}"),
                 b23 => "i4",

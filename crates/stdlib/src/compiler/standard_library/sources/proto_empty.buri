@@ -108,7 +108,7 @@ export fn decodeEmptyJsonAt<C: Allocator>(
     path: Str,
 ): Result<Empty, ProtoError> {
     match (doc) {
-        .Object(_entries) => { .Ok(Empty {}) },
+        .Object(_entries) => .Ok(Empty {}),
         _ => .Err(.BadJson { path: path, wanted: "an object" }),
     }
 }

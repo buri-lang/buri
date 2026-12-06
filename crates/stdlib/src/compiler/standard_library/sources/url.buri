@@ -491,9 +491,7 @@ fn valueOf(query: Str, name: Str): Option<Str> {
         .Some((key, value)) => {
             if (key == name) { .Some(value) } else { afterFirst(split.1, name) }
         },
-        .None => {
-            if (split.0 == name) { .Some("") } else { afterFirst(split.1, name) }
-        },
+        .None => if (split.0 == name) { .Some("") } else { afterFirst(split.1, name) },
     }
 }
 
