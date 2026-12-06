@@ -12,5 +12,5 @@
 {"id":12,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nI64\n```"},"range":{"end":{"character":36,"line":9},"start":{"character":33,"line":9}}}}
 {"id":13,"jsonrpc":"2.0","result":null}
 {"id":14,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\ntally: Tally\n```"},"range":{"end":{"character":30,"line":5},"start":{"character":25,"line":5}}}}
-{"id":15,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nexport total: I64\n```\n\nHow many, so far."},"range":{"end":{"character":29,"line":4},"start":{"character":24,"line":4}}}}
+{"id":15,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\ntotal: I64\n```\n\nHow many, so far."},"range":{"end":{"character":29,"line":4},"start":{"character":24,"line":4}}}}
 {"id":16,"jsonrpc":"2.0","result":null}

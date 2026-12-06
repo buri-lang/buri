@@ -13,7 +13,7 @@
 {"id":11,"jsonrpc":"2.0","result":{"range":{"end":{"character":13,"line":1},"start":{"character":0,"line":1}},"uri":"file://<scratch>/lib/wire/units.txt"}}
 {"id":12,"jsonrpc":"2.0","result":{"range":{"end":{"character":13,"line":1},"start":{"character":0,"line":1}},"uri":"file://<scratch>/lib/wire/units.txt"}}
 {"id":13,"jsonrpc":"2.0","result":{"range":{"end":{"character":13,"line":1},"start":{"character":0,"line":1}},"uri":"file://<scratch>/lib/wire/units.txt"}}
-{"id":14,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nexport size: Int\n```\n\nThe plate, and how wide it is."},"range":{"end":{"character":10,"line":6},"start":{"character":6,"line":6}}}}
+{"id":14,"jsonrpc":"2.0","result":{"contents":{"kind":"markdown","value":"```buri\nsize: Int\n```\n\nThe plate, and how wide it is."},"range":{"end":{"character":10,"line":6},"start":{"character":6,"line":6}}}}
 {"id":15,"jsonrpc":"2.0","result":{"range":{"end":{"character":13,"line":1},"start":{"character":0,"line":1}},"uri":"file://<scratch>/lib/wire/units.txt"}}
 {"id":16,"jsonrpc":"2.0","result":[]}
 {"id":17,"jsonrpc":"2.0","result":null}

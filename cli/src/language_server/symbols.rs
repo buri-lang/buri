@@ -513,7 +513,13 @@ pub fn describe(analyzed: &Analyzed, symbol: &Symbol) -> (String, Vec<String>) {
                 None => String::new(),
             };
             match field_syntax(analyzed, *con, *variant, *index) {
-                Some((t, d)) => (formatting::field_decl(t, d), t.docs(d.docs)),
+                // Who may read the field is not part of what it is: a hover
+                // shows no `export` on a function either.
+                Some((t, d)) => {
+                    let written = formatting::field_decl(t, d);
+                    let shown = written.strip_prefix("export ").unwrap_or(&written);
+                    (shown.to_string(), t.docs(d.docs))
+                }
                 None => (fallback, Vec::new()),
             }
         }
