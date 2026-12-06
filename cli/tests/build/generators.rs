@@ -630,7 +630,7 @@ fn a_tool_that_stops_partway_through_a_pass_is_reported_in_its_own_words() {
     scratch.write("lib/wire/beta.txt", "beta 0\n");
     let run = scratch.run(&["build", "//cmd/app"]);
     run.exits(1);
-    let want = "error: `//tools/gen` did not answer [tool-failed]\n --> lib/wire/BUILD.buri:4:9\n  |\n4 |         { tool: \"//tools/gen\", inputs: [\"beta.txt\"] },\n  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |\n  = the tool exited with 1\n    division by zero\n";
+    let want = "error: `//tools/gen` did not answer [tool-failed]\n --> lib/wire/BUILD.buri:4:9\n  |\n4 |         { tool: \"//tools/gen\", inputs: [\"beta.txt\"] },\n  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |\n  = the tool exited with 70\n    abort: division by zero\n";
     assert!(
         run.stderr.contains(want),
         "the stopped tool was not reported in its own words:\n{}",

@@ -72,7 +72,7 @@ fn a_suite_with_a_timeout_reports_each_failing_block() {
     scratch
         .run(&["test", "//lib/a"])
         .exits(1)
-        .says("FAIL //lib/a  test/t.buri  \"second\"\n  Maximum call stack size exceeded.")
+        .says("FAIL //lib/a  test/t.buri  \"second\"\n  stack exhausted")
         .says("3 passed, 1 failed, 0 skipped");
 }
 

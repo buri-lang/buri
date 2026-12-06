@@ -281,7 +281,7 @@ fn a_changed_snapshot_draws_its_diff_a_row_at_a_time() {
     recorded(&binary, &dir, ONE, true);
     recorded(&binary, &dir, VARIANT, true);
     let matching = recorded(&binary, &dir, ONE, false);
-    let (changed, stderr) = counted(&binary, &dir, CHANGED, false, 1);
+    let (changed, stderr) = counted(&binary, &dir, CHANGED, false, 70);
     assert!(
         stderr
             .contains("the snapshot \"changed\" changed: see test/__snapshots__/changed.diff.png"),

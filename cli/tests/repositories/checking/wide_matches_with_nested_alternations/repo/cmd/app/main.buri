@@ -57,7 +57,7 @@ fn band(on: Bool, l: Level): Str {
 fn pair(on: Bool, n: Int): Str {
     match ((on, n)) {
         (true, 1) => "first",
-        (true | false, 1) => "second",
+        (false | true, 2) => "second",
         _ => "neither",
     }
 }
@@ -71,7 +71,7 @@ export fn main(host: NodeHost): Result<(), Str> {
         .println(ctx, "${band(true, .V1)} ${band(true, .V3)} ${band(false, .V3)}")
         .ignore();
     let _ = io
-        .println(ctx, "${pair(true, 1)} ${pair(false, 1)} ${pair(true, 2)}")
+        .println(ctx, "${pair(true, 1)} ${pair(false, 2)} ${pair(true, 3)}")
         .ignore();
     .Ok(())
 }
