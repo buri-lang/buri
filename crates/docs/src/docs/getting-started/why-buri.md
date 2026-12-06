@@ -146,6 +146,7 @@ what confines it:
 fn logOnly<C: Stdout>(ctx: C, msg: Str, at: Path): () {
     let _ = io.println(ctx, msg).ignore();
     let _f = fs.readText(ctx, at); // ERROR: `C` does not implement `FileSystemRead`
+    ()
 }
 ```
 
