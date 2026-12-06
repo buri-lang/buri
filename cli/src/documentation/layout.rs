@@ -33,6 +33,8 @@
 //!   * an empty one.
 //!   * a `lint` fence. It shows a finding, and laying it out could fix it:
 //!     `buri format` prints a stranded `///` as a `//` comment.
+//!   * a `fail` fence whose mistake laying it out fixes: `buri format` moves a
+//!     late `//!` to the top.
 //!   * `wrap=expr`, whose layout is the layout of the expression it is bound
 //!     into rather than anything the fence owns.
 
@@ -79,8 +81,22 @@ pub fn verdict(block: &Block) -> Verdict {
     match laid_out(&written, block) {
         None => Verdict::Silent("the formatter cannot read this block whole"),
         Some(text) if text == written => Verdict::Clean,
+        Some(text) if fixes(block, &written, &text) => {
+            Verdict::Silent("a fail fence shows a mistake laying it out would fix")
+        }
         Some(text) => Verdict::Drifted(text),
     }
+}
+
+/// Whether laying a `fail` fence out took a syntax error out of it: a `//!`
+/// below a declaration moves to the top, and the page is about that mistake.
+fn fixes(block: &Block, written: &str, text: &str) -> bool {
+    let errors = |t: &str| {
+        crate::parsing::parser::parse(t, crate::diagnostics::FileId(0))
+            .errors
+            .len()
+    };
+    matches!(block.claim, Claim::Fail { .. }) && errors(text) < errors(written)
 }
 
 /// The fence as the harness compiles it: `# ` off, `## ` down to `# `, and
