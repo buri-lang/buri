@@ -1,0 +1,14 @@
+from "core/buri/ast" import * as ast;
+from "core/str" import * as str;
+from "core/tool" import { Generated, GenerateRequest };
+from "platform/effect" import { Allocator };
+
+export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generated {
+    let n = request.inputs.get(0).map(fn(i) => i.value.trim()).withDefault("0");
+    let source = str.format(ctx, "export let width: Int = ${n};\n");
+    let modules = match (ast.parse(ctx, "", source)) {
+        .Ok(parsed) => [("units", parsed)],
+        .Err(_) => [],
+    };
+    Generated { modules: modules, diagnostics: [], needs: [] }
+}

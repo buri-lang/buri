@@ -1284,9 +1284,7 @@ impl Workspace {
                 .or_else(|| candidates.iter().find(|p| admits(p)))
                 .or(candidates.first())
                 .copied();
-            if let Some(p) = chosen.filter(|p| !out.contains(p)) {
-                out.push(p);
-            }
+            out.extend(chosen);
         }
         out
     }

@@ -1,0 +1,39 @@
+doc: "a native binary built from a generator's output prints what an edited tool writes, and an edit that leaves the output alone keeps the binary cached"
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "before.txt"
+  stream: OUT
+}
+
+edit {
+  file: "tools/gen/tool.buri"
+  replace: "= ${n};"
+  with: "= ${n}0;"
+}
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "after.txt"
+  stream: OUT
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 0
+}
+
+edit {
+  file: "tools/gen/tool.buri"
+  replace: "    Generated {"
+  with: "    // The module is all the build needs.\n    Generated {"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 0
+  golden: "unchanged.txt"
+  stream: ALL
+}

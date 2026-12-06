@@ -1233,7 +1233,7 @@ pub fn reads_hold(root: &Path, record: &str) -> bool {
 /// contribution and its dependencies' folds, so a chain of a hundred libraries
 /// hashes each once rather than once per dependent. The fold names every
 /// member's contribution through its dependencies', exactly as the closure
-/// does. A target in a cycle folds its members flat instead.
+/// does. A cycle never gets here: it stops the build first.
 pub fn library_check_key(
     session: &Session,
     target: TargetId,
@@ -1243,37 +1243,20 @@ pub fn library_check_key(
     let mut k = KeyBuilder::new(Action::Check, flags.mode);
     k.input("library-check", b"");
     k.dependency(&graph_key(session, flags));
-    match closure_fold(session, target, flags, members, &mut Vec::new()) {
-        Some(fold) => k.dependency(&fold),
-        None => {
-            k.input("flat", b"");
-            for &member in session.workspace.shared_closure(target).iter() {
-                crate::build::workspace::count_graph_work(1);
-                let mut one = KeyBuilder::new(Action::Check, flags.mode);
-                contribute(session, member, &mut one);
-                k.dependency(&one.finish());
-            }
-        }
-    }
+    k.dependency(&closure_fold(session, target, flags, members));
     k.finish()
 }
 
-/// A target's contribution and its dependencies' folds, in edge order; `None`
-/// when a dependency leads back to a target `walking` holds.
+/// A target's contribution and its dependencies' folds, in edge order.
 fn closure_fold(
     session: &Session,
     target: TargetId,
     flags: &Flags,
     members: &mut std::collections::HashMap<TargetId, ActionKey>,
-    walking: &mut Vec<TargetId>,
-) -> Option<ActionKey> {
+) -> ActionKey {
     if let Some(known) = members.get(&target) {
-        return Some(known.clone());
+        return known.clone();
     }
-    if walking.contains(&target) {
-        return None;
-    }
-    walking.push(target);
     crate::build::workspace::count_graph_work(1);
     let mut k = KeyBuilder::new(Action::Check, flags.mode);
     k.input("closure", b"");
@@ -1287,17 +1270,11 @@ fn closure_fold(
     deps.sort();
     deps.dedup();
     for dep in deps {
-        let fold = closure_fold(session, dep, flags, members, walking);
-        let Some(fold) = fold else {
-            walking.pop();
-            return None;
-        };
-        k.dependency(&fold);
+        k.dependency(&closure_fold(session, dep, flags, members));
     }
-    walking.pop();
     let fold = k.finish();
     members.insert(target, fold.clone());
-    Some(fold)
+    fold
 }
 
 /// Whether a check recorded under `key` found nothing, and every module no
