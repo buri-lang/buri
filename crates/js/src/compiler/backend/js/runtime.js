@@ -2517,8 +2517,11 @@ function $alloc_charge(h, bytes) {
     $abort(
       "allocation budget exhausted: " +
         n +
-        " bytes requested against a budget of " +
-        c.budget,
+        " bytes requested, " +
+        c.bytes +
+        " of " +
+        c.budget +
+        " already used",
     );
   }
   c.n += 1;

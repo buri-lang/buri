@@ -1,4 +1,4 @@
-// CRASH: allocation budget exhausted: 40 bytes requested against a budget of 64
+// CRASH: allocation budget exhausted: 40 bytes requested, 32 of 64 already used
 //
 // `FixedBuffer(n)` refuses rather than reports, and it has to: `allocate`
 // answers `Region` and not `Result<Region, _>` (`platform/effect`), so there is no

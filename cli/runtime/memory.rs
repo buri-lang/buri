@@ -3803,7 +3803,7 @@ pub extern "C" fn buri_rt_host_allocator_allocate(bytes: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_alloc_budget_check(requested: i64, used: i64, budget: i64) -> i64 {
     if used.saturating_add(requested) > budget {
-        buri_rt_abort_alloc_budget(requested, budget);
+        buri_rt_abort_alloc_budget(requested, used, budget);
     }
     requested
 }
@@ -3877,19 +3877,16 @@ pub extern "C" fn buri_rt_alloc_new_counter(budget: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_alloc_charge(handle: i64, bytes: i64) -> i64 {
     let over = counters(|c| {
-        let Some(entry) = index(handle).and_then(|i| c.get_mut(i)) else {
-            return false;
-        };
+        let entry = index(handle).and_then(|i| c.get_mut(i))?;
         if entry.budget >= 0 && entry.bytes.saturating_add(bytes) > entry.budget {
-            return true;
+            return Some((entry.bytes, entry.budget));
         }
         entry.allocations = entry.allocations.saturating_add(1);
         entry.bytes = entry.bytes.saturating_add(bytes);
-        false
+        None
     });
-    if over {
-        let budget = counters(|c| index(handle).and_then(|i| c.get(i)).map_or(0, |e| e.budget));
-        buri_rt_abort_alloc_budget(bytes, budget);
+    if let Some((used, budget)) = over {
+        buri_rt_abort_alloc_budget(bytes, used, budget);
     }
     bytes
 }

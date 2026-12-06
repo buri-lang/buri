@@ -724,7 +724,7 @@ fn the_unpinned_aborts_say_what_they_mean() {
     let out = run(&["abort-budget"]);
     assert_eq!(
         stderr(&out),
-        "abort: allocation budget exhausted: 4096 bytes requested against a budget of 1024\n"
+        "abort: allocation budget exhausted: 4096 bytes requested, 0 of 1024 already used\n"
     );
     assert_eq!(out.status.code(), Some(70));
 }

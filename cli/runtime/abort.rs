@@ -235,16 +235,21 @@ pub unsafe extern "C" fn buri_rt_abort_assert(kind: *const u8, len: u64) -> ! {
 
 /// A `FixedBuffer(n)` budget exceeded. MEMORY.md §7.2.
 #[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_abort_alloc_budget(requested: i64, budget: i64) -> ! {
+pub extern "C" fn buri_rt_abort_alloc_budget(requested: i64, used: i64, budget: i64) -> ! {
     let (rsign, r) = signed(requested);
+    let (usign, u) = signed(used);
     let (bsign, b) = signed(budget);
     die(&[
         b"allocation budget exhausted: ",
         rsign,
         r.as_bytes(),
-        b" bytes requested against a budget of ",
+        b" bytes requested, ",
+        usign,
+        u.as_bytes(),
+        b" of ",
         bsign,
         b.as_bytes(),
+        b" already used",
     ])
 }
 

@@ -76,7 +76,7 @@ extern void buri_rt_abort_div_zero(void);
 extern void buri_rt_abort_shift(void);
 extern void buri_rt_abort_random_range(void);
 extern void buri_rt_abort_unreachable(void);
-extern void buri_rt_abort_alloc_budget(int64_t requested, int64_t budget);
+extern void buri_rt_abort_alloc_budget(int64_t requested, int64_t used, int64_t budget);
 extern void buri_rt_abort_oom(uint64_t bytes);
 extern int64_t buri_rt_alloc_budget_check(int64_t requested, int64_t used, int64_t budget);
 
