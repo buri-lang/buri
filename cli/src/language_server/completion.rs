@@ -112,6 +112,14 @@ fn in_source(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Vec<V
     let replacing = (from, cursor);
     let uri = convert::uri_of(path);
 
+    // A `.` after a digit is a decimal point, and what follows it is digits.
+    let before = text.get(..from as usize).unwrap_or("");
+    if let Some(number) = before.strip_suffix('.') {
+        if number.ends_with(|c: char| c.is_ascii_digit()) {
+            return Vec::new();
+        }
+    }
+
     // `x.fie` and `.Var` are two questions, and which one this is depends on
     // whether anything precedes the dot.
     if let Some(dot) = dot_before(text, from) {
@@ -196,6 +204,16 @@ fn in_source(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Vec<V
             .filter_map(|(name, sym)| Some((name.to_string(), symbols::symbol_of(sym)?))),
     );
     candidates.extend(namespaces(scope));
+    // A `..spread` is a value: no type, trait or generic is written there.
+    let before = text.get(..from as usize).unwrap_or("").trim_end();
+    if before.ends_with("..") {
+        candidates.retain(|(_, symbol)| {
+            matches!(
+                symbol,
+                Symbol::Function(_) | Symbol::Const(_) | Symbol::Local { .. } | Symbol::Module(_)
+            )
+        });
+    }
     let mut items = rendered(
         analyzed,
         candidates,
