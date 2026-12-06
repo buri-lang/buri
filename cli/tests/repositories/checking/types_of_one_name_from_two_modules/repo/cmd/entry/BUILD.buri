@@ -1,0 +1,4 @@
+binary {
+    dependencies: ["//platform/kit"]
+    outputs: [{ platform: "//platform/kit" }]
+}

@@ -2575,9 +2575,9 @@ impl<'a> Checker<'a> {
                         let platform = platform.map_or("this", Platform::slug);
                         self.templated("entry-host-mismatch", param.span)
                             .bind("entry", name.to_string())
-                            .bind("taken", taken.1)
+                            .bind("taken", format!("`{}`", taken.1))
                             .bind("platform", platform)
-                            .bind("wanted", wanted)
+                            .bind("wanted", format!("`{wanted}`"))
                             .fix(format!(
                                 "take `{wanted}`, imported with `from \"{owner}\" import \
                                  {{ {wanted} }};` — or build this function for {}, and give \
@@ -3575,6 +3575,15 @@ impl<'a> Checker<'a> {
             // type has already been rewritten into it, so `T` names the same
             // parameter in the two halves of one message.
             let shown = |ty: &Ty| quoted_ty(&self.tables, supplied.generics, ty);
+            let apart = |expected: &Ty, found: &Ty| {
+                told_apart(
+                    &self.tables,
+                    None,
+                    (expected, shown(expected)),
+                    (found, shown(found)),
+                    |m| self.module(m).path.clone(),
+                )
+            };
             let (at, expected, found) = match &mismatch {
                 SignatureMismatch::GenericCount { expected, found } => (
                     supplied.name_span,
@@ -3607,16 +3616,17 @@ impl<'a> Checker<'a> {
                     index,
                     expected,
                     found,
-                } => (
-                    supplied
+                } => {
+                    let (expected, found) = apart(expected, found);
+                    let at = supplied
                         .params
                         .get(*index)
-                        .map_or(supplied.name_span, |p| p.span),
-                    shown(expected),
-                    shown(found),
-                ),
+                        .map_or(supplied.name_span, |p| p.span);
+                    (at, expected, found)
+                }
                 SignatureMismatch::Return { expected, found } => {
-                    (supplied.ret_span, shown(expected), shown(found))
+                    let (expected, found) = apart(expected, found);
+                    (supplied.ret_span, expected, found)
                 }
             };
             let name = supplied.name.to_string();

@@ -1,0 +1,38 @@
+error: `main` takes `KitHost` in "//cmd/entry/main.buri", and the //platform/kit platform hands its entry a `KitHost` in "//platform/kit/platform.buri" [entry-host-mismatch]
+ --> cmd/entry/main.buri:3:16
+  |
+3 | export fn main(host: KitHost): Str {
+  |                ^^^^^^^^^^^^^
+  |
+  = fix: take `KitHost`, imported with `from "//platform/kit" import { KitHost };`
+
+    What to do
+    ──────────
+
+    Take the host of the platform the output names:
+
+      from "node" import { NodeHost };
+
+      export fn main(host: NodeHost): Result<(), Str> {
+          .Ok(())
+      }
+
+    A program built for two platforms gives each output an entry of its own, and
+    both delegate to one function that takes ctx:
+
+      binary {
+          outputs: [
+              { platform: "native", variant: "linux-arm64" },
+              {
+                  platform: "node"
+                  entries: [{ name: "main", function: "mainForNode" }]
+              },
+          ]
+      }
+
+    Why
+    ───
+
+    Each platform offers different effects, so each declares its own host type.
+    One entry can't take two.
+

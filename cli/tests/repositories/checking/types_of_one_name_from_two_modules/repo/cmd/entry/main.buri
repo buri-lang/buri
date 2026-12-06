@@ -1,0 +1,5 @@
+export struct KitHost(Int);
+
+export fn main(host: KitHost): Str {
+    "a"
+}

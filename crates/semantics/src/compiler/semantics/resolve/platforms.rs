@@ -296,12 +296,18 @@ impl<'a> Checker<'a> {
                 let host_ty = Ty::con(host, []);
                 if param.ty != host_ty && !param.ty.is_error() {
                     let host_name = self.tables.tycon(host).name.clone();
-                    let taken = self.shown(&param.ty);
+                    let (taken, wanted) = told_apart(
+                        &self.tables,
+                        None,
+                        (&param.ty, format!("`{}`", self.shown(&param.ty))),
+                        (&host_ty, format!("`{host_name}`")),
+                        |m| self.module(m).path.clone(),
+                    );
                     self.templated("entry-host-mismatch", param.span)
                         .bind("entry", name.to_string())
                         .bind("taken", taken)
                         .bind("platform", label.clone())
-                        .bind("wanted", host_name.clone())
+                        .bind("wanted", wanted)
                         .fix(format!(
                             "take `{host_name}`, imported with `from \"{label}\" import \
                              {{ {host_name} }};`"

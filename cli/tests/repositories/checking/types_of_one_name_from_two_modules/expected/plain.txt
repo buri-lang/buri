@@ -1,0 +1,8 @@
+error: expected `Dice` in "//lib/red/dice.buri", found `Dice` in "//lib/blue/dice.buri" [type-mismatch]
+ --> cmd/plain/main.buri:6:28
+  |
+6 |     let rolled: red.Dice = blue.dice();
+  |                            ^^^^^^^^^^^ the annotation is `Dice` in "//lib/red/dice.buri"
+  |
+  = expected: `Dice` in "//lib/red/dice.buri"
+  = actual: `Dice` in "//lib/blue/dice.buri"
