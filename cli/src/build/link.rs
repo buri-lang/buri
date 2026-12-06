@@ -1477,8 +1477,10 @@ fn stage_from(src: &Path, dest: &Path) -> std::io::Result<()> {
 /// Writes `bytes` to a new file renamed over `dest`, rather than into `dest`.
 ///
 /// `dest` may be a hard link to a cache entry ([`stage_from`]), and truncating
-/// it would rewrite that entry in place.
-fn replace_with(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// it would rewrite that entry in place. And a process reading `dest`
+/// meanwhile, such as the engine another `buri run` of the same program
+/// started, reads the old file or the new one, never part of one.
+pub(crate) fn replace_with(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let fresh = beside(dest);
     // The temporary is left only by a failure.
     std::fs::write(&fresh, bytes)

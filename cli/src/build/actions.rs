@@ -8,7 +8,7 @@
 
 use crate::build::buildfile::{Output, OutputPlatform, PlatformRule};
 use crate::build::cache::{hash_bytes, Action, ActionKey, Cache, KeyBuilder};
-use crate::build::link;
+use crate::build::link::{self, replace_with};
 use crate::build::runtime_cross;
 use crate::build::session::Session;
 use crate::build::workspace::{Rule, RuleKind, TargetId};
@@ -157,11 +157,11 @@ fn copy_assets(
                     .package(custom.platform.package)
                     .dir
                     .join(&asset.value);
-                std::fs::copy(source, &destination).map(|_| ())
+                std::fs::read(source).and_then(|bytes| replace_with(&destination, &bytes))
             }
-            None => std::fs::write(
+            None => replace_with(
                 &destination,
-                crate::build::platforms::file(output.platform().bundled(), &asset.value),
+                crate::build::platforms::file(output.platform().bundled(), &asset.value).as_bytes(),
             ),
         };
         if let Err(e) = copied {
@@ -261,7 +261,7 @@ pub fn prepare_output(
             };
             if let [module, stylesheet, chunks @ ..] = held {
                 crate::build::create_parent(&path);
-                if std::fs::write(&path, module).is_ok()
+                if replace_with(&path, module.as_bytes()).is_ok()
                     && write_companions(&path, stylesheet, chunks, &mut diagnostics)
                 {
                     explain_link(crate::build::cache::Status::Cached);
@@ -344,7 +344,7 @@ pub fn finish_output(
         .chain(&compiled.chunks);
     cache.put(&key, &encode_parts(parts.map(String::as_str)));
     crate::build::create_parent(&path);
-    if let Err(e) = std::fs::write(&path, &compiled.module) {
+    if let Err(e) = replace_with(&path, compiled.module.as_bytes()) {
         diagnostics.push(
             Diagnostic::error(Span::NONE, format!("cannot write {}: {e}", path.display()))
                 .with_fix("check the directory exists and is writable"),
@@ -4545,7 +4545,7 @@ fn write_companions(
     let sheet = (!stylesheet.is_empty()).then(|| (stylesheet_path(module), stylesheet.to_string()));
     let companions = sheet.into_iter().chain(chunk_paths(module, chunks));
     for (path, text) in companions {
-        if let Err(e) = std::fs::write(&path, &text) {
+        if let Err(e) = replace_with(&path, text.as_bytes()) {
             diagnostics.push(
                 Diagnostic::error(Span::NONE, format!("cannot write {}: {e}", path.display()))
                     .with_fix("check the directory exists and is writable"),

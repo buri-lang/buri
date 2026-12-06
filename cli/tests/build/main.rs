@@ -123,6 +123,7 @@ mod progress;
 mod rare_paths;
 mod repositories;
 mod reproducible_files;
+mod runs_at_once;
 mod scheduling;
 mod serving;
 mod shared_check;

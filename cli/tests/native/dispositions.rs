@@ -175,7 +175,7 @@ fn children(name: &str, number: i32, expected: &str) {
             continue;
         };
         assert!(run.status.success(), "{name} on {on:?}: {run}");
-        assert_eq!(run.stdout, expected, "{name} on {on:?}");
+        assert_eq!(run.stdout, expected, "{name} on {on:?}: {run}");
     }
 }
 
