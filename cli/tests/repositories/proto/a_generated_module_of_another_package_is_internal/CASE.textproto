@@ -1,0 +1,55 @@
+doc: "a binary importing another package's generated module directly is an internal-import, whether that package's generator ran, stopped or was never asked to run"
+
+run {
+  args: ["build", "//apps/hello"]
+  exit: 1
+  golden: "internal.txt"
+}
+
+edit {
+  file: "libs/inner/msg.proto"
+  replace: "uint64 n = 1;"
+  with: "uint64 n = 1"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "stopped.txt"
+}
+
+run {
+  args: ["lint", "//..."]
+  exit: 1
+  golden: "stopped_lint.txt"
+}
+
+edit {
+  file: "libs/inner/msg.proto"
+  replace: "uint64 n = 1"
+  with: "uint64 n = 1;"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "internal.txt"
+}
+
+run {
+  args: ["run", "//apps/hello"]
+  exit: 1
+  golden: "internal.txt"
+}
+
+run {
+  args: ["test", "//..."]
+  exit: 1
+  golden: "internal_test.txt"
+}
+
+run {
+  args: ["lint", "//..."]
+  exit: 1
+  golden: "internal_lint.txt"
+}

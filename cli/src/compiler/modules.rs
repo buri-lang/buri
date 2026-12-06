@@ -1165,9 +1165,27 @@ impl<'a> Loader<'a> {
         // A `//...` path always resolves inside this repository, so there is no
         // `core/` case to skip past here.
         let resolved = self.resolve(ws, path);
-        let Ok(ModuleLocation::InPackage(loc)) = &*resolved else {
-            // `load_path` reports the resolution failure itself.
-            return true;
+        let loc = match &*resolved {
+            Ok(ModuleLocation::InPackage(loc)) => loc,
+            // A schema in another package, or a module its stopped generator
+            // would have written, is internal to that package whether or not
+            // its generator ran in this build. `load_path` keeps quiet about
+            // the second, so without this the import would go unreported.
+            Err(msg) => {
+                let rest = path.trim_start_matches("//");
+                let schema = rest.ends_with(".proto") && ws.root.join(rest).is_file();
+                let stopped = msg == crate::build::workspace::GENERATED_NOTHING;
+                let owner = ws
+                    .package_of_file(rest)
+                    .filter(|p| Some(*p) != importer_pkg && (schema || stopped));
+                if let Some(owner) = owner {
+                    self.diags.push(internal_import(ws, owner, path, span));
+                    return false;
+                }
+                // `load_path` reports every other resolution failure itself.
+                return true;
+            }
+            Ok(_) => return true,
         };
 
         // An app's code reaches its own app and shared packages, and shared
@@ -1241,14 +1259,8 @@ impl<'a> Loader<'a> {
             // every other internal module does — through `lib.buri`.
             ModuleKind::Internal | ModuleKind::Generated => {
                 if Some(loc.package) != importer_pkg {
-                    let owner = ws.package(loc.package).label();
-                    self.diags.push(
-                        Diagnostic::templated("internal-import", span)
-                            .with_bind("path", path)
-                            .with_bind("library_file", ws.file_in(loc.package, "lib.buri"))
-                            .with_bind("surface", ws.import_path(loc.package, "lib.buri"))
-                            .with_bind("owner", owner.as_str()),
-                    );
+                    self.diags
+                        .push(internal_import(ws, loc.package, path, span));
                     return false;
                 }
                 // Inside the package, every other module may reach it — but a
@@ -1355,6 +1367,21 @@ impl<'a> Loader<'a> {
         }
         true
     }
+}
+
+/// `internal-import`: `path` names a module inside `owner`, which only
+/// `owner`'s own sources may import.
+fn internal_import(
+    ws: &Workspace,
+    owner: crate::build::workspace::PackageId,
+    path: &str,
+    span: Span,
+) -> Diagnostic {
+    Diagnostic::templated("internal-import", span)
+        .with_bind("path", path)
+        .with_bind("library_file", ws.file_in(owner, "lib.buri"))
+        .with_bind("surface", ws.import_path(owner, "lib.buri"))
+        .with_bind("owner", ws.package(owner).label().as_str())
 }
 
 /// The three package-relative names a rule names by its kind rather than by

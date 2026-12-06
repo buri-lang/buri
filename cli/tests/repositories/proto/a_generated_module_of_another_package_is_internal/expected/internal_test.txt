@@ -1,0 +1,9 @@
+no test suites
+error: //libs/inner/msg.proto is internal to //libs/inner [internal-import]
+ --> apps/hello/main.buri:4:6
+  |
+4 | from "//libs/inner/msg.proto" import { encodeMsg, Msg };
+  |      ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = only names re-exported by libs/inner/lib.buri are available
+  = fix: import the library instead: from "//libs/inner" import { ... }

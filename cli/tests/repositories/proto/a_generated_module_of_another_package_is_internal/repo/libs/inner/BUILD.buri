@@ -1,0 +1,4 @@
+library {
+    generators: [{ tool: "proto", inputs: ["msg.proto"] }]
+    visibility: ["//visibility:public"]
+}
