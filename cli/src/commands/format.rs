@@ -137,14 +137,15 @@ fn lexical(path: &std::path::Path) -> PathBuf {
 fn select(
     session: &session::Session,
     arguments: &[String],
+    unreadable: &mut Vec<(PathBuf, std::io::Error)>,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let mut files = Vec::new();
     let mut documents = Vec::new();
     let referenced = referenced(session);
     if arguments.is_empty() {
-        collect(&session.root, &mut files);
+        walk(&session.root, &mut files, false, unreadable);
         files.extend(referenced);
-        crate::documentation::layout::documents_under(&session.root, &mut documents);
+        crate::documentation::layout::documents_under(&session.root, &mut documents, unreadable);
         return Ok((files, documents));
     }
 
@@ -183,9 +184,9 @@ fn select(
                 session.workspace.rel_of(&nested)
             ));
         }
-        collect(&path, &mut files);
+        walk(&path, &mut files, false, unreadable);
         files.extend(referenced.iter().filter(|f| f.starts_with(&path)).cloned());
-        crate::documentation::layout::documents_under(&path, &mut documents);
+        crate::documentation::layout::documents_under(&path, &mut documents, unreadable);
     }
     // No label is not the same question with an empty answer: `resolve_targets`
     // reads an empty argument list as `//...`, which is right for a command
@@ -295,7 +296,10 @@ fn format_all(args: &arguments::Args) -> i32 {
         Ok(session) => session,
         Err(c) => return c as i32,
     };
-    let (mut files, mut documents) = match select(&session, &args.targets) {
+    // A directory that can't be read holds files nobody checked, so it is
+    // named and fails a `--check`, the way an unreadable file does.
+    let mut unread_dirs = Vec::new();
+    let (mut files, mut documents) = match select(&session, &args.targets, &mut unread_dirs) {
         Ok(both) => both,
         Err(message) => {
             eprintln!("error: {message}");
@@ -319,7 +323,12 @@ fn format_all(args: &arguments::Args) -> i32 {
     // `--check` that passed one would be reporting a gate it did not run.
     let mut unread = Vec::new();
     let mut refused = Vec::new();
-    let mut unreadable = Vec::new();
+    let mut unreadable: Vec<String> = unread_dirs
+        .iter()
+        .map(|(dir, e)| format!("cannot read {}: {e}", workspace.rel_of(dir)))
+        .collect();
+    unreadable.sort();
+    unreadable.dedup();
     for (path, work) in files.iter().zip(work) {
         let (rel, outcome) = match work {
             Work::Skip => continue,
@@ -563,24 +572,26 @@ fn report(unread: &[String], refused: &[String], unreadable: &[String]) {
     }
 }
 
-/// Every `.buri` file under `dir`, skipping the directories nothing in a
-/// repository is written by hand into and the repositories nested in it.
-pub fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    walk(dir, out, false);
-}
-
-/// The same, and every `.proto` beside them: the whole set of files an
-/// analysis reads.
+/// Every `.buri` and `.proto` file under `dir`, skipping the directories
+/// nothing in a repository is written by hand into and the repositories nested
+/// in it: the whole set of files an analysis reads.
 ///
 /// Shared with the language server's fingerprint, so that what `buri format`
 /// considers part of the repository and what an analysis is keyed on are one
-/// list rather than two that can drift apart. A schema is on this list and not
-/// on the one above because only one a rule's `inputs` lists is formatted.
+/// list rather than two that can drift apart. Only a schema a rule's `inputs`
+/// lists is formatted, so `buri format` walks without them.
 pub fn collect_with_schemas(dir: &Path, out: &mut Vec<PathBuf>) {
-    walk(dir, out, true);
+    walk(dir, out, true, &mut Vec::new());
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, schemas: bool) {
+/// The same walk, with or without schemas, putting each directory that can't
+/// be read in `unreadable`.
+fn walk(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    schemas: bool,
+    unreadable: &mut Vec<(PathBuf, std::io::Error)>,
+) {
     // A file named on the command line is laid out as what it is, whatever
     // its extension, except a page: that is a document, laid out fence by
     // fence by `documents_under`, and never a source.
@@ -590,8 +601,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, schemas: bool) {
         }
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            unreadable.push((dir.to_path_buf(), e));
+            return;
+        }
     };
     for e in entries.filter_map(Result::ok) {
         let p = e.path();
@@ -604,7 +619,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, schemas: bool) {
         }
         if p.is_dir() {
             if !crate::build::workspace::is_root(&p) {
-                walk(&p, out, schemas);
+                walk(&p, out, schemas, unreadable);
             }
         } else if p
             .extension()

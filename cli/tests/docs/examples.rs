@@ -45,7 +45,7 @@ pub fn bless_documents_under(root: &Path, dir: &str) {
         return;
     }
     let mut found = Vec::new();
-    layout::documents_under(&root.join(dir), &mut found);
+    layout::documents_under(&root.join(dir), &mut found, &mut Vec::new());
     for path in found {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;

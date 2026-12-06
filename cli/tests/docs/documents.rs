@@ -374,10 +374,10 @@ fn a_page_outside_a_repository_has_no_packages() {
 }
 
 /// A directory nobody can read is pages nobody checked: `buri docs test`
-/// checks the pages it can reach and then fails, naming the directory.
-/// `buri format --check` still passes over it.
+/// checks the pages it can reach and then fails, naming the directory, and so
+/// does `buri format --check`.
 #[test]
-fn a_directory_that_cannot_be_read_fails_the_docs_test() {
+fn a_directory_that_cannot_be_read_fails_the_docs_test_and_the_format_check() {
     let dir = std::env::temp_dir().join(format!("buri-unreadable-{}", std::process::id()));
     let locked = dir.join("locked");
     std::fs::create_dir_all(&locked).expect("a scratch directory");
@@ -408,10 +408,14 @@ fn a_directory_that_cannot_be_read_fails_the_docs_test() {
         )
     );
     assert_eq!(
-        formatted.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&formatted.stderr)
+        (
+            formatted.status.code(),
+            String::from_utf8_lossy(&formatted.stdout).to_string()
+        ),
+        (
+            Some(1),
+            "cannot read locked: Permission denied (os error 13)\n".to_string()
+        )
     );
 }
 

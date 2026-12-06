@@ -542,8 +542,13 @@ fn comment_marker(line: &str) -> Option<String> {
 /// Every markdown document under `dir`, for the command that formats them.
 ///
 /// The same walk `buri format` does over sources, and the same two exclusions:
-/// nothing hidden, nothing built.
-pub fn documents_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+/// nothing hidden, nothing built. A directory that can't be read goes in
+/// `unreadable`, with why.
+pub fn documents_under(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    unreadable: &mut Vec<(std::path::PathBuf, std::io::Error)>,
+) {
     let markdown = |p: &std::path::Path| p.extension().is_some_and(|x| x == "md");
     if dir.is_file() {
         if markdown(dir) {
@@ -551,7 +556,7 @@ pub fn documents_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>)
         }
         return;
     }
-    files_under(dir, &markdown, out, &mut Vec::new());
+    files_under(dir, &markdown, out, unreadable);
 }
 
 /// Every file under `dir` that `keep` wants, in path order, with nothing hidden
