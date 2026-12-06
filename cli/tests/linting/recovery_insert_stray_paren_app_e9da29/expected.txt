@@ -1,3 +1,10 @@
+error: a lambda parameter ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_paren_app_e9da29/main.buri:64:31
+   |
+64 |         + either(ctx, fn(extra _c, n) => n, 5)
+   |                               ^
+   |
+   = fix: write `,` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_app_e9da29/main.buri:12:36
    |
@@ -62,10 +69,3 @@ error: expected `fn(a context, I64) => I64`, found `fn(_, _, _) => _` [type-mism
    |
    = expected: `fn(a context, I64) => I64`
    = actual: `fn(_, _, _) => _`
-error: a lambda parameter ends with `,` [missing-comma]
-  --> lib/recovery_insert_stray_paren_app_e9da29/main.buri:64:31
-   |
-64 |         + either(ctx, fn(extra _c, n) => n, 5)
-   |                               ^
-   |
-   = fix: write `,` here

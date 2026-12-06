@@ -1,9 +1,20 @@
-error: expected an identifier, found `from` [unexpected-token]
-  --> lib/money/routes.buri:10:1
-   |
-10 | from "//lib/money/cents.buri" import { Cents, toDollars };
-   | ^^^^
-   |
-   = expected: an identifier
-   = actual: `from`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
+ --> lib/money/routes.buri:8:15
+  |
+8 | struct Route {
+  |               ^
+  |
+ --> lib/money/routes.buri:8:14
+  |
+8 | struct Route {
+  |              ^ opened here
+  |
+  = fix: write `}` here
+
+    An unclosed construct claims the next closer it meets, and every error after
+    that would be about the miscount. Naming the opener stops that cascade.
+
+    Where an unclosed block ends is the parser's guess, so this is the only
+    error you get about it. The editor still completes and hovers the names
+    bound inside, but nothing else in it is reported until you close it.
+

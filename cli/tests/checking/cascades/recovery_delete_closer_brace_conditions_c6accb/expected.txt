@@ -1,3 +1,24 @@
+error: expected an identifier, found `2` [unexpected-token]
+   --> main.buri:135:25
+    |
+135 |     if (flag == false { 2 } else { 1 }
+    |                         ^
+    |
+    = expected: an identifier
+    = actual: `2`
+    = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+error: this function body is missing its closing `}` [unclosed-delimiter]
+   --> main.buri:164:1
+    |
+164 | 
+    | ^
+    |
+   --> main.buri:134:37
+    |
+134 | fn pickEqualsFalse(flag: Bool): Int {
+    |                                     ^ opened here
+    |
+    = fix: write `}` here
 error: there is nothing named `pickNested` in scope [unknown-name]
   --> main.buri:59:5
    |
@@ -52,24 +73,3 @@ error: there is nothing named `pickMixed` in scope [unknown-name]
     |
     = did you mean `pickOnce`?
     = fix: if you meant `pickOnce`, use that; if not, a name is in scope only from this module's own declarations and its imports
-error: expected an identifier, found `2` [unexpected-token]
-   --> main.buri:135:25
-    |
-135 |     if (flag == false { 2 } else { 1 }
-    |                         ^
-    |
-    = expected: an identifier
-    = actual: `2`
-    = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
-error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:164:1
-    |
-164 | 
-    | ^
-    |
-   --> main.buri:134:37
-    |
-134 | fn pickEqualsFalse(flag: Bool): Int {
-    |                                     ^ opened here
-    |
-    = fix: write `}` here

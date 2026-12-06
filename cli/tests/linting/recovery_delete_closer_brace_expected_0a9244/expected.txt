@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:65:28
+   |
+65 |         + later(ctx, 7(ctx)
+   |                            ^
+   |
+  --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:65:16
+   |
+65 |         + later(ctx, 7(ctx)
+   |                ^ opened here
+   |
+   = fix: write `)` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:22:24
    |
@@ -53,15 +65,3 @@ error: `Int` is not callable [not-callable]
    |                      ^
    |
    = fix: call a function, a lambda, or a field holding one — `(x.f)(...)` for a field
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:65:28
-   |
-65 |         + later(ctx, 7(ctx)
-   |                            ^
-   |
-  --> lib/recovery_delete_closer_brace_expected_0a9244/main.buri:65:16
-   |
-65 |         + later(ctx, 7(ctx)
-   |                ^ opened here
-   |
-   = fix: write `)` here

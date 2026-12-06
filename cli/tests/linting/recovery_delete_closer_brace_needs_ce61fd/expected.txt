@@ -1,3 +1,15 @@
+error: this array is missing its closing `]` [unclosed-delimiter]
+ --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:5:44
+  |
+5 |     [1, 2.map(ctx, fn(x) => x + 1).length()
+  |                                            ^
+  |
+ --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:5:5
+  |
+5 |     [1, 2.map(ctx, fn(x) => x + 1).length()
+  |     ^ opened here
+  |
+  = fix: write `]` here
 error: expected `I64`, found `[Int]` [type-mismatch]
  --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:4:44
   |
@@ -13,15 +25,3 @@ error: `I64` has no method `map` [unknown-method]
   |           ^^^
   |
   = fix: check the spelling — `buri docs core/number` lists every method `I64` has
-error: this array is missing its closing `]` [unclosed-delimiter]
- --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:5:44
-  |
-5 |     [1, 2.map(ctx, fn(x) => x + 1).length()
-  |                                            ^
-  |
- --> lib/recovery_delete_closer_brace_needs_ce61fd/lib.buri:5:5
-  |
-5 |     [1, 2.map(ctx, fn(x) => x + 1).length()
-  |     ^ opened here
-  |
-  = fix: write `]` here

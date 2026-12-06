@@ -1,10 +1,3 @@
-error: `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <error>)` does not implement `Equal` [missing-impl]
-  --> main.buri:58:5
-   |
-58 |     assert.equal(
-   |     ^^^^^^^^^^^^^
-   |
-   = fix: bound the type parameter with `Equal`, or use a type that has one
 error: a tuple element ends with `,` [missing-comma]
   --> main.buri:59:47
    |
@@ -12,6 +5,13 @@ error: a tuple element ends with `,` [missing-comma]
    |                                               ^
    |
    = fix: write `,` here
+error: `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <unknown>)` does not implement `Equal` [missing-impl]
+  --> main.buri:58:5
+   |
+58 |     assert.equal(
+   |     ^^^^^^^^^^^^^
+   |
+   = fix: bound the type parameter with `Equal`, or use a type that has one
 error: `.get` needs a known expected type [untyped-variant]
   --> main.buri:59:53
    |
@@ -19,14 +19,14 @@ error: `.get` needs a known expected type [untyped-variant]
    |                                                     ^^^^
    |
    = fix: write the qualified form, as in `Option.get(...)`, or annotate what this value is being used as
-error: expected `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <error>)`, found `(<error>, <error>, <error>, <error>)` [type-mismatch]
+error: expected `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <unknown>)`, found `(<unknown>, <unknown>, <unknown>, <unknown>)` [type-mismatch]
   --> main.buri:60:9
    |
 60 |         (.Some("a"), .Some("B"), .Some("c"), .Some("nil")),
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the parameter type is `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <error>)`
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the parameter type is `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <unknown>)`
    |
-   = expected: `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <error>)`
-   = actual: `(<error>, <error>, <error>, <error>)`
+   = expected: `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <unknown>)`
+   = actual: `(<unknown>, <unknown>, <unknown>, <unknown>)`
 error: `.Some` needs a known expected type [untyped-variant]
   --> main.buri:60:10
    |

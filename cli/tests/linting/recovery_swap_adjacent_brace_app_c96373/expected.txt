@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_swap_adjacent_brace_app_c96373/main.buri:61:33
+   |
+61 |     let sum = total(ctx, [1, 2])
+   |                                 ^
+   |
+   = fix: write `;` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_swap_adjacent_brace_app_c96373/main.buri:12:36
    |
@@ -54,13 +61,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_swap_adjacent_brace_app_c96373/main.buri:61:33
-   |
-61 |     let sum = total(ctx, [1, 2])
-   |                                 ^
-   |
-   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
   --> lib/recovery_swap_adjacent_brace_app_c96373/main.buri:62:9
    |

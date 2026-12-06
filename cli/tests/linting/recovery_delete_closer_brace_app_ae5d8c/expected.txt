@@ -1,11 +1,3 @@
-warning: this drops a `Result` by hand [hand-rolled-ignore]
-  --> lib/recovery_delete_closer_brace_app_ae5d8c/main.buri:25:5
-   |
-25 |     match (write(ctx, line)) {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = every arm answers `()`, so nothing here handles anything — this is `core/result.ignore` written out in four lines
-   = fix: handle the error with `match`, propagate it with `?`, or say `ignore()` if dropping it is deliberate
 error: expected an expression, found `,` [unexpected-token]
   --> lib/recovery_delete_closer_brace_app_ae5d8c/main.buri:48:19
    |
@@ -27,3 +19,11 @@ error: this function body is missing its closing `}` [unclosed-delimiter]
    |                                  ^ opened here
    |
    = fix: write `}` here
+warning: this drops a `Result` by hand [hand-rolled-ignore]
+  --> lib/recovery_delete_closer_brace_app_ae5d8c/main.buri:25:5
+   |
+25 |     match (write(ctx, line)) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = every arm answers `()`, so nothing here handles anything — this is `core/result.ignore` written out in four lines
+   = fix: handle the error with `match`, propagate it with `?`, or say `ignore()` if dropping it is deliberate

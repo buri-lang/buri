@@ -1,3 +1,12 @@
+error: expected `:`, found `ctx` [unexpected-token]
+  --> lib/recovery_insert_stray_paren_expected_c6ccd6/main.buri:42:30
+   |
+42 | fn twice<D: Allocator>(extra ctx: D, x: Int): Int {
+   |                              ^^^
+   |
+   = expected: `:`
+   = actual: `ctx`
+   = fix: write `:` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_expected_c6ccd6/main.buri:22:24
    |
@@ -30,15 +39,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `:`, found `ctx` [unexpected-token]
-  --> lib/recovery_insert_stray_paren_expected_c6ccd6/main.buri:42:30
-   |
-42 | fn twice<D: Allocator>(extra ctx: D, x: Int): Int {
-   |                              ^^^
-   |
-   = expected: `:`
-   = actual: `ctx`
-   = fix: write `:` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_expected_c6ccd6/main.buri:52:10
    |

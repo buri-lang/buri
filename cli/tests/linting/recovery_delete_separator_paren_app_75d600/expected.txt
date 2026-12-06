@@ -1,3 +1,10 @@
+error: a function-type parameter ends with `,` [missing-comma]
+  --> lib/recovery_delete_separator_paren_app_75d600/main.buri:28:44
+   |
+28 | fn either<C: Allocator>(ctx: C, other: fn(C Int) => Int, x: Int): Int {
+   |                                            ^
+   |
+   = fix: write `,` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_separator_paren_app_75d600/main.buri:12:36
    |
@@ -30,13 +37,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: a function-type parameter ends with `,` [missing-comma]
-  --> lib/recovery_delete_separator_paren_app_75d600/main.buri:28:44
-   |
-28 | fn either<C: Allocator>(ctx: C, other: fn(C Int) => Int, x: Int): Int {
-   |                                            ^
-   |
-   = fix: write `,` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_separator_paren_app_75d600/main.buri:33:24
    |

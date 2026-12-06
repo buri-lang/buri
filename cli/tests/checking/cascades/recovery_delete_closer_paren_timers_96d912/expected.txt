@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:43:9
+   |
+43 |         ],
+   |         ^
+   |
+  --> main.buri:38:22
+   |
+38 |             ui.choose(
+   |                      ^ opened here
+   |
+   = fix: write `)` here
 error: `choose` takes 3 arguments, but 1 was given [argument-count]
   --> main.buri:38:13
    |
@@ -14,15 +26,3 @@ error: `.Computed` needs a known expected type [untyped-variant]
    |                 ^^^^^^^^^
    |
    = fix: write `Prop.Computed(...)`, or annotate what this value is being used as
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:43:9
-   |
-43 |         ],
-   |         ^
-   |
-  --> main.buri:38:22
-   |
-38 |             ui.choose(
-   |                      ^ opened here
-   |
-   = fix: write `)` here

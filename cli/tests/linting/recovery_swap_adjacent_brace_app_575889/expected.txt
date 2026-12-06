@@ -1,3 +1,19 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_swap_adjacent_brace_app_575889/main.buri:33:14
+   |
+33 |     1_000_000 IDLE_TIMEOUT_MILLIS *
+   |              ^
+   |
+   = fix: write `;` here
+error: expected an expression, found `}` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_app_575889/main.buri:34:1
+   |
+34 | }
+   | ^
+   |
+   = expected: an expression
+   = actual: `}`
+   = fix: write a value here
 warning: this spells the milliseconds to nanoseconds conversion out in integers [time-unit-conversion]
   --> lib/recovery_swap_adjacent_brace_app_575889/main.buri:11:5
    |
@@ -30,19 +46,3 @@ error: this statement has type `Int`, not `()` [statement-not-unit]
    |
    = only an expression whose type is `()` may stand alone; bind anything else
    = fix: bind it with `let _ = ...;`
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_swap_adjacent_brace_app_575889/main.buri:33:14
-   |
-33 |     1_000_000 IDLE_TIMEOUT_MILLIS *
-   |              ^
-   |
-   = fix: write `;` here
-error: expected an expression, found `}` [unexpected-token]
-  --> lib/recovery_swap_adjacent_brace_app_575889/main.buri:34:1
-   |
-34 | }
-   | ^
-   |
-   = expected: an expression
-   = actual: `}`
-   = fix: write a value here

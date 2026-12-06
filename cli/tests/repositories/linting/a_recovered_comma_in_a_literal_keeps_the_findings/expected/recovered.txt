@@ -1,3 +1,18 @@
+error: a struct-literal field ends with `,` [missing-comma]
+  --> lib/money/cents.buri:21:26
+   |
+21 |     Entry { cents, tax: 0 packer: "till" }
+   |                          ^
+   |
+   = fix: write `,` here
+
+     An editor's quick fix and buri lint --fix both write the , for you.
+
+     Every comma-separated list works the same way, even when an element ends in
+     a brace: a match arm whose body is a block still ends with ,. Without it, A
+     => x followed by -1 => y reads as x - 1 (design/grammar-rationale.md
+     12.12).
+
 warning: nothing reads `Entry.packer` [unused-field]
   --> lib/money/cents.buri:16:5
    |
@@ -27,18 +42,3 @@ warning: nothing reads `Entry.note` [unused-field]
    |
    = filling a field in is not reading it, so a field every literal supplies and nothing ever consults is storage the program carries and never opens
    = fix: delete the field, or read it
-error: a struct-literal field ends with `,` [missing-comma]
-  --> lib/money/cents.buri:21:26
-   |
-21 |     Entry { cents, tax: 0 packer: "till" }
-   |                          ^
-   |
-   = fix: write `,` here
-
-     An editor's quick fix and buri lint --fix both write the , for you.
-
-     Every comma-separated list works the same way, even when an element ends in
-     a brace: a match arm whose body is a block still ends with ,. Without it, A
-     => x followed by -1 => y reads as x - 1 (design/grammar-rationale.md
-     12.12).
-

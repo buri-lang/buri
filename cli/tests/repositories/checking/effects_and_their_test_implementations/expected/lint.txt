@@ -22,6 +22,14 @@ error: //lib/tools has a testing/ directory and no `testing` block [undeclared-t
   |
   = the block is what puts the surface in the build; without it nothing compiles testing/lib.buri and no dependent can name it
   = fix: add a `testing { }` block to the library rule in lib/tools/BUILD.buri — empty if the entry point is the whole of it — or delete the directory
+error: `thrice` has no body [missing-body]
+ --> lib/tools/platform.buri:3:30
+  |
+3 | export fn thrice(n: Int): Int;
+  |                              ^
+  |
+  = a function declaration outside a trait or effect needs a block
+  = fix: give it one: `{ ... }`. Only the bundled standard library declares a signature with no body, for an operation the runtime supplies
 warning: nothing reaches `thrice` [dead-code]
  --> lib/tools/platform.buri:3:11
   |
@@ -56,14 +64,6 @@ warning: nothing reaches `thrice` [dead-code]
     - in a package with a file the parser couldn't read whole, since the missing
     part might hold the import.
 
-error: `thrice` has no body [missing-body]
- --> lib/tools/platform.buri:3:30
-  |
-3 | export fn thrice(n: Int): Int;
-  |                              ^
-  |
-  = a function declaration outside a trait or effect needs a block
-  = fix: give it one: `{ ... }`. Only the bundled standard library declares a signature with no body, for an operation the runtime supplies
 error: an effect is declared only in an effect package, under `//platform/effect/` [effect-outside-effect-directory]
  --> lib/tools/testing/helpers.buri:2:1
   |

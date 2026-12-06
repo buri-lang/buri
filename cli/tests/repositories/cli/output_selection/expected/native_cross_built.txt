@@ -1,1 +1,7 @@
-.buri/out/native/{{CROSS_VARIANT}}/cmd/native/native (N bytes)
+error: the standard library for x86_64-unknown-{{CROSS_PLATFORM}}-musl is not installed, so the cross runtime cannot be built
+ --> cmd/native/BUILD.buri:9:9
+  |
+9 |         { platform: "native", variant: "{{CROSS_VARIANT}}" },
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = fix: `rustup target add x86_64-unknown-{{CROSS_PLATFORM}}-musl` and try again

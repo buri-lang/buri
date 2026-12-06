@@ -1,3 +1,10 @@
+error: an `if` used as a statement ends with `;` [missing-semicolon]
+  --> main.buri:12:13
+   |
+12 |   } else { } 2
+   |             ^
+   |
+   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
  --> main.buri:9:3
   |
@@ -23,10 +30,3 @@ error: expected `()`, found `Int` [type-mismatch]
    = expected: `()`
    = actual: `Int`
    = an integer literal defaults to `Int` but takes any integer type, and `()` is not one
-error: an `if` used as a statement ends with `;` [missing-semicolon]
-  --> main.buri:12:13
-   |
-12 |   } else { } 2
-   |             ^
-   |
-   = fix: write `;` here

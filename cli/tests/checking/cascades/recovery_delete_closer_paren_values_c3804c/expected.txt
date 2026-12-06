@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:52:66
+   |
+52 |     assert.equal(total(.Node(1, [.Node(2, []), .Node(3, [])]), 6);
+   |                                                                  ^
+   |
+  --> main.buri:52:17
+   |
+52 |     assert.equal(total(.Node(1, [.Node(2, []), .Node(3, [])]), 6);
+   |                 ^ opened here
+   |
+   = fix: write `)` here
 error: `equal` takes 2 arguments, but 1 was given [argument-count]
   --> main.buri:52:5
    |
@@ -23,15 +35,3 @@ error: `.Node` needs a known expected type [untyped-variant]
    |                        ^^^^^
    |
    = fix: write `Rose.Node(...)`, or annotate what this value is being used as
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:52:66
-   |
-52 |     assert.equal(total(.Node(1, [.Node(2, []), .Node(3, [])]), 6);
-   |                                                                  ^
-   |
-  --> main.buri:52:17
-   |
-52 |     assert.equal(total(.Node(1, [.Node(2, []), .Node(3, [])]), 6);
-   |                 ^ opened here
-   |
-   = fix: write `)` here

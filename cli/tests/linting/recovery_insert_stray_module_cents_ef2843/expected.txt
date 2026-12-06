@@ -1,3 +1,10 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_module_cents_ef2843/lib.buri:14:1
+   |
+14 | @ enum Tally {
+   | ^
+   |
+   = fix: delete it
 warning: nothing uses `Ledger` [unused-type]
   --> lib/recovery_insert_stray_module_cents_ef2843/lib.buri:10:8
    |
@@ -6,13 +13,6 @@ warning: nothing uses `Ledger` [unused-type]
    |
    = a type nothing names, builds or matches is a shape the program does not have
    = fix: delete it, or use it — a type meant to be published belongs on the library's surface
-error: unexpected `@` [stray-token]
-  --> lib/recovery_insert_stray_module_cents_ef2843/lib.buri:14:1
-   |
-14 | @ enum Tally {
-   | ^
-   |
-   = fix: delete it
 warning: nothing uses `Tally` [unused-type]
   --> lib/recovery_insert_stray_module_cents_ef2843/lib.buri:14:8
    |

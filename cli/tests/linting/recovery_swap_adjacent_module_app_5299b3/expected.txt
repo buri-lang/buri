@@ -1,11 +1,3 @@
-warning: this spells the milliseconds to nanoseconds conversion out in integers [time-unit-conversion]
-  --> lib/recovery_swap_adjacent_module_app_5299b3/main.buri:11:5
-   |
-11 | let NANOSECONDS_PER_MILLISECOND: I64 = 1_000_000;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
-   = fix: build a `Duration` and let the unit live in the type rather than in the name
 error: expected `=`, found `1_000_000` [unexpected-token]
   --> lib/recovery_swap_adjacent_module_app_5299b3/main.buri:13:26
    |
@@ -15,6 +7,14 @@ error: expected `=`, found `1_000_000` [unexpected-token]
    = expected: `=`
    = actual: `1_000_000`
    = fix: write `=` here
+warning: this spells the milliseconds to nanoseconds conversion out in integers [time-unit-conversion]
+  --> lib/recovery_swap_adjacent_module_app_5299b3/main.buri:11:5
+   |
+11 | let NANOSECONDS_PER_MILLISECOND: I64 = 1_000_000;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
+   = fix: build a `Duration` and let the unit live in the type rather than in the name
 warning: this spells the milliseconds to nanoseconds conversion out in integers [time-unit-conversion]
   --> lib/recovery_swap_adjacent_module_app_5299b3/main.buri:18:20
    |

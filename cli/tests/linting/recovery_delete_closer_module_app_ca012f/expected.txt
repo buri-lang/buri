@@ -1,3 +1,15 @@
+error: this parameter list is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_module_app_ca012f/main.buri:17:42
+   |
+17 | fn count<C: Allocator, T>(ctx: C, xs: [T]: Int {
+   |                                          ^
+   |
+  --> lib/recovery_delete_closer_module_app_ca012f/main.buri:17:26
+   |
+17 | fn count<C: Allocator, T>(ctx: C, xs: [T]: Int {
+   |                          ^ opened here
+   |
+   = fix: write `)` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_module_app_ca012f/main.buri:12:36
    |
@@ -14,18 +26,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: this parameter list is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_app_ca012f/main.buri:17:42
-   |
-17 | fn count<C: Allocator, T>(ctx: C, xs: [T]: Int {
-   |                                          ^
-   |
-  --> lib/recovery_delete_closer_module_app_ca012f/main.buri:17:26
-   |
-17 | fn count<C: Allocator, T>(ctx: C, xs: [T]: Int {
-   |                          ^ opened here
-   |
-   = fix: write `)` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_module_app_ca012f/main.buri:22:24
    |

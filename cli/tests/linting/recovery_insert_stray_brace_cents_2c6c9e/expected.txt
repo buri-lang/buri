@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_insert_stray_brace_cents_2c6c9e/lib.buri:21:10
+   |
+21 |     extra Entry { cents, label: "" }
+   |          ^
+   |
+   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
   --> lib/recovery_insert_stray_brace_cents_2c6c9e/lib.buri:21:5
    |
@@ -14,10 +21,3 @@ error: there is nothing named `extra` in scope [unknown-name]
    |
    = did you mean `entry`?
    = fix: if you meant `entry`, use that; if not, a name is in scope only from this module's own declarations and its imports
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_insert_stray_brace_cents_2c6c9e/lib.buri:21:10
-   |
-21 |     extra Entry { cents, label: "" }
-   |          ^
-   |
-   = fix: write `;` here

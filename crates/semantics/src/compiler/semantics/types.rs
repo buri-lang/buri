@@ -2460,7 +2460,7 @@ fn write_ty(
         TyKind::Unit => out.push_str("()"),
         TyKind::Ctx(..) => out.push_str("a context"),
         TyKind::SelfTy => out.push_str("Self"),
-        TyKind::Error => out.push_str("<error>"),
+        TyKind::Error => out.push_str("<unknown>"),
     }
 }
 

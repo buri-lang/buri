@@ -1,3 +1,12 @@
+error: expected a type, found `,` [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_app_194fb2/main.buri:48:21
+   |
+48 | fn scoped(ctxScope :, x: Int): Int {
+   |                     ^
+   |
+   = expected: a type
+   = actual: `,`
+   = fix: name a type here, as in `Int` or `[Str]`
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_swap_adjacent_paren_app_194fb2/main.buri:12:36
    |
@@ -46,15 +55,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected a type, found `,` [unexpected-token]
-  --> lib/recovery_swap_adjacent_paren_app_194fb2/main.buri:48:21
-   |
-48 | fn scoped(ctxScope :, x: Int): Int {
-   |                     ^
-   |
-   = expected: a type
-   = actual: `,`
-   = fix: name a type here, as in `Int` or `[Str]`
 error: there is nothing named `scoped` in scope [unknown-name]
   --> lib/recovery_swap_adjacent_paren_app_194fb2/main.buri:53:5
    |

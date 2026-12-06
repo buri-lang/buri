@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_app_a12266/main.buri:16:82
+   |
+16 |     io.println(ctx, "done".mapErr(fn(_e) => "could not write to standard output")
+   |                                                                                  ^
+   |
+  --> lib/recovery_delete_closer_brace_app_a12266/main.buri:16:15
+   |
+16 |     io.println(ctx, "done".mapErr(fn(_e) => "could not write to standard output")
+   |               ^ opened here
+   |
+   = fix: write `)` here
 error: expected `Str`, found `IoError` [type-mismatch]
   --> lib/recovery_delete_closer_brace_app_a12266/main.buri:10:49
    |
@@ -13,15 +25,3 @@ error: `Str` has no method `mapErr` [unknown-method]
    |                            ^^^^^^
    |
    = fix: check the spelling — `buri docs core/str` lists every method `Str` has
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_a12266/main.buri:16:82
-   |
-16 |     io.println(ctx, "done".mapErr(fn(_e) => "could not write to standard output")
-   |                                                                                  ^
-   |
-  --> lib/recovery_delete_closer_brace_app_a12266/main.buri:16:15
-   |
-16 |     io.println(ctx, "done".mapErr(fn(_e) => "could not write to standard output")
-   |               ^ opened here
-   |
-   = fix: write `)` here

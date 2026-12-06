@@ -1,10 +1,3 @@
-error: the head of a struct literal must be a struct or an enum variant [struct-literal-head]
- --> main.buri:2:7
-  |
-2 |     ( matchx) {
-  |       ^^^^^^
-  |
-  = fix: name the type, as in `Point { x: 1, y: 2 }`, or a variant that has fields, as in `.Variant { ... }` where the expected type is known
 error: this struct literal is missing its closing `}` [unclosed-delimiter]
  --> main.buri:3:11
   |
@@ -17,3 +10,10 @@ error: this struct literal is missing its closing `}` [unclosed-delimiter]
   |               ^ opened here
   |
   = fix: write `}` here
+error: the head of a struct literal must be a struct or an enum variant [struct-literal-head]
+ --> main.buri:2:7
+  |
+2 |     ( matchx) {
+  |       ^^^^^^
+  |
+  = fix: name the type, as in `Point { x: 1, y: 2 }`, or a variant that has fields, as in `.Variant { ... }` where the expected type is known

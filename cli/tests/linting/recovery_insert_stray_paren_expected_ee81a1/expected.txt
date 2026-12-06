@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_paren_expected_ee81a1/main.buri:43:19
+   |
+43 |     typed<D>(extra ctx, x) * 2
+   |                   ^
+   |
+   = fix: write `,` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_expected_ee81a1/main.buri:22:24
    |
@@ -46,13 +53,6 @@ error: there is nothing named `extra` in scope [unknown-name]
    |              ^^^^^
    |
    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: a call argument ends with `,` [missing-comma]
-  --> lib/recovery_insert_stray_paren_expected_ee81a1/main.buri:43:19
-   |
-43 |     typed<D>(extra ctx, x) * 2
-   |                   ^
-   |
-   = fix: write `,` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_expected_ee81a1/main.buri:52:10
    |

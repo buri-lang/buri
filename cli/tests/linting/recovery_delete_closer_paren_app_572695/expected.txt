@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_paren_app_572695/main.buri:71:1
+   |
+71 | }
+   | ^
+   |
+  --> lib/recovery_delete_closer_paren_app_572695/main.buri:68:12
+   |
+68 |     whisper(ctx, rendered(ctx, fn(c, l) => str.format(c, "<${l}>", label)).mapErr(
+   |            ^ opened here
+   |
+   = fix: write `)` here
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_delete_closer_paren_app_572695/main.buri:15:16
    |
@@ -71,15 +83,3 @@ error: `Str` has no method `mapErr` [unknown-method]
    |                                                                            ^^^^^^
    |
    = fix: check the spelling — `buri docs core/str` lists every method `Str` has
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_paren_app_572695/main.buri:71:1
-   |
-71 | }
-   | ^
-   |
-  --> lib/recovery_delete_closer_paren_app_572695/main.buri:68:12
-   |
-68 |     whisper(ctx, rendered(ctx, fn(c, l) => str.format(c, "<${l}>", label)).mapErr(
-   |            ^ opened here
-   |
-   = fix: write `)` here

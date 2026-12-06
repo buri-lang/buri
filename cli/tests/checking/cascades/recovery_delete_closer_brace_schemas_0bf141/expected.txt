@@ -1,11 +1,3 @@
-error: `(Anchor, [U8])` has no method `find` [unknown-method]
-  --> main.buri:74:10
-   |
-74 |         .find(fn(pair) => pair.1 == wanted);
-   |          ^^^^
-   |
-   = tuples, function types, and `Template` have no defining module, so they have no methods
-   = fix: there is no module to declare `find` in, so write a free function taking the value, or wrap it in a struct of yours and give that the method
 error: this call is missing its closing `)` [unclosed-delimiter]
   --> main.buri:74:44
    |
@@ -18,6 +10,14 @@ error: this call is missing its closing `)` [unclosed-delimiter]
    |                ^ opened here
    |
    = fix: write `)` here
+error: `(Anchor, [U8])` has no method `find` [unknown-method]
+  --> main.buri:74:10
+   |
+74 |         .find(fn(pair) => pair.1 == wanted);
+   |          ^^^^
+   |
+   = tuples, function types, and `Template` have no defining module, so they have no methods
+   = fix: there is no module to declare `find` in, so write a free function taking the value, or wrap it in a struct of yours and give that the method
 error: expected `[_]`, found a variant `.Some` [type-mismatch]
   --> main.buri:76:9
    |

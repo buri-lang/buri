@@ -1,11 +1,3 @@
-warning: `ctx` is not used; the function is pure [unused-context]
-  --> lib/recovery_delete_closer_paren_expected_51aed3/main.buri:22:24
-   |
-22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
-   |                        ^^^^^^
-   |
-   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
-   = fix: remove the `ctx` parameter, and the context argument at every call site
 error: this function type is missing its closing `)` [unclosed-delimiter]
   --> lib/recovery_delete_closer_paren_expected_51aed3/main.buri:28:50
    |
@@ -27,6 +19,14 @@ error: expected `=>`, found `:` [unexpected-token]
    = expected: `=>`
    = actual: `:`
    = fix: write `=>` here
+warning: `ctx` is not used; the function is pure [unused-context]
+  --> lib/recovery_delete_closer_paren_expected_51aed3/main.buri:22:24
+   |
+22 | fn spare<C: Allocator>(ctx: C, x: Int): Int {
+   |                        ^^^^^^
+   |
+   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+   = fix: remove the `ctx` parameter, and the context argument at every call site
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_paren_expected_51aed3/main.buri:33:24
    |

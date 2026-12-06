@@ -1,3 +1,12 @@
+error: expected an identifier, found `+` [unexpected-token]
+  --> lib/recovery_swap_adjacent_module_app_6d7c2b/main.buri:29:25
+   |
+29 | fn tally<C: Allocator + + Stdout Clock>(ctx: C, label: Str): Result<(), IoError> {
+   |                         ^
+   |
+   = expected: an identifier
+   = actual: `+`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_swap_adjacent_module_app_6d7c2b/main.buri:15:16
    |
@@ -22,15 +31,6 @@ warning: bound `Clock` on `C` is not used by this function [unused-context-bound
    |
    = a bound on a context parameter is a demand made of every caller — it says the function needs that capability, and one the body never exercises makes callers hold a capability for nothing
    = fix: remove the bound
-error: expected an identifier, found `+` [unexpected-token]
-  --> lib/recovery_swap_adjacent_module_app_6d7c2b/main.buri:29:25
-   |
-29 | fn tally<C: Allocator + + Stdout Clock>(ctx: C, label: Str): Result<(), IoError> {
-   |                         ^
-   |
-   = expected: an identifier
-   = actual: `+`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
 error: there is nothing named `tally` in scope [unknown-name]
   --> lib/recovery_swap_adjacent_module_app_6d7c2b/main.buri:64:13
    |

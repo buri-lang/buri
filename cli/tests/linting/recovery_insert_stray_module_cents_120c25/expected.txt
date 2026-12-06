@@ -1,3 +1,10 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_module_cents_120c25/lib.buri:19:1
+   |
+19 | @ export fn describe(n: I64): I64 {
+   | ^
+   |
+   = fix: delete it
 warning: nothing uses `Ledger` [unused-type]
   --> lib/recovery_insert_stray_module_cents_120c25/lib.buri:10:8
    |
@@ -14,10 +21,3 @@ warning: nothing uses `Tally` [unused-type]
    |
    = a type nothing names, builds or matches is a shape the program does not have
    = fix: delete it, or use it — a type meant to be published belongs on the library's surface
-error: unexpected `@` [stray-token]
-  --> lib/recovery_insert_stray_module_cents_120c25/lib.buri:19:1
-   |
-19 | @ export fn describe(n: I64): I64 {
-   | ^
-   |
-   = fix: delete it

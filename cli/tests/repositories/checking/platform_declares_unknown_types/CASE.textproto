@@ -1,6 +1,6 @@
 # A platform whose `platform.buri` names a type that doesn't exist is told so
 # where it wrote it. The entry that fills the declaration isn't also told to
-# match a signature with `<error>` in it, which nobody could write.
+# match a signature with `<unknown>` in it, which nobody could write.
 #
 # Schema: the repository-case manifest, cli/tests/harness/case.rs.
 

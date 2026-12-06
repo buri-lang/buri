@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:66:24
+   |
+66 |         + twice(ctx, 6);
+   |                        ^
+   |
+  --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:61:20
+   |
+61 |     let sum = total(ctx, [1, 2]
+   |                    ^ opened here
+   |
+   = fix: write `)` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:12:36
    |
@@ -69,15 +81,3 @@ error: expected `[Int]`, found `I64` [type-mismatch]
    |
    = expected: `[Int]`
    = actual: `I64`
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:66:24
-   |
-66 |         + twice(ctx, 6);
-   |                        ^
-   |
-  --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:61:20
-   |
-61 |     let sum = total(ctx, [1, 2]
-   |                    ^ opened here
-   |
-   = fix: write `)` here

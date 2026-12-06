@@ -1,10 +1,3 @@
-error: there is nothing named `extra` in scope [unknown-name]
-  --> main.buri:59:10
-   |
-59 |         (extra four.get(a), four.get(b), four.get(c), four.get(zero)),
-   |          ^^^^^
-   |
-   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
 error: a tuple element ends with `,` [missing-comma]
   --> main.buri:59:15
    |
@@ -12,14 +5,21 @@ error: a tuple element ends with `,` [missing-comma]
    |               ^
    |
    = fix: write `,` here
-error: expected `(<error>, Option<Str>, Option<Str>, Option<Str>, Option<Str>)`, found `(<error>, <error>, <error>, <error>)` [type-mismatch]
+error: there is nothing named `extra` in scope [unknown-name]
+  --> main.buri:59:10
+   |
+59 |         (extra four.get(a), four.get(b), four.get(c), four.get(zero)),
+   |          ^^^^^
+   |
+   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
+error: expected `(<unknown>, Option<Str>, Option<Str>, Option<Str>, Option<Str>)`, found `(<unknown>, <unknown>, <unknown>, <unknown>)` [type-mismatch]
   --> main.buri:60:9
    |
 60 |         (.Some("a"), .Some("B"), .Some("c"), .Some("nil")),
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the parameter type is `(<error>, Option<Str>, Option<Str>, Option<Str>, Option<Str>)`
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the parameter type is `(<unknown>, Option<Str>, Option<Str>, Option<Str>, Option<Str>)`
    |
-   = expected: `(<error>, Option<Str>, Option<Str>, Option<Str>, Option<Str>)`
-   = actual: `(<error>, <error>, <error>, <error>)`
+   = expected: `(<unknown>, Option<Str>, Option<Str>, Option<Str>, Option<Str>)`
+   = actual: `(<unknown>, <unknown>, <unknown>, <unknown>)`
 error: `.Some` needs a known expected type [untyped-variant]
   --> main.buri:60:10
    |

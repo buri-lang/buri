@@ -1,3 +1,15 @@
+error: this `match` scrutinee is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_steps_5dd4a9/lib.buri:18:13
+   |
+18 |     match (s {
+   |             ^
+   |
+  --> lib/recovery_delete_closer_brace_steps_5dd4a9/lib.buri:18:11
+   |
+18 |     match (s {
+   |           ^ opened here
+   |
+   = fix: write `)` here
 warning: nothing constructs or matches `Step.Decrement` [unused-variant]
   --> lib/recovery_delete_closer_brace_steps_5dd4a9/lib.buri:13:5
    |
@@ -14,15 +26,3 @@ warning: nothing constructs or matches `Step.Reset` [unused-variant]
    |
    = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
    = fix: delete the variant, or construct it
-error: this `match` scrutinee is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_steps_5dd4a9/lib.buri:18:13
-   |
-18 |     match (s {
-   |             ^
-   |
-  --> lib/recovery_delete_closer_brace_steps_5dd4a9/lib.buri:18:11
-   |
-18 |     match (s {
-   |           ^ opened here
-   |
-   = fix: write `)` here

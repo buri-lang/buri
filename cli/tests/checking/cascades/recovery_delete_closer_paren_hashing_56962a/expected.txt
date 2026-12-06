@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:36:50
+   |
+36 |     assert.notEqual(bigint.of(42, bigint.of(-42));
+   |                                                  ^
+   |
+  --> main.buri:36:20
+   |
+36 |     assert.notEqual(bigint.of(42, bigint.of(-42));
+   |                    ^ opened here
+   |
+   = fix: write `)` here
 error: `notEqual` takes 2 arguments, but 1 was given [argument-count]
   --> main.buri:36:5
    |
@@ -16,15 +28,3 @@ error: `of` takes 1 argument, but 2 were given [argument-count]
    = expected: 1
    = actual: 2
    = fix: pass `of` the following arguments: of(value: Int)
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:36:50
-   |
-36 |     assert.notEqual(bigint.of(42, bigint.of(-42));
-   |                                                  ^
-   |
-  --> main.buri:36:20
-   |
-36 |     assert.notEqual(bigint.of(42, bigint.of(-42));
-   |                    ^ opened here
-   |
-   = fix: write `)` here

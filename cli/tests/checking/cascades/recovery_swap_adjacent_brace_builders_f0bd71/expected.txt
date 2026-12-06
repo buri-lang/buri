@@ -1,10 +1,3 @@
-error: there is nothing named `docs` in scope [unknown-name]
-  --> main.buri:81:39
-   |
-81 |     ast.Module { items: [item(kind)], docs[ :] }
-   |                                       ^^^^
-   |
-   = fix: declare `docs`, or import it — a name is in scope only from this module's own declarations and its imports
 error: this struct literal is missing its closing `}` [unclosed-delimiter]
   --> main.buri:81:43
    |
@@ -17,3 +10,10 @@ error: this struct literal is missing its closing `}` [unclosed-delimiter]
    |                ^ opened here
    |
    = fix: write `}` here
+error: there is nothing named `docs` in scope [unknown-name]
+  --> main.buri:81:39
+   |
+81 |     ast.Module { items: [item(kind)], docs[ :] }
+   |                                       ^^^^
+   |
+   = fix: declare `docs`, or import it — a name is in scope only from this module's own declarations and its imports

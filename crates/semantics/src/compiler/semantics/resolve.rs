@@ -2653,6 +2653,9 @@ impl<'a> Checker<'a> {
                 ty
             }
             flat::TypeView::Array { elem, .. } => Ty::array(self.elaborate(module, generics, elem)),
+            // A tuple type of one element is a syntax error already reported,
+            // so it is a type nothing is checked against.
+            flat::TypeView::Tuple { elems, .. } if elems.len() < 2 => Ty::ERROR,
             flat::TypeView::Tuple { elems, .. } => {
                 Ty::tuple(elems.iter().map(|e| self.elaborate(module, generics, *e)))
             }

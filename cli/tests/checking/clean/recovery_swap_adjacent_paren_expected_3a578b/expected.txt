@@ -1,0 +1,8 @@
+error: a tuple type has two elements or more [tuple-element-count]
+ --> main.buri:1:16
+  |
+1 | export fn f(): (IntInt ,) {
+  |                ^^^^^^^^^^
+  |
+  = `(x)` is grouping and `()` is unit
+  = fix: drop the parentheses for one element, or write `()` for none

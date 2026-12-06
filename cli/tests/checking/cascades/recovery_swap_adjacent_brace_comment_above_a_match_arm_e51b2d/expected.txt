@@ -1,11 +1,3 @@
-error: this `match` does not cover `.Some(_)` [match-not-exhaustive]
- --> main.buri:2:3
-  |
-2 |   match (x) {
-  |   ^^^^^^^^^^^ not covered
-  |
-  = every `match` must cover its scrutinee's type
-  = fix: add an arm for `.Some(_)`, or a `_` arm for everything left
 error: a match arm is `pattern => expression` [missing-arrow]
  --> main.buri:4:10
   |
@@ -25,3 +17,11 @@ error: this `match` is missing its closing `}` [unclosed-delimiter]
   |             ^ opened here
   |
   = fix: write `}` here
+error: this `match` does not cover `.Some(_)` [match-not-exhaustive]
+ --> main.buri:2:3
+  |
+2 |   match (x) {
+  |   ^^^^^^^^^^^ not covered
+  |
+  = every `match` must cover its scrutinee's type
+  = fix: add an arm for `.Some(_)`, or a `_` arm for everything left

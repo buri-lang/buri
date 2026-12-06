@@ -1,3 +1,10 @@
+error: unexpected `?` [stray-token]
+  --> lib/recovery_insert_stray_module_steps_3e87f8/lib.buri:15:1
+   |
+15 | ? }
+   | ^
+   |
+   = fix: delete it
 warning: nothing constructs or matches `Step.Decrement` [unused-variant]
   --> lib/recovery_insert_stray_module_steps_3e87f8/lib.buri:13:5
    |
@@ -14,10 +21,3 @@ warning: nothing constructs or matches `Step.Reset` [unused-variant]
    |
    = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
    = fix: delete the variant, or construct it
-error: unexpected `?` [stray-token]
-  --> lib/recovery_insert_stray_module_steps_3e87f8/lib.buri:15:1
-   |
-15 | ? }
-   | ^
-   |
-   = fix: delete it

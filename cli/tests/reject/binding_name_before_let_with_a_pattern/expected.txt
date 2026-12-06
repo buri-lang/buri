@@ -1,3 +1,17 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> cmd/binding_name_before_let_with_a_pattern/main.buri:6:6
+  |
+6 |   sum let x = 1;
+  |      ^
+  |
+  = fix: write `;` here
+
+    An editor's quick fix and buri lint --fix both write the ; for you.
+
+    A declaration ends with ; unless its last token is a }. So let, type,
+    derive, an import and a tuple struct end with ;, while a fn, a struct with
+    fields, an enum, a trait and an impl end with }.
+
 error: an expression statement is legal only in a test source [statement-outside-test]
  --> cmd/binding_name_before_let_with_a_pattern/main.buri:6:3
   |
@@ -33,18 +47,4 @@ error: there is nothing named `sum` in scope [unknown-name]
 
     There is no prelude. A module sees only what it declares and what its own
     imports name, which is why the suggestion is trustworthy.
-
-error: a statement ends with `;` [missing-semicolon]
- --> cmd/binding_name_before_let_with_a_pattern/main.buri:6:6
-  |
-6 |   sum let x = 1;
-  |      ^
-  |
-  = fix: write `;` here
-
-    An editor's quick fix and buri lint --fix both write the ; for you.
-
-    A declaration ends with ; unless its last token is a }. So let, type,
-    derive, an import and a tuple struct end with ;, while a fn, a struct with
-    fields, an enum, a trait and an impl end with }.
 

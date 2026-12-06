@@ -1,3 +1,11 @@
+error: comparison operators are non-associative [chained-comparison]
+  --> lib/recovery_insert_stray_brace_app_5f1281/main.buri:43:14
+   |
+43 |     typed<D? >(ctx, x) * 2
+   |              ^
+   |
+   = write `a < b && b < c` rather than `a < b < c`
+   = fix: write `a < b && b < c` rather than `a < b < c`
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_brace_app_5f1281/main.buri:12:36
    |
@@ -69,14 +77,6 @@ error: there is nothing named `D` in scope [unknown-name]
    |
    = did you mean `x`?
    = fix: if you meant `x`, use that; if not, a name is in scope only from this module's own declarations and its imports
-error: comparison operators are non-associative [chained-comparison]
-  --> lib/recovery_insert_stray_brace_app_5f1281/main.buri:43:14
-   |
-43 |     typed<D? >(ctx, x) * 2
-   |              ^
-   |
-   = write `a < b && b < c` rather than `a < b < c`
-   = fix: write `a < b && b < c` rather than `a < b < c`
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_brace_app_5f1281/main.buri:48:11
    |

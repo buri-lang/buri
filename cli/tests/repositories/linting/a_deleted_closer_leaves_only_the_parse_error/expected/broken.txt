@@ -15,10 +15,10 @@ error: "//lib/tally/steps.buri" does not export `apply` [unknown-export]
     unknown-name instead.
 
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/tally/long.buri:30:1
+  --> lib/tally/long.buri:28:8
    |
-30 | export fn second(n: I64): I64 {
-   | ^^^^^^
+28 |     a21
+   |        ^
    |
  --> lib/tally/long.buri:6:30
   |

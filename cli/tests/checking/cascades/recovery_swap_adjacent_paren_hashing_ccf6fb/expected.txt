@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> main.buri:22:38
+   |
+22 |     assert.equal(bigint.zero().hash()bigint ,.of(5).subtract(ctx, bigint.of(5)).hash());
+   |                                      ^
+   |
+   = fix: write `,` here
 error: `equal` takes 2 arguments, but 3 were given [argument-count]
   --> main.buri:22:5
    |
@@ -7,13 +14,6 @@ error: `equal` takes 2 arguments, but 3 were given [argument-count]
    = expected: 2
    = actual: 3
    = fix: pass `equal` the following arguments: equal<T: Equal>(actual: T, expected: T)
-error: a call argument ends with `,` [missing-comma]
-  --> main.buri:22:38
-   |
-22 |     assert.equal(bigint.zero().hash()bigint ,.of(5).subtract(ctx, bigint.of(5)).hash());
-   |                                      ^
-   |
-   = fix: write `,` here
 error: there is nothing named `bigint` in scope [unknown-name]
   --> main.buri:22:38
    |

@@ -13,14 +13,14 @@ error: expected `I64`, found `fn(Reply, Bool) => I64` [type-mismatch]
    |
    = expected: `I64`
    = actual: `fn(Reply, Bool) => I64`
-error: expected `I64`, found `(<error>, Bool)` [type-mismatch]
+error: expected `I64`, found `(<unknown>, Bool)` [type-mismatch]
   --> main.buri:36:45
    |
 36 |     assert.equal([graded(.Yes, true)graded ,(.Yes, false), graded(.No, true)], [
    |                                             ^^^^^^^^^^^^^ the element type is `I64`
    |
    = expected: `I64`
-   = actual: `(<error>, Bool)`
+   = actual: `(<unknown>, Bool)`
 error: `.Yes` needs a known expected type [untyped-variant]
   --> main.buri:36:46
    |

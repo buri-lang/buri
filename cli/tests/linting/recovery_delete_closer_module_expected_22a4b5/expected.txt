@@ -1,3 +1,15 @@
+error: this function type is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:46
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C => Int {
+   |                                              ^^
+   |
+  --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:43
+   |
+33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C => Int {
+   |                                           ^ opened here
+   |
+   = fix: write `)` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:22:24
    |
@@ -22,18 +34,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: this function type is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:46
-   |
-33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C => Int {
-   |                                              ^^
-   |
-  --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:43
-   |
-33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C => Int {
-   |                                           ^ opened here
-   |
-   = fix: write `)` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:38:24
    |

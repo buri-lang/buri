@@ -1,3 +1,10 @@
+error: unexpected `?` [stray-token]
+  --> lib/recovery_insert_stray_brace_app_0d343f/main.buri:54:9
+   |
+54 |         ? Stdout: host.stdout,
+   |         ^
+   |
+   = fix: delete it
 warning: this drops a `Result` by hand [hand-rolled-ignore]
   --> lib/recovery_insert_stray_brace_app_0d343f/main.buri:25:5
    |
@@ -6,10 +13,3 @@ warning: this drops a `Result` by hand [hand-rolled-ignore]
    |
    = every arm answers `()`, so nothing here handles anything — this is `core/result.ignore` written out in four lines
    = fix: handle the error with `match`, propagate it with `?`, or say `ignore()` if dropping it is deliberate
-error: unexpected `?` [stray-token]
-  --> lib/recovery_insert_stray_brace_app_0d343f/main.buri:54:9
-   |
-54 |         ? Stdout: host.stdout,
-   |         ^
-   |
-   = fix: delete it

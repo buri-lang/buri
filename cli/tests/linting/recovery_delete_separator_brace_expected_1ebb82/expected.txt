@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_delete_separator_brace_expected_1ebb82/main.buri:23:32
+   |
+23 |     let none: Option<C> = .None
+   |                                ^
+   |
+   = fix: write `;` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_separator_brace_expected_1ebb82/main.buri:22:24
    |
@@ -6,13 +13,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_delete_separator_brace_expected_1ebb82/main.buri:23:32
-   |
-23 |     let none: Option<C> = .None
-   |                                ^
-   |
-   = fix: write `;` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_separator_brace_expected_1ebb82/main.buri:28:25
    |

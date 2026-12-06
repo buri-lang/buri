@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_paren_expected_f944f2/main.buri:24:26
+   |
+24 |     io.println(ctx, extra "-- ${label}")
+   |                          ^
+   |
+   = fix: write `,` here
 error: `println` takes 2 arguments, but 3 were given [argument-count]
   --> lib/recovery_insert_stray_paren_expected_f944f2/main.buri:24:5
    |
@@ -14,10 +21,3 @@ error: there is nothing named `extra` in scope [unknown-name]
    |                     ^^^^^
    |
    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: a call argument ends with `,` [missing-comma]
-  --> lib/recovery_insert_stray_paren_expected_f944f2/main.buri:24:26
-   |
-24 |     io.println(ctx, extra "-- ${label}")
-   |                          ^
-   |
-   = fix: write `,` here

@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:2:15
+  |
+2 |     (-n).extra abs()
+  |               ^
+  |
+  = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
  --> main.buri:2:5
   |
@@ -13,13 +20,6 @@ error: `I64` has no field `extra` [unknown-field]
   |          ^^^^^
   |
   = fix: check the spelling, or name a field the type declares
-error: a statement ends with `;` [missing-semicolon]
- --> main.buri:2:15
-  |
-2 |     (-n).extra abs()
-  |               ^
-  |
-  = fix: write `;` here
 error: there is nothing named `abs` in scope [unknown-name]
  --> main.buri:2:16
   |

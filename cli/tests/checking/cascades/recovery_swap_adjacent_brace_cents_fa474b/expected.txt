@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:41:50
+   |
+41 |         let pad = if (rest < 10) { "0" } else { } "";
+   |                                                  ^
+   |
+   = fix: write `;` here
 error: expected `Str`, found `()` [type-mismatch]
   --> main.buri:41:47
    |
@@ -6,13 +13,6 @@ error: expected `Str`, found `()` [type-mismatch]
    |
    = expected: `Str`
    = actual: `()`
-error: a statement ends with `;` [missing-semicolon]
-  --> main.buri:41:50
-   |
-41 |         let pad = if (rest < 10) { "0" } else { } "";
-   |                                                  ^
-   |
-   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
   --> main.buri:41:51
    |

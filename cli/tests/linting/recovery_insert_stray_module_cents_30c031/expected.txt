@@ -1,3 +1,10 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_module_cents_30c031/lib.buri:26:1
+   |
+26 | @ }
+   | ^
+   |
+   = fix: delete it
 warning: nothing reads `Entry.packer` [unused-field]
   --> lib/recovery_insert_stray_module_cents_30c031/lib.buri:16:5
    |
@@ -14,10 +21,3 @@ warning: nothing reads `Entry.note` [unused-field]
    |
    = filling a field in is not reading it, so a field every literal supplies and nothing ever consults is storage the program carries and never opens
    = fix: delete the field, or read it
-error: unexpected `@` [stray-token]
-  --> lib/recovery_insert_stray_module_cents_30c031/lib.buri:26:1
-   |
-26 | @ }
-   | ^
-   |
-   = fix: delete it

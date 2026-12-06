@@ -1,10 +1,3 @@
-error: there is no type `extra` [unknown-type]
- --> lib/recovery_insert_stray_paren_cents_80472b/lib.buri:5:21
-  |
-5 | export struct Cents(extra export I64);
-  |                     ^^^^^
-  |
-  = fix: declare it, import it, or correct the spelling
 error: a tuple-struct field ends with `,` [missing-comma]
  --> lib/recovery_insert_stray_paren_cents_80472b/lib.buri:5:26
   |
@@ -12,6 +5,13 @@ error: a tuple-struct field ends with `,` [missing-comma]
   |                          ^
   |
   = fix: write `,` here
+error: there is no type `extra` [unknown-type]
+ --> lib/recovery_insert_stray_paren_cents_80472b/lib.buri:5:21
+  |
+5 | export struct Cents(extra export I64);
+  |                     ^^^^^
+  |
+  = fix: declare it, import it, or correct the spelling
 error: `Cents` holds 2 values, but 1 was given [payload-count]
  --> lib/recovery_insert_stray_paren_cents_80472b/lib.buri:8:5
   |

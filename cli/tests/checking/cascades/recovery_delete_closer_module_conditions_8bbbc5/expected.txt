@@ -1,3 +1,15 @@
+error: this function body is missing its closing `}` [unclosed-delimiter]
+   --> main.buri:143:38
+    |
+143 |     if (holder.flag) { 1 } else { 2 }
+    |                                      ^
+    |
+   --> main.buri:142:35
+    |
+142 | fn pickHeld(holder: Flagged): Int {
+    |                                   ^ opened here
+    |
+    = fix: write `}` here
 error: there is nothing named `pickAny` in scope [unknown-name]
   --> main.buri:96:5
    |
@@ -38,15 +50,3 @@ error: there is nothing named `pickMixed` in scope [unknown-name]
     |
     = did you mean `pickHeld`?
     = fix: if you meant `pickHeld`, use that; if not, a name is in scope only from this module's own declarations and its imports
-error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:143:38
-    |
-143 |     if (holder.flag) { 1 } else { 2 }
-    |                                      ^
-    |
-   --> main.buri:142:35
-    |
-142 | fn pickHeld(holder: Flagged): Int {
-    |                                   ^ opened here
-    |
-    = fix: write `}` here

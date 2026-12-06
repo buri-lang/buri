@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_delete_separator_paren_app_3735bc/main.buri:64:37
+   |
+64 |         + either(ctx, fn(_c, n) => n 5)
+   |                                     ^
+   |
+   = fix: write `,` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_delete_separator_paren_app_3735bc/main.buri:12:36
    |
@@ -54,10 +61,3 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: a call argument ends with `,` [missing-comma]
-  --> lib/recovery_delete_separator_paren_app_3735bc/main.buri:64:37
-   |
-64 |         + either(ctx, fn(_c, n) => n 5)
-   |                                     ^
-   |
-   = fix: write `,` here

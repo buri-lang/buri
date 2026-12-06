@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:22:7
+   |
+22 |     io
+   |       ^
+   |
+   = fix: write `;` here
 warning: `platform/effect` is imported twice [duplicate-import]
   --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:12:6
    |
@@ -27,13 +34,6 @@ error: there is nothing named `io` in scope [unknown-name]
    |
    = `io` is a module namespace; name a member of it
    = fix: correct the spelling, or declare it
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:22:7
-   |
-22 |     io
-   |       ^
-   |
-   = fix: write `;` here
 error: there is nothing named `extra` in scope [unknown-name]
   --> lib/recovery_insert_stray_brace_app_09e8be/main.buri:23:9
    |

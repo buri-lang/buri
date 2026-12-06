@@ -1,3 +1,12 @@
+error: expected a pattern, found `=` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_expected_314be0/main.buri:61:9
+   |
+61 |     let = sum total([1, 2])
+   |         ^
+   |
+   = expected: a pattern
+   = actual: `=`
+   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_swap_adjacent_brace_expected_314be0/main.buri:22:24
    |
@@ -38,15 +47,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected a pattern, found `=` [unexpected-token]
-  --> lib/recovery_swap_adjacent_brace_expected_314be0/main.buri:61:9
-   |
-61 |     let = sum total([1, 2])
-   |         ^
-   |
-   = expected: a pattern
-   = actual: `=`
-   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
 error: there is nothing named `sum` in scope [unknown-name]
   --> lib/recovery_swap_adjacent_brace_expected_314be0/main.buri:67:24
    |

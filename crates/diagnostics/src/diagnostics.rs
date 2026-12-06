@@ -265,6 +265,9 @@ pub struct SecondarySpan {
 pub struct Template {
     page: &'static crate::documentation::frontmatter::Page,
     bindings: Vec<(String, String)>,
+    /// Set by the parser on what it reports, so a file's syntax errors print
+    /// before what the checker went on to find in it.
+    syntax: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -474,7 +477,11 @@ impl Diagnostic {
         match crate::documentation::page_of_code(code) {
             Some(page) => {
                 d.severity = page.front.severity;
-                d.template = Some(Template { page, bindings: Vec::new() });
+                d.template = Some(Template {
+                    page,
+                    bindings: Vec::new(),
+                    syntax: false,
+                });
                 d.render_template();
             }
             None => debug_panic(&format!(
@@ -674,6 +681,17 @@ impl Diagnostic {
 
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
+    }
+
+    /// Marks this as the parser's, which [`Diagnostics::sort`] puts first.
+    pub fn mark_syntax(&mut self) {
+        if let Some(t) = &mut self.template {
+            t.syntax = true;
+        }
+    }
+
+    pub fn is_syntax(&self) -> bool {
+        self.template.as_ref().is_some_and(|t| t.syntax)
     }
 
     /// Moves every span in this diagnostic to file `to`. The one caller moves
@@ -1677,7 +1695,8 @@ impl Diagnostics {
         }
     }
 
-    /// Source order, errors before warnings at the same location.
+    /// Each file's syntax errors first, then source order, errors before
+    /// warnings at the same location.
     pub fn sort(&mut self, map: &SourceMap) {
         self.items.sort_by_key(|d| {
             let name = if d.span.is_none() {
@@ -1685,7 +1704,12 @@ impl Diagnostics {
             } else {
                 map.name(d.span.file).to_string()
             };
-            (name, d.span.start, d.severity == Severity::Warning)
+            (
+                name,
+                !d.is_syntax(),
+                d.span.start,
+                d.severity == Severity::Warning,
+            )
         });
     }
 }

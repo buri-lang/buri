@@ -1,3 +1,15 @@
+error: this `match` scrutinee is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_insert_stray_paren_app_2b2299/main.buri:33:18
+   |
+33 |     match (extra HEX_DIGITS[value / shift % 16]) {
+   |                  ^^^^^^^^^^
+   |
+  --> lib/recovery_insert_stray_paren_app_2b2299/main.buri:33:11
+   |
+33 |     match (extra HEX_DIGITS[value / shift % 16]) {
+   |           ^ opened here
+   |
+   = fix: write `)` here
 warning: this is a table of the sixteen hexadecimal digits [hand-rolled-hex-digits]
   --> lib/recovery_insert_stray_paren_app_2b2299/main.buri:12:5
    |
@@ -13,15 +25,3 @@ error: there is nothing named `extra` in scope [unknown-name]
    |            ^^^^^
    |
    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: this `match` scrutinee is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_insert_stray_paren_app_2b2299/main.buri:33:18
-   |
-33 |     match (extra HEX_DIGITS[value / shift % 16]) {
-   |                  ^^^^^^^^^^
-   |
-  --> lib/recovery_insert_stray_paren_app_2b2299/main.buri:33:11
-   |
-33 |     match (extra HEX_DIGITS[value / shift % 16]) {
-   |           ^ opened here
-   |
-   = fix: write `)` here

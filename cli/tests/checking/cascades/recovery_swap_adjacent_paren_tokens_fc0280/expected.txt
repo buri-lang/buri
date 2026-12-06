@@ -1,11 +1,3 @@
-error: expected `(Color, Color)`, found `(Color, fn(Token) => Color, <error>)` [type-mismatch]
-  --> main.buri:60:9
-   |
-60 |         (Token.OnSurface.color()f ,(.OnSurface)),
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the element type is `(Color, Color)`
-   |
-   = expected: `(Color, Color)`
-   = actual: `(Color, fn(Token) => Color, <error>)`
 error: a tuple element ends with `,` [missing-comma]
   --> main.buri:60:33
    |
@@ -13,6 +5,14 @@ error: a tuple element ends with `,` [missing-comma]
    |                                 ^
    |
    = fix: write `,` here
+error: expected `(Color, Color)`, found `(Color, fn(Token) => Color, <unknown>)` [type-mismatch]
+  --> main.buri:60:9
+   |
+60 |         (Token.OnSurface.color()f ,(.OnSurface)),
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the element type is `(Color, Color)`
+   |
+   = expected: `(Color, Color)`
+   = actual: `(Color, fn(Token) => Color, <unknown>)`
 error: `.OnSurface` needs a known expected type [untyped-variant]
   --> main.buri:60:37
    |

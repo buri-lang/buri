@@ -1,2 +1,7 @@
-error: //cmd/app built its native/{{CROSS_VARIANT}} output, which is for another machine and cannot start on this one
-  = fix: run it on the machine it is for, or pick this machine's output with `--output`
+error: the standard library for x86_64-unknown-{{CROSS_PLATFORM}}-musl is not installed, so the cross runtime cannot be built
+ --> cmd/app/BUILD.buri:8:9
+  |
+8 |         { platform: "native", variant: "{{CROSS_VARIANT}}" },
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = fix: `rustup target add x86_64-unknown-{{CROSS_PLATFORM}}-musl` and try again

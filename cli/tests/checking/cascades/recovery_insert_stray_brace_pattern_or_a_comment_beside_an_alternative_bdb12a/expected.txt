@@ -5,13 +5,6 @@ error: a match arm is `pattern => expression` [missing-arrow]
    |         ^
    |
    = fix: write `=>` here
-error: there is nothing named `extra` in scope [unknown-name]
-  --> main.buri:22:10
-   |
-22 |     , n) extra => n,
-   |          ^^^^^
-   |
-   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
 error: this `match` is missing its closing `}` [unclosed-delimiter]
   --> main.buri:22:16
    |
@@ -24,3 +17,10 @@ error: this `match` is missing its closing `}` [unclosed-delimiter]
    |             ^ opened here
    |
    = fix: write `}` here
+error: there is nothing named `extra` in scope [unknown-name]
+  --> main.buri:22:10
+   |
+22 |     , n) extra => n,
+   |          ^^^^^
+   |
+   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports

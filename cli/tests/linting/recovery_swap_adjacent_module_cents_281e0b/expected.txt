@@ -1,11 +1,3 @@
-warning: nothing uses `Ledger` [unused-type]
-  --> lib/recovery_swap_adjacent_module_cents_281e0b/lib.buri:10:8
-   |
-10 | struct Ledger {
-   |        ^^^^^^
-   |
-   = a type nothing names, builds or matches is a shape the program does not have
-   = fix: delete it, or use it — a type meant to be published belongs on the library's surface
 error: expected `enum`, found `Tally` [unexpected-token]
   --> lib/recovery_swap_adjacent_module_cents_281e0b/lib.buri:14:1
    |
@@ -15,3 +7,11 @@ error: expected `enum`, found `Tally` [unexpected-token]
    = expected: `enum`
    = actual: `Tally`
    = fix: write `enum` first: `enum Tally`
+warning: nothing uses `Ledger` [unused-type]
+  --> lib/recovery_swap_adjacent_module_cents_281e0b/lib.buri:10:8
+   |
+10 | struct Ledger {
+   |        ^^^^^^
+   |
+   = a type nothing names, builds or matches is a shape the program does not have
+   = fix: delete it, or use it — a type meant to be published belongs on the library's surface

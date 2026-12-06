@@ -1,3 +1,10 @@
+error: an `if` used as a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_swap_adjacent_brace_cents_3c9d7e/lib.buri:10:36
+   |
+10 |     if (n == 0) { "zero" } else { } "some"
+   |                                    ^
+   |
+   = fix: write `;` here
 error: an expression statement is legal only in a test source [statement-outside-test]
   --> lib/recovery_swap_adjacent_brace_cents_3c9d7e/lib.buri:10:5
    |
@@ -22,10 +29,3 @@ error: expected `Str`, found `()` [type-mismatch]
    |
    = expected: `Str`
    = actual: `()`
-error: an `if` used as a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_swap_adjacent_brace_cents_3c9d7e/lib.buri:10:36
-   |
-10 |     if (n == 0) { "zero" } else { } "some"
-   |                                    ^
-   |
-   = fix: write `;` here

@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_paren_app_aec00f/main.buri:69:55
+   |
+69 |         fn(_e) => "could not write to standard output"extra ,
+   |                                                       ^
+   |
+   = fix: write `,` here
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_insert_stray_paren_app_aec00f/main.buri:15:16
    |
@@ -47,13 +54,6 @@ error: `mapErr` takes 1 argument, but 2 were given [argument-count]
    = expected: 1
    = actual: 2
    = fix: pass `mapErr` the following arguments: mapErr<F>(self, transform: fn(E) => F)
-error: a call argument ends with `,` [missing-comma]
-  --> lib/recovery_insert_stray_paren_app_aec00f/main.buri:69:55
-   |
-69 |         fn(_e) => "could not write to standard output"extra ,
-   |                                                       ^
-   |
-   = fix: write `,` here
 error: there is nothing named `extra` in scope [unknown-name]
   --> lib/recovery_insert_stray_paren_app_aec00f/main.buri:69:55
    |

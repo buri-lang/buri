@@ -1,0 +1,8 @@
+error [tuple-element-count] 6:18-6:24
+message: a tuple type has two elements or more
+fix: drop the parentheses for one element, or write `()` for none
+note: `(x)` is grouping and `()` is unit
+
+error [type-mismatch] 2:22-4:2
+message: expected `I64`, found `Str`
+

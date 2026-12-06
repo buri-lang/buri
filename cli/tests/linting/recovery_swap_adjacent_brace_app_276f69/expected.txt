@@ -1,11 +1,3 @@
-warning: this is a table of the sixteen hexadecimal digits [hand-rolled-hex-digits]
-  --> lib/recovery_swap_adjacent_brace_app_276f69/main.buri:12:5
-   |
-12 |     '0',
-   |     ^^^
-   |
-   = `character.fromDigit(n, 16)` is a digit and `character.toDigit(16)` reads one back, so a table of them is a copy of something the standard library keeps
-   = fix: delete the table, and reach for `character.fromDigit`, `number.toHex` or `bytes.toHex`
 error: this struct literal is missing its closing `}` [unclosed-delimiter]
   --> lib/recovery_swap_adjacent_brace_app_276f69/main.buri:33:44
    |
@@ -27,3 +19,11 @@ error: expected `{`, found `.` [unexpected-token]
    = expected: `{`
    = actual: `.`
    = fix: write `{` here
+warning: this is a table of the sixteen hexadecimal digits [hand-rolled-hex-digits]
+  --> lib/recovery_swap_adjacent_brace_app_276f69/main.buri:12:5
+   |
+12 |     '0',
+   |     ^^^
+   |
+   = `character.fromDigit(n, 16)` is a digit and `character.toDigit(16)` reads one back, so a table of them is a copy of something the standard library keeps
+   = fix: delete the table, and reach for `character.fromDigit`, `number.toHex` or `bytes.toHex`

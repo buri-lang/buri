@@ -1,3 +1,10 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_brace_app_7675ed/main.buri:49:79
+   |
+49 |         .println(ctx, "${hexByte(ctx, 171)} ${B64.charAt(0).withDefault('?')}"@ )
+   |                                                                               ^
+   |
+   = fix: delete it
 warning: this is a table of the sixteen hexadecimal digits [hand-rolled-hex-digits]
   --> lib/recovery_insert_stray_brace_app_7675ed/main.buri:12:5
    |
@@ -6,10 +13,3 @@ warning: this is a table of the sixteen hexadecimal digits [hand-rolled-hex-digi
    |
    = `character.fromDigit(n, 16)` is a digit and `character.toDigit(16)` reads one back, so a table of them is a copy of something the standard library keeps
    = fix: delete the table, and reach for `character.fromDigit`, `number.toHex` or `bytes.toHex`
-error: unexpected `@` [stray-token]
-  --> lib/recovery_insert_stray_brace_app_7675ed/main.buri:49:79
-   |
-49 |         .println(ctx, "${hexByte(ctx, 171)} ${B64.charAt(0).withDefault('?')}"@ )
-   |                                                                               ^
-   |
-   = fix: delete it

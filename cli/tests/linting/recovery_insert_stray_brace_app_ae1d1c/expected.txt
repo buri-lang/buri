@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_brace_app_ae1d1c/main.buri:57:36
+   |
+57 |     let failures = count(ctx, "two"extra );
+   |                                    ^
+   |
+   = fix: write `,` here
 warning: this drops a `Result` by hand [hand-rolled-ignore]
   --> lib/recovery_insert_stray_brace_app_ae1d1c/main.buri:25:5
    |
@@ -15,13 +22,6 @@ error: `count` takes 2 arguments, but 3 were given [argument-count]
    = expected: 2
    = actual: 3
    = fix: pass `count` the following arguments: count<C: Stdout>(ctx: C, line: Str)
-error: a call argument ends with `,` [missing-comma]
-  --> lib/recovery_insert_stray_brace_app_ae1d1c/main.buri:57:36
-   |
-57 |     let failures = count(ctx, "two"extra );
-   |                                    ^
-   |
-   = fix: write `,` here
 error: there is nothing named `extra` in scope [unknown-name]
   --> lib/recovery_insert_stray_brace_app_ae1d1c/main.buri:57:36
    |

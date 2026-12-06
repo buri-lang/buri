@@ -1,3 +1,10 @@
+error: a call argument ends with `,` [missing-comma]
+  --> main.buri:19:40
+   |
+19 |     assert.equal(simd.f32x4(1.9, -extra 1.9, 0.0, 7.0).toInt(), simd.i32x4(1, -1, 0, 7));
+   |                                        ^
+   |
+   = fix: write `,` here
 error: `f32x4` takes 4 arguments, but 5 were given [argument-count]
   --> main.buri:19:18
    |
@@ -14,10 +21,3 @@ error: there is nothing named `extra` in scope [unknown-name]
    |                                   ^^^^^
    |
    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: a call argument ends with `,` [missing-comma]
-  --> main.buri:19:40
-   |
-19 |     assert.equal(simd.f32x4(1.9, -extra 1.9, 0.0, 7.0).toInt(), simd.i32x4(1, -1, 0, 7));
-   |                                        ^
-   |
-   = fix: write `,` here

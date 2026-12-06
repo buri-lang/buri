@@ -1,10 +1,3 @@
-error: `.extra` needs a known expected type [untyped-variant]
-   --> main.buri:110:38
-    |
-110 |         if (n > 0) { .Ok(n) } else { .extra Err("low") }
-    |                                      ^^^^^^
-    |
-    = fix: write the qualified form, as in `Option.extra(...)`, or annotate what this value is being used as
 error: a statement ends with `;` [missing-semicolon]
    --> main.buri:110:44
     |
@@ -12,6 +5,13 @@ error: a statement ends with `;` [missing-semicolon]
     |                                            ^
     |
     = fix: write `;` here
+error: `.extra` needs a known expected type [untyped-variant]
+   --> main.buri:110:38
+    |
+110 |         if (n > 0) { .Ok(n) } else { .extra Err("low") }
+    |                                      ^^^^^^
+    |
+    = fix: write the qualified form, as in `Option.extra(...)`, or annotate what this value is being used as
 error: there is nothing named `Err` in scope [unknown-name]
    --> main.buri:110:45
     |

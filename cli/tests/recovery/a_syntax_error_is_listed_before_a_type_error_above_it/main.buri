@@ -1,0 +1,8 @@
+// EXPECT: a tuple type has two elements or more
+export fn one(): Int {
+  "one"
+}
+
+export fn two(): (Int,) {
+  2
+}

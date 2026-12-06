@@ -1,3 +1,19 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_swap_adjacent_brace_cents_5e5bef/lib.buri:21:10
+   |
+21 |     cents 5 +
+   |          ^
+   |
+   = fix: write `;` here
+error: expected an expression, found `}` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_cents_5e5bef/lib.buri:22:1
+   |
+22 | }
+   | ^
+   |
+   = expected: an expression
+   = actual: `}`
+   = fix: write a value here
 warning: nothing reads `Ledger.seal` [unused-field]
   --> lib/recovery_swap_adjacent_brace_cents_5e5bef/lib.buri:13:5
    |
@@ -22,19 +38,3 @@ error: this statement has type `I64`, not `()` [statement-not-unit]
    |
    = only an expression whose type is `()` may stand alone; bind anything else
    = fix: bind it with `let _ = ...;`
-error: a statement ends with `;` [missing-semicolon]
-  --> lib/recovery_swap_adjacent_brace_cents_5e5bef/lib.buri:21:10
-   |
-21 |     cents 5 +
-   |          ^
-   |
-   = fix: write `;` here
-error: expected an expression, found `}` [unexpected-token]
-  --> lib/recovery_swap_adjacent_brace_cents_5e5bef/lib.buri:22:1
-   |
-22 | }
-   | ^
-   |
-   = expected: an expression
-   = actual: `}`
-   = fix: write a value here

@@ -18,11 +18,3 @@ error: this tuple type is missing its closing `)` [unclosed-delimiter]
   |                ^ opened here
   |
   = fix: write `)` here
-error: expected `(I64)`, found `(Int, Int)` [type-mismatch]
- --> main.buri:1:29
-  |
-1 | export fn f(): (Int@ , Int) {
-  |                             ^ the declared return type is `(I64)`
-  |
-  = expected: `(I64)`
-  = actual: `(Int, Int)`

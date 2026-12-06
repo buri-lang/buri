@@ -1,3 +1,10 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_paren_app_377eee/main.buri:23:27
+   |
+23 |     io.println(ctx, "!! ${@ label}")
+   |                           ^
+   |
+   = fix: delete it
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_insert_stray_paren_app_377eee/main.buri:15:16
    |
@@ -6,13 +13,6 @@ warning: bound `Allocator` on `C` is not used by this function [unused-context-b
    |
    = a bound on a context parameter is a demand made of every caller — it says the function needs that capability, and one the body never exercises makes callers hold a capability for nothing
    = fix: remove the bound
-error: unexpected `@` [stray-token]
-  --> lib/recovery_insert_stray_paren_app_377eee/main.buri:23:27
-   |
-23 |     io.println(ctx, "!! ${@ label}")
-   |                           ^
-   |
-   = fix: delete it
 warning: bound `Allocator` on `C` is not used by this function [unused-context-bound]
   --> lib/recovery_insert_stray_paren_app_377eee/main.buri:29:13
    |

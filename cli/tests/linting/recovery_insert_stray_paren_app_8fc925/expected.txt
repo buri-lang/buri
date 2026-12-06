@@ -1,3 +1,12 @@
+error: expected `=>`, found `extra` [unexpected-token]
+  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:64:33
+   |
+64 |         + either(ctx, fn(_c, n) extra => n, 5)
+   |                                 ^^^^^
+   |
+   = expected: `=>`
+   = actual: `extra`
+   = fix: write `=>` here
 warning: `ctx` is not used; the function is pure [unused-context]
   --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:12:36
    |
@@ -54,12 +63,3 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: expected `=>`, found `extra` [unexpected-token]
-  --> lib/recovery_insert_stray_paren_app_8fc925/main.buri:64:33
-   |
-64 |         + either(ctx, fn(_c, n) extra => n, 5)
-   |                                 ^^^^^
-   |
-   = expected: `=>`
-   = actual: `extra`
-   = fix: write `=>` here

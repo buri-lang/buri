@@ -1,3 +1,15 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:36:76
+   |
+36 |     assert.equal([graded(.Yes, true), graded(.Yes, false, graded(.No, true)], [
+   |                                                                            ^
+   |
+  --> main.buri:36:45
+   |
+36 |     assert.equal([graded(.Yes, true), graded(.Yes, false, graded(.No, true)], [
+   |                                             ^ opened here
+   |
+   = fix: write `)` here
 error: `graded` takes 2 arguments, but 3 were given [argument-count]
   --> main.buri:36:39
    |
@@ -14,15 +26,3 @@ error: `.Yes` needs a known expected type [untyped-variant]
    |                                              ^^^^
    |
    = fix: write `Reply.Yes`, or annotate what this value is being used as
-error: this call is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:36:76
-   |
-36 |     assert.equal([graded(.Yes, true), graded(.Yes, false, graded(.No, true)], [
-   |                                                                            ^
-   |
-  --> main.buri:36:45
-   |
-36 |     assert.equal([graded(.Yes, true), graded(.Yes, false, graded(.No, true)], [
-   |                                             ^ opened here
-   |
-   = fix: write `)` here

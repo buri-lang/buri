@@ -1,10 +1,10 @@
-error [unknown-type] 6:17-6:34
-message: there is no type `Array`
-fix: declare it, import it, or correct the spelling
-
 error [unclosed-delimiter] 12:19-12:19
 message: this tuple is missing its closing `)`
 fix: write `)` here
 edit: 12:19-12:19 ")"
 related: 12:5-12:6 opened here
+
+error [unknown-type] 6:17-6:34
+message: there is no type `Array`
+fix: declare it, import it, or correct the spelling
 

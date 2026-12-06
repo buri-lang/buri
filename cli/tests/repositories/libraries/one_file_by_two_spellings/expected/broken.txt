@@ -1,8 +1,8 @@
 error: this call is missing its closing `)` [unclosed-delimiter]
- --> lib/money/lib.buri:5:1
+ --> lib/money/lib.buri:4:12
   |
-5 | }
-  | ^
+4 |     Cents(c
+  |            ^
   |
  --> lib/money/lib.buri:4:10
   |

@@ -1,3 +1,15 @@
+error: this struct literal is missing its closing `}` [unclosed-delimiter]
+ --> lib/recovery_swap_adjacent_brace_tool_437d09/lib.buri:7:24
+  |
+7 |     Generated { modules[ :], diagnostics: [], needs: [] }
+  |                        ^
+  |
+ --> lib/recovery_swap_adjacent_brace_tool_437d09/lib.buri:7:15
+  |
+7 |     Generated { modules[ :], diagnostics: [], needs: [] }
+  |               ^ opened here
+  |
+  = fix: write `}` here
 warning: `ctx` is not used; the function is pure [unused-context]
  --> lib/recovery_swap_adjacent_brace_tool_437d09/lib.buri:6:34
   |
@@ -20,15 +32,3 @@ error: there is nothing named `modules` in scope [unknown-name]
   |                 ^^^^^^^
   |
   = fix: declare `modules`, or import it — a name is in scope only from this module's own declarations and its imports
-error: this struct literal is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_swap_adjacent_brace_tool_437d09/lib.buri:7:24
-  |
-7 |     Generated { modules[ :], diagnostics: [], needs: [] }
-  |                        ^
-  |
- --> lib/recovery_swap_adjacent_brace_tool_437d09/lib.buri:7:15
-  |
-7 |     Generated { modules[ :], diagnostics: [], needs: [] }
-  |               ^ opened here
-  |
-  = fix: write `}` here

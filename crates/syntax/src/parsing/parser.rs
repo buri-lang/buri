@@ -254,7 +254,7 @@ fn parse_inner(
         p.errors
             .push(Diagnostic::templated("module-doc-not-first", *span));
     }
-    let (errors, repaired) = if p.errors.is_empty() || pass != Pass::First {
+    let (mut errors, repaired) = if p.errors.is_empty() || pass != Pass::First {
         (p.errors, None)
     } else {
         match missing_closer(text, &p.tokens, &p.errors, file, allow_bodyless) {
@@ -262,6 +262,9 @@ fn parse_inner(
             None => deleted_strays(text, &p.tokens, p.errors, file, allow_bodyless),
         }
     };
+    for e in &mut errors {
+        e.mark_syntax();
+    }
     // The tree is the repaired copy's when the repair kept every offset: what
     // the rest of the toolchain checks is then the program with the one
     // mistake undone, so nothing downstream reports a cascade of it.

@@ -1,3 +1,10 @@
+error: unexpected `?` [stray-token]
+ --> lib/recovery_insert_stray_brace_tool_b1ab67/lib.buri:7:17
+  |
+7 |     Generated { ? modules: [], diagnostics: [], needs: [] }
+  |                 ^
+  |
+  = fix: delete it
 warning: `ctx` is not used; the function is pure [unused-context]
  --> lib/recovery_insert_stray_brace_tool_b1ab67/lib.buri:6:34
   |
@@ -6,10 +13,3 @@ warning: `ctx` is not used; the function is pure [unused-context]
   |
   = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
   = fix: remove the `ctx` parameter, and the context argument at every call site
-error: unexpected `?` [stray-token]
- --> lib/recovery_insert_stray_brace_tool_b1ab67/lib.buri:7:17
-  |
-7 |     Generated { ? modules: [], diagnostics: [], needs: [] }
-  |                 ^
-  |
-  = fix: delete it

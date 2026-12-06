@@ -1,3 +1,15 @@
+error: this struct literal is missing its closing `}` [unclosed-delimiter]
+  --> lib/recovery_insert_stray_brace_cents_baf298/lib.buri:21:31
+   |
+21 |     Entry { cents, tax: extra 0, packer: "till" }
+   |                               ^
+   |
+  --> lib/recovery_insert_stray_brace_cents_baf298/lib.buri:21:11
+   |
+21 |     Entry { cents, tax: extra 0, packer: "till" }
+   |           ^ opened here
+   |
+   = fix: write `}` here
 error: `Entry` is missing `packer` [missing-field-value]
   --> lib/recovery_insert_stray_brace_cents_baf298/lib.buri:21:5
    |
@@ -13,15 +25,3 @@ error: there is nothing named `extra` in scope [unknown-name]
    |
    = did you mean `entry`?
    = fix: if you meant `entry`, use that; if not, a name is in scope only from this module's own declarations and its imports
-error: this struct literal is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_insert_stray_brace_cents_baf298/lib.buri:21:31
-   |
-21 |     Entry { cents, tax: extra 0, packer: "till" }
-   |                               ^
-   |
-  --> lib/recovery_insert_stray_brace_cents_baf298/lib.buri:21:11
-   |
-21 |     Entry { cents, tax: extra 0, packer: "till" }
-   |           ^ opened here
-   |
-   = fix: write `}` here
