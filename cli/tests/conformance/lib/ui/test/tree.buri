@@ -42,6 +42,7 @@ from "ui/style" import { Color, Shadow, Style };
 /// put it.
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 
 /// A row of a keyed list: the item is the key and the text, so that what the
@@ -8509,6 +8510,7 @@ test "one press is one update, however many signals it writes" {
 fn writeBoth<C: Ui>(ctx: C, first: Signal<Int>, second: Signal<Int>): () {
     let _ = first.set(ctx, 1);
     let _ = second.set(ctx, 2);
+    ()
 }
 
 // --- the design's example ------------------------------------------------------------
@@ -8771,6 +8773,7 @@ fn dragOff(page: Rendered, handle: Str): () {
     let _ = page.pointerDown(handle, 1.0, 1.0);
     let _ = page.pointerMove("Elsewhere", 2.0, 2.0);
     let _ = page.pointerUp("Elsewhere", 3.0, 3.0);
+    ()
 }
 
 /// What "Row" hears when `dragOff` drags it by its handle: all of it.

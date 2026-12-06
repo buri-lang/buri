@@ -412,14 +412,6 @@ test "a block with no bindings is just its tail expression" {
     assert.equal(value, 7);
 }
 
-test "a block ending in a let has type unit" {
-    let value = {
-        let a = 1;
-        let b = a + 1;
-    };
-    assert.equal(value, ());
-}
-
 test "a block nested in a block takes the inner tail" {
     let value = {
         let inner = {

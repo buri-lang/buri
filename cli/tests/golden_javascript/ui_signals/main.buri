@@ -20,6 +20,7 @@ from "web" import { WebHost };
 
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 
 export fn main(host: WebHost): Result<(), Str> {

@@ -113,6 +113,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         if block.broken {
             self.broken.push(t.span_of(block.span));
         }
+        let in_test_body = std::mem::take(&mut self.in_test_body);
         let scope = self.push_scope();
         let mut stmts = Vec::with_capacity(block.stmts_len as usize);
         for s in t.stmts_at(block.stmts_start, block.stmts_len) {
@@ -182,8 +183,25 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let ty = checked.ty;
                 (Some(Box::new(checked)), ty)
             }
-            // A block whose last item is a `let` has type `()`.
-            None => (None, Ty::UNIT),
+            // A block whose last item is a `let` has no result. Its type is
+            // left unknown, so a use of it reports nothing more.
+            None => match stmts.last() {
+                Some(typed::Stmt::Let { pattern, span, .. })
+                    if !in_test_body && !block.broken =>
+                {
+                    let fix = match &pattern.kind {
+                        typed::PatKind::Bind { local, sub: None } => format!(
+                            "end the block with the value it answers, such as `{}`",
+                            self.local(*local).name
+                        ),
+                        _ => "end the block with the value it answers".to_string(),
+                    };
+                    let span = *span;
+                    self.templated("block-without-result", span).fix(fix);
+                    (None, Ty::ERROR)
+                }
+                _ => (None, Ty::UNIT),
+            },
         };
         self.pop_scope(scope);
         // What a broken block's last statement came to says nothing about what

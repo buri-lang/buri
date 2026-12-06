@@ -1,0 +1,18 @@
+error: this block has no result expression [block-without-result]
+ --> cmd/function_body_ending_in_a_let/main.buri:5:3
+  |
+5 |   let twice = n * 2;
+  |   ^^^^^^^^^^^^^^^^^^
+  |
+  = a block is `let`s followed by the expression it answers, and a `let` can't come last
+  = fix: end the block with the value it answers, such as `twice`
+
+    End the block with the value it answers:
+
+      let total = {
+          let a = 1;
+          a + 1
+      };
+
+    A test body is the one exception: it's a run of statements, not a value.
+
