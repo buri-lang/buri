@@ -3025,7 +3025,7 @@ fn fail_on_finding_reaches_a_cached_finding() {
     );
 
     let cold = scratch.run(&["lint", "//..."]);
-    cold.exits(1).says("error: list is imported but not used");
+    cold.exits(1).says("error: `list` is imported but not used");
 
     let warm = scratch.run(&["lint", "//...", "--explain"]);
     warm.exits(1);

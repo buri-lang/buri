@@ -688,7 +688,7 @@ mod tests {
         let (mut map, root, id) = one_file();
         let d = Diagnostic {
             severity: Severity::Warning,
-            message: "cents is imported but not used".to_string(),
+            message: "`cents` is imported but not used".to_string(),
             span: Span::new(id, 7, 12),
             label: Some("this import".to_string()),
             expected: Some("`Str`".to_string()),

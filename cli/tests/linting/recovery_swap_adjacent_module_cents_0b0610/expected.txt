@@ -7,11 +7,11 @@ error: expected `derive`, found `Equal` [unexpected-token]
    = expected: `derive`
    = actual: `Equal`
    = fix: write `derive` first: `derive Equal`
-warning: str is imported but not used [unused-import]
+warning: `str` is imported but not used [unused-import]
  --> lib/recovery_swap_adjacent_module_cents_0b0610/lib.buri:8:29
   |
 8 | from "core/str" import * as str;
   |                             ^^^
   |
-  = Unused imports make the dependency graph messy and makes the codebase harder to maintain and clean up
+  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
   = fix: remove the import

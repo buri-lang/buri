@@ -7,11 +7,11 @@ error: expected an identifier, found `export` [unexpected-token]
   = expected: an identifier
   = actual: `export`
   = fix: write `export` before `struct`
-warning: str is imported but not used [unused-import]
+warning: `str` is imported but not used [unused-import]
  --> lib/recovery_swap_adjacent_module_cents_af068a/lib.buri:5:29
   |
 5 | from "core/str" import * as str;
   |                             ^^^
   |
-  = Unused imports make the dependency graph messy and makes the codebase harder to maintain and clean up
+  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
   = fix: remove the import

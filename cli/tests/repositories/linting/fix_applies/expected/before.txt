@@ -1,10 +1,10 @@
-warning: Stdout is imported but not used [unused-import]
+warning: `Stdout` is imported but not used [unused-import]
  --> cmd/app/main.buri:5:44
   |
 5 | from "platform/effect" import { Allocator, Stdout };
   |                                            ^^^^^^
   |
-  = Unused imports make the dependency graph messy and makes the codebase harder to maintain and clean up
+  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
   = fix: remove the import
 warning: cmd/app/main.buri imports //lib/money, which is not in dependencies [missing-dependency]
  --> cmd/app/main.buri:6:6
