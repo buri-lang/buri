@@ -1,4 +1,4 @@
-doc: "an effect the target's platform does not allow is published to the editor on didOpen, on the import for a named import and on the member reference for a namespace one"
+doc: "an effect the target's platform does not allow is published to the editor on didOpen, on the host field that would supply it, whether the effect is imported by name or through a namespace"
 
 run {
   args: ["lsp"]
