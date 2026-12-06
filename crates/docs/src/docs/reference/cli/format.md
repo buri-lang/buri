@@ -121,7 +121,8 @@ One field per line, four-space indent, `name: value` for a scalar, `name { … }
 for a block. A list, or a message inside one, stays on one line when it fits in
 80 columns. A list that doesn't gets one element per line and a trailing comma,
 and a message that doesn't gets one field per line. A commented list always
-breaks. Every comment stays with the field beneath it.
+breaks. A comment stays with the field or list element beneath it, and one at
+the end of an element's line stays beside that element.
 
 `buri gen` writes build files through this same printer, so its output passes
 `format --check`.

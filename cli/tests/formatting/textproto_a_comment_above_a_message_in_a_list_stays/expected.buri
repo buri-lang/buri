@@ -1,0 +1,7 @@
+library {
+    generators: [
+        { tool: "//tools/gen", inputs: ["a.json"] },
+        # The second schema.
+        { tool: "//tools/gen", inputs: ["b.json"] },
+    ]
+}

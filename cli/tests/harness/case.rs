@@ -726,7 +726,7 @@ fn str_list(case: &str, what: &str, message: &Message) -> Vec<String> {
     let f = message
         .get(field)
         .unwrap_or_else(|| panic!("{case}: `run` has no `{field}`"));
-    let Value::List(items, _) = &f.value else {
+    let Value::List(items, ..) = &f.value else {
         panic!("{case}: {what} is {}, not a list", f.value.kind())
     };
     assert!(!items.is_empty(), "{case}: {what} is empty");

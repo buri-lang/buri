@@ -1,0 +1,6 @@
+library {
+    sources: [
+        "a.buri", # Before the comma.
+        "b.buri",
+    ]
+}

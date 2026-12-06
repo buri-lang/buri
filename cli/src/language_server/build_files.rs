@@ -89,7 +89,7 @@ fn strings(fields: &[Field], out: &mut impl FnMut(&str, &str, crate::diagnostics
         match &field.value {
             Node::Str(s, span) => out(&field.name, s, *span),
             Node::Message(m, _) => strings(&m.fields, out),
-            Node::List(items, _) => {
+            Node::List(items, ..) => {
                 for item in items {
                     match item {
                         Node::Str(s, span) => out(&field.name, s, *span),
@@ -125,7 +125,7 @@ fn string_at(fields: &[Field], offset: u32) -> Option<(&str, &str)> {
     match &field.value {
         Node::Str(s, span) if covers(*span, offset) => Some((&field.name, s)),
         Node::Message(m, _) => string_at(&m.fields, offset),
-        Node::List(items, _) => items
+        Node::List(items, ..) => items
             .iter()
             .find(|i| covers(i.span(), offset))
             .and_then(|i| {

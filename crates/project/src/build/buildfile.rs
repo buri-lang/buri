@@ -1287,7 +1287,7 @@ impl Reader {
         let mut out = Vec::new();
         for f in message.all(name) {
             match &f.value {
-                Value::List(items, _) => {
+                Value::List(items, ..) => {
                     for item in items {
                         match item {
                             Value::Str(s, sp) => out.push(Spanned::new(s.clone(), *sp)),
@@ -1364,7 +1364,7 @@ impl Reader {
         let mut out = Vec::new();
         for f in message.all("backends") {
             let items: Vec<&Value> = match &f.value {
-                Value::List(items, _) => items.iter().collect(),
+                Value::List(items, ..) => items.iter().collect(),
                 other => vec![other],
             };
             for item in items {
@@ -1430,7 +1430,7 @@ impl Reader {
         let mut out = Vec::new();
         for f in message.all("platforms") {
             let items: Vec<&Value> = match &f.value {
-                Value::List(items, _) => items.iter().collect(),
+                Value::List(items, ..) => items.iter().collect(),
                 other => vec![other],
             };
             for item in items {
@@ -1697,7 +1697,7 @@ impl Reader {
         let mut out = Vec::new();
         for f in message.all("accepts") {
             let items: Vec<&Value> = match &f.value {
-                Value::List(items, _) => items.iter().collect(),
+                Value::List(items, ..) => items.iter().collect(),
                 other => vec![other],
             };
             for item in items {
@@ -1791,7 +1791,7 @@ impl Reader {
         let mut out = Vec::new();
         for f in message.all("generators") {
             let items: Vec<&Value> = match &f.value {
-                Value::List(items, _) => items.iter().collect(),
+                Value::List(items, ..) => items.iter().collect(),
                 other => vec![other],
             };
             for item in items {
@@ -1836,7 +1836,7 @@ impl Reader {
         let mut written = Vec::new();
         for f in message.all("outputs") {
             let items: Vec<&Value> = match &f.value {
-                Value::List(items, _) => items.iter().collect(),
+                Value::List(items, ..) => items.iter().collect(),
                 other => vec![other],
             };
             for item in items {
@@ -1950,7 +1950,7 @@ impl Reader {
         let mut out = Vec::new();
         for f in m.all("entries") {
             let items: Vec<&Value> = match &f.value {
-                Value::List(items, _) => items.iter().collect(),
+                Value::List(items, ..) => items.iter().collect(),
                 other => vec![other],
             };
             for item in items {

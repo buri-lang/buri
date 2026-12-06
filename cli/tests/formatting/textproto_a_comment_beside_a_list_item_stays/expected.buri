@@ -1,0 +1,6 @@
+library {
+    sources: [
+        "a.buri", # The first.
+        "b.buri", # The last.
+    ]
+}

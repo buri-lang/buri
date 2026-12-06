@@ -1,0 +1,12 @@
+library {
+    sources: [
+        # Kept sorted.
+        # The farewell.
+        "bye.buri", # Short.
+        # More to come.
+    ]
+    visibility: [
+        # Everyone.
+        "//visibility:public",
+    ]
+}

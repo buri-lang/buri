@@ -1,0 +1,6 @@
+library {
+    sources: [ # Kept sorted.
+        "a.buri",
+        "b.buri",
+    ]
+}

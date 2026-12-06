@@ -401,18 +401,27 @@ fn formatting_every_expected_output_is_stable() {
 /// Nothing a case was written with is missing from what it prints.
 /// Every `#` comment in a build file, sorted. A comment travels with the field
 /// beneath it and the fields are reordered, so the set is what survives.
-fn proto_comments(document: &textproto::Document) -> Vec<String> {
-    fn walk(fields: &[textproto::Field], out: &mut Vec<String>) {
-        for f in fields {
-            out.extend(f.comments.iter().cloned());
-            if let textproto::Value::Message(m, _) = &f.value {
-                out.extend(m.trailing.iter().cloned());
-                walk(&m.fields, out);
+///
+/// Read off the text rather than the parsed document, so a comment the reader
+/// drops is missing from the input's set and not from both.
+fn proto_comments(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut quoted = false;
+        let mut escaped = false;
+        for (i, c) in line.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if quoted => escaped = true,
+                '"' => quoted = !quoted,
+                '#' if !quoted => {
+                    out.push(line[i..].trim_end().to_string());
+                    break;
+                }
+                _ => {}
             }
         }
     }
-    let mut out = document.trailing.clone();
-    walk(&document.fields, &mut out);
     out.sort();
     out
 }
@@ -429,7 +438,7 @@ fn proto_leaves(document: &textproto::Document) -> Vec<String> {
             textproto::Value::Int(n, _) => n.to_string(),
             textproto::Value::Ident(s, _) => s.clone(),
             textproto::Value::Message(..) => "{}".to_string(),
-            textproto::Value::List(items, _) => {
+            textproto::Value::List(items, ..) => {
                 items.iter().map(value).collect::<Vec<_>>().join(",")
             }
         }
@@ -470,11 +479,11 @@ fn formatting_keeps_every_case_whole() {
             for e in &after.errors {
                 failures.push(format!("{case}: the output does not read: {}", e.message));
             }
-            if proto_comments(&before.document) != proto_comments(&after.document) {
+            if proto_comments(&input) != proto_comments(&once) {
                 failures.push(format!(
                     "{case}: the comments are not the same set before and after.\n                       before: {:?}\n  after:  {:?}",
-                    proto_comments(&before.document),
-                    proto_comments(&after.document)
+                    proto_comments(&input),
+                    proto_comments(&once)
                 ));
             }
             if proto_leaves(&before.document) != proto_leaves(&after.document) {

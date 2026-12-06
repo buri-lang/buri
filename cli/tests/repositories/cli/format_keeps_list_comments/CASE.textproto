@@ -1,0 +1,21 @@
+doc: "format keeps every comment written inside a build file's lists"
+
+run {
+  args: ["format"]
+  exit: 0
+}
+
+file {
+  path: "lib/words/BUILD.buri"
+  golden: "formatted_build.buri"
+}
+
+run {
+  args: ["format", "--check"]
+  exit: 0
+}
+
+run {
+  args: ["build", "//lib/words"]
+  exit: 0
+}

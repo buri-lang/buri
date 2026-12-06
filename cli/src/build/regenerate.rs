@@ -863,7 +863,7 @@ pub(crate) fn collect(dir: &Path, prefix: &str, out: &mut Vec<String>, schemas: 
 fn listed(document: &Document, rule: &str, field: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if let Some(Value::Message(m, _)) = document.get(rule).map(|f| &f.value) {
-        if let Some(Value::List(items, _)) = m.get(field).map(|f| &f.value) {
+        if let Some(Value::List(items, ..)) = m.get(field).map(|f| &f.value) {
             for i in items {
                 if let Value::Str(s, _) = i {
                     out.insert(s.clone());
@@ -968,7 +968,7 @@ fn set_list(
     let after: BTreeSet<String> = values.iter().cloned().collect();
 
     match target.fields.iter_mut().find(|f| f.name == *leaf) {
-        Some(f) => f.value = Value::List(items, Span::NONE),
+        Some(f) => f.value = Value::List(items, Span::NONE, Default::default()),
         None => {
             if values.is_empty() {
                 return;
@@ -984,7 +984,7 @@ fn set_list(
                 Field {
                     name: leaf.to_string(),
                     name_span: Span::NONE,
-                    value: Value::List(items, Span::NONE),
+                    value: Value::List(items, Span::NONE, Default::default()),
                     comments: Vec::new(),
                     blank_before: false,
                     span: Span::NONE,
@@ -1019,7 +1019,7 @@ fn set_list(
 
 fn listed_from(message: &Message, field: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    if let Some(Value::List(items, _)) = message.get(field).map(|f| &f.value) {
+    if let Some(Value::List(items, ..)) = message.get(field).map(|f| &f.value) {
         for i in items {
             if let Value::Str(s, _) = i {
                 out.insert(s.clone());

@@ -1,0 +1,6 @@
+library {
+    sources: [
+        # The one entry point.
+        "main.buri",
+    ]
+}

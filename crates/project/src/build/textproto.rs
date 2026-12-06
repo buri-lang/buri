@@ -49,7 +49,39 @@ pub enum Value {
     /// An enum value or a bool, both spelled as a bare identifier.
     Ident(String, Span),
     Message(Message, Span),
-    List(Vec<Value>, Span),
+    List(Vec<Value>, Span, ListComments),
+}
+
+/// The comments written inside a `[ ... ]`, kept so the formatter can put
+/// them back. A comment stays with the item beneath it, as one in a message
+/// stays with the field beneath it.
+#[derive(Clone, Debug, Default)]
+pub struct ListComments {
+    /// `above[i]` holds the comments above item `i`; items past its end have
+    /// none.
+    pub above: Vec<Vec<String>>,
+    /// `beside[i]` is the comment on item `i`'s own line, after it; items
+    /// past its end have none.
+    pub beside: Vec<Option<String>>,
+    /// Comments after the last item, before the `]`.
+    pub trailing: Vec<String>,
+}
+
+impl ListComments {
+    fn is_empty(&self) -> bool {
+        self.trailing.is_empty()
+            && self.above.iter().all(Vec::is_empty)
+            && self.beside.iter().all(Option::is_none)
+    }
+
+    /// Every comment, in the order it was written.
+    pub fn all(&self) -> impl Iterator<Item = &String> {
+        self.above
+            .iter()
+            .flatten()
+            .chain(self.beside.iter().flatten())
+            .chain(&self.trailing)
+    }
 }
 
 impl Value {
@@ -59,7 +91,7 @@ impl Value {
             | Value::Int(_, s)
             | Value::Ident(_, s)
             | Value::Message(_, s)
-            | Value::List(_, s) => *s,
+            | Value::List(_, s, _) => *s,
         }
     }
 
@@ -440,12 +472,41 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A comment on the rest of the line an item ends on, before or after its
+    /// comma, read with the comma when there is one. The cursor stays put
+    /// when there is no such comment.
+    fn beside(&mut self) -> Option<String> {
+        let before = self.position;
+        let mut comma = false;
+        loop {
+            match self.peek() {
+                b' ' | b'\t' | b'\r' => self.position = self.position.saturating_add(1),
+                b',' if !comma => {
+                    comma = true;
+                    self.position = self.position.saturating_add(1);
+                }
+                b'#' => {
+                    let start = self.position;
+                    while self.position < self.src.len() && self.peek() != b'\n' {
+                        self.bump_char();
+                    }
+                    return Some(self.slice(start, self.position).trim_end().to_string());
+                }
+                _ => {
+                    self.position = before;
+                    return None;
+                }
+            }
+        }
+    }
+
     /// The body of a `[ ... ]`, with the cursor still on the `[`. Split out of
     /// [`Parser::value`] so that the nesting counter is raised and lowered in
     /// one place rather than on each of the ways out of the loop.
     fn list_value(&mut self, start: usize) -> Option<Value> {
         self.position = self.position.saturating_add(1);
         let mut items = Vec::new();
+        let mut comments = ListComments::default();
         loop {
             self.skip_trivia();
             if self.position >= self.src.len() {
@@ -455,14 +516,23 @@ impl<'a> Parser<'a> {
             }
             if self.peek() == b']' {
                 self.position = self.position.saturating_add(1);
+                comments.trailing = std::mem::take(&mut self.comments);
                 break;
             }
-            // Comments inside a list are dropped; `gen` rewrites list
-            // contents wholesale, so there is nothing to attach them to.
-            self.comments.clear();
+            let above = std::mem::take(&mut self.comments);
             let before = self.position;
             match self.value() {
-                Some(v) => items.push(v),
+                Some(v) => {
+                    if !above.is_empty() {
+                        comments.above.resize(items.len(), Vec::new());
+                        comments.above.push(above);
+                    }
+                    if let Some(c) = self.beside() {
+                        comments.beside.resize(items.len(), None);
+                        comments.beside.push(Some(c));
+                    }
+                    items.push(v);
+                }
                 None => {
                     if self.position == before {
                         self.bump_char();
@@ -477,6 +547,7 @@ impl<'a> Parser<'a> {
         Some(Value::List(
             items,
             Span::new(self.file, start, self.position),
+            comments,
         ))
     }
 }
@@ -682,13 +753,28 @@ fn print_value(
         // nothing in it carries a comment; otherwise it breaks, a list one
         // element per line with a trailing comma, a message one field per line.
         _ if fits(v, within, column, after) => flat(out, v, within),
-        Value::List(items, _) => {
+        Value::List(items, _, comments) => {
             out.push_str("[\n");
             let inner = level.saturating_add(1).saturating_mul(INDENT);
-            for item in items {
+            for (i, item) in items.iter().enumerate() {
+                for c in comments.above.get(i).into_iter().flatten() {
+                    indent(out, level.saturating_add(1));
+                    out.push_str(c);
+                    out.push('\n');
+                }
                 indent(out, level.saturating_add(1));
                 print_value(out, item, level.saturating_add(1), within, inner, 1);
-                out.push_str(",\n");
+                out.push(',');
+                if let Some(Some(c)) = comments.beside.get(i) {
+                    out.push(' ');
+                    out.push_str(c);
+                }
+                out.push('\n');
+            }
+            for c in &comments.trailing {
+                indent(out, level.saturating_add(1));
+                out.push_str(c);
+                out.push('\n');
             }
             indent(out, level);
             out.push(']');
@@ -715,13 +801,13 @@ fn print_value(
 /// Whether `v` goes on one line where it starts: no comment inside it, and
 /// short enough for the margin — or a list of one scalar, which never breaks.
 fn fits(v: &Value, within: &str, column: usize, after: usize) -> bool {
-    if let Value::List(items, _) = v {
+    if commented(v) {
+        return false;
+    }
+    if let Value::List(items, ..) = v {
         if let [Value::Str(..) | Value::Ident(..) | Value::Int(..)] = items.as_slice() {
             return true;
         }
-    }
-    if commented(v) {
-        return false;
     }
     let mut line = String::new();
     flat(&mut line, v, within);
@@ -731,7 +817,7 @@ fn fits(v: &Value, within: &str, column: usize, after: usize) -> bool {
 /// Whether a comment is written anywhere inside `v`.
 fn commented(v: &Value) -> bool {
     match v {
-        Value::List(items, _) => items.iter().any(commented),
+        Value::List(items, _, comments) => !comments.is_empty() || items.iter().any(commented),
         Value::Message(m, _) => {
             !m.trailing.is_empty()
                 || m.fields
@@ -777,7 +863,7 @@ fn flat(out: &mut String, v: &Value, within: &str) {
             }
             out.push_str(" }");
         }
-        Value::List(items, _) => {
+        Value::List(items, ..) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
@@ -810,7 +896,7 @@ mod tests {
     #[test]
     fn list_of_messages_with_commas_between_fields() {
         let d = p("outputs: [\n  { platform: \"native\", variant: \"linux-x86_64\" },\n  { platform: \"node\", entries: [{ name: \"main\", function: \"run\" }] },\n]\n");
-        let Value::List(items, _) = &d.fields[0].value else {
+        let Value::List(items, ..) = &d.fields[0].value else {
             panic!()
         };
         assert_eq!(items.len(), 2);
