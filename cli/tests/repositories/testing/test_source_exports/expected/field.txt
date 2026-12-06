@@ -1,0 +1,8 @@
+error: a test source may not export [test-source-export]
+ --> lib/money/test/cents.buri:9:5
+  |
+9 |     export left: I64,
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = test sources are compiled independently and are not modules anybody can name; shared helpers belong in a library
+  = fix: drop the `export`; move the declaration into a library if something else needs it

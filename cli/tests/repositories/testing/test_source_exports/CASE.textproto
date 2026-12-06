@@ -38,3 +38,22 @@ run {
   golden: "export.json"
   stream: ERR
 }
+
+edit {
+  file: "lib/money/test/cents.buri"
+  replace: "export fn twice(n: I64): I64 {"
+  with: "struct Pair {\n    export left: I64,\n}\n\nfn twice(n: I64): I64 {"
+}
+
+edit {
+  file: "lib/money/test/cents.buri"
+  replace: "    n + n"
+  with: "    let pair = Pair { left: n };\n    pair.left + n"
+}
+
+run {
+  args: ["test", "//lib/money", "--force"]
+  exit: 1
+  golden: "field.txt"
+  stream: ERR
+}
