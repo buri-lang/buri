@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 16919 16996 99.55%
+total 16951 17028 99.55%
 area cli/build 1782 1784 99.89%
 area cli/documentation 485 486 99.79%
 area cli/format 94 94 100.00%
@@ -20,7 +20,7 @@ area crates/hash 18 18 100.00%
 area crates/js 1094 1114 98.20%
 area crates/llvm 580 580 100.00%
 area crates/middle 2727 2750 99.16%
-area crates/project 1338 1340 99.85%
+area crates/project 1342 1344 99.85%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1548 1554 99.61%
@@ -73,8 +73,8 @@ area crates/syntax 1268 1268 100.00%
 211 212 cli/src/compiler/modules.rs
 4 4 cli/src/compiler/snapshot.rs
 4 4 cli/src/documentation/assemble.rs
-169 170 cli/src/documentation/examples.rs
-86 86 cli/src/documentation/layout.rs
+171 172 cli/src/documentation/examples.rs
+84 84 cli/src/documentation/layout.rs
 148 148 cli/src/documentation/mod.rs
 78 78 cli/src/documentation/reference.rs
 18 18 cli/src/hold.rs
@@ -117,7 +117,7 @@ area crates/syntax 1268 1268 100.00%
 0 0 crates/docs/src/documentation/errors.rs
 18 18 crates/docs/src/documentation/frontmatter.rs
 0 0 crates/docs/src/documentation/lints.rs
-184 184 crates/docs/src/documentation/markdown.rs
+212 212 crates/docs/src/documentation/markdown.rs
 44 44 crates/docs/src/documentation/mod.rs
 0 0 crates/docs/src/documentation/topics.rs
 2 2 crates/hash/src/build/action_key.rs
@@ -181,7 +181,7 @@ area crates/syntax 1268 1268 100.00%
 186 186 crates/project/src/languages/json/syntax.rs
 112 112 crates/project/src/languages/json/types.rs
 9 10 crates/project/src/languages/mod.rs
-168 168 crates/project/src/languages/proto/mod.rs
+172 172 crates/project/src/languages/proto/mod.rs
 124 124 crates/project/src/languages/textproto/mod.rs
 0 0 crates/semantics/src/compiler/modules.rs
 38 38 crates/semantics/src/compiler/semantics/builtins.rs

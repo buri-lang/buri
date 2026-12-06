@@ -4,7 +4,7 @@
 
 area                              branches                      lines         
 cli/build                        1782/1784   99.89%       12201/12514   97.50%
-cli/documentation                  485/486   99.79%         2784/2854   97.55%
+cli/documentation                  485/486   99.79%         2808/2878   97.57%
 cli/format                           98/98  100.00%           377/378   99.74%
 cli/language_server              1239/1246   99.44%         7971/8129   98.06%
 cli/lint                           608/608  100.00%         3072/3097   99.19%
@@ -14,17 +14,17 @@ cli/serve+watch                      68/68  100.00%           379/398   95.23%
 cli/test                           474/484   97.93%         3663/3735   98.07%
 crates/backend                       50/50  100.00%           368/380   96.84%
 crates/diagnostics                 295/296   99.66%         2291/2382   96.18%
-crates/docs                        246/246  100.00%           816/916   89.08%
+crates/docs                        274/274  100.00%           850/950   89.47%
 crates/hash                          18/18  100.00%           241/294   81.97%
 crates/js                        1094/1114   98.20%         5731/5976   95.90%
 crates/llvm                        562/562  100.00%         7728/7922   97.55%
 crates/middle                    2727/2750   99.16%       19063/19623   97.15%
-crates/project                   1338/1340   99.85%         6359/6519   97.55%
+crates/project                   1342/1344   99.85%         6354/6514   97.54%
 crates/semantics                 2318/2318  100.00%       14514/14799   98.07%
 crates/stdlib                        12/12  100.00%           134/158   84.81%
 crates/stencil                   1548/1554   99.61%        9988/10511   95.02%
 crates/syntax                    1288/1288  100.00%         6994/7155   97.75%
-total                          16919/16996   99.55%     108595/111791   97.14%
+total                          16951/17028   99.55%     108648/111844   97.14%
 
 cli/src                           branches                      lines         
 build                            1782/1784   99.89%       12201/12514   97.50%
@@ -47,7 +47,7 @@ commands/test_times                    2/2  100.00%             38/38  100.00%
 commands/version                       4/4  100.00%             23/25   92.00%
 commands/watch                       34/34  100.00%           244/258   94.57%
 compiler                           274/276   99.28%         1713/1772   96.67%
-documentation                      485/486   99.79%         2784/2854   97.55%
+documentation                      485/486   99.79%         2808/2878   97.57%
 hold                                 18/18  100.00%             67/73   91.78%
 language_server                  1239/1246   99.44%         7971/8129   98.06%
 main                                 11/12   91.67%             63/67   94.03%
@@ -72,7 +72,7 @@ uncovered          branches           file
         1               1/2   50.00%  cli/src/commands/interrupt.rs
         1               1/2   50.00%  cli/src/compiler/backend/runtime_native.rs
         1           211/212   99.53%  cli/src/compiler/modules.rs
-        1           169/170   99.41%  cli/src/documentation/examples.rs
+        1           171/172   99.42%  cli/src/documentation/examples.rs
         1             55/56   98.21%  cli/src/language_server/features.rs
         1             77/78   98.72%  cli/src/language_server/file_operations.rs
         1             29/30   96.67%  cli/src/language_server/pull_diagnostics.rs
