@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn nested(): Int {
   let match = {
     let n = 1;

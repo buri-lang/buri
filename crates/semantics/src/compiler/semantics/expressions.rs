@@ -683,16 +683,31 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.error_expr(span)
             }
             None if self.c.scope(self.module).import_failed(name) => self.error_expr(span),
+            None if self.c.scope(self.module).namespaces.contains_key(name) => {
+                let ns = self.c.scope(self.module).namespaces[name];
+                let mut members: Vec<&str> = self
+                    .c
+                    .scope(ns)
+                    .exports
+                    .iter()
+                    .filter(|(_, s)| matches!(s, Sym::Fn(_) | Sym::Const(_)))
+                    .map(|(k, _)| k.as_str())
+                    .collect();
+                members.sort_unstable();
+                let fix = match members.first() {
+                    Some(m) => format!("name one of its members, as in `{name}.{m}`"),
+                    None => "name one of its members".to_string(),
+                };
+                self.templated("namespace-not-value", span)
+                    .bind("name", name)
+                    .fix(fix);
+                self.error_expr(span)
+            }
             None => {
                 let _ = expected;
                 let note;
                 let fix;
-                if self.c.scope(self.module).namespaces.contains_key(name) {
-                    note = Some(format!(
-                        "`{name}` is a module namespace; name a member of it"
-                    ));
-                    fix = "correct the spelling, or declare it".to_string();
-                } else if let Some(near) = self.nearest_value(name) {
+                if let Some(near) = self.nearest_value(name) {
                     note = Some(format!("did you mean `{near}`?"));
                     fix = crate::diagnostics::candidate_fix(
                         &near,
@@ -1529,6 +1544,13 @@ impl<'a, 'b> Infer<'a, 'b> {
             }
         }
 
+        let t = self.tree();
+        self.call_text = (
+            t.text(flat::Location::of(t.span(base))),
+            args.iter()
+                .map(|a| t.text(flat::Location::of(t.span(*a))))
+                .collect(),
+        );
         match self.resolve_method(&recv_ty, name, name_span) {
             Some(MethodTarget::Direct(f)) => {
                 self.call_fn(f, explicit, args, span, Some(recv), expected)
@@ -1641,12 +1663,17 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if let Some((prev, prev_index)) = found {
                     let a = self.c.tables.trait_(prev).name.clone();
                     let c = self.c.tables.trait_(*b).name.clone();
+                    let (recv, args) = &self.call_text;
+                    let call = std::iter::once(*recv)
+                        .chain(args.iter().copied())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     self.templated("ambiguous-trait-method", span)
                         .bind("method", name.to_string())
                         .bind("first_trait", a.clone())
                         .bind("second_trait", c)
                         .fix(format!(
-                            "call it as a function to say which: `{a}.{name}(x, y)`"
+                            "call it as a function to say which: `{a}.{name}({call})`"
                         ));
                     self.report_effect_method(prev, name, span);
                     return Some(MethodTarget::Bound(prev, prev_index));
@@ -2402,7 +2429,15 @@ impl<'a, 'b> Infer<'a, 'b> {
             self.report_untyped_variant(name, dot_span);
             return self.error_expr(span);
         };
-        let TyKind::Con(con, _) = exp.kind() else {
+        // Only an enum has variants; any other position gets the mismatch
+        // that explains the dot form.
+        let con = match exp.kind() {
+            TyKind::Con(con, _) if matches!(self.c.tables.tycon(*con).def, TyDef::Enum { .. }) => {
+                Some(*con)
+            }
+            _ => None,
+        };
+        let Some(con) = con.as_ref() else {
             if !exp.is_error() {
                 let shown = self.show_ty(&exp);
                 self.report_dot_form_against(&shown, name, dot_span);
@@ -3091,10 +3126,11 @@ impl<'a, 'b> Infer<'a, 'b> {
         span: Span,
         expected: Option<&Ty>,
     ) -> typed::Expr {
-        let _ = expected;
         match BinaryShape::of(op) {
             BinaryShape::Logical { and } => self.check_logical(and, lhs, rhs, span),
-            BinaryShape::Valued(shape) => self.check_valued(op, shape, lhs, rhs, op_span, span),
+            BinaryShape::Valued(shape) => {
+                self.check_valued(op, shape, lhs, rhs, op_span, span, expected)
+            }
         }
     }
 
@@ -3122,6 +3158,10 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// An operator whose operands are values of one type: arithmetic, bitwise
     /// or a comparison.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the operator, its operands and spans, and what the position expects"
+    )]
     fn check_valued(
         &mut self,
         op: tree::BinOp,
@@ -3130,6 +3170,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         rhs: ExprId,
         op_span: Span,
         span: Span,
+        expected: Option<&Ty>,
     ) -> typed::Expr {
         let l = self.check_expr(lhs, None);
         let lty = self.resolve(&l.ty);
@@ -3138,7 +3179,37 @@ impl<'a, 'b> Infer<'a, 'b> {
         // expectation is what pins a literal on either side.
         let r = self.check_expr(rhs, Some(&lty));
         let rspan = self.tree().span(rhs);
-        self.unify_at(rspan, &r.ty, &lty, "the left operand's type");
+        // An arithmetic result whose position pins a number: where only the
+        // left operand disagrees with it, that operand is the mistake.
+        let wanted = expected
+            .filter(|_| matches!(shape, Valued::Arith { .. }))
+            .and_then(|w| {
+                self.numeric_kind(w)
+                    .filter(|k| k.1.is_some())
+                    .map(|k| (*w, k))
+            });
+        let blame_left = wanted.is_some_and(|(_, w)| {
+            match (self.numeric_kind(&l.ty), self.numeric_kind(&r.ty)) {
+                (Some(a), Some(b)) => {
+                    !numerics_agree(a, b) && !numerics_agree(a, w) && numerics_agree(b, w)
+                }
+                _ => false,
+            }
+        });
+        let agreed = match wanted {
+            Some((w, _)) if blame_left => {
+                let lspan = self.tree().span(lhs);
+                self.unify_at(lspan, &l.ty, &w, "the expected result");
+                false
+            }
+            _ => self.unify_at(rspan, &r.ty, &lty, "the left operand's type"),
+        };
+        // The operands' mismatch is the one mistake; the result's type is
+        // unknown rather than the left operand's, which nothing else should
+        // be held to.
+        if !agreed {
+            return self.error_expr(span);
+        }
         let ty = self.resolve(&l.ty);
         let prim = self.as_prim(&ty);
 
@@ -4019,4 +4090,13 @@ fn wildcard_types(pat: &typed::Pattern, at: Span, out: &mut Vec<(Span, Ty)>) {
 /// next. One rule, one sentence, and it lives on the page that explains it.
 fn result_discard_fix() -> Option<&'static str> {
     crate::documentation::errors::page("result-discarded").and_then(|p| p.front.fix.as_deref())
+}
+
+/// Two numeric operands the checker could give one type: literals of the same
+/// kind as each other or as a pinned side, or one pinned type.
+fn numerics_agree(a: (NumClass, Option<Prim>), b: (NumClass, Option<Prim>)) -> bool {
+    match (a.1, b.1) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.0 == b.0,
+    }
 }

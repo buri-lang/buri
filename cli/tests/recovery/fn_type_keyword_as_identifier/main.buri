@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn match(f: fn(Int, Int) => Int, n: Int): Int {
   f(n, n)
 }

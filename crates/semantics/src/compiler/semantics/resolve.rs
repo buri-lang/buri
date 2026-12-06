@@ -2348,11 +2348,12 @@ impl<'a> Checker<'a> {
                 ParamRole::Ctx => {
                     ctx_count = ctx_count.saturating_add(1);
                     let expected = if self_count > 0 { 1 } else { 0 };
-                    if i != expected {
-                        self.templated("ctx-not-first", p.span);
-                    }
+                    // A second `ctx` has no position to move to: the first
+                    // holds it, so the second is reported only as a second.
                     if ctx_count > 1 {
                         self.templated("duplicate-ctx", p.span);
+                    } else if i != expected {
+                        self.templated("ctx-not-first", p.span);
                     }
                 }
                 ParamRole::Normal => {

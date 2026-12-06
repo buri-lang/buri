@@ -8,17 +8,6 @@ error: expected `[I64]`, found a variant `.Some` [type-mismatch]
   = actual: a variant `.Some`
   = a value written with a leading dot names a variant of the enum the position expects, and this position expects `[I64]`
 
-    Numbers don't convert on their own
-    ──────────────────────────────────
-
-    There is no implicit widening or narrowing, so convert explicitly. A
-    widening conversion such as .toI64() on an I32 is exact. A narrowing one
-    returns a Result, because not every value fits.
-
-    A bare literal is reported as Int or Float when nothing pins its type.
-    Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
-    of the same kind.
-
     A .Variant is a variant
     ───────────────────────
 

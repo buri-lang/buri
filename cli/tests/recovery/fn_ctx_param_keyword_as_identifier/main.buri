@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 from "platform/effect" import { Stdout };
 from "core/io" import * as io;
 

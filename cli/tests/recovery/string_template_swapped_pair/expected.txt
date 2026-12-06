@@ -1,4 +1,4 @@
-error [unknown-variant] 6:3-6:13
-message: `Str` has no variant `strformat`
-fix: name a variant the enum declares
+error [type-mismatch] 6:3-6:13
+message: expected `Str`, found a variant `.strformat`
+note: a value written with a leading dot names a variant of the enum the position expects, and this position expects `Str`
 

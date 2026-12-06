@@ -72,7 +72,15 @@ pub fn page_of_code(code: &str) -> Option<&'static frontmatter::Page> {
 /// What is left is the freeform explanation, which is empty for a page carrying
 /// only frontmatter and a reproduction, and so prints nothing at all.
 pub fn explanation_of(page: &frontmatter::Page) -> String {
+    explanation_of_sections(page, None)
+}
+
+/// The same, keeping only the `## ` sections whose headings are named, where
+/// `keep` names any: the prose above the first section always prints.
+pub fn explanation_of_sections(page: &frontmatter::Page, keep: Option<&[&str]>) -> String {
     let dropped = quoted_lines(page);
+    // Inside a `## ` section the case did not ask for.
+    let mut skipping = false;
     let mut out = String::new();
     // A section heading is held back until something is printed under it, so a
     // section that was only a reproduction does not leave its title behind.
@@ -103,11 +111,17 @@ pub fn explanation_of(page: &frontmatter::Page) -> String {
             fence_empty = false;
         }
         if !in_fence && !delimiter && trimmed.starts_with('#') {
+            if let (Some(keep), Some(heading)) = (keep, trimmed.strip_prefix("## ")) {
+                skipping = !keep.contains(&heading.trim());
+            }
             pending = if trimmed.starts_with("# ") {
                 None
             } else {
                 Some(line)
             };
+            continue;
+        }
+        if skipping {
             continue;
         }
         if trimmed.is_empty() && !in_fence {

@@ -1,11 +1,8 @@
-error: unexpected `export` [stray-token]
+error: a `derive` is never exported [exported-impl]
  --> cmd/exported_derive/main.buri:9:1
   |
 9 | export derive Equal for Version;
   | ^^^^^^
   |
-  = fix: delete it
-
-    What follows the token is already what belongs there, so deleting it is the
-    whole fix. An editor's quick fix and buri lint --fix both delete it.
-
+  = an implementation applies wherever its trait and its type are both visible, so there is nothing to export
+  = fix: delete the `export`

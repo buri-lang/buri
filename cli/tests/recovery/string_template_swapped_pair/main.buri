@@ -1,4 +1,4 @@
-// EXPECT: `Str` has no variant `strformat`
+// EXPECT: expected `Str`, found a variant `.strformat`
 from "platform/effect" import { Allocator };
 from "core/str" import * as str;
 

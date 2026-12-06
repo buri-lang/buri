@@ -1,18 +1,14 @@
-error: expected an identifier, found `test` [unexpected-token]
+error: `test` is a reserved word and may not be used as an identifier [reserved-word]
  --> cmd/reserved_word_test_as_function/main.buri:6:4
   |
 6 | fn test(n: Int): Int { n }
   |    ^^^^
   |
-  = expected: an identifier
-  = actual: `test`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
-error: expected a string literal, found `(` [unexpected-token]
- --> cmd/reserved_word_test_as_function/main.buri:6:8
-  |
-6 | fn test(n: Int): Int { n }
-  |        ^
-  |
-  = expected: a string literal
-  = actual: `(`
-  = fix: quote it, as in `"core/list"`
+  = it is a keyword of the language
+  = fix: pick another name; `test` is not available
+
+    A keyword such as test, match or context is reserved the same way, and gets
+    the same error where a name goes.
+
+    buri docs grammar lists every reserved word under ReservedWord.
+

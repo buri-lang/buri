@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn add(x: Int, y: Int): Int {
   let match = fn(a, b) => a + b;
   match(x, y)

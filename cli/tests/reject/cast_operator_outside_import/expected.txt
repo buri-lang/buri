@@ -1,9 +1,13 @@
-error: expected `;`, found `as` [unexpected-token]
+error: there is no `as` cast [cast-operator]
  --> cmd/cast_operator_outside_import/main.buri:8:13
   |
 8 |   let d = 5 as U8;
-  |             ^^
+  |             ^^^^^
   |
-  = expected: `;`
-  = actual: `as`
-  = fix: write `;` here
+  = `as` renames a name in an import, and nothing else
+  = fix: convert with a method instead, as in `.toU8()`, or `.toU8()?` where not every value fits
+
+    A number converts through a method of its type, such as .toU8(). A widening
+    conversion is exact, and a narrowing one returns a Result, because not every
+    value fits.
+

@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn match<A, B>(a: A, b: B): A {
   let _ = b;
   a

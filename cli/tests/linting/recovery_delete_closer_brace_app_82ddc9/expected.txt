@@ -66,13 +66,6 @@ warning: `ctx` is not used; the function is pure [unused-context]
    |
    = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
    = fix: remove the `ctx` parameter, and the context argument at every call site
-error: `[Int]` does not implement `Add` [missing-impl]
-  --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:61:26
-   |
-61 |     let sum = total(ctx, [1, 2]
-   |                          ^^^^^^
-   |
-   = fix: bound the type parameter with `Add`, so the method is available
 error: expected `[Int]`, found `I64` [type-mismatch]
   --> lib/recovery_delete_closer_brace_app_82ddc9/main.buri:62:11
    |

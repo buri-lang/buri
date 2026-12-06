@@ -1,15 +1,3 @@
-error: `ctx` must come first, or immediately after `self` [ctx-not-first]
- --> cmd/duplicate_ctx_parameter/main.buri:6:29
-  |
-6 | fn twice<C: Stdout>(ctx: C, ctx: C): () {
-  |                             ^^^^^^
-  |
-  = the calling convention is receiver first, context second, everything else after
-  = fix: move `ctx` to that position
-
-    The fixed position lets you answer "can this function touch the world?" from
-    the first two parameters.
-
 error: a function has at most one `ctx` parameter [duplicate-ctx]
  --> cmd/duplicate_ctx_parameter/main.buri:6:29
   |

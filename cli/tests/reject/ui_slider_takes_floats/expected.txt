@@ -7,7 +7,7 @@ error: expected `F64`, found `Int` [type-mismatch]
    = expected: `F64`
    = actual: `Int`
    = there is no implicit promotion of any kind
-   = fix: annotate the literal, as in `let x: F64 = ...`
+   = fix: write `0.0`, a float literal
 
      Numbers don't convert on their own
      ──────────────────────────────────
@@ -20,14 +20,6 @@ error: expected `F64`, found `Int` [type-mismatch]
      Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
      of the same kind.
 
-     A .Variant is a variant
-     ───────────────────────
-
-     A leading dot takes its enum from its position, so a position that isn't an
-     enum can't resolve it. expected is the type to write instead. The found
-     side names the variant, not a type, because the compiler won't guess an
-     enum from the payload.
-
 error: expected `F64`, found `Int` [type-mismatch]
   --> cmd/ui_slider_takes_floats/main.buri:17:82
    |
@@ -37,4 +29,4 @@ error: expected `F64`, found `Int` [type-mismatch]
    = expected: `F64`
    = actual: `Int`
    = there is no implicit promotion of any kind
-   = fix: annotate the literal, as in `let x: F64 = ...`
+   = fix: write `100.0`, a float literal

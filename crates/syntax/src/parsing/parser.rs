@@ -1703,6 +1703,24 @@ impl<'a> Parser<'a> {
             .edit(at, ",");
     }
 
+    /// `.5`: a number straight after the `.` the caller has read, which is a
+    /// float literal missing its leading zero rather than a variant. Reported
+    /// with the literal it means, and read through.
+    fn leading_dot_number(&mut self, dot: Span) -> Option<Span> {
+        if !matches!(self.peek(), TokenKind::Int | TokenKind::Float) || self.span().start != dot.end
+        {
+            return None;
+        }
+        let digits = self.raw();
+        let span = dot.to(self.span());
+        self.bump();
+        let literal = format!("0.{digits}");
+        self.templated("leading-dot-float", span)
+            .bind("literal", literal.clone())
+            .edit(span, &literal);
+        Some(span)
+    }
+
     /// A leaf standing for a region that did not parse.
     ///
     /// The checker gives it `Ty::Error`, which unifies with everything, so a
@@ -2115,6 +2133,24 @@ impl<'a> Parser<'a> {
         if let Some(span) = self.take_early(TokenKind::Ident) {
             return Ok(span);
         }
+        // `fn test(...)` and `let match = ...`: a keyword where a declaration
+        // names what it declares is the reserved-word mistake, and is read as
+        // the name so that nothing after it is read as what the keyword opens.
+        let next = self.kind_at(self.pos.saturating_add(1));
+        let named = match self.kind_at(self.pos.saturating_sub(1)) {
+            TokenKind::KeywordFn => matches!(next, TokenKind::LParen | TokenKind::Lt),
+            TokenKind::KeywordLet => matches!(next, TokenKind::Colon | TokenKind::Eq),
+            _ => false,
+        };
+        if named && self.pos > 0 {
+            if let Some(word) = self.peek().as_keyword() {
+                let span = self.span();
+                self.templated("reserved-word", span)
+                    .bind("word", word.text())
+                    .bind("why", "it is a keyword of the language");
+                return Ok(self.bump());
+            }
+        }
         let found = self.found();
         let span = self.span();
         self.expected(
@@ -2523,6 +2559,7 @@ impl<'a> Parser<'a> {
             return self.declared(|p, keyword| Ok(Item::Test(p.test_decl(docs, keyword)?)));
         }
 
+        let export_at = self.is_keyword(Keyword::Export).then(|| self.span());
         let export = self.take_keyword(Keyword::Export);
         let exported = export.is_some() || self.export_after_the_keyword();
         // `SEED let: Int = 7;` — the binding keyword and its name, exchanged.
@@ -2570,6 +2607,33 @@ impl<'a> Parser<'a> {
                 let span = self.span();
                 self.templated("leading-export", span);
                 Declared::failed(read)
+            }
+            // `export impl` and `export derive`: neither is exported, so the
+            // `export` is reported and the declaration read as if it weren't
+            // there.
+            Some(word @ (Keyword::Impl | Keyword::Derive)) if export_at.is_some() => {
+                let keyword = self.span();
+                if let Some(at) = export_at {
+                    let through_the_gap = Span {
+                        file: at.file,
+                        start: at.start,
+                        end: keyword.start,
+                    };
+                    let (name, article) = match word {
+                        Keyword::Impl => ("impl", "an"),
+                        _ => ("derive", "a"),
+                    };
+                    self.templated("exported-impl", at)
+                        .bind("keyword", name)
+                        .bind("article", article)
+                        .edit(through_the_gap, "");
+                }
+                match word {
+                    Keyword::Impl => {
+                        self.declared(|p, keyword| Ok(Item::Impl(p.impl_decl(docs, keyword)?)))
+                    }
+                    _ => self.declared(|p, keyword| Ok(Item::Derive(p.derive_decl(keyword)?))),
+                }
             }
             _ => {
                 let found = self.found();
@@ -3918,7 +3982,28 @@ impl<'a> Parser<'a> {
             let pattern = self.tree.ppush(PatternKind::Bind, payload, name_span, at);
             return Ok((self.let_value(start, pattern.0, NONE, true), read));
         }
-        let pattern = self.pattern()?;
+        // `let match = 1;`: a keyword where the binding goes, reported as the
+        // reserved word it is and bound under it, as a declaration's is.
+        let keyword_named = self.peek().as_keyword().filter(|k| {
+            !matches!(k, Keyword::True | Keyword::False)
+                && matches!(
+                    self.kind_at(self.pos.saturating_add(1)),
+                    TokenKind::Colon | TokenKind::Eq
+                )
+        });
+        let pattern = match keyword_named {
+            Some(word) => {
+                let name_span = self.span();
+                self.templated("reserved-word", name_span)
+                    .bind("word", word.text())
+                    .bind("why", "it is a keyword of the language");
+                self.bump();
+                let at = self.tree.next_pat();
+                let payload = [name_span.start, name_span.end, NONE, 0];
+                self.tree.ppush(PatternKind::Bind, payload, name_span, at)
+            }
+            None => self.pattern()?,
+        };
         let ty = if self.eat(Punctuation::Colon) {
             self.ty()?.0
         } else {
@@ -4057,6 +4142,10 @@ impl<'a> Parser<'a> {
         let mut rung = usize::MAX;
         loop {
             let Some((op, lbp, rbp, level)) = binding_power(self.peek()) else {
+                if self.peek() == TokenKind::KeywordAs {
+                    self.cast_operator()?;
+                    continue;
+                }
                 return Ok((lhs, read));
             };
             if lbp < min_bp {
@@ -4114,6 +4203,28 @@ impl<'a> Parser<'a> {
                 at,
             );
         }
+    }
+
+    /// `x as U8`: there is no cast operator. The `as` and its type are read
+    /// and dropped, so the expression before them stands as written.
+    #[cold]
+    #[inline(never)]
+    fn cast_operator(&mut self) -> PResult<()> {
+        let keyword = self.bump();
+        let named = (self.peek() == TokenKind::Ident).then(|| self.raw());
+        let mark = self.tree.mark();
+        let ty = self.ty()?;
+        let end = self.tree.type_span(ty);
+        self.tree.rewind(mark);
+        let fix = match named {
+            Some(name) => format!(
+                "convert with a method instead, as in `.to{name}()`, or `.to{name}()?` where not \
+                 every value fits"
+            ),
+            None => "convert with a method of the value's type instead".to_string(),
+        };
+        self.templated("cast-operator", keyword.to(end)).fix(fix);
+        Ok(())
     }
 
     /// The commonest operand, a name or a literal, read here rather than
@@ -4507,6 +4618,9 @@ impl<'a> Parser<'a> {
             // `.Variant` — the inferred-type dot form.
             TokenKind::Dot => {
                 let (_, read) = self.take();
+                if let Some(span) = self.leading_dot_number(start) {
+                    return Ok((self.tree.push(Kind::Error, [0; 4], span, at), read));
+                }
                 let name = self.expect_name()?;
                 let span = start.to(name);
                 let variant =
@@ -5062,6 +5176,9 @@ impl<'a> Parser<'a> {
             // `.Variant`, with or without a payload.
             TokenKind::Dot => {
                 self.bump();
+                if let Some(span) = self.leading_dot_number(start) {
+                    return Ok(self.tree.ppush(PatternKind::Error, [0; 4], span, at));
+                }
                 let name = self.expect_name()?;
                 let payload = self.pattern_payload("variant pattern")?;
                 let (ns, nl) = self.tree.push_names(&[Location::of(name)]);

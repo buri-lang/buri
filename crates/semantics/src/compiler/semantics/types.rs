@@ -1913,6 +1913,14 @@ impl<L> Subst<L> {
         &mut self.vars[id.index()]
     }
 
+    /// The integer literals waiting on this variable.
+    pub fn literals_of(&self, id: TyVarId) -> &[L] {
+        match &self.var(id).class {
+            Some(Class::Int(lits)) => lits,
+            _ => &[],
+        }
+    }
+
     pub fn class_of(&self, id: TyVarId) -> Option<NumClass> {
         self.var(id).class.as_ref().map(Class::num)
     }

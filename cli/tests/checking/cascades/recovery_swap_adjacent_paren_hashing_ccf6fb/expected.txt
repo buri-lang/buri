@@ -14,14 +14,13 @@ error: `equal` takes 2 arguments, but 3 were given [argument-count]
    = expected: 2
    = actual: 3
    = fix: pass `equal` the following arguments: equal<T: Equal>(actual: T, expected: T)
-error: there is nothing named `bigint` in scope [unknown-name]
+error: `bigint` is a module namespace, not a value [namespace-not-value]
   --> main.buri:22:38
    |
 22 |     assert.equal(bigint.zero().hash()bigint ,.of(5).subtract(ctx, bigint.of(5)).hash());
    |                                      ^^^^^^
    |
-   = `bigint` is a module namespace; name a member of it
-   = fix: correct the spelling, or declare it
+   = fix: name one of its members, as in `bigint.of`
 error: `.of` needs a known expected type [untyped-variant]
   --> main.buri:22:46
    |

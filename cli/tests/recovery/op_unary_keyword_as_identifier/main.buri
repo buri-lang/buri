@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn flip(a: Int, b: Bool, c: Int): Int {
   let match = if (!b) { 1 } else { 0 };
   -a + match + ~c

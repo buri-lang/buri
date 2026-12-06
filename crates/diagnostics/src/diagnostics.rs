@@ -268,6 +268,9 @@ pub struct Template {
     /// Set by the parser on what it reports, so a file's syntax errors print
     /// before what the checker went on to find in it.
     syntax: bool,
+    /// The page's `## ` sections that bear on this case, for a page whose
+    /// sections each answer a different one. `None` prints every section.
+    sections: Option<Vec<&'static str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -481,6 +484,7 @@ impl Diagnostic {
                     page,
                     bindings: Vec::new(),
                     syntax: false,
+                    sections: None,
                 });
                 d.render_template();
             }
@@ -681,6 +685,21 @@ impl Diagnostic {
 
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
+    }
+
+    /// Keeps to the page's `## ` sections named here (their heading text,
+    /// without the `## `) when the explanation prints; the prose above the
+    /// first section still prints. With none named, nothing prints.
+    pub fn explain_sections(&mut self, headings: &[&'static str]) -> &mut Diagnostic {
+        if let Some(t) = &mut self.template {
+            t.sections = Some(headings.to_vec());
+        }
+        self
+    }
+
+    pub fn with_sections(mut self, headings: &[&'static str]) -> Diagnostic {
+        self.explain_sections(headings);
+        self
     }
 
     /// Marks this as the parser's, which [`Diagnostics::sort`] puts first.
@@ -1207,8 +1226,14 @@ impl SourceMap {
         }
         let code = d.code.as_deref()?;
         let page = crate::documentation::page_of_code(code)?;
-        let body = crate::documentation::explanation_of(page);
-        if body.trim().is_empty() || !first_sighting(code) {
+        let sections = d.template.as_ref().and_then(|t| t.sections.as_deref());
+        let body = crate::documentation::explanation_of_sections(page, sections);
+        // Once per code, or per code and section where the case picks them.
+        let key = match sections {
+            Some(s) => format!("{code}#{}", s.join("#")),
+            None => code.to_string(),
+        };
+        if body.trim().is_empty() || !first_sighting(&key) {
             return None;
         }
         let indent = " ".repeat(self.gutter_width(d).saturating_add(2));

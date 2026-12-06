@@ -1,8 +1,8 @@
 error: expected `F64`, found `I64` [type-mismatch]
- --> cmd/int_plus_float_promotion/main.buri:6:44
+ --> cmd/int_plus_float_promotion/main.buri:7:3
   |
-6 | fn scale(count: Int, factor: Float): Float {
-  |                                            ^ the declared return type is `F64`
+7 |   count + factor
+  |   ^^^^^ the expected result is `F64`
   |
   = expected: `F64`
   = actual: `I64`
@@ -20,21 +20,3 @@ error: expected `F64`, found `I64` [type-mismatch]
     Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
     of the same kind.
 
-    A .Variant is a variant
-    ───────────────────────
-
-    A leading dot takes its enum from its position, so a position that isn't an
-    enum can't resolve it. expected is the type to write instead. The found side
-    names the variant, not a type, because the compiler won't guess an enum from
-    the payload.
-
-error: expected `I64`, found `F64` [type-mismatch]
- --> cmd/int_plus_float_promotion/main.buri:7:11
-  |
-7 |   count + factor
-  |           ^^^^^^ the left operand's type is `I64`
-  |
-  = expected: `I64`
-  = actual: `F64`
-  = there is no implicit promotion of any kind
-  = fix: convert explicitly with `.toI64()?`, which returns a `Result<I64, RangeError>` because not every `F64` fits

@@ -1441,7 +1441,9 @@ impl<'a> Lexer<'a> {
     fn reserved(&mut self, start: usize) {
         let span = self.span(start);
         let word = self.slice(start, self.pos).to_string();
-        self.templated("reserved-word", span).bind("word", word);
+        self.templated("reserved-word", span)
+            .bind("word", word)
+            .bind("why", "reserved for a future version of Buri");
     }
 
     /// A character the grammar has no use for.

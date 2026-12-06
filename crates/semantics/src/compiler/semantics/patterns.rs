@@ -311,7 +311,15 @@ impl<'a, 'b> Infer<'a, 'b> {
         let head = t.text(head);
         // `.Variant` — the scrutinee's type supplies the enum.
         if dotted {
-            let TyKind::Con(con, args) = ty.kind() else {
+            let enum_head = match ty.kind() {
+                TyKind::Con(con, args)
+                    if matches!(self.c.tables.tycon(*con).def, TyDef::Enum { .. }) =>
+                {
+                    Some((con, args))
+                }
+                _ => None,
+            };
+            let Some((con, args)) = enum_head else {
                 if ty.is_error() {
                     // Already reported.
                 } else if self.is_unsolved(ty) {

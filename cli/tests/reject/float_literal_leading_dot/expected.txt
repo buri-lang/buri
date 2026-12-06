@@ -1,9 +1,7 @@
-error: expected an identifier, found `5` [unexpected-token]
- --> cmd/float_literal_leading_dot/main.buri:8:15
+error: a float literal starts with a digit, so `.` then a number is not one [leading-dot-float]
+ --> cmd/float_literal_leading_dot/main.buri:8:14
   |
 8 |   let half = .5;
-  |               ^
+  |              ^^
   |
-  = expected: an identifier
-  = actual: `5`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+  = fix: write `0.5`

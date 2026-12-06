@@ -489,6 +489,9 @@ pub struct Infer<'a, 'b> {
     pub(crate) module: ModuleId,
     pub(crate) generics: std::sync::Arc<[GenericInfo]>,
     pub(crate) ret: Ty,
+    /// The method call being resolved, as the source writes its receiver and
+    /// arguments: what a fix that rewrites the call quotes.
+    pub(crate) call_text: (&'b str, Vec<&'b str>),
     pub(crate) subst: Subst<LitCheck<'b>>,
     /// Every local in scope, innermost last: its name's hash and its id. A
     /// local's name is the one it was bound under, so a lookup compares the
@@ -647,6 +650,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             module,
             generics,
             ret,
+            call_text: ("", Vec::new()),
             subst,
             scopes,
             shadows,
@@ -1039,14 +1043,18 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.subst.fresh(span)
     }
 
-    pub(crate) fn unify_at(&mut self, span: Span, actual: &Ty, expected: &Ty, what: &str) {
-        if let Err((a, b)) = self.subst.unify(&self.c.tables, actual, expected) {
+    /// Unifies, reporting a mismatch at `span`. Answers whether they unified.
+    pub(crate) fn unify_at(&mut self, span: Span, actual: &Ty, expected: &Ty, what: &str) -> bool {
+        let Err((a, b)) = self.subst.unify(&self.c.tables, actual, expected) else {
+            return true;
+        };
+        {
             if let (TyKind::Ctx(found, _), TyKind::Ctx(wanted, _)) =
                 (self.resolve(&a).kind(), self.resolve(&b).kind())
             {
                 let (found, wanted) = (*found, *wanted);
                 self.report_context_mismatch(span, found, wanted, what);
-                return;
+                return false;
             }
             // `bind`'s occurs check: the unknown type is one the other holds.
             let cyclic = matches!(self.subst.shallow(&a).kind(), TyKind::Var(v) if self.subst.occurs(*v, &b));
@@ -1064,10 +1072,21 @@ impl<'a, 'b> Infer<'a, 'b> {
             // can fail to fit. Every other mismatch gets no `fix`: the only
             // sentence there is to write is "produce the expected type", which
             // the `expected` and `actual` lines have already said.
+            // The page's sections each explain one kind of mismatch, so this
+            // one prints only where the case is that kind.
+            d = d.with_sections(&[]);
             if is_numeric_mismatch(&a, &b) {
                 d = d
+                    .with_sections(&["Numbers don't convert on their own"])
                     .with_note("there is no implicit promotion of any kind")
                     .with_fix(numeric_fix(&a, &b));
+                if let Some(written) = self.decimal_literal_at(span, actual) {
+                    if matches!(&b, Spelling::Code(name) if name == "Float"
+                        || Prim::named(name).is_some_and(Prim::is_float))
+                    {
+                        d = d.with_fix(format!("write `{written}.0`, a float literal"));
+                    }
+                }
             } else if let Some(note) = unpinned_literal_note(&a, &b) {
                 d = d.with_note(note);
             } else if cyclic {
@@ -1076,6 +1095,44 @@ impl<'a, 'b> Infer<'a, 'b> {
                 ));
             }
             self.c.diags.push(d);
+        }
+        false
+    }
+
+    /// The text of the one decimal integer literal that `actual` is the type
+    /// of, where `span` is that literal: what a fix can rewrite in place.
+    fn decimal_literal_at(&self, span: Span, actual: &Ty) -> Option<String> {
+        let TyKind::Var(id) = self.resolve(actual).kind() else {
+            return None;
+        };
+        let [lit] = self.subst.literals_of(*id) else {
+            return None;
+        };
+        let decimal =
+            !lit.raw.is_empty() && lit.raw.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+        (decimal && lit.span == span).then(|| {
+            if lit.negative {
+                format!("-{}", lit.raw)
+            } else {
+                lit.raw.to_string()
+            }
+        })
+    }
+
+    /// A numeric type's kind, and the primitive where it is pinned: `None`
+    /// for an unpinned literal, which takes any type of its kind.
+    pub(crate) fn numeric_kind(&self, t: &Ty) -> Option<(NumClass, Option<Prim>)> {
+        let t = self.resolve(t);
+        if let TyKind::Var(id) = t.kind() {
+            return self.subst.class_of(*id).map(|c| (c, None));
+        }
+        let p = self.as_prim(&t)?;
+        if p.is_integer() {
+            Some((NumClass::Int, Some(p)))
+        } else if p.is_float() {
+            Some((NumClass::Float, Some(p)))
+        } else {
+            None
         }
     }
 
@@ -1156,6 +1213,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             .bind("expected", wanted.clone())
             .bind("found", written.clone())
             .mismatch(wanted, written)
+            .explain_sections(&["A `.Variant` is a variant"])
             .note(format!(
                 "a value written with a leading dot names a variant of the enum the \
                  position expects, and this position expects `{expected}`"
@@ -1958,11 +2016,14 @@ fn numeric_fix(actual: &Spelling, expected: &Spelling) -> String {
         }
         // A literal has not been pinned to a type yet, so an annotation is the
         // edit, not a conversion.
-        (Spelling::Literal(_), _) => {
-            return format!(
-                "annotate the literal, as in `let x: {} = ...`",
-                expected.name()
-            );
+        // A literal takes any type of its own kind, so the type it can't take
+        // is of the other kind, and the literal is what to rewrite.
+        (Spelling::Literal(NumClass::Int), _) => {
+            return "write it as a float literal, with a decimal point".to_string();
+        }
+        (Spelling::Literal(NumClass::Float), _) => {
+            return "write an integer literal here; a float literal never becomes an integer"
+                .to_string();
         }
         (_, Spelling::Literal(_)) => {
             return format!(
@@ -2004,7 +2065,8 @@ fn numeric_fix(actual: &Spelling, expected: &Spelling) -> String {
 fn is_numeric_mismatch(a: &Spelling, b: &Spelling) -> bool {
     let numericish = |s: &Spelling| match s {
         Spelling::Code(name) => {
-            name.starts_with('I') || name.starts_with('U') || name.starts_with('F')
+            matches!(name.as_str(), "Int" | "Float")
+                || Prim::named(name).is_some_and(|p| p.is_integer() || p.is_float())
         }
         Spelling::Literal(_) => true,
         Spelling::Unconstrained => false,

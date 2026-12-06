@@ -20,11 +20,3 @@ error: expected `U8`, found `I32` [type-mismatch]
     Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
     of the same kind.
 
-    A .Variant is a variant
-    ───────────────────────
-
-    A leading dot takes its enum from its position, so a position that isn't an
-    enum can't resolve it. expected is the type to write instead. The found side
-    names the variant, not a type, because the compiler won't guess an enum from
-    the payload.
-

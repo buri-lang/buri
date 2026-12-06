@@ -1,4 +1,4 @@
-// EXPECT: expected a pattern, found `match`
+// EXPECT: `match` is a reserved word and may not be used as an identifier
 export fn twice(n: Int): Int {
   let match = fn(n: Int): Int => n * 2;
   match(n)

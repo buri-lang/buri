@@ -165,6 +165,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A built-in language keeps its own tools",
         &["build/repo-config"]
     ),
+    e!(
+        "cast-operator",
+        "There is no cast operator",
+        &["language/expressions"]
+    ),
     e!("chain-too-long", "A chain has a bounded length"),
     e!("chained-comparison", "Comparison operators do not chain"),
     e!(
@@ -395,6 +400,11 @@ pub const ERRORS: &[ErrorDoc] = &[
     e!("enum-not-value", "An enum value names a variant"),
     e!("example-missing-main", "A runnable example exports `main`"),
     e!(
+        "exported-impl",
+        "An `impl` or `derive` is not exported",
+        &["language/modules"]
+    ),
+    e!(
         "expression-too-deep",
         "An expression nests to a bounded depth"
     ),
@@ -597,6 +607,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["build/repo-config"]
     ),
     e!(
+        "leading-dot-float",
+        "A float literal starts with a digit",
+        &["language/lexical"]
+    ),
+    e!(
         "leading-export",
         "A re-export is written without a leading `export`"
     ),
@@ -687,6 +702,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A native artifact needs a toolchain that builds one",
         &["build/tags"]
     ),
+    e!("namespace-not-value", "A module namespace is not a value"),
     e!(
         "needs-outside-repository",
         "A tool needs files in this repository",
