@@ -11,8 +11,37 @@ test "rejects text that is not a number" {
     });
 }
 
+test "a single fraction digit is tenths" {
+    assert.equal(assert.ok(parse("19.5")), fromCents(1950));
+}
+
+test "a whole number has no cents" {
+    assert.equal(assert.ok(parse("19")), fromCents(1900));
+}
+
+test "a minus sign covers the whole amount" {
+    assert.equal(assert.ok(parse("-0.50")), fromCents(-50));
+    assert.equal(assert.ok(parse("-4.05")), fromCents(-405));
+}
+
+test "rejects more than two fraction digits" {
+    assert.equal(assert.err(parse("19.123")), ParseError.NotANumber { text: "19.123" });
+}
+
+test "rejects a sign anywhere but the front" {
+    assert.equal(assert.err(parse("1.-5")), ParseError.NotANumber { text: "1.-5" });
+    assert.equal(assert.err(parse("--1.00")), ParseError.NotANumber { text: "--1.00" });
+}
+
+test "rejects a missing whole part or fraction" {
+    assert.equal(assert.err(parse(".50")), ParseError.NotANumber { text: ".50" });
+    assert.equal(assert.err(parse("19.")), ParseError.NotANumber { text: "19." });
+}
+
 test "rejects amounts over the ceiling" {
     assert.equal(assert.err(parse("9000000.00")), ParseError.TooLarge);
+    assert.equal(assert.err(parse("-9000000.00")), ParseError.TooLarge);
+    assert.equal(assert.err(parse("900000000000000000.00")), ParseError.TooLarge);
 }
 
 // No context in this file at all: `parse` is pure, so there is nothing
