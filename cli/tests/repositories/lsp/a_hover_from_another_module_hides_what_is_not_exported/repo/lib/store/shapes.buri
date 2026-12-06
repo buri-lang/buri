@@ -22,7 +22,12 @@ export struct Secret(I64, Bool);
 
 /// A crate, a sealed box, a pair and a secret, made here.
 export fn make(): (Crate, Sealed, Pair, Secret) {
-    (Crate { label: "a", lid: true }, Sealed { inside: 1 }, Pair(1, true), Secret(2, false))
+    (
+        Crate { label: "a", lid: true },
+        Sealed { inside: 1 },
+        Pair(1, true),
+        Secret(2, false),
+    )
 }
 
 /// Whether the crate is shut and the box holds something.

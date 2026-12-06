@@ -1,1 +1,0 @@
-formatted lib/words/BUILD.buri
