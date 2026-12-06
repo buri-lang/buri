@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17413 17490 99.56%
-area cli/build 1812 1814 99.89%
+total 17503 17580 99.56%
+area cli/build 1814 1816 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -19,13 +19,13 @@ area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
 area crates/js 1096 1116 98.21%
 area crates/llvm 580 580 100.00%
-area crates/middle 2729 2752 99.16%
+area crates/middle 2731 2754 99.16%
 area crates/project 1368 1370 99.85%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1550 1556 99.61%
 area crates/syntax 1268 1268 100.00%
-286 287 cli/src/build/actions.rs
+288 289 cli/src/build/actions.rs
 44 44 cli/src/build/cache.rs
 20 20 cli/src/build/counted.rs
 92 92 cli/src/build/coverage.rs
@@ -106,7 +106,7 @@ area crates/syntax 1268 1268 100.00%
 11 12 cli/src/main.rs
 18 18 crates/backend/src/compiler/backend/counts.rs
 6 6 crates/backend/src/compiler/backend/linkage.rs
-30 30 crates/backend/src/compiler/backend/mod.rs
+34 34 crates/backend/src/compiler/backend/mod.rs
 12 12 crates/backend/src/compiler/backend/runtime_native.rs
 0 0 crates/backend/src/compiler/backend/task_thread.rs
 98 98 crates/diagnostics/src/diagnostics.rs
@@ -158,7 +158,7 @@ area crates/syntax 1268 1268 100.00%
 164 164 crates/middle/src/compiler/middle/lower.rs
 100 100 crates/middle/src/compiler/middle/lower/lists.rs
 16 16 crates/middle/src/compiler/middle/mod.rs
-185 192 crates/middle/src/compiler/middle/monomorphize.rs
+187 194 crates/middle/src/compiler/middle/monomorphize.rs
 106 106 crates/middle/src/compiler/middle/monomorphize/erase.rs
 105 108 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
 52 52 crates/middle/src/compiler/middle/monomorphize/narrow.rs
@@ -189,21 +189,21 @@ area crates/syntax 1268 1268 100.00%
 34 34 crates/semantics/src/compiler/semantics/crossing.rs
 24 24 crates/semantics/src/compiler/semantics/decorative.rs
 88 88 crates/semantics/src/compiler/semantics/exhaustiveness.rs
-442 442 crates/semantics/src/compiler/semantics/expressions.rs
+456 456 crates/semantics/src/compiler/semantics/expressions.rs
 50 50 crates/semantics/src/compiler/semantics/icons.rs
-266 266 crates/semantics/src/compiler/semantics/inference.rs
+272 272 crates/semantics/src/compiler/semantics/inference.rs
 4 4 crates/semantics/src/compiler/semantics/intern.rs
 6 6 crates/semantics/src/compiler/semantics/layered.rs
 2 2 crates/semantics/src/compiler/semantics/name.rs
 82 82 crates/semantics/src/compiler/semantics/patterns.rs
 28 28 crates/semantics/src/compiler/semantics/reactive.rs
-428 428 crates/semantics/src/compiler/semantics/resolve.rs
+438 438 crates/semantics/src/compiler/semantics/resolve.rs
 24 24 crates/semantics/src/compiler/semantics/resolve/constructible.rs
 70 70 crates/semantics/src/compiler/semantics/resolve/endless.rs
 150 150 crates/semantics/src/compiler/semantics/resolve/platforms.rs
 440 440 crates/semantics/src/compiler/semantics/styles.rs
 22 22 crates/semantics/src/compiler/semantics/typed.rs
-134 134 crates/semantics/src/compiler/semantics/types.rs
+156 156 crates/semantics/src/compiler/semantics/types.rs
 0 0 crates/semantics/src/compiler/standard_library.rs
 12 12 crates/stdlib/src/compiler/standard_library/mod.rs
 4 4 crates/stencil/src/compiler/backend/stencil/abi.rs
@@ -225,5 +225,5 @@ area crates/syntax 1268 1268 100.00%
 20 20 crates/syntax/src/parsing/flat.rs
 190 190 crates/syntax/src/parsing/lexer.rs
 0 0 crates/syntax/src/parsing/mod.rs
-738 738 crates/syntax/src/parsing/parser.rs
+768 768 crates/syntax/src/parsing/parser.rs
 2 2 crates/syntax/src/parsing/tree.rs
