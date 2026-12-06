@@ -615,6 +615,9 @@ struct Bufs {
     reads: ir::PerValue<BlockUses>,
     /// [`Fn2::sunk`]'s table, between `pin_call_values` and the emitter.
     sunk: ir::PerValue<Option<u32>>,
+    /// The literals [`Jit::hoist`] moved to the entry block, each as its
+    /// value, its block, its index there and its reads as a call's argument.
+    hoisted: Vec<(ir::ValueId, ir::BlockId, u32, u32)>,
     defs: ir::PerValue<Option<(ir::BlockId, usize)>>,
     kept: Vec<usize>,
     block_uses: ir::PerValue<BlockUses>,
@@ -1401,7 +1404,8 @@ pub(crate) struct Fn2 {
     pub uses: ir::PerValue<u32>,
     /// Per `Const` a call's argument is pinned to, its index in its block: it
     /// is written at the call, not where it is defined
-    /// ([`Jit::pin_call_values`]).
+    /// ([`Jit::pin_call_values`]). [`AT_ENTRY`] for a literal [`Jit::hoist`]
+    /// writes at the start of the entry block.
     pub sunk: ir::PerValue<Option<u32>>,
     /// Each block's count of incoming edges, one more for the entry.
     pub npred: ir::PerBlock<u32>,
@@ -1908,6 +1912,10 @@ impl<'a> Jit<'a> {
                 self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
                 self.bufs.opnd = opnd;
                 self.constants(prog, code, &st.uses, &mut st.constants, &mut st.imm);
+                self.bufs.hoisted.clear();
+                if !self.bufs.loops.edges.is_empty() {
+                    self.hoist(code, &mut st);
+                }
                 st.blk = Labels::for_code(&mut st.blk, code);
                 // A block a jump goes to past the tests has that jump as one
                 // more way in, which the layout did not count.
@@ -1943,6 +1951,9 @@ impl<'a> Jit<'a> {
                     }
                     st.r2_for = r2_for(block, &plan);
                     self.spill(code, &st, id);
+                    if id == ir::BlockId::ENTRY && !self.bufs.hoisted.is_empty() {
+                        self.write_hoisted(prog, code, &mut st);
+                    }
                     // `Plan::skip` is built with one flag per instruction of
                     // this block, so the zip drops nothing.
                     // A record built into an element stores it as well, so
@@ -4195,6 +4206,86 @@ impl<'a> Jit<'a> {
         self.bufs.imm = imm;
     }
 
+    /// The `Str` literals of a loop that `Bufs::hoisted` has written once, at
+    /// the start of the entry block, rather than on every pass: a literal is
+    /// three words, written with seven instructions.
+    ///
+    /// A block counts as a loop's when it lies, in block order, between a back
+    /// edge's target and its source. That is a guess at where the passes are,
+    /// and nothing rests on it: the entry block runs first, and once, on every
+    /// way through the function. What makes the early write right is that
+    /// nothing writes the slot again. The literal is read only as a call's
+    /// argument, which the call copies or reads and never writes, it is no
+    /// argument [`Jit::pin_call_values`] sank into the call, and no other
+    /// value's slot overlaps its own.
+    // Out of line, as `write_hoisted` is: inlined, they changed how
+    // `Jit::function` was compiled, which every function paid for.
+    #[inline(never)]
+    fn hoist(&mut self, code: &ir::Code, st: &mut Fn2) {
+        let Bufs {
+            hoisted,
+            loops,
+            width,
+            ..
+        } = &mut *self.bufs;
+        for (bi, block) in code.iter() {
+            if !loops.edges.iter().any(|(h, p)| *h <= bi && bi <= *p) {
+                continue;
+            }
+            for (k, i) in block.insts.iter().enumerate() {
+                if let ir::Inst::Const {
+                    dest,
+                    value: ir::Const::Str(_),
+                } = i
+                {
+                    if !dropped(st, *dest) {
+                        hoisted.push((*dest, bi, k as u32, 0));
+                    }
+                }
+            }
+        }
+        if hoisted.is_empty() {
+            return;
+        }
+        for block in code.blocks() {
+            for i in &block.insts {
+                if let ir::Inst::Call { args, .. } | ir::Inst::CallIndirect { args, .. } = i {
+                    for a in args {
+                        hoisted
+                            .iter_mut()
+                            .filter(|(v, ..)| v == a)
+                            .for_each(|(.., r)| *r += 1);
+                    }
+                }
+            }
+        }
+        hoisted.retain(|(v, _, _, r)| {
+            let (lo, hi) = (st.at(*v), st.at(*v) + *width.get(*v));
+            *r == *st.uses.get(*v)
+                && st
+                    .slot
+                    .iter()
+                    .all(|(u, at)| u == *v || *at >= hi || *at + *width.get(u) <= lo)
+        });
+        for (v, ..) in hoisted.iter() {
+            *st.sunk.get_mut(*v) = Some(AT_ENTRY);
+        }
+    }
+
+    /// The literals [`Jit::hoist`] moved to the entry block, written at its
+    /// start. The list is set aside while they are written.
+    #[inline(never)]
+    fn write_hoisted(&mut self, prog: &ir::Program, code: &ir::Code, st: &mut Fn2) {
+        let hoisted = std::mem::take(&mut self.bufs.hoisted);
+        let defs = hoisted
+            .iter()
+            .filter_map(|(_, b, k, _)| code.get(*b).insts.get(*k as usize));
+        for inst in defs {
+            self.inst(prog, code, st, inst);
+        }
+        self.bufs.hoisted = hoisted;
+    }
+
     /// The operand of a runtime call that `Emit::open_body` can write as an
     /// immediate, and the stencil it writes then: a `wrapping<Op>` call's
     /// right one, as the `bin/<op>` it is, and a `core/bits` left shift's left
@@ -4359,8 +4450,14 @@ impl<'a> Jit<'a> {
     }
 }
 
-/// Whether a `Const` defining `dest` is emitted as nothing: every use of it
-/// is an immediate, or the call that reads it writes it.
+/// [`Fn2::sunk`]'s mark for a literal [`Jit::hoist`] writes at the start of
+/// the entry block: no block has an instruction at this index, so no call
+/// writes it.
+const AT_ENTRY: u32 = u32::MAX;
+
+/// Whether a `Const` defining `dest` is emitted as nothing where it is
+/// defined: every use of it is an immediate, the call that reads it writes
+/// it, or the entry block does ([`AT_ENTRY`]).
 pub(crate) fn dropped(st: &Fn2, dest: ir::ValueId) -> bool {
     matches!(st.home(dest), Loc::Imm) || st.sunk.get(dest).is_some()
 }
@@ -4905,6 +5002,8 @@ fn promote(
             .any(|t| t.block <= p && !code.get(t.block).params.is_empty())
     });
     if !back_edge {
+        // [`Jit::hoist`] reads the back edges this function has: none.
+        loops_buf.edges.clear();
         return;
     }
     let mut loops = std::mem::take(loops_buf);

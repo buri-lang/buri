@@ -515,6 +515,10 @@ mod list_ends;
 // what an element costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod loop_temps;
+// Loops that read text literals: what the program prints and what a pass
+// costs, counted, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod loop_literals;
 // Wrapping arithmetic on a constant: what the program prints and what a step
 // costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
