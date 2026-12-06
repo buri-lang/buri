@@ -220,18 +220,12 @@ function $cmp(a, b) {
   return a < b ? 0 : a > b ? 2 : 1;
 }
 
-// `compare` at a float: -inf < ... < -0.0 < 0.0 < ... < inf < NaN, with every
+// `compare` at a float: -inf < ... < -0.0 == 0.0 < ... < inf < NaN, with every
 // NaN equal to every other whatever its sign (SPEC 6.2).
 function $fcmp(a, b) {
   if (a < b) return 0;
   if (a > b) return 2;
-  if (a === b) {
-    if (a !== 0) return 1;
-    // `1 / -0` is `-Infinity`, which is how a zero's sign is read.
-    const x = 1 / a;
-    const y = 1 / b;
-    return x === y ? 1 : x < y ? 0 : 2;
-  }
+  if (a === b) return 1;
   // Exactly one side is NaN, or both are.
   return a === a ? 0 : b === b ? 2 : 1;
 }

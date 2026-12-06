@@ -1524,37 +1524,22 @@ impl Generator {
         Some(self.choose(lt, self.order_lit(ORDER_LESS)?, inner, order))
     }
 
-    /// A float's `compare`: `-inf < … < -0.0 < 0.0 < … < inf < NaN`, every NaN
-    /// equal to every other. `==` at a float is SPEC 7.2's, where every NaN
-    /// equals every other, so `x == NaN` is how a NaN is found, and `1 / x` is
-    /// how a zero's sign is read. `stencil/emit.rs`'s `compare_float` is the
-    /// same steps.
+    /// A float's `compare`: `-inf < … < -0.0 == 0.0 < … < inf < NaN`, every
+    /// NaN equal to every other. `==` at a float is SPEC 7.2's, where every NaN
+    /// equals every other and the two zeros are equal, so `x == y` settles
+    /// both, and `x == NaN` is how a lone NaN is found. `stencil/emit.rs`'s
+    /// `compare_float` is the same steps.
     fn compare_float(&self, desc: usize, p: Prim, a: Expr, b: Expr) -> Option<Expr> {
         let order = self.result_ty(Op::Compare);
-        let ty = self.ty_of(desc);
-        let float = |v: f64| Expr::new(ExprKind::Float(v), ty, Span::NONE);
-        let reciprocal = |x: Expr| {
-            let args = Box::new([float(1.0), x]);
-            Expr::new(
-                ExprKind::Prim {
-                    op: PrimOp::Div,
-                    prim: p,
-                    args,
-                },
-                ty,
-                Span::NONE,
-            )
-        };
-        let equal = self.order_lit(ORDER_EQUAL)?;
-        let zeros = self.compare_prim(p, reciprocal(a.clone()), reciprocal(b.clone()), equal)?;
+        let nan = Expr::new(ExprKind::Float(f64::NAN), self.ty_of(desc), Span::NONE);
         let one_nan = self.choose(
-            self.prim_test(PrimOp::Eq, p, a.clone(), float(f64::NAN)),
+            self.prim_test(PrimOp::Eq, p, a.clone(), nan),
             self.order_lit(ORDER_GREATER)?,
             self.order_lit(ORDER_LESS)?,
             order,
         );
         let same = self.prim_test(PrimOp::Eq, p, a.clone(), b.clone());
-        let rest = self.choose(same, zeros, one_nan, order);
+        let rest = self.choose(same, self.order_lit(ORDER_EQUAL)?, one_nan, order);
         self.compare_prim(p, a, b, rest)
     }
 
