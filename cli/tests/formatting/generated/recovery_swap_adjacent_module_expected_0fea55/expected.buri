@@ -6,8 +6,6 @@ export enum E {
     // only a comment, no variants
 }
 
-export T
-
-trait {
+export T trait {
     // only a comment, no methods
 }

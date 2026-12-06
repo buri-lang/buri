@@ -1,7 +1,5 @@
 // stranded
-struct Pair(Int, Int)
-
-extra ;
+struct Pair(Int, Int)extra ;
 
 // stranded too
 struct Trio(Int, Int, Int);

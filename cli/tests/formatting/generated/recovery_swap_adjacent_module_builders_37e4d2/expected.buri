@@ -67,9 +67,7 @@ export fn id(text: Str): ast.Expr {
 }
 
 /// `base.field`
-export field
-
-fn(base: ast.Expr, text: Str): ast.Expr {
+export field fn(base: ast.Expr, text: Str): ast.Expr {
     ex(.Field([base], n(text)))
 }
 

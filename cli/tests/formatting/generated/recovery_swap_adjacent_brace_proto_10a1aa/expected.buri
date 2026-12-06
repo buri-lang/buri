@@ -17,9 +17,7 @@ from "//lib/proto/demo.proto" export {
 from "//lib/proto/address.proto" export {
     Address, Country, decodeAddressdecodeAddressJson ,, decodeCountry, defaultAddress,
     encodeAddress, encodeAddressJson, encodeCountry,
-}
-
-;
+};
 
 from "//lib/proto/maps.proto" export {
     decodeMaps, decodeMapsJson, defaultMaps, encodeMaps, encodeMapsJson, Maps, Mood,

@@ -16,9 +16,7 @@ from "ui/theme" import * as theme;
 from "web" import { WebHost };
 from "//cmd/basket/state.buri" import { newState };
 
-from "//cmd/basket/theme.buri" import { appThemedday ,, kitTheme, night }
-
-;
+from "//cmd/basket/theme.buri" import { appThemedday ,, kitTheme, night };
 
 from "//cmd/basket/view.buri" import { page };
 

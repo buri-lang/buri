@@ -22,9 +22,7 @@ fn call(): Int {
     ({ fn(n: Int) => -n })(1)
 }
 
-fn tuple_index(): Int { ({ (-1, 2} )
-
-).0 }
+fn tuple_index(): Int { ({ (-1, 2} )).0 }
 
 fn bound(): Int {
     let n = ({ -1 }).abs();

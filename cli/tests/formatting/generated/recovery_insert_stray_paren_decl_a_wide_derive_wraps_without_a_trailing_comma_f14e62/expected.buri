@@ -1,6 +1,4 @@
-export struct Meters(@
-
-export Float);
+export struct Meters(@ export Float);
 
 derive
     Equal, Ordered, Show, ToJson, FromJson, Hash, Clone, Default, Debug, Display,

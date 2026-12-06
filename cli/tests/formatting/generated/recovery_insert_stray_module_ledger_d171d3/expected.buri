@@ -4,6 +4,4 @@
 
 from "//lib/ledger/entry.buri" export { Entry, entry, total };
 
-from "//lib/ledger/posting/rules.buri" export , { apply, Rule }
-
-;
+from "//lib/ledger/posting/rules.buri" export , { apply, Rule };

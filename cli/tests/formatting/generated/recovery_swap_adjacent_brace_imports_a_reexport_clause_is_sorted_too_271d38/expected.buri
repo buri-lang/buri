@@ -1,3 +1,1 @@
-from "//lib/z" export { Zed, Guitar, as apply play, Banjo }
-
-;
+from "//lib/z" export { Zed, Guitar, as apply play, Banjo };

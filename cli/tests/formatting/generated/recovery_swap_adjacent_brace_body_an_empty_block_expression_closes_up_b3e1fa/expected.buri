@@ -1,7 +1,5 @@
 fn f(n: Int): () {
-  let unit = }
-
-{;
+  let unit = }  {;
   match (n) {
     1 => {
     },

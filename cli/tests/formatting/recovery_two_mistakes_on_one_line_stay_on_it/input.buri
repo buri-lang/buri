@@ -1,0 +1,3 @@
+export fn before(  a:Int ):Int { a }
+export effect Clock { fn now(self): Int} ;
+export fn after(  b:Int ):Int { b }

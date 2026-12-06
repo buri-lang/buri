@@ -1,4 +1,2 @@
 /// a documented import
-from "core/list" import extra { List }
-
-;
+from "core/list" import extra { List };

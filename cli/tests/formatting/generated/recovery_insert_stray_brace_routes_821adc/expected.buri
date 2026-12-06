@@ -1,7 +1,5 @@
 export struct Route {
-    export name: Str
-
-@ ,
+    export name: Str@ ,
 
 export path: Str,
 }

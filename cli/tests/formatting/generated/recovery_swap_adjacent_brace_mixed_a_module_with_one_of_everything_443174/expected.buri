@@ -47,9 +47,7 @@ export context Everything {
     Allocator: System(),
 }
 
-export fn everything<C: Allocator>(ctx: C, b: [U8], o: Option<Int>): Str { let hexed = b.mapCtx(ctx, fn(c, x) => { let n = x.toI64(); str.fromChars(c, [HEX.charAt(n)]) }).join(ctx, ""); let matched = match (o) { .None => 0, .Some(n) => n }; str.format(ctx, "${hexed} ${matched}"}
-
-)
+export fn everything<C: Allocator>(ctx: C, b: [U8], o: Option<Int>): Str { let hexed = b.mapCtx(ctx, fn(c, x) => { let n = x.toI64(); str.fromChars(c, [HEX.charAt(n)]) }).join(ctx, ""); let matched = match (o) { .None => 0, .Some(n) => n }; str.format(ctx, "${hexed} ${matched}"} )
 
 test "everything" {
     assert.equal(

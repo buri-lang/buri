@@ -8,9 +8,7 @@ export fn pick<
 }
 
 export struct Pair<A, // the first
-  B>
-
-export { a: A, export b: B }
+  B> export { a: A, export b: B }
 
 export struct Wrap<
     // the wrapped

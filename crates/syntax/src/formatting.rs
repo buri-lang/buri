@@ -1894,7 +1894,27 @@ impl<'t> Build<'t> {
         // where it *reads* is against the declaration it is about, the way an
         // attribute would.
         let rest: Vec<&Item> = declarations.iter().collect();
+        let mut last: Option<Span> = None;
         for (i, (derives, decl)) in derive_groups(self.tree(), &rest).into_iter().enumerate() {
+            // Two mistakes written on one line stay on it, as written: a blank
+            // line between them would be a line break the author never typed,
+            // inside text the formatter promised to leave alone.
+            let at = decl.span();
+            if let Some(gap) = last
+                .filter(|_| derives.is_empty())
+                .and_then(|l| self.same_line(l, at))
+            {
+                if matches!(parts.last(), Some(Doc::HardLine)) {
+                    parts.pop();
+                }
+                parts.push(text(gap));
+                parts.push(self.item(decl));
+                parts.push(self.trailing(at.end, written_after(&written, at.start)));
+                parts.push(Doc::HardLine);
+                last = Some(at);
+                continue;
+            }
+            last = Some(at);
             // The derives lead and the declaration's own documentation stays
             // directly on the declaration. It cannot be the other way round: a
             // `///` run attaches to whatever token follows it, so documentation
@@ -2109,6 +2129,15 @@ impl<'t> Build<'t> {
             // form to print.
             Item::Error(at) => self.verbatim(*at),
         }
+    }
+
+    /// The blanks between two declarations that did not parse, when the second
+    /// begins on the line the first ends on.
+    fn same_line(&self, before: Span, at: Span) -> Option<&'t str> {
+        let broken = |s: Span| self.broken.contains(&s);
+        let gap = self.src.get(before.end as usize..at.start as usize)?;
+        (broken(before) && broken(at) && gap.bytes().all(|b| b == b' ' || b == b'\t'))
+            .then_some(gap)
     }
 
     /// The source under `at`, one `Text` per line, so that a region the parser

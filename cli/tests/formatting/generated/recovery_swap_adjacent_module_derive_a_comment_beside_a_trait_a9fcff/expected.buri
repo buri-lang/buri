@@ -1,6 +1,4 @@
-export Light
-
-enum { Red, Green }
+export Light enum { Red, Green }
 
 derive
     // the first

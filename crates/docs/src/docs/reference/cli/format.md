@@ -61,6 +61,7 @@ rewraps them.
 The declaration the parser couldn't read comes back byte for byte, and the rest
 of the file is laid out as usual. The result is still a fixed point, keeps every
 comment and token, and fits the margin everywhere outside the broken region.
+Two broken declarations written on one line stay on that line.
 
 A `//!` written below a declaration is the one mistake the formatter fixes: it
 moves the line to the top of the file, after the `//!` lines already there.

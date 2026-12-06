@@ -1,6 +1,4 @@
-export type Step extra =
-
-fn(
+export type Step extra = fn(
   // the input
   Int, // beside the input
   String

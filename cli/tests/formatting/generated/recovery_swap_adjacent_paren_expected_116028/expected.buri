@@ -15,9 +15,7 @@ fn field(p: Point): Int {
 }
 
 fn index(): Int {
-    ([ {1, 2] }
-
-)[0]
+    ([ {1, 2] })[0]
 }
 
 fn call(): Int {

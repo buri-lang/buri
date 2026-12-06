@@ -7,8 +7,6 @@
 
 from "//lib/money/cents.buri" { export
     add, Cents, format, fromCents, fromDollars, isZero, parts,
-}
-
-;
+};
 
 from "//lib/money/parse.buri" export { parse, ParseError };

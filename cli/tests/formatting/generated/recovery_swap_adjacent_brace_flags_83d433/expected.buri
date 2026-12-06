@@ -4,7 +4,5 @@ export struct Flags {
 
 /// Pure, so the CLI's argument handling is testable without a process.
 export fn parseFlags(args: [Str]): Flags {
-    Flags { verbose: args.any(fn(a) => a == "--verbose"}
-
-)
+    Flags { verbose: args.any(fn(a) => a == "--verbose"} )
 }

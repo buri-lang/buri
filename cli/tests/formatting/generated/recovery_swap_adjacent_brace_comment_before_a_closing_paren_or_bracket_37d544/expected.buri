@@ -6,6 +6,4 @@ export fn f(): Int {
 }
 
 export fn g(): [Int] { [1, 2 // two
-}
-
-]
+} ]
