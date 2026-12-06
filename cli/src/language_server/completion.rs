@@ -63,7 +63,7 @@ pub fn completion(analyzed: &Analyzed, path: &Path, text: &str, position: Positi
         if let Some(p) = line.split('"').nth(1) {
             let typed = partial_name(line);
             let from = cursor.saturating_sub(typed.len() as u32);
-            return exported_names(analyzed, path, p, text, (from, cursor));
+            return exported_names(analyzed, path, p, typed, text, (from, cursor));
         }
     }
     // A literal is prose and a comment is prose. Neither is a place a name
@@ -1118,6 +1118,7 @@ fn exported_names(
     analyzed: &Analyzed,
     file: &Path,
     module_path: &str,
+    prefix: &str,
     text: &str,
     replacing: (u32, u32),
 ) -> Value {
@@ -1125,7 +1126,11 @@ fn exported_names(
         return Value::Array(Vec::new());
     };
     let scope = analyzed.analysis.checked.scopes.get(id);
-    let mut names: Vec<&String> = scope.exports.keys().collect();
+    let mut names: Vec<&String> = scope
+        .exports
+        .keys()
+        .filter(|n| n.starts_with(prefix))
+        .collect();
     names.sort();
     let uri = convert::uri_of(file);
     Value::Array(
