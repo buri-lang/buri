@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/server", "//lib/poll"]
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 }

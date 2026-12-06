@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/rpc"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

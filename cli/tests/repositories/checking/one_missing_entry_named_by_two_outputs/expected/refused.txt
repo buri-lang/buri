@@ -1,8 +1,8 @@
 error: //cmd/app exports no `serve` [unknown-entry-function]
- --> cmd/app/BUILD.buri:4:39
+ --> cmd/app/BUILD.buri:3:65
   |
-4 |             { name: "main", function: "serve" },
-  |                                       ^^^^^^^
+3 |         { platform: "node", entries: [{ name: "main", function: "serve" }] },
+  |                                                                 ^^^^^^^
   |
   = `main.buri` exports: main
   = fix: export `serve` from its `main.buri`, or point this output at a function it does export
@@ -27,9 +27,10 @@ error: //cmd/app exports no `serve` [unknown-entry-function]
       binary {
           outputs: [
               { platform: "web" },
-              { platform: "node", entries: [
-                  { name: "main", function: "mainForNode" },
-              ] },
+              {
+                  platform: "node"
+                  entries: [{ name: "main", function: "mainForNode" }]
+              },
           ]
       }
 

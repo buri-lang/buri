@@ -1,16 +1,14 @@
 error: `linux-arm64` is not a variant of `web` [unknown-platform-variant]
- --> cmd/counter/BUILD.buri:3:37
+ --> cmd/counter/BUILD.buri:2:43
   |
-3 |         { platform: "web", variant: "linux-arm64" },
-  |                                     ^^^^^^^^^^^^^
+2 |     outputs: [{ platform: "web", variant: "linux-arm64" }]
+  |                                           ^^^^^^^^^^^^^
   |
   = `web` has no variants
   = fix: remove `variant`
 
       binary {
-          outputs: [
-              { platform: "native", variant: "linux-x86_64" },
-          ]
+          outputs: [{ platform: "native", variant: "linux-x86_64" }]
       }
 
     native's variants are linux-arm64, linux-x86_64, macos-arm64 and

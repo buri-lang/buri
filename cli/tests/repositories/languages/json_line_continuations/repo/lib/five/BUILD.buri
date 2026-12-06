@@ -1,5 +1,3 @@
 library {
-    generators: [
-        { tool: "//tools/gen", inputs: ["text.json5"] },
-    ]
+    generators: [{ tool: "//tools/gen", inputs: ["text.json5"] }]
 }

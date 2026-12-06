@@ -2,11 +2,6 @@ platform {
     entry {
         name: "main"
         backend: NATIVE
-        variants: [
-            "linux-arm64",
-            "linux-x86_64",
-            "macos-arm64",
-            "macos-x86_64",
-        ]
+        variants: ["linux-arm64", "linux-x86_64", "macos-arm64", "macos-x86_64"]
     }
 }

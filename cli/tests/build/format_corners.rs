@@ -111,7 +111,7 @@ fn files_no_rule_formats_are_left_as_written() {
     scratch.write("lib/a/lib.buri", TIDY);
     scratch.write(
         "lib/a/BUILD.buri",
-        "library {\n    generators: [\n        { tool: \"proto\", inputs: [\"notes.txt\"] },\n    ]\n}\n",
+        "library {\n    generators: [{ tool: \"proto\", inputs: [\"notes.txt\"] }]\n}\n",
     );
     scratch.run(&["format", "--check", "lib/a/data.json"]).ok();
     scratch.run(&["format", "--check"]).ok();
@@ -129,7 +129,7 @@ fn a_listed_file_that_is_not_there_has_nothing_to_lay_out() {
     scratch.write("lib/a/lib.buri", TIDY);
     scratch.write(
         "lib/a/BUILD.buri",
-        "library {\n    sources: [\"lib.buri\", \"gone.buri\"]\n    generators: [\n        { tool: \"proto\", inputs: [\"s.proto\"] },\n    ]\n}\n",
+        "library {\n    sources: [\"lib.buri\", \"gone.buri\"]\n    generators: [{ tool: \"proto\", inputs: [\"s.proto\"] }]\n}\n",
     );
     scratch.run(&["format", "--check"]).ok();
     scratch.run(&["format", "--check", "//lib/a"]).ok();
@@ -143,7 +143,7 @@ fn a_file_that_is_not_utf8_is_named_and_fails_the_check() {
     let scratch = Scratch::repo("format-not-utf8");
     scratch.write(
         "lib/a/BUILD.buri",
-        "library {\n    generators: [\n        { tool: \"proto\", inputs: [\"s.proto\"] },\n    ]\n}\n",
+        "library {\n    generators: [{ tool: \"proto\", inputs: [\"s.proto\"] }]\n}\n",
     );
     scratch.write("lib/a/lib.buri", TIDY);
     let bad = b"export fn two(): Int {\n    \xff 2\n}\n";

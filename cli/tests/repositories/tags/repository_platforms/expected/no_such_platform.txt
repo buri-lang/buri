@@ -9,10 +9,7 @@ error: `//platform/deno_deploy` is not a platform [unknown-platform]
   = fix: name one of "//platform/cloudflare_worker", "native", "node", "web"
 
       binary {
-          outputs: [
-              { platform: "node" },
-              { platform: "//platform/worker" },
-          ]
+          outputs: [{ platform: "node" }, { platform: "//platform/worker" }]
       }
 
     node runs under bun or node, web is a page in a browser, and native is an

@@ -2,9 +2,7 @@
 # `web/storage/testing`'s store on both backends; `build::web_storage` runs the
 # built page under bun against a fake IndexedDB.
 binary {
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 
     test {
         sources: ["test/visit_test.buri"]

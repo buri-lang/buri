@@ -1,8 +1,8 @@
 error: `//platform/solo` has no platform/solo/platform.buri, the file a platform is rooted at [unknown-module]
- --> cmd/loose/BUILD.buri:3:21
+ --> cmd/loose/BUILD.buri:2:27
   |
-3 |         { platform: "//platform/solo" },
-  |                     ^^^^^^^^^^^^^^^^^
+2 |     outputs: [{ platform: "//platform/solo" }]
+  |                           ^^^^^^^^^^^^^^^^^
   |
   = fix: create platform/solo/platform.buri
 

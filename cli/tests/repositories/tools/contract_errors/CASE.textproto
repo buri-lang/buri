@@ -13,8 +13,8 @@ run {
 # `//tools/b` has a different contract for the same file.
 edit {
   file: "lib/x/BUILD.buri"
-  replace: "        { tool: \"//tools/a\", inputs: [\"config.json\"] },\n"
-  with: "        { tool: \"//tools/a\", inputs: [\"config.json\"] },\n        { tool: \"//tools/b\", inputs: [\"config.json\"] },\n"
+  replace: "{ tool: \"//tools/a\", inputs: [\"config.json\"] }"
+  with: "{ tool: \"//tools/a\", inputs: [\"config.json\"] }, { tool: \"//tools/b\", inputs: [\"config.json\"] }"
 }
 
 run {
@@ -25,14 +25,14 @@ run {
 
 edit {
   file: "lib/x/BUILD.buri"
-  replace: "        { tool: \"//tools/b\", inputs: [\"config.json\"] },\n"
+  replace: ", { tool: \"//tools/b\", inputs: [\"config.json\"] }"
   with: ""
 }
 
 edit {
   file: "tools/b/BUILD.buri"
-  replace: "{ language: \"json\", type_schema: \"b.schema.json\" },"
-  with: "{ language: \"json\" },"
+  replace: "{ language: \"json\", type_schema: \"b.schema.json\" }"
+  with: "{ language: \"json\" }"
 }
 
 run {
@@ -43,8 +43,8 @@ run {
 
 edit {
   file: "tools/b/BUILD.buri"
-  replace: "{ language: \"json\" },"
-  with: "{ language: \"yaml\", type_schema: \"b.schema.json\" },"
+  replace: "{ language: \"json\" }"
+  with: "{ language: \"yaml\", type_schema: \"b.schema.json\" }"
 }
 
 run {
@@ -55,8 +55,8 @@ run {
 
 edit {
   file: "tools/b/BUILD.buri"
-  replace: "{ language: \"yaml\", type_schema: \"b.schema.json\" },"
-  with: "{ language: \"json\", type_schema: \"b.schema.json\" },\n            { language: \"json\", type_schema: \"other.schema.json\" },"
+  replace: "{ language: \"yaml\", type_schema: \"b.schema.json\" }"
+  with: "{ language: \"json\", type_schema: \"b.schema.json\" }, { language: \"json\", type_schema: \"other.schema.json\" }"
 }
 
 run {
@@ -67,8 +67,8 @@ run {
 
 edit {
   file: "tools/b/BUILD.buri"
-  replace: "\n            { language: \"json\", type_schema: \"other.schema.json\" },"
-  with: "\n            { language: \"lines\", type_schema: \"b.schema.json\" },"
+  replace: ", { language: \"json\", type_schema: \"other.schema.json\" }"
+  with: ", { language: \"lines\", type_schema: \"b.schema.json\" }"
 }
 
 run {
@@ -80,8 +80,8 @@ run {
 # A `.proto` file is a schema and holds no value, so `proto` takes no contract.
 edit {
   file: "tools/b/BUILD.buri"
-  replace: "\n            { language: \"lines\", type_schema: \"b.schema.json\" },"
-  with: "\n            { language: \"proto\", type_schema: \"config.proto:Config\" },"
+  replace: ", { language: \"lines\", type_schema: \"b.schema.json\" }"
+  with: ", { language: \"proto\", type_schema: \"config.proto:Config\" }"
 }
 
 run {
@@ -92,7 +92,7 @@ run {
 
 edit {
   file: "tools/b/BUILD.buri"
-  replace: "\n            { language: \"proto\", type_schema: \"config.proto:Config\" },"
+  replace: ", { language: \"proto\", type_schema: \"config.proto:Config\" }"
   with: ""
 }
 

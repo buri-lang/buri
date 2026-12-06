@@ -1,10 +1,4 @@
 library {
-    sources: [
-        "one.buri",
-        "two.buri",
-        "three.buri",
-        "four.buri",
-        "five.buri",
-    ]
+    sources: ["one.buri", "two.buri", "three.buri", "four.buri", "five.buri"]
     visibility: ["//visibility:public"]
 }

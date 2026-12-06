@@ -1,5 +1,3 @@
 binary {
-    outputs: [
-        { platform: "//platform/cloudflare_worker" },
-    ]
+    outputs: [{ platform: "//platform/cloudflare_worker" }]
 }

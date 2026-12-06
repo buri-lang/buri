@@ -1,7 +1,5 @@
 library {
     sources: ["loud.buri"]
-    generators: [
-        { tool: "//tools/shout", inputs: ["name.txt"] },
-    ]
+    generators: [{ tool: "//tools/shout", inputs: ["name.txt"] }]
     visibility: ["//visibility:public"]
 }

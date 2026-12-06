@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/units"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

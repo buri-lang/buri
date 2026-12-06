@@ -1,16 +1,14 @@
 error: `firefox` is not a variant of `//platform/pair` [unknown-platform-variant]
- --> cmd/app/BUILD.buri:3:49
+ --> cmd/app/BUILD.buri:5:22
   |
-3 |         { platform: "//platform/pair", variant: "firefox", entries: [
-  |                                                 ^^^^^^^^^
+5 |             variant: "firefox"
+  |                      ^^^^^^^^^
   |
   = its entry `right` declares: chrome
   = fix: name a variant every entry declares, or add `firefox` to `right`'s
 
       binary {
-          outputs: [
-              { platform: "native", variant: "linux-x86_64" },
-          ]
+          outputs: [{ platform: "native", variant: "linux-x86_64" }]
       }
 
     native's variants are linux-arm64, linux-x86_64, macos-arm64 and

@@ -648,17 +648,102 @@ fn print_fields(out: &mut String, fields: &[&Field], level: usize, top: bool) {
             }
             v => {
                 out.push_str(": ");
-                print_value(out, v, level, &f.name);
+                let column = level
+                    .saturating_mul(INDENT)
+                    .saturating_add(f.name.len())
+                    .saturating_add(2);
+                print_value(out, v, level, &f.name, column, 0);
                 out.push('\n');
             }
         }
     }
 }
 
+/// How wide a line of a build file may grow before a list or a message in it
+/// breaks: the source formatter's margin.
+const MARGIN: usize = 80;
+
 /// `within` is the name of the field this value belongs to, which is how a
 /// message inside a list finds the schema order of its own fields: an element
-/// of `outputs` has no name of its own, so it takes the list's.
-fn print_value(out: &mut String, v: &Value, level: usize, within: &str) {
+/// of `outputs` has no name of its own, so it takes the list's. `column` is
+/// where on its line the value starts, and `after` how many bytes follow it
+/// there — the `,` a list element ends with.
+fn print_value(
+    out: &mut String,
+    v: &Value,
+    level: usize,
+    within: &str,
+    column: usize,
+    after: usize,
+) {
+    match v {
+        Value::Str(..) | Value::Int(..) | Value::Ident(..) => flat(out, v, within),
+        // A list, or a message inside one, stays on one line when it fits and
+        // nothing in it carries a comment; otherwise it breaks, a list one
+        // element per line with a trailing comma, a message one field per line.
+        _ if fits(v, within, column, after) => flat(out, v, within),
+        Value::List(items, _) => {
+            out.push_str("[\n");
+            let inner = level.saturating_add(1).saturating_mul(INDENT);
+            for item in items {
+                indent(out, level.saturating_add(1));
+                print_value(out, item, level.saturating_add(1), within, inner, 1);
+                out.push_str(",\n");
+            }
+            indent(out, level);
+            out.push(']');
+        }
+        Value::Message(m, _) => {
+            out.push_str("{\n");
+            print_fields(
+                out,
+                &ordered(&m.fields, within),
+                level.saturating_add(1),
+                false,
+            );
+            for c in &m.trailing {
+                indent(out, level.saturating_add(1));
+                out.push_str(c);
+                out.push('\n');
+            }
+            indent(out, level);
+            out.push('}');
+        }
+    }
+}
+
+/// Whether `v` goes on one line where it starts: no comment inside it, and
+/// short enough for the margin — or a list of one scalar, which never breaks.
+fn fits(v: &Value, within: &str, column: usize, after: usize) -> bool {
+    if let Value::List(items, _) = v {
+        if let [Value::Str(..) | Value::Ident(..) | Value::Int(..)] = items.as_slice() {
+            return true;
+        }
+    }
+    if commented(v) {
+        return false;
+    }
+    let mut line = String::new();
+    flat(&mut line, v, within);
+    column.saturating_add(line.len()).saturating_add(after) <= MARGIN
+}
+
+/// Whether a comment is written anywhere inside `v`.
+fn commented(v: &Value) -> bool {
+    match v {
+        Value::List(items, _) => items.iter().any(commented),
+        Value::Message(m, _) => {
+            !m.trailing.is_empty()
+                || m.fields
+                    .iter()
+                    .any(|f| !f.comments.is_empty() || commented(&f.value))
+        }
+        _ => false,
+    }
+}
+
+/// `v` on one line: `[a, b]`, `{ a: 1, b { c: 2 } }`.
+fn flat(out: &mut String, v: &Value, within: &str) {
     match v {
         Value::Str(s, _) => {
             out.push('"');
@@ -675,79 +760,32 @@ fn print_value(out: &mut String, v: &Value, level: usize, within: &str) {
         }
         Value::Int(n, _) => out.push_str(&n.to_string()),
         Value::Ident(s, _) => out.push_str(s),
+        Value::Message(m, _) if m.fields.is_empty() => out.push_str("{}"),
         Value::Message(m, _) => {
-            // A message inside a list stays on one line when it is small, which
-            // is what makes an `outputs` entry readable. Its fields take the
-            // schema's order like any other message's; `within` names the list
-            // that holds it, because an element of a list has no name of its
-            // own to look up.
             out.push_str("{ ");
-            let mut first = true;
-            for f in ordered(&m.fields, within) {
-                if !first {
+            for (i, f) in ordered(&m.fields, within).into_iter().enumerate() {
+                if i > 0 {
                     out.push_str(", ");
                 }
-                first = false;
                 out.push_str(&f.name);
-                match &f.value {
-                    Value::Message(..) => {
-                        out.push(' ');
-                        print_value(out, &f.value, level, &f.name);
-                    }
-                    other => {
-                        out.push_str(": ");
-                        print_value(out, other, level, &f.name);
-                    }
-                }
+                out.push_str(if matches!(f.value, Value::Message(..)) {
+                    " "
+                } else {
+                    ": "
+                });
+                flat(out, &f.value, &f.name);
             }
             out.push_str(" }");
         }
         Value::List(items, _) => {
-            if items.is_empty() {
-                out.push_str("[]");
-                return;
-            }
-            // A list of one short scalar stays on its line; anything longer
-            // goes one element per line with a trailing comma.
-            //
-            // The width test needs each item rendered, and the one-line form
-            // needs the same rendering at the same level — so it is done once
-            // and kept. Rendering twice cost twice as much at every level of
-            // nesting, which made formatting `[[[[…]]]]` exponential in its
-            // depth: a build file nobody could format rather than one that
-            // formats oddly.
-            let flat: Vec<String> = items
-                .iter()
-                .map(|i| {
-                    let mut s = String::new();
-                    print_value(&mut s, i, level, within);
-                    s
-                })
-                .collect();
-            let inline = items.len() == 1
-                && items
-                    .iter()
-                    .all(|i| matches!(i, Value::Str(..) | Value::Ident(..) | Value::Int(..)));
-            let width: usize = flat.iter().map(|s| s.len().saturating_add(2)).sum();
-            if inline || (width <= 60 && items.iter().all(|i| !matches!(i, Value::Message(..)))) {
-                out.push('[');
-                for (i, item) in flat.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(item);
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
                 }
-                out.push(']');
-            } else {
-                out.push_str("[\n");
-                for item in items {
-                    indent(out, level.saturating_add(1));
-                    print_value(out, item, level.saturating_add(1), within);
-                    out.push_str(",\n");
-                }
-                indent(out, level);
-                out.push(']');
+                flat(out, item, within);
             }
+            out.push(']');
         }
     }
 }

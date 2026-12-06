@@ -1,8 +1,8 @@
 error: //cmd/worker cannot be built for //platform/cloudflare_worker [platform-violation]
- --> cmd/worker/BUILD.buri:4:9
+ --> cmd/worker/BUILD.buri:3:15
   |
-4 |         { platform: "//platform/cloudflare_worker" },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+3 |     outputs: [{ platform: "//platform/cloudflare_worker" }]
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = //lib/anyjs is tagged "no_worker", which forbids //platform/cloudflare_worker
   = reached by: //cmd/worker -> //lib/anyjs

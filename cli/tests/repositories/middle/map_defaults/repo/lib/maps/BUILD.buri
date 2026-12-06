@@ -2,11 +2,7 @@ library {
     sources: []
 
     test {
-        sources: [
-            "test/defaults.buri",
-            "test/inline.buri",
-            "test/remade.buri",
-        ]
+        sources: ["test/defaults.buri", "test/inline.buri", "test/remade.buri"]
         backends: [NATIVE, JS]
     }
 }

@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/say"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

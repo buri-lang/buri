@@ -1,8 +1,8 @@
 error: //cmd/tool cannot be built for node [platform-violation]
- --> cmd/tool/BUILD.buri:4:9
+ --> cmd/tool/BUILD.buri:3:15
   |
-4 |         { platform: "node" },
-  |         ^^^^^^^^^^^^^^^^^^^^
+3 |     outputs: [{ platform: "node" }]
+  |               ^^^^^^^^^^^^^^^^^^^^
   |
   = //lib/edge declares platforms //platform/cloudflare_worker
   = reached by: //cmd/tool -> //lib/edge

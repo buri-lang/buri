@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/conformance"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

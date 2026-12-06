@@ -1,16 +1,14 @@
 error: `//lib/nothing` names no tool [unknown-tool]
- --> lib/app/BUILD.buri:3:17
+ --> lib/app/BUILD.buri:2:26
   |
-3 |         { tool: "//lib/nothing", inputs: ["input.txt"] },
-  |                 ^^^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//lib/nothing", inputs: ["input.txt"] }]
+  |                          ^^^^^^^^^^^^^^^
   |
   = a tool is a `//label` naming a `tool` rule in this repository, or a built-in: `json`, `proto` or `textproto`
   = fix: name a package whose BUILD.buri declares a `tool` rule
 
       library {
-          generators: [
-              { tool: "//tools/routes", inputs: ["regions.json"] },
-          ]
+          generators: [{ tool: "//tools/routes", inputs: ["regions.json"] }]
       }
 
     //tools/routes is a package whose BUILD.buri holds tool { generate {} }. See

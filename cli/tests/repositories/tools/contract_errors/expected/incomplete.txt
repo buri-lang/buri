@@ -1,16 +1,14 @@
 error: this `accepts` entry has no `type_schema` [accepts-missing-field]
- --> tools/b/BUILD.buri:4:13
+ --> tools/b/BUILD.buri:3:19
   |
-4 |             { language: "json" },
-  |             ^^^^^^^^^^^^^^^^^^^^
+3 |         accepts: [{ language: "json" }]
+  |                   ^^^^^^^^^^^^^^^^^^^^
   |
   = fix: write both `language` and `type_schema`
 
       tool {
           generate {
-              accepts: [
-                  { language: "json", type_schema: "config.schema.json" },
-              ]
+              accepts: [{ language: "json", type_schema: "config.schema.json" }]
           }
       }
 

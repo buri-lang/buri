@@ -1,6 +1,9 @@
 library {
     generators: [
-        { tool: "proto", inputs: ["conformance.proto", "test_messages_proto3.proto"] },
+        {
+            tool: "proto"
+            inputs: ["conformance.proto", "test_messages_proto3.proto"]
+        },
     ]
     visibility: ["//visibility:public"]
 }

@@ -28,9 +28,7 @@ owns a file:
 ```textproto schema=build
 # libs/wire/BUILD.buri
 library {
-    generators: [
-        { tool: "proto", inputs: ["point.proto"] },
-    ]
+    generators: [{ tool: "proto", inputs: ["point.proto"] }]
     visibility: ["//visibility:public"]
 }
 ```

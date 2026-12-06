@@ -12,9 +12,7 @@ binary {
     dependencies: ["//lib/ledger", "//lib/money"]
     tags: ["client"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }
 ```
 
@@ -46,9 +44,10 @@ against the whole graph:
 binary {
     outputs: [
         { platform: "native", variant: "linux-x86_64" },
-        { platform: "node", entries: [
-            { name: "main", function: "mainForNode" },
-        ] },
+        {
+            platform: "node"
+            entries: [{ name: "main", function: "mainForNode" }]
+        },
     ]
 }
 ```
@@ -96,9 +95,7 @@ binary {
     dependencies: ["//lib/kit", "//lib/ledger", "//lib/money"]
     tags: ["client"]
 
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 }
 ```
 

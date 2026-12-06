@@ -1,17 +1,18 @@
 error: `` is not a function name [invalid-entry-function]
- --> cmd/site/BUILD.buri:4:90
+ --> cmd/site/BUILD.buri:2:117
   |
-4 |         { platform: "//platform/cloudflare_worker", entries: [{ name: "fetch", function: "" }] },
-  |                                                                                          ^^
+2 |     outputs: [{ platform: "web" }, { platform: "//platform/cloudflare_worker", entries: [{ name: "fetch", function: "" }] }]
+  |                                                                                                                     ^^
   |
   = each `function` in `entries` names an exported function of the binary's `main.buri`, so it is a Buri identifier — letters, digits and `_`, not starting with a digit
   = fix: write the function's name, or drop the item from `entries` to fill the entry with the function of its own name
 
       binary {
           outputs: [
-              { platform: "node", entries: [
-                  { name: "main", function: "mainForNode" },
-              ] },
+              {
+                  platform: "node"
+                  entries: [{ name: "main", function: "mainForNode" }]
+              },
           ]
       }
 

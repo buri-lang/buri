@@ -68,8 +68,8 @@ run {
 # own host, so one function can't serve both.
 edit {
   file: "cmd/page/BUILD.buri"
-  replace: "        { platform: \"web\" },"
-  with: "        { platform: \"node\" },\n        { platform: \"web\" },"
+  replace: "[{ platform: \"web\" }]"
+  with: "[{ platform: \"node\" }, { platform: \"web\" }]"
 }
 
 run {
@@ -82,8 +82,8 @@ run {
 # the rule is shown firing and not firing over the same file.
 edit {
   file: "cmd/page/BUILD.buri"
-  replace: "        { platform: \"node\" },\n        { platform: \"web\" },"
-  with: "        { platform: \"node\" },"
+  replace: "[{ platform: \"node\" }, { platform: \"web\" }]"
+  with: "[{ platform: \"node\" }]"
 }
 
 edit {
@@ -110,8 +110,8 @@ run {
 # needs the host it takes.
 edit {
   file: "cmd/page/BUILD.buri"
-  replace: "        { platform: \"node\" },"
-  with: "        { platform: \"native\", variant: \"linux-x86_64\" },"
+  replace: "[{ platform: \"node\" }]"
+  with: "[{ platform: \"native\", variant: \"linux-x86_64\" }]"
 }
 
 edit {

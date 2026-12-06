@@ -673,14 +673,20 @@ fn every_checked_in_build_file_is_formatted() {
         }
         let parsed = textproto::parse(&text, FileId(0));
         assert!(parsed.errors.is_empty(), "{rel} does not read");
-        if textproto::print(&parsed.document) != text {
+        let printed = textproto::print(&parsed.document);
+        if printed == text {
+            continue;
+        }
+        if std::env::var_os("BURI_BLESS").is_some() {
+            std::fs::write(path, printed).unwrap();
+        } else {
             stale.push(rel);
         }
     }
     assert!(
         stale.is_empty(),
         "{} build file(s) are not formatted. `buri format` fixes every one of \
-         them:\n  {}",
+         them, and so does `BURI_BLESS=1 cargo test -p buri --test formatting`:\n  {}",
         stale.len(),
         stale.join("\n  ")
     );

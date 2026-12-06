@@ -18,7 +18,5 @@ binary {
     dependencies: ["//lib/ledger", "//lib/money"]
     tags: ["client"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

@@ -1,17 +1,18 @@
 error: `//platform/cloudflare_worker` has no entry `main` [unknown-entry]
- --> cmd/site/BUILD.buri:4:71
+ --> cmd/site/BUILD.buri:2:98
   |
-4 |         { platform: "//platform/cloudflare_worker", entries: [{ name: "main", function: "fetch" }] },
-  |                                                                       ^^^^^^
+2 |     outputs: [{ platform: "web" }, { platform: "//platform/cloudflare_worker", entries: [{ name: "main", function: "fetch" }] }]
+  |                                                                                                  ^^^^^^
   |
   = each `name` in `entries` is one of the platform's entries, and its `function` fills it
   = fix: its entries are fetch
 
       binary {
           outputs: [
-              { platform: "node", entries: [
-                  { name: "main", function: "mainForNode" },
-              ] },
+              {
+                  platform: "node"
+                  entries: [{ name: "main", function: "mainForNode" }]
+              },
           ]
       }
 

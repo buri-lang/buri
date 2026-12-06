@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//libs/replica"]
-    outputs: [
-        { platform: "native" },
-    ]
+    outputs: [{ platform: "native" }]
 }

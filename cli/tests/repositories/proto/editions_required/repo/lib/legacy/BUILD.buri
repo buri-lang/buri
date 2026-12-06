@@ -1,5 +1,3 @@
 library {
-    generators: [
-        { tool: "proto", inputs: ["shape.proto"] },
-    ]
+    generators: [{ tool: "proto", inputs: ["shape.proto"] }]
 }

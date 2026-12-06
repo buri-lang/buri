@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/shared", "//lib/words"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

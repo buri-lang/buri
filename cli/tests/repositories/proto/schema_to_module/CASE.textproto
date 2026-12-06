@@ -33,7 +33,7 @@ file {
 edit {
   file: "lib/wire/BUILD.buri"
   replace: "library {"
-  with: "library {\n    generators: [\n        { tool: \"proto\", inputs: [\"point.proto\"] },\n    ]"
+  with: "library {\n    generators: [{ tool: \"proto\", inputs: [\"point.proto\"] }]"
 }
 
 run {

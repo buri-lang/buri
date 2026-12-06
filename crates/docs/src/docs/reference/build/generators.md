@@ -6,9 +6,7 @@ belong to the rule that declared it, like a `.buri` source.
 ```textproto schema=build
 # lib/wire/BUILD.buri
 library {
-    generators: [
-        { tool: "//tools/units", inputs: ["units.txt"] },
-    ]
+    generators: [{ tool: "//tools/units", inputs: ["units.txt"] }]
 }
 ```
 

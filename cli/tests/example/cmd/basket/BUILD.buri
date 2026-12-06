@@ -15,9 +15,7 @@ binary {
     dependencies: ["//lib/kit", "//lib/ledger", "//lib/money"]
     tags: ["client"]
 
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 
     test {
         sources: ["test/model.buri", "test/view.buri"]

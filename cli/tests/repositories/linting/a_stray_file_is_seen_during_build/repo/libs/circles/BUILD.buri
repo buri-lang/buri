@@ -2,7 +2,5 @@
 # looking for stray files, has it run.
 library {
     sources: []
-    generators: [
-        { tool: "json", inputs: ["circle.schema.json"] },
-    ]
+    generators: [{ tool: "json", inputs: ["circle.schema.json"] }]
 }

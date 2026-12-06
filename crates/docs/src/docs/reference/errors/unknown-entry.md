@@ -14,9 +14,10 @@ error: `node` has no entry `start` [unknown-entry]
 ```textproto schema=build
 binary {
     outputs: [
-        { platform: "node", entries: [
-            { name: "main", function: "mainForNode" },
-        ] },
+        {
+            platform: "node"
+            entries: [{ name: "main", function: "mainForNode" }]
+        },
     ]
 }
 ```

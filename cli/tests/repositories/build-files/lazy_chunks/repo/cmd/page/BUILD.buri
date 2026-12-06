@@ -1,8 +1,5 @@
 binary {
     dependencies: ["//lib/report"]
 
-    outputs: [
-        { platform: "web" },
-        { platform: "//platform/cloudflare_worker" },
-    ]
+    outputs: [{ platform: "web" }, { platform: "//platform/cloudflare_worker" }]
 }

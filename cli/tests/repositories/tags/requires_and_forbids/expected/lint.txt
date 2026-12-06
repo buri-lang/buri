@@ -1,8 +1,8 @@
 error: //cmd/daemon cannot be built for web [platform-violation]
- --> cmd/daemon/BUILD.buri:4:9
+ --> cmd/daemon/BUILD.buri:3:15
   |
-4 |         { platform: "web" },
-  |         ^^^^^^^^^^^^^^^^^^^
+3 |     outputs: [{ platform: "web" }]
+  |               ^^^^^^^^^^^^^^^^^^^
   |
   = //lib/poll is tagged "headless", which forbids web
   = reached by: //cmd/daemon -> //lib/poll

@@ -14,9 +14,7 @@ error: `web` names its own artifacts [misplaced-artifact-name]
 
 ```textproto schema=build
 binary {
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 }
 ```
 

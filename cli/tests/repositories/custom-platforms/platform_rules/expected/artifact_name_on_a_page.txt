@@ -8,9 +8,7 @@ error: `web` names its own artifacts [misplaced-artifact-name]
   = fix: remove `artifact_name`
 
       binary {
-          outputs: [
-              { platform: "web" },
-          ]
+          outputs: [{ platform: "web" }]
       }
 
     A platform with assets names each artifact after its entry, because the

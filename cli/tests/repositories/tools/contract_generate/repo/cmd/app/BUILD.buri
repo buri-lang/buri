@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/orders"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

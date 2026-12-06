@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/alpha"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

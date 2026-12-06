@@ -9,7 +9,10 @@ error: `notes.jsonc` is in `jsonc`, and `//tools/database_schema_codegen` accept
 
       library {
           generators: [
-              { tool: "//tools/database_schema_codegen", inputs: ["schema.json", "notes.jsonc"] },
+              {
+                  tool: "//tools/database_schema_codegen"
+                  inputs: ["schema.json", "notes.jsonc"]
+              },
           ]
       }
 

@@ -1,5 +1,3 @@
 library {
-    generators: [
-        { tool: "//tools/db/schema", inputs: ["input.txt"] },
-    ]
+    generators: [{ tool: "//tools/db/schema", inputs: ["input.txt"] }]
 }

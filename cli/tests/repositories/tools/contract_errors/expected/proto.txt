@@ -1,16 +1,14 @@
 error: `generate` cannot take `proto` inputs typed: a `.proto` file is a schema, not a value [proto-contract-unsupported]
- --> tools/b/BUILD.buri:5:25
+ --> tools/b/BUILD.buri:3:83
   |
-5 |             { language: "proto", type_schema: "config.proto:Config" },
-  |                         ^^^^^^^
+3 |         accepts: [{ language: "json", type_schema: "b.schema.json" }, { language: "proto", type_schema: "config.proto:Config" }]
+  |                                                                                   ^^^^^^^
   |
   = fix: accept `textproto` instead, whose files are values of the message: `{ language: "textproto", type_schema: "config.proto:Config" }`
 
       tool {
           generate {
-              accepts: [
-                  { language: "proto", type_schema: "config.proto:Config" },
-              ]
+              accepts: [{ language: "proto", type_schema: "config.proto:Config" }]
           }
       }
 
@@ -20,9 +18,7 @@ error: `generate` cannot take `proto` inputs typed: a `.proto` file is a schema,
 
       tool {
           generate {
-              accepts: [
-                  { language: "textproto", type_schema: "config.proto:Config" },
-              ]
+              accepts: [{ language: "textproto", type_schema: "config.proto:Config" }]
           }
       }
 

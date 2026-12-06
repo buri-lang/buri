@@ -1,7 +1,7 @@
 error: //apps/web depends on //apps/api, which belongs to another app [cross-app-dependency]
- --> apps/web/BUILD.buri:9:24
+ --> apps/web/BUILD.buri:7:24
   |
-9 |         dependencies: ["//apps/api"]
+7 |         dependencies: ["//apps/api"]
   |                        ^^^^^^^^^^^^ another app
   |
   = code under apps/web/ reaches only that app and packages outside apps/
@@ -10,9 +10,7 @@ error: //apps/web depends on //apps/api, which belongs to another app [cross-app
       # apps/web/BUILD.buri
       binary {
           dependencies: ["//apps/api"]
-          outputs: [
-              { platform: "node" },
-          ]
+          outputs: [{ platform: "node" }]
       }
 
     Everything under apps/<name>/ is one app. An app's packages may depend on
@@ -28,9 +26,7 @@ error: //apps/web depends on //apps/api, which belongs to another app [cross-app
       # apps/web/BUILD.buri
       binary {
           dependencies: ["//libs/greeting"]
-          outputs: [
-              { platform: "node" },
-          ]
+          outputs: [{ platform: "node" }]
       }
 
 error: //apps/web imports //apps/api, which belongs to another app [cross-app-dependency]

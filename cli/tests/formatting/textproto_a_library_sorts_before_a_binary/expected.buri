@@ -4,7 +4,5 @@ library {
 
 binary {
     sources: ["main.buri"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

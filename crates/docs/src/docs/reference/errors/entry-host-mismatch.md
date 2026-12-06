@@ -27,9 +27,10 @@ both delegate to one function that takes `ctx`:
 binary {
     outputs: [
         { platform: "native", variant: "linux-arm64" },
-        { platform: "node", entries: [
-            { name: "main", function: "mainForNode" },
-        ] },
+        {
+            platform: "node"
+            entries: [{ name: "main", function: "mainForNode" }]
+        },
     ]
 }
 ```

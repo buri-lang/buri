@@ -2,7 +2,5 @@
 # it and runs it outside the sandbox, with the real filesystem, the real
 # environment and a real process table.
 binary {
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

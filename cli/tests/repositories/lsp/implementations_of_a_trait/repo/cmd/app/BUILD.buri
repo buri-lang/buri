@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/promo", "//lib/shop"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

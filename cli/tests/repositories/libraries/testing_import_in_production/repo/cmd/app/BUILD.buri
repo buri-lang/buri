@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/money", "//lib/money/testing"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

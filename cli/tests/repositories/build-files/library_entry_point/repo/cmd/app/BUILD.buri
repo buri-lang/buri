@@ -2,7 +2,5 @@
 # is exactly right until a `library` rule is added to this file.
 binary {
     sources: ["flags.buri"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

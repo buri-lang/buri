@@ -1,5 +1,3 @@
 library {
-    generators: [
-        { tool: "//tools/routes", inputs: ["routes.txtpb"] },
-    ]
+    generators: [{ tool: "//tools/routes", inputs: ["routes.txtpb"] }]
 }

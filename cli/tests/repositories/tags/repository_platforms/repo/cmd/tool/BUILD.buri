@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/anyjs"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

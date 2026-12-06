@@ -13,10 +13,7 @@ error: `//platform/workr` is not a platform [unknown-platform]
 
 ```textproto schema=build
 binary {
-    outputs: [
-        { platform: "node" },
-        { platform: "//platform/worker" },
-    ]
+    outputs: [{ platform: "node" }, { platform: "//platform/worker" }]
 }
 ```
 

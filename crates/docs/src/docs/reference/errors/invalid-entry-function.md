@@ -14,9 +14,10 @@ error: `main-for-node` is not a function name [invalid-entry-function]
 ```textproto schema=build
 binary {
     outputs: [
-        { platform: "node", entries: [
-            { name: "main", function: "mainForNode" },
-        ] },
+        {
+            platform: "node"
+            entries: [{ name: "main", function: "mainForNode" }]
+        },
     ]
 }
 ```

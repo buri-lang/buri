@@ -1,8 +1,8 @@
 error: `//tools/gen` has no tools/gen/tool.buri, the file a tool is rooted at [unknown-module]
- --> cmd/app/BUILD.buri:3:9
+ --> cmd/app/BUILD.buri:2:18
   |
-3 |         { tool: "//tools/gen", inputs: ["units.txt"] },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//tools/gen", inputs: ["units.txt"] }]
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = fix: create tools/gen/tool.buri
 

@@ -14,9 +14,10 @@ error: this item in `entries` has no `function` [entry-missing-field]
 ```textproto schema=build
 binary {
     outputs: [
-        { platform: "node", entries: [
-            { name: "main", function: "mainForNode" },
-        ] },
+        {
+            platform: "node"
+            entries: [{ name: "main", function: "mainForNode" }]
+        },
     ]
 }
 ```

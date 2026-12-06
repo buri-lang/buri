@@ -103,7 +103,11 @@ package's directory name, and you override it on the output that wants it:
 ```textproto schema=build
 binary {
     outputs: [
-        { platform: "native", variant: "linux-x86_64", artifact_name: "report-cli" },
+        {
+            platform: "native"
+            variant: "linux-x86_64"
+            artifact_name: "report-cli"
+        },
     ]
 }
 ```
@@ -267,9 +271,10 @@ the function filling it:
 binary {
     outputs: [
         { platform: "web" },
-        { platform: "node", entries: [
-            { name: "main", function: "mainForNode" },
-        ] },
+        {
+            platform: "node"
+            entries: [{ name: "main", function: "mainForNode" }]
+        },
     ]
 }
 ```
@@ -410,9 +415,7 @@ library {
 binary {
     sources: ["flags.buri"]
     tags: ["server"]
-    outputs: [
-        { platform: "native", variant: "linux-x86_64" },
-    ]
+    outputs: [{ platform: "native", variant: "linux-x86_64" }]
 
     test {
         sources: ["test/flags.buri"]

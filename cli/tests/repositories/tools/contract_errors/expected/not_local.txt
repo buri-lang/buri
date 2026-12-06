@@ -1,8 +1,8 @@
 error: `https://example.com/b.schema.json` is not a file in this repository [schema-outside-repository]
- --> tools/b/BUILD.buri:4:46
+ --> tools/b/BUILD.buri:3:52
   |
-4 |             { language: "json", type_schema: "https://example.com/b.schema.json" },
-  |                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+3 |         accepts: [{ language: "json", type_schema: "https://example.com/b.schema.json" }]
+  |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = fix: check the schema in, and name it by a path relative to the tool or a `//` path
 

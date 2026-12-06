@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/edges"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

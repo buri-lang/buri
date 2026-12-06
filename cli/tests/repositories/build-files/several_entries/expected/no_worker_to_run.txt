@@ -1,8 +1,8 @@
 error: //cmd/worker builds `fetch` for `//platform/cloudflare_worker`, and its `js` file calls it, so there is nothing to start [entry-not-runnable]
- --> cmd/worker/BUILD.buri:3:9
+ --> cmd/worker/BUILD.buri:2:15
   |
-3 |         { platform: "//platform/cloudflare_worker" },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     outputs: [{ platform: "//platform/cloudflare_worker" }]
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = `buri run` starts an entry with the program signature, `fn(host: H): Result<(), Str>`, with no `js` file
   = fix: build it with `buri build //cmd/worker`, and let the platform call it

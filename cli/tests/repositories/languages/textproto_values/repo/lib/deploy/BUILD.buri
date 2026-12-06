@@ -1,7 +1,5 @@
 library {
-    generators: [
-        { tool: "textproto", inputs: ["server.txtpb"] },
-    ]
+    generators: [{ tool: "textproto", inputs: ["server.txtpb"] }]
 
     visibility: ["//visibility:public"]
 }

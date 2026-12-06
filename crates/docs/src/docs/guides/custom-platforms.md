@@ -186,9 +186,7 @@ export fn handle<C: Allocator + Kv>(ctx: C, request: Request): Response {
 # cmd/site/BUILD.buri
 binary {
     dependencies: ["//lib/sessions", "//platform/effect/kv"]
-    outputs: [
-        { platform: "//platform/cloudflare_worker" },
-    ]
+    outputs: [{ platform: "//platform/cloudflare_worker" }]
 
     test {
         sources: ["test/handle_test.buri"]

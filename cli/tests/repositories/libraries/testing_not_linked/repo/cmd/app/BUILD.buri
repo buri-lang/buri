@@ -2,9 +2,7 @@
 # testing surface is a separate label and is not among its dependencies.
 binary {
     dependencies: ["//lib/widget"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 
     test {
         sources: ["test/app.buri"]

@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/sign"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

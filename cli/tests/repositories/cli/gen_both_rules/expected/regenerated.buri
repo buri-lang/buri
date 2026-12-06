@@ -14,9 +14,7 @@ library {
 binary {
     sources: ["argv.buri", "flags.buri"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 
     test {
         sources: ["test/flags.buri"]

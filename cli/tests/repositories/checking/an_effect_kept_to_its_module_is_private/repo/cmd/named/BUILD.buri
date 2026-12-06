@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//platform/effect/quiet"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

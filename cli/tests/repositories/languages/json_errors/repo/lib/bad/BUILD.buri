@@ -1,17 +1,20 @@
 library {
     generators: [
-        { tool: "//tools/gen", inputs: [
-            "comment.json",
-            "trailing.json",
-            "quoted.json",
-            "bare.json",
-            "remote.json",
-            "outside.json",
-            "missing.json",
-            "draft7.json",
-            "draft6_ref.json",
-            "invalid.json",
-            "broken_ref.json",
-        ] },
+        {
+            tool: "//tools/gen"
+            inputs: [
+                "comment.json",
+                "trailing.json",
+                "quoted.json",
+                "bare.json",
+                "remote.json",
+                "outside.json",
+                "missing.json",
+                "draft7.json",
+                "draft6_ref.json",
+                "invalid.json",
+                "broken_ref.json",
+            ]
+        },
     ]
 }

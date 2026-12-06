@@ -6,9 +6,7 @@ and an output names it by label:
 
 ```textproto schema=build
 binary {
-    outputs: [
-        { platform: "//platform/cloudflare_worker" },
-    ]
+    outputs: [{ platform: "//platform/cloudflare_worker" }]
 }
 ```
 

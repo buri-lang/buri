@@ -10,9 +10,7 @@ error: //apps/web imports //apps/api, which belongs to another app [cross-app-de
       # apps/web/BUILD.buri
       binary {
           dependencies: ["//apps/api"]
-          outputs: [
-              { platform: "node" },
-          ]
+          outputs: [{ platform: "node" }]
       }
 
     Everything under apps/<name>/ is one app. An app's packages may depend on
@@ -28,8 +26,6 @@ error: //apps/web imports //apps/api, which belongs to another app [cross-app-de
       # apps/web/BUILD.buri
       binary {
           dependencies: ["//libs/greeting"]
-          outputs: [
-              { platform: "node" },
-          ]
+          outputs: [{ platform: "node" }]
       }
 

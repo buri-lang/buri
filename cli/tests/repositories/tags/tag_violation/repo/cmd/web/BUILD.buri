@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/store"]
     tags: ["client"]
-    outputs: [
-        { platform: "native", variant: "linux-x86_64" },
-    ]
+    outputs: [{ platform: "native", variant: "linux-x86_64" }]
 }

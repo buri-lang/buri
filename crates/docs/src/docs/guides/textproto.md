@@ -5,9 +5,7 @@ A `.txtpb` file holds one protobuf message value. List it in a generator's
 
 ```textproto schema=build repo=cli/tests/docs/repositories/textproto-guide file=lib/deploy/BUILD.buri
 library {
-    generators: [
-        { tool: "textproto", inputs: ["server.txtpb"] },
-    ]
+    generators: [{ tool: "textproto", inputs: ["server.txtpb"] }]
 }
 ```
 

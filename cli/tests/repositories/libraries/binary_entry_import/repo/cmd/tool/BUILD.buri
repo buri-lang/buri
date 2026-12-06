@@ -3,9 +3,7 @@
 # below.
 binary {
     sources: ["routes.buri"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 
     test {
         sources: ["test/routes.buri"]

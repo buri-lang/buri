@@ -1,7 +1,5 @@
 library {
     sources: ["greeting.buri"]
-    generators: [
-        { tool: "//tools/embed", inputs: ["hello.txt"] },
-    ]
+    generators: [{ tool: "//tools/embed", inputs: ["hello.txt"] }]
     visibility: ["//visibility:public"]
 }

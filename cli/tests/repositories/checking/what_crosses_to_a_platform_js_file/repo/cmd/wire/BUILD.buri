@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/shapes", "//platform/wire"]
-    outputs: [
-        { platform: "//platform/wire" },
-    ]
+    outputs: [{ platform: "//platform/wire" }]
 }

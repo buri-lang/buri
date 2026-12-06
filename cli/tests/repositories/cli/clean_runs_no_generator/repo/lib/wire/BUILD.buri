@@ -1,7 +1,5 @@
 library {
-    generators: [
-        { tool: "//tools/gen", inputs: ["size.txt"] },
-    ]
+    generators: [{ tool: "//tools/gen", inputs: ["size.txt"] }]
 
     test {
         sources: ["test/wire.buri"]

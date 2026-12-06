@@ -1,9 +1,7 @@
 binary {
     dependencies: ["//lib/shop"]
     tags: ["server"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 
     test {
         sources: ["test/app.buri"]

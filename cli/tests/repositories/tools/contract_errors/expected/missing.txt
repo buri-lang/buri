@@ -1,8 +1,8 @@
 error: there is no schema at `tools/b/missing.schema.json` [unknown-schema]
- --> tools/b/BUILD.buri:4:46
+ --> tools/b/BUILD.buri:3:52
   |
-4 |             { language: "json", type_schema: "missing.schema.json" },
-  |                                              ^^^^^^^^^^^^^^^^^^^^^
+3 |         accepts: [{ language: "json", type_schema: "missing.schema.json" }]
+  |                                                    ^^^^^^^^^^^^^^^^^^^^^
   |
   = fix: create the schema, or correct the path
 

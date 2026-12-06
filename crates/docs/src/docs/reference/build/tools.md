@@ -112,9 +112,7 @@ tool {
     sources: ["emit.buri"]
 
     generate {
-        accepts: [
-            { language: "json", type_schema: "config.schema.json" },
-        ]
+        accepts: [{ language: "json", type_schema: "config.schema.json" }]
     }
 }
 ```
@@ -180,9 +178,7 @@ message from `<tool label>/textproto`:
 # tools/routes/BUILD.buri
 tool {
     generate {
-        accepts: [
-            { language: "textproto", type_schema: "routes.proto:Routes" },
-        ]
+        accepts: [{ language: "textproto", type_schema: "routes.proto:Routes" }]
     }
 }
 ```

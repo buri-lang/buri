@@ -16,9 +16,7 @@ error: //apps/web depends on //apps/api, which belongs to another app [cross-app
 # apps/web/BUILD.buri
 binary {
     dependencies: ["//apps/api"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }
 ```
 
@@ -37,8 +35,6 @@ Code two apps share belongs in a library under `libs/`:
 # apps/web/BUILD.buri
 binary {
     dependencies: ["//libs/greeting"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }
 ```

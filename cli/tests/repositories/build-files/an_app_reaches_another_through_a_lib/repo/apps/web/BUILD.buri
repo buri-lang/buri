@@ -1,8 +1,6 @@
 binary {
     dependencies: ["//libs/bridge"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 
     test {
         sources: ["test/main.buri"]

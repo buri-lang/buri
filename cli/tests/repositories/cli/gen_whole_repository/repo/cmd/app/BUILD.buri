@@ -3,7 +3,5 @@
 # half of the repository no run in the case stands in, so it is written only by
 # a `gen` that means `//...`.
 binary {
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

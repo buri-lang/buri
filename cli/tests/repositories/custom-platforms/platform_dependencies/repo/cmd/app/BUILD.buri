@@ -1,6 +1,4 @@
 binary {
     tags: ["client"]
-    outputs: [
-        { platform: "//platform/kit" },
-    ]
+    outputs: [{ platform: "//platform/kit" }]
 }

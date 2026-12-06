@@ -15,10 +15,7 @@ does with one.
 ```textproto schema=build
 # cmd/site/BUILD.buri
 binary {
-    outputs: [
-        { platform: "web" },
-        { platform: "//platform/cloudflare_worker" },
-    ]
+    outputs: [{ platform: "web" }, { platform: "//platform/cloudflare_worker" }]
 }
 ```
 

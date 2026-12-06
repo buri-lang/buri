@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/rate"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

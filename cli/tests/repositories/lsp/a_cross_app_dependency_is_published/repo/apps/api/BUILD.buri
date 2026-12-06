@@ -6,7 +6,5 @@ library {
 }
 
 binary {
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

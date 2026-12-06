@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/secret"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

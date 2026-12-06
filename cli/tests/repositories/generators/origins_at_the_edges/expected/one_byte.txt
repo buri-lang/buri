@@ -1,8 +1,8 @@
 error: a file this repository does not have [tool-diagnostic]
- --> cmd/app/BUILD.buri:3:9
+ --> cmd/app/BUILD.buri:2:18
   |
-3 |         { tool: "//tools/gen", inputs: ["units.txt"] },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//tools/gen", inputs: ["units.txt"] }]
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = the tool reported this as `units-edge`, which is not a code this toolchain has a page for
 

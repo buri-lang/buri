@@ -15,9 +15,7 @@ One `web` output is enough:
 
 ```textproto schema=build
 binary {
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 }
 ```
 

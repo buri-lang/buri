@@ -10,9 +10,7 @@ library {
 binary {
     sources: ["main.buri"]
     dependencies: ["//lib/money"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
     test {
         sources: ["test/a.buri"]
     }

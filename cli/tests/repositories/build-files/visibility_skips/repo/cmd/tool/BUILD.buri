@@ -11,7 +11,5 @@ library {
 
 binary {
     sources: ["flags.buri"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

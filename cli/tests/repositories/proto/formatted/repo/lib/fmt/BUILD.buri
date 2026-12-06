@@ -1,5 +1,3 @@
 library {
-    generators: [
-        { tool: "proto", inputs: ["broken.proto", "order.proto"] },
-    ]
+    generators: [{ tool: "proto", inputs: ["broken.proto", "order.proto"] }]
 }

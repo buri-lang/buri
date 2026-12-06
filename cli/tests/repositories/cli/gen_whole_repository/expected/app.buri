@@ -5,7 +5,5 @@
 binary {
     sources: ["format.buri"]
     dependencies: ["//lib/money"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

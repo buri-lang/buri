@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/label"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

@@ -1,8 +1,6 @@
 binary {
     dependencies: ["//lib/reader"]
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 
     test {
         sources: ["test/page.buri"]

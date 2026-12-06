@@ -10,9 +10,7 @@ error: two artifacts of //cmd/app write `.buri/out/web/cmd/app/main.mjs` [duplic
     One web output is enough:
 
       binary {
-          outputs: [
-              { platform: "web" },
-          ]
+          outputs: [{ platform: "web" }]
       }
 
     A platform with several entries names each artifact after its entry, so an

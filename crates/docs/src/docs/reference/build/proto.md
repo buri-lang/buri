@@ -15,9 +15,7 @@ The import path is the schema's own path, extension included:
 
 ```textproto schema=build
 library {
-    generators: [
-        { tool: "proto", inputs: ["address.proto", "demo.proto"] },
-    ]
+    generators: [{ tool: "proto", inputs: ["address.proto", "demo.proto"] }]
 }
 ```
 

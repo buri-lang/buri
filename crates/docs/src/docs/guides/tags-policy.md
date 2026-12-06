@@ -49,9 +49,7 @@ binary {
     dependencies: ["//libs/socket"]
     tags: ["sandboxed"]
 
-    outputs: [
-        { platform: "native", variant: "macos-arm64" },
-    ]
+    outputs: [{ platform: "native", variant: "macos-arm64" }]
 }
 ```
 

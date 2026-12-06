@@ -1,14 +1,21 @@
 binary {
     outputs: [
-        { platform: "//platform/pair", entries: [
-            { name: "left", function: "greet" },
-            { name: "right", function: "greet" },
-        ] },
-        { platform: "//platform/solo", entries: [
-            { name: "go", function: "greet" },
-        ], artifact_name: "one" },
-        { platform: "//platform/solo", entries: [
-            { name: "go", function: "greet" },
-        ], artifact_name: "two" },
+        {
+            platform: "//platform/pair"
+            entries: [
+                { name: "left", function: "greet" },
+                { name: "right", function: "greet" },
+            ]
+        },
+        {
+            platform: "//platform/solo"
+            entries: [{ name: "go", function: "greet" }]
+            artifact_name: "one"
+        },
+        {
+            platform: "//platform/solo"
+            entries: [{ name: "go", function: "greet" }]
+            artifact_name: "two"
+        },
     ]
 }

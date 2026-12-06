@@ -1,9 +1,5 @@
 binary {
-    generators: [
-        { tool: "//tools/gen", inputs: ["units.txt"] },
-    ]
+    generators: [{ tool: "//tools/gen", inputs: ["units.txt"] }]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

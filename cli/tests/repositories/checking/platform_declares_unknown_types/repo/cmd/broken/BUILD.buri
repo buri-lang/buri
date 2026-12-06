@@ -1,5 +1,3 @@
 binary {
-    outputs: [
-        { platform: "//platform/broken" },
-    ]
+    outputs: [{ platform: "//platform/broken" }]
 }

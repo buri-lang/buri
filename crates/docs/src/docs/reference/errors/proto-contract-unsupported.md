@@ -9,9 +9,7 @@ reproduction: none
 ```textproto schema=build
 tool {
     generate {
-        accepts: [
-            { language: "proto", type_schema: "config.proto:Config" },
-        ]
+        accepts: [{ language: "proto", type_schema: "config.proto:Config" }]
     }
 }
 ```
@@ -23,9 +21,7 @@ values live in text format files, so accept those:
 ```textproto schema=build
 tool {
     generate {
-        accepts: [
-            { language: "textproto", type_schema: "config.proto:Config" },
-        ]
+        accepts: [{ language: "textproto", type_schema: "config.proto:Config" }]
     }
 }
 ```

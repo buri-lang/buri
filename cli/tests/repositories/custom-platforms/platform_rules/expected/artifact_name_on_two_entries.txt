@@ -1,8 +1,8 @@
 error: two artifacts of //cmd/app write `.buri/out/platform/pair/cmd/app/app.mjs` [duplicate-artifact-path]
- --> cmd/app/BUILD.buri:3:55
+ --> cmd/app/BUILD.buri:5:28
   |
-3 |         { platform: "//platform/pair", artifact_name: "app", entries: [
-  |                                                       ^^^^^
+5 |             artifact_name: "app"
+  |                            ^^^^^
   |
   = `//platform/pair` has several entries, and `artifact_name` names each of them `app`
   = fix: remove `artifact_name`: each entry's artifact is named after the entry
@@ -10,9 +10,7 @@ error: two artifacts of //cmd/app write `.buri/out/platform/pair/cmd/app/app.mjs
     One web output is enough:
 
       binary {
-          outputs: [
-              { platform: "web" },
-          ]
+          outputs: [{ platform: "web" }]
       }
 
     A platform with several entries names each artifact after its entry, so an

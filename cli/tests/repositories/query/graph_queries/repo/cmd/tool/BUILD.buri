@@ -3,7 +3,5 @@
 binary {
     dependencies: ["//lib/money"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

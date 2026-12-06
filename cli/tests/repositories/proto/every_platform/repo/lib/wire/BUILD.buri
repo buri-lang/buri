@@ -1,7 +1,5 @@
 library {
-    generators: [
-        { tool: "proto", inputs: ["point.proto"] },
-    ]
+    generators: [{ tool: "proto", inputs: ["point.proto"] }]
 
     visibility: ["//visibility:public"]
 }

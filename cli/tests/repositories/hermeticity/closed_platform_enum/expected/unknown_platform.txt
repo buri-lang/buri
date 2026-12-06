@@ -1,17 +1,14 @@
 error: `windows` is not a platform [unknown-platform]
- --> cmd/ok/BUILD.buri:3:21
+ --> cmd/ok/BUILD.buri:2:27
   |
-3 |         { platform: "windows" },
-  |                     ^^^^^^^^^
+2 |     outputs: [{ platform: "windows" }]
+  |                           ^^^^^^^^^
   |
   = the platforms bundled with the toolchain are `"native"`, `"node"` and `"web"`, and a repository's own is a `//platform/` label
   = fix: name one of them
 
       binary {
-          outputs: [
-              { platform: "node" },
-              { platform: "//platform/worker" },
-          ]
+          outputs: [{ platform: "node" }, { platform: "//platform/worker" }]
       }
 
     node runs under bun or node, web is a page in a browser, and native is an

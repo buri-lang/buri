@@ -1,6 +1,4 @@
 library {
     sources: []
-    generators: [
-        { tool: "//tools/embed", inputs: ["w.lines"] },
-    ]
+    generators: [{ tool: "//tools/embed", inputs: ["w.lines"] }]
 }

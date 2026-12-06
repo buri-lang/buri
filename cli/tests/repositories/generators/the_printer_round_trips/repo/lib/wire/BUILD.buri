@@ -1,9 +1,7 @@
 library {
     sources: ["helper.buri", "twin.buri"]
 
-    generators: [
-        { tool: "//tools/gen", inputs: [] },
-    ]
+    generators: [{ tool: "//tools/gen", inputs: [] }]
 
     visibility: ["//visibility:public"]
 }

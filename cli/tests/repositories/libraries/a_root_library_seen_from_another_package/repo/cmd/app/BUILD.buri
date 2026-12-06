@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

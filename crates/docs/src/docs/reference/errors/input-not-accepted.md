@@ -10,7 +10,10 @@ reproduction: none
 ```textproto schema=build
 library {
     generators: [
-        { tool: "//tools/database_schema_codegen", inputs: ["schema.json", "notes.jsonc"] },
+        {
+            tool: "//tools/database_schema_codegen"
+            inputs: ["schema.json", "notes.jsonc"]
+        },
     ]
 }
 ```

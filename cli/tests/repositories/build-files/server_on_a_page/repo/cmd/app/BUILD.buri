@@ -2,7 +2,5 @@
 # rule names decides which of `core/host`'s exports the program may reach, and
 # `host.listen` is not one of JavaScript's.
 binary {
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

@@ -9,9 +9,7 @@ reproduction: none
 
 ```textproto schema=build
 library {
-    generators: [
-        { tool: "//tools/routes", inputs: ["regions.json"] },
-    ]
+    generators: [{ tool: "//tools/routes", inputs: ["regions.json"] }]
 }
 ```
 

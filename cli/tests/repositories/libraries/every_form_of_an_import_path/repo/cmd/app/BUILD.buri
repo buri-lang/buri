@@ -2,9 +2,7 @@ binary {
     sources: ["routes.buri"]
     dependencies: ["//lib/money", "//lib/wire"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 
     test {
         sources: ["test/main.buri"]

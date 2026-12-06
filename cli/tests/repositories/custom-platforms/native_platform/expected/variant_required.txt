@@ -1,16 +1,14 @@
 error: `//platform/lambda` needs a variant [missing-platform-variant]
- --> cmd/hello/BUILD.buri:3:9
+ --> cmd/hello/BUILD.buri:2:15
   |
-3 |         { platform: "//platform/lambda" },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     outputs: [{ platform: "//platform/lambda" }]
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = available: linux-arm64, macos-arm64
   = fix: add `variant: "linux-arm64"`
 
       binary {
-          outputs: [
-              { platform: "//platform/lambda", variant: "linux-arm64" },
-          ]
+          outputs: [{ platform: "//platform/lambda", variant: "linux-arm64" }]
       }
 
     A variant says how an output is built: for a native entry, the operating

@@ -44,8 +44,8 @@ file {
 # `artifact_name` on a platform with two entries names both artifacts the same.
 edit {
   file: "cmd/app/BUILD.buri"
-  replace: "{ platform: \"//platform/pair\", entries: ["
-  with: "{ platform: \"//platform/pair\", artifact_name: \"app\", entries: ["
+  replace: "platform: \"//platform/pair\"\n"
+  with: "platform: \"//platform/pair\"\n            artifact_name: \"app\"\n"
 }
 
 run {
@@ -56,8 +56,8 @@ run {
 
 edit {
   file: "cmd/app/BUILD.buri"
-  replace: "{ platform: \"//platform/pair\", artifact_name: \"app\", entries: ["
-  with: "{ platform: \"//platform/pair\", entries: ["
+  replace: "            artifact_name: \"app\"\n"
+  with: ""
 }
 
 # Two `web` outputs write one page.
@@ -132,8 +132,8 @@ edit {
 
 edit {
   file: "cmd/app/BUILD.buri"
-  replace: "{ platform: \"//platform/pair\", entries: ["
-  with: "{ platform: \"//platform/pair\", variant: \"firefox\", entries: ["
+  replace: "platform: \"//platform/pair\"\n"
+  with: "platform: \"//platform/pair\"\n            variant: \"firefox\"\n"
 }
 
 run {
@@ -144,8 +144,8 @@ run {
 
 edit {
   file: "cmd/app/BUILD.buri"
-  replace: "{ platform: \"//platform/pair\", variant: \"firefox\", entries: ["
-  with: "{ platform: \"//platform/pair\", entries: ["
+  replace: "            variant: \"firefox\"\n"
+  with: ""
 }
 
 edit {

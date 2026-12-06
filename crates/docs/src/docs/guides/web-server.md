@@ -15,9 +15,7 @@ where `Request` and `Response` are documented. A handler answers with the same
 ```textproto schema=build
 # cmd/server/BUILD.buri
 binary {
-    outputs: [
-        { platform: "native", variant: "macos-arm64" },
-    ]
+    outputs: [{ platform: "native", variant: "macos-arm64" }]
 }
 ```
 

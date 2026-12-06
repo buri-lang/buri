@@ -1,7 +1,5 @@
 # What this binary is.
 binary {
     dependencies: []
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

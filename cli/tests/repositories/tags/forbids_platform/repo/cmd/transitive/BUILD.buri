@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/store"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

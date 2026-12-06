@@ -1,9 +1,9 @@
 .buri/out/web/cmd/site/main.mjs (N bytes, cached)
 error: //cmd/site exports no `handle` [unknown-entry-function]
- --> cmd/site/BUILD.buri:4:90
+ --> cmd/site/BUILD.buri:2:117
   |
-4 |         { platform: "//platform/cloudflare_worker", entries: [{ name: "fetch", function: "handle" }] },
-  |                                                                                          ^^^^^^^^
+2 |     outputs: [{ platform: "web" }, { platform: "//platform/cloudflare_worker", entries: [{ name: "fetch", function: "handle" }] }]
+  |                                                                                                                     ^^^^^^^^
   |
   = `main.buri` exports: fetch, main
   = fix: export `handle` from its `main.buri`, or point this output at a function it does export
@@ -28,9 +28,10 @@ error: //cmd/site exports no `handle` [unknown-entry-function]
       binary {
           outputs: [
               { platform: "web" },
-              { platform: "node", entries: [
-                  { name: "main", function: "mainForNode" },
-              ] },
+              {
+                  platform: "node"
+                  entries: [{ name: "main", function: "mainForNode" }]
+              },
           ]
       }
 

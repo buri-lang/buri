@@ -292,11 +292,7 @@ lib/ledger/
 
 ```textproto schema=build
 library {
-    sources: [
-        "entry.buri",
-        "posting/interest.buri",
-        "posting/rules.buri",
-    ]
+    sources: ["entry.buri", "posting/interest.buri", "posting/rules.buri"]
     dependencies: ["//lib/money"]
     visibility: ["//cmd/...", "//lib/store"]
 

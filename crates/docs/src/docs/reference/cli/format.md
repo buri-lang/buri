@@ -117,8 +117,10 @@ its place at the end. Repeated fields, like two `tag` blocks or the entries of
 an `outputs` list, keep the order you wrote.
 
 One field per line, four-space indent, `name: value` for a scalar, `name { … }`
-for a block. A short list stays on one line; a long one gets one element per line
-and a trailing comma. Every comment stays with the field beneath it.
+for a block. A list, or a message inside one, stays on one line when it fits in
+80 columns. A list that doesn't gets one element per line and a trailing comma,
+and a message that doesn't gets one field per line. A commented list always
+breaks. Every comment stays with the field beneath it.
 
 `buri gen` writes build files through this same printer, so its output passes
 `format --check`.

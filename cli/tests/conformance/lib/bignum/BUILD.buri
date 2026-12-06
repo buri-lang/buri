@@ -2,11 +2,7 @@ library {
     sources: []
 
     test {
-        sources: [
-            "test/bigint.buri",
-            "test/decimal.buri",
-            "test/hashing.buri",
-        ]
+        sources: ["test/bigint.buri", "test/decimal.buri", "test/hashing.buri"]
 
         # The reference run, on the reference backend: `native::conformance`
         # drives these same files through the stencil backend

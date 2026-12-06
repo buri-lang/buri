@@ -1,8 +1,8 @@
 error: //cmd/transitive cannot be built for node [platform-violation]
- --> cmd/transitive/BUILD.buri:4:9
+ --> cmd/transitive/BUILD.buri:3:15
   |
-4 |         { platform: "node" },
-  |         ^^^^^^^^^^^^^^^^^^^^
+3 |     outputs: [{ platform: "node" }]
+  |               ^^^^^^^^^^^^^^^^^^^^
   |
   = //lib/driver is tagged "legacy", which forbids JS
   = reached by: //cmd/transitive -> //lib/store -> //lib/driver

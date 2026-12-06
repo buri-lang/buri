@@ -12,8 +12,6 @@ error: an output must name a platform [output-missing-platform]
 
 ```textproto schema=build
 binary {
-    outputs: [
-        { platform: "node", artifact_name: "tool" },
-    ]
+    outputs: [{ platform: "node", artifact_name: "tool" }]
 }
 ```

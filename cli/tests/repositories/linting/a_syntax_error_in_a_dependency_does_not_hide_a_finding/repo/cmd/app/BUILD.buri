@@ -1,6 +1,4 @@
 binary {
     dependencies: ["//lib/money", "//lib/routes"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

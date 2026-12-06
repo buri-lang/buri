@@ -1,8 +1,8 @@
 error: `//tools/gen` is built from //lib/wire, which is the target that runs it [circular-generator]
- --> lib/wire/BUILD.buri:3:17
+ --> lib/wire/BUILD.buri:2:26
   |
-3 |         { tool: "//tools/gen", inputs: ["units.txt"] },
-  |                 ^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//tools/gen", inputs: ["units.txt"] }]
+  |                          ^^^^^^^^^^^^^
   |
   = the tool reaches back through //tools/gen -> //lib/wire
   = fix: move what the tool needs into a third library, or run the generator from a target the tool does not depend on

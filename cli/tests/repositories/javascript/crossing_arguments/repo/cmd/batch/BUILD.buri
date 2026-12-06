@@ -1,5 +1,3 @@
 binary {
-    outputs: [
-        { platform: "//platform/batch" },
-    ]
+    outputs: [{ platform: "//platform/batch" }]
 }

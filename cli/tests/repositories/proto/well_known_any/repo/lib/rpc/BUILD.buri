@@ -1,6 +1,9 @@
 library {
     generators: [
-        { tool: "proto", inputs: ["any.proto", "detail.proto", "status.proto"] },
+        {
+            tool: "proto"
+            inputs: ["any.proto", "detail.proto", "status.proto"]
+        },
     ]
     visibility: ["//visibility:public"]
 }

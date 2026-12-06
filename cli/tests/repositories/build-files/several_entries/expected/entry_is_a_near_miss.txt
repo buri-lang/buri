@@ -1,9 +1,9 @@
 .buri/out/web/cmd/site/main.mjs (N bytes, cached)
 error: //cmd/site exports no `fetsh` [unknown-entry-function]
- --> cmd/site/BUILD.buri:4:90
+ --> cmd/site/BUILD.buri:2:117
   |
-4 |         { platform: "//platform/cloudflare_worker", entries: [{ name: "fetch", function: "fetsh" }] },
-  |                                                                                          ^^^^^^^
+2 |     outputs: [{ platform: "web" }, { platform: "//platform/cloudflare_worker", entries: [{ name: "fetch", function: "fetsh" }] }]
+  |                                                                                                                     ^^^^^^^
   |
   = did you mean `fetch`?
   = `main.buri` exports: fetch, main
@@ -29,9 +29,10 @@ error: //cmd/site exports no `fetsh` [unknown-entry-function]
       binary {
           outputs: [
               { platform: "web" },
-              { platform: "node", entries: [
-                  { name: "main", function: "mainForNode" },
-              ] },
+              {
+                  platform: "node"
+                  entries: [{ name: "main", function: "mainForNode" }]
+              },
           ]
       }
 

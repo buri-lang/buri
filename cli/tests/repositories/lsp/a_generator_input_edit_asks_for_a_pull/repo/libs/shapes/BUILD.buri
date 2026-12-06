@@ -1,6 +1,4 @@
 library {
     sources: []
-    generators: [
-        { tool: "json", inputs: ["square.schema.json"] },
-    ]
+    generators: [{ tool: "json", inputs: ["square.schema.json"] }]
 }

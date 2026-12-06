@@ -1,7 +1,5 @@
 binary {
     dependencies: ["//lib/ledger"]
 
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

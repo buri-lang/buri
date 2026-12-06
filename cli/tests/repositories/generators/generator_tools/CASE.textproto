@@ -13,8 +13,8 @@ run {
 # A generator *is* its tool, so an entry with none names nothing to run.
 edit {
   file: "lib/wire/BUILD.buri"
-  replace: "{ tool: \"proto\", inputs: [\"point.proto\"] },"
-  with: "{ inputs: [\"point.proto\"] },"
+  replace: "{ tool: \"proto\", inputs: [\"point.proto\"] }"
+  with: "{ inputs: [\"point.proto\"] }"
 }
 
 # Exit 2, not 1: a build file that does not read is a bad invocation rather
@@ -29,8 +29,8 @@ run {
 # `proto` and `textproto`. Exit 2, as for any build file naming nothing.
 edit {
   file: "lib/wire/BUILD.buri"
-  replace: "{ inputs: [\"point.proto\"] },"
-  with: "{ tool: \"std/codegen/thrift\", inputs: [\"point.proto\"] },"
+  replace: "{ inputs: [\"point.proto\"] }"
+  with: "{ tool: \"std/codegen/thrift\", inputs: [\"point.proto\"] }"
 }
 
 run {
@@ -43,8 +43,8 @@ run {
 # it is refused where a tool that does not exist would be.
 edit {
   file: "lib/wire/BUILD.buri"
-  replace: "{ tool: \"std/codegen/thrift\", inputs: [\"point.proto\"] },"
-  with: "{ tool: \"//lib/wire\", inputs: [\"point.proto\"] },"
+  replace: "{ tool: \"std/codegen/thrift\", inputs: [\"point.proto\"] }"
+  with: "{ tool: \"//lib/wire\", inputs: [\"point.proto\"] }"
 }
 
 run {
@@ -57,8 +57,8 @@ run {
 # nothing is `unknown-source` with the field it was written in.
 edit {
   file: "lib/wire/BUILD.buri"
-  replace: "{ tool: \"//lib/wire\", inputs: [\"point.proto\"] },"
-  with: "{ tool: \"proto\", inputs: [\"gone.proto\"] },"
+  replace: "{ tool: \"//lib/wire\", inputs: [\"point.proto\"] }"
+  with: "{ tool: \"proto\", inputs: [\"gone.proto\"] }"
 }
 
 run {

@@ -2,7 +2,5 @@
 # writes this field, so `--fix` calls it rather than editing the text.
 binary {
     dependencies: ["//lib/money"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

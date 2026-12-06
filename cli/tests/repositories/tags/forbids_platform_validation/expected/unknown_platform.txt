@@ -8,10 +8,7 @@ error: `wbe` is not a platform [unknown-platform]
   = fix: did you mean `"web"`?
 
       binary {
-          outputs: [
-              { platform: "node" },
-              { platform: "//platform/worker" },
-          ]
+          outputs: [{ platform: "node" }, { platform: "//platform/worker" }]
       }
 
     node runs under bun or node, web is a page in a browser, and native is an

@@ -1,8 +1,8 @@
 error: //cmd/web cannot be built for node [platform-violation]
- --> cmd/web/BUILD.buri:4:9
+ --> cmd/web/BUILD.buri:3:15
   |
-4 |         { platform: "node" },
-  |         ^^^^^^^^^^^^^^^^^^^^
+3 |     outputs: [{ platform: "node" }]
+  |               ^^^^^^^^^^^^^^^^^^^^
   |
   = //lib/store is tagged "server", which requires backends NATIVE
   = reached by: //cmd/web -> //lib/store

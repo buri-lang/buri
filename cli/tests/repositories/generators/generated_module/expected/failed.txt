@@ -21,10 +21,10 @@ error: "//lib/wire" does not export `width` [unknown-export]
   |
   = fix: check the spelling, or re-export `width` from "//lib/wire"'s `lib.buri`
 error: `//tools/gen` did not answer [tool-failed]
- --> lib/wire/BUILD.buri:3:9
+ --> lib/wire/BUILD.buri:2:18
   |
-3 |         { tool: "//tools/gen", inputs: ["spare.txt", "units.txt"] },
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2 |     generators: [{ tool: "//tools/gen", inputs: ["spare.txt", "units.txt"] }]
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = the tool does not build: error: expected `I64`, found `Str` [type-mismatch]
       --> tools/gen/tool.buri:36:43

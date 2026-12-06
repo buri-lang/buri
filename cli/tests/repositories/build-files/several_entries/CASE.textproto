@@ -313,7 +313,7 @@ file {
 # hands its entry a `NodeHost`.
 edit {
   file: "cmd/both/BUILD.buri"
-  replace: "{ platform: \"node\", entries: [\n            { name: \"main\", function: \"mainForNode\" },\n        ] }"
+  replace: "{\n            platform: \"node\"\n            entries: [{ name: \"main\", function: \"mainForNode\" }]\n        }"
   with: "{ platform: \"node\" }"
 }
 
@@ -326,7 +326,7 @@ run {
 edit {
   file: "cmd/both/BUILD.buri"
   replace: "{ platform: \"node\" }"
-  with: "{ platform: \"node\", entries: [\n            { name: \"main\", function: \"mainForNode\" },\n        ] }"
+  with: "{\n            platform: \"node\"\n            entries: [{ name: \"main\", function: \"mainForNode\" }]\n        }"
 }
 
 # An entry the binary exports, and it is not a function. The entries table holds

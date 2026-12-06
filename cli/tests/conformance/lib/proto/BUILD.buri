@@ -1,12 +1,15 @@
 library {
     generators: [
-        { tool: "proto", inputs: [
-            "address.proto",
-            "demo.proto",
-            "maps.proto",
-            "wellknown.proto",
-            "wire.proto",
-        ] },
+        {
+            tool: "proto"
+            inputs: [
+                "address.proto",
+                "demo.proto",
+                "maps.proto",
+                "wellknown.proto",
+                "wire.proto",
+            ]
+        },
     ]
     visibility: ["//visibility:public"]
 

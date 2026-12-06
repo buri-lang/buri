@@ -1,5 +1,3 @@
 library {
-    generators: [
-        { tool: "json", inputs: ["data.json"] },
-    ]
+    generators: [{ tool: "json", inputs: ["data.json"] }]
 }

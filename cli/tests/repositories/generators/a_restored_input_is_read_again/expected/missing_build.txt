@@ -1,8 +1,8 @@
 error: b.txt does not exist [unknown-source]
- --> lib/schemas/BUILD.buri:4:52
+ --> lib/schemas/BUILD.buri:3:61
   |
-4 |         { tool: "//tools/embed", inputs: ["a.txt", "b.txt"] },
-  |                                                    ^^^^^^^
+3 |     generators: [{ tool: "//tools/embed", inputs: ["a.txt", "b.txt"] }]
+  |                                                             ^^^^^^^
   |
   = every source is declared one path at a time; there are no globs
   = fix: create the file, or remove it from `generators`

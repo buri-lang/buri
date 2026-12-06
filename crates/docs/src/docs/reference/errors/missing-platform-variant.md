@@ -13,9 +13,7 @@ error: `//platform/lambda` needs a variant [missing-platform-variant]
 
 ```textproto schema=build
 binary {
-    outputs: [
-        { platform: "//platform/lambda", variant: "linux-arm64" },
-    ]
+    outputs: [{ platform: "//platform/lambda", variant: "linux-arm64" }]
 }
 ```
 
