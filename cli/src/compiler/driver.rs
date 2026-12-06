@@ -285,7 +285,7 @@ fn check_on(
 /// first call; a library the rule imports is the import's to report.
 fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut Diagnostics) {
     use crate::compiler::semantics::typed;
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::BTreeSet;
     let mut targets = loaded.modules.per_module(None);
     let mut target_of = |id: ModuleId| {
         *targets.get_mut(id).get_or_insert_with(|| {
@@ -294,9 +294,10 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
             ws.target(pkg, ws.rule_of_module(pkg, &m.path)?)
         })
     };
+    // Only what this analysis checked: the base's are the standard library's.
     let mut bodies: Vec<_> = checked
         .bodies
-        .iter()
+        .written()
         .filter_map(|(f, body)| {
             let id = checked.tables.fn_info(f).module;
             Some((target_of(id)?, f, id, body))
@@ -304,7 +305,8 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
         .collect();
     bodies.sort_by_key(|(_, f, _, _)| *f);
     // Asked once per rule and callee module: most calls repeat a few pairs.
-    let mut undeclared: HashMap<(TargetId, ModuleId), bool> = HashMap::new();
+    // The rule it was asked for is kept with the answer.
+    let mut undeclared = loaded.modules.per_module(None::<(TargetId, bool)>);
     // What the rules' imports already named, built only once a use is
     // undeclared, which a repository whose graph is right never reaches.
     let mut spoken: Option<BTreeSet<(TargetId, String)>> = None;
@@ -316,14 +318,20 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
                 return;
             };
             let callee_id = checked.tables.fn_info(func.id).module;
-            let missing = *undeclared.entry((target, callee_id)).or_insert_with(|| {
-                let callee = loaded.module(callee_id);
-                callee.pkg.is_some_and(|p| {
-                    p != target.package
-                        && ws.dependency_label(target.package, &callee.path).is_some()
-                        && ws.undeclared(target, p, &callee.path)
-                })
-            });
+            let slot = undeclared.get_mut(callee_id);
+            let missing = match *slot {
+                Some((asked, missing)) if asked == target => missing,
+                _ => {
+                    let callee = loaded.module(callee_id);
+                    let missing = callee.pkg.is_some_and(|p| {
+                        p != target.package
+                            && ws.dependency_label(target.package, &callee.path).is_some()
+                            && ws.undeclared(target, p, &callee.path)
+                    });
+                    *slot = Some((target, missing));
+                    missing
+                }
+            };
             if !missing {
                 return;
             }
