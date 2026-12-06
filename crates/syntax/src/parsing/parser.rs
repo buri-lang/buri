@@ -1126,7 +1126,7 @@ fn since<T>(v: &[T], base: usize) -> &[T] {
 /// The node arenas' lengths and every scratch depth at one point in time.
 ///
 /// A production that fails leaves both partly written, and the six sites that
-/// catch [`Bail`] and carry on — `module`, `block_inner` twice, `match_expr`,
+/// catch [`Bail`] and carry on — `module`, `read_block` twice, `match_expr`,
 /// `trait_decl` and `impl_decl` — restore both rather than stepping over the
 /// wreckage. Nothing abandoned is reachable, so a rollback is always safe;
 /// what it buys is that `subtree` stays exact on a file with a syntax error in
@@ -1232,7 +1232,7 @@ struct Parser<'a> {
     /// [`Closed`]. Written by [`Parser::expect_close`] and read the moment it
     /// returns: by [`Parser::if_expr`], because `missing-else` behind a
     /// branch whose `}` was already reported missing is one mistake said
-    /// twice, and by [`Parser::block_inner`], because a block that never
+    /// twice, and by [`Parser::read_block`], because a block that never
     /// closed is a region rather than a body.
     closed: Closed,
     /// Every delimiter closed so far, by where it opened, and what it opened:
@@ -1255,9 +1255,11 @@ enum Closed {
 /// How deep the grammar may nest a production inside itself: an expression
 /// inside parentheses, a block inside a block, a type argument inside a type.
 ///
-/// Each level costs several frames on the way down through the expression
-/// grammar, and nesting this deep is a thing a person wrote rather than a
-/// thing a generator emitted, so the budget is small.
+/// One level is one thing a reader sees open: an expression, type or pattern,
+/// and each bracket, brace, parenthesis, prefix operator and lambda inside it.
+/// So `((1))`, `[[Int]]` and `--1` are all three deep, whichever path the
+/// parser takes through them. Nesting this deep is a thing a person wrote
+/// rather than a thing a generator emitted, so the budget is small.
 const MAX_DEPTH: u32 = 256;
 
 /// How long a chain the parser may build while looping.
@@ -3776,14 +3778,10 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Parser::block`], with the proof that it read the `{`.
+    ///
+    /// A block costs no level of its own: every way into a nested one is
+    /// through an expression, which has already spent it.
     fn read_block(&mut self, construct: &'static str) -> PResult<Read<BlockId>> {
-        self.enter()?;
-        let r = self.block_inner(construct);
-        self.leave();
-        r
-    }
-
-    fn block_inner(&mut self, construct: &'static str) -> PResult<Read<BlockId>> {
         let (start, read) = self.expect_read(Punctuation::LBrace)?;
         let base = self.scratch.stmts.len();
         let mut tail = NONE;
@@ -4232,15 +4230,14 @@ impl<'a> Parser<'a> {
     /// [`Parser::postfix_ops`] directly when a postfix operator follows it.
     ///
     /// It appends the nodes those calls would, and is taken only where they
-    /// would spend their budgets without refusing: the level
-    /// [`Parser::unary_expr`] enters, and the first link
+    /// would spend their budget without refusing: the first link
     /// [`Parser::postfix_ops`] counts. `rhs` is the binding power a
     /// right-hand side is read at; then it is taken only where
     /// [`Parser::binary_expr`] would hand the operand straight back, because
     /// no operator after it binds that tightly.
     #[inline(always)]
     fn leaf(&mut self, rhs: Option<u8>) -> Option<PResult<Read<ExprId>>> {
-        if self.depth >= MAX_DEPTH || self.chain >= MAX_CHAIN {
+        if self.chain >= MAX_CHAIN {
             return None;
         }
         let kind = match self.cur {
@@ -4273,10 +4270,7 @@ impl<'a> Parser<'a> {
         if !postfix {
             return Some(Ok((leaf, read)));
         }
-        // The level `unary_expr` would have entered around the chain.
-        self.depth = self.depth.saturating_add(1);
         let chain = self.postfix_ops(leaf);
-        self.leave();
         Some(chain.map(|chain| (chain, read)))
     }
 
@@ -4294,17 +4288,9 @@ impl<'a> Parser<'a> {
 
     /// A prefix operator's operand is another unary expression, so this is the
     /// second place in the grammar that recurses without passing through
-    /// [`Parser::expr`] — `!!!!…true` and `----…1` are one production deep in
-    /// the reader's eyes and a hundred thousand frames deep in the parser's.
-    /// It costs one unit of the same budget the other four spend.
+    /// [`Parser::expr`]. Each prefix operator costs one level of the budget
+    /// the other productions spend, so `----…1` is refused where `((((…1` is.
     fn unary_expr(&mut self) -> PResult<Read<ExprId>> {
-        self.enter()?;
-        let r = self.unary_inner();
-        self.leave();
-        r
-    }
-
-    fn unary_inner(&mut self) -> PResult<Read<ExprId>> {
         let at = self.tree.next_node();
         let op = match self.peek() {
             TokenKind::Minus => Some(UnOp::Neg),
@@ -4314,7 +4300,10 @@ impl<'a> Parser<'a> {
         };
         if let Some(op) = op {
             let (start, read) = self.take();
-            let operand = self.unary_expr()?.0;
+            self.enter()?;
+            let operand = self.unary_expr();
+            self.leave();
+            let operand = operand?.0;
             let span = start.to(self.tree.span(operand));
             let unary = self
                 .tree
@@ -4772,7 +4761,7 @@ impl<'a> Parser<'a> {
     fn postfix_ops(&mut self, mut base: ExprId) -> PResult<ExprId> {
         // Every link of the chain replaces `base` with a node whose subtree
         // covers everything from here, so the start is read once from the head
-        // rather than threaded down from `unary_inner`.
+        // rather than threaded down from `unary_expr`.
         let at = self.tree.subtree_start(base);
         let mut links = 0u32;
         loop {

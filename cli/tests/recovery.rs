@@ -1191,7 +1191,7 @@ fn a_broken_file_still_formats() {
 }
 
 /// Every token with the ones layout is allowed to add and drop taken out, as
-/// a set: `formatting.rs`'s `tokens`.
+/// a set, with a number's leading zeros dropped: `formatting.rs`'s `tokens`.
 ///
 /// The set and not the sequence, because two of the formatter's documented
 /// moves are reorderings — the leading import run is sorted, and a `derive` is
@@ -1203,7 +1203,7 @@ fn kept(text: &str) -> Vec<String> {
     let mut out: Vec<String> = drop_empty_type_arguments(token_shape(text))
         .into_iter()
         .filter_map(|s| match s {
-            Shape::Token(t) if !LAYOUT.contains(&t.as_str()) => Some(t),
+            Shape::Token(t) if !LAYOUT.contains(&t.as_str()) => Some(harness::shape::unpadded(&t)),
             _ => None,
         })
         .collect();

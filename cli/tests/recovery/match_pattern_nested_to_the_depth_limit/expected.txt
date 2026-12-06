@@ -1,4 +1,4 @@
-error [expression-too-deep] 4:258-4:259
+error [expression-too-deep] 4:260-4:261
 message: expression nests too deeply
 fix: split it with `let` bindings; the limit exists so a pathological input cannot exhaust the parser's stack
 

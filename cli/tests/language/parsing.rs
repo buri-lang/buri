@@ -87,32 +87,97 @@ export fn main(host: NodeHost): Result<(), Str> {
         .says("5 -3 true 2 5 3 42 [0, 9, 10] 10 14");
 }
 
-/// **Each budget is spent the same at its limit**: the deepest nesting and
-/// the longest chain parse, and one more is refused with its own diagnostic.
+/// **Each budget is spent the same at its limit**: every kind of nesting
+/// stops at the same depth, the longest chain parses, and one more of either
+/// is refused with its own diagnostic.
 #[test]
 fn nesting_and_chains_are_refused_one_past_their_limits() {
-    let deep = |n: usize| ("(".repeat(n) + "1" + &")".repeat(n), String::new());
-    let negated = |n: usize| ("-".repeat(n) + "1", String::new());
-    let summed = |n: usize| ("1".to_string() + &" + 1".repeat(n), String::new());
-    let typed = |n: usize| {
-        let ty = "[".repeat(n) + "Int" + &"]".repeat(n);
+    let value = |open: &str, inner: &str, close: &str| {
+        let (open, inner, close) = (open.to_string(), inner.to_string(), close.to_string());
+        move |n: usize| {
+            let v = open.repeat(n) + &inner + &close.repeat(n);
+            (String::new(), format!("    let _ = {v};\n"))
+        }
+    };
+    let param = |open: &str, close: &str| {
+        let (open, close) = (open.to_string(), close.to_string());
+        move |n: usize| {
+            let ty = open.repeat(n) + "Int" + &close.repeat(n);
+            (
+                format!("fn f(a: {ty}): Int {{\n    1\n}}\n\n"),
+                String::new(),
+            )
+        }
+    };
+    let pattern = |n: usize| {
+        let p = "(".repeat(n) + "a" + &")".repeat(n);
+        (String::new(), format!("    let {p} = 1;\n"))
+    };
+    let summed = |n: usize| {
         (
-            "1".to_string(),
-            format!("fn f(a: {ty}): Int {{\n    1\n}}\n\n"),
+            String::new(),
+            format!("    let _ = 1{};\n", " + 1".repeat(n)),
         )
     };
-    // A shape at `n`: the value `main` binds, and the items above `main`.
-    type Shape = fn(usize) -> (String, String);
-    let cases: [(&str, Shape, usize, &str); 4] = [
-        ("parentheses", deep, 126, "expression-too-deep"),
-        ("prefix minus", negated, 253, "expression-too-deep"),
-        ("a sum", summed, 2048, "chain-too-long"),
-        ("array types", typed, 255, "expression-too-deep"),
+    let called = |n: usize| {
+        let v = "f(".repeat(n) + "1" + &")".repeat(n);
+        (
+            "fn f(x: Int): Int {\n    x\n}\n\n".to_string(),
+            format!("    let _ = {v};\n"),
+        )
+    };
+    // A shape at `n`: the items above `main`, and the statements in it.
+    let cases: Vec<(&str, Box<dyn Fn(usize) -> (String, String)>, usize, &str)> = vec![
+        (
+            "parentheses",
+            Box::new(value("(", "1", ")")),
+            255,
+            "expression-too-deep",
+        ),
+        (
+            "prefix minus",
+            Box::new(value("-", "1", "")),
+            255,
+            "expression-too-deep",
+        ),
+        (
+            "blocks",
+            Box::new(value("{ ", "1", " }")),
+            255,
+            "expression-too-deep",
+        ),
+        (
+            "arrays",
+            Box::new(value("[", "1", "]")),
+            255,
+            "expression-too-deep",
+        ),
+        ("calls", Box::new(called), 255, "expression-too-deep"),
+        (
+            "lambdas",
+            Box::new(value("fn(a: Int) => ", "1", "")),
+            255,
+            "expression-too-deep",
+        ),
+        (
+            "array types",
+            Box::new(param("[", "]")),
+            255,
+            "expression-too-deep",
+        ),
+        (
+            "type arguments",
+            Box::new(param("Option<", ">")),
+            255,
+            "expression-too-deep",
+        ),
+        ("patterns", Box::new(pattern), 255, "expression-too-deep"),
+        ("a sum", Box::new(summed), 2048, "chain-too-long"),
     ];
     for (what, make, limit, code) in cases {
         for (n, refused) in [(limit, false), (limit + 1, true)] {
-            let (value, items) = make(n);
-            let scratch = app(&main_with(&items, &format!("    let _ = {value};\n")));
+            let (items, body) = make(n);
+            let scratch = app(&main_with(&items, &body));
             let run = scratch.run(&["build", "//app"]);
             if refused {
                 run.exits(1);

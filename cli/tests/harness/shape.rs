@@ -65,3 +65,21 @@ fn shapes(text: &str, tokens: bool) -> Vec<Shape> {
     }
     out
 }
+
+/// A described number token without the zeros before its first digit, and
+/// any other token as it is: "`007`" is "`7`", "`00.5`" is "`0.5`".
+pub fn unpadded(token: &str) -> String {
+    let Some(raw) = token.strip_prefix('`').and_then(|t| t.strip_suffix('`')) else {
+        return token.to_string();
+    };
+    let prefixed = raw.len() > 1 && raw.starts_with('0') && raw.as_bytes()[1].is_ascii_alphabetic();
+    if !raw.starts_with(|c: char| c.is_ascii_digit()) || prefixed {
+        return token.to_string();
+    }
+    let whole = raw
+        .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+        .unwrap_or(raw.len());
+    let digits = raw[..whole].trim_start_matches(['0', '_']);
+    let digits = if digits.is_empty() { "0" } else { digits };
+    format!("`{digits}{}`", &raw[whole..])
+}
