@@ -76,7 +76,7 @@ fn a_test_with_its_own_scheduler_runs_a_scope_as_the_program_does() {
     write(&repo.join("REPO.buri"), "");
     write(
         &repo.join("lib/pairs/BUILD.buri"),
-        "library {\n    sources: [\"pairs.buri\"]\n\n    test {\n        \
+        "library {\n    sources: [\"pairs.buri\"]\n    visibility: [\"//visibility:public\"]\n\n    test {\n        \
          sources: [\"test/pairs.buri\"]\n        backends: [NATIVE]\n    }\n}\n",
     );
     write(
@@ -105,7 +105,7 @@ test "each task is handed out as it was spawned" {
     );
     write(
         &repo.join("cmd/pairs/BUILD.buri"),
-        "binary {\n    outputs: [\n        { platform: \"native\" },\n    ]\n}\n",
+        "binary {\n    dependencies: [\"//lib/pairs\"]\n\n    outputs: [\n        { platform: \"native\" },\n    ]\n}\n",
     );
     write(
         &repo.join("cmd/pairs/main.buri"),

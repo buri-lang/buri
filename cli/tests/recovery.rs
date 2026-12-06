@@ -1436,7 +1436,7 @@ fn recovery_cases_read_the_same_through_the_command_line() {
             _ => (format!("lib/{name}"), "library {}\n", "lib.buri"),
         };
         repo.write(&format!("{dir}/BUILD.buri"), build);
-        if source != "lib.buri" {
+        if source == "test/main.buri" {
             repo.write(&format!("{dir}/lib.buri"), "");
         }
         repo.write(&format!("{dir}/{source}"), &text);
