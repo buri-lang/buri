@@ -1,11 +1,11 @@
-error: expected `fn(_) => I64`, found an unknown type [type-mismatch]
+error: expected an unknown type, found `fn(_) => I64` [type-mismatch]
   --> cmd/function_type_containing_itself/main.buri:20:19
    |
 20 |   let n = feed(k, k);
-   |                   ^ the parameter type is `fn(_) => I64`
+   |                   ^ the parameter type is an unknown type
    |
-   = expected: `fn(_) => I64`
-   = actual: an unknown type
+   = expected: an unknown type
+   = actual: `fn(_) => I64`
    = the unknown type appears inside `fn(_) => I64`, and no type can contain itself
 
      Numbers don't convert on their own

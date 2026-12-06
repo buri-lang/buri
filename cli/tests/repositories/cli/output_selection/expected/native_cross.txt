@@ -4,7 +4,7 @@ error: no native artifact for {{CROSS_VARIANT}} [native-artifact-unavailable]
 9 |         { platform: "native", variant: "{{CROSS_VARIANT}}" },
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = this toolchain builds a native artifact for its own host only: the runtime archive, the C library and the linker are all the host's
+  = a macOS output links against Apple's libSystem, so only a macOS host of the same architecture builds one
   = fix: build this output on a {{CROSS_VARIANT}} host, or add `{ platform: "node" }` to `outputs`
 
     The note names which of three things is missing. Each has its own answer.

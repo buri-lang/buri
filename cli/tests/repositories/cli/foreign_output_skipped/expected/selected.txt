@@ -1,10 +1,16 @@
-error: this toolchain was built without networking, so `host.HostListen.listenAccept`, `host.HostListen.listenBind`, `host.HostListen.listenClose`, `host.HostListen.listenReceive`, `host.HostListen.listenRequest`, `host.HostListen.listenRespond`, `host.HostListen.listenUpgrade` and `host.HostTasks.parallel` cannot be compiled [networking-unavailable]
-  = the native runtime carries the networking crates behind a `net` feature that is on by default, and this toolchain's copy of it was built without them
-  = fix: install a toolchain built with the runtime's `net` feature, or build one with `cargo build -p buri` and `BURI_RUNTIME_NET` unset
+error: a {{CROSS_VARIANT}} output built on macOS has no networking runtime, so `host.HostListen.listenAccept`, `host.HostListen.listenBind`, `host.HostListen.listenClose`, `host.HostListen.listenReceive`, `host.HostListen.listenRequest`, `host.HostListen.listenRespond`, `host.HostListen.listenUpgrade` and `host.HostTasks.parallel` cannot be compiled [cross-networking-unavailable]
+  = the runtime this host builds for {{CROSS_VARIANT}} leaves out the `net` feature, which carries networking, tasks, timers and actors
+  = fix: build this output on a {{CROSS_VARIANT}} host
 
-    Your program is fine: a different toolchain compiles it unchanged.
+    A native output for another system links against a runtime this host builds
+    for it. That runtime leaves out the net feature, so a program that listens,
+    connects, runs tasks in parallel, starts a timer or opens an actor's mailbox
+    can't be built for that system here.
 
-    BURI_RUNTIME_NET=0 turns networking off. A build machine that couldn't reach
-    the runtime's dependencies also leaves it out, with a warning in the build
-    log.
+    Your program and your toolchain are fine. The same toolchain builds the
+    program for this host, and builds it for the other system on a host of that
+    system.
+
+    A plain buri build skips such an output with a warning. Naming it with
+    --output asks for it, so the build fails with this error instead.
 

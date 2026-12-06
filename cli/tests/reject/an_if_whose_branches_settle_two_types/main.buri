@@ -1,0 +1,7 @@
+// EXPECT: expected `Int`, found `Str`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let x = if (2 > 1) { 1 } else { "one" };
+  .Ok(())
+}

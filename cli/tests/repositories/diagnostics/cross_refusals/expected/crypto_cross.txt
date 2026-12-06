@@ -1,19 +1,16 @@
-error: this toolchain was built without cryptography, so `crypto.chacha20Poly1305Seal` and `host.HostEntropy.bytes` cannot be compiled [cryptography-unavailable]
-  = the native runtime reaches the operating system's generator through a `getrandom` dependency behind a `crypto` feature that is on by default, and this toolchain's copy of it was built without them
-  = fix: install a toolchain built with the runtime's `crypto` feature, or build one with `cargo build -p buri` and `BURI_RUNTIME_CRYPTO` unset
+error: a {{CROSS_VARIANT}} output built on macOS has no cryptography runtime, so `crypto.chacha20Poly1305Seal` and `host.HostEntropy.bytes` cannot be compiled [cross-cryptography-unavailable]
+  = the runtime this host builds for {{CROSS_VARIANT}} leaves out the `crypto` feature, which carries secure randomness and `core/crypto`
+  = fix: build this output on a {{CROSS_VARIANT}} host
 
-    The program is fine; a different toolchain compiles it unchanged. The crypto
-    feature is on by default, so a plain cargo build -p buri has it, and
-    BURI_RUNTIME_CRYPTO=0 turns it off. A machine that couldn't fetch the
-    runtime's dependencies at build time loses the whole runtime archive, with a
-    warning in the build log.
+    A native output for another system links against a runtime this host builds
+    for it. That runtime leaves out the crypto feature, so a program that reads
+    secure randomness, or seals, opens or verifies with core/crypto, can't be
+    built for that system here.
 
-    The same feature carries ring, so core/crypto's seal, open, verifyEs256,
-    verifyRs256 and verifyEd25519 are refused the same way.
+    Your program and your toolchain are fine. The same toolchain builds the
+    program for this host, and builds it for the other system on a host of that
+    system.
 
-    There's no fallback to core/random. It promises only uniform output, while
-    Entropy promises that watching the output can't predict the rest. No test
-    tells them apart, so swapping one for the other would be a silent security
-    failure. If uniform bytes are all you need, core/random's bytes needs no
-    feature.
+    A plain buri build skips such an output with a warning. Naming it with
+    --output asks for it, so the build fails with this error instead.
 

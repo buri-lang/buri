@@ -222,6 +222,14 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["build/build-files"]
     ),
     e!(
+        "cross-cryptography-unavailable",
+        "A cross build's runtime has no cryptography"
+    ),
+    e!(
+        "cross-networking-unavailable",
+        "A cross build's runtime has no networking"
+    ),
+    e!(
         "cryptography-unavailable",
         "Secure randomness needs a cryptography-enabled toolchain"
     ),
