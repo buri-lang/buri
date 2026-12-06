@@ -1,0 +1,4 @@
+// EXPECT: `export` is a reserved word and may not be used as an identifier
+export fn first<export>(items: [export]): [export] {
+    items
+}

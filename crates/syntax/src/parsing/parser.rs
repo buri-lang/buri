@@ -2242,13 +2242,12 @@ impl<'a> Parser<'a> {
                 matches!(next, TokenKind::LBrace | TokenKind::Lt)
             }
             TokenKind::KeywordType => matches!(next, TokenKind::Eq | TokenKind::Lt),
-            // `fn f(export: Int)` and `fn(match) => ...`: a parameter.
-            TokenKind::LParen | TokenKind::Comma => {
-                matches!(
-                    next,
-                    TokenKind::Colon | TokenKind::Comma | TokenKind::RParen
-                )
-            }
+            // `fn f(export: Int)` and `fn(match) => ...`: a parameter, and
+            // `fn f<type>`: a type parameter.
+            TokenKind::LParen | TokenKind::Comma | TokenKind::Lt => matches!(
+                next,
+                TokenKind::Colon | TokenKind::Comma | TokenKind::RParen | TokenKind::Gt
+            ),
             _ => false,
         };
         // `named` says a token came before this one.
@@ -2268,18 +2267,6 @@ impl<'a> Parser<'a> {
         // the name it hid stays in scope for the rest of the file.
         if self.stray_token() && self.kind_at(self.pos.saturating_add(1)) == TokenKind::Ident {
             self.bump();
-            return Ok(self.bump());
-        }
-        // `fn export()`: the modifier where the name goes is read as the name,
-        // or the declaration's rest would be read as one `export` starts. An
-        // `export` before a keyword starts the next declaration, after a
-        // missing closer.
-        if self.is_keyword(Keyword::Export)
-            && self
-                .kind_at(self.pos.saturating_add(1))
-                .as_keyword()
-                .is_none()
-        {
             return Ok(self.bump());
         }
         Err(Bail)

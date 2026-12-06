@@ -1,0 +1,4 @@
+// EXPECT: expected an identifier, found `export`
+export fn read(n: Int): Int {
+    n.export()
+}

@@ -1442,11 +1442,9 @@ impl<'a> Lexer<'a> {
         let span = self.span(start);
         let word = self.slice(start, self.pos);
         // Reported where it is first written: every later use is the same
-        // mistake.
-        let seen = self.errors.iter().any(|d| {
-            d.code.as_deref() == Some("reserved-word")
-                && self.slice(d.span.start as usize, d.span.end as usize) == word
-        });
+        // mistake. No other error the lexer reports spans a whole word.
+        let seen = (self.errors.iter())
+            .any(|d| self.slice(d.span.start as usize, d.span.end as usize) == word);
         if seen {
             return;
         }

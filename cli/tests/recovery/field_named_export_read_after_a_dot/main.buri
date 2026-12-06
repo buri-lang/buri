@@ -1,0 +1,8 @@
+// EXPECT: expected an identifier, found `export`
+struct Point {
+    x: Int,
+}
+
+export fn read(point: Point): Int {
+    point.export
+}
