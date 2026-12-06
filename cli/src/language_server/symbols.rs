@@ -1380,10 +1380,17 @@ fn in_one_body(
         let word = identifier_at(text, offset);
         let named = word.as_ref().map(|(n, _)| n.as_str());
         if let Some(symbol) = symbol_of_pattern(analyzed, pattern, named) {
-            return Some(Found {
-                symbol,
-                span: pattern.span,
-            });
+            // The name the cursor is on, where it spells the symbol; else the
+            // whole pattern, which is the construct's own answer.
+            let span = match &word {
+                Some((w, (start, end))) if name(analyzed, &symbol).as_ref() == Some(w) => Span {
+                    start: *start,
+                    end: *end,
+                    ..pattern.span
+                },
+                _ => pattern.span,
+            };
+            return Some(Found { symbol, span });
         }
     }
     if let Some((_, local)) = bound {
