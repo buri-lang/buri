@@ -150,6 +150,9 @@ enum Pass {
     Again,
     /// The same, also noting what each delimiter it closes opened.
     Recording,
+    /// A read of a file some doc line of which no declaration took, noting
+    /// which tokens' doc lines were taken.
+    Documenting,
 }
 
 /// [`parse`] or [`parse_stdlib`], keeping what the lexer said. The errors are
@@ -221,7 +224,8 @@ fn parse_inner(
         tokens: lexed.tokens,
         trivia: lexed.trivia,
         trivia_seen: 0,
-        documented: Vec::new(),
+        documented: (pass == Pass::Documenting).then(Vec::new),
+        last_documented: u32::MAX,
         handed: 0,
         pos: 0,
         reported: lexed
@@ -241,7 +245,12 @@ fn parse_inner(
         constructs: (pass == Pass::Recording).then(Vec::new),
     };
     let mut module = p.module();
-    module.stranded_docs = p.stranded_docs(text, &module.tree, doc_lines);
+    if p.handed < doc_lines {
+        module.stranded_docs = match p.documented.take() {
+            Some(documented) => p.stranded_docs(text, &module.tree, documented),
+            None => stranded(text, file, allow_bodyless),
+        };
+    }
     // `//!` documents the module, so it belongs above everything. One that
     // appears later is almost always a mistyped `///`, and silently attaching
     // it to the module would publish a comment somebody wrote about a
@@ -278,6 +287,19 @@ fn parse_inner(
         constructs: p.constructs.unwrap_or_default(),
     };
     (Parsed { module, errors }, kept)
+}
+
+/// The `///` of each doc line of `text` no declaration took, from a read that
+/// notes which ones were: out of line, so a file whose every doc line
+/// documents something costs no more than a count.
+#[cold]
+#[inline(never)]
+fn stranded(text: &str, file: FileId, allow_bodyless: bool) -> Vec<Span> {
+    let shared = SourceText::from(text.to_owned());
+    parse_inner(text, shared, file, allow_bodyless, Pass::Documenting)
+        .0
+        .module
+        .stranded_docs
 }
 
 /// The errors of a file that didn't read, each marked a syntax error. On the
@@ -1148,8 +1170,11 @@ struct Parser<'a> {
     /// How many of those are behind every declaration read so far — see
     /// [`Parser::docs`].
     trivia_seen: usize,
-    /// The tokens whose `///` lines [`Parser::docs`] handed to a declaration.
-    documented: Vec<u32>,
+    /// The tokens whose `///` lines [`Parser::docs`] handed to a declaration,
+    /// kept only on a [`Pass::Documenting`] read.
+    documented: Option<Vec<u32>>,
+    /// The last of those tokens, so a run handed out twice counts once.
+    last_documented: u32,
     /// How many doc lines those tokens' runs hold: when it is every line the
     /// lexer read, no doc line is stranded.
     handed: usize,
@@ -1330,9 +1355,12 @@ impl<'a> Parser<'a> {
         self.trivia_seen = self.trivia_seen.wrapping_add(behind);
         match rest.get(behind) {
             Some((a, t)) if *a == at => {
-                if !t.docs.is_empty() && self.documented.last() != Some(&at) {
-                    self.documented.push(at);
+                if !t.docs.is_empty() && self.last_documented != at {
+                    self.last_documented = at;
                     self.handed = self.handed.saturating_add(t.docs.len as usize);
+                    if let Some(documented) = &mut self.documented {
+                        documented.push(at);
+                    }
                 }
                 t.docs
             }
@@ -1340,15 +1368,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The `///` of each doc line [`Parser::docs`] never handed out.
-    fn stranded_docs(&mut self, text: &str, tree: &Tree, doc_lines: usize) -> Vec<Span> {
-        if self.handed >= doc_lines {
-            return Vec::new();
-        }
-        self.documented.sort_unstable();
+    /// The `///` of each doc line [`Parser::docs`] never handed out, given
+    /// the tokens it handed doc lines to.
+    fn stranded_docs(&self, text: &str, tree: &Tree, mut documented: Vec<u32>) -> Vec<Span> {
+        documented.sort_unstable();
         let mut out = Vec::new();
         for (at, t) in &self.trivia {
-            if t.docs.is_empty() || self.documented.binary_search(at).is_ok() {
+            if t.docs.is_empty() || documented.binary_search(at).is_ok() {
                 continue;
             }
             for line in tree.doc_locations(t.docs) {
