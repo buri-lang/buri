@@ -162,7 +162,7 @@ fn select(
             return Err(format!("`{argument}` is outside this repository"));
         }
         let from_root = session.root.join(argument);
-        if !path.exists() && cwd != session.root && from_root.exists() {
+        if !path.exists() && from_root.exists() {
             return Err(format!(
                 "`{argument}` is not a path from `{}`, where buri runs\n  = a path is read \
                  from the directory buri runs in; write it from there, or run from the \

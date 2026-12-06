@@ -1,0 +1,3 @@
+export fn stray(): Int {
+    0
+}

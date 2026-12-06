@@ -1,0 +1,12 @@
+doc: "`buri run` on a binary beside a file no list names runs nothing and says why, as `buri build` does"
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 1
+  golden: "run.txt"
+}
+
+path {
+  path: ".buri/out"
+  exists: false
+}

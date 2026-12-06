@@ -1,0 +1,1 @@
+from "//lib/widget/widget.buri" export { widget };
