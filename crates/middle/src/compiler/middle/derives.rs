@@ -2737,22 +2737,48 @@ impl Generator {
         frame: &mut Frame,
     ) -> Option<Expr> {
         let (variant, payload, wanted) = match prim {
-            Prim::Bool => ("Bool", Prim::Bool, "a boolean"),
-            Prim::Str | Prim::Template => ("Str", Prim::Str, "a string"),
-            Prim::Char => ("Str", Prim::Str, "a one-character string"),
-            p if p.is_float() => ("Num", Prim::F64, "a number"),
-            _ => ("Num", Prim::F64, "an integer"),
+            Prim::Bool => ("Bool", Prim::Bool, "a boolean".to_string()),
+            Prim::Str | Prim::Template => ("Str", Prim::Str, "a string".to_string()),
+            Prim::Char => ("Str", Prim::Str, "a one-character string".to_string()),
+            Prim::F32 => ("Num", Prim::F64, F32_WANTED.to_string()),
+            p if p.is_float() => ("Num", Prim::F64, "a number".to_string()),
+            p => ("Num", Prim::F64, integer_wanted(p)),
         };
         let payload_ty = self.prim_ty(payload);
         let x = frame.local("x", &payload_ty);
         let xe = self.local_expr(x, &payload_ty);
-        let otherwise = self.wrong(ty, pe, wanted, je.clone())?;
+        let otherwise = self.wrong(ty, pe, &wanted, je.clone())?;
         let ret = otherwise.ty;
+        let float = |v: f64| Expr::new(ExprKind::Float(v), payload_ty, Span::NONE);
+        let bool_ty = self.bool_ty();
+        let both = |a: Expr, b: Expr| {
+            let kind = ExprKind::And {
+                lhs: Box::new(a),
+                rhs: Box::new(b),
+            };
+            Expr::new(kind, bool_ty, Span::NONE)
+        };
         let then = match prim {
             Prim::Bool | Prim::Str | Prim::Template | Prim::F64 => self.ok(ty, xe)?,
+            // The binary32 nearest the number, and a finite number past
+            // `F32`'s range refused rather than read as infinite: from
+            // `2^128 - 2^103` on, a double rounds to infinity.
             Prim::F32 => {
+                let limit = 2f64.powi(128) - 2f64.powi(103);
+                let test = |op, v: f64| self.prim_test(op, Prim::F64, xe.clone(), float(v));
+                let high = both(test(PrimOp::Ge, limit), test(PrimOp::Lt, f64::INFINITY));
+                let low = both(
+                    test(PrimOp::Le, -limit),
+                    test(PrimOp::Gt, f64::NEG_INFINITY),
+                );
+                let kind = ExprKind::Or {
+                    lhs: Box::new(high),
+                    rhs: Box::new(low),
+                };
+                let past = Expr::new(kind, bool_ty, Span::NONE);
                 let narrowed = self.rt("number.F64.wrapToF32", vec![xe], *ty);
-                self.ok(ty, narrowed)?
+                let got = self.ok(ty, narrowed)?;
+                self.choose(past, otherwise.clone(), got, ret)
             }
             // One Unicode scalar value, which is one step of `str.length`.
             Prim::Char => {
@@ -2779,7 +2805,6 @@ impl Generator {
                 let n = frame.local("n", ty);
                 let into = format!("number.F64.wrapTo{}", p.name());
                 let rounded = self.rt(&into, vec![xe.clone()], *ty);
-                let float = |v: f64| Expr::new(ExprKind::Float(v), payload_ty, Span::NONE);
                 let out = format!("number.{}.toF64", p.name());
                 let back = self.rt(&out, vec![self.local_expr(n, ty)], payload_ty);
                 let bits = i32::try_from(p.bits()).unwrap_or(64);
@@ -2791,13 +2816,6 @@ impl Generator {
                 let above = self.prim_test(PrimOp::Ge, Prim::F64, xe.clone(), float(low));
                 let below = self.prim_test(PrimOp::Lt, Prim::F64, xe.clone(), float(past));
                 let whole = self.prim_test(PrimOp::Eq, Prim::F64, back, xe);
-                let both = |a: Expr, b: Expr| {
-                    let kind = ExprKind::And {
-                        lhs: Box::new(a),
-                        rhs: Box::new(b),
-                    };
-                    Expr::new(kind, self.bool_ty(), Span::NONE)
-                };
                 let fits = both(both(above, below), whole);
                 let got = self.ok(ty, self.local_expr(n, ty))?;
                 let checked = self.choose(fits, got, otherwise.clone(), ret);
@@ -4101,4 +4119,24 @@ fn names(e: &Expr, out: &mut crate::hash::Set<FuncIdx>) {
         _ => {}
     }
     typed::children(e, &mut |c| names(c, out));
+}
+
+/// What a decode into an `F32` wants. `runtime.js`'s `$jsonF32` is the same
+/// text.
+const F32_WANTED: &str = "a number from -3.4028235e+38 to 3.4028235e+38";
+
+/// What a decode into the integer type `p` wants: its range, in full, as
+/// `runtime.js`'s `$jsonInteger` writes it.
+fn integer_wanted(p: Prim) -> String {
+    let unused = 128u32.saturating_sub(p.bits());
+    let (low, high) = if p.is_signed() {
+        let high = i128::MAX.checked_shr(unused).unwrap_or(0);
+        ((-high).saturating_sub(1).to_string(), high.to_string())
+    } else {
+        (
+            "0".to_string(),
+            u128::MAX.checked_shr(unused).unwrap_or(0).to_string(),
+        )
+    };
+    format!("an integer from {low} to {high}")
 }

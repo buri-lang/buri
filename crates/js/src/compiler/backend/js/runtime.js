@@ -680,6 +680,14 @@ function $jsonFits(x, t) {
   return x >= (t[0] === "I" ? -top : 0) && x < top;
 }
 
+const $jsonF32 = "a number from -3.4028235e+38 to 3.4028235e+38";
+
+// What a decode into the integer type `t` wants: its range, in full.
+function $jsonInteger(t) {
+  const top = 2n ** BigInt(t[0] === "I" ? t.slice(1) - 1 : +t.slice(1));
+  return "an integer from " + (t[0] === "I" ? -top : 0n) + " to " + (top - 1n);
+}
+
 function $json_into(j, d, p) {
   const k = d[0];
   if (k === 0) {
@@ -700,13 +708,22 @@ function $json_into(j, d, p) {
       }
       return j[1];
     }
-    if (j[0] !== 2) $jsonWrong(p, t === "f" ? "a number" : "an integer", j);
-    // An `F32` holds the binary32 nearest the number.
-    if (t === "f") return d[2] === "F32" ? Math.fround(j[1]) : j[1];
+    if (t === "f") {
+      const wanted = d[2] === "F32" ? $jsonF32 : "a number";
+      if (j[0] !== 2) $jsonWrong(p, wanted, j);
+      if (d[2] !== "F32") return j[1];
+      // An `F32` holds the binary32 nearest the number, and a finite number
+      // past its range is refused rather than read as infinite.
+      const x = Math.fround(j[1]);
+      if (!Number.isFinite(x) && Number.isFinite(j[1])) $jsonWrong(p, wanted, j);
+      return x;
+    }
     // JSON has one number type, so an integer field is a number that happens
     // to be whole and that its type holds — `1.5` is neither, `300` is not a
     // `U8`.
-    if (!Number.isInteger(j[1]) || !$jsonFits(j[1], d[2])) $jsonWrong(p, "an integer", j);
+    if (j[0] !== 2 || !Number.isInteger(j[1]) || !$jsonFits(j[1], d[2])) {
+      $jsonWrong(p, $jsonInteger(d[2]), j);
+    }
     // A `BigInt` field is built from that whole number, which is as much as a
     // document carries: JSON's number is a double.
     return t === "I" ? BigInt(j[1]) : j[1];

@@ -628,7 +628,11 @@ test "fromJson names the member it could not read" {
     );
     assert.equal(
         text,
-        .Err(.WrongType { path: "$[1][0]", wanted: "an integer", found: "a string" }),
+        .Err(.WrongType {
+            path: "$[1][0]",
+            wanted: "an integer from 0 to 4294967295",
+            found: "a string",
+        }),
     );
     let object: Result<IndexSet<Slot>, DecodeError> = json.decode(ctx, doc(ctx, "{}"));
     assert.equal(
