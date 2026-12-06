@@ -261,11 +261,16 @@ impl Reader {
                 pieces.last_mut()?.after.push(Comment::of(&t));
                 continue;
             }
+            // A separator written after a line comment moves ahead of it, so
+            // it ends the line it belongs to instead of starting the next.
+            let after = match pieces.last_mut() {
+                Some(last) if (t.is(",") || t.is(";")) && ends_line(last) => {
+                    std::mem::take(&mut last.after)
+                }
+                _ => Vec::new(),
+            };
             if depth == 0 && t.is(";") {
-                pieces.push(Piece {
-                    token: t,
-                    after: Vec::new(),
-                });
+                pieces.push(Piece { token: t, after });
                 let trailing = self.same_line();
                 return Some(Statement {
                     newlines,
@@ -306,10 +311,7 @@ impl Reader {
             if t.kind == Kind::Symbol && matches!(t.text.as_str(), ")" | "]" | ">" | "}") {
                 depth = depth.checked_sub(1)?;
             }
-            pieces.push(Piece {
-                token: t,
-                after: Vec::new(),
-            });
+            pieces.push(Piece { token: t, after });
         }
     }
 }
