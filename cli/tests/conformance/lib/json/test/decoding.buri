@@ -273,7 +273,11 @@ test "an integer field takes a whole number and nothing else" {
     assert.equal(ok, .Ok(point(1, 2)));
     assert.equal(
         no,
-        .Err(.WrongType { path: "$.y", wanted: "an integer", found: "a number" }),
+        .Err(.WrongType {
+            path: "$.y",
+            wanted: "an integer from -9223372036854775808 to 9223372036854775807",
+            found: "a number",
+        }),
     );
 }
 
@@ -318,7 +322,11 @@ test "a wrong type says what was wanted and what was there" {
     );
     assert.equal(
         back,
-        .Err(.WrongType { path: "$.y", wanted: "an integer", found: "a string" }),
+        .Err(.WrongType {
+            path: "$.y",
+            wanted: "an integer from -9223372036854775808 to 9223372036854775807",
+            found: "a string",
+        }),
     );
 }
 
@@ -450,7 +458,7 @@ test "a failure deep inside a recursive value still names its place" {
         back,
         .Err(.WrongType {
             path: "$.Branch[0][1].Leaf[0]",
-            wanted: "an integer",
+            wanted: "an integer from -9223372036854775808 to 9223372036854775807",
             found: "a string",
         }),
     );
