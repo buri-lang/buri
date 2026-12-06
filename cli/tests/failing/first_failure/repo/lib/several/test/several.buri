@@ -19,7 +19,7 @@ test "a passing assertion before a failing one" {
 
 test "an abort after a failed assertion never happens" {
     assert.equal("the assertion", "fails first");
-    assert.equal(1 / 0, 0);
+    assert.equal(1 / "".length(), 0);
 }
 
 test "the next test is unaffected" {

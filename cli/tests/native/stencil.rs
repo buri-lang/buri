@@ -702,20 +702,21 @@ export fn main(host: NativeHost): Result<(), Str> { .Err("nope") }
 /// The guard lives in the stencil's C source, so in the `fi` variant it read
 /// `(uintptr_t)_JIT_K` — the address of an `extern char[]` — and clang deleted
 /// it as provably non-null. `jit.rs::zero_divisor` keeps a literal zero out of
-/// a frame slot's way instead. A constant divisor is the shape a user writes,
-/// so the variant that lost the guard was the likelier one of the two.
+/// a frame slot's way instead. A literal zero divisor is a compile error, but
+/// a module-level `let` holding zero reaches the backend as the same immediate.
 #[test]
-fn a_literal_zero_divisor_still_aborts() {
+fn a_constant_zero_divisor_still_aborts() {
     if !supported() {
         return;
     }
-    for (name, expr) in [("divz", "n / 0"), ("remz", "n % 0")] {
+    for (name, expr) in [("divz", "n / NOTHING"), ("remz", "n % NOTHING")] {
         let ran = run(
             name,
             &format!(
                 r#"
 from "native" import {{ NativeHost }};
 from "core/io" import * as io;
+let NOTHING: Int = 0;
 fn one(): Int {{ 1 }}
 export fn main(host: NativeHost): Result<(), Str> {{
   let n = one();

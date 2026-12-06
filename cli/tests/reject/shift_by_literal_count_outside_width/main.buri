@@ -1,0 +1,26 @@
+// EXPECT: a shift by 64 always aborts
+from "core/bits" import * as bits;
+
+export fn wide(x: Int): Int { bits.shiftLeft(x, 64) }
+
+export fn down(x: Int): Int { bits.shiftRight(x, 65) }
+
+export fn signed(x: Int): Int { bits.shiftRightArithmetic(x, 64) }
+
+export fn byte(x: U8): U8 { bits.shiftLeftU8(x, 8) }
+
+export fn byteDown(x: U8): U8 { bits.shiftRightU8(x, 9) }
+
+export fn word(x: U32): U32 { bits.shiftLeftU32(x, 32) }
+
+export fn wordDown(x: U32): U32 { bits.shiftRightU32(x, 32) }
+
+export fn long(x: U64): U64 { bits.shiftLeftU64(x, 64) }
+
+export fn longDown(x: U64): U64 { bits.shiftRightU64(x, 64) }
+
+export fn backwards(x: Int): Int { bits.shiftLeft(x, -1) }
+
+export fn top(x: Int): Int { bits.shiftLeft(x, 63) }
+
+export fn turn(x: U8): U8 { bits.rotateLeftU8(x, 9) }

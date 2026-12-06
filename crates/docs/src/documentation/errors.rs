@@ -278,6 +278,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A derived operator needs a struct"
     ),
     e!("derive-target-not-type", "A `derive` names a declared type"),
+    e!("divide-by-zero", "A divisor is never a literal zero"),
     e!(
         "document-unavailable",
         "A document needs a JavaScript build"
@@ -930,6 +931,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         "Shared code reaches no app",
         &["build/build-files"]
     ),
+    e!("shift-out-of-range", "A literal shift count fits the width"),
     e!("statement-not-unit", "A statement's value is used or bound"),
     e!(
         "statement-outside-test",

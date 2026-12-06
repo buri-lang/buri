@@ -768,6 +768,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.retract_from_broken_blocks();
         let mut expr = expr;
         self.resolve_expr(&mut expr);
+        self.check_doomed_operands(&expr);
         let mut locals = std::mem::take(&mut self.locals);
         locals
             .iter_mut()
@@ -1838,6 +1839,88 @@ impl<'a, 'b> Infer<'a, 'b> {
             }
         }
     }
+}
+
+impl<'a, 'b> Infer<'a, 'b> {
+    /// A literal zero divisor, or a literal shift count outside the width,
+    /// aborts every time it runs, so it is a compile error instead.
+    fn check_doomed_operands(&mut self, body: &typed::Expr) {
+        let mut found = Vec::new();
+        let tables = &self.c.tables;
+        let zero = |e: &typed::Expr| matches!(e.kind, typed::ExprKind::Int(m, _) if m.get() == 0);
+        typed::walk(body, &mut |e| match &e.kind {
+            typed::ExprKind::Prim {
+                op: typed::PrimOp::Div | typed::PrimOp::Rem,
+                prim,
+                args,
+            } if prim.is_integer() && zero(&args[1]) => found.push((args[1].span, None)),
+            // `7 / 0` settles its type after the operator is checked, so it is
+            // a call of `Divide` here rather than a primitive operation.
+            typed::ExprKind::CallTrait {
+                trait_id,
+                recv,
+                args,
+                ..
+            } if (*trait_id == TraitId::DIVIDE || *trait_id == TraitId::REMAINDER)
+                && tables.as_prim(recv).is_some_and(|p| p.is_integer())
+                && args.get(1).is_some_and(zero) =>
+            {
+                found.push((args[1].span, None))
+            }
+            typed::ExprKind::CallFn { func, args } if args.len() == 2 => {
+                let typed::ExprKind::Int(m, negative) = args[1].kind else {
+                    return;
+                };
+                let info = tables.fn_info(func.id);
+                let path = self.c.module(info.module).path.as_str();
+                match divisor_or_shift_width(path, &info.name) {
+                    Some(None) if m.get() == 0 => found.push((args[1].span, None)),
+                    Some(Some(width)) if negative || m.get() >= width as u128 => {
+                        let count = if negative {
+                            format!("-{}", m.get())
+                        } else {
+                            m.get().to_string()
+                        };
+                        found.push((args[1].span, Some((count, info.name.clone(), width))));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        });
+        for (span, shift) in found {
+            let d = match shift {
+                None => Diagnostic::templated("divide-by-zero", span)
+                    .with_label("this divisor is always zero")
+                    .with_fix("divide by a value that isn't zero, or check for zero first"),
+                Some((count, name, width)) => Diagnostic::templated("shift-out-of-range", span)
+                    .with_bind("count", count)
+                    .with_label(format!("`{name}` shifts within {width} bits"))
+                    .with_fix(format!("shift by a count from 0 to {}", width - 1)),
+            };
+            self.c.diags.push(d);
+        }
+    }
+}
+
+/// `Some(None)` for a function whose second argument divides, `Some(Some(w))`
+/// for a shift within `w` bits.
+fn divisor_or_shift_width(module: &str, name: &str) -> Option<Option<u32>> {
+    Some(match (module, name) {
+        (
+            "core/number",
+            "divideFloor" | "divideCeiling" | "divideEuclidean" | "remainderEuclidean"
+            | "quotientRemainder",
+        )
+        | ("core/time", "divide") => None,
+        ("core/bits", "shiftLeftU8" | "shiftRightU8") => Some(8),
+        ("core/bits", "shiftLeftU32" | "shiftRightU32") => Some(32),
+        (
+            "core/bits",
+            "shiftLeft" | "shiftRight" | "shiftRightArithmetic" | "shiftLeftU64" | "shiftRightU64",
+        ) => Some(64),
+        _ => return None,
+    })
 }
 
 impl<'a, 'b> Infer<'a, 'b> {

@@ -45,7 +45,7 @@ export fn wide<T>(items: [T]): Int {
 }
 
 export fn past(n: U8): U8 {
-    bits.shiftLeftU8(n, 8)
+    bits.shiftLeftU8(n, PER_ROW * 2)
 }
 
 export fn share(n: Int, d: Int): Int {
