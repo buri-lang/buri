@@ -4260,13 +4260,17 @@ impl<'a> Parser<'a> {
         // A lambda is top-level-only: its body extends as far right as
         // possible, so allowing it as an operand would make
         // `2 * fn(x) => x + 1` ambiguous (design/grammar-rationale.md 12.11).
-        if self.is_keyword(Keyword::Fn) && !self.at_renamed() {
+        if self.is_keyword(Keyword::Fn) {
             return self.lambda();
         }
         self.binary_expr(0)
     }
 
     fn lambda(&mut self) -> PResult<Read<ExprId>> {
+        // `fn + 1` after `fn` was declared as a name: that name, not a lambda.
+        if self.at_renamed() {
+            return self.binary_expr(0);
+        }
         let at = self.tree.next_node();
         let (start, read) = self.expect_keyword_read(Keyword::Fn)?;
         let open = self.expect(Punctuation::LParen)?;
