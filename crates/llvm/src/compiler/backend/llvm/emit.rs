@@ -6990,7 +6990,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             "shiftLeftU32" | "shiftRightU32" | "rotateLeftU32" | "rotateRightU32" => 32,
             _ => 64,
         };
-        self.shift_guard(state, n, bits);
+        // A rotate takes its count modulo the width, so only a shift is
+        // checked.
+        if !op.starts_with("rotate") {
+            self.shift_guard(state, n, bits);
+        }
         let want = x.get_type();
         let count = b.trunc(n, want, "sh.n");
         let value = match op {
@@ -7001,9 +7005,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 b.lshr(x, count, "sh")
             }
             "shiftRightArithmetic" => b.ashr(x, count, "sar"),
-            // `llvm.fshl(x, x, n)` *is* a rotate, and it is defined for every
-            // count — unlike `(x << n) | (x >> (w - n))`, whose second shift is
-            // poison at `n == 0`. The range check has already ruled out `n >= w`.
+            // `llvm.fshl(x, x, n)` *is* a rotate, and it reads its count
+            // modulo the width — unlike `(x << n) | (x >> (w - n))`, whose
+            // second shift is poison at `n == 0`. The truncated count keeps
+            // the low bits, so a negative one turns the other way.
             "rotateLeft" | "rotateRight" | "rotateLeftU8" | "rotateRightU8" | "rotateLeftU32"
             | "rotateRightU32" | "rotateLeftU64" | "rotateRightU64" => {
                 let id = if op.starts_with("rotateLeft") {

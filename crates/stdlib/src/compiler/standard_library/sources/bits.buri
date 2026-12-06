@@ -54,7 +54,7 @@ export fn shiftRightU64(value: U64, n: Int): U64;
 /// }
 /// ```
 ///
-/// A `count` below zero or at or beyond eight aborts, exactly as `shiftLeftU8` does.
+/// The `count` is taken modulo eight, so `9` turns by one and `-1` by seven.
 export fn rotateLeftU8(value: U8, count: Int): U8;
 
 /// `rotateLeftU8` the other way.
@@ -78,8 +78,8 @@ export fn rotateRightU8(value: U8, count: Int): U8;
 /// }
 /// ```
 ///
-/// The rotate every 32-bit hash and block cipher is written out of. A `count`
-/// below zero or at or beyond thirty-two aborts.
+/// The rotate every 32-bit hash and block cipher is written out of. The
+/// `count` is taken modulo thirty-two.
 export fn rotateLeftU32(value: U32, count: Int): U32;
 
 /// `rotateLeftU32` the other way.
@@ -104,7 +104,7 @@ export fn rotateRightU32(value: U32, count: Int): U32;
 /// ```
 ///
 /// `rotateLeft` is the same rotate over `Int`, which is the same sixty-four bits
-/// read as signed. A `count` below zero or at or beyond sixty-four aborts.
+/// read as signed. The `count` is taken modulo sixty-four.
 export fn rotateLeftU64(value: U64, count: Int): U64;
 
 /// `rotateLeftU64` the other way.
