@@ -1333,21 +1333,20 @@ impl<'a> Loader<'a> {
         // A legal import of another package's library is still a use the
         // importing rule has to declare. Not where the import already crossed
         // an app: declaring it would not make it legal.
-        if let Some(from) = importer_pkg {
-            let label = ws.dependency_label(from, path);
+        if let Some(from) =
+            importer_pkg.filter(|f| *f != loc.package && loc.kind != ModuleKind::PlatformSurface)
+        {
             let target = ws
                 .rule_of_module(from, importer_path)
                 .and_then(|kind| ws.target(from, kind));
-            if let (Some(label), Some(target)) = (label, target) {
-                if !ws.declares(target, &label) && !ws.crosses_apps(from, &label) {
-                    self.diags.push(ws.missing_dependency(
-                        target,
-                        span,
-                        source_file_of(importer_path).as_str(),
-                        "imports",
-                        &label,
-                    ));
-                }
+            if let Some(target) = target.filter(|t| ws.undeclared(*t, loc.package, &loc.path)) {
+                self.diags.push(ws.missing_dependency(
+                    target,
+                    span,
+                    source_file_of(importer_path).as_str(),
+                    "imports",
+                    &ws.module_label(loc.package, &loc.path),
+                ));
             }
         }
         true
