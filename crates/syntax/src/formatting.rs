@@ -665,18 +665,6 @@ fn alternatives(l: Listed) -> Doc {
     group(cat(v))
 }
 
-/// `list`, when a comment was put back inside it, and otherwise the one line
-/// `flat` it would have printed. A comment the list could not place, inside one
-/// of its elements, leaves it the line it was: laid out as a list it could
-/// break where the line never did, and the next read of the file would not.
-fn placed_or<'s>(list: Doc<'s>, flat: impl FnOnce() -> String) -> Doc<'s> {
-    if breaks(&list) {
-        list
-    } else {
-        text(flat())
-    }
-}
-
 /// A list item with the comment written above it, if there is one, pinned on
 /// the line before it. The break is a `HardLine` so the run cannot collapse the
 /// two back onto one line, and the `BreakParent` the comment carries breaks the
@@ -1431,21 +1419,11 @@ impl Comments {
     /// source order. Blank-line-only trivia inside a construct is consumed and
     /// dropped: paragraph breaks are the printer's decision everywhere except
     /// above a comment, where the comment keeps the break it was given.
-    fn drain(&mut self, lo: u32, hi: u32) -> Vec<Trivia> {
-        self.drain_where(lo, hi, |_| true)
-    }
-
-    /// The same, over the runs that carry no documentation.
     ///
-    /// A `///` written inside a declaration's head is not documentation: no
-    /// declaration took it, so it is printed as a `//` comment like the rest
-    /// of the run. What is left unclaimed here is a run a declaration, field
-    /// or variant inside the range takes as its own.
-    fn drain_undocumented(&mut self, lo: u32, hi: u32) -> Vec<Trivia> {
-        self.drain_where(lo, hi, |t| !t.documented())
-    }
-
-    fn drain_where(&mut self, lo: u32, hi: u32, keep: impl Fn(&Trivia) -> bool) -> Vec<Trivia> {
+    /// A `///` a declaration, field or variant took is claimed by its printer
+    /// before anything around it asks, so what is left here is never
+    /// documentation.
+    fn drain(&mut self, lo: u32, hi: u32) -> Vec<Trivia> {
         let mut out = Vec::new();
         let start = self.first_at(lo);
         for e in self.entries.iter_mut().skip(start) {
@@ -1454,7 +1432,7 @@ impl Comments {
             if at > hi {
                 break;
             }
-            if e.claimed || !keep(&e.trivia) {
+            if e.claimed {
                 continue;
             }
             e.claimed = true;
@@ -1780,17 +1758,8 @@ impl<'t> Build<'t> {
     /// note about whatever comes next. One emission with `lead`, because the
     /// two land next to each other and the next read of the file lexes them as
     /// one run.
-    ///
-    /// `docs` says whether a `///` left inside goes too. Above a declaration,
-    /// a field or a binding it would document the line the next time the file
-    /// is read, so there it is left to whatever encloses the line, and above
-    /// a declaration to the module's closing sweep.
-    fn gathered(&mut self, mut lead: Vec<Trivia>, lo: u32, hi: u32, docs: bool) -> Option<Doc<'t>> {
-        if docs {
-            lead.extend(self.tv.drain(lo, hi));
-        } else {
-            lead.extend(self.tv.drain_undocumented(lo, hi));
-        }
+    fn gathered(&mut self, mut lead: Vec<Trivia>, lo: u32, hi: u32) -> Option<Doc<'t>> {
+        lead.extend(self.tv.drain(lo, hi));
         self.flushed(&lead)
     }
 
@@ -1800,7 +1769,7 @@ impl<'t> Build<'t> {
     /// comes with them; a caller with nothing inside yet passes `at`.
     fn import_trivia(&mut self, at: u32, hi: u32, first: bool) -> Doc<'t> {
         let mut ts: Vec<Trivia> = self.tv.take(at).into_iter().collect();
-        ts.extend(self.tv.drain_undocumented(at, hi));
+        ts.extend(self.tv.drain(at, hi));
         if !ts.iter().any(Trivia::is_run) {
             return Doc::Nil;
         }
@@ -1967,7 +1936,7 @@ impl<'t> Build<'t> {
             // as a note about the declaration below.
             for d in derives.iter().chain(std::iter::once(&decl)) {
                 let s = d.span();
-                ts.extend(self.tv.drain_undocumented(s.start, s.end.saturating_sub(1)));
+                ts.extend(self.tv.drain(s.start, s.end.saturating_sub(1)));
             }
             parts.push(self.lead_trivia(&ts, first));
             parts.extend(lines);
@@ -2052,7 +2021,7 @@ impl<'t> Build<'t> {
                     let above = self.tv.drain(inside, m.span.start);
                     let sig = self.signature_doc(m, "", ";");
                     let end = m.span.end.saturating_sub(1);
-                    if let Some(c) = self.gathered(above, m.span.start, end, false) {
+                    if let Some(c) = self.gathered(above, m.span.start, end) {
                         lines.push(c);
                     }
                     lines.push(sig);
@@ -2086,7 +2055,7 @@ impl<'t> Build<'t> {
                     let above = self.tv.drain(inside, m.span.start);
                     let f = self.fn_decl(m, m.exported);
                     let end = m.span.end.saturating_sub(1);
-                    if let Some(c) = self.gathered(above, m.span.start, end, false) {
+                    if let Some(c) = self.gathered(above, m.span.start, end) {
                         lines.push(c);
                     }
                     lines.push(f);
@@ -2202,29 +2171,22 @@ impl<'t> Build<'t> {
             let mut l = self.list_of(specs, span, lo, hi, |_, s| {
                 text(spec_list(t, std::slice::from_ref(s)).concat())
             });
-            let mut order: Vec<usize> = (0..specs.len()).collect();
             let keys = specs
                 .iter()
-                .map(|s| spec_list(t, std::slice::from_ref(s)).concat())
-                .collect::<Vec<_>>();
-            order.sort_by(|&a, &b| {
-                let (a, b) = (keys.get(a), keys.get(b));
-                let (a, b) = (a.map_or("", String::as_str), b.map_or("", String::as_str));
+                .map(|s| spec_list(t, std::slice::from_ref(s)).concat());
+            let mut rows: Vec<(String, Doc<'t>, Doc<'t>)> = keys
+                .zip(l.items.drain(..))
+                .zip(l.besides.drain(..))
+                .map(|((k, item), beside)| (k, item, beside))
+                .collect();
+            rows.sort_by(|(a, ..), (b, ..)| {
                 a.to_lowercase()
                     .cmp(&b.to_lowercase())
                     .then_with(|| a.cmp(b))
             });
-            let mut pairs: Vec<Option<(Doc<'t>, Doc<'t>)>> = l
-                .items
-                .drain(..)
-                .zip(l.besides.drain(..))
-                .map(Some)
-                .collect();
-            for i in order {
-                if let Some((item, beside)) = pairs.get_mut(i).and_then(Option::take) {
-                    l.items.push(item);
-                    l.besides.push(beside);
-                }
+            for (_, item, beside) in rows {
+                l.items.push(item);
+                l.besides.push(beside);
             }
             return cat(vec![
                 listed_between(
@@ -2279,7 +2241,7 @@ impl<'t> Build<'t> {
                     self.assign_after(head, ExprId(b.value), ",")
                 }
             };
-            if let Some(c) = self.gathered(above, start, end.saturating_sub(1), false) {
+            if let Some(c) = self.gathered(above, start, end.saturating_sub(1)) {
                 lines.push(c);
             }
             let next = all.get(i.saturating_add(1)).map_or(body.span.end, |n| n.0);
@@ -2388,7 +2350,7 @@ impl<'t> Build<'t> {
                         let l = self.list_of(fields, span, lo, hi, |b, f| {
                             cat(vec![text(ex(f)), b.type_doc(f.ty)])
                         });
-                        placed_or(listed(text("("), l, text(")")), flat)
+                        listed(text("("), l, text(")"))
                     }
                     None => text(flat()),
                 };
@@ -2406,7 +2368,7 @@ impl<'t> Build<'t> {
                     // comes back through the same path as a comment above it.
                     let above = self.tv.drain(inside, f.span.start);
                     let field = self.field_doc(f);
-                    let c = self.gathered(above, f.span.start, f.span.end.saturating_sub(1), false);
+                    let c = self.gathered(above, f.span.start, f.span.end.saturating_sub(1));
                     // And the one written beside it stays beside it, after the
                     // comma the list puts there.
                     let next = fields
@@ -2440,7 +2402,7 @@ impl<'t> Build<'t> {
                 .get(i.saturating_add(1))
                 .map_or(d.span.end, |n| n.span.start);
             let vd = self.variant_doc(v);
-            let c = self.gathered(above, v.span.start, v.span.end.saturating_sub(1), false);
+            let c = self.gathered(above, v.span.start, v.span.end.saturating_sub(1));
             let beside = self.trailing(v.span.end, next);
             items.push((with_lead(c, vd), beside));
         }
@@ -2464,7 +2426,7 @@ impl<'t> Build<'t> {
                 let l = self.list_of(fs, span, lo, hi, |b, f| b.field_doc(f));
                 let open = text(format!("{name} {{"));
                 let list = listed_between(open, l, text("}"), Doc::Line, trailing_comma());
-                placed_or(list, || variant(t, v))
+                list
             }
         }
     }
@@ -2539,7 +2501,7 @@ impl<'t> Build<'t> {
             };
             // And what was written inside it that nothing in it placed.
             let inside = s.span.end.saturating_sub(1);
-            match self.gathered(above, s.span.start, inside, true) {
+            match self.gathered(above, s.span.start, inside) {
                 Some(c) => lines.push(c),
                 None if gap => lines.push(Doc::Blank),
                 None => {}
@@ -2554,7 +2516,7 @@ impl<'t> Build<'t> {
             let above = self.tv.drain(lo, at);
             let d = self.expr(x);
             let end = self.tree().span(x).end;
-            match self.gathered(above, at, end.saturating_sub(1), true) {
+            match self.gathered(above, at, end.saturating_sub(1)) {
                 Some(c) => lines.push(c),
                 None if gap => lines.push(Doc::Blank),
                 None => {}
@@ -2830,7 +2792,7 @@ impl<'t> Build<'t> {
                             (d, f.span.end)
                         }
                     };
-                    let lead = self.gathered(above, start, end.saturating_sub(1), false);
+                    let lead = self.gathered(above, start, end.saturating_sub(1));
                     // The comma belongs to the list and the comment beside it to
                     // the line, so the comment comes after the comma: written
                     // before it, the next read of the file would take it as
@@ -2918,7 +2880,7 @@ impl<'t> Build<'t> {
             let above = self.tv.drain(from, start);
             from = end;
             let d = item(self, x);
-            let lead = self.gathered(above, start, end.saturating_sub(1), false);
+            let lead = self.gathered(above, start, end.saturating_sub(1));
             let next = xs.get(i.saturating_add(1)).map_or(hi, |n| span(t, n).0);
             let beside = self.trailing(end, next);
             l.commented |= lead.is_some() || !matches!(beside, Doc::Nil);
@@ -2988,7 +2950,7 @@ impl<'t> Build<'t> {
         };
         let l = self.list_of(ts, span, lo, hi, |b, x| b.type_doc(*x));
         let list = listed_between(text(open.clone()), l, text(close), Doc::SoftLine, last);
-        placed_or(list, flat)
+        list
     }
 
     /// Where the list `xs` begins and one past the bracket that closes it,
@@ -3045,7 +3007,7 @@ impl<'t> Build<'t> {
                 cat(vec![text(format!("{name}: ")), join(text(" + "), bounds)])
             }
         });
-        placed_or(listed(text("<"), l, text(">")), || generics(t, g))
+        listed(text("<"), l, text(">"))
     }
 
     /// [`param_text`], with the comments inside its type.
@@ -3081,9 +3043,7 @@ impl<'t> Build<'t> {
         });
         let answer = ret.map(|r| format!(": {}", type_text(t, r)));
         let close = text(format!("){} =>", answer.unwrap_or_default()));
-        placed_or(listed(text("fn("), l, close), || {
-            lambda_head(t, params, ret)
-        })
+        listed(text("fn("), l, close)
     }
 
     /// A pattern, as a list where a comment was written among its elements.
@@ -3176,7 +3136,7 @@ impl<'t> Build<'t> {
             }
             _ => return text(pattern_str(t, p)),
         };
-        placed_or(list, || pattern_str(t, p))
+        list
     }
 
     /// Whether a comment is waiting between the brackets of `at`.
@@ -3267,17 +3227,15 @@ impl<'t> Build<'t> {
     }
 
     /// The one expression of a block `e` that holds nothing else: no
-    /// statement and no comment, and a closing `}` that was written.
+    /// statement and no comment. A block whose `}` was never written is not
+    /// printed at all: its declaration is kept as written.
     fn lone_tail(&self, e: ExprId) -> Option<ExprId> {
         let t = self.tree();
         let ExprView::Block { block, .. } = t.expr(e) else {
             return None;
         };
         let b = t.block(block);
-        if b.stmts_len != 0
-            || b.broken
-            || self.tv.any_in(b.span.start, b.span.end.saturating_sub(1))
-        {
+        if b.stmts_len != 0 || self.tv.any_in(b.span.start, b.span.end.saturating_sub(1)) {
             return None;
         }
         t.opt(b.tail)
@@ -3342,8 +3300,7 @@ impl<'t> Build<'t> {
             // arm the next time the file is laid out.
             // What was written inside the arm and placed by nothing in it —
             // between the pattern and its arrow, say — goes above the arm.
-            if let Some(c) = self.gathered(above, a.span.start, a.span.end.saturating_sub(1), true)
-            {
+            if let Some(c) = self.gathered(above, a.span.start, a.span.end.saturating_sub(1)) {
                 lines.push(c);
             }
             let after = ends.get(i).copied().unwrap_or(span.end);

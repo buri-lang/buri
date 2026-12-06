@@ -1,0 +1,7 @@
+export fn f<T:
+    /// a
+    Show +
+    /// b
+    Eq>(x: T): Str {
+    "x"
+}

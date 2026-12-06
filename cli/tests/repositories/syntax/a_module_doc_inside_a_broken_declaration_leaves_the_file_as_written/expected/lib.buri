@@ -1,0 +1,7 @@
+//! notes
+
+export fn one(): Int {
+    //! a module doc, inside a function that does not parse
+    let x = @;
+    1
+}

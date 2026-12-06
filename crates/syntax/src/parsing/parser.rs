@@ -225,7 +225,6 @@ fn parse_inner(
         trivia: lexed.trivia,
         trivia_seen: 0,
         documented: (pass == Pass::Documenting).then(Vec::new),
-        last_documented: u32::MAX,
         handed: 0,
         pos: 0,
         reported: lexed
@@ -431,7 +430,8 @@ fn missing_closer(
 fn in_place(text: &str, at: usize, close: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let blank = |i: usize| bytes.get(i) == Some(&b' ');
-    if at > 0 && blank(at.saturating_sub(1)) {
+    // `at` is never 0: the closer goes after its opener.
+    if blank(at.saturating_sub(1)) {
         let head = text.get(..at.saturating_sub(1))?;
         return Some(format!("{head}{close}{}", text.get(at..)?));
     }
@@ -449,8 +449,9 @@ fn in_place(text: &str, at: usize, close: &str) -> Option<String> {
 /// The first delimiter the indentation says was never closed: its token, and
 /// the offset its closer belongs at.
 fn unclosed_by_indentation(text: &str, tokens: &Tokens<'_>) -> Option<(usize, u32)> {
-    // Each open delimiter: its token, its line, and that line's indentation.
-    let mut open: Vec<(usize, usize, usize)> = Vec::new();
+    // Each open delimiter: its token, and its line's indentation. One opened
+    // on an earlier line is the only kind there can be when a line starts.
+    let mut open: Vec<(usize, usize)> = Vec::new();
     let (mut line, mut indent) = (0_usize, 0_usize);
     let mut line_of: Vec<usize> = Vec::with_capacity(tokens.len());
     for t in 0..tokens.len() {
@@ -475,15 +476,15 @@ fn unclosed_by_indentation(text: &str, tokens: &Tokens<'_>) -> Option<(usize, u3
             _ => None,
         };
         if let Some(opens) = closer {
-            let &(top, _, _) = open.last()?;
+            let &(top, _) = open.last()?;
             if tokens.kind(top) != opens {
                 return Some((top, closer_point(tokens, &line_of, top, t)?));
             }
             open.pop();
         }
         if first && kind != TokenKind::Eof {
-            if let Some(&(top, top_line, top_indent)) = open.last() {
-                if top_line < line && top_indent >= indent {
+            if let Some(&(top, top_indent)) = open.last() {
+                if top_indent >= indent {
                     return Some((top, closer_point(tokens, &line_of, top, t)?));
                 }
             }
@@ -492,7 +493,7 @@ fn unclosed_by_indentation(text: &str, tokens: &Tokens<'_>) -> Option<(usize, u3
             kind,
             TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket
         ) {
-            open.push((t, line, indent));
+            open.push((t, indent));
         }
     }
     None
@@ -575,18 +576,20 @@ fn deleted_strays(
             break;
         }
         let at = first.span.start;
-        let Some(here) = (0..tokens.len()).find(|&t| tokens.span(t).start >= at) else {
-            break;
-        };
+        // The first token at or after the error. Every error lies inside the
+        // file, so there is one: the `Eof` at the very end, if nothing else.
+        let here = (0..tokens.len())
+            .take_while(|&t| tokens.span(t).start < at)
+            .count();
         let mut best: Option<(Repair, String, Vec<Diagnostic>)> = None;
         for t in [here, here.saturating_sub(1)] {
-            let span = tokens.span(t);
             let kind = tokens.kind(t);
+            // A stray already found is behind this error: a repair stands
+            // only with no error left up to the token after it.
             if !matches!(
                 kind,
                 TokenKind::At | TokenKind::Question | TokenKind::KeywordExport
-            ) || found.iter().any(|d| d.span == span)
-            {
+            ) {
                 continue;
             }
             let mut repairs = vec![Repair::Delete(t)];
@@ -698,6 +701,15 @@ impl Repair {
         }
         d
     }
+}
+
+/// Notes what the delimiter at `opened` opened, on a [`Pass::Recording`]
+/// read: out of line, so the closer every other read steps over costs what it
+/// did before there was a recording read.
+#[cold]
+#[inline(never)]
+fn record_construct(seen: &mut Vec<(u32, String)>, construct: &str, opened: Span) {
+    seen.push((opened.start, construct.to_owned()));
 }
 
 fn slice(text: &str, span: Span) -> &str {
@@ -1173,8 +1185,6 @@ struct Parser<'a> {
     /// The tokens whose `///` lines [`Parser::docs`] handed to a declaration,
     /// kept only on a [`Pass::Documenting`] read.
     documented: Option<Vec<u32>>,
-    /// The last of those tokens, so a run handed out twice counts once.
-    last_documented: u32,
     /// How many doc lines those tokens' runs hold: when it is every line the
     /// lexer read, no doc line is stranded.
     handed: usize,
@@ -1350,6 +1360,8 @@ impl<'a> Parser<'a> {
     /// once in the whole file, where a binary search paid a dozen probes per
     /// declaration. The only reads that move the cursor back are the trials
     /// inside a type or a `self` annotation, and no declaration is read there.
+    /// Every list of declarations moves past a token before it asks again, so
+    /// no run is handed out twice and `handed` counts each once.
     fn docs(&mut self) -> Docs {
         let at = self.pos as u32;
         let rest = self.trivia.get(self.trivia_seen..).unwrap_or(&[]);
@@ -1357,8 +1369,7 @@ impl<'a> Parser<'a> {
         self.trivia_seen = self.trivia_seen.wrapping_add(behind);
         match rest.get(behind) {
             Some((a, t)) if *a == at => {
-                if !t.docs.is_empty() && self.last_documented != at {
-                    self.last_documented = at;
+                if !t.docs.is_empty() {
                     self.handed = self.handed.saturating_add(t.docs.len as usize);
                     if let Some(documented) = &mut self.documented {
                         documented.push(at);
@@ -1381,9 +1392,12 @@ impl<'a> Parser<'a> {
             }
             for line in tree.doc_locations(t.docs) {
                 let before = text.get(..line.start as usize).unwrap_or("");
-                if let Some(marker) = before.rfind("///") {
-                    out.push(Span::new(self.file, marker, marker.saturating_add(3)));
-                }
+                // A doc line's text starts after its `///`.
+                out.extend(
+                    before
+                        .rfind("///")
+                        .map(|marker| Span::new(self.file, marker, marker.saturating_add(3))),
+                );
             }
         }
         out
@@ -1796,23 +1810,12 @@ impl<'a> Parser<'a> {
     fn expect_close(&mut self, close: Punctuation, construct: &str, opened: Span) -> PResult<Span> {
         if self.is(close) {
             self.closed = Closed::Read;
-            if self.constructs.is_some() {
-                self.record_construct(construct, opened);
+            if let Some(seen) = &mut self.constructs {
+                record_construct(seen, construct, opened);
             }
             return Ok(self.bump());
         }
         self.unclosed(close, construct, opened)
-    }
-
-    /// Notes what the delimiter at `opened` opened, on a [`Pass::Recording`]
-    /// read: out of line, so the closer every other read steps over costs
-    /// what it did before there was a recording read.
-    #[cold]
-    #[inline(never)]
-    fn record_construct(&mut self, construct: &str, opened: Span) {
-        if let Some(seen) = &mut self.constructs {
-            seen.push((opened.start, construct.to_owned()));
-        }
     }
 
     /// [`Parser::expect_close`] when the closer is not where it belongs.
@@ -2144,7 +2147,8 @@ impl<'a> Parser<'a> {
             TokenKind::KeywordLet => matches!(next, TokenKind::Colon | TokenKind::Eq),
             _ => false,
         };
-        if named && self.pos > 0 {
+        // `named` says a token came before this one.
+        if named {
             if let Some(word) = self.peek().as_keyword() {
                 let span = self.span();
                 self.templated("reserved-word", span)
@@ -2613,23 +2617,23 @@ impl<'a> Parser<'a> {
             // `export impl` and `export derive`: neither is exported, so the
             // `export` is reported and the declaration read as if it weren't
             // there.
-            Some(word @ (Keyword::Impl | Keyword::Derive)) if export_at.is_some() => {
+            // Only after an `export`: without one, both returned above.
+            Some(word @ (Keyword::Impl | Keyword::Derive)) => {
                 let keyword = self.span();
-                if let Some(at) = export_at {
-                    let through_the_gap = Span {
-                        file: at.file,
-                        start: at.start,
-                        end: keyword.start,
-                    };
-                    let (name, article) = match word {
-                        Keyword::Impl => ("impl", "an"),
-                        _ => ("derive", "a"),
-                    };
-                    self.templated("exported-impl", at)
-                        .bind("keyword", name)
-                        .bind("article", article)
-                        .edit(through_the_gap, "");
-                }
+                let at = export_at.unwrap_or(keyword);
+                let through_the_gap = Span {
+                    file: at.file,
+                    start: at.start,
+                    end: keyword.start,
+                };
+                let (name, article) = match word {
+                    Keyword::Impl => ("impl", "an"),
+                    _ => ("derive", "a"),
+                };
+                self.templated("exported-impl", at)
+                    .bind("keyword", name)
+                    .bind("article", article)
+                    .edit(through_the_gap, "");
                 match word {
                     Keyword::Impl => {
                         self.declared(|p, keyword| Ok(Item::Impl(p.impl_decl(docs, keyword)?)))
@@ -3584,7 +3588,8 @@ impl<'a> Parser<'a> {
         // braces — and it is what lets a future production bail out of a trial
         // without leaving the budget spent.
         self.depth = depth;
-        let commits = matches!(parsed, Ok(args) if !args.is_empty()) && self.commits_to_type_args();
+        // `<>` returned above, so a list that read holds a type.
+        let commits = parsed.is_ok() && self.commits_to_type_args();
         self.restore(save);
         self.seek(pos);
         // The trial reported nothing it read, so the list is read again for
