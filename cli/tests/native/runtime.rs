@@ -564,9 +564,8 @@ fn the_rendering_contract_matches_javascript() {
             "negzero -0.0\n",
             "big 1e+21\n",
             "denormal 5e-324\n",
-            // An `F32` is a double on JavaScript, so it renders as the double
-            // it widens to and not as the shortest `f32`.
-            "f32 0.10000000149011612\n",
+            // An `F32` shows its own shortest digits.
+            "f32 0.1\n",
             "i128 -1\n",
             "u128 18446744073709551616\n",
             // `$show`'s `\"c\"` arm quotes and its `\"s\"` arm is

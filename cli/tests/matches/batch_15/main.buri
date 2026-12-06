@@ -124,7 +124,7 @@ fn s5<C: Allocator + Stdout>(ctx: C, v: Token, limit: Int): () {
         .Ok(.Foxtrot(.Echo(_, _, _) | .Hotel, .Ok(_)) | .Papa(.Oscar { code: _, tags: _, .. })) => {
             say(ctx, "s5 a0")
         },
-        .Ok(.Foxtrot(.Echo(_, _, _), .Ok(_)) | .Papa(.Hotel)) => say(ctx, "s5 a1"),
+        .Ok(.Papa(.Hotel)) => say(ctx, "s5 a1"),
         .Ok(b1) => say(ctx, "s5 a2"),
         b2 => {
             let b2n = match (b2) {
@@ -153,7 +153,7 @@ fn m7<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
             str.format(ctx, "a1 ${b2} ${b4}")
         },
         Entry { body2: (3 | -2, [], "cd4"), .. } => "a2",
-        Entry { body: .Hotel, body2: (3 | 13, [], ""), .. } | Entry { body: .Oscar { code: 8, tags: [_, ..] | [_, _, _] }, body2: (3, [_] | [_, _], "cd4") } => {
+        Entry { body: .Hotel, body2: (3 | 13, [], ""), .. } | Entry { body: .Oscar { code: 8, tags: [_, ..] }, body2: (3, [_] | [_, _], "cd4") } => {
             "a3"
         },
         _ => "a4",
@@ -165,7 +165,7 @@ fn m8<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
         if (n > 2) { Option.Some(Option.None) } else { Option.Some(Option.Some(x)) }
     };
     match (make(v, limit)) {
-        .Some(.Some(_) | .Some(.Foxtrot(_, _))) => "a0",
+        .Some(.Some(_)) => "a0",
         .Some(b0) => "a1",
         _ => "a2",
     }
@@ -246,7 +246,7 @@ fn m15<C: Allocator>(ctx: C, v: Entry, limit: Int): Str {
         .Some(b0) => {
             let b0n = match (b0) {
                 .None => "i0",
-                .Some(Entry { body: .Oscar { code: _, tags: _ }, body2: (_, _, _) }) | .Some(Entry { body: .Hotel, body2: (_, _, _) | (_, _, _) }) => {
+                .Some(Entry { body: .Oscar { code: _, tags: _ }, body2: (_, _, _) }) | .Some(Entry { body: .Hotel, body2: (_, _, _) }) => {
                     "i1"
                 },
                 .Some(b1) => "i2",

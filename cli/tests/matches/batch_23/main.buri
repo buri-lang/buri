@@ -91,7 +91,7 @@ fn s1<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
 fn m2<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
     let make = fn(x: Point, n: Int) => Option.Some((x, n));
     let answer = match (make(v, limit)) {
-        .Some((Point { body: _, text: _, parts: _ }, 4) | (Point { body: _, text: _, parts: _ } | Point { body: _, text: _, parts: _ }, 2)) => {
+        .Some((Point { body: _, text: _, parts: _ }, 4) | (Point { body: _, text: _, parts: _ }, 2)) => {
             "a0"
         },
         .None => "a1",
@@ -109,7 +109,7 @@ fn m3<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
                 (b3, "ab3") => str.format(ctx, "i1 ${b3}"),
                 (13, b4) => str.format(ctx, "i2 ${b4}"),
                 (_, b5) if b5.startsWith("a") => str.format(ctx, "i3 ${b5}"),
-                (13 | -2, "cd4") => "i4",
+                (-2, "cd4") => "i4",
                 (b6, b7) => str.format(ctx, "i5 ${b6} ${b7}"),
             };
             str.format(ctx, "a0 ${b1n} ${b0}")
@@ -193,7 +193,7 @@ fn m9<C: Allocator>(ctx: C, v: [Int], limit: Int): Str {
 
 fn s10<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
     let _ = match (v) {
-        Entry { held: b2 @ Point { body: (_, _) | (_, _), text: "a1", parts: [b0, ..b1] }, tags: [b3], held2: .Ok(true | true) | .Ok(true | false), .. } => {
+        Entry { held: b2 @ Point { body: (_, _), text: "a1", parts: [b0, ..b1] }, tags: [b3], held2: .Ok(true) | .Ok(false), .. } => {
             let b1n = match (b1) {
                 [] => "i0",
                 [-2, 0] => "i1",
@@ -215,11 +215,11 @@ fn s10<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
                 Point { body: (0, "ab3"), text: b9, parts: [2, ..] } if b9.startsWith(
                     "c",
                 )
-                    || b9.startsWith("c") => str.format(ctx, "i2 ${b9}"),
-                Point { body: b10, text: "a1" | "b2", parts: [b11, ..b12] } if b11
-                    == limit => str.format(ctx, "i3 ${b12.length()}"),
+                    || b9.startsWith("c") => { str.format(ctx, "i2 ${b9}") },
+                Point { body: b10, text: "b2", parts: [b11, ..b12] } if b11
+                    == limit => { str.format(ctx, "i3 ${b12.length()}") },
                 Point { body: (b13, "ab3"), text: _, parts: [2, ..b14] } if b13
-                    == 1 => str.format(ctx, "i4 ${b13} ${b14.length()}"),
+                    == 1 => { str.format(ctx, "i4 ${b13} ${b14.length()}") },
                 Point { body: _, parts: [2, ..], .. } => "i5",
                 b15 => "i6",
             };
@@ -258,7 +258,7 @@ fn m12<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
             != 2 => {
             let b3n = match (b3) {
                 [8 | 13, 0 | 8, 8] | [-2, 0 | 1, ..] => "i0",
-                [0 | 0, _, 13] => "i1",
+                [0, _, 13] => "i1",
                 _ => "i2",
             };
             str.format(ctx, "a0 ${b3n} ${b0} ${b1}")

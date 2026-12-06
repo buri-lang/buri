@@ -75,11 +75,11 @@ fn m1<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
 
 fn m2<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
     let answer = match (v) {
-        .Kilo(true | true, .Ok("ab3" | "e5"), .India(.Some(_) | .None)) | .Kilo(true, _, .Quebec(.Ok(_), 1, (_, _) | (_, _)) | .November) => {
+        .Kilo(true, .Ok("ab3" | "e5"), .India(.Some(_) | .None)) | .Kilo(true, _, .Quebec(.Ok(_), 1, (_, _)) | .November) => {
             "a0"
         },
         .Oscar(b0) => str.format(ctx, "a1 ${b0.length()}"),
-        .Kilo(false | true, .Ok("ab3" | "a1") | .Ok("a1"), .November) => "a2",
+        .Kilo(false, .Ok("ab3" | "a1"), .November) => "a2",
         .Golf(true, [b1, 0, ..]) => str.format(ctx, "a3 ${b1}"),
         .Kilo(_, _, _) => "a4",
         .Golf(_, _) => "a5",
@@ -90,10 +90,10 @@ fn m2<C: Allocator>(ctx: C, v: Signal, limit: Int): Str {
 
 fn m3<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
     let answer = match (v) {
-        .Quebec(.Ok(false | true) | .Err(5), 1, (1, 8 | 8)) => "a0",
+        .Quebec(.Ok(false | true) | .Err(5), 1, (1, 8)) => "a0",
         .Quebec(b0, _, (b1, 8 | 0)) => {
             let b0n = match (b0) {
-                .Ok(false | false) => "i0",
+                .Ok(false) => "i0",
                 .Ok(b2) => str.format(ctx, "i1 ${b2}"),
                 .Err(_) => "i2",
             };

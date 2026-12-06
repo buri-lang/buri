@@ -237,7 +237,7 @@ fn m15<C: Allocator>(ctx: C, v: (Bool, Int), limit: Int): Str {
         (false, 1) => "a0",
         (false, _) => "a1",
         (b0, 1 | 2) => "a2",
-        (false | true, 8) => "a3",
+        (true, 8) => "a3",
         _ => "a4",
     };
     str.format(ctx, "<${answer}>")

@@ -153,7 +153,7 @@ extern void buri_rt_host_process_exit_with(int64_t code);
 /* rendering — `cli/runtime/fmt.rs`. Every one writes an owned `Str` through an
  * out-pointer, which is §2 rule 2. */
 extern void buri_rt_show_f64(double x, BuriStr *out);
-extern void buri_rt_show_f32(float x, BuriStr *out);
+extern void buri_rt_show_f32(double x, BuriStr *out);
 extern void buri_rt_show_i128(uint64_t lo, uint64_t hi, BuriStr *out);
 extern void buri_rt_show_u128(uint64_t lo, uint64_t hi, BuriStr *out);
 extern void buri_rt_char_to_str(uint32_t c, BuriStr *out);
@@ -917,7 +917,7 @@ static int mode_render(void) {
   buri_rt_show_f64(5e-324, &s);
   printf("denormal %.*s\n", bytes_of(s), chars_of(s));
   drop_str(&s);
-  buri_rt_show_f32(0.1f, &s);
+  buri_rt_show_f32((double)0.1f, &s);
   printf("f32 %.*s\n", bytes_of(s), chars_of(s));
   drop_str(&s);
   /* -1 as a 128-bit value: all ones in both halves. */

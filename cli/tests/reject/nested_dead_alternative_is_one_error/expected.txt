@@ -1,0 +1,21 @@
+error: this alternative is unreachable [unreachable-alternative]
+  --> cmd/nested_dead_alternative_is_one_error/main.buri:14:33
+   |
+14 |     Point { flag: false, parts: [0 | 3, 13, ..] | [] } => 2,
+   |                                 ^^^^^^^^^^^^^^^
+   |
+  --> cmd/nested_dead_alternative_is_one_error/main.buri:13:5
+   |
+13 |     Point { flag: _, parts: [_, ..] } => 1,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ already covered here
+   |
+   = an arm above already covers everything it matches
+   = fix: delete this alternative
+
+     The usual cause is a pattern in the wrong place, and dead text in an arm
+     reads as handled. An arm with no live alternative is an unreachable-arm
+     instead.
+
+     An alternation nested in a constructor is checked the same way. After
+     .Some(true) => 1, the true in .Some(true | false) => 2 is unreachable.
+

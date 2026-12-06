@@ -91,7 +91,7 @@ fn m2<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
                 .Papa { head: .Ok(1) | .Ok(-2), body: .Err(5), body2: .Err(_) | .Ok(true | false) } | .Foxtrot(_, 8) => {
                     "i1"
                 },
-                .November(.None, (-2, ""), "ab3" | "ab3") => "i2",
+                .November(.None, (-2, ""), "ab3") => "i2",
                 .Papa { head: .Ok(-2 | 0), body: .Err(13) | .Ok(-2), body2: b2 } => {
                     "i3"
                 },
@@ -190,7 +190,7 @@ fn m10<C: Allocator>(ctx: C, v: Token, limit: Int): Str {
         .Ok(.Foxtrot(.Ok(_), -2)) => "a0",
         .Err(1) => "a1",
         .Err(4) => "a2",
-        .Ok(.Foxtrot(.Ok(_) | .Ok(_), 3 | 0)) | .Ok(.November(.Some(_), (_, _), "") | .Tango(_)) => {
+        .Ok(.Foxtrot(.Ok(_), 3 | 0)) | .Ok(.November(.Some(_), (_, _), "") | .Tango(_)) => {
             "a3"
         },
         .Err(_) => "a4",
@@ -220,7 +220,7 @@ fn m12<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
 fn m13<C: Allocator>(ctx: C, v: [Int], limit: Int): Str {
     let make = fn(x: [Int], n: Int) => (n, x);
     match (make(v, limit)) {
-        (3, [_, 2 | 2]) => "a0",
+        (3, [_, 2]) => "a0",
         (3, [1, 2, ..]) => "a1",
         (1, _) => "a2",
         b0 => {
@@ -250,9 +250,7 @@ fn m15<C: Allocator>(
 ): Str {
     match (id(v)) {
         (b0, .Ok(_), _) => "a0",
-        ((0 | 2, []), .Ok(true | false) | .Err(13 | 3), 8) | ((_, [_, ..] | []), _, 0) => {
-            "a1"
-        },
+        ((0 | 2, []), .Err(13 | 3), 8) | ((_, [_, ..] | []), _, 0) => "a1",
         (b2 @ (-2, b1), b3, b4) => str.format(ctx, "a2 ${b1.length()} ${b4}"),
         ((b6, _), b7, b8) if b7.isOk() => str.format(ctx, "a3 ${b6} ${b8}"),
         _ => "a4",

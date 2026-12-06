@@ -132,7 +132,7 @@ fn m5<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
         Point { held: b0, body: (b1, true) } if b1 > limit && b1 == 3 => {
             str.format(ctx, "a1 ${b1}")
         },
-        Point { held: b2, body: (13, true | true) | (_, true) } => "a2",
+        Point { held: b2, body: (13, true) | (_, true) } => "a2",
         Point { body: (b4, b3), .. } => str.format(ctx, "a3 ${b3}"),
     }
 }

@@ -91,16 +91,14 @@ fn s3<C: Allocator + Stdout>(ctx: C, v: Point, limit: Int): () {
         .Ok(Point { items: b0, inner: .Some(b1), code: 0 }) => {
             let b0n = match (b0) {
                 [8, ..b2] => str.format(ctx, "i0 ${b2.length()}"),
-                [3 | 3, 1, _] => "i1",
+                [3, 1, _] => "i1",
                 [3, ..b3] => str.format(ctx, "i2 ${b3.length()}"),
-                [8 | 2] => "i3",
+                [2] => "i3",
                 _ => "i4",
             };
             say(ctx, str.format(ctx, "s3 a0 ${b0n} ${b0.length()} ${b1}"))
         },
-        .Ok(Point { items: [_], inner: .Some(_), code: 0 } | Point { items: [_, ..], inner: .Some(_), code: 3 }) => {
-            say(ctx, "s3 a1")
-        },
+        .Ok(Point { items: [_, ..], inner: .Some(_), code: 3 }) => say(ctx, "s3 a1"),
         .Ok(_) => say(ctx, "s3 a2"),
         b5 if b5.isOk() || !b5.isOk() => say(ctx, "s3 a3"),
         _ => say(ctx, "s3 a4"),
@@ -200,7 +198,7 @@ fn s12<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
             };
             say(ctx, str.format(ctx, "s12 a1 ${b0n}"))
         },
-        (2 | 0, _) => say(ctx, "s12 a2"),
+        (0, _) => say(ctx, "s12 a2"),
         _ => say(ctx, "s12 a3"),
     };
     ()

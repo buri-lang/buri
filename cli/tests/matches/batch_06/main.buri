@@ -64,7 +64,7 @@ enum Signal {
 fn s0<C: Allocator + Stdout>(ctx: C, v: Shape, limit: Int): () {
     let make = fn(x: Shape, n: Int) => Option.Some((x, n));
     let _ = match (make(v, limit)) {
-        .Some((_, 3) | (.Oscar | .Oscar, -2)) => say(ctx, "s0 a0"),
+        .Some((_, 3) | (.Oscar, -2)) => say(ctx, "s0 a0"),
         .Some(b0) => {
             let b0n = match (b0) {
                 (.Tango("b2" | "ab3", .Some(b1)), _) if b1 < 7 => "i0",
@@ -92,7 +92,7 @@ fn m2<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
         Point { name: "a1" | "cd4", items: b0 @ ["cd4", "cd4", ""], items2: _ } => {
             str.format(ctx, "a0 ${b0.length()}")
         },
-        Point { name: "ab3", items: ["cd4" | "cd4", "cd4" | "", ""] | [_, "b2" | "", "b2", ..], items2: b1 } => {
+        Point { name: "ab3", items: ["cd4", "cd4" | "", ""] | [_, "b2" | "", "b2", ..], items2: b1 } => {
             let b1n = match (b1) {
                 [1, ..] => "i0",
                 [_] => "i1",
@@ -153,7 +153,7 @@ fn m5<C: Allocator>(ctx: C, v: ((Str, Bool), Point), limit: Int): Str {
 fn m6<C: Allocator>(ctx: C, v: (Shape, Bool), limit: Int): Str {
     let answer = match (okay(v, limit)) {
         .Err(3) => "a0",
-        .Err(3 | 0) => "a1",
+        .Err(0) => "a1",
         .Err(b0) => str.format(ctx, "a2 ${b0}"),
         b2 => {
             let b2n = match (b2) {
@@ -191,10 +191,10 @@ fn s8<C: Allocator + Stdout>(ctx: C, v: Entry, limit: Int): () {
         (0, Entry { rank: b0, held: _, parts: [] }) if b0 < limit => say(ctx, "s8 a0"),
         (0, Entry { rank: 5, held: _, parts: [] }) => say(ctx, "s8 a1"),
         (0, Entry { held: _, .. }) => say(ctx, "s8 a2"),
-        (0 | -2, Entry { rank: b1, parts: [], .. }) => {
+        (-2, Entry { rank: b1, parts: [], .. }) => {
             say(ctx, str.format(ctx, "s8 a3 ${b1}"))
         },
-        (2, Entry { rank: 5, held: _, parts: _ } | Entry { rank: 2 | 1, held: .Ok(_), parts: [_, ..] | [_, ..] }) => {
+        (2, Entry { rank: 5, held: _, parts: _ } | Entry { rank: 2 | 1, held: .Ok(_), parts: [_, ..] }) => {
             say(ctx, "s8 a4")
         },
         (_, _) => say(ctx, "s8 a5"),
@@ -233,8 +233,8 @@ fn m11<C: Allocator>(ctx: C, v: Shape, limit: Int): Str {
         (3, b0) => "a1",
         b1 => {
             let b1n = match (b1) {
-                (3 | 13, .Oscar) | (_, .Oscar | .Tango("" | "", .Some(_))) => "i0",
-                (3 | 3, _) => "i1",
+                (3 | 13, .Oscar) | (_, .Oscar | .Tango("", .Some(_))) => "i0",
+                (3, _) => "i1",
                 _ => "i2",
             };
             str.format(ctx, "a2 ${b1n}")
@@ -253,7 +253,7 @@ fn m12<C: Allocator>(ctx: C, v: (Int, Shape, Int), limit: Int): Str {
             str.format(ctx, "a1 ${b0n}")
         },
         (-2, _, 5) => "a2",
-        (0, .Oscar, 0 | 0) => "a3",
+        (0, .Oscar, 0) => "a3",
         (b2, .Oscar, b3) => "a4",
         _ => "a5",
     };
@@ -267,7 +267,7 @@ fn m13<C: Allocator>(ctx: C, v: Point, limit: Int): Str {
         (2 | 13, Point { name: "b2", items: [b0, b1, ..b2], items2: [] }) => {
             str.format(ctx, "a0 ${b0} ${b1} ${b2.length()}")
         },
-        (1, Point { name: b3, items: [b4, b5], items2: [] | [] }) => {
+        (1, Point { name: b3, items: [b4, b5], items2: [] }) => {
             str.format(ctx, "a1 ${b5}")
         },
         _ => "a2",
