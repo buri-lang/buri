@@ -1258,7 +1258,14 @@ macro_rules! installed {
 installed!(Allocator, false);
 installed!(TaskAllocator, true);
 
+// Run by the runtime's own test binaries (`buri-rt-tests` and
+// `float_parity`'s featureless build). The `buri` crate, which includes this
+// file as its global allocator, sets `buri_cli` (`cli/build.rs`) so that its
+// unit-test binary doesn't compile and run the same tests a second time.
+// Two attributes, because clippy's `allow-unwrap-in-tests` looks for a plain
+// `#[cfg(test)]`.
 #[cfg(test)]
+#[cfg(not(buri_cli))]
 mod tests {
     use super::*;
     // Two lines: `buri` (2021) and `buri-rt-tests` (2024) both build this

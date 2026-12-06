@@ -266,6 +266,10 @@ use std::process::Command;
 use buri_hash::build::sha256;
 
 fn main() {
+    // `runtime/allocator.rs` is this crate's allocator too; its tests run in
+    // the runtime's own test binaries, not again in this crate's.
+    println!("cargo::rustc-check-cfg=cfg(buri_cli)");
+    println!("cargo::rustc-cfg=buri_cli");
     let manifest = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     // The toolchain names itself by the id its linker writes into the header
     // (`src/build/exe_identity.rs`). ld64 always writes an `LC_UUID`; on Linux

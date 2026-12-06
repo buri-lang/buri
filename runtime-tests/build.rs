@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    // `allocator.rs` names the cfg `cli/build.rs` sets for the `buri` crate.
+    println!("cargo::rustc-check-cfg=cfg(buri_cli)");
     let manifest =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo's manifest dir"));
     let lock_path = manifest.join("../Cargo.lock");

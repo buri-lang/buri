@@ -103,6 +103,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "buri"
 path = "src/main.rs"
+# `main.rs` holds no tests, so no test binary is built and linked for it.
+test = false
 
 # The compiler throughput benchmark. `design/PERFORMANCE.md` states the three
 # goals it measures against and the methodology it implements.
