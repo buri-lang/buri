@@ -1,0 +1,7 @@
+doc: "a stray source beside a generator whose input fails its schema is still reported, and the build stops"
+
+run {
+  args: ["build", "//lib/bad"]
+  exit: 1
+  golden: "build.txt"
+}

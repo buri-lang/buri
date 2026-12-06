@@ -305,8 +305,11 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
         .collect();
     bodies.sort_by_key(|(_, f, _, _)| *f);
     // Asked once per rule and callee module: most calls repeat a few pairs.
-    // The rule it was asked for is kept with the answer.
-    let mut undeclared = loaded.modules.per_module(None::<(TargetId, bool)>);
+    // The rule it was asked for is kept with the answer, the label a use
+    // leaves undeclared.
+    let mut undeclared = loaded
+        .modules
+        .per_module(None::<(TargetId, Option<String>)>);
     // What the rules' imports already named, built only once a use is
     // undeclared, which a repository whose graph is right never reaches.
     let mut spoken: Option<BTreeSet<(TargetId, String)>> = None;
@@ -319,26 +322,18 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
             };
             let callee_id = checked.tables.fn_info(func.id).module;
             let slot = undeclared.get_mut(callee_id);
-            let missing = match *slot {
-                Some((asked, missing)) if asked == target => missing,
-                _ => {
-                    let callee = loaded.module(callee_id);
-                    let missing = callee.pkg.is_some_and(|p| {
-                        p != target.package
-                            && ws.dependency_label(target.package, &callee.path).is_some()
-                            && ws.undeclared(target, p, &callee.path)
-                    });
-                    *slot = Some((target, missing));
-                    missing
-                }
-            };
-            if !missing {
-                return;
+            if slot.as_ref().is_none_or(|(asked, _)| *asked != target) {
+                let callee = loaded.module(callee_id);
+                let label = callee
+                    .pkg
+                    .filter(|p| ws.undeclared(target, *p, &callee.path))
+                    .and_then(|_| ws.dependency_label(target.package, &callee.path));
+                *slot = Some((target, label));
             }
-            let callee = loaded.module(callee_id);
-            let Some(label) = ws.dependency_label(target.package, &callee.path) else {
+            let Some((_, Some(label))) = slot else {
                 return;
             };
+            let label = label.clone();
             let spoken = spoken.get_or_insert_with(|| imported(ws, loaded, &mut target_of));
             if !spoken.insert((target, label.clone())) {
                 return;

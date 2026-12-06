@@ -1,0 +1,5 @@
+from "//lib/widget" import { widget };
+
+export fn fakeWidget(): Int {
+    widget()
+}

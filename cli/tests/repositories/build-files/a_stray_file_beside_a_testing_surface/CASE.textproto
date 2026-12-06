@@ -1,0 +1,7 @@
+doc: "a file beside a library's testing surface that no list names stops the build, as one beside its sources does"
+
+run {
+  args: ["build", "//lib/widget"]
+  exit: 1
+  golden: "build.txt"
+}

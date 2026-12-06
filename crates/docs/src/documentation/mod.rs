@@ -94,18 +94,6 @@ pub fn explanation_of(page: &frontmatter::Page) -> String {
         }
         let trimmed = line.trim_start();
         let delimiter = trimmed.starts_with("```");
-        if delimiter && !in_fence {
-            let introduced = out.trim_end().ends_with(':') && pending.is_none();
-            if !introduced {
-                if let Some(heading) = pending.take() {
-                    let _ = writeln!(out, "{heading}\n");
-                }
-                if !out.is_empty() && !out.ends_with("\n\n") {
-                    out.push('\n');
-                }
-                let _ = writeln!(out, "For example:\n");
-            }
-        }
         if delimiter {
             in_fence = !in_fence;
             in_buri = in_fence && trimmed.starts_with("```buri");
@@ -133,6 +121,13 @@ pub fn explanation_of(page: &frontmatter::Page) -> String {
         if let Some(heading) = pending.take() {
             let _ = writeln!(out, "{heading}\n");
         }
+        // A fence just opened, with no line ending in `:` to introduce it.
+        if delimiter && in_fence && !out.trim_end().ends_with(':') {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
+            let _ = writeln!(out, "For example:\n");
+        }
         let _ = writeln!(out, "{line}");
     }
     out.trim().to_string()
@@ -153,9 +148,10 @@ fn quoted_lines(page: &frontmatter::Page) -> Vec<(usize, usize)> {
                 });
             // The diagnostic's own lines, or a note of it on its own.
             let specimen = f.lang == "text"
-                && f.body.lines().next().is_some_and(|l| {
-                    (l.contains(&bracketed) && l.contains(": ")) || l.starts_with("= ")
-                });
+                && f.body
+                    .lines()
+                    .next()
+                    .is_some_and(|l| l.contains(&bracketed) || l.starts_with("= "));
             reproduction || specimen
         })
         .map(|f| (f.line, f.body_line.saturating_add(f.body.lines().count())))

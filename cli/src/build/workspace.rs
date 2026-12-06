@@ -786,35 +786,13 @@ impl Workspace {
         Some(self.module_label(loc.package, &loc.path))
     }
 
-    /// Whether `target` declares `label` anywhere a use of it counts: its own
-    /// `dependencies`, its test suite's, or its `testing` block's.
-    pub fn declares(&self, target: TargetId, label: &str) -> bool {
-        let p = self.package(target.package);
-        let testing = p.build.library().and_then(|l| l.testing.as_ref());
-        self.declared_deps(target).iter().any(|d| d.value == label)
-            || p.test_suite(target.kind)
-                .is_some_and(|t| t.dependencies.iter().any(|d| d.value == label))
-            || testing.is_some_and(|t| t.dependencies.iter().any(|d| d.value == label))
-    }
-
-    /// Whether `own` may not reach `label`, a dependency label, at all: an
-    /// app's package outside `own`'s app. That is `cross-app-dependency` or
-    /// `shared-depends-on-app`, not a missing entry.
-    pub fn crosses_apps(&self, own: PackageId, label: &str) -> bool {
-        let path = label.trim_start_matches("//");
-        match (app_of(&self.package(own).path), app_of(path)) {
-            (_, None) => false,
-            (Some(a), Some(b)) => a != b,
-            (None, Some(_)) => true,
-        }
-    }
-
     /// Whether `target`'s use of `path`, a module of `package`, is a missing
-    /// dependency: the package is another one, not a platform, in reach of
-    /// `target`'s app, and no `dependencies` entry names it. The answer
-    /// [`Self::dependency_label`], [`Self::declares`] and
-    /// [`Self::crosses_apps`] give together, without building the label,
-    /// because the loader and the checker ask it of every cross-package use.
+    /// dependency: the package is another one, in reach of `target`'s app
+    /// (reaching another app is `cross-app-dependency` or
+    /// `shared-depends-on-app` instead), and no `dependencies` entry of the
+    /// rule, its test suite or its `testing` block names it. Asked without
+    /// building the label, because the loader and the checker ask it of every
+    /// cross-package use.
     pub fn undeclared(&self, target: TargetId, package: PackageId, path: &str) -> bool {
         if package == target.package {
             return false;
@@ -1396,12 +1374,11 @@ impl Workspace {
         let mut out: BTreeMap<String, Vec<TargetId>> = BTreeMap::new();
         for member in self.closure(target) {
             for tag in self.tags(member) {
-                let by = out.entry(tag.value.clone()).or_default();
-                if !by.contains(&member) {
-                    by.push(member);
-                }
+                out.entry(tag.value.clone()).or_default().push(member);
             }
         }
+        // A member that lists a tag twice carries it once.
+        out.values_mut().for_each(Vec::dedup);
         out
     }
 

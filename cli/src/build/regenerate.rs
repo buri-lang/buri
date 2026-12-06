@@ -426,7 +426,8 @@ fn derive_dependencies(
         if seen
             .reported
             .iter()
-            .any(|d| d.is_error() && d.code.as_deref() != Some("missing-dependency"))
+            .filter(|d| d.code.as_deref() != Some("missing-dependency"))
+            .any(Diagnostic::is_error)
         {
             return None;
         }
