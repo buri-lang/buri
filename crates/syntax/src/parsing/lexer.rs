@@ -1062,19 +1062,26 @@ impl<'a> Lexed<'a> {
 /// What a source file says to the compiler: each token's kind and spelling,
 /// whether a line break comes before it, and every doc comment. Ordinary
 /// comments and other whitespace are left out, so editing them leaves this
-/// unchanged. `None` when lexing reports an error, since then the bytes matter.
-pub fn program_text(text: &str) -> Option<Vec<u8>> {
+/// unchanged. Appended to `out`; `false`, with `out` unchanged, when lexing
+/// reports an error, since then the bytes matter.
+pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     let lexed = lex(text, FileId::NONE);
     if !lexed.errors.is_empty() {
-        return None;
+        return false;
     }
     let tokens = &lexed.tokens;
-    let mut out = Vec::with_capacity(text.len());
+    let src = text.as_bytes();
+    // A token's spelling is at most its source; each adds a separator, a kind
+    // and usually a one-byte length.
+    out.reserve(text.len().saturating_add(tokens.len().saturating_mul(3)));
     let mut trivia = lexed.trivia.iter().peekable();
     let mut module_docs = lexed.module_docs.iter().peekable();
     let mut previous_end = 0usize;
     for i in 0..tokens.len() {
-        let loc = tokens.loc(i);
+        let Some((kind, loc)) = tokens.record(i) else {
+            break;
+        };
+        let (start, end) = (loc.start as usize, loc.end as usize);
         // A `//!` line is reported when it follows the first item, so where it sits matters.
         while let Some((at, _)) = module_docs.next_if(|(_, span)| span.start <= loc.start) {
             out.extend_from_slice(format!("\0//!{i}:{}\n", lexed.doc(*at)).as_bytes());
@@ -1087,24 +1094,47 @@ pub fn program_text(text: &str) -> Option<Vec<u8>> {
             }
         }
         // The first token and the end of the file have no token on the line before.
-        let gap = text.get(previous_end..loc.start as usize).unwrap_or("");
-        let edge = i == 0 || tokens.kind(i) == TokenKind::Eof;
-        out.push(if edge || gap.contains('\n') {
+        let gap = src.get(previous_end..start).unwrap_or(&[]);
+        let edge = i == 0 || kind == TokenKind::Eof;
+        let separator = if edge || gap.contains(&b'\n') {
             b'\n'
         } else {
             b' '
-        });
-        out.push(tokens.kind(i) as u8);
+        };
+        let spelling = src.get(start..end).unwrap_or(&[]);
+        previous_end = end;
+        // A keyword or punctuator, every kind after `Eof`, has one spelling,
+        // so its kind says it all.
+        if kind as u8 > TokenKind::Eof as u8 {
+            debug_assert_eq!(
+                Some(spelling),
+                (kind.as_keyword().map(|k| k.text()))
+                    .or_else(|| kind.as_punctuation().map(|p| p.text()))
+                    .map(str::as_bytes)
+            );
+            out.extend_from_slice(&[separator, kind as u8]);
+            continue;
+        }
         // Length-prefixed, so two token streams can't spell the same bytes.
-        let spelling = tokens.text(i).as_bytes();
-        out.extend_from_slice(&(spelling.len() as u64).to_le_bytes());
+        let mut head = [separator, kind as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut n = 2;
+        let mut len = spelling.len();
+        while let Some(byte) = head.get_mut(n) {
+            n = n.saturating_add(1);
+            if len < 0x80 {
+                *byte = len as u8;
+                break;
+            }
+            *byte = (len as u8) | 0x80;
+            len >>= 7;
+        }
+        out.extend_from_slice(head.get(..n).unwrap_or(&head));
         out.extend_from_slice(spelling);
-        previous_end = loc.end as usize;
     }
     for (at, _) in module_docs {
         out.extend_from_slice(format!("\0//!end:{}\n", lexed.doc(*at)).as_bytes());
     }
-    Some(out)
+    true
 }
 
 pub fn lex(text: &str, file: FileId) -> Lexed<'_> {

@@ -3811,3 +3811,35 @@ fn each_binary_in_one_lint_builds_its_context_in_its_own_main() {
         indent(&all)
     );
 }
+
+/// An edit inside a token longer than 127 bytes re-runs the suite that reads
+/// it.
+#[test]
+fn an_edit_inside_a_long_literal_re_runs_its_suite() {
+    let scratch = Scratch::repo("explain-long-literal");
+    scratch.write(
+        "lib/long/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/long.buri\"]\n    }\n}\n",
+    );
+    let long = "a".repeat(300);
+    scratch.write(
+        "lib/long/lib.buri",
+        &format!("export fn long(): Str {{\n    \"{long}\"\n}}\n"),
+    );
+    scratch.write(
+        "lib/long/test/long.buri",
+        &format!(
+            "from \"core/testing/assert\" import * as assert;\n\
+             from \"//lib/long\" import {{ long }};\n\n\
+             test \"long\" {{\n    assert.equal(long(), \"{long}\");\n}}\n"
+        ),
+    );
+    let first = scratch.run(&["test", "//lib/long"]);
+    first.ok();
+    assert_eq!(first.tests_passed(), 1, "{}", indent(&first.all()));
+
+    scratch.edit("lib/long/lib.buri", "aaaa", "abaa");
+    let edited = scratch.run(&["test", "//lib/long", "--explain"]);
+    edited.exits(1);
+    assert_eq!(status(&edited, "test //lib/long"), "run");
+}

@@ -1333,6 +1333,45 @@ fn a_test_run_hashes_a_generated_module_once() {
     assert_eq!(hashed(8), hashed(2), "generated modules hashed");
 }
 
+/// **A source's program text is about as long as the source.** A suite's key
+/// reads each source's tokens rather than its bytes, and spelling out every
+/// keyword and punctuator with an eight-byte length made that text over four
+/// times the source it came from.
+#[test]
+fn a_program_text_is_about_as_long_as_its_source() {
+    let line = "export fn f(): Int { 1 + 2 + 3 }\n";
+    let keyed = |n: usize| {
+        let scratch = Scratch::repo("profile-program-text");
+        scratch.write(
+            "lib/sums/BUILD.buri",
+            "library {\n    test {\n        sources: [\"test/sums.buri\"]\n    }\n}\n",
+        );
+        let source: String = (0..n)
+            .map(|i| line.replace("f(", &format!("f{i}(")))
+            .collect();
+        scratch.write("lib/sums/lib.buri", &source);
+        scratch.write(
+            "lib/sums/test/sums.buri",
+            "from \"core/testing/assert\" import * as assert;\n\
+             from \"//lib/sums\" import { f0 };\n\n\
+             test \"f0\" {\n    assert.equal(f0(), 6);\n}\n",
+        );
+        let run = scratch.run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        let keyed = work_count(&run.all(), "program bytes keyed").unwrap_or_default();
+        (keyed, source.len() as f64)
+    };
+    let ((small, small_source), (large, large_source)) = (keyed(20), keyed(60));
+    let (program, source) = (large - small, large_source - small_source);
+    assert!(
+        program < 2.0 * source,
+        "40 lines of {source} bytes added {program} bytes of program text"
+    );
+}
+
 /// `n` libraries with a suite each, every one of them dropping a record of
 /// lists that `//lib/row` declares.
 fn rows_dropped(n: usize) -> Scratch {

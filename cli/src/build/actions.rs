@@ -1431,12 +1431,12 @@ pub enum Content {
 /// program text, any other file's bytes, tagged so the two readings never meet.
 pub fn read_as(rel: &str, bytes: Vec<u8>) -> Vec<u8> {
     if rel.ends_with(".buri") {
-        if let Some(mut text) = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(crate::parsing::lexer::program_text)
-        {
-            text.insert(0, b'p');
-            return text;
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            let mut out = vec![b'p'];
+            if crate::parsing::lexer::program_text(text, &mut out) {
+                crate::profile::work(crate::profile::Work::ProgramBytesKeyed, out.len());
+                return out;
+            }
         }
     }
     let mut out = Vec::with_capacity(bytes.len().saturating_add(1));

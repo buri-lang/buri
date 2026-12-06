@@ -11570,9 +11570,9 @@ backend. It's step 1 of the flat typed tree in
 ```text
 monorepo, warm `buri test //...`, macOS release,
 instructions / cpu, mean of 3 interleaved runs     before           after
-no change                                    4.43 B / 0.61 s  2.39 B / 0.28 s
-a comment added to one test file             6.69 B / 0.81 s  4.79 B / 0.49 s
-an unexported fn added under 45 suites      13.10 B / 1.63 s 11.25 B / 1.33 s
+no change                                    3.97 B / 0.55 s  2.21 B / 0.26 s
+a comment added to one test file             6.53 B / 0.80 s  4.49 B / 0.48 s
+an unexported fn added under 45 suites      12.90 B / 1.62 s 11.21 B / 1.39 s
 ```
 
 `verdict_keys` keys suites on every thread at once. Suites share most of
@@ -11581,11 +11581,23 @@ same rules again: 644 rules keyed where 196 do, and 30.9 MB hashed where
 12.3 MB do. `actions::prepare_test_keys` now keys the union of the suites'
 closures once before the threads start. A generated module's text was also
 hashed into every key that reads it. `GeneratedModule::new` hashes it once,
-and a key reads the digest. The JSON reader that decodes generator responses
+and a key reads the digest.
+
+A source's program text, what a suite's key reads in place of its bytes,
+spelled out every keyword and punctuator and gave each token an eight-byte
+length, so it ran to 4.7 times the source. A keyword or punctuator is now its
+kind alone, a length is a varint, and the text is written into a buffer that
+already holds its tag. The JSON reader that decodes generator responses
 copies a string's plain runs whole. Linux callgrind of the no-change run fell
-from 1.38 B to 0.99 B. `profile::a_test_run_on_many_threads_keys_each_rule_once`
-and `profile::a_test_run_hashes_a_generated_module_once` compare work counts
-across thread and suite counts.
+from 1.38 B to 0.82 B. Lexing the sources for their program text is about
+0.53 B of what's left.
+
+`profile::a_test_run_on_many_threads_keys_each_rule_once` and
+`profile::a_test_run_hashes_a_generated_module_once` compare work counts
+across thread and suite counts. `profile::a_program_text_is_about_as_long_as_its_source`
+bounds program bytes keyed at twice the source; they're 1.2 times it.
+`incrementality::an_edit_inside_a_long_literal_re_runs_its_suite` covers
+a length over one varint byte.
 
 ## 7. Profiling, on this platform
 
