@@ -136,8 +136,8 @@
 #[path = "../harness/sweep.rs"]
 mod sweep;
 
-// A suite started from a background job has `SIGINT` ignored, and every program
-// this domain runs would inherit that. `signals.rs` says why that is the
+// A suite started from a background job or `nohup` has signals ignored, and
+// every program this domain runs would inherit that. `signals.rs` says why that is the
 // harness's to undo.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "../harness/signals.rs"]
