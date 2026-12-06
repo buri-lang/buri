@@ -1943,11 +1943,15 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
         if !exported {
             let name = self.c.tables.fn_info(f).name.clone();
+            let fix = self.private_fix(
+                module,
+                format!(
+                    "add `export` to `{name}`'s declaration, if it is meant to be part of the API"
+                ),
+            );
             self.templated("private-to-module", span)
                 .bind("declaration", format!("`{name}`"))
-                .fix(format!(
-                    "add `export` to `{name}`'s declaration, if it is meant to be part of the API"
-                ));
+                .fix(fix);
             return;
         }
         let (Some(ws), Some(here), Some(there)) = (
@@ -2001,11 +2005,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
         let name = f.name.clone();
         let ty = self.c.tables.tycon(con).name.clone();
+        let fix = self.private_fix(owner, field_export_fix(&name, &ty));
         self.templated("private-to-module", span)
             .bind("declaration", format!("field `{name}` of `{ty}`"))
-            .fix(format!(
-                "add `export` to the field, or go through a method `{ty}` provides"
-            ))
+            .fix(fix)
             .notes
             .push(
                 "a struct with any private field cannot be constructed or destructured \
@@ -2465,6 +2468,40 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// The module, arity and one variant of an enum, for building a value of it.
     /// The variant is cloned alone: copying the `TyCon` would copy every variant
     /// of the enum and every field of each of them.
+    /// Building a variant of an enum private to `owner`.
+    fn report_private_variant(
+        &mut self,
+        con: TyConId,
+        variant: &VariantInfo,
+        owner: ModuleId,
+        span: Span,
+    ) {
+        let t = self.c.tables.tycon(con).name.clone();
+        let fix = self.private_fix(
+            owner,
+            format!(
+                "add `export` to `{t}`, or build the value through a function `{t}`'s module provides"
+            ),
+        );
+        self.templated("private-to-module", span)
+            .bind(
+                "declaration",
+                format!("variant `{}` of `{t}`", variant.name),
+            )
+            .fix(fix);
+    }
+
+    /// The fix for reaching past what `owner` exports: `local` for the
+    /// reader's own module, and the module's surface for a standard-library
+    /// one, which isn't theirs to change.
+    pub(crate) fn private_fix(&self, owner: ModuleId, local: String) -> String {
+        let path = self.c.import_path(owner);
+        match standard_library::is_std_path(&path) {
+            true => format!("use what \"{path}\" exports instead; `buri docs {path}` lists it"),
+            false => local,
+        }
+    }
+
     fn variant_to_build(&self, con: TyConId, index: VariantId) -> (ModuleId, usize, VariantInfo) {
         let tycon = self.c.tables.tycon(con);
         (tycon.module, tycon.arity(), tycon.variant(index).clone())
@@ -2487,11 +2524,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // A variant is exported exactly when its enum is, so this fires only
         // where a private enum reached another module through a signature.
         if owner != self.module && !variant.exported {
-            let t = self.c.tables.tycon(con).name.clone();
-            let v = variant.name.clone();
-            self.templated("private-to-module", head_span)
-                .bind("declaration", format!("variant `{v}` of `{t}`"))
-                .fix(format!("add `export` to `{t}`, or build the value through a function `{t}`'s module provides"));
+            self.report_private_variant(con, &variant, owner, head_span);
         }
 
         // Type arguments come from the expected type where there is one, and
@@ -2912,11 +2945,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // The one variant, for the reason `construct_variant` gives.
         let (owner, arity, variant) = self.variant_to_build(con, index);
         if owner != self.module && !variant.exported {
-            let t = self.c.tables.tycon(con).name.clone();
-            let v = variant.name.clone();
-            self.templated("private-to-module", head_span)
-                .bind("declaration", format!("variant `{v}` of `{t}`"))
-                .fix(format!("add `export` to `{t}`, or build the value through a function `{t}`'s module provides"));
+            self.report_private_variant(con, &variant, owner, head_span);
         }
         let targs: Vec<Ty> = match expected.map(|t| self.resolve(t).kind()) {
             Some(TyKind::Con(c, ts)) if *c == con => ts.to_vec(),
@@ -4099,4 +4128,9 @@ fn numerics_agree(a: (NumClass, Option<Prim>), b: (NumClass, Option<Prim>)) -> b
         (Some(x), Some(y)) => x == y,
         _ => a.0 == b.0,
     }
+}
+
+/// The fix for a private field `field` of `ty` in the reader's own module.
+pub(crate) fn field_export_fix(field: &str, ty: &str) -> String {
+    format!("add `export` to field `{field}` of `{ty}`, or go through a method `{ty}` provides")
 }

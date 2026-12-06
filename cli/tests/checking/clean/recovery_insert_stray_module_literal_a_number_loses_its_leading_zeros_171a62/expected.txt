@@ -1,0 +1,12 @@
+error: this function body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:1:39
+  |
+1 | fn g(): Int { 007 + 0_010 + 00 + 0x0F , }
+  |                                       ^
+  |
+ --> main.buri:1:13
+  |
+1 | fn g(): Int { 007 + 0_010 + 00 + 0x0F , }
+  |             ^ opened here
+  |
+  = fix: write `}` here

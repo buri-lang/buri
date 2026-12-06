@@ -5,7 +5,7 @@ error: field `0` of `Cart` is private to its module [private-to-module]
    |                ^^^^^^^
    |
    = a struct with any private field cannot be constructed or destructured elsewhere, though functional update still works because it never names the hidden fields
-   = fix: add `export` to the field, or go through a method `Cart` provides
+   = fix: add `export` to field `0` of `Cart`, or go through a method `Cart` provides
 
      Add export to the declaration, or go through a method the type provides.
 
@@ -24,7 +24,7 @@ error: field `0` of `Cart` is private to its module [private-to-module]
 12 |     let Cart(raw) = cart;
    |         ^^^^^^^^^
    |
-   = fix: add `export` to `0`, or read it through a method
+   = fix: add `export` to field `0` of `Cart`, or go through a method `Cart` provides
 error: variant `Small` of `Size` is private to its module [private-to-module]
   --> cmd/app/main.buri:14:9
    |

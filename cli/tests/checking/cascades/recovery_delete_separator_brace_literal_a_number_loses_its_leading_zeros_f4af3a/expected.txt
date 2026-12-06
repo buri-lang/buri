@@ -1,0 +1,20 @@
+error: this `match` is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:3:46
+  |
+3 | fn k(x: Int): Int { match (x) { 007 => 1 -00 => 2, _ => 0 } }
+  |                                              ^^
+  |
+ --> main.buri:3:31
+  |
+3 | fn k(x: Int): Int { match (x) { 007 => 1 -00 => 2, _ => 0 } }
+  |                               ^ opened here
+  |
+  = fix: write `}` here
+error: this `match` does not cover `_` [match-not-exhaustive]
+ --> main.buri:3:21
+  |
+3 | fn k(x: Int): Int { match (x) { 007 => 1 -00 => 2, _ => 0 } }
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not covered
+  |
+  = exhaustiveness is not attempted over integer or string ranges
+  = fix: add a `_` arm

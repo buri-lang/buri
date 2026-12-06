@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> main.buri:2:24
+  |
+2 | fn h(): Float { 00.5 + @ 007.25e003 }
+  |                        ^
+  |
+  = fix: delete it

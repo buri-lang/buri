@@ -6,6 +6,7 @@
 //! `Foo` versus `Foo(x)` versus `Foo { .. }` is decided by the token after
 //! `Foo`, never by what `Foo` means (SPEC 7.2).
 
+use crate::compiler::semantics::expressions::field_export_fix;
 use crate::compiler::semantics::inference::{Infer, LitCheck, OrScope};
 use crate::compiler::semantics::resolve::Sym;
 use crate::compiler::semantics::typed;
@@ -485,11 +486,15 @@ impl<'a, 'b> Infer<'a, 'b> {
         if owner != self.module && !variant.exported {
             let t = self.c.tables.tycon(con).name.clone();
             let v = variant.name.clone();
+            let fix = self.private_fix(
+                owner,
+                format!(
+                    "add `export` to `{t}`, or match through a function `{t}`'s module provides"
+                ),
+            );
             self.templated("private-to-module", span)
                 .bind("declaration", format!("variant `{v}` of `{t}`"))
-                .fix(format!(
-                    "add `export` to `{t}`, or match through a function `{t}`'s module provides"
-                ));
+                .fix(fix);
         }
         let fields = self.payload_patterns(Fields::Variant(con, index), args, payload, span);
         typed::PatKind::Variant {
@@ -513,11 +518,10 @@ impl<'a, 'b> Infer<'a, 'b> {
             let tycon = self.c.tables.tycon(con);
             if let Some(f) = tycon.fields().iter().find(|f| !f.exported) {
                 let (fname, name) = (f.name.clone(), tycon.name.clone());
+                let fix = self.private_fix(owner, field_export_fix(&fname, &name));
                 self.templated("private-to-module", span)
                     .bind("declaration", format!("field `{fname}` of `{name}`"))
-                    .fix(format!(
-                        "add `export` to `{fname}`, or read it through a method"
-                    ));
+                    .fix(fix);
             }
         }
         self.payload_patterns(Fields::Struct(con), args, payload, span)

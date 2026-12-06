@@ -1,0 +1,9 @@
+error: expected a pattern, found `=>` [unexpected-token]
+ --> main.buri:3:53
+  |
+3 | fn k(x: Int): Int { match (x) { 007 => 1, -00 => 2, => _ 0 } }
+  |                                                     ^^
+  |
+  = expected: a pattern
+  = actual: `=>`
+  = fix: write a pattern: a binding, a literal, `.Variant`, or `_`

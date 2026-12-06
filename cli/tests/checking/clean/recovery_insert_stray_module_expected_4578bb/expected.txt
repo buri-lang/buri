@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
- --> main.buri:1:14
-  |
-1 | export fn f()? : Int {
-  |              ^
-  |
-  = fix: delete it

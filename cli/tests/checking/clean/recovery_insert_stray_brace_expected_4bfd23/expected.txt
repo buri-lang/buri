@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:11:15
+   |
+11 |         7 => 1@ ,
+   |               ^
+   |
+   = fix: delete it

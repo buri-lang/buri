@@ -1,0 +1,12 @@
+error: this function body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:6:19
+  |
+6 |     0.5 + 7.25e003
+  |                   ^
+  |
+ --> main.buri:5:15
+  |
+5 | fn h(): Float {
+  |               ^ opened here
+  |
+  = fix: write `}` here

@@ -1,0 +1,9 @@
+error: expected a number after `-`, found `=>` [unexpected-token]
+  --> main.buri:12:10
+   |
+12 |         -=> 0 2,
+   |          ^^
+   |
+   = expected: a number after `-`
+   = actual: `=>`
+   = fix: negation applies to a numeric literal here

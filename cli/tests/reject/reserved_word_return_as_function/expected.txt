@@ -4,7 +4,7 @@ error: `return` is a reserved word and may not be used as an identifier [reserve
 6 | fn return(n: Int): Int { n }
   |    ^^^^^^
   |
-  = reserved for a future version of Buri; `buri docs grammar` lists every one
+  = reserved for a future version of Buri
   = fix: pick another name; `return` is not available
 
     A keyword such as test, match or context is reserved the same way, and gets

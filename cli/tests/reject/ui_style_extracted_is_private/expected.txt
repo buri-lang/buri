@@ -4,7 +4,7 @@ error: field `0` of `Classes` is private to its module [private-to-module]
 19 |     .Extracted(Classes(pairs)) => .Extracted(Classes(pairs)),
    |                ^^^^^^^^^^^^^^
    |
-   = fix: add `export` to `0`, or read it through a method
+   = fix: use what "ui/style" exports instead; `buri docs ui/style` lists it
 
      Add export to the declaration, or go through a method the type provides.
 
@@ -24,7 +24,7 @@ error: field `0` of `Classes` is private to its module [private-to-module]
    |                                              ^^^^^^^^^^^^^^
    |
    = a struct with any private field cannot be constructed or destructured elsewhere, though functional update still works because it never names the hidden fields
-   = fix: add `export` to the field, or go through a method `Classes` provides
+   = fix: use what "ui/style" exports instead; `buri docs ui/style` lists it
 error: field `0` of `Classes` is private to its module [private-to-module]
   --> cmd/ui_style_extracted_is_private/main.buri:26:56
    |
@@ -32,4 +32,4 @@ error: field `0` of `Classes` is private to its module [private-to-module]
    |                                                        ^^^^^^^^^^^^^^^^^^^^^^^
    |
    = a struct with any private field cannot be constructed or destructured elsewhere, though functional update still works because it never names the hidden fields
-   = fix: add `export` to the field, or go through a method `Classes` provides
+   = fix: use what "ui/style" exports instead; `buri docs ui/style` lists it

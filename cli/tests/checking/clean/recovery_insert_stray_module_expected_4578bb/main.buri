@@ -1,5 +1,0 @@
-export fn f()? : Int {
-    /* a block comment,
-       over two lines */
-    1
-}

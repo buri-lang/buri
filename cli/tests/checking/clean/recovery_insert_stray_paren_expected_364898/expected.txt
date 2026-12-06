@@ -1,7 +1,0 @@
-error: unexpected `@` [stray-token]
- --> main.buri:7:12
-  |
-7 |         a: @ Int,
-  |            ^
-  |
-  = fix: delete it
