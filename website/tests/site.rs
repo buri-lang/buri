@@ -129,7 +129,7 @@ fn the_site_builds_from_the_documentation_in_the_tree() {
     );
     assert!(
         !front.contains("<script src="),
-        "the site loads no external script"
+        "the front page loads an external script"
     );
     assert!(
         !front.contains("<link rel=\"stylesheet\""),

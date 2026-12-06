@@ -1821,7 +1821,7 @@ The rest is short:
 
 - The context binds `Allocator` as well as `Ui`, because building the scene builds a
   string. The signature is
-  `snapshot<C: Allocator + Ui>(ctx: C, name: Str, root: Node<C>, state: State): ()`.
+  `snapshot<C: Allocator + Ui>(ctx: C, name: Str, root: Node<C>, state: State, themes: [Theme]): ()`.
 - `state` is `ui/style`'s `State`, and it applies to **every** element in the
   tree. A hovered card and a resting one are two snapshots of one tree.
 - **The picture is the size of what is in it.** The page is 800 CSS pixels
