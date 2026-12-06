@@ -169,8 +169,18 @@ impl<'a> Resolver<'a> {
             return None;
         }
         let found = declared_here(self.analyzed, self.file, offset)
-            .or_else(|| in_a_body(self.analyzed, self.file, self.text, offset));
+            .or_else(|| in_a_body(self.analyzed, self.file, self.text, offset))
+            .map(|found| self.at_the_name(found));
         self.qualifier(offset, found.as_ref()).or(found)
+    }
+
+    /// A declaration found by its whole extent, `price: I64` or `n: Nope`,
+    /// answers with the name it declares.
+    fn at_the_name(&self, mut found: Found) -> Found {
+        if found.span == declaration(self.analyzed, &found.symbol) {
+            found.span = declaration_name(self.analyzed, &found.symbol);
+        }
+        found
     }
 
     /// The module a qualified name's leading segment names.
