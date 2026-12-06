@@ -2686,17 +2686,21 @@ mod tests {
     }
 
     #[test]
-    fn an_unpinned_literal_is_named_by_the_type_it_defaults_to() {
+    fn an_unpinned_literal_is_named_as_a_literal() {
         let t = tables_with_prims();
         let mut s = Subst::<()>::default();
         let int = s.fresh_int((), Span::NONE);
         let float = s.fresh_float(Span::NONE);
-        assert_eq!(show_in_diagnostic(&t, &s, &[], &int).quoted(), "`Int`");
-        assert_eq!(show_in_diagnostic(&t, &s, &[], &float).quoted(), "`Float`");
-        // Nested inside a larger type it is the same name, so one literal is
-        // never given two spellings.
-        assert_eq!(show(&t, Some(&s), &[], &Ty::array(int)), "[Int]");
-        assert_eq!(show(&t, Some(&s), &[], &Ty::array(float)), "[Float]");
+        assert_eq!(
+            show_in_diagnostic(&t, &s, &[], &int).quoted(),
+            "an integer literal"
+        );
+        assert_eq!(
+            show_in_diagnostic(&t, &s, &[], &float).quoted(),
+            "a float literal"
+        );
+        assert_eq!(show(&t, Some(&s), &[], &Ty::array(int)), "[<integer>]");
+        assert_eq!(show(&t, Some(&s), &[], &Ty::array(float)), "[<float>]");
     }
 
     #[test]
