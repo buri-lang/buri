@@ -1680,22 +1680,20 @@ test "integerSquareRoot at zero, one and the two ends" {
     assert.equal(number.integerSquareRoot(9223372030926249000), .Some(3037000498));
 }
 
-test "absoluteDifference reaches maxValue and no further" {
+test "absoluteDifference answers every distance, up to U64's maxValue" {
     let top = number.maxValue<I64>();
     let bottom = number.minValue<I64>();
-    assert.equal(number.absoluteDifference(top, 0), top);
-    assert.equal(number.absoluteDifference(0, top), top);
-    // The two pairs whose distance is exactly `maxValue` at the bottom end.
-    assert.equal(number.absoluteDifference(0, bottom + 1), top);
-    assert.equal(number.absoluteDifference(bottom, -1), top);
+    let half: U64 = 9223372036854775807;
+    assert.equal(number.absoluteDifference(top, 0), half);
+    assert.equal(number.absoluteDifference(0, top), half);
+    assert.equal(number.absoluteDifference(0, bottom), half + 1);
+    assert.equal(number.absoluteDifference(bottom, top), number.maxValue<U64>());
+    assert.equal(number.absoluteDifference(top, bottom), number.maxValue<U64>());
     assert.equal(number.absoluteDifference(bottom, bottom), 0);
     assert.equal(number.absoluteDifference(top, top), 0);
     assert.equal(number.absoluteDifference(bottom, bottom + 1), 1);
     assert.equal(number.absoluteDifference(top - 1, top), 1);
-    // `absoluteDifference(minValue, maxValue)` is `2^64 - 1`, which is not an
-    // `Int` — the documented overflow, and undefined behaviour (SPEC 6.2), so
-    // there is no answer here to assert. The four values above are the largest
-    // differences that *are* `Int`s.
+    assert.equal(number.absoluteDifference(-3, 4), 7);
 }
 
 // --- Checked's three new methods at every width ------------------------------------

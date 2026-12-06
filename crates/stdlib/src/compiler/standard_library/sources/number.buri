@@ -431,16 +431,21 @@ fn newton(value: Int, x: Int): Int {
 /// ```buri
 /// from "core/number" import * as number;
 ///
-/// export fn apart(a: Int, b: Int): Int {
+/// export fn apart(a: Int, b: Int): U64 {
 ///     number.absoluteDifference(a, b)
 /// }
 /// ```
 ///
-/// The difference itself still has to be an `Int`:
-/// `absoluteDifference(maxValue, minValue)` is `2^64 - 1`, and overflow is
-/// undefined (SPEC 6.2).
-export fn absoluteDifference(a: Int, b: Int): Int {
-    if (a >= b) { a - b } else { b - a }
+/// A `U64`, because the distance between two `Int`s can be past `Int`'s
+/// `maxValue`: `absoluteDifference(minValue, maxValue)` is `2^64 - 1`.
+export fn absoluteDifference(a: Int, b: Int): U64 {
+    if (a >= b) { distance(a, b) } else { distance(b, a) }
+}
+
+/// `high - low` for `high >= low`, which always fits a `U64`. Each side wraps
+/// to the same bits, so the wrapping subtraction lands on the true distance.
+fn distance(high: Int, low: Int): U64 {
+    high.wrapToU64().wrappingSubtract(low.wrapToU64())
 }
 
 /// `value` written in `radix`, base 2 to base 36, with lowercase letters past
