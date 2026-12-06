@@ -2304,20 +2304,20 @@ const TIME_UNITS: &[(&str, &str)] = &[
     ("DAY", "days"),
 ];
 
-/// How many nanoseconds a millisecond holds, which is the one factor this rule
-/// reads out of an expression.
-const NANOS_PER_MILLISECOND: u128 = 1_000_000;
+/// The units a thousand steps down through, largest first: a count in one
+/// times a thousand is a count in the next.
+const THOUSANDS: &[&str] = &["seconds", "milliseconds", "microseconds", "nanoseconds"];
 
 /// `time-unit-conversion`. Two shapes, one rule: a constant whose *name* is a
-/// conversion between two units of time, and a count of milliseconds
-/// multiplied out to nanoseconds in place.
+/// conversion between two units of time, and a count of a unit multiplied out
+/// to a smaller one in place.
 ///
 /// **Both are held to a name.** A `let` fires only where the identifier reads
-/// `<UNIT>_PER_<UNIT>` out of the vocabulary above, and a multiplication only
-/// where the other operand is an identifier that says milliseconds. A bare
-/// `1_000_000` is a million of something and this rule does not guess which,
-/// which is why a `PPM_DENOMINATOR` and a test asserting `a / 1000000` are not
-/// findings.
+/// `<UNIT>_PER_<UNIT>` out of the vocabulary above, and a multiplication by a
+/// thousand or a million only where the other operand is an identifier that
+/// names a unit with a smaller one that far below it. A bare `1_000_000` is a
+/// million of something and this rule does not guess which, which is why a
+/// `PPM_DENOMINATOR` and a test asserting `a / 1000000` are not findings.
 fn check_time_unit_conversions(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnostics) {
     use crate::parsing::lexer::TokenKind;
     let lexed = lexes.of(m.file);
@@ -2339,16 +2339,15 @@ fn check_time_unit_conversions(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &
             continue;
         }
         let (before, after) = (at - 1, at + 1);
-        let converted = (names_milliseconds(&lexed.tokens, before)
-            && is_a_million(&lexed.tokens, after))
-            || (is_a_million(&lexed.tokens, before) && names_milliseconds(&lexed.tokens, after));
-        if converted {
+        let converted = multiplied_out(&lexed.tokens, before, after)
+            .or_else(|| multiplied_out(&lexed.tokens, after, before));
+        if let Some(units) = converted {
             let span = Span::new(
                 m.file,
                 lexed.tokens.span(before).start as usize,
                 lexed.tokens.span(after).end as usize,
             );
-            found.push((span, "milliseconds to nanoseconds".to_string()));
+            found.push((span, units));
         }
     }
     for (span, units) in found {
@@ -2357,15 +2356,62 @@ fn check_time_unit_conversions(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &
     }
 }
 
-/// Whether a token is an identifier that says milliseconds.
-fn names_milliseconds(tokens: &crate::parsing::lexer::Tokens<'_>, at: usize) -> bool {
-    tokens.kind(at) == crate::parsing::lexer::TokenKind::Ident
-        && tokens.text(at).to_ascii_uppercase().contains("MILLI")
+/// The conversion `count * factor` spells, as "<from> to <to>": `count` an
+/// identifier naming a unit, and `factor` a thousand or a million that steps
+/// it down to a smaller unit.
+fn multiplied_out(
+    tokens: &crate::parsing::lexer::Tokens<'_>,
+    count: usize,
+    factor: usize,
+) -> Option<String> {
+    use crate::parsing::lexer::TokenKind;
+    if tokens.kind(count) != TokenKind::Ident || tokens.kind(factor) != TokenKind::Int {
+        return None;
+    }
+    let steps = match tokens.int(factor) {
+        1_000 => 1,
+        1_000_000 => 2,
+        _ => return None,
+    };
+    let from = unit_named(tokens.text(count))?;
+    let at = THOUSANDS.iter().position(|u| *u == from)?;
+    let to = THOUSANDS.get(at + steps)?;
+    Some(format!("{from} to {to}"))
 }
 
-fn is_a_million(tokens: &crate::parsing::lexer::Tokens<'_>, at: usize) -> bool {
-    tokens.kind(at) == crate::parsing::lexer::TokenKind::Int
-        && tokens.int(at) == NANOS_PER_MILLISECOND
+/// The unit one word of a name spells: `IDLE_TIMEOUT_MILLIS` and
+/// `startedNanos` each have one, and `SECONDARY` does not.
+fn unit_named(name: &str) -> Option<&'static str> {
+    let mut words: Vec<String> = Vec::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c == '_' {
+            prev_lower = false;
+            words.push(String::new());
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower || words.is_empty() {
+            words.push(String::new());
+        }
+        prev_lower = c.is_ascii_lowercase();
+        if let Some(word) = words.last_mut() {
+            word.push(c.to_ascii_uppercase());
+        }
+    }
+    words.iter().find_map(|word| {
+        let exact = TIME_UNITS.iter().find(|(k, _)| k == word).map(|(_, u)| *u);
+        let prefixed = || {
+            [
+                ("NANO", "nanoseconds"),
+                ("MICRO", "microseconds"),
+                ("MILLI", "milliseconds"),
+            ]
+            .into_iter()
+            .find(|(p, _)| word.starts_with(p))
+            .map(|(_, u)| u)
+        };
+        exact.or_else(prefixed)
+    })
 }
 
 /// The conversion a name spells, as "<from> to <to>", or `None` where the name

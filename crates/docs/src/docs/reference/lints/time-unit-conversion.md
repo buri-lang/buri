@@ -42,6 +42,7 @@ You never need a conversion factor. Two things come with the type:
   points is a type error.
 
 The rule fires on constants named as conversions, like
-`NANOSECONDS_PER_MILLISECOND` or `MILLISECONDS_PER_SECOND`, and on a millisecond
-count multiplied by a million in place. A million not named as milliseconds is
-left alone, since parts per million is a real thing.
+`NANOSECONDS_PER_MILLISECOND` or `MILLISECONDS_PER_SECOND`, and on a count
+whose name says its unit multiplied by a thousand or a million in place, such as
+`retrySeconds * 1000`. A factor beside a name with no unit is left alone, since
+parts per million is a real thing.

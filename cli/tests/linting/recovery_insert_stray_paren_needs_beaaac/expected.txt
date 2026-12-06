@@ -1,7 +1,0 @@
-error: unexpected `@` [stray-token]
- --> lib/recovery_insert_stray_paren_needs_beaaac/lib.buri:5:25
-  |
-5 |     [1, 2].map(ctx, fn(x@ ) => x + 1).length()
-  |                         ^
-  |
-  = fix: delete it

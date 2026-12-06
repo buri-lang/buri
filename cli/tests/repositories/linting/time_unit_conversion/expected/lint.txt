@@ -40,9 +40,10 @@ warning: this spells the milliseconds to nanoseconds conversion out in integers 
        is a type error.
 
      The rule fires on constants named as conversions, like
-     NANOSECONDS_PER_MILLISECOND or MILLISECONDS_PER_SECOND, and on a
-     millisecond count multiplied by a million in place. A million not named as
-     milliseconds is left alone, since parts per million is a real thing.
+     NANOSECONDS_PER_MILLISECOND or MILLISECONDS_PER_SECOND, and on a count
+     whose name says its unit multiplied by a thousand or a million in place,
+     such as retrySeconds * 1000. A factor beside a name with no unit is left
+     alone, since parts per million is a real thing.
 
 warning: this spells the milliseconds to nanoseconds conversion out in integers [time-unit-conversion]
   --> cmd/app/main.buri:18:20
@@ -53,10 +54,26 @@ warning: this spells the milliseconds to nanoseconds conversion out in integers 
    = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
    = fix: build a `Duration` and let the unit live in the type rather than in the name
 warning: this spells the milliseconds to nanoseconds conversion out in integers [time-unit-conversion]
-  --> cmd/app/main.buri:33:5
+  --> cmd/app/main.buri:34:5
    |
-33 |     1_000_000 * IDLE_TIMEOUT_MILLIS
+34 |     1_000_000 * IDLE_TIMEOUT_MILLIS
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
+   = fix: build a `Duration` and let the unit live in the type rather than in the name
+warning: this spells the milliseconds to microseconds conversion out in integers [time-unit-conversion]
+  --> cmd/app/main.buri:38:5
+   |
+38 |     IDLE_TIMEOUT_MILLIS * 1000
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
+   = fix: build a `Duration` and let the unit live in the type rather than in the name
+warning: this spells the seconds to milliseconds conversion out in integers [time-unit-conversion]
+  --> cmd/app/main.buri:42:5
+   |
+42 |     retrySeconds * 1000
+   |     ^^^^^^^^^^^^^^^^^^^
    |
    = `core/time`'s `Duration` is the length itself — `time.milliseconds(n)`, `time.seconds(n)` — and its arithmetic saturates, so a deadline built from one cannot overflow into the past
    = fix: build a `Duration` and let the unit live in the type rather than in the name

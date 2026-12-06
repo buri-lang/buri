@@ -2811,7 +2811,10 @@ fn scanNumber<C: Allocator>(ctx: C, lx: Lex): Lex {
             )
         } else {
             let base = radix.show(ctx);
-            let message = str.format(ctx, "`${raw}` is not a valid base-${base} integer");
+            let message = str.format(
+                ctx,
+                "`${raw}` is not a valid base-${base} integer",
+            );
             refuse(ctx, pushed, message, start, end.at)
         }
     } else {

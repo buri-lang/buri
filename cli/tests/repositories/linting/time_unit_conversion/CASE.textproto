@@ -1,7 +1,7 @@
 # Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
 # but not a Buri file: only repo/ below is a Buri repository.
 
-doc: "a nanoseconds-per-millisecond constant and a timeout multiplied out in place: time-unit-conversion, three times with the million on either side, with a parts-per-million denominator of the same literal beside them that is not a finding"
+doc: "a nanoseconds-per-millisecond constant and a timeout multiplied out in place: time-unit-conversion, with the million on either side and a thousand from milliseconds and from seconds, beside a parts-per-million denominator of the same literal and a thousand nanoseconds that are not findings"
 
 run {
   args: ["lint", "//cmd/app"]
@@ -59,6 +59,12 @@ edit {
   file: "cmd/app/main.buri"
   replace: "    IDLE_TIMEOUT_MILLIS * 1000\n"
   with: "    time.seconds(30).microseconds()\n"
+}
+
+edit {
+  file: "cmd/app/main.buri"
+  replace: "fn retryMillis(retrySeconds: I64): I64 {\n    retrySeconds * 1000\n"
+  with: "fn retryMillis(retrySeconds: I64): I64 {\n    time.seconds(retrySeconds).milliseconds()\n"
 }
 
 run {

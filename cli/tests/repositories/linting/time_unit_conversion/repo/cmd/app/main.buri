@@ -26,9 +26,10 @@ fn perMillion(count: Int, share: Int): Int {
     count * share / PPM_DENOMINATOR
 }
 
-// The million may come first, and it is the same conversion. A count of
-// milliseconds times a thousand is not one: that is microseconds, and nothing
-// in `core/time` is spelled that way.
+// The million may come first, and it is the same conversion. A thousand is a
+// conversion too: milliseconds to microseconds, and seconds to milliseconds.
+// A thousand nanoseconds is a count with no smaller unit to become, and is not
+// a finding.
 fn graceNanos(): I64 {
     1_000_000 * IDLE_TIMEOUT_MILLIS
 }
@@ -37,12 +38,24 @@ fn graceMicros(): I64 {
     IDLE_TIMEOUT_MILLIS * 1000
 }
 
+fn retryMillis(retrySeconds: I64): I64 {
+    retrySeconds * 1000
+}
+
+fn batchOfNanos(nanos: I64): I64 {
+    nanos * 1000
+}
+
 export fn main(host: NodeHost): Result<(), Str> {
     let ctx = context {
         Allocator: host.alloc,
         Stdout: host.stdout,
     };
-    let waited = elapsedMillis(deadlineNanos(0)) + graceNanos() + graceMicros();
+    let waited = elapsedMillis(deadlineNanos(0))
+        + graceNanos()
+        + graceMicros()
+        + retryMillis(2)
+        + batchOfNanos(3);
     io
         .println(ctx, "${waited} ${perMillion(2_000_000, 250)}")
         .mapErr(fn(_e) => "could not write to standard output")
