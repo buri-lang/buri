@@ -544,6 +544,22 @@ fn a_broken_example_is_reported_at_its_own_line() {
     );
 }
 
+/// A fence asking for an effect its platform's host does not have fails in
+/// the lines the harness wrote, so the report points at the fence itself.
+#[test]
+fn an_effect_the_platform_lacks_is_reported_at_the_fence() {
+    let doc = "prose\n\n```buri wrap=body ctx=listen platform=node\n\
+               let a = 5;\n\
+               ```\n";
+    let out = check(doc);
+    assert!(out.contains("does not compile"), "{out}");
+    // The fence opens on line 3 of the document.
+    assert!(
+        out.contains("test.md:3:"),
+        "location should point at the fence:\n{out}"
+    );
+}
+
 #[test]
 fn a_fail_block_must_actually_fail() {
     let good = "```buri fail wrap=body\n\

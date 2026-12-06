@@ -265,10 +265,10 @@ fn mcdc_over_the_standard_library_counts_its_built_in_operations() {
     assert!(row, "no row for core/list:\n{}", indent(&run.stdout));
 }
 
-/// A branch's `let` before its `()` result is counted line by line under both
-/// coverage modes, like any other.
+/// A branch's `let`, and a body with no statements at all, are counted line
+/// by line under both coverage modes, like any other.
 #[test]
-fn a_let_before_a_branch_result_is_counted() {
+fn a_let_in_a_branch_and_an_empty_body_are_counted() {
     let scratch = Scratch::repo("corners-block-ends-in-let");
     scratch.write(
         "lib/a/BUILD.buri",
@@ -280,7 +280,7 @@ fn a_let_before_a_branch_result_is_counted() {
     );
     scratch.write(
         "lib/a/a.buri",
-        "export fn keep(x: Int): () {\n    let y = x + 1;\n    if (y > 1) {\n        let _ = y;\n        ()\n    } else {\n        let _ = x;\n        ()\n    }\n}\n",
+        "export fn keep(x: Int): () {\n    let y = x + 1;\n    if (y > 1) {\n        let z = y;\n        noop(z)\n    } else {\n        let z = x;\n        noop(z)\n    }\n}\n\nfn noop(n: Int): () {}\n",
     );
     scratch.write(
         "lib/a/test/a.buri",
