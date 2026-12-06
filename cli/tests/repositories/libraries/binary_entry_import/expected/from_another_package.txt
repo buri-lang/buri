@@ -12,5 +12,5 @@ warning: banner is imported but not used [unused-import]
 2 | from "//cmd/tool/main.buri" import { banner };
   |                                      ^^^^^^
   |
-  = Unused imports make the dependency graph messy and makes the codebase harder to maintain and clean up
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
   = fix: remove the import
