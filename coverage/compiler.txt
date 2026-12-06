@@ -18,13 +18,13 @@ crates/docs                        246/246  100.00%           816/916   89.08%
 crates/hash                          18/18  100.00%           241/294   81.97%
 crates/js                        1094/1114   98.20%         5731/5976   95.90%
 crates/llvm                        562/562  100.00%         7728/7922   97.55%
-crates/middle                    2727/2750   99.16%       19064/19623   97.15%
+crates/middle                    2727/2750   99.16%       19063/19623   97.15%
 crates/project                   1338/1340   99.85%         6359/6519   97.55%
-crates/semantics                 2318/2318  100.00%       14508/14794   98.07%
+crates/semantics                 2318/2318  100.00%       14514/14799   98.07%
 crates/stdlib                        12/12  100.00%           134/158   84.81%
-crates/stencil                   1524/1530   99.61%        9930/10453   95.00%
+crates/stencil                   1548/1554   99.61%        9988/10511   95.02%
 crates/syntax                    1284/1284  100.00%         6984/7145   97.75%
-total                          16889/16966   99.55%     108494/111690   97.14%
+total                          16913/16990   99.55%     108557/111753   97.14%
 
 cli/src                           branches                      lines         
 build                            1780/1782   99.89%       12171/12484   97.49%
@@ -64,7 +64,7 @@ uncovered          branches           file
         3             45/48   93.75%  crates/middle/src/compiler/middle/coverage/derived.rs
         3           105/108   97.22%  crates/middle/src/compiler/middle/monomorphize/hand_written.rs
         2           310/312   99.36%  crates/js/src/compiler/backend/js/generate.rs
-        2           712/714   99.72%  crates/stencil/src/compiler/backend/stencil/jit.rs
+        2           736/738   99.73%  crates/stencil/src/compiler/backend/stencil/jit.rs
         2             46/48   95.83%  crates/stencil/src/compiler/backend/stencil/mod.rs
         1           282/283   99.65%  cli/src/build/actions.rs
         1           186/187   99.47%  cli/src/build/link.rs
