@@ -5467,34 +5467,8 @@ impl<'a> Parser<'a> {
                         at,
                     ));
                 }
-                // `let (match, b) = ...` and `match @ 1 =>`: a keyword where a
-                // binding goes, reported once and bound under it.
-                if self.at_bindable_keyword()
-                    && matches!(
-                        self.kind_at(self.pos.saturating_add(1)),
-                        TokenKind::Comma
-                            | TokenKind::RParen
-                            | TokenKind::RBracket
-                            | TokenKind::RBrace
-                            | TokenKind::At
-                            | TokenKind::FatArrow
-                            | TokenKind::Eq
-                            | TokenKind::Colon
-                    )
-                {
-                    let first = self.reserved_name();
-                    let sub = if self.eat(Punctuation::At) {
-                        self.pattern_primary()?.0
-                    } else {
-                        NONE
-                    };
-                    let span = start.to(self.prev_span());
-                    return Ok(self.tree.ppush(
-                        PatternKind::Bind,
-                        [first.start, first.end, sub, 0],
-                        span,
-                        at,
-                    ));
+                if let Some(bound) = self.keyword_binding(start, at) {
+                    return bound;
                 }
                 let found = self.found();
                 let span = self.span();
@@ -5507,6 +5481,44 @@ impl<'a> Parser<'a> {
                 Err(Bail)
             }
         }
+    }
+
+    /// `let (match, b) = ...` and `match @ 1 =>`: a keyword where a binding
+    /// goes, reported once and bound under it. `None` where the keyword is
+    /// not followed by what ends a binding.
+    #[cold]
+    #[inline(never)]
+    fn keyword_binding(&mut self, start: Span, at: u32) -> Option<PResult<PatId>> {
+        let ends = matches!(
+            self.kind_at(self.pos.saturating_add(1)),
+            TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::At
+                | TokenKind::FatArrow
+                | TokenKind::Eq
+                | TokenKind::Colon
+        );
+        if !ends || !self.at_bindable_keyword() {
+            return None;
+        }
+        let first = self.reserved_name();
+        let sub = if self.eat(Punctuation::At) {
+            match self.pattern_primary() {
+                Ok(p) => p.0,
+                Err(e) => return Some(Err(e)),
+            }
+        } else {
+            NONE
+        };
+        let span = start.to(self.prev_span());
+        Some(Ok(self.tree.ppush(
+            PatternKind::Bind,
+            [first.start, first.end, sub, 0],
+            span,
+            at,
+        )))
     }
 
     /// A variant or struct pattern's payload, as an index into the payload
