@@ -2890,6 +2890,12 @@ impl Front {
             .iter()
             .map(|m| m.path.clone())
             .collect();
+        let sources = analysis
+            .loaded
+            .modules
+            .iter()
+            .map(|m| m.ast.tree.source().clone())
+            .collect();
         let (extracted, roots) = match self {
             Front::Own(analysis) => (
                 analysis.checked.extracted(),
@@ -2908,6 +2914,7 @@ impl Front {
             roots,
             erase,
             narrow,
+            sources,
         )
     }
 
@@ -6126,11 +6133,14 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
 
 /// An assertion's site, `//<file>:<byte>`, as `<file>:<line>:<col>`.
 fn site_location(session: &Session, site: &str) -> Option<String> {
-    let (module, byte) = site.rsplit_once(':')?;
+    let (module, token) = site.rsplit_once(':')?;
     let f = session
         .map
         .get(session.map.find(module.strip_prefix("//")?)?);
-    let (line, col) = f.line_col(byte.parse().ok()?);
+    let lexed = crate::parsing::lexer::lex(&f.text, crate::diagnostics::FileId::NONE);
+    let token: usize = token.parse().ok()?;
+    let start = (token < lexed.tokens.len()).then(|| lexed.tokens.loc(token).start)?;
+    let (line, col) = f.line_col(start);
     Some(format!("{}:{line}:{col}", f.name))
 }
 

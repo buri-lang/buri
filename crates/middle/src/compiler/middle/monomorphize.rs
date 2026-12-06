@@ -30,7 +30,9 @@ use crate::compiler::semantics::resolve::{
 };
 use crate::compiler::semantics::typed::{self, ExprKind, PatKind};
 use crate::compiler::semantics::types::*;
-use crate::diagnostics::{invariant_with, Diagnostic, Diagnostics, Invariant as _, Span};
+use crate::diagnostics::{
+    invariant_with, Diagnostic, Diagnostics, Invariant as _, SourceText, Span,
+};
 use crate::hash::Map as HashMap;
 
 mod erase;
@@ -737,6 +739,12 @@ pub struct Monomorphizer<'a> {
     /// How many assertion sites have been marked, so a call can tell whether
     /// its arguments hold one.
     sites: usize,
+    /// Each module's text by index, for naming an assertion's site. Empty
+    /// for a program that is not a test's, which marks no sites.
+    sources: Vec<SourceText>,
+    /// Where each token of a module starts, lexed the first time one of its
+    /// assertions is marked.
+    token_starts: HashMap<usize, Vec<u32>>,
 }
 
 pub fn run(
@@ -766,11 +774,17 @@ pub fn run_erasing(
         roots,
         erase,
         false,
+        Vec::new(),
     )
 }
 
 /// [`run_erasing`], building from `extracted` rather than `checked`'s own:
 /// one program's restyled bodies in a compilation several share.
+///
+/// `sources` is each module's text, by the index `module_paths` gives it. A
+/// test program passes them so that each assertion names the token it was
+/// written at; any other program passes none.
+#[allow(clippy::too_many_arguments)]
 pub fn run_extracted(
     checked: &Checked,
     extracted: Extracted<'_>,
@@ -779,6 +793,7 @@ pub fn run_extracted(
     roots: Roots<'_>,
     erase: bool,
     narrow: bool,
+    sources: Vec<SourceText>,
 ) -> Program {
     run_on(
         checked,
@@ -788,9 +803,11 @@ pub fn run_extracted(
         roots,
         erase,
         narrow,
+        sources,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_on(
     checked: &Checked,
     extracted: Extracted<'_>,
@@ -799,6 +816,7 @@ fn run_on(
     roots: Roots<'_>,
     erase: bool,
     narrow: bool,
+    sources: Vec<SourceText>,
 ) -> Program {
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
@@ -849,6 +867,8 @@ fn run_on(
         upsert_here: false,
         site_module: None,
         sites: 0,
+        sources,
+        token_starts: HashMap::default(),
     };
 
     let mut export = None;
@@ -1658,14 +1678,26 @@ impl Monomorphizer<'_> {
         )
     }
 
-    /// Where a call that asserts was written, as `<module>:<byte>`, when it was
+    /// Where a call that asserts was written, as `<module>:<token>`, when it was
     /// written outside the standard library.
-    fn site_of(&self, callee: FnId, span: Span) -> Option<String> {
+    fn site_of(&mut self, callee: FnId, span: Span) -> Option<String> {
         let here = self.site_module?;
         let module = self.checked.tables.fn_info(callee).module.index();
+        if self.asserting.get(module) != Some(&true) || span.is_none() {
+            return None;
+        }
+        let text = self.sources.get(here)?;
+        let starts = self.token_starts.entry(here).or_insert_with(|| {
+            let lexed = buri_syntax::parsing::lexer::lex(text, crate::diagnostics::FileId::NONE);
+            (0..lexed.tokens.len())
+                .map(|i| lexed.tokens.loc(i).start)
+                .collect()
+        });
+        // The token the call starts at, which a comment or a blank line above
+        // it does not move: a build kept across such an edit still names it.
+        let token = starts.partition_point(|&start| start < span.start);
         let path = self.module_paths.get(here)?;
-        (self.asserting.get(module) == Some(&true) && !span.is_none())
-            .then(|| format!("{path}:{}", span.start))
+        Some(format!("{path}:{token}"))
     }
 
     /// An assertion call that first tells the runner where it was written, so

@@ -1183,7 +1183,7 @@ fn failing_suites_beside_edited_runner_mates_each_report_their_own_code() {
                     indent(&run.all())
                 );
                 if fails {
-                    run.says(&format!("lib/{s}/test/{s}.buri:4:1"))
+                    run.says(&format!("lib/{s}/test/{s}.buri:5:5"))
                         .says(&format!("actual:   {k}\n"));
                 }
             }
@@ -2217,7 +2217,7 @@ fn report(run: &Run) -> String {
 /// generated or linked.
 ///
 /// A comment edit above the test builds nothing either, and the failure is
-/// reported at the line the test moved to.
+/// reported at the line its assertion moved to.
 #[test]
 fn a_failing_suite_runs_again_without_being_built_again() {
     let scratch = Scratch::repo("rerun-failing");
@@ -2280,8 +2280,8 @@ fn a_failing_suite_runs_again_without_being_built_again() {
         indent(&commented.all())
     );
     assert!(
-        report(&commented).contains("--> lib/a/test/a.buri:5:"),
-        "the failure is not reported at the line the test moved to:\n{}",
+        report(&commented).contains("--> lib/a/test/a.buri:6:"),
+        "the failure is not reported at the line the assertion moved to:\n{}",
         indent(&commented.all())
     );
 

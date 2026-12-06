@@ -22,7 +22,7 @@ test "an assertion on a later line fails" {
     assert.equal(1, 1);
 
     assert.isTrue(
-        false,
+        "a sentence long enough that the call cannot fit on one line" == "another one",
     );
 }
 

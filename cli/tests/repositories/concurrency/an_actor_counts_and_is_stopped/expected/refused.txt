@@ -2,6 +2,6 @@ FAIL //lib/room  test/counter.buri  "everything after a stop is refused"
   assert.equal failed
     actual:   .Err(.Stopped)
     expected: .Ok(.Done)
-  --> lib/room/test/counter.buri:85:1
+  --> lib/room/test/counter.buri:93:5
 
 4 passed, 1 failed, 0 skipped (0.0s)

@@ -425,17 +425,17 @@ FAIL //lib/mixed  test/a.buri  \"a compares wrong\"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/mixed/test/a.buri:8:1
+  --> lib/mixed/test/a.buri:9:3
 FAIL //lib/mixed  test/a.buri  \"a fails again\"
   assert.isTrue failed
     actual:   false
     expected: true
-  --> lib/mixed/test/a.buri:16:1
+  --> lib/mixed/test/a.buri:17:3
 FAIL //lib/mixed  test/b.buri  \"b fails\"
   assert.equal failed
     actual:   \"x\"
     expected: \"y\"
-  --> lib/mixed/test/b.buri:7:1
+  --> lib/mixed/test/b.buri:8:3
 ";
     assert_eq!(
         first,
@@ -781,12 +781,12 @@ FAIL //lib/many  test/many.buri  \"many longest fails\"
   assert.equal failed
     actual:   4
     expected: 5
-  --> lib/many/test/many.buri:8:1
+  --> lib/many/test/many.buri:13:3
 FAIL //lib/some  test/some.buri  \"some fails\"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/some/test/some.buri:4:1
+  --> lib/some/test/some.buri:5:3
 ";
     let list = "\
 //lib/few  native  1 test  <time>  built with others

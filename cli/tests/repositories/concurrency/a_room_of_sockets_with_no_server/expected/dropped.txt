@@ -2,6 +2,6 @@ FAIL //lib/room  test/broadcast.buri  "a message to a socket the room closed is 
   assert.equal failed
     actual:   2
     expected: 1
-  --> lib/room/test/broadcast.buri:21:1
+  --> lib/room/test/broadcast.buri:36:5
 
 3 passed, 1 failed, 0 skipped (0.0s)

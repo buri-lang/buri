@@ -7,7 +7,7 @@
 {"error":{"code":-32602,"message":"`buri.reformatTheUniverse` is not a command this server implements"},"id":5,"jsonrpc":"2.0"}
 {"error":{"code":-32803,"message":"that file is in no repository this client has open"},"id":6,"jsonrpc":"2.0"}
 {"error":{"code":-32803,"message":"no target in that repository owns that file"},"id":7,"jsonrpc":"2.0"}
-{"jsonrpc":"2.0","method":"window/logMessage","params":{"message":"buri test //lib/counter --filter \"counter is off by one\"\nFAIL //lib/counter  test/counter.buri  \"counter is off by one\"\n  assert.equal failed\n    actual:   2\n    expected: 3\n  --> lib/counter/test/counter.buri:14:1\n\n0 passed, 1 failed, 2 skipped (0.0s)","type":3}}
+{"jsonrpc":"2.0","method":"window/logMessage","params":{"message":"buri test //lib/counter --filter \"counter is off by one\"\nFAIL //lib/counter  test/counter.buri  \"counter is off by one\"\n  assert.equal failed\n    actual:   2\n    expected: 3\n  --> lib/counter/test/counter.buri:16:5\n\n0 passed, 1 failed, 2 skipped (0.0s)","type":3}}
 {"jsonrpc":"2.0","method":"window/showMessage","params":{"message":"//lib/counter: 0 passed, 1 failed, 2 skipped (0.0s)","type":1}}
 {"id":8,"jsonrpc":"2.0","result":null}
 {"id":9,"jsonrpc":"2.0","result":null}

@@ -506,6 +506,8 @@ fn monomorphized(
         // A program mostly runs at one context, so narrowing it would only
         // cost (`narrow.rs`).
         false,
+        // A program that is not a test's marks no assertion sites.
+        Vec::new(),
     );
     if diagnostics.has_errors() {
         return Err(std::mem::take(diagnostics));

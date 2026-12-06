@@ -2,7 +2,7 @@ FAIL //lib/deep  test/deep.buri  "the block that fails"
   assert.equal failed
     actual:   0
     expected: 1
-  --> lib/deep/test/deep.buri:8:1
+  --> lib/deep/test/deep.buri:9:5
 FAIL //lib/deep  test/deep.buri  "the block that ends the process"
   stack exhausted
   --> lib/deep/test/deep.buri:16:1

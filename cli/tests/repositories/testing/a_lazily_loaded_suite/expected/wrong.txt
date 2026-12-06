@@ -2,6 +2,6 @@ FAIL //lib/lazily  test/report.buri  "a lazily loaded builder answers what it al
   assert.equal failed
     actual:   "report on 12 rows"
     expected: "report over 12 rows"
-  --> lib/lazily/test/report.buri:6:1
+  --> lib/lazily/test/report.buri:10:5
 
 0 passed, 1 failed, 0 skipped (0.0s)

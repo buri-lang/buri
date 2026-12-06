@@ -476,7 +476,7 @@ fn suites_with_a_timeout_run_again_from_their_binary() {
         let run = scratch.run_with_env(&["test", "//lib/f", "//lib/s", "--explain"], &[LINKED]);
         run.exits(1)
             .says("FAIL //lib/f  test/t.buri  \"second\"")
-            .says("--> lib/f/test/t.buri:7:1")
+            .says("--> lib/f/test/t.buri:8:5")
             .says("error: //lib/s's test suite ran longer than 1s [test-timeout]")
             .says("1 passed, 1 failed, 0 skipped, 1 failed to run");
         if pass == 1 {
