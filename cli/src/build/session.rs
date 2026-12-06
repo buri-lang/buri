@@ -235,14 +235,19 @@ fn first_time(text: &str) -> bool {
 /// A mistake in a library that two programs share is one mistake, so the
 /// second program's report leaves it out.
 #[derive(Default)]
-pub struct Printed(std::collections::HashSet<(String, u32, u32, String)>);
+pub struct Printed(std::collections::HashSet<(String, u32, u32, Option<String>, String)>);
 
 impl Printed {
     /// Whether `d` is new to this command, which then counts it as printed.
     pub fn first(&mut self, map: &SourceMap, d: &crate::diagnostics::Diagnostic) -> bool {
         let file = map.get(d.span.file).name.clone();
-        let code = d.code.clone().unwrap_or_else(|| d.message.clone());
-        self.0.insert((file, d.span.start, d.span.end, code))
+        self.0.insert((
+            file,
+            d.span.start,
+            d.span.end,
+            d.code.clone(),
+            d.message.clone(),
+        ))
     }
 }
 
