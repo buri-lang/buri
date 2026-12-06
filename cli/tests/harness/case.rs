@@ -1089,6 +1089,10 @@ pub const A_RUN_THAT_ASSERTED_NOTHING: &[&str] = &[
     // is what the golden is read for, and the case's other two goldens carry
     // four passing blocks and a failing one.
     "ui/the_graph_and_the_tree_run_natively",
+    // Two suites share a library with style mistakes in it, and the `buri
+    // test` step shows each mistake is reported once. The errors above the
+    // counts are what the golden is read for.
+    "ui/styles_shared_by_several_programs",
     // Each suite reaches an operation no build of it can answer, and "did not
     // compile" is the claim: the refusal above the counts, naming what the
     // program should do instead, is what the golden is read for.

@@ -646,6 +646,7 @@ struct Printing {
     pending: usize,
     built: usize,
     failed: bool,
+    seen: crate::build::session::Printed,
 }
 
 impl Printing {
@@ -663,7 +664,14 @@ impl Printing {
         let _above = crate::progress::hold();
         while let Some(report) = reports.get(self.next) {
             match report {
-                Report::Checked(diagnostics) => self.failed |= session.print(diagnostics),
+                Report::Checked(diagnostics) => {
+                    for d in &diagnostics.items {
+                        if self.seen.first(&session.map, d) {
+                            session.emit(d);
+                            self.failed |= d.is_error();
+                        }
+                    }
+                }
                 Report::Built(range) => {
                     let done: Option<Vec<&Outcome>> =
                         range.clone().map(|slot| outcomes.get(&slot)).collect();
@@ -677,16 +685,14 @@ impl Printing {
                         }
                         self.built += usize::from(outcome.built);
                     }
-                    // One report for every output of the target, because a
+                    // One report for every output of every target, because a
                     // mistake in `main.buri` is one mistake however many
                     // artifacts are built from it. By file name: each output
                     // reports against a map of its own.
-                    let mut seen = std::collections::HashSet::new();
                     for outcome in &done {
                         let map = outcome.map.as_deref().unwrap_or(&session.map);
                         for d in &outcome.reported.items {
-                            let file = map.get(d.span.file).name.as_str();
-                            if seen.insert((file, d.span.start, d.span.end, d.message.as_str())) {
+                            if self.seen.first(map, d) {
                                 session.emit_from(map, d);
                                 self.failed |= d.is_error();
                             }

@@ -45,3 +45,9 @@ run {
   exit: 1
   golden: "build_errors.txt"
 }
+
+run {
+  args: ["test", "//..."]
+  exit: 1
+  golden: "test_errors.txt"
+}

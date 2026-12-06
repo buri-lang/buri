@@ -230,6 +230,22 @@ fn first_time(text: &str) -> bool {
     printed.1.insert(text.to_string())
 }
 
+/// The diagnostics one command has printed, by file, span and code.
+///
+/// A mistake in a library that two programs share is one mistake, so the
+/// second program's report leaves it out.
+#[derive(Default)]
+pub struct Printed(std::collections::HashSet<(String, u32, u32, String)>);
+
+impl Printed {
+    /// Whether `d` is new to this command, which then counts it as printed.
+    pub fn first(&mut self, map: &SourceMap, d: &crate::diagnostics::Diagnostic) -> bool {
+        let file = map.get(d.span.file).name.clone();
+        let code = d.code.clone().unwrap_or_else(|| d.message.clone());
+        self.0.insert((file, d.span.start, d.span.end, code))
+    }
+}
+
 /// `open`, with the message a command would otherwise repeat.
 ///
 /// Not being in a repository is a problem with the invocation rather than with
