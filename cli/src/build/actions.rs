@@ -2343,8 +2343,8 @@ pub fn native_gap(target: Target, profile: Profile) -> Option<NativeGap> {
             // diagnostic anyway — the target in the headline, the machine that
             // could build it in the fix — and `commands/test.rs` reuses this
             // reason under a headline of its own.
-            reason: "this toolchain builds a native artifact for its own host only: the \
-                     runtime archive, the C library and the linker are all the host's"
+            reason: "a macOS output links against Apple's libSystem, so only a macOS host \
+                     of the same architecture builds one"
                 .to_string(),
             fix: format!("build this output on a {output} host, or {js}"),
             output,
@@ -3322,6 +3322,7 @@ fn objects_named(
     // known. On a host build `net`/`crypto` are the host's and the two halves
     // are the same keys.
     let (net, crypto) = runtime_features_for(back_target);
+    let cross = (!link::is_host_target(back_target)).then(|| variant_of(back_target));
     let mut gaps = backend::networking_gap(program);
     gaps.extend(backend::cryptography_gap(program));
     gaps.extend(backend::networking_gap_when(program, net));
@@ -3335,6 +3336,7 @@ fn objects_named(
                 keys,
                 program,
                 (net, crypto),
+                cross.as_deref(),
                 diagnostics,
             ));
         }
@@ -3346,6 +3348,7 @@ fn objects_named(
             gaps,
             program,
             (net, crypto),
+            cross.as_deref(),
             diagnostics,
         ));
     }
@@ -3447,18 +3450,66 @@ fn objects_named(
 ///
 /// The features are the target's own, not the baked ones, so a cross `net`
 /// program is named here rather than at the system linker.
+///
+/// `cross` is the variant of a target that is not this host's. Its runtime is
+/// one this host builds for it, so an operation that runtime leaves out is
+/// refused as the cross build's gap rather than the toolchain's.
 fn refuse_missing(
     backend_name: &str,
     missing: Vec<String>,
     program: &monomorphize::Program,
-    features: (bool, bool),
+    (net, crypto): (bool, bool),
+    cross: Option<&str>,
     diagnostics: &mut Diagnostics,
 ) -> Diagnostics {
+    let mut missing = missing;
+    if let Some(output) = cross {
+        missing.sort();
+        missing.dedup();
+        let (networking, rest) = backend::split_networking_when(&missing, net);
+        let (cryptography, rest) = backend::split_cryptography_when(&rest, crypto);
+        for (keys, code) in [
+            (networking, "cross-networking-unavailable"),
+            (cryptography, "cross-cryptography-unavailable"),
+        ] {
+            if !keys.is_empty() {
+                diagnostics.push(
+                    Diagnostic::templated(code, Span::NONE)
+                        .with_bind("output", output)
+                        .with_bind("host", host_name())
+                        .with_bind("operations", crate::diagnostics::names(&keys)),
+                );
+            }
+        }
+        missing = rest;
+    }
+    let features = if cross.is_some() {
+        (true, true)
+    } else {
+        (net, crypto)
+    };
     let refused = backend::refusals(&missing, program, features, &|keys| {
         backend::no_implementation(backend_name, keys)
     });
     diagnostics.extend(refused.items);
     std::mem::take(diagnostics)
+}
+
+/// `linux-x86_64`: a native target as an output's variant spells it.
+fn variant_of(target: Target) -> String {
+    match target.arch.or_else(crate::build::buildfile::host_arch) {
+        Some(arch) => format!("{}-{}", target.platform.machine(), arch.slug()),
+        None => target.platform.machine().to_string(),
+    }
+}
+
+/// This host's system, as a sentence names it.
+fn host_name() -> &'static str {
+    match crate::build::buildfile::host_platform() {
+        Some(crate::build::buildfile::Platform::Macos) => "macOS",
+        Some(crate::build::buildfile::Platform::Linux) => "Linux",
+        _ => "this host",
+    }
 }
 
 /// A native build: codegen per unit, then one full link. This is the half

@@ -362,7 +362,9 @@ fn foreign(
     output: &crate::build::buildfile::Output,
     diagnostics: &crate::diagnostics::Diagnostics,
 ) -> bool {
-    const HOST_REFUSALS: [&str; 3] = [
+    const HOST_REFUSALS: [&str; 5] = [
+        "cross-networking-unavailable",
+        "cross-cryptography-unavailable",
         "native-artifact-unavailable",
         "networking-unavailable",
         "cryptography-unavailable",

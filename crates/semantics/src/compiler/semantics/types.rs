@@ -2012,7 +2012,9 @@ impl<L> Subst<L> {
         match (a.kind(), b.kind()) {
             (TyKind::Error, _) | (_, TyKind::Error) => Ok(()),
             (TyKind::Var(x), _) => self.bind(tables, *x, &b),
-            (_, TyKind::Var(y)) => self.bind(tables, *y, &a),
+            // `bind` answers a refusal variable first; this side's variable is
+            // `b`, so the pair is turned back to the order it was asked in.
+            (_, TyKind::Var(y)) => self.bind(tables, *y, &a).map_err(|(v, t)| (t, v)),
             (TyKind::Con(x, xs), TyKind::Con(y, ys)) if x == y => {
                 for (p, q) in xs.iter().zip(ys.iter()) {
                     self.unify(tables, p, q)?;
