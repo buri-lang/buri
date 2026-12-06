@@ -5464,6 +5464,7 @@ fn spawning<C: Allocator + Clock + Stdout + Tasks>(ctx: C, here: Scope, left: In
         false => {
             let _ = tasks.spawn(ctx, here, fn(c2) => {
                 let _ = fanning(c2, 1, 0);
+                ()
             });
             1 + spawning(ctx, here, left - 1)
         },
@@ -5574,6 +5575,7 @@ fn spawning<C: Allocator + Clock + Stdout + Tasks>(ctx: C, here: Scope, to: Addr
         false => {
             let _ = tasks.spawn(ctx, here, fn(c2) => {
                 let _ = sending(c2, to, 3, 0);
+                ()
             });
             1 + spawning(ctx, here, to, left - 1)
         },

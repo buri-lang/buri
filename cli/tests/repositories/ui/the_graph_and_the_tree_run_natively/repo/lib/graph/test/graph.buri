@@ -19,6 +19,7 @@ from "//lib/graph" import { options };
 /// needs somewhere for the value to go.
 fn ignore(value: Int): () {
     let _ = value;
+    ()
 }
 
 test "a signal holds what it was given, and gives back what was written" {

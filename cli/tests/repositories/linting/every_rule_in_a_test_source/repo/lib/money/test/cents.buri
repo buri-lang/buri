@@ -50,6 +50,7 @@ fn announce<C: Allocator + Stdout>(ctx: C, label: Str): Result<(), IoError> {
 
 fn drop<C: Stdout>(ctx: C, line: Str): () {
     let _ = io.println(ctx, line).ignore();
+    ()
 }
 
 fn byHand<C: Stdout>(ctx: C, line: Str): () {
