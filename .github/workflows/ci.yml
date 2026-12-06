@@ -96,6 +96,104 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
+  # **Main's caches, saved when main moves to a tree that already passed.**
+  # Every job above skips then, so none of them saves; and a pull request's
+  # cache is its own, which no other pull request can read. So each job of a
+  # pull request uploads the runtime archives it used
+  # (.github/actions/runtime-archives), and this job saves those of the
+  # tree's passing CI, Memcheck and Races runs: one cache per architecture,
+  # holding what the tree uses. Then it deletes main's older ones. It runs
+  # on Linux for macOS too: the archives are files, and the cache's paths
+  # are the same relative to the checkout on both.
+  cache:
+    needs: tested
+    if: needs.tested.outputs.skip == 'true'
+    name: save the runtime archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: write
+    steps:
+      - name: The archives the tree's pull request runs used
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          set -euo pipefail
+          for workflow in ci.yml memcheck.yml races.yml; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=pull_request&status=success&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .id][0] // empty")
+            if [ -z "$run" ]; then
+              echo "::warning::no passing pull request run of $workflow for tree $TREE"
+              continue
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.name | startswith("buri-runtime-")) | .name' \
+              | while read -r name; do
+                  gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/kept/$name"
+                done
+          done
+          for arch in Linux-X64 Linux-ARM64 macOS-ARM64; do
+            mkdir -p "$RUNNER_TEMP/arch/$arch"
+            for kept in "$RUNNER_TEMP"/kept/buri-runtime-"$arch"-*/*; do
+              if [ -d "$kept" ]; then cp -R "$kept" "$RUNNER_TEMP/arch/$arch/"; fi
+            done
+            # Fresh for `cli/build.rs`'s week-long prune.
+            find "$RUNNER_TEMP/arch/$arch" -name used -exec touch {} +
+            echo "$arch: $(ls "$RUNNER_TEMP/arch/$arch" | wc -l) archive(s), $(du -sh "$RUNNER_TEMP/arch/$arch" | cut -f1)" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Stage Linux-X64
+        id: x64
+        env:
+          ARCH: Linux-X64
+        run: &stage |
+          set -euo pipefail
+          store="$HOME/.buri/toolchain-build/runtime"
+          rm -rf "$store"
+          mkdir -p "$(dirname "$store")"
+          cp -R "$RUNNER_TEMP/arch/$ARCH" "$store"
+          if [ -n "$(ls -A "$store")" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.x64.outputs.any
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.buri/toolchain-build/runtime
+          key: buri-runtime-Linux-X64-${{ github.sha }}
+      - name: Stage Linux-ARM64
+        id: arm64
+        env:
+          ARCH: Linux-ARM64
+        run: *stage
+      - if: steps.arm64.outputs.any
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.buri/toolchain-build/runtime
+          key: buri-runtime-Linux-ARM64-${{ github.sha }}
+      - name: Stage macOS-ARM64
+        id: macos
+        env:
+          ARCH: macOS-ARM64
+        run: *stage
+      - if: steps.macos.outputs.any
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.buri/toolchain-build/runtime
+          key: buri-runtime-macOS-ARM64-${{ github.sha }}
+      # One cache per architecture: main's older ones go once a newer one is
+      # saved.
+      - name: Delete main's older runtime archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for arch in Linux-X64 Linux-ARM64 macOS-ARM64; do
+            saved=$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "buri-runtime-$arch-$GITHUB_SHA" --json id --jq length)
+            if [ "$saved" = 0 ]; then continue; fi
+            gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "buri-runtime-$arch-" --limit 100 --json id,key \
+              --jq ".[] | select(.key != \"buri-runtime-$arch-$GITHUB_SHA\") | .id" \
+              | while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+          done
+
   # The whole suite, on every host this toolchain supports. Compiled programs are
   # executed with `bun`, and the constant-stack tail-call tests additionally run
   # under `node`, because JavaScriptCore has proper tail calls and V8 does not.
@@ -124,6 +222,7 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           # Two architectures must not share a key: the artifacts are the host's.
           shared-key: ${{ matrix.os }}-${{ matrix.arch }}
       - uses: ./.github/actions/test-tools
@@ -140,16 +239,14 @@ jobs:
           # x86_64 too, for the arm64 leg's cross tests. A second call, because
           # one naming the same target twice downloads it twice at once.
           rustup target add x86_64-unknown-linux-musl
-      # `cli/build.rs`'s own output, which `Swatinem/rust-cache` deliberately
-      # drops: it cleans the workspace's artifacts before saving, and `OUT_DIR`
-      # holds a fat-LTO release build of the runtime's dependency tree. A wrong
-      # key costs a rebuild and can never produce a stale archive, because the
-      # restored directory is an input to cargo's own fingerprints.
-      - uses: actions/cache@v6
+      # The runtime archives `cli/build.rs` keeps by stamp, each a fat-LTO
+      # build of `cli/runtime`: one cache per architecture, which the `cache`
+      # job saves when main moves (.github/actions/runtime-archives). A cache
+      # of each job's `target/*/build` held them before, 100-500 MB a copy and
+      # ten copies an architecture, over GitHub's 10 GB cap.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: target/debug/build
-          key: buildscript-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: buildscript-${{ matrix.os }}-${{ matrix.arch }}-
+          step: restore
       # **The suite, with its binaries overlapped**, because `cargo test` runs
       # them ONE AT A TIME and on a four-core runner that is the whole of this
       # job's wall clock. Measured on the arm64 leg of run 33981313436: the step
@@ -330,6 +427,9 @@ jobs:
             done
             du -sh "$build"
           done
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       # A failing test's scratch tree is its evidence (cli/tests/README.md). A
       # panicking test keeps its own; `BURI_KEEP` is not set, because it would
       # also keep every passing suite's and that is the 14 GB that filled a disk.
@@ -368,7 +468,11 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ${{ matrix.os }}-${{ matrix.arch }}-clippy
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - run: |
           set -euo pipefail
           sudo apt-get update
@@ -377,6 +481,9 @@ jobs:
       - run: cargo clippy --workspace --exclude buri-llvm --all-targets
       # Without its tests, `buri` builds as it ships: without `test-hooks`.
       - run: cargo clippy -p buri
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   # The validation gate: compile every corpus and measure nothing. `--profile
   # validate` is the point of the job — the root `Cargo.toml` declares it, and it
@@ -402,13 +509,20 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ${{ matrix.os }}-${{ matrix.arch }}-validate
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang musl-dev musl-tools
           rustup target add "$(uname -m)-unknown-linux-musl"
       - run: cargo bench -p buri --bench compiler --profile validate -- --validate --quick
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   # The compile goals, counted (design/PERFORMANCE.md §6.82): a cold dev
   # `buri build //...` of each generated workspace at its `ci` size, and what
@@ -433,14 +547,12 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-arm-goals
-      # The runtime archive `cli/build.rs` builds, which rust-cache drops (see
-      # the `test` job).
-      - uses: actions/cache@v6
+      # The runtime archives, as in the `test` job.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: target/release/build
-          key: goals-buildscript-${{ hashFiles('flake.lock', 'Cargo.lock', 'rust-toolchain.toml', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: goals-buildscript-
+          step: restore
       - run: nix develop .#perf -c cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci
       # The instruction-count gate's aarch64 half (design/PERFORMANCE.md §9):
       # the runtime benchmark's stencil build, counted twice. It reuses the
@@ -448,6 +560,9 @@ jobs:
       - if: always()
         run: nix develop .#perf -c cargo bench -p buri --bench instructions -- --runs=2
       - *prune
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       # This run's figures, at their lowest: the file to commit when a change
       # lowers one, or when the toolchain moved.
       - uses: actions/upload-artifact@v7
@@ -492,14 +607,12 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: llvm-conformance-${{ matrix.arch }}
-      # The runtime archive `cli/build.rs` builds, which rust-cache drops (see
-      # the `test` job).
-      - uses: actions/cache@v6
+      # The runtime archives, as in the `test` job.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: target/debug/build
-          key: llvm-conformance-buildscript-${{ matrix.arch }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'rust-toolchain.toml', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: llvm-conformance-buildscript-${{ matrix.arch }}-
+          step: restore
       # The `.proto` generator runs under a JavaScript runtime.
       - uses: oven-sh/setup-bun@v2
         with:
@@ -508,6 +621,9 @@ jobs:
       # would ask musl for fortify's `__*_chk`.
       - run: nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm --test native -- conformance::the_native_set_passes
       - *prune
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   # The release backend, x86-64 only and ADVISORY: LLVM 21 is not in Ubuntu 24.04,
   # so this job depends on apt.llvm.org, and a red X caused by a 404 teaches
@@ -528,7 +644,11 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-x86_64-release
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -581,6 +701,9 @@ jobs:
           touch target/units.printed
           cargo test -p buri -p buri-llvm --features buri/backend-llvm --doc
           exit "$status"
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       - if: failure()
         name: The units' logs, when the suite was stopped
         run: test -e target/units.printed || tail -n +1 -- target/units/*.log
@@ -605,7 +728,11 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-arm-release
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - run: |
           set -euo pipefail
           sudo apt-get update
@@ -625,6 +752,9 @@ jobs:
           cargo test --release -p buri --test build -- \
             repositories::language_server_speed repositories::monorepo_test_budget \
             --nocapture --test-threads=1
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   # The instruction-count gate (design/PERFORMANCE.md §9): fixed workloads,
   # counted by cachegrind, against `cli/benches/instructions/baseline.txt`.
@@ -646,18 +776,19 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-x86_64-instructions
-      # The runtime archive `cli/build.rs` builds, which rust-cache drops (see
-      # the `test` job).
-      - uses: actions/cache@v6
+      # The runtime archives, as in the `test` job.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: target/release/build
-          key: instructions-buildscript-${{ hashFiles('flake.lock', 'Cargo.lock', 'rust-toolchain.toml', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: instructions-buildscript-
+          step: restore
       # Twice each, so a count that stops being repeatable fails here rather
       # than passing or failing by chance later.
       - run: nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2
       - *prune
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       # What this run measured, as a baseline file: commit it to re-bless,
       # after a failure or after a pass that says some counts improved.
       - if: always()
@@ -704,20 +835,15 @@ jobs:
           determinate: false
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: coverage-${{ matrix.platform }}
           workspaces: |
             . -> target/coverage
             . -> target/coverage-buri
-      # The runtime archive `cli/build.rs` builds, which rust-cache drops (see
-      # the `test` job).
-      - uses: actions/cache@v6
+      # The runtime archives, as in the `test` job.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: |
-            target/coverage/debug/build
-            target/coverage-buri/debug/build
-            target/coverage-buri/release/build
-          key: coverage-buildscript-${{ matrix.platform }}-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.lock', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: coverage-buildscript-${{ matrix.platform }}-
+          step: restore
       # On arm64 the shell's clang wrapper adds `-target-cpu armv8-a` to every
       # compile, which an x86_64 target refuses, so `cli/build.rs` would write
       # empty x86_64 stencils. The runner's own clang, as the `test` job's,
@@ -733,6 +859,9 @@ jobs:
           path: target/coverage/build
           retention-days: 7
       - *prune
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   coverage-build-macos:
     needs: tested
@@ -868,6 +997,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p buri --no-default-features
 
   # The formal development: the build must succeed, the audit must record no
@@ -931,12 +1062,20 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - run: npm install -g tree-sitter-cli
       - run: cargo build -p buri --example parse_verdicts
       - run: ./check.sh
         working-directory: editors/tree-sitter-buri
       - run: ./check.sh
         working-directory: editors/tree-sitter-buri-build
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   # Packaging: the flake evaluates and the from-source toolchain builds. The
   # derivation carries its own runtime-archive assertion in `postBuild`, because
@@ -1037,6 +1176,11 @@ jobs:
         run: nix copy --to "file://$PWD/proto-runner?compression=zstd" ./runner
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - run: |
           set -euo pipefail
           sudo apt-get update
@@ -1051,6 +1195,9 @@ jobs:
       - run: cargo test -p buri --test vectors -- proto::the_conformance_runner_passes --nocapture
         env:
           CONFORMANCE_TEST_RUNNER: ${{ github.workspace }}/runner/bin/conformance_test_runner
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
 
   # The standard library's MC/DC from the conformance corpus on JavaScript,
   # JavaScript --release, the stencil backend and LLVM --release, which must
@@ -1069,7 +1216,11 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: ubuntu-2404-x86_64-stdlib-coverage
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: restore
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -1102,6 +1253,9 @@ jobs:
           esac
           echo "LLVM_SYS_211_PREFIX=$(llvm-config-21 --prefix)" >> "$GITHUB_ENV"
       - run: cargo run -p buri-stdlib-coverage
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       # What this run measured. The next landing raises the baseline from it,
       # as the compiler coverage job's `coverage-baseline`.
       - if: always()

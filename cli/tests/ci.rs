@@ -1146,10 +1146,12 @@ fn a_valgrind_error_fails_its_job() {
 /// so in `ci.yml`, `memcheck.yml` and `races.yml` every job waits for
 /// `tested` and is skipped when it found that tree's passing run. A job that
 /// waits for another is skipped with it. A new job without either would run
-/// the whole check again on every landing.
+/// the whole check again on every landing. The one job that runs only for
+/// such a tree, ci.yml's `cache`, checks nothing: it saves main's caches.
 #[test]
 fn every_job_is_skipped_for_a_tree_that_already_passed() {
     let guard = "    needs: tested\n    if: needs.tested.outputs.skip != 'true'\n";
+    let only_then = "    needs: tested\n    if: needs.tested.outputs.skip == 'true'\n";
     for file in ["ci.yml", "memcheck.yml", "races.yml"] {
         let text =
             std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
@@ -1170,8 +1172,9 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
             let waits = body
                 .lines()
                 .any(|l| l.starts_with("    needs: ") && !l.contains("tested"));
+            let saves_only = file == "ci.yml" && name == "cache" && body.contains(only_then);
             assert!(
-                body.contains(guard) || waits,
+                body.contains(guard) || waits || saves_only,
                 "{file}'s `{name}` job runs on every push to main even when its tree already \
                  passed. Add, under its key:\n{guard}"
             );
@@ -1511,37 +1514,72 @@ fn every_job_testing_buri_outside_nix_builds_a_native_backend() {
     );
 }
 
-/// **Every job that caches a build directory prunes it first.**
+/// **The runtime archives are cached once per architecture, not once per job.**
 ///
-/// Unpruned, those caches kept every variant ever built and every workspace
-/// unit the next checkout recompiles anyway, and together they filled
-/// GitHub's 10 GB cap, so each save evicted another job's cache. The step
-/// is written once, in the `test` job, and the other jobs name its anchor.
+/// Each job used to cache its own `target/*/build` for the fat-LTO runtime
+/// archive in it: 100-500 MB a copy, about ten copies an architecture, which
+/// filled GitHub's 10 GB cap. `cli/build.rs` keeps each archive by stamp in
+/// `~/.buri/toolchain-build/runtime`, so every job that builds `buri`
+/// restores that one cache before its first build and uploads what it used
+/// after its last, and ci.yml's `cache` job saves those, one key an
+/// architecture, when main moves.
 #[test]
-fn every_cached_build_directory_is_pruned() {
-    let text = workflow();
-    let mut caching = 0;
-    for (name, body) in jobs(&text) {
-        let caches_build = body.contains("uses: actions/cache@")
-            && body.lines().any(|line| {
-                let line = line.trim().trim_start_matches("path:").trim();
-                line.starts_with("target/") && line.ends_with("/build")
+fn the_runtime_archives_are_cached_once_per_architecture() {
+    let mut keeping = 0;
+    for file in ["ci.yml", "memcheck.yml", "races.yml"] {
+        let text =
+            std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();
+        for (name, body) in jobs(&text) {
+            assert!(
+                !body.lines().any(|line| {
+                    // Cargo's own build directories, not an artifact like
+                    // `target/coverage/build`.
+                    let line = line.trim().trim_start_matches("path:").trim();
+                    line.starts_with("target/")
+                        && ["/*/build", "/debug/build", "/release/build"]
+                            .iter()
+                            .any(|end| line.ends_with(end))
+                }),
+                "{file}'s `{name}` job caches a `build/` directory of its own; restore \
+                 .github/actions/runtime-archives instead"
+            );
+            let builds = body.lines().map(code).any(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                words.windows(2).any(|w| {
+                    w[0] == "cargo" && ["test", "build", "bench", "clippy", "run"].contains(&w[1])
+                }) && !line.contains("--no-default-features")
+                    && !line.contains("buri-compiler-coverage -- --shard")
+                    && !line.contains("buri-compiler-coverage -- --merge")
             });
-        if !caches_build {
-            continue;
+            let restore = body.find("step: restore");
+            let keep = body.find("step: keep");
+            if !builds {
+                continue;
+            }
+            keeping += 1;
+            assert!(
+                restore.is_some_and(|r| keep.is_some_and(|k| r < k)),
+                "{file}'s `{name}` job builds without restoring the runtime archives before its \
+                 first build and keeping them after its last:\n  - uses: \
+                 ./.github/actions/runtime-archives\n    with:\n      step: restore"
+            );
         }
-        caching += 1;
-        assert!(
-            body.contains("- &prune") || body.contains("- *prune"),
-            "the `{name}` job caches a `build/` directory and never prunes it. Add `- *prune` as \
-             its last step, after everything that builds."
-        );
     }
     assert!(
-        caching >= 5,
-        "only {caching} job(s) were found caching a `build/` directory, and there were five \
-         when this was written; the reading above has stopped seeing them"
+        keeping >= 14,
+        "only {keeping} job(s) were found building `buri`, and there were fourteen when this was \
+         written; the reading above has stopped seeing them"
     );
+    let text = workflow();
+    let cache = jobs(&text)
+        .remove("cache")
+        .unwrap_or_else(|| panic!("ci.yml has no `cache` job"));
+    for arch in ["Linux-X64", "Linux-ARM64", "macOS-ARM64"] {
+        assert!(
+            cache.contains(&format!("key: buri-runtime-{arch}-${{{{ github.sha }}}}")),
+            "ci.yml's `cache` job doesn't save the {arch} runtime archives"
+        );
+    }
 }
 
 /// **The coverage jobs download the local test runner; they never build it.**

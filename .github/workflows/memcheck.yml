@@ -107,14 +107,12 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: memcheck-${{ matrix.arch }}
-      # The runtime archive `cli/build.rs` builds, which rust-cache drops (see
-      # ci.yml's `test` job).
-      - uses: actions/cache@v6
+      # The runtime archives, as in ci.yml's `test` job.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: target/debug/build
-          key: memcheck-buildscript-${{ matrix.arch }}-${{ hashFiles('flake.lock', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: memcheck-buildscript-${{ matrix.arch }}-
+          step: restore
       # `NIX_HARDENING_ENABLE=` everywhere: the C probes some rows link beside a
       # program are compiled by the shell's clang, whose fortify asks musl for
       # `__*_chk`, and a step that changed it would rebuild the runtime.
@@ -141,6 +139,9 @@ jobs:
           mapfile -t tests < <(cat target/memcheck-tests/*)
           tar -I 'zstd -T0' -cf memcheck-tests.tar.zst target/memcheck-tests target/debug/buri target/debug/examples/valgrind "${tests[@]}"
           ls -l memcheck-tests.tar.zst
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       - uses: actions/upload-artifact@v7
         with:
           name: tests-memcheck-${{ matrix.arch }}

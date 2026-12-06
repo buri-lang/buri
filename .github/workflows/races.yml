@@ -108,14 +108,12 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: memcheck-x86_64
-      # The runtime archive `cli/build.rs` builds, which rust-cache drops (see
-      # ci.yml's `test` job).
-      - uses: actions/cache@v6
+      # The runtime archives, as in ci.yml's `test` job.
+      - uses: ./.github/actions/runtime-archives
         with:
-          path: target/debug/build
-          key: memcheck-buildscript-x86_64-${{ hashFiles('flake.lock', 'cli/build.rs', 'cli/runtime/**', 'crates/hash/src/build/sha256.rs', 'crates/stencil/build.rs', 'crates/stencil/src/compiler/backend/stencil/*.rs') }}
-          restore-keys: memcheck-buildscript-x86_64-
+          step: restore
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -124,6 +122,9 @@ jobs:
         run: |
           nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm,valgrind --test native --no-run
           nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo build -p buri --features backend-llvm,valgrind --example valgrind
+      - uses: ./.github/actions/runtime-archives
+        with:
+          step: keep
       # Four at a time: a program under helgrind holds gigabytes.
       - name: Programs that run on more than one thread
         if: matrix.shard != 'runtime'

@@ -1,0 +1,55 @@
+name: Runtime archives
+description: >
+  The runtime archives `cli/build.rs` keeps by stamp in
+  ~/.buri/toolchain-build/runtime, one fat-LTO build of `cli/runtime` per
+  variant. `restore`, before the first build, brings back the ones this
+  architecture's last landing used. `keep`, after the last build, uploads the
+  ones this job used or built, in a pull request only. The `cache` job of
+  ci.yml saves them when main moves to that pull request's tree.
+
+inputs:
+  step:
+    description: "`restore` before the first cargo build, `keep` after the last."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The stamp hashes every input of the nested build, the toolchain and the
+    # environment included, so an archive restored here is either the one this
+    # build would make or a miss (cli/build.rs, `SharedArchive`). Restore only:
+    # a pull request's own cache no other pull request can read.
+    - if: inputs.step == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.buri/toolchain-build/runtime
+        key: buri-runtime-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: buri-runtime-${{ runner.os }}-${{ runner.arch }}-
+    - if: inputs.step == 'restore'
+      shell: bash
+      run: touch "$RUNNER_TEMP/buri-runtime.since"
+    # An archive is used when `cli/build.rs` read or wrote it, which writes its
+    # `used`. Only those go, so the cache holds what the tree uses and no more.
+    - if: inputs.step == 'keep' && github.event_name == 'pull_request'
+      id: kept
+      shell: bash
+      run: |
+        set -euo pipefail
+        store="$HOME/.buri/toolchain-build/runtime"
+        kept="$RUNNER_TEMP/buri-runtime-kept"
+        mkdir -p "$kept"
+        if [ -d "$store" ]; then
+          find "$store" -mindepth 2 -maxdepth 2 -name used -newer "$RUNNER_TEMP/buri-runtime.since" \
+            | while read -r used; do cp -R "$(dirname "$used")" "$kept/"; done
+        fi
+        ls "$kept"
+        if [ -n "$(ls -A "$kept")" ]; then
+          echo "name=buri-runtime-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_JOB-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')" >> "$GITHUB_OUTPUT"
+        fi
+    - if: steps.kept.outputs.name
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.kept.outputs.name }}
+        path: ${{ runner.temp }}/buri-runtime-kept
+        retention-days: 1
+        if-no-files-found: error
