@@ -17,7 +17,9 @@ warning: nothing constructs or matches `Shade.Dark` [unused-variant]
     - A derive keeps no variant alive.
 
     Enums on a surface (lib.buri, or testing/lib.buri for a fixture) are never
-    reported, since an unseen consumer may build any case.
+    reported, since an unseen consumer may build any case. Neither is an enum
+    that a surfaced function's signature or a surfaced type's exported field
+    carries, such as the Step in an exported apply(s: Step).
 
 error: there is nothing named `nowhere` in scope [unknown-name]
   --> lib/shade/shades.buri:16:5

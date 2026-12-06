@@ -1,0 +1,34 @@
+error: a match arm is `pattern => expression` [missing-arrow]
+ --> lib/recovery_insert_stray_brace_steps_47fa06/lib.buri:9:15
+  |
+9 |         .extra Increment => n + 1,
+  |               ^
+  |
+  = fix: write `=>` here
+error: this `match` is missing its closing `}` [unclosed-delimiter]
+ --> lib/recovery_insert_stray_brace_steps_47fa06/lib.buri:9:26
+  |
+9 |         .extra Increment => n + 1,
+  |                          ^^
+  |
+ --> lib/recovery_insert_stray_brace_steps_47fa06/lib.buri:8:15
+  |
+8 |     match (s) {
+  |               ^ opened here
+  |
+  = fix: write `}` here
+error: `Step` has no variant `extra` [unknown-variant]
+ --> lib/recovery_insert_stray_brace_steps_47fa06/lib.buri:9:9
+  |
+9 |         .extra Increment => n + 1,
+  |         ^^^^^^
+  |
+  = its variants are `Increment`, `Decrement` and `Reset`
+  = fix: name a variant the enum declares
+error: there is nothing named `Increment` in scope [unknown-name]
+ --> lib/recovery_insert_stray_brace_steps_47fa06/lib.buri:9:16
+  |
+9 |         .extra Increment => n + 1,
+  |                ^^^^^^^^^
+  |
+  = fix: declare `Increment`, or import it — a name is in scope only from this module's own declarations and its imports

@@ -1,0 +1,9 @@
+error: expected a pattern, found `=>` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_steps_0ded89/lib.buri:10:9
+   |
+10 |         => _ n,
+   |         ^^
+   |
+   = expected: a pattern
+   = actual: `=>`
+   = fix: write a pattern: a binding, a literal, `.Variant`, or `_`

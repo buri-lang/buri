@@ -1,0 +1,9 @@
+error: expected an expression, found `+` [unexpected-token]
+ --> lib/recovery_swap_adjacent_brace_steps_1e79be/lib.buri:9:23
+  |
+9 |         .Increment => + n 1,
+  |                       ^
+  |
+  = expected: an expression
+  = actual: `+`
+  = fix: write a value here

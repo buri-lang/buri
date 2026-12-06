@@ -1,0 +1,14 @@
+error: a match arm ends with `,` [missing-comma]
+ --> lib/recovery_swap_adjacent_brace_steps_91370f/lib.buri:9:24
+  |
+9 |         .Increment => n 1 +,
+  |                        ^
+  |
+  = fix: write `,` here
+error: a match arm is `pattern => expression` [missing-arrow]
+ --> lib/recovery_swap_adjacent_brace_steps_91370f/lib.buri:9:26
+  |
+9 |         .Increment => n 1 +,
+  |                          ^
+  |
+  = fix: write `=>` here

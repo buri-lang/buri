@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
-  --> lib/recovery_insert_stray_brace_cents_558e0b/lib.buri:17:5
-   |
-17 |     ? Closed,
-   |     ^
-   |
-   = fix: delete it

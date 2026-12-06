@@ -1,0 +1,10 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "an enum `lib.buri` never names, carried by the signature of a function it does, and one carried by an exported field of a struct it does: a consumer can hand in any case, so no variant of either is reported"
+
+run {
+  args: ["lint", "//..."]
+  exit: 0
+  golden: "clean.txt"
+}

@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> lib/recovery_insert_stray_paren_steps_838e32/lib.buri:7:20
+  |
+7 | export fn apply(s: @ Step, n: I64): I64 {
+  |                    ^
+  |
+  = fix: delete it

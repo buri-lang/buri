@@ -1,0 +1,20 @@
+error: this struct literal is missing its closing `}` [unclosed-delimiter]
+  --> lib/recovery_swap_adjacent_brace_steps_b83ac6/lib.buri:28:16
+   |
+28 |     Plan { pace. :Slow }
+   |                ^
+   |
+  --> lib/recovery_swap_adjacent_brace_steps_b83ac6/lib.buri:28:10
+   |
+28 |     Plan { pace. :Slow }
+   |          ^ opened here
+   |
+   = fix: write `}` here
+error: there is nothing named `pace` in scope [unknown-name]
+  --> lib/recovery_swap_adjacent_brace_steps_b83ac6/lib.buri:28:12
+   |
+28 |     Plan { pace. :Slow }
+   |            ^^^^
+   |
+   = did you mean `Pace`?
+   = fix: if you meant `Pace`, use that; if not, a name is in scope only from this module's own declarations and its imports

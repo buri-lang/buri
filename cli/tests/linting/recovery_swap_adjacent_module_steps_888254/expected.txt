@@ -1,0 +1,9 @@
+error: expected an identifier, found `export` [unexpected-token]
+ --> lib/recovery_swap_adjacent_module_steps_888254/lib.buri:7:4
+  |
+7 | fn export apply(s: Step, n: I64): I64 {
+  |    ^^^^^^
+  |
+  = expected: an identifier
+  = actual: `export`
+  = fix: write `export` before `fn`

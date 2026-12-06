@@ -1,7 +1,7 @@
 # Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
 # but not a Buri file: only repo/ below is a Buri repository.
 
-doc: "an exported enum the module next door only matches on, through a field of a struct it imports, is reached and its import by name is used, and each is reported the moment that module stops matching"
+doc: "an exported enum the module next door only matches on, through a field of a struct it imports, is reached and its import by name is used; the moment that module stops matching, the field and the import are reported but no variant is, because the surface's `size` takes any `Drawing` a consumer builds"
 
 run {
   args: ["lint", "//demo"]

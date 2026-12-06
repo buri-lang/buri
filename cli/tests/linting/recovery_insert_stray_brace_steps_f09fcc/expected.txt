@@ -1,0 +1,7 @@
+error: an enum variant ends with `,` [missing-comma]
+  --> lib/recovery_insert_stray_brace_steps_f09fcc/lib.buri:20:10
+   |
+20 |     extra Fast,
+   |          ^
+   |
+   = fix: write `,` here

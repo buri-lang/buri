@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+ --> lib/recovery_insert_stray_module_steps_de6b39/lib.buri:5:1
+  |
+5 | ? }
+  | ^
+  |
+  = fix: delete it

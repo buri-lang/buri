@@ -15,4 +15,6 @@ Every reader has to work out what could put a value in an unreachable case.
 - A `derive` keeps no variant alive.
 
 Enums on a surface (`lib.buri`, or `testing/lib.buri` for a fixture) are never
-reported, since an unseen consumer may build any case.
+reported, since an unseen consumer may build any case. Neither is an enum that a
+surfaced function's signature or a surfaced type's exported field carries, such
+as the `Step` in an exported `apply(s: Step)`.

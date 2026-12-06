@@ -1,0 +1,9 @@
+error: expected a pattern, found `+` [unexpected-token]
+ --> lib/recovery_insert_stray_brace_steps_cc7e34/lib.buri:9:27
+  |
+9 |         .Increment => n , + 1,
+  |                           ^
+  |
+  = expected: a pattern
+  = actual: `+`
+  = fix: write a pattern: a binding, a literal, `.Variant`, or `_`

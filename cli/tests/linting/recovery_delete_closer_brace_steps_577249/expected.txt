@@ -1,0 +1,12 @@
+error: this `match` scrutinee is missing its closing `)` [unclosed-delimiter]
+ --> lib/recovery_delete_closer_brace_steps_577249/lib.buri:8:13
+  |
+8 |     match (s {
+  |             ^
+  |
+ --> lib/recovery_delete_closer_brace_steps_577249/lib.buri:8:11
+  |
+8 |     match (s {
+  |           ^ opened here
+  |
+  = fix: write `)` here

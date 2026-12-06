@@ -1,0 +1,27 @@
+error: a match arm is `pattern => expression` [missing-arrow]
+ --> lib/recovery_swap_adjacent_brace_steps_954ad9/lib.buri:9:19
+  |
+9 |         .Increment n => + 1,
+  |                   ^
+  |
+  = fix: write `=>` here
+error: this `match` is missing its closing `}` [unclosed-delimiter]
+ --> lib/recovery_swap_adjacent_brace_steps_954ad9/lib.buri:9:22
+  |
+9 |         .Increment n => + 1,
+  |                      ^^
+  |
+ --> lib/recovery_swap_adjacent_brace_steps_954ad9/lib.buri:8:15
+  |
+8 |     match (s) {
+  |               ^ opened here
+  |
+  = fix: write `}` here
+error: this `match` does not cover `.Decrement` [match-not-exhaustive]
+ --> lib/recovery_swap_adjacent_brace_steps_954ad9/lib.buri:8:5
+  |
+8 |     match (s) {
+  |     ^^^^^^^^^^^ not covered
+  |
+  = every `match` must cover its scrutinee's type
+  = fix: add an arm for `.Decrement`, or a `_` arm for everything left

@@ -1,0 +1,25 @@
+error: expected `{`, found `,` [unexpected-token]
+ --> lib/recovery_insert_stray_module_steps_6ea445/lib.buri:1:11
+  |
+1 | enum Step , {
+  |           ^
+  |
+  = expected: `{`
+  = actual: `,`
+  = fix: write `{` here
+error: there is no type `Step` [unknown-type]
+ --> lib/recovery_insert_stray_module_steps_6ea445/lib.buri:7:20
+  |
+7 | export fn apply(s: Step, n: I64): I64 {
+  |                    ^^^^
+  |
+  = did you mean `Str`?
+  = fix: if you meant `Str`, use that; if not, a name is in scope only from this module's own declarations and its imports
+error: there is no type `Step` [unknown-type]
+  --> lib/recovery_insert_stray_module_steps_6ea445/lib.buri:14:17
+   |
+14 | export fn up(): Step {
+   |                 ^^^^
+   |
+   = did you mean `Str`?
+   = fix: if you meant `Str`, use that; if not, a name is in scope only from this module's own declarations and its imports

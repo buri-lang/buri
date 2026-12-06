@@ -1,7 +1,7 @@
 warning: nothing constructs or matches `Step.Decrement` [unused-variant]
-  --> lib/money/steps.buri:13:5
+  --> lib/money/steps.buri:14:5
    |
-13 |     Decrement,
+14 |     Decrement,
    |     ^^^^^^^^^
    |
    = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
@@ -17,12 +17,14 @@ warning: nothing constructs or matches `Step.Decrement` [unused-variant]
      - A derive keeps no variant alive.
 
      Enums on a surface (lib.buri, or testing/lib.buri for a fixture) are never
-     reported, since an unseen consumer may build any case.
+     reported, since an unseen consumer may build any case. Neither is an enum
+     that a surfaced function's signature or a surfaced type's exported field
+     carries, such as the Step in an exported apply(s: Step).
 
 warning: nothing constructs or matches `Step.Reset` [unused-variant]
-  --> lib/money/steps.buri:14:5
+  --> lib/money/steps.buri:15:5
    |
-14 |     Reset,
+15 |     Reset,
    |     ^^^^^
    |
    = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it

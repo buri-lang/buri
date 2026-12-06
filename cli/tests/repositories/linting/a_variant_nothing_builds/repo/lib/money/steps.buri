@@ -6,7 +6,8 @@
 // `Decrement` and `Reset` are neither built nor named. The `_` arm meets them
 // and says nothing about them: a wildcard is what a reader writes when they do
 // not care which case it is, which is the opposite of evidence that a case
-// occurs.
+// occurs. No exported signature carries `Step`, so nothing outside this file
+// can hand one in.
 
 enum Step {
     Increment,
@@ -14,13 +15,13 @@ enum Step {
     Reset,
 }
 
-export fn apply(s: Step, n: I64): I64 {
+fn step(s: Step, n: I64): I64 {
     match (s) {
         .Increment => n + 1,
         _ => n,
     }
 }
 
-export fn up(): Step {
-    .Increment
+export fn apply(n: I64): I64 {
+    step(.Increment, n)
 }

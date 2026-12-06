@@ -1,0 +1,12 @@
+error: this function body is missing its closing `}` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_module_steps_893764/lib.buri:15:15
+   |
+15 |     .Increment
+   |               ^
+   |
+  --> lib/recovery_delete_closer_module_steps_893764/lib.buri:14:22
+   |
+14 | export fn up(): Step {
+   |                      ^ opened here
+   |
+   = fix: write `}` here

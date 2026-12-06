@@ -1,0 +1,34 @@
+error: expected a declaration, found `apply` [unexpected-token]
+  --> lib/recovery_swap_adjacent_module_steps_f17f4f/lib.buri:25:8
+   |
+25 | export apply fn(n: I64): I64 {
+   |        ^^^^^
+   |
+   = expected: a declaration
+   = actual: `apply`
+   = fix: start it with one of `from` `export` `fn` `struct` `enum` `type` `let` `trait` `effect` `impl` `derive` `context` `test` — a module is a list of declarations, with no statements between them
+error: expected an identifier, found `(` [unexpected-token]
+  --> lib/recovery_swap_adjacent_module_steps_f17f4f/lib.buri:25:16
+   |
+25 | export apply fn(n: I64): I64 {
+   |                ^
+   |
+   = expected: an identifier
+   = actual: `(`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+warning: nothing constructs or matches `Step.Decrement` [unused-variant]
+  --> lib/recovery_swap_adjacent_module_steps_f17f4f/lib.buri:14:5
+   |
+14 |     Decrement,
+   |     ^^^^^^^^^
+   |
+   = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
+   = fix: delete the variant, or construct it
+warning: nothing constructs or matches `Step.Reset` [unused-variant]
+  --> lib/recovery_swap_adjacent_module_steps_f17f4f/lib.buri:15:5
+   |
+15 |     Reset,
+   |     ^^^^^
+   |
+   = a variant nothing builds is a case the value can never be in, and every `match` on the enum still carries an arm for it
+   = fix: delete the variant, or construct it

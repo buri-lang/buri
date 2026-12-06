@@ -2841,6 +2841,10 @@ fn check_unused_declarations(
         }
     };
 
+    let carried = carried_by_surface(analysis, &mine, |module, name| {
+        surface_in_doubt || published(module, name)
+    });
+
     for (id, con) in tables.tycons.entries() {
         if !reportable.contains(&con.module) {
             continue;
@@ -2854,6 +2858,9 @@ fn check_unused_declarations(
         // about it, and neither does it ask about the exported fields and the
         // variants underneath, which are the shape a consumer reaches through.
         let exempt = con.exported && (surface_in_doubt || published(con.module, con.name.as_str()));
+        // A type the surface only carries is one a consumer can hand in with
+        // any case of it, so its variants are as public as the surface's own.
+        let any_case = exempt || carried.contains(&id);
         if !census.built.contains(&id) && !names.written.contains(con.name.as_str()) {
             if !exempt {
                 diagnostics.push(
@@ -2888,7 +2895,7 @@ fn check_unused_declarations(
                     );
                 }
             }
-            TyDef::Enum { variants } if !exempt => {
+            TyDef::Enum { variants } if !any_case => {
                 for (i, v) in variants.entries() {
                     if census.variants.contains(&(id, i)) || names.doubted.contains(v.name.as_str())
                     {
@@ -2902,6 +2909,77 @@ fn check_unused_declarations(
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// The package's types a consumer can reach: the ones the surface names, and
+/// every type their exported fields, their variants and the signatures of the
+/// surface's functions and of its types' exported methods carry. A consumer
+/// can hand an exported `apply(s: Step)` any case of `Step`, so its variants
+/// are as public as the function.
+fn carried_by_surface(
+    analysis: &Part<'_>,
+    mine: &BTreeSet<ModuleId>,
+    published: impl Fn(ModuleId, &str) -> bool,
+) -> BTreeSet<crate::compiler::semantics::types::TyConId> {
+    use crate::compiler::semantics::intern::{Ty, TyKindIn};
+    use crate::compiler::semantics::types::TyDef;
+    let tables = &analysis.checked.tables;
+    let mut carried = BTreeSet::new();
+    let mut pending: Vec<Ty> = Vec::new();
+    for (id, con) in tables.tycons.entries() {
+        if mine.contains(&con.module) && con.exported && published(con.module, con.name.as_str()) {
+            pending.push(Ty::con(id, []));
+        }
+    }
+    let mut signed: BTreeSet<FnId> = BTreeSet::new();
+    loop {
+        while let Some(ty) = pending.pop() {
+            match ty.kind() {
+                TyKindIn::Con(id, args) => {
+                    pending.extend(args.iter().copied());
+                    if !carried.insert(*id) {
+                        continue;
+                    }
+                    match &tables.tycons.get(*id).def {
+                        TyDef::Struct { fields, .. } => {
+                            pending.extend(fields.iter().filter(|f| f.exported).map(|f| f.ty));
+                        }
+                        TyDef::Enum { variants } => {
+                            for (_, v) in variants.entries() {
+                                pending.extend(v.fields.iter().map(|f| f.ty));
+                            }
+                        }
+                        TyDef::Prim(_) => {}
+                    }
+                }
+                TyKindIn::Array(elem) => pending.push(*elem),
+                TyKindIn::Tuple(elems) => pending.extend(elems.iter().copied()),
+                TyKindIn::Fn(params, ret) => {
+                    pending.extend(params.iter().copied());
+                    pending.push(*ret);
+                }
+                _ => {}
+            }
+        }
+        let before = signed.len();
+        for (fid, f) in tables.fns.entries() {
+            if !mine.contains(&f.module) || !f.exported || signed.contains(&fid) {
+                continue;
+            }
+            let reached = match f.self_ty {
+                Some(owner) => carried.contains(&owner),
+                None => published(f.module, f.name.as_str()),
+            };
+            if reached {
+                signed.insert(fid);
+                pending.extend(f.params.iter().map(|p| p.ty));
+                pending.push(f.ret);
+            }
+        }
+        if signed.len() == before {
+            return carried;
         }
     }
 }
