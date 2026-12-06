@@ -4190,7 +4190,10 @@ fn died_after(stdout: &str, from: usize, count: usize) -> Option<usize> {
 /// there is not, named by the signal that did it. `ExitStatus::code` is `None` for a process a signal killed, and
 /// printing `-1` for it said the one thing that was certainly untrue.
 fn how_it_ended(status: &std::process::ExitStatus, stderr: &str) -> String {
+    // An abort's line is `abort: ` and its reason. The reason is what a test
+    // that failed some other way reports, and what a JavaScript run reports.
     let text = stderr.trim();
+    let text = text.strip_prefix("abort: ").unwrap_or(text);
     if !text.is_empty() {
         return text.to_string();
     }

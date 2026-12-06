@@ -1018,7 +1018,7 @@ number in §8.2 true of the program a user actually runs.
 ### 8.2 What a program does when it runs out
 
 The program aborts as SPEC §6.9 asks: it flushes what it printed, writes
-`Maximum call stack size exceeded.` (bun's words) to stderr and exits 1. The
+`abort: stack exhausted` to stderr and exits 70, as every abort does. The
 fault handler is `cli/runtime/overflow.rs`. It runs on a per-thread alternate
 stack and tells a stack's end from any other fault, which still kills the
 process.

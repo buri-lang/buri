@@ -259,7 +259,8 @@ fn no_recorded_diagnostic_names_an_unsolved_type() {
 
 /// A crash cannot be observed from inside a test — there is no catch — so the
 /// things that are specified to crash get their own corpus. Each file is a
-/// program that must compile, run, exit non-zero, and say why.
+/// program that must compile, run, exit with the abort status, 70, and say
+/// why on a first line that starts `abort: `.
 #[test]
 fn crashing_programs_crash() {
     let dir = tests_dir().join("crash");
@@ -286,8 +287,17 @@ fn crashing_programs_crash() {
     let mut failures = Vec::new();
     for (name, expect, out_dir) in &cases {
         let run = scratch.exec_js_in(out_dir, &format!("cmd/{name}"));
-        if run.code == 0 {
-            failures.push(format!("{name}: exited 0, but should have crashed"));
+        if run.code != 70 {
+            failures.push(format!(
+                "{name}: exited {}, but an abort exits 70:\n{}",
+                run.code,
+                indent(&run.stderr)
+            ));
+        } else if !run.stderr.starts_with("abort: ") {
+            failures.push(format!(
+                "{name}: an abort's first line starts `abort: `, got:\n{}",
+                indent(&run.stderr)
+            ));
         } else if !run.stderr.contains(expect.as_str()) {
             failures.push(format!(
                 "{name}: expected a crash mentioning {expect:?}, got:\n{}",

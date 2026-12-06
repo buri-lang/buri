@@ -3674,11 +3674,11 @@ fn a_runaway_recursion_faults_at_the_guard() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         out.status.code(),
-        Some(1),
+        Some(70),
         "a five-million-deep recursion ended {:?}: {stderr}",
         out.status
     );
-    assert_eq!(stderr, "Maximum call stack size exceeded.\n");
+    assert_eq!(stderr, "abort: stack exhausted\n");
 }
 
 /// The guard is **above** the stack a program may use, not carved out of it.

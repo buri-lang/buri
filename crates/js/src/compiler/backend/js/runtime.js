@@ -140,6 +140,33 @@ function $f64(n) {
   return String(n);
 }
 
+// An `F32` shows its own shortest digits, the fewest that read back through
+// `Math.fround` as the same binary32, laid out as `$f64` lays out a double. At
+// each length the nearest spelling is tried, then its neighbour on the far
+// side of `n`: below a power of two the gap is narrower, and only that one
+// fits. `cli/runtime/fmt.rs`'s `buri_rt_show_f32` finds the same digits.
+function $f32(n) {
+  if (n === 0 || !Number.isFinite(n)) return $f64(n);
+  const a = Math.abs(n);
+  let found = Number(a.toExponential(8));
+  for (let p = 1; p < 9; p++) {
+    const s = a.toExponential(p - 1);
+    const near = Number(s);
+    if (Math.fround(near) === a) {
+      found = near;
+      break;
+    }
+    const e = s.indexOf("e");
+    const m = Number(s.slice(0, e).replace(".", "")) + (near < a ? 1 : -1);
+    const far = Number(m + "e" + (Number(s.slice(e + 1)) - (p - 1)));
+    if (Math.fround(far) === a) {
+      found = far;
+      break;
+    }
+  }
+  return $f64(n < 0 ? -found : found);
+}
+
 // --- The structural operations `derive` stands for ---------------------------
 //
 // A descriptor is [kind, ...]. Kinds: 0 primitive, 1 unit, 2 struct, 3 enum,
@@ -372,13 +399,38 @@ function $showEach(xs, t) {
   return out;
 }
 
+// One character of a `Char` or `Str` literal as `buri format` spells it, the
+// table `cli/runtime/fmt.rs`'s `escape_into` holds. The quote is the caller's.
+function $escape(c) {
+  if (c === "\\") return "\\\\";
+  if (c === "\n") return "\\n";
+  if (c === "\r") return "\\r";
+  if (c === "\t") return "\\t";
+  if (c === "\0") return "\\0";
+  const n = c.charCodeAt(0);
+  if (n < 0x20 || n === 0x7f) return "\\u{" + n.toString(16) + "}";
+  return c;
+}
+
+// A `Str` as a literal that pastes back into source: `"` and a `$` before a
+// `{` take a backslash as well.
+function $showStr(s) {
+  let out = '"';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || (c === "$" && s[i + 1] === "{")) out += "\\" + c;
+    else out += $escape(c);
+  }
+  return out + '"';
+}
+
 function $show(v, d) {
   const k = d[0];
   if (k === 0) {
     const p = d[1];
-    if (p === "s") return JSON.stringify(v);
-    if (p === "c") return "'" + v + "'";
-    if (p === "f") return $f64(v);
+    if (p === "s") return $showStr(v);
+    if (p === "c") return "'" + (v === "'" ? "\\'" : $escape(v)) + "'";
+    if (p === "f") return d[2] === "F32" ? $f32(v) : $f64(v);
     // "i" is an integer and "I" a `BigInt` one; a number is also how a float
     // is stored, so the tag is what tells them apart. `String` renders both
     // in decimal, with no `n`.
@@ -2382,9 +2434,26 @@ function $done(r) {
   $exit(1);
 }
 
-// The same, for a failure the program had no name for: an abort, or anything
-// else that reached the top without being a `Result`.
+// What an abort says: the reason `$abort` threw, or `stack exhausted` where
+// the engine ran out of stack, in place of the engine's own wording, which
+// differs between engines. `null` for anything else.
+function $reason(e) {
+  if (e && e.$buri) return e.message;
+  if (e instanceof RangeError && /call stack|recursion/i.test(e.message)) return "stack exhausted";
+  return null;
+}
+
+// The same, for a failure the program had no name for. An abort writes
+// `abort: ` and its reason and exits 70, as `cli/runtime/abort.rs` does, which
+// sets it apart from `.Err`'s 1. Anything else that reached the top without
+// being a `Result` is a fault in the runtime, and says all it knows.
 function $failed(e) {
+  const r = $reason(e);
+  if (r !== null) {
+    $host.err.push("abort: " + r + "\n");
+    $exit(70);
+    return;
+  }
   $host.err.push((e && e.message ? e.message : String(e)) + "\n");
   if (e && e.stack) $host.err.push(e.stack + "\n");
   $exit(1);

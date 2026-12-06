@@ -6308,14 +6308,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let mut argv = vec![value.into()];
                 self.call_out_str(state, symbol, &mut argv)
             }
-            Prim::F32 | Prim::F64 => {
-                let symbol = if matches!(prim, Prim::F32) {
-                    runtime::SHOW_F32
-                } else {
-                    runtime::SHOW_F64
-                };
+            // `buri_rt_show_f32` takes its value widened, as a stencil's call
+            // passes it.
+            Prim::F32 => {
+                let wide = b.fpext(float(value), self.ctx.f64_type(), "show.w");
+                let mut argv = vec![wide.into()];
+                self.call_out_str(state, runtime::SHOW_F32, &mut argv)
+            }
+            Prim::F64 => {
                 let mut argv = vec![value.into()];
-                self.call_out_str(state, symbol, &mut argv)
+                self.call_out_str(state, runtime::SHOW_F64, &mut argv)
             }
             // A pair of `u64`s, low half first — `buri_rt_i128_divmod`'s shape,
             // for its reason: a 128-bit value is not a scalar leaf, and passing

@@ -363,7 +363,7 @@ pub mod tests {
             crate::abort::die(&[b"stopped"]);
         }
         let (code, stderr) = exit_of("sync::tests::an_abort_waits_for_a_lock_another_thread_holds");
-        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(code, Some(70), "{stderr}");
         assert!(
             stderr.contains("stopped\nreleased\n"),
             "the abort didn't wait for the lock:\n{stderr}"
@@ -397,9 +397,9 @@ pub mod tests {
         }
         let (code, stderr) =
             exit_of("sync::tests::running_out_of_stack_waits_for_a_lock_another_thread_holds");
-        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(code, Some(70), "{stderr}");
         assert!(
-            stderr.contains("released\nMaximum call stack size exceeded.\n"),
+            stderr.contains("released\nabort: stack exhausted\n"),
             "running out of stack didn't wait for the lock:\n{stderr}"
         );
     }
@@ -417,7 +417,7 @@ pub mod tests {
             abort_once_blocked();
         }
         let (code, stderr) = exit_of("sync::tests::an_abort_ends_a_read_of_input_that_never_ends");
-        assert_eq!(code, Some(1), "{stderr}");
+        assert_eq!(code, Some(70), "{stderr}");
         assert!(stderr.contains("stopped\n"), "{stderr}");
     }
 

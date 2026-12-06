@@ -173,7 +173,7 @@ fn an_abort_keeps_what_was_printed_before_it() {
         scratch.exec_js_to_files("cmd/aborts"),
         scratch.exec_js("cmd/aborts"),
     ] {
-        assert_eq!(run.code, 1, "{}: an abort exits 1", run.what);
+        assert_eq!(run.code, 70, "{}: an abort exits 70", run.what);
         assert_eq!(
             run.stdout.len(),
             stdout.len(),
@@ -190,7 +190,7 @@ fn an_abort_keeps_what_was_printed_before_it() {
             indent(&run.stderr)
         );
         assert!(
-            run.stderr.len() > "on stderr\n".len(),
+            run.stderr.starts_with("on stderr\nabort: "),
             "{}: an abort says nothing of its own on stderr",
             run.what
         );

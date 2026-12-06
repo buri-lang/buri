@@ -2990,6 +2990,7 @@ impl<'a> Gen<'a> {
     fn render_hole(&self, v: Expr, ty: &Ty) -> Expr {
         match self.tables.as_prim(ty) {
             Some(p) if p.is_integer() => Expr::call(Expr::ident("String"), vec![v]),
+            Some(Prim::F32) => Expr::call(Expr::ident("$f32"), vec![v]),
             Some(p) if p.is_float() => Expr::call(Expr::ident("$f64"), vec![v]),
             Some(Prim::Str) | Some(Prim::Char) => v,
             _ => Expr::call(Expr::ident("$str"), vec![v]),
@@ -3589,7 +3590,7 @@ impl<'a> Gen<'a> {
              const s=performance.now(),ns=()=>Math.round((performance.now()-s)*1e6);\
              try{await f();return{name:n,module:m,ok:true,ns:ns()};}\
              catch(e){return{name:n,module:m,ok:false,ns:ns(),\
-             error:e&&e.$assert?e.$assert:{message:String(e&&e.message||e)},\
+             error:e&&e.$assert?e.$assert:{message:$reason(e)??String(e&&e.message||e)},\
              order:$taskOrderNote()||undefined,\
              stack:e&&e.stack||\"\"};}}\
              async function $run(filter){const out=[];for(const[n,m,f]of $cases){\

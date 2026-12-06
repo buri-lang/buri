@@ -371,20 +371,34 @@ pub unsafe extern "C" fn buri_rt_show_f64(x: f64, out: *mut BuriStr) {
     unsafe { out.write(BuriStr::copy_from(text.as_bytes())) }
 }
 
-/// `show` of an `F32`.
+/// `show` of an `F32`, which arrives widened to `f64`, as every float crosses
+/// a stencil's C call.
 ///
-/// Widened to `f64` first, and rendered as that double: an `F32` is stored as a
-/// double on JavaScript (`$convF32` rounds through `Math.fround`), so
-/// `show(0.1f32)` is `0.10000000149011612` there. Rendering the shortest `f32`
-/// digits instead would print `0.1`, which is a *different string on the two
-/// backends* — and this file exists so that cannot happen.
+/// The shortest digits that round-trip the *binary32*, laid out as
+/// [`show_f64`] lays out a double: `0.1f32` is `0.1`, not the seventeen digits
+/// of its widening. Those digits read back as a double whose own shortest
+/// spelling is the same digits, so the layout is [`show_f64`]'s of that double.
+/// `runtime.js`'s `$f32` finds the same digits.
 ///
 /// # Safety
 /// As [`buri_rt_show_f64`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn buri_rt_show_f32(x: f32, out: *mut BuriStr) {
-    // SAFETY: forwarded.
-    unsafe { buri_rt_show_f64(f64::from(x), out) }
+pub unsafe extern "C" fn buri_rt_show_f32(x: f64, out: *mut BuriStr) {
+    let mut text = Buf::new();
+    show_f32_into(x as f32, &mut text);
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(BuriStr::copy_from(text.as_bytes())) }
+}
+
+/// [`buri_rt_show_f32`]'s rendering, into `out`.
+pub(crate) fn show_f32_into(x: f32, out: &mut Buf) {
+    let wide = f64::from(x);
+    if !x.is_finite() || x == 0.0 {
+        return show_f64_into(wide, out);
+    }
+    // `{:e}` is core's shortest round-trip for the `f32` itself.
+    let digits = format!("{x:e}");
+    show_f64_into(digits.parse().unwrap_or(wide), out);
 }
 
 /// `show` of a signed 128-bit integer — decimal, with a leading `-`.
@@ -439,21 +453,42 @@ pub unsafe extern "C" fn buri_rt_char_to_str(c: u32, out: *mut BuriStr) {
     unsafe { out.write(str_of(text)) }
 }
 
-/// `derive Show` of a `Char`: the character in single quotes.
-///
-/// `$show`'s `"c"` arm (`runtime.js:206`) is `"'" + v + "'"` — no escaping at
-/// all, including for `'` itself, which is the JavaScript backend's behaviour
-/// and therefore this one's.
+/// `derive Show` of a `Char`: the character as a literal, in single quotes and
+/// escaped the way `buri format` writes one ([`escape_into`]).
 ///
 /// # Safety
 /// As [`buri_rt_show_f64`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_show_char(c: u32, out: *mut BuriStr) {
     let ch = char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER);
-    let mut quoted = [b'\''; 6];
-    let n = ch.encode_utf8(&mut quoted[1..5]).len();
+    let mut quoted = String::with_capacity(12);
+    quoted.push('\'');
+    match ch {
+        '\'' => quoted.push_str("\\'"),
+        c => escape_into(c, &mut quoted),
+    }
+    quoted.push('\'');
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(BuriStr::copy_from(quoted.get(..n + 2).unwrap_or(&[]))) }
+    unsafe { out.write(str_of(&quoted)) }
+}
+
+/// One character of a `Char` or `Str` literal as `buri format` spells it: a
+/// backslash, `\n`, `\r`, `\t` and `\0` by name, every other C0 control and
+/// `DEL` as `\u{...}` in lowercase hex, and anything else as itself. The quote
+/// is the caller's, because which one takes a backslash depends on the
+/// literal. `runtime.js`'s `$escape` is the same table.
+fn escape_into(c: char, out: &mut String) {
+    match c {
+        '\\' => out.push_str("\\\\"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\0' => out.push_str("\\0"),
+        c if (c as u32) < 0x20 || c == '\u{7f}' => {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        }
+        c => out.push(c),
+    }
 }
 
 /// `derive Show` of a `[T]`: `[` + the elements, already rendered, joined by
@@ -501,12 +536,10 @@ pub unsafe extern "C" fn buri_rt_show_list(xs: *const u8, count: u64, out: *mut 
     unsafe { out.write(BuriStr::copy_from(&built)) }
 }
 
-/// `derive Show` of a `Str`: `JSON.stringify`, which is quoting and escaping.
-///
-/// `$show`'s `"s"` arm (`runtime.js:205`). ECMA-262 `QuoteJSONString`: the two
-/// structural characters, the five short escapes, and `\u00XX` for everything
-/// else below U+0020. Nothing above U+007F is escaped — the output is UTF-8 and
-/// `JSON.stringify` emits those characters literally too.
+/// `derive Show` of a `Str`: the string as a literal, in double quotes and
+/// escaped the way `buri format` writes one, so it pastes back into source.
+/// Besides [`escape_into`]'s table, `"` takes a backslash, and so does a `$`
+/// before a `{`, which would otherwise open a hole.
 ///
 /// # Safety
 /// `ptr` must point at `len` readable bytes, or be null with `len == 0`. `out`
@@ -530,17 +563,12 @@ pub unsafe extern "C" fn buri_rt_show_str(ptr: *const u8, len: u64, out: *mut Bu
     let text = String::from_utf8_lossy(src);
     let mut quoted = String::with_capacity(text.len().saturating_add(2));
     quoted.push('"');
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            '\u{8}' => quoted.push_str("\\b"),
-            '\u{c}' => quoted.push_str("\\f"),
-            '\n' => quoted.push_str("\\n"),
-            '\r' => quoted.push_str("\\r"),
-            '\t' => quoted.push_str("\\t"),
-            c if (c as u32) < 0x20 => quoted.push_str(&format!("\\u{:04x}", c as u32)),
-            c => quoted.push(c),
+            '$' if chars.peek() == Some(&'{') => quoted.push_str("\\$"),
+            c => escape_into(c, &mut quoted),
         }
     }
     quoted.push('"');
@@ -775,11 +803,19 @@ mod tests {
         }
     }
 
-    /// An `F32` renders as the double it widens to, not as the shortest `f32`.
+    /// An `F32` renders as its own shortest digits, laid out as a double is.
     #[test]
-    fn an_f32_renders_through_its_double() {
-        assert_eq!(show_f64(f64::from(0.1f32)), "0.10000000149011612");
-        assert_eq!(show_f64(f64::from(1.0f32)), "1.0");
+    fn an_f32_renders_its_own_shortest_digits() {
+        let show = |x: f32| {
+            let mut out = Buf::new();
+            show_f32_into(x, &mut out);
+            String::from(out.as_str())
+        };
+        assert_eq!(show(0.1), "0.1");
+        assert_eq!(show(1.0), "1.0");
+        assert_eq!(show(f32::MAX), "3.4028235e+38");
+        assert_eq!(show(-0.0), "-0.0");
+        assert_eq!(show(f32::NEG_INFINITY), "-inf");
     }
 
     /// `$show`'s array arm, spelled out: brackets always, `", "` between, and

@@ -25,8 +25,8 @@ macro_rules! rows_or_skip {
     };
 }
 
-/// What bun says when JavaScript runs out of stack, and so what every backend says.
-const STACK_EXHAUSTED: &str = "Maximum call stack size exceeded.";
+/// What every backend says when a program runs out of stack.
+const STACK_EXHAUSTED: &str = "abort: stack exhausted";
 
 /// `main`, printing `before` and then `value`, after `functions`.
 fn printing(functions: &str, value: &str) -> String {
@@ -144,7 +144,7 @@ fn exhausts_the_stack(row: &str, source: &str) {
         };
         assert_eq!(
             (run.status, run.stdout.as_str(), run.stderr.lines().next()),
-            (1, "before\n", Some(STACK_EXHAUSTED)),
+            (70, "before\n", Some(STACK_EXHAUSTED)),
             "{row}: `{name}` didn't run out of stack. Standard error:\n{}",
             run.stderr
         );

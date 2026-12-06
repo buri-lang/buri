@@ -2190,12 +2190,12 @@ mod tests {
         let crashed = std::process::ExitStatus::from_raw(11);
         let note = said(
             &format!("the generator {}", how_it_ended(&crashed)),
-            "\nMaximum call stack size exceeded.\n",
+            "\nabort: stack exhausted\n",
         );
         assert_eq!(
             note,
             "the generator was killed by SIGSEGV (signal 11)\n\
-             Maximum call stack size exceeded."
+             abort: stack exhausted"
         );
 
         let refused = std::process::ExitStatus::from_raw(1 << 8);
