@@ -297,7 +297,7 @@ FAIL //lib/merge  test/merge.buri  "the merge does not depend on which read fini
     actual:   .Configuration { name: "demo", token: "" }
     expected: .Configuration { name: "demo", token: "abc" }
   the tasks completed in the order 1, 0 — replay it with `tasks().seed(1)`
-  --> lib/merge/test/merge.buri:14:1
+  --> lib/merge/test/merge.buri:19:5
 ```
 
 Paste the `seed(...)` back over the `anyOrder()` and you replay the run that

@@ -76,7 +76,7 @@ FAIL //lib/money  test/cents.buri  "formatting pads the cents to two digits"
   assert.equal failed
     actual:   "1.5"
     expected: "1.05"
-  --> lib/money/test/cents.buri:9:1
+  --> lib/money/test/cents.buri:10:5
 
 6 passed, 1 failed, 0 skipped (0.4s, 2 cached)
 ```
