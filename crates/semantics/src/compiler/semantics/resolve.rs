@@ -679,8 +679,6 @@ pub struct Checker<'a> {
     restylable: Restyling,
     /// Inference's per-body buffers, between bodies.
     pub(crate) scratch: crate::compiler::semantics::inference::Scratch<'a>,
-    /// Each module's [`sized_spellings`], read once.
-    spellings: HashMap<ModuleId, u8>,
     /// The derives `check_derives` refused, which a use then takes as given:
     /// the refusal at the `derive` is the one error.
     pub(crate) underivable: HashSet<(TraitId, TyConId)>,
@@ -864,19 +862,14 @@ impl<'a> Checker<'a> {
             base: None,
             restylable: Restyling::No,
             scratch: Default::default(),
-            spellings: HashMap::default(),
             underivable: HashSet::default(),
         }
     }
 
-    /// How `module` spells the primitives with an everyday name: see
-    /// [`spell_as`].
-    pub(crate) fn spellings(&mut self, module: ModuleId) -> u8 {
-        let loaded = self.loaded;
-        *self
-            .spellings
-            .entry(module)
-            .or_insert_with(|| sized_spellings(loaded.module(module).ast.tree.type_heads()))
+    /// The syntax of `module`, whose spelling of the primitives with an
+    /// everyday name a diagnostic follows: see [`spell_as`].
+    pub(crate) fn spellings(&self, module: ModuleId) -> &std::sync::Arc<tree::Module> {
+        &self.loaded.module(module).ast
     }
 
     /// A checker for a compilation whose leading modules are the ones `base`

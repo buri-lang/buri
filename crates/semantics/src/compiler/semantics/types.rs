@@ -2419,25 +2419,37 @@ pub const EVERYDAY: [(Prim, &str); 4] = [
     (Prim::U8, "Byte"),
 ];
 
-thread_local! {
-    /// Which of [`EVERYDAY`]'s primitives print by their sized name, one bit
-    /// each, while a diagnostic's module is being checked. `None` prints every
-    /// primitive by its sized name, as everything but a diagnostic does.
-    static SIZED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+/// What [`spelled`] prints [`EVERYDAY`]'s primitives by.
+enum Spell {
+    /// Every primitive by its sized name, as everything but a diagnostic does.
+    Sized,
+    /// The way this module spells them, not read yet: most bodies report
+    /// nothing, so the module is read only once something is printed.
+    Module(std::sync::Arc<tree::Module>),
+    /// Which of them print by their sized name, one bit each.
+    Known(u8),
 }
 
-/// Prints [`EVERYDAY`]'s primitives the way a module spells them until the
-/// guard drops. `sized` comes from [`sized_spellings`].
-pub fn spell_as(sized: u8) -> SpellingGuard {
-    SpellingGuard(SIZED.with(|c| c.replace(Some(sized))))
+thread_local! {
+    static SPELL: std::cell::RefCell<Spell> = const { std::cell::RefCell::new(Spell::Sized) };
+}
+
+/// Prints [`EVERYDAY`]'s primitives the way `module` spells them until the
+/// guard drops.
+pub fn spell_as(module: &std::sync::Arc<tree::Module>) -> SpellingGuard {
+    SpellingGuard(Some(
+        SPELL.with(|c| c.replace(Spell::Module(module.clone()))),
+    ))
 }
 
 /// Restores the spelling [`spell_as`] replaced.
-pub struct SpellingGuard(Option<u8>);
+pub struct SpellingGuard(Option<Spell>);
 
 impl Drop for SpellingGuard {
     fn drop(&mut self) {
-        SIZED.with(|c| c.set(self.0));
+        if let Some(was) = self.0.take() {
+            SPELL.with(|c| *c.borrow_mut() = was);
+        }
     }
 }
 
@@ -2459,14 +2471,23 @@ pub fn sized_spellings<'t>(names: impl Iterator<Item = &'t str>) -> u8 {
 
 /// The name a primitive prints by in a diagnostic: see [`spell_as`].
 fn spelled(p: Prim) -> &'static str {
-    let Some(sized) = SIZED.with(std::cell::Cell::get) else {
+    let Some(bit) = EVERYDAY.iter().position(|(q, _)| *q == p) else {
         return p.name();
     };
-    EVERYDAY
-        .iter()
-        .enumerate()
-        .find(|(bit, (q, _))| *q == p && sized & (1 << bit) == 0)
-        .map_or(p.name(), |(_, (_, alias))| alias)
+    let sized = SPELL.with(|c| {
+        let mut spell = c.borrow_mut();
+        let known = match &*spell {
+            Spell::Sized => return None,
+            Spell::Known(sized) => *sized,
+            Spell::Module(m) => sized_spellings(m.tree.type_heads()),
+        };
+        *spell = Spell::Known(known);
+        Some(known)
+    });
+    match (sized, EVERYDAY.get(bit)) {
+        (Some(sized), Some((_, alias))) if sized & (1 << bit) == 0 => alias,
+        _ => p.name(),
+    }
 }
 
 /// The sized name for an everyday one, which is what a conversion method is
