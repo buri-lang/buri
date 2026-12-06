@@ -1,8 +1,8 @@
 error: `Slot` cannot derive `Index`: it has no fields [index-not-newtype]
- --> cmd/index_from_an_empty_record/main.buri:4:1
+ --> cmd/index_from_an_empty_record/main.buri:4:8
   |
 4 | derive Index for Slot;
-  | ^^^^^^^^^^^^^^^^^^^^^^
+  |        ^^^^^
   |
   = an `Index` type's position is the one number it wraps
   = fix: wrap exactly one unsigned integer, `struct Slot(U32);`, or drop `Index` from this `derive`

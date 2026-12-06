@@ -1,8 +1,8 @@
 error: `Config` cannot derive `FromJson`: `apiKey` has type `Secret<Str>` [underivable-field]
-  --> cmd/secret_in_a_derived_from_json/main.buri:13:1
+  --> cmd/secret_in_a_derived_from_json/main.buri:13:8
    |
 13 | derive FromJson for Config;
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |        ^^^^^^^^
    |
    = a derived implementation is a fold over the type's components, and `Secret<Str>` does not satisfy `FromJson`
    = fix: drop `FromJson` from this `derive`: `Secret<Str>` comes from `core/secret`, which leaves it out, and `buri docs core/secret` says what to use instead

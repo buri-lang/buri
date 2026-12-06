@@ -1,25 +1,12 @@
 error: `Login` cannot derive `Equal`: `password` has type `Secret<Str>` [underivable-field]
-  --> cmd/secret_in_a_derived_equal/main.buri:11:1
+  --> cmd/secret_in_a_derived_equal/main.buri:11:8
    |
 11 | derive Equal for Login;
-   | ^^^^^^^^^^^^^^^^^^^^^^^
+   |        ^^^^^
    |
    = a derived implementation is a fold over the type's components, and `Secret<Str>` does not satisfy `Equal`
    = fix: drop `Equal` from this `derive`: `Secret<Str>` comes from `core/secret`, which leaves it out, and `buri docs core/secret` says what to use instead
 
      Make the component's type satisfy the trait first, with a derive in its own
      module or an impl, or drop the trait from this derive.
-
-error: `Login` does not implement `Equal` [missing-impl]
-  --> cmd/secret_in_a_derived_equal/main.buri:20:36
-   |
-20 |   let _ = io.println(ctx, "same: ${a == a}").ignore();
-   |                                    ^^^^^^
-   |
-   = conformance is nominal: a type satisfies a trait only where a declaration says so
-   = fix: add `derive Equal for Login;` in that type's own module, or write `impl Equal for Login { ... }` there
-
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
 

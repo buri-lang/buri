@@ -2,7 +2,7 @@ error: `label` does not have the signature `Describe` declares [impl-signature-m
   --> cmd/impl_method_types_differ_from_its_trait/main.buri:21:18
    |
 21 |   fn label(self, prefix: Int): Str { "point" }
-   |                  ^^^^^^^^^^^ expected `Str`, found `I64`
+   |                  ^^^^^^^^^^^ expected `Str`, found `Int`
    |
   --> cmd/impl_method_types_differ_from_its_trait/main.buri:16:3
    |
@@ -20,7 +20,7 @@ error: `size` does not have the signature `Describe` declares [impl-signature-mi
   --> cmd/impl_method_types_differ_from_its_trait/main.buri:22:18
    |
 22 |   fn size(self): Str { "small" }
-   |                  ^^^ expected `I64`, found `Str`
+   |                  ^^^ expected `Int`, found `Str`
    |
   --> cmd/impl_method_types_differ_from_its_trait/main.buri:17:3
    |
