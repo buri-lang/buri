@@ -1,0 +1,67 @@
+// Free functions over `Cents`. They cannot be methods — `Cents` is declared in
+// //lib/money/cents, and a method has to live with its type — which is one
+// reason the library boundary is drawn around the package rather than a file.
+
+// The field of `Cents` is private to cents.buri, so this module cannot write
+// `Cents(1905)`; it goes through the constructor like any other caller.
+// `toCents` is the internal accessor, exported by cents.buri and deliberately
+// absent from lib.buri.
+from "//lib/money/cents.buri" import { Cents, fromCents, toCents };
+
+/// A million dollars, in cents, either way from zero.
+let MAX_CENTS: I64 = 100_000_000;
+
+// `assert.equal` needs `Equal` to compare and `Show` to render a failure, so an error
+// type a test asserts on derives both.
+derive Equal, Show for ParseError;
+export enum ParseError {
+    NotANumber { text: Str },
+    TooLarge,
+}
+
+/// Pure: no `ctx` parameter, so it cannot allocate, and the compiler holds that.
+/// Parsing stays pure; only the caller that read the string did any I/O.
+///
+/// Reads an optional `-`, whole dollars, then optionally a point and one or two
+/// digits of cents: "19", "19.5" and "-0.50" are $19.00, $19.50 and -$0.50.
+export fn parse(text: Str): Result<Cents, ParseError> {
+    let negative = text.startsWith("-");
+    let unsigned = if (negative) { text.slice(1, text.length()) } else { text };
+    let amount = match (unsigned.splitOnce(".")) {
+        .None => dollarsAndCents(unsigned, "00"),
+        .Some(parts) => dollarsAndCents(parts.0, parts.1),
+    };
+    match (amount) {
+        .None => .Err(.NotANumber { text: text }),
+        .Some(cents) => bounded(fromCents(if (negative) { 0 - cents  else { cents })),
+    }
+}
+
+// Not exported at all: neither the rest of the library nor anything outside it
+// can reach this.
+fn bounded(c: Cents): Result<Cents, ParseError> {
+    let cents = c.toCents();
+    if (cents > MAX_CENTS || cents < 0 - MAX_CENTS) { .Err(.TooLarge) } else { .Ok(c) }
+}
+
+fn dollarsAndCents(whole: Str, fraction: Str): Option<I64> {
+    match ((digits(whole), digits(fraction))) {
+        (.Some(whole), .Some(cents)) => {
+            // Anything past the ceiling is refused anyway, so capping here keeps
+            // the multiplication from overflowing.
+            let dollars = if (whole > MAX_CENTS) { MAX_CENTS } else { whole };
+            match (fraction.length()) {
+                1 => .Some(dollars * 100 + cents * 10),
+                2 => .Some(dollars * 100 + cents),
+                _ => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+/// The number a run of decimal digits spells. `toInt` also reads a leading `-`,
+/// which is only allowed in front of the whole amount.
+fn digits(text: Str): Option<I64> {
+    if (text.startsWith("-")) { .None } else { text.toInt() }
+}

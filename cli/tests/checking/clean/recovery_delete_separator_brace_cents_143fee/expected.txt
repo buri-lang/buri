@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:40:71
+   |
+40 |         let magnitude = if (self.0 < 0) { 0 - self.0 } else { self.0 }
+   |                                                                       ^
+   |
+   = fix: write `;` here

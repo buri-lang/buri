@@ -1,0 +1,17 @@
+error: expected `:`, found `?` [unexpected-token]
+  --> main.buri:22:22
+   |
+22 | fn toaster<C: Ui>(ctx? : C): Node<C> {
+   |                      ^
+   |
+   = expected: `:`
+   = actual: `?`
+   = fix: write `:` here
+error: there is nothing named `toaster` in scope [unknown-name]
+  --> main.buri:53:28
+   |
+53 |     let page = render(ctx, toaster(ctx));
+   |                            ^^^^^^^
+   |
+   = did you mean `after`?
+   = fix: if you meant `after`, use that; if not, a name is in scope only from this module's own declarations and its imports

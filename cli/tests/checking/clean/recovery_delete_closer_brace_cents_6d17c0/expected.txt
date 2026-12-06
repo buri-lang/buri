@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:29:5
+   |
+29 |     }
+   |     ^
+   |
+  --> main.buri:28:14
+   |
+28 |         Cents(self.0 + other.0
+   |              ^ opened here
+   |
+   = fix: write `)` here

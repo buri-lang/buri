@@ -1,0 +1,29 @@
+error: `if` requires an `else` branch [missing-else]
+  --> main.buri:40:41
+   |
+40 |         let magnitude = if (self.0 < 0) { 0 - self.0  else { self.0 };
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = `if` is an expression, so both branches must produce a value of the same type
+   = fix: add `else { ... }`; an `if` is an expression, so it has a value either way
+error: expected `;`, found `else` [unexpected-token]
+  --> main.buri:40:55
+   |
+40 |         let magnitude = if (self.0 < 0) { 0 - self.0  else { self.0 };
+   |                                                       ^^^^
+   |
+   = expected: `;`
+   = actual: `else`
+   = fix: write `;` here
+error: this `impl` body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:69:1
+   |
+69 | 
+   | ^
+   |
+  --> main.buri:26:12
+   |
+26 | impl Cents {
+   |            ^ opened here
+   |
+   = fix: write `}` here

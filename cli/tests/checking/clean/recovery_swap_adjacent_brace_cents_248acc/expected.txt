@@ -1,0 +1,9 @@
+error: expected `let`, found `pad` [unexpected-token]
+  --> main.buri:43:9
+   |
+43 |         pad let = if (rest < 10) { "0" } else { "" };
+   |         ^^^
+   |
+   = expected: `let`
+   = actual: `pad`
+   = fix: write `let` first: `let pad`

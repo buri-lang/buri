@@ -1,0 +1,35 @@
+error: `Layout` holds 1 value, but 2 were given [payload-count]
+  --> main.buri:26:18
+   |
+26 |         styles: [.Layout(.Column, .Group([])],
+   |                  ^^^^^^^
+   |
+   = expected: 1
+   = actual: 2
+   = fix: pass `Layout` the following values: Layout(Layout)
+error: `.Column` needs a known expected type [untyped-variant]
+  --> main.buri:26:26
+   |
+26 |         styles: [.Layout(.Column, .Group([])],
+   |                          ^^^^^^^
+   |
+   = fix: write the qualified form, as in `Option.Column(...)`, or annotate what this value is being used as
+error: `.Group` needs a known expected type [untyped-variant]
+  --> main.buri:26:35
+   |
+26 |         styles: [.Layout(.Column, .Group([])],
+   |                                   ^^^^^^
+   |
+   = fix: write the qualified form, as in `Option.Group(...)`, or annotate what this value is being used as
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:26:45
+   |
+26 |         styles: [.Layout(.Column, .Group([])],
+   |                                             ^
+   |
+  --> main.buri:26:25
+   |
+26 |         styles: [.Layout(.Column, .Group([])],
+   |                         ^ opened here
+   |
+   = fix: write `)` here

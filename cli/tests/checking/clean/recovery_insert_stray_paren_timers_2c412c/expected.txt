@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> main.buri:71:49
+   |
+71 |     let _ = after(ctx, time.milliseconds(1000), , fn(c) => {
+   |                                                 ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

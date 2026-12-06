@@ -1,0 +1,9 @@
+error: expected an identifier, found `%` [unexpected-token]
+  --> main.buri:59:29
+   |
+59 |         (self.0 / 100, self.% 0 100)
+   |                             ^
+   |
+   = expected: an identifier
+   = actual: `%`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

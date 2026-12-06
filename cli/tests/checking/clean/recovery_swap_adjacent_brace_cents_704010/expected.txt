@@ -1,0 +1,9 @@
+error: expected `{`, found a string literal [unexpected-token]
+  --> main.buri:39:36
+   |
+39 |         let sign = if (self.0 < 0) "-" { } else { "" };
+   |                                    ^^^
+   |
+   = expected: `{`
+   = actual: a string literal
+   = fix: write `{` here

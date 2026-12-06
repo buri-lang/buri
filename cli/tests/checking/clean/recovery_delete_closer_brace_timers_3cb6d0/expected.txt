@@ -1,0 +1,28 @@
+error: expected an expression, found `}` [unexpected-token]
+  --> main.buri:94:5
+   |
+94 |     });
+   |     ^
+   |
+   = expected: an expression
+   = actual: `}`
+   = fix: write a value here
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:99:2
+   |
+99 | }
+   |  ^
+   |
+   = fix: write `;` here
+error: this call is missing its closing `)` [unclosed-delimiter]
+   --> main.buri:100:1
+    |
+100 | 
+    | ^
+    |
+  --> main.buri:91:22
+   |
+91 |     let timer = after(ctx, time.milliseconds(1000), fn(c) => {
+   |                      ^ opened here
+   |
+   = fix: write `)` here
