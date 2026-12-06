@@ -3394,9 +3394,9 @@ pub struct Reset {
 
 /// The declarations a control drops. `font` and `color` are inherited rather
 /// than cleared, because a control that does not say what it looks like should
-/// look like the text around it.
+/// look like the text around it, and its text starts where a stack's does.
 const CONTROL_RESET: &str =
-    "appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit";
+    "appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:start";
 
 /// A slider's track: a bar a quarter of the control's height, across the
 /// middle of it, in the control's own colour.

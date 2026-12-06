@@ -113,6 +113,15 @@ window.addEventListener("resize", () => {
 // resizing it leaves it.
 const resize = (width, height = innerHeight) => happyDOM.setViewport({ width, height });
 
+// The part of Chromium's own sheet a page's look rests on and happy-dom's
+// leaves out. First in the head, so a page rule of the same weight wins.
+const userAgentSheet = () => {
+  const sheet = document.createElement("style");
+  sheet.textContent = ":where(button){text-align:center}";
+  document.head.prepend(sheet);
+};
+userAgentSheet();
+
 const body = document.body;
 const showing = () => body.innerHTML.replace(/<!--.*?-->/gs, "");
 const labelled = (label) => document.querySelector(`[aria-label=${JSON.stringify(label)}]`);
@@ -1431,6 +1440,7 @@ for (const prototype of [HTMLElement.prototype, SVGElement.prototype]) {
 // reaches it. happy-dom runs no script markup brings.
 function parse(html) {
   document.head.innerHTML = html.split("<head>")[1].split("</head>")[0];
+  userAgentSheet();
   body.innerHTML = html.split("<body>")[1].split("</body>")[0];
   for (const script of body.querySelectorAll("script:not([type]):not([src])")) {
     (0, eval)(script.textContent);

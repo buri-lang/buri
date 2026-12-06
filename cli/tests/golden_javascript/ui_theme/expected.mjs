@@ -21,7 +21,7 @@ const $k19=[$k13,$k14,$k15,$k16,$k17,$k18];
 const $k20=[$k19];
 const $k21=[5,$k20];
 const $k22=[$k21];
-$ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n:where(button){appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.px-r0_5{padding-inline:0.5rem}\n.bg-t_app_bg{background-color:var(--app-bg)}\n.bg-t_cardlib_surface{background-color:var(--cardlib-surface)}\n.hover_bg-t_cardlib_danger:hover{background-color:var(--cardlib-danger)}\n.fg-t_app_fg{color:var(--app-fg)}\n.fg-t_cardlib_onSurface{color:var(--cardlib-onSurface)}\n.r-6{border-radius:6px}\n';
+$ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n:where(button){appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:start}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.px-r0_5{padding-inline:0.5rem}\n.bg-t_app_bg{background-color:var(--app-bg)}\n.bg-t_cardlib_surface{background-color:var(--cardlib-surface)}\n.hover_bg-t_cardlib_danger:hover{background-color:var(--cardlib-danger)}\n.fg-t_app_fg{color:var(--app-fg)}\n.fg-t_cardlib_onSurface{color:var(--cardlib-onSurface)}\n.r-6{border-radius:6px}\n';
 $ui_theme_hook=$ui_theme_install;
 function __cmd_x_main_buri$main(){
   const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
@@ -130,67 +130,48 @@ function ui_node$button$npfqdy(config_0){
   const focus_2=[config_0[8],config_0[9]];
   const $t1=config_0[4];
   if($t1!==void 0&&$t1===1){
+    return [[14,config_0[0],$share(config_0[1]),config_0[5],focus_2,events_1]];
+  }else{
     const $t4=config_0[0];
     const $t5=$share(config_0[1]);
+    const children_3=$share(config_0[2]);
     let $t2;
-    const $t3=config_0[5];
-    if($t3!==void 0){
-      $t2=$t3;
-    }else if($t3===void 0){
-      $t2=$k12;
+    if(children_3!==void 0){
+      $t2=$share(children_3);
+    }else if(children_3===void 0){
+      $t2=[];
     }else{
       $abort('no arm matched');
     }
-    return [[14,$t4,$t5,$t2,focus_2,events_1]];
-  }else{
-    const $t8=config_0[0];
-    const $t9=$share(config_0[1]);
-    const children_5=$share(config_0[2]);
     let $t6;
-    if(children_5!==void 0){
-      $t6=$share(children_5);
-    }else if(children_5===void 0){
-      $t6=[];
+    const $t7=config_0[3];
+    if($t7!==void 0){
+      $t6=(c_7,_event_8)=>$t7(c_7);
+    }else if($t7===void 0){
+      $t6=(_c_9,_event_10)=>0;
     }else{
       $abort('no arm matched');
     }
-    let $t10;
-    const $t11=config_0[3];
-    if($t11!==void 0){
-      $t10=(c_9,_event_10)=>$t11(c_9);
-    }else if($t11===void 0){
-      $t10=(_c_11,_event_12)=>0;
+    const $t10=config_0[5];
+    let $t8;
+    const $t9=config_0[6];
+    if($t9!==void 0){
+      $t8=$t9;
+    }else if($t9===void 0){
+      $t8=$k12;
     }else{
       $abort('no arm matched');
     }
-    let $t12;
-    const $t13=config_0[5];
-    if($t13!==void 0){
-      $t12=$t13;
-    }else if($t13===void 0){
-      $t12=$k12;
+    let $t11;
+    const $t12=config_0[7];
+    if($t12!==void 0){
+      $t11=$t12;
+    }else if($t12===void 0){
+      $t11=$k12;
     }else{
       $abort('no arm matched');
     }
-    let $t14;
-    const $t15=config_0[6];
-    if($t15!==void 0){
-      $t14=$t15;
-    }else if($t15===void 0){
-      $t14=$k12;
-    }else{
-      $abort('no arm matched');
-    }
-    let $t16;
-    const $t17=config_0[7];
-    if($t17!==void 0){
-      $t16=$t17;
-    }else if($t17===void 0){
-      $t16=$k12;
-    }else{
-      $abort('no arm matched');
-    }
-    return [[5,$t8,$t9,$t6,$t10,$t12,$t14,$t16,focus_2,events_1]];
+    return [[5,$t4,$t5,$t2,$t6,$t10,$t8,$t11,focus_2,events_1]];
   }
 }
 function __cmd_x_main_buri$badge$npfqdy(title_0,count_1){

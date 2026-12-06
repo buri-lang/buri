@@ -1188,6 +1188,19 @@ fn a_pretty_paragraph_ends_on_two_words() {
     );
 }
 
+/// The `text-align` a browser gives `sweep_states_button`'s buttons: the
+/// start edge, where the painter draws a wide button's label.
+#[test]
+fn a_wide_button_starts_its_label() {
+    let case = tests_dir().join("repositories/ui/sweep_states_button");
+    let shown: Vec<String> = crate::harness::web_pages::computed(&case, "text-align", "start")
+        .iter()
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(name, values)| format!("{name}: {values}"))
+        .collect();
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
 /// The `overscroll-behavior` a browser gives `a_rail_keeps_its_overscroll`:
 /// the rail keeps its scroll and nothing else on the page does.
 #[test]
