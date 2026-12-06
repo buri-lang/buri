@@ -1,0 +1,7 @@
+doc: "format --check finds nothing to change in a build file whose list holds messages with comments inside them"
+
+run {
+  args: ["format", "--check", "//lib/words"]
+  exit: 0
+  golden: "check.txt"
+}

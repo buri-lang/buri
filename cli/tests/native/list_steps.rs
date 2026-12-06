@@ -415,6 +415,36 @@ test "element fields" {
     crate::odd_sizes::passes("list-steps-fields", test, 1);
 }
 
+/// **A step that reads fields of an element sixteen words wide answers as it
+/// did**: `buri test` on every backend, for a `filter` and a `count` over
+/// records too wide for the strides the copy-and-patch backend bakes in.
+#[test]
+fn a_step_that_reads_fields_of_a_sixteen_word_element_answers_as_it_did() {
+    let test = r#"
+from "core/list" import * as list;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Sixteen {
+    a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int,
+    i: Int, j: Int, k: Int, l: Int, m: Int, n: Int, o: Int, p: Int,
+}
+
+test "a record of sixteen words" {
+    let ctx = context { Allocator: alloc() };
+    let xs = list.range(ctx, 0, 7);
+    let wide = xs.map(ctx, fn(i) => Sixteen {
+        a: i, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7,
+        i: 8, j: 9, k: 10, l: 11, m: 12, n: 13, o: 14, p: 6 - i * 2,
+    });
+    assert.equal(wide.filter(ctx, fn(w) => w.a < w.p).length(), 2);
+    assert.equal(wide.count(fn(w) => w.a + w.p == 6 - w.a), 7);
+}
+"#;
+    crate::odd_sizes::passes("list-steps-sixteen-words", test, 1);
+}
+
 /// `main` takes a count `n` and filters 64 records, each an `Int` and a text,
 /// by the `Int`, `n` times, then prints how many the last filter kept.
 const FILTERS: &str = r#"
