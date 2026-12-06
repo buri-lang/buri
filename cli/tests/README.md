@@ -435,9 +435,8 @@ files, becomes each shard's share of it rounded up, so passing shards always
 add up to at least the old floor. Selecting by name still works, because a
 module is a prefix: `cargo test -p buri --test language conformance::rejected`.
 
-The `release` job runs `cargo test -p buri`. The
-`test` legs run **the same set with its binaries overlapped**, in four lines of
-inline shell in `.github/workflows/ci.yml`:
+The `test` legs run `cargo test -p buri`'s set **with its binaries
+overlapped**, in four lines of inline shell in `.github/workflows/ci.yml`:
 
 ```
 cargo test -p buri-rt-tests -p buri -p buri-<crate>... --no-run --message-format=json-render-diagnostics \

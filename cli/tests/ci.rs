@@ -476,11 +476,10 @@ fn nothing_in_the_workflow_asks_for_part_of_the_suite() {
          command line.",
         skipping.join("\n  ")
     );
-    // Two shapes ask for everything, and both are here. `cargo test -p buri`
-    // with no name filter after it is the plain one, which the `release` job
-    // uses. The `test` matrix's is the same set with its binaries started
-    // together rather than queued — cargo is asked which test executables exist
-    // and every one of them is run — and `the_suite_is_asked_for_as_a_whole`
+    // `cargo test -p buri` with no name filter after it asks for everything.
+    // The `test` matrix asks for that set with its binaries started together
+    // rather than queued — cargo is asked which test executables exist and
+    // every one of them is run — and `the_suite_is_asked_for_as_a_whole`
     // below is what holds that to being a derivation rather than a list.
     let whole = text
         .lines()
@@ -490,8 +489,7 @@ fn nothing_in_the_workflow_asks_for_part_of_the_suite() {
     assert!(
         whole >= 2,
         "only {whole} invocation(s) in ci.yml ask for `cargo test -p buri` unfiltered, and there \
-         are more than that — the `test` matrix's `--no-run` derivation and its doctests, and the \
-         `release` job. Either the workflow stopped running the suite, or the command has changed \
+         are more than that — the `test` matrix's `--no-run` derivation and its doctests. Either the workflow stopped running the suite, or the command has changed \
          shape and this test has stopped seeing it."
     );
     println!("{whole} unfiltered `cargo test -p buri` invocation(s), and no `--skip` anywhere");
@@ -543,40 +541,6 @@ fn domains() -> Vec<String> {
         tests.display()
     );
     domains
-}
-
-/// **The release job's suite is cargo's set too.**
-///
-/// The `release` job starts its binaries together for the reason the `test`
-/// job does, and the same rule holds it: the set is derived, every member of
-/// it is started, the doctests are asked for, and no domain is named.
-#[test]
-fn the_release_suite_is_asked_for_as_a_whole() {
-    let text = workflow();
-    let step = overlapped_step(&text, "The release suite, with its binaries overlapped");
-    for (needle, why) in [
-        (
-            "--no-run --message-format=json",
-            "asks cargo which test executables exist",
-        ),
-        (".profile.test", "selects on the artifact's profile"),
-        ("xargs", "starts what it derived"),
-        ("--doc", "asks for the doctests"),
-        ("--features buri/backend-llvm", "builds the release backend"),
-    ] {
-        assert!(
-            step.contains(needle),
-            "the release suite's step no longer {why} (`{needle}`).\n--- the step ---\n{step}"
-        );
-    }
-    for domain in domains() {
-        assert!(
-            !step.contains(&format!("--test {domain}"))
-                && !step.contains(&format!("/{domain}-[0-9a-f]")),
-            "the release suite's step names `{domain}`; its set is cargo's, never a \
-             list.\n--- the step ---\n{step}"
-        );
-    }
 }
 
 /// **The suite's set of binaries is cargo's answer, never a list.**
@@ -1511,9 +1475,9 @@ fn every_job_testing_buri_outside_nix_builds_a_native_backend() {
         );
     }
     assert!(
-        checked >= 5,
+        checked >= 4,
         "only {checked} job(s) were found testing `buri` outside a `nix develop` shell, and there \
-         were five when this was written; the reading above has stopped seeing them"
+         were four when this was written; the reading above has stopped seeing them"
     );
 }
 

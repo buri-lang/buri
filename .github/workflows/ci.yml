@@ -295,8 +295,7 @@ jobs:
       # on an eight-core box. The x86_64 leg also queued it: fifteenth of
       # fifteen on eight workers, it started about 137 s after the others. So it
       # starts first, outside the queue, with one test thread per core. That is
-      # libtest's own default, and it is the width the x86_64 `release` job
-      # gives it, where it takes 496 s. Naming it does not make this a list. The
+      # libtest's own default. Naming it does not make this a list. The
       # set is still cargo's, and the name only orders one member of it. If the
       # unit is renamed, the `grep` finds nothing and the step fails rather
       # than running without it.
@@ -591,8 +590,7 @@ jobs:
   # stencil's run has (cli/tests/README.md, "The tree"). The `test` matrix runs
   # it on stencil only, so an LLVM-only failure reached nothing but the memcheck
   # job, where Valgrind's exit status hid it. The flake's `perf` shell pins LLVM
-  # 21, which is why this one blocks and `release` doesn't. The set is eight
-  # shards, run side by side.
+  # 21, so this one blocks. The set is eight shards, run side by side.
   llvm-conformance:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
@@ -628,93 +626,16 @@ jobs:
       # `NIX_HARDENING_ENABLE=` for memcheck.yml's reason: the shell's clang
       # would ask musl for fortify's `__*_chk`.
       - run: nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm --test native -- conformance::the_native_set_passes
+      # The release backend's own tests, and the doctests with it built. The
+      # rest of the suite with `backend-llvm` runs in the coverage shards.
+      - if: matrix.arch == 'x86_64'
+        run: |
+          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri-llvm
+          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm --doc
       - *prune
       - uses: ./.github/actions/build-cache
         with:
           step: keep
-
-  # The release backend, x86-64 only and ADVISORY: LLVM 21 is not in Ubuntu 24.04,
-  # so this job depends on apt.llvm.org, and a red X caused by a 404 teaches
-  # people to ignore a red X. The agreement test (ARCHITECTURE.md §4) is what
-  # makes the release code generator worth turning on, and it exists only with
-  # both backends built.
-  release:
-    needs: tested
-    if: needs.tested.outputs.skip != 'true'
-    name: release build (x86_64, advisory)
-    runs-on: ubuntu-24.04
-    env:
-      CC: clang
-    timeout-minutes: 45
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ubuntu-2404-x86_64-release
-      - uses: ./.github/actions/build-cache
-        with:
-          step: restore
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-      - run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang lld mold llvm binutils musl-dev musl-tools
-          ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
-          rustup target add "$(uname -m)-unknown-linux-musl"
-      # CODEGEN-LLVM.md §8.1 allows exactly one supported LLVM, so the version is
-      # asserted rather than assumed: a silently substituted 22 is what a compiler
-      # claiming byte-identical output must not accept.
-      - name: LLVM 21 from apt.llvm.org
-        run: |
-          set -euo pipefail
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
-          codename=$(lsb_release -cs)
-          echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-21 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm21.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            llvm-21-dev libpolly-21-dev libzstd-dev zlib1g-dev
-          case "$(llvm-config-21 --version)" in
-            21.*) ;;
-            *) echo "::error::apt.llvm.org served $(llvm-config-21 --version), not 21.x"; exit 1 ;;
-          esac
-          echo "LLVM_SYS_211_PREFIX=$(llvm-config-21 --prefix)" >> "$GITHUB_ENV"
-      # The suite with its binaries overlapped, as in the `test` job, which
-      # says why the set is cargo's and why twice the cores. `cargo test` ran
-      # them one at a time: 516 s, 311 of them `native` (run 42361847351).
-      # Each binary keeps libtest's default width, as it had here.
-      - name: The release suite, with its binaries overlapped
-        timeout-minutes: 35
-        run: |
-          set -euo pipefail
-          mkdir -p target/units
-          cargo test -p buri -p buri-llvm --features buri/backend-llvm --no-run --message-format=json-render-diagnostics \
-            | jq -r 'select(.profile.test == true) | .executable | select(. != null)' > target/units.txt
-          test -s target/units.txt
-          status=0
-          xargs -P "$(( $(getconf _NPROCESSORS_ONLN) * 2 ))" -n 1 \
-            sh -c 'exec "$0" > "target/units/$(basename "$0").log" 2>&1' < target/units.txt \
-            || status=$?
-          tail -n +1 -- target/units/*.log
-          touch target/units.printed
-          cargo test -p buri -p buri-llvm --features buri/backend-llvm --doc
-          exit "$status"
-      - uses: ./.github/actions/build-cache
-        with:
-          step: keep
-      - if: failure()
-        name: The units' logs, when the suite was stopped
-        run: test -e target/units.printed || tail -n +1 -- target/units/*.log
 
   # The language server's 50 ms bar, and the bars on a whole-repository
   # `buri test //...`. `cli/tests/build/repositories.rs`'s two `BURI_PERF`
@@ -1262,7 +1183,7 @@ jobs:
           ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
           # The musl std a hermetic native test binary links against.
           rustup target add "$(uname -m)-unknown-linux-musl"
-      # The `release` job's LLVM, which `--release` builds with.
+      # LLVM 21, which `--release` builds with.
       - name: LLVM 21 from apt.llvm.org
         run: |
           set -euo pipefail

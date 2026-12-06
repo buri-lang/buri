@@ -594,14 +594,9 @@ types. The three jobs this document is about:
   compiles. It is a job rather than an assertion because "it builds without
   the optional system library" is only true if something builds it that way.
   The default-feature build needs no job of its own: every `test` leg is one.
-- **`release`** — the only leg that turns `backend-llvm` on. x86-64 only, and
-  **advisory** (`continue-on-error: true`). LLVM 21 is not in Ubuntu 24.04 —
-  noble ships 18 — so the job depends on apt.llvm.org, which is third-party
-  infrastructure with no uptime guarantee, and a red X caused by a 404 teaches
-  people to ignore a red X. arm64 is not attempted, because apt.llvm.org's
-  architecture coverage per release is not something to discover inside a
-  required job. The version is asserted rather than assumed, which is §8.1's
-  one-supported-LLVM policy enforced where it can be.
+- **`backend-llvm`** — the coverage shards run the suite with it, and
+  `llvm conformance` runs the native set and `buri-llvm`'s own tests. Both
+  take LLVM 21 from the flake, so neither depends on apt.llvm.org.
 
 Two further native jobs, `linux-arm64` and `linux-x86_64`, ran the artifacts
 rather than only compiling them (CODEGEN-STENCIL.md §10). They are gone and
