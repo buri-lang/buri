@@ -247,10 +247,13 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
                 .map(|e| (e.at.file.0, e.at.start, e.at.end, e.replacement.clone()))
                 .collect();
             if let Some((_, at)) = offered.iter().find(|(b, _)| *b == bytes) {
-                // One rewrite answering two bound findings removes both.
-                if let (Some(action), "unused-context-bound") = (out.get_mut(*at), code) {
-                    action.title = "remove the unused bounds".to_string();
-                }
+                // One rewrite answering two findings removes both. Only
+                // `unused-context-bound` findings share one: `buri lint` hands
+                // the rewrite of a bound list to every finding about that list.
+                out.iter_mut()
+                    .skip(*at)
+                    .take(1)
+                    .for_each(|action| action.title = "remove the unused bounds".to_string());
                 continue;
             }
             offered.push((bytes, out.len()));

@@ -1076,7 +1076,6 @@ struct Tally {
     shared_build: Option<u64>,
     /// The tests this run timed, by suite, for the next run's order.
     times: Vec<(String, std::collections::HashMap<String, u64>)>,
-    seen: crate::build::session::Printed,
 }
 
 /// Loads every suite the cache did not answer, on this thread, and queues it;
@@ -1262,10 +1261,8 @@ fn report(
             tally.uncompiled += 1;
         }
         for d in &diagnostics.items {
-            if tally.seen.first(&session.map, d) {
-                session.emit(d);
-                tally.hard_error |= d.is_error();
-            }
+            session.emit(d);
+            tally.hard_error |= d.is_error();
         }
         return;
     }

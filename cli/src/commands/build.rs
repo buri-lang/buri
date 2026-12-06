@@ -646,7 +646,6 @@ struct Printing {
     pending: usize,
     built: usize,
     failed: bool,
-    seen: crate::build::session::Printed,
 }
 
 impl Printing {
@@ -666,10 +665,8 @@ impl Printing {
             match report {
                 Report::Checked(diagnostics) => {
                     for d in &diagnostics.items {
-                        if self.seen.first(&session.map, d) {
-                            session.emit(d);
-                            self.failed |= d.is_error();
-                        }
+                        session.emit(d);
+                        self.failed |= d.is_error();
                     }
                 }
                 Report::Built(range) => {
@@ -692,10 +689,8 @@ impl Printing {
                     for outcome in &done {
                         let map = outcome.map.as_deref().unwrap_or(&session.map);
                         for d in &outcome.reported.items {
-                            if self.seen.first(map, d) {
-                                session.emit_from(map, d);
-                                self.failed |= d.is_error();
-                            }
+                            session.emit_from(map, d);
+                            self.failed |= d.is_error();
                         }
                     }
                 }
