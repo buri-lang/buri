@@ -1,0 +1,76 @@
+error: a shift by 64 always aborts [shift-out-of-range]
+ --> cmd/shift_by_literal_count_outside_width/main.buri:4:49
+  |
+4 | export fn wide(x: Int): Int { bits.shiftLeft(x, 64) }
+  |                                                 ^^ `shiftLeft` shifts within 64 bits
+  |
+  = fix: shift by a count from 0 to 63
+
+    A shift moves bits within the value's width, so its count runs from zero to
+    one less than the width. Any other count aborts, so a literal one aborts
+    every time the line runs. A rotate takes any count, since it wraps around
+    the width.
+
+error: a shift by 65 always aborts [shift-out-of-range]
+ --> cmd/shift_by_literal_count_outside_width/main.buri:6:50
+  |
+6 | export fn down(x: Int): Int { bits.shiftRight(x, 65) }
+  |                                                  ^^ `shiftRight` shifts within 64 bits
+  |
+  = fix: shift by a count from 0 to 63
+error: a shift by 64 always aborts [shift-out-of-range]
+ --> cmd/shift_by_literal_count_outside_width/main.buri:8:62
+  |
+8 | export fn signed(x: Int): Int { bits.shiftRightArithmetic(x, 64) }
+  |                                                              ^^ `shiftRightArithmetic` shifts within 64 bits
+  |
+  = fix: shift by a count from 0 to 63
+error: a shift by 8 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:10:49
+   |
+10 | export fn byte(x: U8): U8 { bits.shiftLeftU8(x, 8) }
+   |                                                 ^ `shiftLeftU8` shifts within 8 bits
+   |
+   = fix: shift by a count from 0 to 7
+error: a shift by 9 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:12:54
+   |
+12 | export fn byteDown(x: U8): U8 { bits.shiftRightU8(x, 9) }
+   |                                                      ^ `shiftRightU8` shifts within 8 bits
+   |
+   = fix: shift by a count from 0 to 7
+error: a shift by 32 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:14:52
+   |
+14 | export fn word(x: U32): U32 { bits.shiftLeftU32(x, 32) }
+   |                                                    ^^ `shiftLeftU32` shifts within 32 bits
+   |
+   = fix: shift by a count from 0 to 31
+error: a shift by 32 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:16:57
+   |
+16 | export fn wordDown(x: U32): U32 { bits.shiftRightU32(x, 32) }
+   |                                                         ^^ `shiftRightU32` shifts within 32 bits
+   |
+   = fix: shift by a count from 0 to 31
+error: a shift by 64 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:18:52
+   |
+18 | export fn long(x: U64): U64 { bits.shiftLeftU64(x, 64) }
+   |                                                    ^^ `shiftLeftU64` shifts within 64 bits
+   |
+   = fix: shift by a count from 0 to 63
+error: a shift by 64 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:20:57
+   |
+20 | export fn longDown(x: U64): U64 { bits.shiftRightU64(x, 64) }
+   |                                                         ^^ `shiftRightU64` shifts within 64 bits
+   |
+   = fix: shift by a count from 0 to 63
+error: a shift by -1 always aborts [shift-out-of-range]
+  --> cmd/shift_by_literal_count_outside_width/main.buri:22:54
+   |
+22 | export fn backwards(x: Int): Int { bits.shiftLeft(x, -1) }
+   |                                                      ^^ `shiftLeft` shifts within 64 bits
+   |
+   = fix: shift by a count from 0 to 63
