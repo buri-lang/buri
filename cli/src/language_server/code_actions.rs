@@ -211,7 +211,7 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
         return Vec::new();
     };
     let session = &linted.analyzed.session;
-    let mut out = Vec::new();
+    let mut out: Vec<Action> = Vec::new();
     let mut regenerated: BTreeSet<String> = BTreeSet::new();
     // Two findings answered by one rewrite are one action, not two identical
     // entries in the menu. `unused-context-bound` is where that happens: a
@@ -219,7 +219,7 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
     // about one type parameter carries the same edit. Keyed on the bytes
     // rather than on the title, because two findings of most lints share a
     // title and differ in what they would write.
-    let mut offered: Vec<Vec<(u32, u32, u32, String)>> = Vec::new();
+    let mut offered: Vec<(Vec<(u32, u32, u32, String)>, usize)> = Vec::new();
 
     for d in &linted.diagnostics.items {
         // A finding with no code is one nobody asked about.
@@ -243,10 +243,14 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
                 .iter()
                 .map(|e| (e.at.file.0, e.at.start, e.at.end, e.replacement.clone()))
                 .collect();
-            if offered.contains(&bytes) {
+            if let Some((_, at)) = offered.iter().find(|(b, _)| *b == bytes) {
+                // One rewrite answering two bound findings removes both.
+                if code == "unused-context-bound" {
+                    out[*at].title = "remove the unused bounds".to_string();
+                }
                 continue;
             }
-            offered.push(bytes);
+            offered.push((bytes, out.len()));
             out.push(Action {
                 title: d.fix.as_deref().unwrap_or(code).to_string(),
                 code: code.to_string(),
@@ -274,22 +278,27 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
         if !regenerated.insert(where_it_is.clone()) {
             continue;
         }
-        // The summary of what changed is not in the title: what `buri gen`
-        // writes is the whole answer either way.
-        let title = format!("{where_it_is}: as `buri gen` would write it");
         // A title whose resolve would come back without an edit is a fix that
         // does nothing — a file gen cannot place, or one already as gen writes
         // it — so both halves ask for the edit. It is kept per state of the
         // repository, which is what keeps listing cheap: a cursor that moves
         // across squiggles in one state runs `buri gen` once, and the resolve
         // that follows reads the same answer.
-        if let Some(edit) = regenerated_build_file(state, path, package) {
-            out.push(Action {
-                title,
-                code: code.to_string(),
-                edit: with_edits.then_some(edit),
-            });
-        }
+        let regenerated = regenerated_build_file(state, path, package);
+        let (Some(title), Some(edit)) = (
+            regenerated
+                .as_ref()
+                .and_then(|r| r.get("title"))
+                .and_then(|t| t.as_str()),
+            regenerated.as_ref().and_then(|r| r.get("edit")),
+        ) else {
+            continue;
+        };
+        out.push(Action {
+            title: title.to_string(),
+            code: code.to_string(),
+            edit: with_edits.then(|| edit.clone()),
+        });
     }
     out
 }
@@ -318,8 +327,9 @@ fn byte_edits(session: &Session, d: &crate::diagnostics::Diagnostic) -> Value {
     changes(by_file)
 }
 
-/// The whole `BUILD.buri` `buri gen` would write for a package, or `None`
-/// when gen would leave it as it is.
+/// The whole `BUILD.buri` `buri gen` would write for a package, as an `edit`
+/// and the `title` saying what it changes, or `None` when gen would leave it
+/// as it is.
 ///
 /// `buri gen` re-analyses the package to derive its dependencies and writes
 /// through the session it is handed, so it gets one of its own: the lint
@@ -344,8 +354,33 @@ fn regenerated_build_file(
                 ("newText", Value::str(&update.text)),
             ])],
         );
-        Some(changes(by_file))
+        Some(Value::object(vec![
+            ("title", Value::str(effect(&update.summary))),
+            ("edit", changes(by_file)),
+        ]))
     })
+}
+
+/// What a regenerated build file changes, from `buri gen`'s summary lines:
+/// `+ dependencies: //lib/money` is "add //lib/money to dependencies".
+fn effect(summary: &[String]) -> String {
+    let said: Vec<String> = summary
+        .iter()
+        .filter_map(|line| {
+            let (sign, rest) = line.split_at_checked(2)?;
+            let (label, names) = rest.split_once(": ")?;
+            match sign {
+                "+ " => Some(format!("add {names} to {label}")),
+                "- " => Some(format!("remove {names} from {label}")),
+                _ => None,
+            }
+        })
+        .collect();
+    if said.is_empty() {
+        "write BUILD.buri as `buri gen` would".to_string()
+    } else {
+        said.join(", and ")
+    }
 }
 
 fn changes(by_file: BTreeMap<String, Vec<Value>>) -> Value {
