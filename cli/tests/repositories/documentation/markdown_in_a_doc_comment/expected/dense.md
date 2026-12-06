@@ -14,6 +14,10 @@ Emphasis: *soft*, _crisp_ and **dark**, but 2 * 3 * 4 and snake_case_name are te
 
 Nested: *x **y** z*, *c\*d* and a *loose * star.
 
+| name | |
+| ---- | |
+A delimiter row with an empty column makes no table.
+
 See [the \] key](keys.md) and [the dial](dial.md that never closes.
 
 |---|---|
