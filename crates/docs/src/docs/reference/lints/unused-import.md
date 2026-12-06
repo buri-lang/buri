@@ -2,6 +2,6 @@
 title: Every import is used
 severity: warning
 message: "`{name}` is imported but not used"
-note: an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
+note: an unused import adds a dependency nothing needs and makes the code harder to maintain
 fix: remove the import
 ---

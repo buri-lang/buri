@@ -1,7 +1,7 @@
 # Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
 # but not a Buri file: only repo/ below is a Buri repository.
 
-doc: "one file listed by two rules in a package that has both: duplicate-source, pointing at the second listing and back at the first"
+doc: "one file listed by two rules in a package that has both: duplicate-source, pointing at the second listing and back at the first, and a file listed three times warns once per extra listing"
 
 run {
   args: ["lint", "//tools/report"]
@@ -13,6 +13,24 @@ run {
   args: ["lint", "//tools/report", "--error-format=json"]
   exit: 1
   golden: "lint.json"
+}
+
+edit {
+  file: "tools/report/BUILD.buri"
+  replace: "binary {\n    sources: [\"render.buri\"]"
+  with: "binary {\n    sources: [\"render.buri\", \"render.buri\"]"
+}
+
+run {
+  args: ["lint", "//tools/report"]
+  exit: 1
+  golden: "three_listings.txt"
+}
+
+edit {
+  file: "tools/report/BUILD.buri"
+  replace: "[\"render.buri\", \"render.buri\"]"
+  with: "[\"render.buri\"]"
 }
 
 # One rule only. The binary reaches `render` through the co-located library

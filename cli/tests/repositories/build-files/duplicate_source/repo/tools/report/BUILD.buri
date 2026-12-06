@@ -7,7 +7,5 @@ library {
 
 binary {
     sources: ["render.buri"]
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }

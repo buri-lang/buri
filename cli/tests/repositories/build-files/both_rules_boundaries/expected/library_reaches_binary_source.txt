@@ -12,5 +12,5 @@ warning: `label` is imported but not used [unused-import]
 6 | from "//tools/report/flags.buri" import { label };
   |                                           ^^^^^
   |
-  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
   = fix: remove the import

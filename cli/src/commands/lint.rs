@@ -1092,15 +1092,13 @@ fn check_listed_dependencies(session: &Session, package: PackageId, diagnostics:
 /// library and no binary, so nothing ever builds it.
 fn check_sources_declared(session: &Session, package: PackageId, diagnostics: &mut Diagnostics) {
     let declared = declared_sources(session, package);
-    for (i, (first_name, first_span)) in declared.iter().enumerate() {
-        for (name, span) in declared.iter().skip(i + 1) {
-            if first_name == name {
-                diagnostics.push(
-                    Diagnostic::templated("duplicate-source", *span)
-                        .with_bind("source", name.as_str())
-                        .with_secondary_span(*first_span, "first listed here"),
-                );
-            }
+    for (i, (name, span)) in declared.iter().enumerate() {
+        if let Some((_, first_span)) = declared[..i].iter().find(|(first, _)| first == name) {
+            diagnostics.push(
+                Diagnostic::templated("duplicate-source", *span)
+                    .with_bind("source", name.as_str())
+                    .with_secondary_span(*first_span, "first listed here"),
+            );
         }
     }
     report_unlisted(session, package, &declared, diagnostics);

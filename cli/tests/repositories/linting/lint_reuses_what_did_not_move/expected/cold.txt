@@ -4,7 +4,7 @@ warning: `list` is imported but not used [unused-import]
 4 | from "core/list" import * as list;
   |                              ^^^^
   |
-  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
   = fix: remove the import
 warning: `str` is imported but not used [unused-import]
  --> lib/money/cents.buri:5:29
@@ -12,5 +12,5 @@ warning: `str` is imported but not used [unused-import]
 5 | from "core/str" import * as str;
   |                             ^^^
   |
-  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
   = fix: remove the import

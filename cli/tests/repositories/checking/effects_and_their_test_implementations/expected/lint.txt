@@ -4,7 +4,7 @@ warning: `Hum` is imported but not used [unused-import]
 3 | from "//platform/effect/hum" import { Hum };
   |                                       ^^^
   |
-  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
   = fix: remove the import
 warning: `Spy` is imported but not used [unused-import]
  --> cmd/app/test/app_test.buri:2:48
@@ -12,7 +12,7 @@ warning: `Spy` is imported but not used [unused-import]
 2 | from "//platform/effect/beep/testing" import { Spy };
   |                                                ^^^
   |
-  = an unused import adds a dependency nothing needs, and the code is harder to maintain and clean up
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
   = fix: remove the import
 error: //lib/tools has a testing/ directory and no `testing` block [undeclared-testing-surface]
  --> lib/tools/BUILD.buri:1:1
@@ -45,8 +45,7 @@ warning: nothing reaches `thrice` [dead-code]
     decide which applies:
 
     - It's meant to be published. Add it to the lib.buri re-export of its
-    module. The rule never reports a name on the surface.
-
+      module. The rule never reports a name on the surface.
     - It's dead. Delete it, along with whatever existed only to support it.
 
     A module under testing/ is measured against testing/lib.buri instead.
@@ -60,9 +59,10 @@ warning: nothing reaches `thrice` [dead-code]
     declarations are never reported. It also stays quiet:
 
     - in a binary, which has no surface;
-    - for a module imported with import * as, which reaches every name it exports;
+    - for a module imported with import * as, which reaches every name it
+      exports;
     - in a package with a file the parser couldn't read whole, since the missing
-    part might hold the import.
+      part might hold the import.
 
 error: an effect is declared only in an effect package, under `//platform/effect/` [effect-outside-effect-directory]
  --> lib/tools/testing/helpers.buri:2:1

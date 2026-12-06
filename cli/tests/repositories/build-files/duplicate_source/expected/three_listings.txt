@@ -1,0 +1,24 @@
+warning: `render.buri` is listed more than once [duplicate-source]
+ --> tools/report/BUILD.buri:9:15
+  |
+9 |     sources: ["render.buri", "render.buri"]
+  |               ^^^^^^^^^^^^^
+  |
+ --> tools/report/BUILD.buri:4:15
+  |
+4 |     sources: ["render.buri"]
+  |               ^^^^^^^^^^^^^ first listed here
+  |
+  = fix: list it under one rule only
+warning: `render.buri` is listed more than once [duplicate-source]
+ --> tools/report/BUILD.buri:9:30
+  |
+9 |     sources: ["render.buri", "render.buri"]
+  |                              ^^^^^^^^^^^^^
+  |
+ --> tools/report/BUILD.buri:4:15
+  |
+4 |     sources: ["render.buri"]
+  |               ^^^^^^^^^^^^^ first listed here
+  |
+  = fix: list it under one rule only
