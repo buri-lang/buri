@@ -1,4 +1,4 @@
-// EXPECT: a `match` used as a statement ends with `;`
+// EXPECT: an expression statement is legal only in a test source
 export fn describe(n: Int): Int {
   match (n) {
     0 => (),
