@@ -114,7 +114,8 @@ export fn stackingPage<C>(): Node<C> {
 /// The motivating picture: a card that is raised *and* focused wants both, and
 /// one `Shadow` could only ever have one of them.
 ///
-/// Painted resting and focused, because the ring is what a state adds.
+/// Painted resting and focused, because the ring is what a state adds. Only
+/// the controls and the link can take the focus, so only they gain it.
 export fn ringPage<C: Ui>(ctx: C): Node<C> {
     let raised: [Style] = [
         .Shadows([layer(4, 6, -1, 0.4), layer(2, 4, -2, 0.4)]),

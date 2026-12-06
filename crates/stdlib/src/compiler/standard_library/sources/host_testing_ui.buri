@@ -17,8 +17,7 @@ from "platform/effect/testing" import { headless };
 // The headless renderer's vocabulary: what a test renders, and the theme it
 // paints with.
 from "ui/node" import * as node;
-from "ui/node" import { Builder, Node };
-from "ui/style" import { State };
+from "ui/node" import { Builder, Node, PaintState };
 from "ui/theme" import * as theme;
 from "ui/theme" import { Theme };
 
@@ -475,7 +474,8 @@ export fn variables(): Str {
 ///
 /// No window and no browser: `describe` resolves the tree to a scene document
 /// and the toolchain's own renderer paints it. `state` is the pseudo-class to
-/// paint in, so a hovered card and a resting one are two snapshots of one
+/// paint in, and it reaches only the elements a browser could put in it (see
+/// `PaintState`). A hovered card and a resting one are two snapshots of one
 /// tree.
 ///
 /// **The picture is the size of what is in it.** The page is 800 CSS pixels
@@ -499,7 +499,7 @@ export fn snapshot<C: Allocator + Ui>(
     ctx: C,
     name: Str,
     root: Node<C>,
-    state: State,
+    state: PaintState,
     themes: [Theme],
 ): () {
     snapshotWide(ctx, name, root, state, themes, 800)
@@ -524,7 +524,7 @@ export fn snapshotWide<C: Allocator + Ui>(
     ctx: C,
     name: Str,
     root: Node<C>,
-    state: State,
+    state: PaintState,
     themes: [Theme],
     width: Int,
 ): () {
@@ -543,8 +543,9 @@ fn installThemes(document: Str): ();
 fn paint(name: Str, scene: Str, state: Str): ();
 
 /// The state, as the painter spells it.
-fn stateName(state: State): Str {
+fn stateName(state: PaintState): Str {
     match (state) {
+        .Rest => "rest",
         .Hover => "hover",
         .Focus => "focus",
         .FocusWithin => "focus-within",

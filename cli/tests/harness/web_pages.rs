@@ -762,15 +762,14 @@ const LIBRARY_BUILD: &str =
 const SNAPSHOT_LIB: &str = r#"from "core/str" import * as str;
 from "platform/effect" import { Allocator, Ui };
 from "ui/node" import * as ui;
-from "ui/node" import { Node };
-from "ui/style" import { State };
+from "ui/node" import { Node, PaintState };
 from "ui/theme" import { Theme };
 
 export fn snapshot<C: Allocator + Ui>(
     ctx: C,
     name: Str,
     root: Node<C>,
-    state: State,
+    state: PaintState,
     themes: [Theme],
 ): () {
     snapshotWide(ctx, name, root, state, themes, 800)
@@ -780,7 +779,7 @@ export fn snapshotWide<C: Allocator + Ui>(
     ctx: C,
     name: Str,
     root: Node<C>,
-    state: State,
+    state: PaintState,
     themes: [Theme],
     width: Int,
 ): () {
@@ -795,8 +794,9 @@ export fn snapshotWide<C: Allocator + Ui>(
     ()
 }
 
-fn stateName(state: State): Str {
+fn stateName(state: PaintState): Str {
     match (state) {
+        .Rest => "rest",
         .Hover => "hover",
         .Focus => "focus",
         .FocusWithin => "focus-within",

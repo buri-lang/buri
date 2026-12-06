@@ -1,26 +1,3 @@
-# The flex axis and everything measured along it: `Layout`, `Gap` and its two
-# axes, `AlignMain`, `AlignCross`, `AlignSelf`, `Wrap`, `Grow`, `Shrink` and
-# `Layout(.Layers)`. One picture per property, and every value of that property
-# is a labelled row in it.
-#
-# The page is eight hundred wide with nothing inset either side, so a boundary
-# in a picture is a number off the viewport's own edge and can be read with a
-# ruler rather than inferred.
-#
-# `layout-align-cross.png`'s last three rows used to be recorded wrong and
-# stayed here with the golden they had until the issue under them closed:
-# `align-items: space-between` is not a legal declaration, so a browser drops it
-# and stretches where the painter read it as start. buri#80 closed it — the
-# extractor writes the stretch a browser falls back to and the painter maps the
-# three distributions to it, so the three Space* rows now match the Stretch row.
-#
-# `layout-layers.png` and the third row of `layout-direction.png` used to be
-# two more. The painter dropped every rule with a combinator in it, so
-# `.lay-layers>*{grid-area:1/1}` never reached the children and they came out
-# as a column; both were re-recorded when buri#77 closed.
-#
-# Schema: the repository-case manifest, cli/tests/harness/case.rs.
-
 doc: "every property that arranges a container's children — the axis, the gaps, the three alignments, wrapping, what a child does with the room left over, and stacking — one picture each, holding a labelled row per value"
 
 run {
@@ -29,11 +6,8 @@ run {
   golden: "pass.txt"
 }
 
-# A run that matched leaves no difference behind.
 path { path: "lib/scenes/test/__snapshots__/layout-direction.diff.png"  exists: false }
 
-# A snapshot nobody has recorded yet fails, and the report says how to
-# record one rather than showing a difference against nothing.
 edit {
   file: "lib/scenes/test/arrangement.buri"
   replace: "\"layout-direction\""
@@ -48,8 +22,6 @@ run {
 
 path { path: "lib/scenes/test/__snapshots__/never-recorded.png"  exists: false }
 
-# `--update` records the one that was missing and rewrites the rest, and
-# the run after it compares against what it just wrote.
 run {
   args: ["test", "//lib/scenes", "--update", "--force"]
   exit: 0
@@ -64,8 +36,6 @@ run {
   golden: "again.txt"
 }
 
-# The negative twin: one label in the last picture, and the difference
-# image on disk beside the golden it did not match.
 edit {
   file: "lib/scenes/scenes.buri"
   replace: "largest written first"

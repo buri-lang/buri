@@ -3,8 +3,8 @@
 //
 // The `describe` assertion in each is what says the two pictures are two
 // documents. The resting one carries `disabled:true` on the controls that
-// refuse input and on no others; the snapshot one lights every cell, because
-// a flag that is clear takes nothing away from the question `.Disabled` asks.
+// refuse input and on no others; the snapshot one also lights the button with
+// no flag, because a flag, clear or set, is the control's own answer.
 
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Ui };
@@ -17,24 +17,24 @@ test "the flag is what fires On(.Disabled)" {
         Allocator: alloc(),
         Ui: headless(),
     };
-    // Hover, so nothing about the snapshot's state can be doing this.
-    let scene = ui.describe(ctx, flagPage(ctx), .Hover);
+    let scene = ui.describe(ctx, flagPage(ctx), .Rest);
     assert.containsText(scene, "disabled:true");
     assert.containsText(scene, "disabled_bg-");
     assert.containsText(scene, "disabled_op-");
     assert.containsText(scene, "disabled_bw-");
     assert.containsText(scene, "disabled_fg-");
     assert.isFalse(scene.contains("hover_"));
-    snapshot(ctx, "disabled-flag", flagPage(ctx), .Hover, []);
+    snapshot(ctx, "disabled-flag", flagPage(ctx), .Rest, []);
 }
 
-test "a snapshot still asks every control the question" {
+test "a snapshot asks the question only of a control with no flag" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
     let scene = ui.describe(ctx, flagPage(ctx), .Disabled);
     assert.containsText(scene, "disabled:true");
+    assert.containsText(scene, "disabled:open");
     assert.containsText(scene, "disabled_bg-");
     snapshot(ctx, "disabled-snapshot", flagPage(ctx), .Disabled, []);
 }

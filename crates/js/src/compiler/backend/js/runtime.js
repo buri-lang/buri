@@ -6185,8 +6185,10 @@ function $tree_bind(prop, apply) {
 // press before a handler is reached, and what tells a reader the control is
 // unavailable rather than absent. `element.disabled` is the property in both
 // documents — a real element reflects it into the attribute, and the substitute
-// holds it in the field `$dom_markup` writes out.
+// holds it in the field `$dom_markup` writes out. A control given no flag is
+// never disabled.
 function $tree_disabled(element, prop) {
+  if (prop === undefined) return;
   $tree_bind(prop, (off) => {
     element.disabled = off;
   });

@@ -8,10 +8,10 @@ from "platform/effect/testing" import {
     alloc as testAlloc, headless, observer, render, Rendered, stylesheet,
 };
 from "ui/node" import * as ui;
-from "ui/node" import { Node };
+from "ui/node" import { Node, PaintState };
 from "ui/signal" import { Signal, signal };
 from "ui/style" import * as style;
-from "ui/style" import { Color, Shadow, State, Style };
+from "ui/style" import { Color, Shadow, Style };
 
 /// The variant a style is, as the source spells it: a show of its own.
 fn kind(s: Style): Str {
@@ -553,7 +553,7 @@ test "a token a parameter hands a node is its class" {
 }
 
 /// The classes a box shows while `state` holds, as `describe` draws it.
-fn under<C: Allocator>(ctx: C, node: Node<C>, state: State): Str {
+fn under<C: Allocator>(ctx: C, node: Node<C>, state: PaintState): Str {
     ui.describe(ctx, node, state).replace(ctx, "buri-scene 1\nviewport 800 fit\n", "")
 }
 
@@ -563,8 +563,16 @@ test "every state and screen a parameter hands a node scopes its classes" {
         Ui: headless(),
     };
     assert.equal(
-        under(ctx, boxed(.On(.Focus, [.Width(.Px(31))])), .Focus),
-        "e 0 class:focus_w-31",
+        under(
+            ctx,
+            ui.stack({
+                styles: [.On(.Focus, [.Width(.Px(31))])],
+                children: [],
+                isInFocusOrder: .Some(.Const(true)),
+            }),
+            .Focus,
+        ),
+        "e 0 class:focus_w-31;focused:open",
     );
     assert.equal(
         under(ctx, boxed(.On(.FocusWithin, [.Width(.Px(32))])), .FocusWithin),
@@ -574,13 +582,26 @@ test "every state and screen a parameter hands a node scopes its classes" {
         under(ctx, boxed(.On(.Active, [.Width(.Px(33))])), .Active),
         "e 0 class:active_w-33",
     );
-    assert.equal(
-        under(ctx, boxed(.On(.Disabled, [.Width(.Px(34))])), .Disabled),
+    assert.containsText(
+        under(
+            ctx,
+            ui.button({ label: .Const("go"), styles: [.On(.Disabled, [.Width(.Px(34))])] }),
+            .Disabled,
+        ),
         "e 0 class:disabled_w-34",
     );
-    assert.equal(
-        under(ctx, boxed(.On(.Checked, [.Width(.Px(35))])), .Checked),
-        "e 0 class:checked_w-35",
+    assert.containsText(
+        under(
+            ctx,
+            ui.toggle({
+                label: .Const("on"),
+                kind: .Checkbox,
+                isOn: signal(ctx, true),
+                styles: [.On(.Checked, [.Width(.Px(35))])],
+            }),
+            .Rest,
+        ),
+        "checked_w-35",
     );
     assert.equal(
         under(ctx, boxed(.On(.Invalid, [.Width(.Px(36))])), .Invalid),

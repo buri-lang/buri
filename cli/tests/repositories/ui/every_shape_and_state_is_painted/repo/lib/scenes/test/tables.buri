@@ -99,7 +99,7 @@ test "a table paints as a table" {
         Allocator: alloc(),
         Ui: headless(),
     };
-    snapshot(ctx, "table", invoices(), .Checked, []);
+    snapshot(ctx, "table", invoices(), .Rest, []);
 }
 
 test "a hovered table paints hovered" {

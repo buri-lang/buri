@@ -1,4 +1,4 @@
-FAIL //lib/sweep  test/pictures.buri  "the snapshot's Checked reaches what holds no answer of its own"
+FAIL //lib/sweep  test/pictures.buri  "the snapshot's Checked reaches only what holds an answer"
   the snapshot "checked-snapshot" changed: see test/__snapshots__/checked-snapshot.diff.png
   --> lib/sweep/test/pictures.buri:28:1
 

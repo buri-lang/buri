@@ -6,7 +6,7 @@ from "platform/effect" import { Allocator, Ui };
 from "platform/effect/testing" import { alloc, headless, snapshot };
 from "ui/node" import * as ui;
 from "ui/signal" import { signal };
-from "//lib/group" import { resting, rows };
+from "//lib/group" import { rows };
 
 test "at rest" {
     let ctx = context {
@@ -14,10 +14,10 @@ test "at rest" {
         Ui: headless(),
     };
     let site = signal(ctx, "buri");
-    let scene = ui.describe(ctx, resting(site), .FocusWithin);
+    let scene = ui.describe(ctx, rows(site), .Rest);
     assert.isFalse(scene.contains("focuswithin_"));
     assert.isFalse(scene.contains("focus_"));
-    snapshot(ctx, "group-resting", resting(site), .FocusWithin, []);
+    snapshot(ctx, "group-resting", rows(site), .Rest, []);
 }
 
 test "with the keyboard inside it" {
@@ -38,14 +38,14 @@ test "with the keyboard inside it" {
     snapshot(ctx, "group-focuswithin", rows(site), .FocusWithin, []);
 }
 
-test "with the keyboard on the element itself" {
+test "with the keyboard on an element, which no wrapper is" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
     let site = signal(ctx, "buri");
     let scene = ui.describe(ctx, rows(site), .Focus);
-    assert.containsText(scene, "focus_bc-");
+    assert.isFalse(scene.contains("focus_bc-"));
     assert.isFalse(scene.contains("focuswithin_"));
     snapshot(ctx, "group-focus", rows(site), .Focus, []);
 }

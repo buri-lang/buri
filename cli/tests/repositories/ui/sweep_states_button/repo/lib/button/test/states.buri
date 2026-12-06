@@ -3,26 +3,27 @@
 // The `describe` assertion beside every picture is what says a state golden is
 // no copy of the resting one: the hovered document carries the `hover_`
 // classes and none of the other four states', and the resting document
-// carries no state class at all.
+// carries no state class at all. A button is never checked, so the checked
+// document carries none either.
 
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Ui };
 from "platform/effect/testing" import { alloc, headless, snapshot };
 from "ui/node" import * as ui;
-from "//lib/button" import { responsive, resting };
+from "//lib/button" import { responsive };
 
 test "at rest" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
-    let scene = ui.describe(ctx, resting(), .Hover);
+    let scene = ui.describe(ctx, responsive(), .Rest);
     assert.isFalse(scene.contains("hover_"));
     assert.isFalse(scene.contains("focus_"));
     assert.isFalse(scene.contains("active_"));
     assert.isFalse(scene.contains("disabled_"));
     assert.isFalse(scene.contains("checked_"));
-    snapshot(ctx, "button-resting", resting(), .Hover, []);
+    snapshot(ctx, "button-resting", responsive(), .Rest, []);
 }
 
 test "hovered" {
@@ -101,18 +102,13 @@ test "refusing input" {
     snapshot(ctx, "button-disabled", responsive(), .Disabled, []);
 }
 
-test "on" {
+test "asked for checked, which no button can be" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
     let scene = ui.describe(ctx, responsive(), .Checked);
-    assert.containsText(scene, "checked_bg-");
-    assert.containsText(scene, "checked_fg-");
-    assert.containsText(scene, "checked_bw-");
-    assert.containsText(scene, "checked_bc-");
-    assert.containsText(scene, "checked_op-");
-    assert.containsText(scene, "checked_sh-");
+    assert.isFalse(scene.contains("checked_"));
     assert.isFalse(scene.contains("hover_"));
     assert.isFalse(scene.contains("focus_"));
     assert.isFalse(scene.contains("active_"));

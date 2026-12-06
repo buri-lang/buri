@@ -9,20 +9,20 @@ from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Ui };
 from "platform/effect/testing" import { alloc, headless, snapshot };
 from "ui/node" import * as ui;
-from "//lib/stack" import { responsive, resting };
+from "//lib/stack" import { responsive };
 
 test "at rest" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
-    let scene = ui.describe(ctx, resting(), .Hover);
+    let scene = ui.describe(ctx, responsive(), .Rest);
     assert.isFalse(scene.contains("hover_"));
     assert.isFalse(scene.contains("focus_"));
     assert.isFalse(scene.contains("active_"));
     assert.isFalse(scene.contains("disabled_"));
     assert.isFalse(scene.contains("checked_"));
-    snapshot(ctx, "stack-resting", resting(), .Hover, []);
+    snapshot(ctx, "stack-resting", responsive(), .Rest, []);
 }
 
 test "hovered" {
@@ -44,18 +44,13 @@ test "hovered" {
     snapshot(ctx, "stack-hover", responsive(), .Hover, []);
 }
 
-test "focused" {
+test "asked for focus, which it cannot take" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
     let scene = ui.describe(ctx, responsive(), .Focus);
-    assert.containsText(scene, "focus_bg-");
-    assert.containsText(scene, "focus_fg-");
-    assert.containsText(scene, "focus_bw-");
-    assert.containsText(scene, "focus_bc-");
-    assert.containsText(scene, "focus_op-");
-    assert.containsText(scene, "focus_sh-");
+    assert.isFalse(scene.contains("focus_"));
     assert.isFalse(scene.contains("hover_"));
     assert.isFalse(scene.contains("active_"));
     assert.isFalse(scene.contains("disabled_"));
@@ -82,18 +77,13 @@ test "pressed" {
     snapshot(ctx, "stack-active", responsive(), .Active, []);
 }
 
-test "refusing input" {
+test "asked for disabled, which it cannot be" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
     let scene = ui.describe(ctx, responsive(), .Disabled);
-    assert.containsText(scene, "disabled_bg-");
-    assert.containsText(scene, "disabled_fg-");
-    assert.containsText(scene, "disabled_bw-");
-    assert.containsText(scene, "disabled_bc-");
-    assert.containsText(scene, "disabled_op-");
-    assert.containsText(scene, "disabled_sh-");
+    assert.isFalse(scene.contains("disabled_"));
     assert.isFalse(scene.contains("hover_"));
     assert.isFalse(scene.contains("focus_"));
     assert.isFalse(scene.contains("active_"));
@@ -101,18 +91,13 @@ test "refusing input" {
     snapshot(ctx, "stack-disabled", responsive(), .Disabled, []);
 }
 
-test "on" {
+test "asked for checked, which it cannot be" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
     let scene = ui.describe(ctx, responsive(), .Checked);
-    assert.containsText(scene, "checked_bg-");
-    assert.containsText(scene, "checked_fg-");
-    assert.containsText(scene, "checked_bw-");
-    assert.containsText(scene, "checked_bc-");
-    assert.containsText(scene, "checked_op-");
-    assert.containsText(scene, "checked_sh-");
+    assert.isFalse(scene.contains("checked_"));
     assert.isFalse(scene.contains("hover_"));
     assert.isFalse(scene.contains("focus_"));
     assert.isFalse(scene.contains("active_"));

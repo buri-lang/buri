@@ -1,6 +1,6 @@
-// One tree, five pictures. The state a snapshot names applies to every element
-// in it, so a badge that paints differently in each of the five states is five
-// goldens that have to differ from one another.
+// One tree, five pictures. The state a snapshot names reaches every element
+// a browser can put in it: the badge answers to hover and press, the button
+// beside it to focus and disabled as well, and neither is ever checked.
 
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Ui };

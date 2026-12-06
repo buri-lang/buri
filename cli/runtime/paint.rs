@@ -898,6 +898,42 @@ fn faded(p: [u8; 4]) -> [u8; 4] {
 // The scene document
 // ---------------------------------------------------------------------------
 
+/// What a box answers for a state it may be in, off its `checked:`,
+/// `disabled:` or `focused:` declaration.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hold {
+    /// No declaration: a browser never puts the box in the state.
+    Never,
+    /// `open`: the box can be in it, and the request says whether it is.
+    Open,
+    /// `true` or `false`: the box's own answer, whatever the request asks.
+    Is(bool),
+}
+
+impl Hold {
+    fn read(value: Option<String>) -> Self {
+        match value.as_deref() {
+            None => Self::Never,
+            Some("open") => Self::Open,
+            Some(v) => Self::Is(v == "true"),
+        }
+    }
+
+    /// Whether the box is in `rule` when the request asked for `requested`.
+    fn holds(self, rule: State, requested: State) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Open => rule == requested,
+            Self::Is(on) => on,
+        }
+    }
+
+    /// Whether the box has, or may be given, the focus.
+    fn may_focus(self) -> bool {
+        matches!(self, Self::Open | Self::Is(true))
+    }
+}
+
 /// One line of the scene: a box, a picture, or a run of text inside one.
 struct Node {
     /// `Some` for a `t` line. A text run has no children and no declarations.
@@ -905,17 +941,15 @@ struct Node {
     /// `Some` for a box whose declarations named an `image` or an `icon`. A
     /// picture holds no children either: what is inside it is the source.
     picture: Option<Art>,
-    /// `Some` for a box that answers for its own `:checked` — a toggle, whose
-    /// value is the answer. `None` leaves the request's state to say.
-    checked: Option<bool>,
-    /// Whether the box carries the `disabled` attribute. A box that does is in
-    /// `:disabled` whatever the request asked for; one that does not is left
-    /// to the request, which may still be asking.
-    disabled: bool,
-    /// `Some` for a box that answers for its own `:focus` — a control bound to
-    /// a `hasFocus` signal, whose value is the answer. `None` leaves the
-    /// request's state to say.
-    focused: Option<bool>,
+    /// What the box answers for `:checked`: a toggle's or a radio's value.
+    checked: Hold,
+    /// What the box answers for `:disabled`: a control's own flag, or `Open`
+    /// for one the request decides.
+    disabled: Hold,
+    /// What the box answers for `:focus-visible`: a `hasFocus` signal, or
+    /// `Open` for a control, a link or a box in the order, which the request
+    /// decides.
+    focused: Hold,
     classes: Vec<String>,
     declarations: Vec<(String, String)>,
     children: Vec<usize>,
@@ -986,9 +1020,9 @@ impl Scene {
                 Node {
                     text: Some(unescape(body)),
                     picture: None,
-                    checked: None,
-                    disabled: false,
-                    focused: None,
+                    checked: Hold::Never,
+                    disabled: Hold::Never,
+                    focused: Hold::Never,
                     classes: Vec::new(),
                     declarations: Vec::new(),
                     children: Vec::new(),
@@ -1004,9 +1038,9 @@ impl Scene {
                 let picture = named("image")
                     .map(Art::Source)
                     .or_else(|| named("icon").map(Art::Artwork));
-                let checked = named("checked").map(|v| v == "true");
-                let focused = named("focused").map(|v| v == "true");
-                let disabled = named("disabled").as_deref() == Some("true");
+                let checked = Hold::read(named("checked"));
+                let focused = Hold::read(named("focused"));
+                let disabled = Hold::read(named("disabled"));
                 Node {
                     text: None,
                     picture,
@@ -1996,6 +2030,7 @@ fn resolve(
         root.colour = ink;
     }
     let mut styles = vec![root.clone(); scene.nodes.len()];
+    let within = focus_inside(scene);
     let mut stack: Vec<(usize, Option<usize>, Computed)> = scene
         .roots
         .iter()
@@ -2060,7 +2095,9 @@ fn resolve(
                     node.classes.contains(&rule.class)
                 };
                 if rule.min_width <= width
-                    && rule.state.is_none_or(|s| holds(node, s, state))
+                    && rule.state.is_none_or(|s| {
+                        holds(node, s, state, within.get(index).copied().unwrap_or(false))
+                    })
                     && named
                 {
                     for (name, value) in &rule.declarations {
@@ -2118,20 +2155,39 @@ fn contain_fixed(scene: &Scene, styles: &mut [Computed]) {
     }
 }
 
-/// Whether an element is in the state a rule is scoped to.
+/// Whether an element is in the state a rule is scoped to, as a browser could
+/// put it there.
 ///
-/// The pointer's and the keyboard's are the request's to answer, because
-/// nothing in a scene hovers or presses. The element answers where it can: a
-/// toggle's `checked:` *is* the answer, a control bound to a `hasFocus` signal
-/// says with `focused:` whether it has the focus, and a control's `disabled:`
-/// adds one without taking the request's away.
-fn holds(node: &Node, rule: State, requested: State) -> bool {
+/// The pointer's states are the request's to answer, because nothing in a
+/// scene hovers or presses, and they reach every element. The others reach
+/// only an element that declares it can be in them, and an element's own
+/// answer wins over the request. `within` says whether something in the
+/// element's subtree has, or may be given, the focus.
+fn holds(node: &Node, rule: State, requested: State, within: bool) -> bool {
     match rule {
-        State::Checked => node.checked.unwrap_or(requested == State::Checked),
-        State::Focus => node.focused.unwrap_or(requested == State::Focus),
-        State::Disabled => node.disabled || requested == State::Disabled,
+        State::Checked => node.checked.holds(rule, requested),
+        State::Focus => node.focused.holds(rule, requested),
+        State::Disabled => node.disabled.holds(rule, requested),
+        State::FocusWithin => requested == State::FocusWithin && within,
         other => other == requested,
     }
+}
+
+/// For each node, whether it or anything inside it has, or may be given, the
+/// focus. A child always comes after its parent in the scene, so one pass from
+/// the end sees every child before its parent.
+fn focus_inside(scene: &Scene) -> Vec<bool> {
+    let mut inside: Vec<bool> = scene.nodes.iter().map(|n| n.focused.may_focus()).collect();
+    for (index, node) in scene.nodes.iter().enumerate().rev() {
+        let any = node
+            .children
+            .iter()
+            .any(|&child| inside.get(child).copied().unwrap_or(false));
+        if let (true, Some(slot)) = (any, inside.get_mut(index)) {
+            *slot = true;
+        }
+    }
+    inside
 }
 
 /// One declaration, folded into the style. An unknown property is ignored.
@@ -9683,12 +9739,12 @@ mod tests {
             assert_eq!(at(&image, 0, 0), [255, 0, 0, 255]);
             assert_eq!(at(&image, 0, 2 * S), [0, 0, 255, 255]);
         }
-        // A box that answers for nothing is still the request's to decide.
+        // A box that declares nothing is one a browser never checks.
         let plain = "buri-scene 1\nviewport 6 4\ne 0 class:box tick\n";
         assert_eq!(at(&render_ok(plain, sheet, "rest"), 0, 0), [0, 0, 255, 255]);
         assert_eq!(
             at(&render_ok(plain, sheet, "checked"), 0, 0),
-            [255, 0, 0, 255]
+            [0, 0, 255, 255]
         );
     }
 
@@ -9707,29 +9763,51 @@ mod tests {
             assert_eq!(at(&image, 0, 0), [255, 0, 0, 255]);
             assert_eq!(at(&image, 0, 2 * S), [0, 0, 255, 255]);
         }
+        // One that may take the focus is the request's to decide, and one
+        // that declares nothing is never focused.
+        let open = "buri-scene 1\nviewport 6 4\ne 0 class:box ring;focused:open\n";
+        assert_eq!(at(&render_ok(open, sheet, "rest"), 0, 0), [0, 0, 255, 255]);
+        assert_eq!(at(&render_ok(open, sheet, "focus"), 0, 0), [255, 0, 0, 255]);
         let plain = "buri-scene 1\nviewport 6 4\ne 0 class:box ring\n";
-        assert_eq!(at(&render_ok(plain, sheet, "rest"), 0, 0), [0, 0, 255, 255]);
         assert_eq!(
             at(&render_ok(plain, sheet, "focus"), 0, 0),
-            [255, 0, 0, 255]
+            [0, 0, 255, 255]
         );
     }
 
     #[test]
-    fn a_disabled_box_adds_the_state_and_takes_none_away() {
-        // buri#126. The flag is one direction: a control that carries it is
-        // unavailable in every request, and one that does not is still what a
-        // `disabled` request is asking about.
+    fn a_disabled_rule_follows_the_box_that_answers_for_itself() {
+        // buri#126. A control with a flag is disabled in every request when
+        // the flag is set, a control with none is the request's to decide, and
+        // a box that declares nothing is never disabled.
         let scene = "buri-scene 1\nviewport 6 4\ne 0 class:box off;disabled:true\n";
         let sheet = ".box{width:4px;height:2px;background-color:rgb(0,0,255)}\n\
                      .off:disabled{background-color:rgb(255,0,0)}\n";
         assert_eq!(at(&render_ok(scene, sheet, "rest"), 0, 0), [255, 0, 0, 255]);
-        let plain = "buri-scene 1\nviewport 6 4\ne 0 class:box off\n";
-        assert_eq!(at(&render_ok(plain, sheet, "rest"), 0, 0), [0, 0, 255, 255]);
+        let open = "buri-scene 1\nviewport 6 4\ne 0 class:box off;disabled:open\n";
+        assert_eq!(at(&render_ok(open, sheet, "rest"), 0, 0), [0, 0, 255, 255]);
         assert_eq!(
-            at(&render_ok(plain, sheet, "disabled"), 0, 0),
+            at(&render_ok(open, sheet, "disabled"), 0, 0),
             [255, 0, 0, 255]
         );
+        let plain = "buri-scene 1\nviewport 6 4\ne 0 class:box off\n";
+        assert_eq!(
+            at(&render_ok(plain, sheet, "disabled"), 0, 0),
+            [0, 0, 255, 255]
+        );
+    }
+
+    #[test]
+    fn a_focus_within_rule_reaches_only_a_box_with_a_focusable_inside() {
+        let scene = "buri-scene 1\nviewport 6 6\n\
+                     e 0 class:box ring\n\
+                     e 1 class:inner;focused:open\n\
+                     e 0 class:box ring\n";
+        let sheet = ".box{width:4px;height:2px;background-color:rgb(0,0,255)}\n\
+                     .ring:focus-within{background-color:rgb(255,0,0)}\n";
+        let image = render_ok(scene, sheet, "focus-within");
+        assert_eq!(at(&image, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(at(&image, 0, 2 * S), [0, 0, 255, 255]);
     }
 
     #[test]

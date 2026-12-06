@@ -1,1 +1,1 @@
-from "//lib/field/scenes.buri" export { responsive, resting };
+from "//lib/field/scenes.buri" export { responsive };

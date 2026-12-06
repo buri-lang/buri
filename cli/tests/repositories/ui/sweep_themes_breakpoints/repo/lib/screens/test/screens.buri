@@ -48,5 +48,5 @@ test "and the same tree in another state" {
         Allocator: alloc(),
         Ui: headless(),
     };
-    snapshot(ctx, "breakpoints-checked", states(), .Checked, []);
+    snapshot(ctx, "breakpoints-pressed", states(), .Active, []);
 }

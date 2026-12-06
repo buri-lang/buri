@@ -1,19 +1,3 @@
-# Fields holding more than they show, each beside a twin that lays out a plain
-# box with the value cut off where a browser cuts it. Both tests of a pair
-# compare against one golden. A browser cuts an `<input>`'s value off at the
-# end of its editor, which is the content box less the room a number field's
-# spin button (15px) or a search field's clear button (9px at 13px type,
-# scaled with the type and held to 5 to 21, plus 4px of margin) takes at the
-# end, whether or not the button shows. It cuts a textarea's off at its
-# edges, whatever its height and padding, because a textarea scrolls. A
-# textarea is a scroll container, so it shrinks to fit the row its label lays
-# it out in, and an empty label makes no line, so it takes no room.
-#
-# `a_field_clips_its_value_to_its_editor` in build/repositories.rs checks that
-# a browser gives each field its twin's place and size.
-#
-# Schema: the repository-case manifest, cli/tests/harness/case.rs.
-
 doc: "a field cuts its value off where a browser does: an input at its editor's end, past any spin or clear button, a textarea at its edges"
 
 run {

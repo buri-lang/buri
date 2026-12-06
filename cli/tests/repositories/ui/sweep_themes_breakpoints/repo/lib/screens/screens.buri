@@ -136,8 +136,8 @@ export fn states<C>(): Node<C> {
             block([red, .At(.Large, [.On(.Hover, [green])])], "red in every state"),
         ),
         labelled(
-            ".At(.Small, [.On(.Checked)])",
-            block([red, .At(.Small, [.On(.Checked, [green])])], "green while checked"),
+            ".At(.Small, [.On(.Active)])",
+            block([red, .At(.Small, [.On(.Active, [green])])], "green while pressed"),
         ),
     ])
 }

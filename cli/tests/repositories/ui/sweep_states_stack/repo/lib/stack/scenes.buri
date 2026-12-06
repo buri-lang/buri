@@ -2,9 +2,7 @@
 //
 // Seven columns: five properties one at a time, all five at once, and the
 // control that answers to nothing. `responsive` carries an `On` group for
-// every state; `resting` is the same tree with the groups gone, which is what
-// a resting picture is — `State` has no resting variant, so `snapshot` cannot
-// ask for one.
+// every state.
 //
 // The last row is the same control with no styles under the state's, so a
 // picture also says what the sheet's reset left behind.
@@ -182,20 +180,6 @@ fn styledRow<C>(): Node<C> {
     ])
 }
 
-/// The same row with nothing to answer with.
-fn restingRow<C>(): Node<C> {
-    grid([
-        label("styled"),
-        styled([]),
-        styled([]),
-        styled([]),
-        styled([]),
-        styled([]),
-        styled([]),
-        styled([]),
-    ])
-}
-
 /// The control with no styles under the state's.
 fn bareRow<C>(): Node<C> {
     grid([
@@ -210,20 +194,6 @@ fn bareRow<C>(): Node<C> {
     ])
 }
 
-/// The same bare row with nothing to answer with.
-fn bareRestingRow<C>(): Node<C> {
-    grid([
-        label("bare"),
-        bare([]),
-        bare([]),
-        bare([]),
-        bare([]),
-        bare([]),
-        bare([]),
-        bare([]),
-    ])
-}
-
 /// Every element answering to every state, one property to a column.
 export fn responsive<C>(): Node<C> {
     page([
@@ -234,13 +204,3 @@ export fn responsive<C>(): Node<C> {
     ])
 }
 
-/// The same tree with no `On` group anywhere: what it looks like at rest,
-/// whatever state it is painted in.
-export fn resting<C>(): Node<C> {
-    page([
-        ui.text({ content: .Const("stack, in every state") }),
-        headings(),
-        restingRow(),
-        bareRestingRow(),
-    ])
-}

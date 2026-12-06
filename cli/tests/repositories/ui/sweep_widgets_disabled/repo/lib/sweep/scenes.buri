@@ -7,9 +7,8 @@
 //   * `flag` — the same three controls with the flag clear and set, and the
 //     `On(.Disabled, ...)` styles firing on the set ones only. Resting state,
 //     so nothing but the flag can be lighting them.
-//   * `snapshot` — the same tree under a `.Disabled` snapshot. The flag only
-//     ever adds, so a control that does not carry one is still what the
-//     snapshot is asking about, and every cell lights.
+//   * `snapshot` — the same tree under a `.Disabled` snapshot. A control with
+//     a flag answers for itself, so only the button with none lights.
 //
 // The label beside a field and a toggle is the runtime's `<label>` and carries
 // no styles of its own, which is why the dimming here is the control's box and
@@ -128,6 +127,25 @@ fn page<C>(rows: [Node<C>]): Node<C> {
     })
 }
 
+/// A button with no flag at all, which leaves the question to the snapshot.
+fn unflagged<C>(extra: [Style]): Node<C> {
+    ui.button({
+        label: .Const("save"),
+        styles: base(extra),
+        onPress: .Some(fn(_c) => ()),
+    })
+}
+
+fn unflaggedRow<C>(): Node<C> {
+    row([
+        label("no flag"),
+        unflagged(dim()),
+        unflagged(framed()),
+        unflagged(faded()),
+        unflagged(all()),
+    ])
+}
+
 fn buttonRow<C>(name: Str, off: Bool): Node<C> {
     row([
         label(name),
@@ -159,8 +177,8 @@ fn toggleRow<C: Ui>(ctx: C, name: Str, off: Bool): Node<C> {
 }
 
 /// Six rows: each control with the flag clear, then the same control with it
-/// set. Every `On(.Disabled, ...)` in the page fires on the second of each
-/// pair and on nothing else.
+/// set, and a button with no flag. At rest, every `On(.Disabled, ...)` in the
+/// page fires on the second of each pair and on nothing else.
 export fn flagPage<C: Ui>(ctx: C): Node<C> {
     page([
         ui.text({ content: .Const("disabled, from the control's own flag") }),
@@ -171,5 +189,6 @@ export fn flagPage<C: Ui>(ctx: C): Node<C> {
         fieldRow(ctx, "field off", true),
         toggleRow(ctx, "toggle", false),
         toggleRow(ctx, "toggle off", true),
+        unflaggedRow(),
     ])
 }

@@ -1,16 +1,3 @@
-# `TextWrap(.Pretty)` against `.Wrap`, over one short card description:
-#
-#   * **Wrap.** The lines fill and the last one is "here." alone.
-#   * **Pretty.** The line before gives up "own", so the last line is "own
-#     here." and the paragraph takes no more lines.
-#   * **Pretty on a phone, balanced from `.Medium` up.** The same description
-#     painted at both widths.
-#
-# `a_pretty_paragraph_ends_on_two_words` in build/repositories.rs checks that
-# a browser gives the same description the same `text-wrap` at each width.
-#
-# Schema: the repository-case manifest, cli/tests/harness/case.rs.
-
 doc: "a pretty paragraph ends on two words where a wrapped one ends on one, and balances from Medium up"
 
 run {

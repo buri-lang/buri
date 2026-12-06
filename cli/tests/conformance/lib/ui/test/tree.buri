@@ -4587,9 +4587,9 @@ test "On(.Disabled) fires from the control's own flag, in every state" {
         Allocator: alloc(),
         Ui: headless(),
     };
-    // The flag adds the state and never takes one away: a control whose flag is
-    // set is unavailable whatever the snapshot was taken in, and a control
-    // whose flag is clear is still what a `.Disabled` snapshot is asking about.
+    // A control given a flag answers for itself whatever the snapshot was
+    // taken in, and only a control given none is what a `.Disabled` snapshot
+    // is asking about.
     let dim: [Style] = [.On(.Disabled, [.Opacity(0.5)])];
     let refusing = rooted(
         ctx,
@@ -4612,11 +4612,22 @@ test "On(.Disabled) fires from the control's own flag, in every state" {
         ui.describe(ctx, pressable, .Hover),
         "buri-scene 1\nviewport 800 fit\ne 0 label:save\nt 1 save",
     );
-    // The snapshot still reaches a control that holds no such flag, which is
-    // the question `.Disabled` was always asking.
     assert.equal(
         ui.describe(ctx, pressable, .Disabled),
-        "buri-scene 1\nviewport 800 fit\ne 0 class:disabled_op-0_5;label:save\nt 1 save",
+        "buri-scene 1\nviewport 800 fit\ne 0 class:disabled_op-0_5;disabled:open;label:save\nt 1 save",
+    );
+    let clear = rooted(
+        ctx,
+        ui.button({
+            label: .Const("save"),
+            styles: dim,
+            onPress: .Some(fn(_c) => ()),
+            isDisabled: .Some(.Const(false)),
+        }),
+    );
+    assert.equal(
+        ui.describe(ctx, clear, .Disabled),
+        "buri-scene 1\nviewport 800 fit\ne 0 label:save\nt 1 save",
     );
 }
 
@@ -4662,21 +4673,16 @@ test "a toggle's own value decides its checked styles" {
     assert.equal(ui.describe(ctx, tree, .Checked), hovered);
 }
 
-test "the snapshot's Checked reaches what holds no answer of its own" {
+test "the snapshot's Checked never reaches what a browser never checks" {
     let ctx = context {
         Allocator: alloc(),
         Ui: headless(),
     };
-    // Nothing but a toggle answers for `:checked`, so a box carrying
-    // `On(.Checked, ...)` is still the snapshot's to decide.
     let box = rooted(
         ctx,
         ui.stack({ styles: [.On(.Checked, [.Opacity(0.25)])], children: [] }),
     );
-    assert.equal(
-        ui.describe(ctx, box, .Checked),
-        "buri-scene 1\nviewport 800 fit\ne 0 class:checked_op-0_25",
-    );
+    assert.equal(ui.describe(ctx, box, .Checked), "buri-scene 1\nviewport 800 fit\ne 0 ");
     assert.equal(ui.describe(ctx, box, .Hover), "buri-scene 1\nviewport 800 fit\ne 0 ");
 }
 
@@ -6461,13 +6467,15 @@ test "a tooltip's bubble is text in the scene, placed under its trigger" {
         ui.describe(ctx, tip, .Hover),
         str.format(ctx, "buri-scene 1\nviewport 800 fit\n${shown}"),
     );
+    let focused =
+        "e 0 position:relative;anchor-name:--buri-flow\ne 1 focused:open;label:Copy\nt 2 Copy\ne 1 class:p-4;role:tooltip\nt 2 Copy to clipboard";
     assert.equal(
         ui.describe(ctx, tip, .Focus),
-        str.format(ctx, "buri-scene 1\nviewport 800 fit\n${shown}"),
+        str.format(ctx, "buri-scene 1\nviewport 800 fit\n${focused}"),
     );
     assert.equal(
         ui.describe(ctx, tip, .FocusWithin),
-        str.format(ctx, "buri-scene 1\nviewport 800 fit\n${shown}"),
+        str.format(ctx, "buri-scene 1\nviewport 800 fit\n${focused}"),
     );
     assert.equal(
         ui.describe(ctx, tip, .Active),
@@ -6486,6 +6494,23 @@ test "a tooltip's bubble is text in the scene, placed under its trigger" {
     );
     let _ = page.pointerMove("Copy", 0.0, 0.0);
     assert.equal(page.markup(), shown);
+}
+
+test "a focus snapshot draws no bubble over a trigger the keyboard cannot reach" {
+    let ctx = context {
+        Allocator: alloc(),
+        Ui: headless(),
+    };
+    let tip = rooted(
+        ctx,
+        ui.tooltip({
+            text: .Const("Copied"),
+            styles: [],
+            children: [ui.text({ content: .Const("note") })],
+        }),
+    );
+    assert.isFalse(ui.describe(ctx, tip, .Focus).contains("role:tooltip"));
+    assert.isTrue(ui.describe(ctx, tip, .Hover).contains("role:tooltip"));
 }
 
 test "a tooltip's text may vary, and what a reader hears follows it" {

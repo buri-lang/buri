@@ -3,7 +3,9 @@
 //
 // The `describe` assertion beside the focused picture is what says a state
 // golden is no copy of the resting one: the focused document carries a
-// `focus_sh-` class and the resting one carries no state class at all.
+// `focus_sh-` class and the resting one carries no state class at all. Only
+// the button, the link and the field gain the ring, because a browser never
+// focuses the stack or the heading.
 
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Ui };
@@ -32,9 +34,9 @@ test "a raised card at rest" {
         Allocator: alloc(),
         Ui: headless(),
     };
-    let scene = ui.describe(ctx, ringPage(ctx), .Hover);
+    let scene = ui.describe(ctx, ringPage(ctx), .Rest);
     assert.isFalse(scene.contains("focus_"));
-    snapshot(ctx, "shadows-ring-resting", ringPage(ctx), .Hover, []);
+    snapshot(ctx, "shadows-ring-resting", ringPage(ctx), .Rest, []);
 }
 
 test "and the same card focused, which keeps the elevation and gains the ring" {

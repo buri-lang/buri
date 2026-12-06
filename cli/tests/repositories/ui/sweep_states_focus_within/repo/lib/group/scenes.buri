@@ -92,9 +92,8 @@ fn group<C>(site: Signal<Str>): Node<C> {
 }
 
 /// The same box with the ring written on `Focus` instead — the state an element
-/// has of its own. A container is never focus-visible, so a browser never fires
-/// this one on the wrapper; the painter puts a whole document into a state, so
-/// what this row says is which class the document carried.
+/// has of its own. A container is never focus-visible, so neither a browser nor
+/// the painter ever fires this one on the wrapper.
 fn onFocus<C>(site: Signal<Str>): Node<C> {
     ui.stack({
         styles: [
@@ -158,66 +157,4 @@ export fn rows<C>(site: Signal<Str>): Node<C> {
         band("On(.Focus, ...) on the same wrapper", onFocus(site)),
         band("On(.FocusWithin, ...) on a card around a field", card(site)),
     ])
-}
-
-/// The same three with no `On` group at all, which is what a resting picture
-/// is: `State` has no resting variant, so `snapshot` cannot ask for one.
-export fn resting<C>(site: Signal<Str>): Node<C> {
-    page([
-        ui.text({
-            content: .Const("an input group, a group ringed on Focus, and a card"),
-        }),
-        band("On(.FocusWithin, ...) on the wrapper", bare(site)),
-        band("On(.Focus, ...) on the same wrapper", bare(site)),
-        band("On(.FocusWithin, ...) on a card around a field", bareCard(site)),
-    ])
-}
-
-/// The wrapper with nothing to answer with.
-fn bare<C>(site: Signal<Str>): Node<C> {
-    ui.stack({
-        styles: [
-            .Layout(.Row),
-            .AlignCross(.Center),
-            .Gap(.Px(6)),
-            .PaddingX(.Px(10)),
-            .Height(.Px(36)),
-            .Width(.Px(340)),
-            .Radius(.Px(8)),
-            .BorderWidth(.Px(1)),
-            .BorderColor(.Rgb(200, 200, 210)),
-            .Background(.Rgb(255, 255, 255)),
-        ],
-        children: [
-            affix("https://"),
-            ui.field({
-                label: .Const("Site"),
-                kind: .Text,
-                value: site,
-                styles: [],
-                around: .Some([.Grow(1)]),
-            }),
-            affix(".com"),
-        ],
-    })
-}
-
-/// The card with nothing to answer with.
-fn bareCard<C>(site: Signal<Str>): Node<C> {
-    ui.stack({
-        styles: [
-            .Padding(.Px(10)),
-            .Gap(.Px(8)),
-            .Width(.Px(340)),
-            .Radius(.Px(8)),
-            .Background(.Rgb(244, 244, 248)),
-        ],
-        children: [
-            ui.stack({
-                styles: [],
-                children: [ui.text({ content: .Const("Where does it live?") })],
-            }),
-            ui.field({ label: .Const("Site"), kind: .Text, value: site, styles: [] }),
-        ],
-    })
 }

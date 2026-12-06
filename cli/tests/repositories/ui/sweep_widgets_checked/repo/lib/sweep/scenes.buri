@@ -74,9 +74,8 @@ fn switch<C: Ui>(ctx: C, on: Bool, extra: [Style]): Node<C> {
     })
 }
 
-/// A plain box carrying the same `On(.Checked, ...)`. Nothing but a toggle
-/// answers for `:checked`, so this one is still the snapshot's to decide — and
-/// that is the difference the two pictures are taken to show.
+/// A plain box carrying the same `On(.Checked, ...)`. A browser never checks a
+/// box, so this one never lights, whatever state the snapshot asks for.
 fn box<C>(extra: [Style]): Node<C> {
     ui.stack({ styles: base(extra), children: [] })
 }

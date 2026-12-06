@@ -1,1 +1,1 @@
-from "//lib/group/scenes.buri" export { resting, rows };
+from "//lib/group/scenes.buri" export { rows };

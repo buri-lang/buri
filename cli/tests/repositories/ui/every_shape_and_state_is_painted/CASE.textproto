@@ -1,66 +1,3 @@
-# The shapes, the text, the states, the properties and the regions —
-# twenty-two pictures from six test sources, in one suite, compared byte for
-# byte.
-#
-# `a_card_is_painted_and_compared/` beside this is the smallest whole
-# lifecycle. This one is the *range*: the ends of every axis a snapshot has.
-#
-#   * **The tree.** Nothing at all, one run of text, a hundred stacks deep, a
-#     thousand siblings, and three lists that differ only by what marks their
-#     items — none, discs, numbers — because a marker is the one thing painted
-#     beside a box rather than on it.
-#   * **The text.** Marks that combine onto the letter before them, characters
-#     no bundled face has a glyph for, a run that reads right to left, and a
-#     line wider than the page — wrapped, and refusing to wrap.
-#   * **The state.** All five of them, over one tree that paints differently in
-#     each, so five goldens that have to differ from one another.
-#   * **The properties.** Every one the painter honours, at zero and at the
-#     viewport's own size, in both tiers — the classes the compiler extracted
-#     and the declarations it could not — a heading, whose type the styles
-#     decide rather than the browser, and a box that clips beside the same box
-#     with no radius, because a clip that stopped at the box rather than at the
-#     corner would paint those two the same.
-#   * **The regions.** An image, an overlay pinned to the viewport, and a
-#     table. A scene document used to carry none of the three, so the goldens
-#     would be a blank page, a box in the wrong corner, and a single column of
-#     cells.
-#   * **The layout.** A grid of a fixed track and two fractions, in three solid
-#     colours, so a share of the room left over is an edge in the picture: the
-#     `1fr` and the `2fr` divide the 720 the `80px` track left, and the
-#     boundaries land at 80 and 320 rather than wherever the sentences would
-#     rather be.
-#
-# **Each picture is the size of what is in it**, which is what the ends of an
-# axis look like once the page fits its tree: `empty.png` is one line, 800x19,
-# because a page with nothing on it is still a page; `one-run-of-text.png` is
-# 800x20; and `a-hundred-deep.png` is 800x620, which is the hundred nested
-# boxes at their true size — a 600-tall page did not cut them off, it *squashed*
-# them, every level losing a fifth of a pixel to `flex-shrink`.
-# `a-thousand-siblings.png` is the one picture in this repository that is still
-# cut off: a thousand rows is nineteen thousand pixels and 8192 is the largest
-# canvas the painter will allocate, so the stress case stops there and says so.
-# `pinned-dock.png` moved with the page under it — a pin is measured against
-# the page, so the dock sits on the last row of the tree rather than 600 pixels
-# down whatever the tree was.
-#
-# **Twenty-two goldens, and they are the assertion.** They were recorded by the
-# copy-and-patch backend on a mac and CI compares them on Linux too, so this
-# directory is where "the same tree paints the same bytes on both hosts" is
-# claimed for text shaping rather than for boxes: `снимок.png` is the one
-# picture here that a shaper disagreeing with itself across two platforms would
-# move.
-#
-# The snapshot named `снимок` is also the name edge case. A snapshot names a
-# file, and that name is not ASCII; it is spelled in a script with no
-# decomposable characters on purpose, because the two hosts do not agree about
-# what to do with a combining mark in a *file name*.
-#
-# Six test sources and one `test/__snapshots__`, which is the other claim here:
-# a suite's sources are one binary, and a snapshot from the sixth file lands
-# beside a snapshot from the first.
-#
-# Schema: the repository-case manifest, cli/tests/harness/case.rs.
-
 doc: "every tree shape, every state, every property the painter honours and every region it lays out, painted and compared against twenty-two goldens, with the whole record-and-fail lifecycle over them"
 
 run {
@@ -69,11 +6,8 @@ run {
   golden: "pass.txt"
 }
 
-# Nothing was written: a run that matched leaves no diff image behind.
 path { path: "lib/scenes/test/__snapshots__/empty.diff.png"  exists: false }
 
-# A snapshot nobody has recorded yet fails, and the report says how to record
-# one rather than showing a difference against nothing.
 edit {
   file: "lib/scenes/test/shapes.buri"
   replace: "snapshot(ctx, \"empty\", ui.empty(), .Hover, []);"
@@ -88,8 +22,6 @@ run {
 
 path { path: "lib/scenes/test/__snapshots__/never-recorded.png"  exists: false }
 
-# `--update` records the one that was missing and rewrites the twenty-one that
-# already matched, and the run after it compares against what it just wrote.
 run {
   args: ["test", "//lib/scenes", "--update", "--force"]
   exit: 0
@@ -104,8 +36,6 @@ run {
   golden: "again.txt"
 }
 
-# The negative twin: two words of one tree, the five state snapshots that show
-# it, and the diff images on disk beside their goldens.
 edit {
   file: "lib/scenes/test/states.buri"
   replace: "ui.text({ content: .Const(\"beside it\") }),"

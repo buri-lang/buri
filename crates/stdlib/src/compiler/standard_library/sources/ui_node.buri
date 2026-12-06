@@ -306,28 +306,28 @@ enum NodeKind<C> {
     // A role, styles, children, `isCurrent` and the label. A region is never
     // decorative: `decorative-with-role` refuses the pair.
     Region(Role, [Style], [Node<C>], Prop<Bool>, Option<Prop<Str>>, Focus, Events<C>),
-    Button(Prop<Str>, [Style], [Node<C>], fn(C, Event) => (), Prop<Bool>, Prop<Bool>, Prop<Bool>, Focus, Events<C>),
+    Button(Prop<Str>, [Style], [Node<C>], fn(C, Event) => (), Option<Prop<Bool>>, Prop<Bool>, Prop<Bool>, Focus, Events<C>),
     // A `<a href>`. `onFollow` set makes a same-origin dest route client-side
     // (what used to be `routeLink`); left `.None` it is a plain anchor.
     Link(Prop<Str>, [Style], [Node<C>], Option<fn(C, Str) => ()>, Prop<Bool>, Focus, Events<C>),
     Image(Prop<Str>, Str, [Style], Events<C>),
     Icon([Style], Str, Events<C>),
-    Field(Prop<Str>, FieldKind, Prop<Str>, [Style], [Style], Signal<Str>, Option<Signal<(Int, Int)>>, Prop<Bool>, Prop<Bool>, Focus, Events<C>),
+    Field(Prop<Str>, FieldKind, Prop<Str>, [Style], [Style], Signal<Str>, Option<Signal<(Int, Int)>>, Prop<Bool>, Option<Prop<Bool>>, Focus, Events<C>),
     // The numeric control split out of the old `FieldKind.Range`: label, value,
     // min, max, step, styles, around, disabled, focus, events. `around` lands on
     // the `<label>` wrapper, the way a `Field`'s and a `Toggle`'s do.
-    Slider(Prop<Str>, Signal<Float>, Float, Float, Option<Float>, [Style], [Style], Prop<Bool>, Focus, Events<C>),
-    Toggle(Prop<Str>, ToggleKind, [Style], [Style], Signal<Bool>, Prop<Bool>, Prop<Bool>, Focus, Events<C>),
+    Slider(Prop<Str>, Signal<Float>, Float, Float, Option<Float>, [Style], [Style], Option<Prop<Bool>>, Focus, Events<C>),
+    Toggle(Prop<Str>, ToggleKind, [Style], [Style], Signal<Bool>, Prop<Bool>, Option<Prop<Bool>>, Focus, Events<C>),
     // The one choice primitive (was `radioGroup`), styled. Each option is a key
     // and the node drawn beside it — any node, not just a caption.
-    Picker(Prop<Str>, [(Str, Node<C>)], [Style], Signal<Str>, ChoiceStyle, Prop<Bool>, Focus, Events<C>),
+    Picker(Prop<Str>, [(Str, Node<C>)], [Style], Signal<Str>, ChoiceStyle, Option<Prop<Bool>>, Focus, Events<C>),
     Form(fn(C, Event) => (), [Style], [Node<C>], Events<C>),
     // The button that submits its form: a childless `<button type=submit>`. Its
     // handler is the form's `onSubmit`, so it carries none of its own. `disabled`
     // takes it out of the tab order and refuses the submit, the way `<button
     // type=submit disabled>` does — an ordinary button's `isDisabled` reaches a
     // submit too.
-    Submit(Prop<Str>, [Style], Prop<Bool>, Focus, Events<C>),
+    Submit(Prop<Str>, [Style], Option<Prop<Bool>>, Focus, Events<C>),
     // A modal. The first `[Style]` is the panel's; the second is the scrim's,
     // the widget's own look and then `scrimStyles`.
     Dialog(Signal<Bool>, Prop<Str>, [Style], [Node<C>], [Style], Events<C>),
@@ -358,7 +358,7 @@ enum NodeKind<C> {
     // refusal, or `""` to read it) and `land` (the offer to the program's
     // `onPick`). Both closures are built from the config in Buri, so every
     // backend applies one rule. Appended last, the order being append-only.
-    FilePicker(Prop<Str>, [Style], Prop<Bool>, [Str], fn(Str, Str, Int) => Str, fn(C, Offer) => (), Focus, Events<C>),
+    FilePicker(Prop<Str>, [Style], Option<Prop<Bool>>, [Str], fn(Str, Str, Int) => Str, fn(C, Offer) => (), Focus, Events<C>),
     // A description shown while what it wraps is hovered or focused: the text,
     // the bubble's styles, the trigger, and the wrapper's events. Appended last,
     // the order being append-only.
@@ -739,7 +739,7 @@ export fn button<C>(config: Button<C>): Node<C> {
                 .Submit(
                     config.label,
                     config.styles,
-                    orFalse(config.isDisabled),
+                    config.isDisabled,
                     focus,
                     events,
                 ),
@@ -752,7 +752,7 @@ export fn button<C>(config: Button<C>): Node<C> {
                     config.styles,
                     orNoChildren(config.children),
                     pressHandler(config.onPress),
-                    orFalse(config.isDisabled),
+                    config.isDisabled,
                     orFalse(config.isExpanded),
                     orFalse(config.isCurrent),
                     focus,
@@ -1144,7 +1144,7 @@ export fn field<C>(config: Field<C>): Node<C> {
             config.value,
             config.selection,
             orFalse(config.isInvalid),
-            orFalse(config.isDisabled),
+            config.isDisabled,
             Focus { signal: config.hasFocus, order: config.isInFocusOrder },
             events,
         ),
@@ -1235,7 +1235,7 @@ export fn slider<C>(config: Slider<C>): Node<C> {
             config.step,
             config.styles,
             orNoStyles(config.around),
-            orFalse(config.isDisabled),
+            config.isDisabled,
             Focus { signal: config.hasFocus, order: config.isInFocusOrder },
             events,
         ),
@@ -1320,7 +1320,7 @@ export fn toggle<C>(config: Toggle<C>): Node<C> {
             orNoStyles(config.around),
             config.isOn,
             orFalse(config.isInvalid),
-            orFalse(config.isDisabled),
+            config.isDisabled,
             Focus { signal: config.hasFocus, order: config.isInFocusOrder },
             events,
         ),
@@ -1557,7 +1557,7 @@ export fn picker<C>(config: Picker<C>): Node<C> {
             config.styles,
             config.value,
             style,
-            orFalse(config.isDisabled),
+            config.isDisabled,
             Focus { signal: config.hasFocus, order: config.isInFocusOrder },
             events,
         ),
@@ -1668,7 +1668,7 @@ export fn filePicker<C>(config: FilePicker<C>): Node<C> {
         .FilePicker(
             config.label,
             config.styles,
-            orFalse(config.isDisabled),
+            config.isDisabled,
             accept,
             fn(name, mimeType, size) => refusal(name, mimeType, size, accept, maxBytes),
             fn(c, offer) => onPick(c, verdict(offer, accept, maxBytes)),
@@ -2172,8 +2172,43 @@ fn rootScope(): Scope;
 /// one. An open one writes two boxes: the scrim it sits on, pinned to the
 /// viewport and centring what it holds, and the panel inside that. The scrim
 /// is the `<dialog>` a browser draws, and the panel the box inside it.
-export fn describe<C: Allocator>(ctx: C, root: Node<C>, state: State): Str {
+export fn describe<C: Allocator>(ctx: C, root: Node<C>, state: PaintState): Str {
     describeWide(ctx, root, state, 800)
+}
+
+/// The state a scene is painted in: at rest, where no `On` style fires, or in
+/// one `State`.
+///
+/// A state reaches only the elements a browser can put in it. `Hover` and
+/// `Active` reach any element. `Focus` reaches a control, a link and a box in
+/// the focus order, and `FocusWithin` an element with one of those inside it.
+/// `Disabled` reaches a control, and `Checked` a toggle or a radio. An element
+/// that holds its own answer keeps it in every state: a toggle's signal, a
+/// `hasFocus` signal, and an `isDisabled` flag.
+export enum PaintState {
+    /// No pointer, no keyboard, and nothing pressed.
+    Rest,
+    Hover,
+    Focus,
+    FocusWithin,
+    Active,
+    Disabled,
+    Checked,
+    Invalid,
+}
+
+/// The `State` a scene painted in `state` asks for, and none at rest.
+fn askedState(state: PaintState): Option<State> {
+    match (state) {
+        .Rest => .None,
+        .Hover => .Some(.Hover),
+        .Focus => .Some(.Focus),
+        .FocusWithin => .Some(.FocusWithin),
+        .Active => .Some(.Active),
+        .Disabled => .Some(.Disabled),
+        .Checked => .Some(.Checked),
+        .Invalid => .Some(.Invalid),
+    }
 }
 
 /// `describe`, laid out on a page `width` across rather than on the 800-wide
@@ -2188,11 +2223,11 @@ export fn describe<C: Allocator>(ctx: C, root: Node<C>, state: State): Str {
 export fn describeWide<C: Allocator>(
     ctx: C,
     root: Node<C>,
-    state: State,
+    state: PaintState,
     width: Int,
 ): Str {
     let head = ["buri-scene 1", str.format(ctx, "viewport ${width} fit")];
-    head.concat(ctx, nodeLines(ctx, state, root, 0)).join(ctx, "\n")
+    head.concat(ctx, nodeLines(ctx, askedState(state), root, 0)).join(ctx, "\n")
 }
 
 /// A handle to the document `render` is building — the runtime's element arena.
@@ -2219,7 +2254,7 @@ export struct Builder(I64);
 /// `core/alloc` where it is needed, because those bytes are the runtime's and
 /// need no capability from `render`'s context.
 export fn renderInto<C>(ctx: C, builder: Builder, node: Node<C>): () {
-    emitNode(ctx, builder, node, .Hover)
+    emitNode(ctx, builder, node, .Some(.Hover))
 }
 
 /// A run of text that follows its prop — the native `$tree_bind`.
@@ -2268,7 +2303,7 @@ fn bindDynamic<C>(builder: Builder, build: fn(Scope) => Node<C>): () {
 /// painted again whenever one of them or a style changes.
 fn emitDrawing<C>(
     builder: Builder,
-    state: State,
+    state: Option<State>,
     alt: Alt,
     box: Prop<Str>,
     lay: fn(Builder, fn(Scope) => ()) => (),
@@ -2293,7 +2328,7 @@ fn emitDrawing<C>(
 
 /// One node's records, and everything under it — `nodeLines`, emitting to the
 /// document instead of building `[Str]`.
-fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: State): () {
+fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): () {
     let mem = alloc.generalPurpose();
     let scope = rootScope();
     match (node.0) {
@@ -2373,7 +2408,7 @@ fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: State): () {
             // link's are: a `.When`/`.Computed` swap — how a nav rail marks the
             // current row — re-serialises in place rather than being frozen at
             // first render.
-            let at = openWatched(builder, "a", state, .Const(false), [], styles, focus);
+            let at = openWatched(builder, "a", state, .Some(.Const(false)), [], styles, focus);
             let _ = announce(builder, at, current, false);
             let _ = bindFocus(builder, focusKey(builder), true, focus);
             let _ = match (onFollow) {
@@ -2761,13 +2796,72 @@ fn bubbleScene(): [Str] {
 
 /// Whether a snapshot taken in `state` draws a tooltip's bubble: in every state
 /// where the trigger is hovered or focused, which a press is too.
-fn tipShows(state: State): Bool {
+fn tipShows<C>(state: Option<State>, trigger: [Node<C>]): Bool {
     match (state) {
-        .Hover => true,
-        .Focus => true,
-        .FocusWithin => true,
-        .Active => true,
+        .Some(.Hover) => true,
+        .Some(.Active) => true,
+        .Some(.Focus) => focusableIn(trigger, 0),
+        .Some(.FocusWithin) => focusableIn(trigger, 0),
         _ => false,
+    }
+}
+
+/// Whether anything in `nodes` from `at` on can take the focus a snapshot
+/// asks about: a control or a link, or a box that asks for the focus, unless
+/// a `hasFocus` signal says it doesn't have it.
+fn focusableIn<C>(nodes: [Node<C>], at: Int): Bool {
+    match (nodes.get(at)) {
+        .None => false,
+        .Some(node) => focusable(node) || focusableIn(nodes, at + 1),
+    }
+}
+
+fn focusable<C>(node: Node<C>): Bool {
+    let scope = rootScope();
+    match (node.0) {
+        .Stack(_styles, children, _current, _decorative, focus, _events) => {
+            asked(focus, false) || focusableIn(children, 0)
+        },
+        .Region(_role, _styles, children, _current, _label, focus, _events) => {
+            asked(focus, false) || focusableIn(children, 0)
+        },
+        .Link(_dest, _styles, _children, _onFollow, _current, focus, _events) => asked(focus, true),
+        .Button(_label, _styles, _children, _onPress, _disabled, _expanded, _current, focus, _events) => {
+            asked(focus, true)
+        },
+        .Field(_label, _kind, _hint, _styles, _around, _value, _selection, _invalid, _disabled, focus, _events) => {
+            asked(focus, true)
+        },
+        .Slider(_label, _value, _min, _max, _step, _styles, _around, _disabled, focus, _events) => {
+            asked(focus, true)
+        },
+        .Toggle(_label, _kind, _styles, _around, _value, _invalid, _disabled, focus, _events) => {
+            asked(focus, true)
+        },
+        .Submit(_label, _styles, _disabled, focus, _events) => asked(focus, true),
+        .FilePicker(_label, _styles, _disabled, _accept, _admit, _land, focus, _events) => {
+            asked(focus, true)
+        },
+        .Picker(_label, options, _styles, _value, _style, _disabled, _focus, _events) => !options.isEmpty(),
+        .Disclosure(_summary, _open, _styles, _children, _focus, _events) => true,
+        .Form(_onSubmit, _styles, children, _events) => focusableIn(children, 0),
+        .Progress(_label, _value, _styles, children, _events) => focusableIn(children, 0),
+        .Raw(_name, _styles, children, _events, _label) => focusableIn(children, 0),
+        .Fragment(children) => focusableIn(children, 0),
+        .Tooltip(_text, _styles, children, _events) => focusableIn(children, 0),
+        .When(cond, then, otherwise) => {
+            if (cond.read(scope)) { focusable(then) } else { focusable(otherwise) }
+        },
+        .Computed(build) => focusable(build(scope)),
+        _ => false,
+    }
+}
+
+/// Whether an element with `focus` can hold the focus a snapshot asks about.
+fn asked(focus: Focus, natural: Bool): Bool {
+    match (focus.signal) {
+        .Some(signal) => signal.get(rootScope()),
+        .None => natural || focus.order.isSome(),
     }
 }
 
@@ -2815,11 +2909,11 @@ fn emitButton<C>(
     styles: [Style],
     children: [Node<C>],
     onPress: fn(C, Event) => (),
-    disabled: Prop<Bool>,
+    disabled: Option<Prop<Bool>>,
     current: Prop<Bool>,
     focus: Focus,
     events: Events<C>,
-    state: State,
+    state: Option<State>,
 ): () {
     let at = openWatched(builder, "button", state, disabled, [], styles, focus);
     let _ = announce(builder, at, current, false);
@@ -2842,14 +2936,14 @@ fn emitButton<C>(
 fn openWatched(
     builder: Builder,
     name: Str,
-    state: State,
-    disabled: Prop<Bool>,
+    state: Option<State>,
+    disabled: Option<Prop<Bool>>,
     leading: [Str],
     styles: [Style],
     focus: Focus,
 ): I64 {
     let still = !stylesReactive(styles)
-        && constProp(disabled)
+        && disabled.mapOr(true, constProp)
         && !focus.signal.isSome();
     if (still) {
         let mem = alloc.generalPurpose();
@@ -2858,7 +2952,7 @@ fn openWatched(
             name,
             widgetBody(
                 mem,
-                refusing(state, disabled.read(rootScope())),
+                answering(rootScope(), state, disabled, focus),
                 leading,
                 styles,
             ),
@@ -2881,27 +2975,39 @@ fn openWatched(
     }
 }
 
-/// `painted`, with the focus a `hasFocus` signal holds as its answer — read
-/// once, untracked, the way `describe` reads every prop.
-fn answered(painted: Painted, focus: Focus): Painted {
-    match (focus.signal) {
-        .Some(signal) => Painted { ..painted, focused: .Some(signal.get(rootScope())) },
-        .None => painted,
-    }
+/// `painted`, with the focus it can hold: the one a `hasFocus` signal holds,
+/// read once, untracked, the way `describe` reads every prop; the snapshot's
+/// to say for a link, `natural`, or a box `focus` puts in the order; and none
+/// for any other box, which a browser never focuses.
+fn answered(painted: Painted, focus: Focus, natural: Bool): Painted {
+    let focused: Hold = match (focus.signal) {
+        .Some(signal) => .Is(signal.get(rootScope())),
+        .None => if (natural || focus.order.isSome()) { .Open } else { .Never },
+    };
+    Painted { ..painted, focused: focused }
 }
 
 /// What a control answers for itself, read under `scope`: its `disabled`, and
 /// its focus when a `hasFocus` signal holds it.
-fn answering(ctx: Scope, state: State, disabled: Prop<Bool>, focus: Focus): Painted {
-    let focused: Option<Bool> = match (focus.signal) {
-        .Some(signal) => .Some(signal.get(ctx)),
-        .None => .None,
+fn answering(ctx: Scope, state: Option<State>, disabled: Option<Prop<Bool>>, focus: Focus): Painted {
+    let focused: Hold = match (focus.signal) {
+        .Some(signal) => .Is(signal.get(ctx)),
+        .None => .Open,
     };
     Painted {
         state: state,
         checked: .None,
-        disabled: disabled.read(ctx),
+        disabled: flagHold(ctx, disabled),
         focused: focused,
+    }
+}
+
+/// A control's `isDisabled` as the answer it holds. A control given one
+/// answers for itself; one left without is the snapshot's to ask.
+fn flagHold(ctx: Scope, flag: Option<Prop<Bool>>): Hold {
+    match (flag) {
+        .Some(prop) => .Is(prop.read(ctx)),
+        .None => .Open,
     }
 }
 
@@ -2959,11 +3065,11 @@ fn emitToggle<C>(
     styles: [Style],
     around: [Style],
     value: Signal<Bool>,
-    disabled: Prop<Bool>,
+    disabled: Option<Prop<Bool>>,
     key: Int,
     focus: Focus,
     events: Events<C>,
-    state: State,
+    state: Option<State>,
 ): () {
     let mem = alloc.generalPurpose();
     let on = value.get(ctx);
@@ -3003,11 +3109,11 @@ fn emitField<C>(
     around: [Style],
     value: Signal<Str>,
     selection: Option<Signal<(Int, Int)>>,
-    disabled: Prop<Bool>,
+    disabled: Option<Prop<Bool>>,
     key: Int,
     focus: Focus,
     events: Events<C>,
-    state: State,
+    state: Option<State>,
 ): () {
     let mem = alloc.generalPurpose();
     let _ = emitElement(
@@ -3043,10 +3149,10 @@ fn emitPicker<C>(
     options: [(Str, Node<C>)],
     styles: [Style],
     value: Signal<Str>,
-    disabled: Prop<Bool>,
+    disabled: Option<Prop<Bool>>,
     focus: Focus,
     events: Events<C>,
-    state: State,
+    state: Option<State>,
 ): () {
     let mem = alloc.generalPurpose();
     let at = openElement(builder, "div", widgetBody(mem, plain(state), [], styles));
@@ -3082,9 +3188,9 @@ fn emitPickerOptions<C>(
     builder: Builder,
     options: [(Str, Node<C>)],
     value: Signal<Str>,
-    disabled: Prop<Bool>,
+    disabled: Option<Prop<Bool>>,
     order: Option<Prop<Bool>>,
-    state: State,
+    state: Option<State>,
     at: Int,
 ): () {
     match (options.get(at)) {
@@ -3107,8 +3213,8 @@ fn emitPickerOptions<C>(
                 let painted = Painted {
                     state: state,
                     checked: .Some(on),
-                    disabled: disabled.read(scope),
-                    focused: .None,
+                    disabled: flagHold(scope, disabled),
+                    focused: .Open,
                 };
                 let reached = match (order) {
                     .Some(prop) => prop.read(scope),
@@ -3157,11 +3263,11 @@ fn emitSlider<C>(
     step: Option<Float>,
     styles: [Style],
     around: [Style],
-    disabled: Prop<Bool>,
+    disabled: Option<Prop<Bool>>,
     key: Int,
     focus: Focus,
     events: Events<C>,
-    state: State,
+    state: Option<State>,
 ): () {
     let mem = alloc.generalPurpose();
     let _ = emitElement(
@@ -3302,7 +3408,7 @@ fn emitBox<C>(
     painted: Painted,
     styles: [Style],
     children: [Node<C>],
-    state: State,
+    state: Option<State>,
     events: Events<C>,
 ): () {
     emitBoxWith(ctx, builder, name, painted, [], styles, children, state, events)
@@ -3316,7 +3422,7 @@ fn emitNamed<C>(
     name: Str,
     styles: [Style],
     children: [Node<C>],
-    state: State,
+    state: Option<State>,
     events: Events<C>,
     label: Option<Prop<Str>>,
 ): () {
@@ -3347,7 +3453,7 @@ fn emitBoxWith<C>(
     leading: [Str],
     styles: [Style],
     children: [Node<C>],
-    state: State,
+    state: Option<State>,
     events: Events<C>,
 ): () {
     emitAnnounced(
@@ -3380,7 +3486,7 @@ fn emitAnnounced<C>(
     leading: [Str],
     styles: [Style],
     children: [Node<C>],
-    state: State,
+    state: Option<State>,
     events: Events<C>,
     current: Prop<Bool>,
     decorative: Bool,
@@ -3398,7 +3504,7 @@ fn emitAnnounced<C>(
         .Some(signal) => {
             let opened = openElement(builder, name, "");
             let _ = reactive(fn(scope) => {
-                let answered = Painted { ..painted, focused: .Some(signal.get(scope)) };
+                let answered = Painted { ..painted, focused: .Is(signal.get(scope)) };
                 patchBody(
                     builder,
                     opened,
@@ -3491,7 +3597,7 @@ fn emitChildren<C>(
     ctx: C,
     builder: Builder,
     children: [Node<C>],
-    state: State,
+    state: Option<State>,
     at: Int,
 ): () {
     match (children.get(at)) {
@@ -4032,7 +4138,7 @@ fn offeredBytes(builder: Builder): [U8];
 /// Mirrors the runtime's own render, minus the document: a box is an `e` line
 /// and its children are one level deeper, text is a `t` line, and the three
 /// reactive constructors are read once and expanded.
-fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [Str] {
+fn nodeLines<C: Allocator>(ctx: C, state: Option<State>, node: Node<C>, depth: Int): [Str] {
     let scope = rootScope();
     match (node.0) {
         .Empty => [],
@@ -4047,7 +4153,7 @@ fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [St
         // told, not what a painter draws, so neither is in the scene.
         // A stack bound to `hasFocus` answers for its own focus.
         .Stack(styles, children, _current, _decorative, focus, _events) => {
-            boxed(ctx, answered(plain(state), focus), styles, children, depth)
+            boxed(ctx, answered(plain(state), focus, false), styles, children, depth)
         },
         // A role paints nothing — it is what a reader is told, not what a
         // painter draws — except the table roles, whose whole point is a
@@ -4057,7 +4163,7 @@ fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [St
                 ctx,
                 widgetLine(
                     ctx,
-                    answered(plain(state), focus),
+                    answered(plain(state), focus, false),
                     roleScene(ctx, role),
                     roleStyles(role, styles),
                     depth,
@@ -4092,7 +4198,7 @@ fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [St
         // destination and the plain-click handler are behaviour, not a picture,
         // so the scene carries neither.
         .Link(_dest, styles, children, _onFollow, _current, focus, _events) => {
-            boxed(ctx, answered(plain(state), focus), styles, children, depth)
+            boxed(ctx, answered(plain(state), focus, true), styles, children, depth)
         },
         // A picture is a box with a source in it. The painter reads a data URI
         // it can and paints a placeholder box at the same size for one it
@@ -4255,7 +4361,7 @@ fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [St
                     state,
                     options,
                     value.get(scope),
-                    disabled.read(scope),
+                    flagHold(scope, disabled),
                     depth + 1,
                     0,
                     [],
@@ -4335,7 +4441,7 @@ fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [St
                 ctx,
                 childLines(ctx, state, children, depth + 1, 0, []),
             );
-            if (tipShows(state)) {
+            if (tipShows(state, children)) {
                 head.concat(ctx, [
                     widgetLine(ctx, plain(state), bubbleScene(), styles, depth + 1),
                     textLine(ctx, depth + 2, text.read(scope)),
@@ -4351,10 +4457,10 @@ fn nodeLines<C: Allocator>(ctx: C, state: State, node: Node<C>, depth: Int): [St
 /// when it is the checked one, and the caption beside it.
 fn pickerOptionLines<C: Allocator>(
     ctx: C,
-    state: State,
+    state: Option<State>,
     options: [(Str, Node<C>)],
     selected: Str,
-    disabled: Bool,
+    disabled: Hold,
     depth: Int,
     at: Int,
     acc: [Str],
@@ -4369,7 +4475,7 @@ fn pickerOptionLines<C: Allocator>(
                 state: state,
                 checked: .Some(on),
                 disabled: disabled,
-                focused: .None,
+                focused: .Open,
             };
             let lines = [
                 styledLine(ctx, plain(state), wrapper([]), depth),
@@ -4728,12 +4834,12 @@ fn widgetBodyUnder(ctx: Scope, painted: Painted, leading: [Str], styles: [Style]
 /// The states an element answers for itself, as the declarations its line
 /// carries.
 ///
-/// `checked:<true|false>` is a toggle's signal, and only a toggle writes one:
-/// the answer is two-valued, so an element that holds one says which, and an
-/// element that holds none leaves the snapshot's state to say. `disabled:true`
-/// is a control whose flag is set, and there is no `disabled:false` because a
-/// clear flag takes nothing away — `.Disabled` is still a fair question to ask
-/// of every element.
+/// `checked:<true|false>` is a toggle's or a radio's signal, and only those
+/// write one. `disabled:true` is a control whose flag is set, and
+/// `focused:<true|false>` an element bound to a `hasFocus` signal. An element
+/// that can be in a state the snapshot asks for and holds no answer says
+/// `disabled:open` or `focused:open`. An element with none of these is never
+/// in that state.
 fn answers<C: Allocator>(ctx: C, painted: Painted): [Str] {
     let checked = match (painted.checked) {
         .Some(on) => [decl(ctx, "checked", boolName(on))],
@@ -4744,14 +4850,35 @@ fn answers<C: Allocator>(ctx: C, painted: Painted): [Str] {
 
 /// `answers` past the `checked` one, after `checked`.
 fn stateAnswers<C: Allocator>(ctx: C, painted: Painted, checked: [Str]): [Str] {
-    let refused = if (painted.disabled) {
-        checked.push(ctx, decl(ctx, "disabled", "true"))
-    } else {
-        checked
+    let refused = match (painted.disabled) {
+        .Is(on) => if (on) { checked.push(ctx, decl(ctx, "disabled", "true")) } else { checked },
+        .Open => {
+            if (asking(painted, [.Disabled])) {
+                checked.push(ctx, decl(ctx, "disabled", "open"))
+            } else {
+                checked
+            }
+        },
+        .Never => checked,
     };
     match (painted.focused) {
-        .Some(on) => refused.push(ctx, decl(ctx, "focused", boolName(on))),
-        .None => refused,
+        .Is(on) => refused.push(ctx, decl(ctx, "focused", boolName(on))),
+        .Open => {
+            if (asking(painted, [.Focus, .FocusWithin])) {
+                refused.push(ctx, decl(ctx, "focused", "open"))
+            } else {
+                refused
+            }
+        },
+        .Never => refused,
+    }
+}
+
+/// Whether the snapshot asks for one of `states`.
+fn asking(painted: Painted, states: [State]): Bool {
+    match (painted.state) {
+        .Some(state) => states.any(fn(s) => stateRank(s) == stateRank(state)),
+        .None => false,
     }
 }
 
@@ -4762,7 +4889,7 @@ fn boolName(value: Bool): Str {
 /// An `e` line for a box, then everything inside it one level deeper.
 fn container<C: Allocator>(
     ctx: C,
-    state: State,
+    state: Option<State>,
     styles: [Style],
     children: [Node<C>],
     depth: Int,
@@ -4773,7 +4900,7 @@ fn container<C: Allocator>(
 /// `container`, for a box a reader hears by `label`.
 fn namedBox<C: Allocator>(
     ctx: C,
-    state: State,
+    state: Option<State>,
     styles: [Style],
     children: [Node<C>],
     depth: Int,
@@ -4834,7 +4961,7 @@ fn boxed<C: Allocator>(
 /// Every child's lines, in order.
 fn childLines<C: Allocator>(
     ctx: C,
-    state: State,
+    state: Option<State>,
     children: [Node<C>],
     depth: Int,
     at: Int,
@@ -4855,7 +4982,7 @@ fn childLines<C: Allocator>(
 /// there is nothing to capture and no computation to run it under.
 fn rowLines<C: Allocator>(
     ctx: C,
-    state: State,
+    state: Option<State>,
     rowAt: fn(C, Scope, Int) => Node<C>,
     count: Int,
     depth: Int,
@@ -4956,58 +5083,78 @@ fn textLine<C: Allocator>(ctx: C, depth: Int, content: Str): Str {
 // `When` and `Computed`, both take an `On` only when it applies to the element
 // being written, and both skip an `At` — a breakpoint lives in the stylesheet.
 
-/// Which states one element is in, which is not the same question for all six.
+/// Which states one element is in. One rule covers every state: an element a
+/// browser never puts in a state is never in it, an element that holds its
+/// own answer is in it when the answer says so, and every other element is in
+/// it when the snapshot asks for it.
 ///
-/// `Hover`, `Focus`, `FocusWithin` and `Active` are things a pointer or a
-/// keyboard does, and there is nothing in a tree to read them off: the snapshot
-/// names one for the whole page, and that is a fair way to ask what a page
-/// looks like while something on it is hovered.
-///
-/// The other two are the tree's own. `checked` is a toggle's signal, and a
-/// toggle *is* checked or is not — a snapshot cannot add to that, so a toggle
-/// answers for itself and `.None` is an element that holds no such answer, for
-/// which the snapshot still decides. `disabled` is a control's flag, and it
-/// only ever adds: a control whose flag is set is unavailable in every
-/// snapshot, and one whose flag is clear is still worth asking `.Disabled` of.
+/// `Hover` and `Active` reach any element. `Focus` reaches a control, a link
+/// and a box in the focus order, and a `hasFocus` signal is that element's
+/// answer. `FocusWithin` reaches an element with one of those inside it.
+/// `Disabled` reaches a control, and an `isDisabled` flag is its answer.
+/// `Checked` reaches a toggle and a radio, whose signal
+/// is always the answer.
 struct Painted {
-    state: State,
+    state: Option<State>,
+    /// A toggle's or a radio's signal. `.None` is an element a browser never
+    /// checks.
     checked: Option<Bool>,
-    disabled: Bool,
-    /// The element's own focus, for one bound to a `hasFocus` signal, which is
-    /// the answer the way a toggle's signal is for `checked`. `.None` leaves
-    /// the snapshot's state to say.
-    focused: Option<Bool>,
+    /// A control's `isDisabled`. `Never` is an element a browser never
+    /// disables.
+    disabled: Hold,
+    /// The element's focus: the answer a `hasFocus` signal holds, the
+    /// snapshot's to say for a control, a link or a box in the order, and
+    /// `Never` for a box a browser never focuses.
+    focused: Hold,
+}
+
+/// What an element answers for a state it may be in.
+enum Hold {
+    /// A browser never puts the element in the state.
+    Never,
+    /// The element can be in it and holds no answer, so the snapshot's state
+    /// says.
+    Open,
+    /// The element's own answer, whatever the snapshot asks.
+    Is(Bool),
+}
+
+/// Whether an element that answers `hold` is in a state a snapshot of `asked`
+/// is scoped to: the rank `scoped` against the rank the snapshot asked for.
+fn holding(hold: Hold, scoped: Int, asked: Int): Bool {
+    match (hold) {
+        .Never => false,
+        .Open => asked == scoped,
+        .Is(on) => on,
+    }
 }
 
 /// An element that answers for none of it: everything but a widget.
-fn plain(state: State): Painted {
-    Painted { state: state, checked: .None, disabled: false, focused: .None }
-}
-
-/// A control that answers for its own `disabled` and for nothing else — a
-/// button and a field.
-fn refusing(state: State, disabled: Bool): Painted {
-    Painted { state: state, checked: .None, disabled: disabled, focused: .None }
+fn plain(state: Option<State>): Painted {
+    Painted { state: state, checked: .None, disabled: .Never, focused: .Never }
 }
 
 /// Whether a style scoped to `scoped` — a `State`'s rank, or `-1` for a style
 /// that applies whatever the state is — reaches this element.
+///
+/// `FocusWithin` is left to the painter, which sees what is inside the
+/// element: here it reaches every element when the snapshot asks for it.
 fn applies(scoped: Int, painted: Painted): Bool {
-    let named = stateRank(painted.state);
+    let named = match (painted.state) {
+        .Some(state) => stateRank(state),
+        .None => -2,
+    };
     if (scoped < 0) {
         true
     } else if (scoped == stateRank(.Checked)) {
         match (painted.checked) {
             .Some(on) => on,
-            .None => named == scoped,
+            .None => false,
         }
     } else if (scoped == stateRank(.Disabled)) {
-        painted.disabled || named == scoped
+        holding(painted.disabled, scoped, named)
     } else if (scoped == stateRank(.Focus)) {
-        match (painted.focused) {
-            .Some(on) => on,
-            .None => named == scoped,
-        }
+        holding(painted.focused, scoped, named)
     } else {
         scoped == named
     }

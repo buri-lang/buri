@@ -839,7 +839,9 @@ Every control takes an `isDisabled: Prop<Bool>`, and it is an
 attribute rather than a style: it takes the control out of the tab order,
 refuses the press before the handler runs, and tells a reader the control is
 unavailable rather than absent. Dimming it is `On(.Disabled, ...)`, which the
-flag is what fires. `On(.Checked, ...)` needs no flag at all — a toggle's own
+flag is what fires. A control given the flag answers for itself in a snapshot
+too, so a `.Disabled` snapshot only reaches controls given none.
+`On(.Checked, ...)` needs no flag at all — a toggle's own
 signal says whether it is checked, the same signal its mark is drawn from, so a
 page holds one toggle that is on and one that is off and each paints its own
 answer.
@@ -1271,9 +1273,9 @@ focused. Interactive content belongs in a `dialog`.
 
 On the web the bubble is a `role="tooltip"` the trigger names with
 `aria-describedby`. A browser's own `title` shows on hover only, never on
-focus, so it isn't used. A snapshot in `.Hover`, `.Focus`, `.FocusWithin` or
-`.Active` draws every bubble on the page, and one in any other state draws
-none.
+focus, so it isn't used. A snapshot in `.Hover` or `.Active` draws every
+bubble on the page, `.Focus` and `.FocusWithin` draw the bubbles over a
+trigger the keyboard can reach, and any other state draws none.
 
 A test reads the description with `description(name)`, hovers with
 `pointerMove`, focuses with `focus(name)` and presses a key with `key(name)`:
@@ -1821,9 +1823,14 @@ The rest is short:
 
 - The context binds `Allocator` as well as `Ui`, because building the scene builds a
   string. The signature is
-  `snapshot<C: Allocator + Ui>(ctx: C, name: Str, root: Node<C>, state: State, themes: [Theme]): ()`.
-- `state` is `ui/style`'s `State`, and it applies to **every** element in the
-  tree. A hovered card and a resting one are two snapshots of one tree.
+  `snapshot<C: Allocator + Ui>(ctx: C, name: Str, root: Node<C>, state: PaintState, themes: [Theme]): ()`.
+- `state` is `ui/node`'s `PaintState`: `.Rest`, or one of `ui/style`'s
+  `State`s. **A state reaches only an element a browser could put in it.**
+  `.Hover` and `.Active` reach every element. `.Focus` reaches controls, links
+  and boxes in the focus order, and `.FocusWithin` the elements holding one.
+  `.Disabled` reaches controls given no `isDisabled` flag, and `.Checked`
+  reaches nothing, because a toggle's own signal answers. A hovered card and a
+  resting one are two snapshots of one tree.
 - **The picture is the size of what is in it.** The page is 800 CSS pixels
   across and as tall as the paint came to, never less than one line. So a
   snapshot of a button is the size of a button, and a page taller than a screen
