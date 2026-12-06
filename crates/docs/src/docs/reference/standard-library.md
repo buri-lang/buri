@@ -27,7 +27,7 @@ applied:
 | **Effectful** | `ctx` bounded by anything else | `fs.readText(ctx, p)`, `time.now(ctx)` |
 
 One rule decides the tier. An operation with a fixed result size is pure. An
-operation whose result size depends on runtime data names `Allocator`. So `len` and
+operation whose result size depends on runtime data names `Allocator`. So `length` and
 `fold` are pure, and `map` and `filter` are not. A `F32x4` is four numbers in a
 struct, so every operation in `core/simd` is pure.
 
@@ -132,7 +132,7 @@ at zero, where it keeps `-0.0` and `0.0` `.Equal`, as `==` does.
 [`std/textproto/read`](../../../../stdlib/src/compiler/standard_library/sources/textproto_read.buri),
 [`std/textproto`](../../../../stdlib/src/compiler/standard_library/sources/textproto_tool.buri).
 
-- **`core/str`** — a `Str` measures in Unicode scalar values everywhere. `len`
+- **`core/str`** — a `Str` measures in Unicode scalar values everywhere. `length`
   counts them, `charAt` and `slice` index by them, and `compare` orders by them.
   Read that last one before you rely on it. `compare` uses scalar order, which
   is byte-for-byte UTF-8 order for a valid string, as in Rust, Go and Python. It
@@ -146,7 +146,7 @@ at zero, where it keeps `-0.0` and `0.0` `.Equal`, as `==` does.
   writes second, `trimAny` and its two halves for a set of characters rather
   than whitespace, `splitLimit`, `count`, `replaceFirst`, `reverse`,
   `indexWhere`, `indexOfAny`, `isBlank` and `words`. `utf8Length` and
-  `utf16Length` count the two units `len` does not — bytes on the wire, and the
+  `utf16Length` count the two units `length` does not — bytes on the wire, and the
   code units a language server's positions are in. `dedent`, `indent` and `wrap`
   lay text out; `fromIntGrouped` and `fromFloatFixed` render numbers with
   thousands separators and a fixed number of decimals.

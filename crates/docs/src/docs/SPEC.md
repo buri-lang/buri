@@ -904,7 +904,7 @@ error.
 - **A hand-written `impl Equal` need not be structural.** Nothing checks it's an
   equivalence, so a case-insensitive `Str` wrapper is possible, and so is a
   broken one.
-- **`Str` orders by Unicode scalar value**, the unit `len` counts and `charAt`
+- **`Str` orders by Unicode scalar value**, the unit `length` counts and `charAt`
   returns. That's UTF-8 byte order, not JavaScript's UTF-16 order, on every
   backend, and `sort`, `OrderedMap<Str, _>` and `core/order`'s `str` all use it.
   `Char` orders by scalar value. There is no locale-aware comparison.
