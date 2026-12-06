@@ -1184,7 +1184,17 @@ A `NaN`'s payload isn't part of its value, so nothing preserves one:
 round-trips to the same eight bytes.
 
 A float renders as the shortest decimal that round-trips, so `1.0 / 3.0` prints
-the same characters on every backend.
+the same characters on every backend. The first rule that matches picks the
+spelling:
+
+- `NaN` prints `NaN`, and the infinities print `inf` and `-inf`.
+- A whole number below `1e21` in size prints its digits and `.0`: `1.0`, `-0.0`,
+  `100000000000000000000.0`.
+- A number from `0.000001` up to `1e21` in size prints as a plain decimal:
+  `0.30000000000000004`, `0.000001`, `-1.5`.
+- Anything else prints its first digit, then a point and the other digits if
+  there are any, then `e`, a sign and the exponent: `1e+21`, `1.5e+300`, `1e-7`,
+  `5e-324`.
 
 #### 6.2.1 Conversions
 
