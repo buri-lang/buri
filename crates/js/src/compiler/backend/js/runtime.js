@@ -2000,13 +2000,23 @@ function $rotate64(x, k) {
   $word.setUint32(4, lo);
 }
 
+// A rotate's count is taken modulo the width, a negative one included, so
+// every count has an answer: `-1` turns left by `bits - 1`. The widths are
+// powers of two, so that is the count's low bits, read without `BigInt`
+// arithmetic.
+function $rotateBy(n, bits) {
+  if (typeof n === "number") return n & (bits - 1);
+  $word.setBigInt64(0, n);
+  return $word.getUint32(4) & (bits - 1);
+}
+
 function $bits_rotateLeft(x, n) {
-  $rotate64(x, $shiftBy(n, 64));
+  $rotate64(x, $rotateBy(n, 64));
   return $word.getBigInt64(0);
 }
 
 function $bits_rotateRight(x, n) {
-  $rotate64(x, (64 - $shiftBy(n, 64)) & 63);
+  $rotate64(x, (64 - $rotateBy(n, 64)) & 63);
   return $word.getBigInt64(0);
 }
 
@@ -2036,7 +2046,7 @@ function $bits_shiftRightU64(x, n) {
 // A count of zero is the value, because a shift by the full width is a shift
 // by zero to JavaScript.
 function $rotateNarrow(x, n, bits, left) {
-  const k = $shiftBy(n, bits);
+  const k = $rotateBy(n, bits);
   if (k === 0) return x;
   const spun = left ? (x << k) | (x >>> (bits - k)) : (x >>> k) | (x << (bits - k));
   return bits === 32 ? spun >>> 0 : spun & ((1 << bits) - 1);
@@ -2055,11 +2065,11 @@ function $bits_rotateRightU32(x, n) {
   return $rotateNarrow(x, n, 32, false);
 }
 function $bits_rotateLeftU64(x, n) {
-  $rotate64(x, $shiftBy(n, 64));
+  $rotate64(x, $rotateBy(n, 64));
   return $word.getBigUint64(0);
 }
 function $bits_rotateRightU64(x, n) {
-  $rotate64(x, (64 - $shiftBy(n, 64)) & 63);
+  $rotate64(x, (64 - $rotateBy(n, 64)) & 63);
   return $word.getBigUint64(0);
 }
 

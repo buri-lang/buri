@@ -2679,40 +2679,6 @@ export fn main(host: NativeHost): Result<(), Str> {
         "",
         "shift out of range",
     );
-    // A count written as a literal, on either side of the range.
-    abort_agrees(
-        "row 14 literal rotate",
-        r#"
-from "core/bits" import * as bits;
-from "native" import { NativeHost };
-from "core/io" import * as io;
-
-export fn main(host: NativeHost): Result<(), Str> {
-  let word: U32 = 305419896;
-  let _ = io.println(host.stdout, "${bits.rotateLeftU32(word, 31)}").ignore();
-  let _ = io.println(host.stdout, "${bits.rotateLeftU32(word, 32)}").ignore();
-  .Ok(())
-}
-"#,
-        "152709948\n",
-        "shift out of range",
-    );
-    abort_agrees(
-        "row 14 negative literal rotate",
-        r#"
-from "core/bits" import * as bits;
-from "native" import { NativeHost };
-from "core/io" import * as io;
-
-export fn main(host: NativeHost): Result<(), Str> {
-  let _ = io.println(host.stdout, "${bits.rotateRight(5, 0)}").ignore();
-  let _ = io.println(host.stdout, "${bits.rotateRight(5, -1)}").ignore();
-  .Ok(())
-}
-"#,
-        "5\n",
-        "shift out of range",
-    );
     // A masked count the mask doesn't keep in range: `w & 63` reaches past
     // a `U32`'s width, and `w & 255` made an `I8` reads 200 as negative.
     abort_agrees(
@@ -2781,6 +2747,43 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#,
         "8 32 4 1099511627776\n",
+    );
+}
+
+/// A rotate takes its count modulo the width, a negative count included, on
+/// every backend: written as a literal, and computed at run time.
+#[test]
+fn a_rotate_takes_its_count_modulo_the_width() {
+    rows_or_skip!();
+    agree(
+        "rotate count modulo the width",
+        r#"
+from "core/bits" import * as bits;
+from "native" import { NativeHost };
+from "core/io" import * as io;
+
+fn turns(host: NativeHost, k: Int): () {
+  let word: U32 = 305419896;
+  let one: U64 = 1;
+  let _ = io.println(host.stdout, "${bits.rotateLeftU32(word, 31 + k)} ${bits.rotateLeftU32(word, 32 + k)} ${bits.rotateRight(5, k - 1)}").ignore();
+  let _ = io.println(host.stdout, "${bits.rotateLeftU8(1, 8 + k)} ${bits.rotateLeftU8(1, 9 + k)} ${bits.rotateLeftU8(1, k - 1)} ${bits.rotateRightU8(1, k - 1)}").ignore();
+  let _ = io.println(host.stdout, "${bits.rotateLeft(1, 65 + k)} ${bits.rotateLeft(1, k - 65)} ${bits.rotateLeftU64(one, 64 + k)} ${bits.rotateRightU64(one, k - 1)}").ignore();
+  let _ = io.println(host.stdout, "${bits.rotateLeftU32(1, k - 32)} ${bits.rotateRightU32(1, 33 + k)}").ignore();
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let word: U32 = 305419896;
+  let one: U64 = 1;
+  let _ = io.println(host.stdout, "${bits.rotateLeftU32(word, 31)} ${bits.rotateLeftU32(word, 32)} ${bits.rotateRight(5, -1)}").ignore();
+  let _ = io.println(host.stdout, "${bits.rotateLeftU8(1, 8)} ${bits.rotateLeftU8(1, 9)} ${bits.rotateLeftU8(1, -1)} ${bits.rotateRightU8(1, -1)}").ignore();
+  let _ = io.println(host.stdout, "${bits.rotateLeft(1, 65)} ${bits.rotateLeft(1, -65)} ${bits.rotateLeftU64(one, 64)} ${bits.rotateRightU64(one, -1)}").ignore();
+  let _ = io.println(host.stdout, "${bits.rotateLeftU32(1, -32)} ${bits.rotateRightU32(1, 33)}").ignore();
+  let _ = turns(host, "".length());
+  .Ok(())
+}
+"#,
+        "152709948 305419896 10\n1 2 128 2\n2 -9223372036854775808 1 2\n1 2147483648\n\
+         152709948 305419896 10\n1 2 128 2\n2 -9223372036854775808 1 2\n1 2147483648\n",
     );
 }
 

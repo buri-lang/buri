@@ -4112,7 +4112,11 @@ impl Jit<'_> {
             );
             return;
         }
-        self.shift_count_check(st, count, width, below);
+        // A rotate's stencil masks its count, which is the count modulo the
+        // width, so every count has an answer and only a shift is checked.
+        if !stem.starts_with("rotate") {
+            self.shift_count_check(st, count, width, below);
+        }
         if let Some(k) = lit {
             self.emit(
                 &key!["bits/", stem, "/", width, "/k"],

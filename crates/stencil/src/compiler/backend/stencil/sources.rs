@@ -1926,9 +1926,10 @@ fn runtime_calls(o: &mut Out) {
                  (AT({uty}, _JIT_A) >> AT(uint64_t, _JIT_B)); TAIL; }}"
             ),
         );
-        // `x << n | x >> (w - n)` is undefined at `n == 0`, where the second
-        // shift is by the whole width, so the count is masked instead — which
-        // is what the AArch64 rotate does natively and what clang recognises.
+        // A rotate takes its count modulo the width, which the mask is, a
+        // negative count included. `x << n | x >> (w - n)` is undefined at
+        // `n == 0`, so the second count is masked too: what the AArch64
+        // rotate does natively and what clang recognises.
         o.push(
             &format!("bits/rotateLeft/{w}"),
             format!(

@@ -398,9 +398,7 @@ impl Run {
                 });
                 if !info.intrinsic {
                     None
-                } else if module == Some("core/bits")
-                    && (info.name.starts_with("shift") || info.name.starts_with("rotate"))
-                {
+                } else if module == Some("core/bits") && info.name.starts_with("shift") {
                     Some(coverage::Aborts::shift(&info.name))
                 } else {
                     (integer && matches!(info.name.as_str(), "divide" | "remainder"))
