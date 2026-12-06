@@ -2,6 +2,6 @@ FAIL //lib/bell  test/bell.buri  "rings\u{7}twice"
   assert.equal failed
     actual:   1
     expected: 2
-  --> lib/bell/test/bell.buri:4:1
+  --> lib/bell/test/bell.buri:5:5
 
 0 passed, 1 failed, 0 skipped (0.0s)
