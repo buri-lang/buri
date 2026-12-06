@@ -361,7 +361,7 @@ fn a_documented_failure_found_only_by_compiling_is_the_one_claimed() {
     let scratch = Scratch::repo("command-line-doc-compiled-failure");
     scratch.write(
         "page.md",
-        "Money that wraps cents, not a number.\n\n```buri fail code=derive-operator-not-numeric\nfrom \"native\" import { NativeHost };\n\nderive Add for Cents;\nstruct Cents {\n    value: Int,\n}\n\nderive Add for Money;\nstruct Money {\n    cents: Cents,\n}\n\nexport fn main(_host: NativeHost): Result<(), Str> {\n    let _ = Money { cents: Cents { value: 1 } } + Money { cents: Cents { value: 2 } };\n    .Ok(())\n}\n```\n",
+        "An enum deriving an operator.\n\n```buri fail code=derive-operator-not-newtype\nfrom \"native\" import { NativeHost };\n\nderive Add for Coin;\nenum Coin {\n    Heads,\n    Tails,\n}\n\nexport fn main(_host: NativeHost): Result<(), Str> {\n    let _ = Coin.Heads + Coin.Tails;\n    .Ok(())\n}\n```\n",
     );
     scratch.run(&["docs", "test", "page.md"]).ok();
 }

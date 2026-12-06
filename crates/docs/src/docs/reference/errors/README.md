@@ -143,6 +143,7 @@ joining; the template supplies the backticks.
 | `{binding}` | What a context binding wrote where an effect belongs, as a noun phrase with its own backticks: `` the trait `Measurable` ``, `this type`. |
 | `{block}` | Where an unknown build-file field was written, already described: `` a `binary` rule ``, `` a `tag` block ``, `REPO.buri`. |
 | `{build_file}` | The `BUILD.buri` a fix edits, from the repository root. |
+| `{call}` | The program's own call that reaches what a cross runtime lacks, with its own backticks (`` `actor.start` ``), or `the program` where no call outside the standard library does. |
 | `{callee}` | What a miscounted call called, with its own backticks: `` `add` ``, or `this function` for a call through a value. |
 | `{candidates}` | The schemas that could claim an ambiguous proto type name, sorted and joined with `, or `. |
 | `{character}` | The character the lexer could not start a token with, as the source wrote it. |
@@ -238,7 +239,6 @@ joining; the template supplies the backticks.
 | `{visible_to}` | `Workspace::visibility_list` — the finished list of who the dependency *is* visible to. |
 | `{witness}` | The rendered uncovered pattern. |
 | `{word}` | The reserved word as written. |
-| `{wrapped}` | The rendered type of the newtype's single field, which is not a number. |
 `{name}` is the fallback, for an identifier where no narrower word fits. Where
 the thing has a role in the sentence, the vocabulary names it — `{function}`,
 `{method}`, `{trait}`, `{type}`, `{variant}`, `{field}`, `{effect}`, `{tag}`,

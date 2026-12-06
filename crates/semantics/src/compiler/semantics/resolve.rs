@@ -466,6 +466,17 @@ pub const DERIVABLE: &[&str] = &[
     "Index",
 ];
 
+/// The [`DERIVABLE`] traits whose derived methods apply an operation field by
+/// field.
+const DERIVED_OPERATORS: &[&str] = &[
+    "Add",
+    "Subtract",
+    "Multiply",
+    "Divide",
+    "Remainder",
+    "Negate",
+];
+
 /// `core/json`'s declarations the checker names. The module loads on import,
 /// so where they are differs between compilations.
 #[derive(Clone, Copy)]
@@ -670,6 +681,9 @@ pub struct Checker<'a> {
     pub(crate) scratch: crate::compiler::semantics::inference::Scratch<'a>,
     /// Each module's [`sized_spellings`], read once.
     spellings: HashMap<ModuleId, u8>,
+    /// The derives `check_derives` refused, which a use then takes as given:
+    /// the refusal at the `derive` is the one error.
+    pub(crate) underivable: HashSet<(TraitId, TyConId)>,
 }
 
 /// What checking the standard library modules a compilation opens with left
@@ -851,6 +865,7 @@ impl<'a> Checker<'a> {
             restylable: Restyling::No,
             scratch: Default::default(),
             spellings: HashMap::default(),
+            underivable: HashSet::default(),
         }
     }
 
@@ -3314,6 +3329,7 @@ impl<'a> Checker<'a> {
         // own type is known; `register_impl_body` narrows it to that type the
         // moment it has one, and this call is what puts the outer scope back
         // however the whole declaration returns.
+        let _spelling = spell_as(self.spellings(module));
         self.enter_self_scope(Ty::SELF, |s| s.register_impl_body(module, index, d));
     }
 
@@ -3823,7 +3839,7 @@ impl<'a> Checker<'a> {
                 head: self.tables.generic_head(self_con),
                 generics: Vec::new(),
                 body: ImplBody::Derived,
-                span: d.span,
+                span: at,
             });
         }
     }
@@ -3881,6 +3897,7 @@ impl<'a> Checker<'a> {
         sorted.sort_by_key(|(t, c, _)| (*t, *c));
 
         for (tr, con, span) in sorted {
+            let _spelling = spell_as(self.spellings(self.tables.tycon(con).module));
             if self.tables.trait_(tr).name == "Flags" {
                 self.check_flags(con, span);
                 continue;
@@ -3911,6 +3928,7 @@ impl<'a> Checker<'a> {
                 TyDef::Prim(_) => None,
             };
             if let Some((name, ty)) = failing {
+                self.underivable.insert((tr, con));
                 let t = self.tables.trait_(tr).name.clone();
                 let c = self.tables.tycon(con).name.clone();
                 let generics = &self.tables.tycon(con).generics;
@@ -4064,6 +4082,13 @@ impl<'a> Checker<'a> {
             TyKind::Param(_) | TyKind::Var(_) | TyKind::SelfTy | TyKind::Error => true,
             TyKind::Fn(..) => false,
             TyKind::Ctx(..) => false,
+            // A derived operator is the operation on each field, and `()`,
+            // `[T]` and a tuple have none of their own.
+            TyKind::Unit | TyKind::Array(_) | TyKind::Tuple(_)
+                if DERIVED_OPERATORS.contains(&self.tables.trait_(tr).name.as_str()) =>
+            {
+                false
+            }
             TyKind::Unit => true,
             TyKind::Array(e) => self.component_can_satisfy(e, tr, owner),
             TyKind::Tuple(es) => es.iter().all(|e| self.component_can_satisfy(e, tr, owner)),

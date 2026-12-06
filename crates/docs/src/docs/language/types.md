@@ -662,6 +662,20 @@ struct Meters(F64);
 # }
 ```
 
+A derived operator works field by field, so every field's type needs the trait:
+
+```buri
+derive Add, Equal for Point;
+struct Point {
+    x: Int,
+    y: Float,
+}
+
+# fn demo(): Point {
+    Point { x: 1, y: 2.5 } + Point { x: 3, y: 4.0 } // Point { x: 4, y: 6.5 }
+# }
+```
+
 **An operator can't allocate or perform an effect**, since `a + b` has nowhere to
 pass a context. Matrix addition allocates, so it's `a.add(ctx, b)`, not
 `a + b`.

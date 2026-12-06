@@ -1647,6 +1647,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                     {
                         return true;
                     }
+                    if derived && self.c.underivable.contains(&(tr, *id)) {
+                        return true;
+                    }
                     if derived {
                         if seen.contains(id) {
                             return true;

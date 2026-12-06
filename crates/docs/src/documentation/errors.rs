@@ -275,11 +275,7 @@ pub const ERRORS: &[ErrorDoc] = &[
     ),
     e!(
         "derive-operator-not-newtype",
-        "A derived operator needs a single-field struct"
-    ),
-    e!(
-        "derive-operator-not-numeric",
-        "A derived operator needs a wrapped number"
+        "A derived operator needs a struct"
     ),
     e!("derive-target-not-type", "A `derive` names a declared type"),
     e!(

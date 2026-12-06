@@ -1,0 +1,12 @@
+error: `Tagged` cannot derive `Add`: `on` has type `Bool` [underivable-field]
+ --> lib/refused/lib.buri:1:15
+  |
+1 | derive Equal, Add for Tagged;
+  |               ^^^
+  |
+  = a derived implementation is a fold over the type's components, and `Bool` does not satisfy `Add`
+  = fix: drop `Add` from this `derive`: `Bool` comes from `core/bool`, which leaves it out, and `buri docs core/bool` says what to use instead
+
+    Make the component's type satisfy the trait first, with a derive in its own
+    module or an impl, or drop the trait from this derive.
+
