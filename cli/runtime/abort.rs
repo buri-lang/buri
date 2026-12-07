@@ -15,7 +15,7 @@
 //! | Message | JavaScript | Corpus |
 //! |---|---|---|
 //! | `division by zero` | `runtime.js:45` | `{int,i8,u8}_*_by_zero`, four files |
-//! | `integer overflow` | `runtime.js`'s `$overflow` | `int_*_overflow` and others |
+//! | `integer overflow` | `runtime.js`'s `$overflow` | `int_add_overflow`, `i8_negate_overflow` |
 //! | `shift out of range` | `runtime.js:925` | `shift_*`, six files |
 //! | `random range is empty` | `runtime.js:1418` | `random_range_empty`, `random_range_inverted` |
 //!

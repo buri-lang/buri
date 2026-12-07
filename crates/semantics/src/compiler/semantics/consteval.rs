@@ -534,10 +534,8 @@ fn matches_pattern(p: &typed::Pattern, v: &Value, env: &mut Env) -> bool {
 
 /// One primitive operation on values that are already known.
 ///
-/// Integer overflow is undefined in Buri, so a fold that would overflow gives
-/// up rather than picking one of the two answers a backend might produce. That
-/// is the only way an interpreter and a target can be made to agree about an
-/// operation neither is required to define.
+/// A fold that would overflow gives up, which leaves the abort (SPEC 6.2) to
+/// the running program.
 fn prim_op(op: PrimOp, prim: Prim, a: &Value, b: &Value) -> Option<Value> {
     let float = matches!(prim, Prim::F32 | Prim::F64);
     match (a, b) {
