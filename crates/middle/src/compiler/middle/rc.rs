@@ -134,7 +134,7 @@
 //!
 //! `lower`'s header says "`middle::rc` inserts them over the CFG, where the
 //! basic blocks it needs exist". The pipeline says otherwise and the pipeline
-//! is right: `middle::native` calls `rc::run(program)` on the *tree*, before a
+//! is right: `middle::native` calls `rc::analyze` on the *tree*, before a
 //! CFG exists, and it does so because ownership is a whole-program fixpoint
 //! over the call graph and `lower` runs one function at a time. So the split
 //! is: the analysis here, the
@@ -874,17 +874,7 @@ fn name_one(locals: &mut typed::Locals, p: &mut Pattern) {
 // The pass
 // ---------------------------------------------------------------------------
 
-/// Infers ownership, decides where every reference operation goes, and pairs
-/// dying values with constructions.
-///
-/// Returns the plan rather than changing the tree: the operations are IR
-/// instructions, and `lower` places them. See the module docs for the contract.
-pub fn run(program: &Program) -> Plan {
-    let mut counted = Syntactic::new(program);
-    analyze(program, &mut counted, &Options::default())
-}
-
-/// The same analysis, asked JavaScript's question: where does a second
+/// The analysis, asked JavaScript's question: where does a second
 /// reference to a value come into existence?
 ///
 /// The plan that comes back is read for its [`RcOp::IncRef`] sites and its
@@ -895,8 +885,12 @@ pub fn sharing(program: &Program) -> Plan {
     analyze(program, &mut counted, &Options { sharing: true })
 }
 
-/// The same, against a caller's own [`Counted`] and options — which is how wave
-/// 2 hands in a `middle::layout`-backed classifier.
+/// Infers ownership, decides where every reference operation goes, and pairs
+/// dying values with constructions, against a caller's own [`Counted`] and
+/// options.
+///
+/// Returns the plan rather than changing the tree: the operations are IR
+/// instructions, and `lower` places them. See the module docs for the contract.
 pub fn analyze<C: Counted + Clone + Sync>(
     program: &Program,
     counted: &mut C,

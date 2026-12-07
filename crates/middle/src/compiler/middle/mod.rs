@@ -140,7 +140,7 @@ pub fn run(program: &mut Program, opts: &Options) {
 /// agreement tests compare both natives against (`fuse.rs`'s header).
 ///
 /// **The `rc` analysis is returned rather than dropped.** `rc` is an analysis —
-/// `rc::run` takes the program by shared reference — and the plan it produces
+/// `rc::analyze` takes the program by shared reference — and the plan it produces
 /// is exactly what [`lower::run`] recomputes for itself a moment later. Computing it here and throwing it away was a whole-program
 /// ownership, purity and placement analysis run twice per native build, 55 ms
 /// of it at a hundred thousand lines. The pipeline in this module's header is

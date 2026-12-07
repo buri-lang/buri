@@ -19,6 +19,10 @@ use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty, TyKind};
 use crate::diagnostics::{Diagnostics, SourceMap};
 use crate::hash::Map as HashMap;
 
+fn run(program: &Program) -> Plan {
+    analyze(program, &mut Syntactic::new(program), &Options::default())
+}
+
 pub(crate) fn compile(src: &str) -> Program {
     let mut map = SourceMap::new();
     let analysis = crate::compiler::driver::analyze_snippet(
