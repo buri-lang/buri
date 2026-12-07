@@ -249,7 +249,9 @@ fn a_variant_answered_to_a_match_takes_its_own_arm() {
 ///
 /// 23.6 since the jump that passes `day`'s variant to `hours` goes straight
 /// to that variant's arm, past the tests, and the variant is not built.
-const STEP_BOUND: u64 = 24;
+/// Integer overflow checks (SPEC 6.2) raised it to 24.9, one instruction for each
+/// check the loop requires.
+const STEP_BOUND: u64 = 25;
 
 /// The two counts of steps [`STEP_BOUND`] is measured between: two million
 /// apart, so the noise left in each count is a small part of an instruction a
@@ -332,8 +334,9 @@ fn a_literal_test_costs_a_compare() {
 /// the `if` built it aside and the match copied it; 37 since the match's
 /// place is the loop's own record and each new field is computed in it; 34.5
 /// since the jump that passes `op`'s `Pair` goes past the test of its tag.
-/// Measured as [`STEP_BOUND`] is.
-const NESTED_STEP_BOUND: u64 = 35;
+/// Integer overflow checks (SPEC 6.2) raised it to 38.5, one instruction for each
+/// check the loop requires. Measured as [`STEP_BOUND`] is.
+const NESTED_STEP_BOUND: u64 = 39;
 
 /// A step matches a `Pair` and builds a record in one of the two branches of
 /// an `if` inside the arm, so the `if`'s answer is passed straight on as the
@@ -418,8 +421,9 @@ fn a_record_built_inside_an_arm_is_not_copied_out() {
 /// match's tests, and 53.8 since they go straight to the variant's arm. The
 /// bound sits between the two, so the old code fails it, with room for a
 /// tenth of the saving to go to the counter's noise, which is far less.
-/// Measured as [`STEP_BOUND`] is.
-const JOINED_STEP_BOUND: f64 = 57.0;
+/// Integer overflow checks (SPEC 6.2) raised it to 59.9, one instruction for each
+/// check the loop requires. Measured as [`STEP_BOUND`] is.
+const JOINED_STEP_BOUND: f64 = 60.0;
 
 /// A step matches a variant an `if` chain answers through its join, and an
 /// `Option` a list read answers to a default.

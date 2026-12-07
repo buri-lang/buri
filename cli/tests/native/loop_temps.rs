@@ -78,7 +78,10 @@ const STEPS: (u64, u64) = (200, 40_200);
 /// registers for them. The bound sits 35 above, where runs differ by under
 /// 2, under load too, and the frame back would add about 100. At a tenth of
 /// the rounds, a run under load once measured 5,098.
-const STEP_BOUND: f64 = 5_090.0;
+///
+/// Integer overflow checks (SPEC 6.2) raised it to 5,275.3, one instruction for each
+/// check the loop requires.
+const STEP_BOUND: f64 = 5_276.0;
 
 /// **A loop's arithmetic has every register the loops beside it leave
 /// free.** The registers a loop's variables are kept in were taken from the
