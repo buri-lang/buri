@@ -15,7 +15,7 @@ pub use buri_stdlib::platforms::{BUNDLED, FILES};
 pub fn file(platform: PlatformName, path: &str) -> &'static str {
     FILES
         .iter()
-        .find(|(p, at, _)| *p == platform.name() && *at == path)
+        .find(|(p, at, _)| (*p, *at) == (platform.name(), path))
         .map_or("", |(_, _, text)| *text)
 }
 
