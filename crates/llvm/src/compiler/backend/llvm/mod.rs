@@ -59,6 +59,7 @@
 pub mod attrs;
 mod build;
 pub mod emit;
+mod exits;
 pub mod repr;
 pub mod route;
 pub mod target;
@@ -790,7 +791,8 @@ fn module_context() -> Context {
     Context::create()
 }
 
-/// One unit's module, verified in a developer build and then optimized.
+/// One unit's module, verified in a developer build, then optimized, then
+/// with its calls that never come back rerouted ([`exits`]).
 ///
 /// The verifier checks *our* IR rather than LLVM's, under this repository's
 /// rule for a verifier: a developer build pays for the check and a user's
@@ -812,6 +814,13 @@ fn optimize(
     verified
         .and_then(|()| target::optimize(module, machine, profile))
         .or_ice("the LLVM backend emits valid IR, and LLVM runs its own pipeline");
+    exits::route(module);
+    if cfg!(debug_assertions) {
+        module
+            .verify()
+            .map_err(|e| e.to_string())
+            .or_ice("rerouting the calls that never come back leaves valid IR");
+    }
 }
 
 #[cfg(test)]
