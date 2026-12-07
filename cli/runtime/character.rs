@@ -1700,8 +1700,9 @@ mod tests {
             .as_bytes()
             .chunks(8)
             .map(|c| {
-                let c = std::str::from_utf8(c).expect("ASCII");
-                (digits(&c[..4]), digits(&c[4..]))
+                let (lo, hi) = c.split_at(4);
+                let text = |b| std::str::from_utf8(b).expect("ASCII");
+                (digits(text(lo)), digits(text(hi)))
             })
             .collect();
         assert_eq!(PRINTABLE, ranges.as_slice());
