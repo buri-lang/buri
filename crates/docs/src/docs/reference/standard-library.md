@@ -618,8 +618,8 @@ one, and `add`, `subtract`, `multiply`, `divide`, `negate` and `abs` combine the
 number. **A `Duration` is the only way to name a span**: the nanosecond counts
 behind the constructors are private, so nothing outside `core/time` multiplies by
 a factor.
-**Every one of those saturates**, because overflow is undefined behaviour and a
-deadline is where a program can least afford it.
+**Every one of those saturates**, because a deadline is where a program can
+least afford an overflow abort.
 `instant.hasPassed(deadline)` is that whole check. Its `Show` prints `1.5s`,
 `300ms`, `750us` or `1ns`: the largest unit the length reaches, with the exact
 fraction. There is no `m` or `h`, because a fraction of an hour is not a decimal.

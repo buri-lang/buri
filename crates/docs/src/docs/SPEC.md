@@ -1159,12 +1159,18 @@ Integer `/` truncates toward zero and `%` takes the dividend's sign, so
 error. Float division by zero follows IEEE-754:
 `1.0 / 0.0` is `+inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0` is `NaN`.
 
-Integer overflow and underflow are **undefined behaviour**, not wrapping. In
-practice a **native** backend wraps at the type's width, and on **JavaScript**
-widths of 64 bits and up are `BigInt`s, so overflow yields a value too large for
-the type. Neither is promised. For a defined answer, pick one: `Checked` answers
-`.None`, `Wrapping` the low bits, `Saturating` the bound, the same on every
-backend.
+An integer answer outside its type **aborts** with `integer overflow`, on every
+backend:
+
+```buri
+fn next(x: I8): I8 {
+    x + 1 // aborts when x is 127
+}
+```
+
+That covers `+`, `-`, `*`, negation, `abs`, and `MIN / -1`. For another answer,
+pick one: `Checked` answers `.None`, `Wrapping` the low bits, `Saturating` the
+bound.
 
 Floats follow IEEE-754 except that **`==` is an equivalence relation**. It
 compares numerically (`-0.0 == 0.0`, `0.1 + 0.2 != 0.3`) and is reflexive:
@@ -2155,11 +2161,11 @@ is spending, or refuses to spend more than a budget.
 > **Purity theorem.** If a function has no `ctx` parameter, no
 > effect-carrying `self`, captures no effect-carrying value, and constructs no
 > context, then any two evaluations on **identical** arguments that **terminate
-> without aborting**, in the **absence of undefined behaviour**, produce
-> identical results and perform no observable effect — and a call that
-> terminates without aborting may be freely cached, reordered, or eliminated.
+> without aborting** produce identical results and perform no observable
+> effect — and a call that terminates without aborting may be freely cached,
+> reordered, or eliminated.
 
-Each of those three qualifiers is load-bearing, and each is there because the
+Each of those qualifiers is load-bearing, and each is there because the
 sentence without it is false:
 
 - **Identical, not equal.** Function types have no `Equal` (Section 5.11), so
@@ -2169,9 +2175,6 @@ sentence without it is false:
   `x = 0` does — and an abort is observable (Section 6.9). Divergence has the
   same shape. So an implementation may drop a pure call only where it can also
   show the call returns.
-- **In the absence of undefined behaviour.** Overflow is undefined (Section
-  6.2), and what it does depends on the target. Two evaluations agree only where
-  the program's behaviour is defined at all.
 
 Top-level functions capture nothing but other top-level declarations, which are
 themselves effect-free, so for a top-level `fn` the theorem reduces to: *is
