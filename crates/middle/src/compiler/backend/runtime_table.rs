@@ -821,8 +821,7 @@ pub const ENTRIES: &[Entry] = &[
     ),
     // -- core/math -----------------------------------------------------------
     //
-    // All twenty-two. `cli/runtime/math.rs` says which answers IEEE 754 fixes
-    // and which come from the platform's libm.
+    // All twenty-two. `cli/runtime/math.rs` holds the fdlibm ports.
     e("math.squareRoot", &[Float], Ret::Scalar(F64)),
     e("math.absoluteFloat", &[Float], Ret::Scalar(F64)),
     e("math.floor", &[Float], Ret::Scalar(F64)),

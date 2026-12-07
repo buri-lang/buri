@@ -790,8 +790,6 @@ const PACKAGES: &[Case] = &[
     included("environment/env.buri"),
     included("process/process.buri"),
     included("streams/io.buri"),
-    // `core/math`'s transcendentals call the platform libm (#331); the points
-    // this file asserts are the same in every libm the targets link.
     included("numbers/floats.buri"),
     // `core/math`'s `INFINITY`, `NEG_INFINITY` and `NAN`, split out of the file
     // above precisely so that both backends read them. A named constant being
@@ -801,10 +799,8 @@ const PACKAGES: &[Case] = &[
     // transcendental: it is division by zero, `signum`, the three classifiers,
     // `squareRoot`, `floor`, `ceiling`, `absoluteFloat` and rendering, each of them exact.
     included("numbers/special_floats.buri"),
-    // `core/math`'s transcendentals, each one a call into the
-    // platform's libm through `cli/runtime/math.rs`. Every value the file
-    // asserts is one macOS, musl and glibc all round alike, or one IEEE 754
-    // and ECMA-262 fix.
+    // `core/math`'s transcendentals, fdlibm's in both `cli/runtime/math.rs`
+    // and `runtime.js`, so every value is the same bits on each backend.
     included("numbers/transcendentals.buri"),
     // `compare`'s total order at a float (#272), which each backend spells on
     // its own: the method, a derived `Ordered` over a float field, and an

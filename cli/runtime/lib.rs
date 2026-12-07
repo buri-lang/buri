@@ -36,9 +36,8 @@
 //!     file carries the category as data and says where the data came from;
 //!   * **`core/math`** ([`math`]) — `squareRoot`, the four rounding functions
 //!     and the three predicates, which IEEE 754 fixes exactly, and the
-//!     transcendentals, which call the platform's libm as Bun's `Math.*`
-//!     does, except `power`, which is fdlibm's, written out. That file says
-//!     where libms differ in the last bit;
+//!     transcendentals, which are fdlibm's, written out here and in
+//!     `runtime.js` alike;
 //!   * **the stateful half of `platform/effect/testing`** ([`testing`]) — a captured
 //!     stdout, a seeded generator, a test clock, a fixture environment, and a
 //!     stdin that was handed its lines. Every one of them is mutable process state outliving the expression
@@ -77,9 +76,7 @@
 //!     They are out of this list rather than answered differently —
 //!     [`character`] does not use `is_alphabetic`; it carries `\p{L}` as a
 //!     table, generated from the engine the JavaScript backend runs on, and
-//!     that file states the Unicode version. `core/math`'s transcendentals
-//!     were the other entry until #331: they call the same libm JavaScript
-//!     does, and `math.rs` records where that libm differs across platforms.
+//!     that file states the Unicode version.
 //!
 //! Each is named where it would otherwise be looked for — `list.rs`'s header
 //! and `backend/{stencil,llvm}`'s missing-intrinsic tables — rather than left
