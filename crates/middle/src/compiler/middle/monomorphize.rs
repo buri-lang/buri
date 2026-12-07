@@ -31,7 +31,7 @@ use crate::compiler::semantics::resolve::{
 use crate::compiler::semantics::typed::{self, ExprKind, PatKind};
 use crate::compiler::semantics::types::*;
 use crate::diagnostics::{invariant_with, Diagnostic, Diagnostics, Invariant as _, Span};
-use crate::hash::Map as HashMap;
+use crate::hash::{fnv1a, Map as HashMap, FNV1A};
 use buri_syntax::parsing::flat;
 
 mod erase;
@@ -1534,20 +1534,21 @@ impl<'a> Monomorphizer<'a> {
     /// The tag hashes the type arguments' `Debug` form, `[a, b]`, with each
     /// argument's spelling rendered once per program.
     fn instantiation(&mut self, base: &str, targs: &[Ty]) -> String {
-        let mut hash = Fnv1a::new();
-        hash.write(b"[");
+        let mut hash = fnv1a(FNV1A, b"[");
         for (k, t) in targs.iter().enumerate() {
             if k > 0 {
-                hash.write(b", ");
+                hash = fnv1a(hash, b", ");
             }
             if !self.mangled.contains_key(t) {
                 let spelled = format!("{:?}", Mangled(t, &self.checked.tables, &self.module_paths));
                 self.mangled.insert(*t, spelled);
             }
-            hash.write(self.mangled.get(t).map_or("", String::as_str).as_bytes());
+            hash = fnv1a(
+                hash,
+                self.mangled.get(t).map_or("", String::as_str).as_bytes(),
+            );
         }
-        hash.write(b"]");
-        instantiation_symbol_hashed(&mut self.taken, base, hash.0)
+        instantiation_symbol_hashed(&mut self.taken, base, fnv1a(hash, b"]"))
     }
 }
 
@@ -1567,7 +1568,7 @@ impl<'a> Monomorphizer<'a> {
 /// [`one_symbol_per_function`] is what happens if it ever comes up.
 #[cfg(test)]
 fn instantiation_symbol(taken: &mut HashMap<String, u64>, base: &str, targs: &str) -> String {
-    instantiation_symbol_hashed(taken, base, fnv1a(targs))
+    instantiation_symbol_hashed(taken, base, fnv1a(FNV1A, targs.as_bytes()))
 }
 
 /// [`instantiation_symbol`], given the type arguments' hash.
@@ -4146,29 +4147,7 @@ const WIDE_DIGITS: usize = 12;
 
 /// `digits` base-36 digits of the FNV-1a hash of `s`.
 fn base36_hash(s: &str, digits: usize) -> String {
-    base36(fnv1a(s), digits)
-}
-
-fn fnv1a(s: &str) -> u64 {
-    let mut h = Fnv1a::new();
-    h.write(s.as_bytes());
-    h.0
-}
-
-/// FNV-1a over bytes written in pieces, which is the hash of them joined.
-struct Fnv1a(u64);
-
-impl Fnv1a {
-    fn new() -> Fnv1a {
-        Fnv1a(0xcbf29ce484222325)
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= u64::from(*b);
-            self.0 = self.0.wrapping_mul(0x100000001b3);
-        }
-    }
+    base36(fnv1a(FNV1A, s.as_bytes()), digits)
 }
 
 /// The low `digits` base-36 digits of `h`, least significant first.

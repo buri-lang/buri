@@ -15,6 +15,7 @@ use crate::compiler::semantics::typed::{
 };
 use crate::compiler::semantics::types::{FnId, FuncIdx, LocalId, Prim, Ty, TyKind, VariantId};
 use crate::diagnostics::Invariant as _;
+use crate::hash::{fnv1a, FNV1A};
 use std::collections::HashMap;
 
 pub mod derived;
@@ -58,12 +59,7 @@ pub const MAX_PATHS: u64 = 1 << 32;
 
 /// FNV-1a, over the name, a separator no path holds, and `rest`.
 fn fnv(file: &str, rest: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in file.bytes().chain(std::iter::once(0)).chain(rest.bytes()) {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h & KEY_MASK
+    fnv1a(fnv1a(fnv1a(FNV1A, file.as_bytes()), &[0]), rest.as_bytes()) & KEY_MASK
 }
 
 /// What kind of choice a decision is. Its branches, in order:
