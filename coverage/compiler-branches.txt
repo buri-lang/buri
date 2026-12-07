@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17626 17703 99.57%
+total 17579 17655 99.57%
 area cli/build 1820 1822 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -20,7 +20,7 @@ area crates/hash 18 18 100.00%
 area crates/js 1102 1122 98.22%
 area crates/llvm 580 580 100.00%
 area crates/middle 2787 2810 99.18%
-area crates/project 1368 1370 99.85%
+area crates/project 1321 1322 99.92%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1550 1556 99.61%
@@ -170,7 +170,7 @@ area crates/syntax 1268 1268 100.00%
 40 40 crates/middle/src/compiler/middle/tail_calls.rs
 60 60 crates/middle/src/compiler/middle/vacate.rs
 188 188 crates/project/src/build/buildfile.rs
-1 2 crates/project/src/build/platforms.rs
+0 0 crates/project/src/build/platforms.rs
 110 110 crates/project/src/build/textproto.rs
 22 22 crates/project/src/build/workspace.rs
 28 28 crates/project/src/languages/json/format.rs
@@ -181,8 +181,9 @@ area crates/syntax 1268 1268 100.00%
 186 186 crates/project/src/languages/json/syntax.rs
 112 112 crates/project/src/languages/json/types.rs
 9 10 crates/project/src/languages/mod.rs
-172 172 crates/project/src/languages/proto/mod.rs
-124 124 crates/project/src/languages/textproto/mod.rs
+100 100 crates/project/src/languages/proto/mod.rs
+70 70 crates/project/src/languages/textproto/mod.rs
+80 80 crates/project/src/languages/tokens.rs
 2 2 crates/semantics/src/compiler/modules.rs
 38 38 crates/semantics/src/compiler/semantics/builtins.rs
 54 54 crates/semantics/src/compiler/semantics/consteval.rs

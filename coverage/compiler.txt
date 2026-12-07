@@ -18,13 +18,13 @@ crates/docs                        296/296  100.00%           888/991   89.61%
 crates/hash                          18/18  100.00%           241/294   81.97%
 crates/js                        1102/1122   98.22%         5744/5988   95.93%
 crates/llvm                        564/564  100.00%         7713/7922   97.36%
-crates/middle                    2787/2810   99.18%       19376/19918   97.28%
-crates/project                   1368/1370   99.85%         6489/6663   97.39%
-crates/semantics                 2464/2464  100.00%       15139/15436   98.08%
+crates/middle                    2787/2810   99.18%       19364/19903   97.29%
+crates/project                   1321/1322   99.92%         6427/6601   97.36%
+crates/semantics                 2464/2464  100.00%       15130/15421   98.11%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1550/1556   99.61%        9968/10495   94.98%
-crates/syntax                    1490/1490  100.00%         7701/7863   97.94%
-total                          17626/17703   99.57%     111373/114611   97.17%
+crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
+total                          17579/17655   99.57%     111193/114417   97.18%
 
 cli/src                           branches                      lines         
 build                            1820/1822   99.89%       12412/12727   97.52%
@@ -80,8 +80,8 @@ uncovered          branches           file
         1             14/15   93.33%  cli/src/main.rs
         1             45/46   97.83%  crates/diagnostics/src/profile.rs
         1             27/28   96.43%  crates/middle/src/compiler/backend/intrinsic_keys.rs
-        1               1/2   50.00%  crates/project/src/build/platforms.rs
         1              9/10   90.00%  crates/project/src/languages/mod.rs
         1             35/36   97.22%  crates/stencil/src/compiler/backend/stencil/elf.rs
         1             41/42   97.62%  crates/stencil/src/compiler/backend/stencil/object.rs
         0             44/44  100.00%  cli/src/build/cache.rs
+        0             20/20  100.00%  cli/src/build/counted.rs
