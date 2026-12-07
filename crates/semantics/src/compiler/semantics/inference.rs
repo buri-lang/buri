@@ -564,6 +564,9 @@ pub struct Infer<'a, 'b> {
     /// Calls to a bodyless declaration — an intrinsic the runtime supplies —
     /// with the type arguments the call site instantiated it at.
     pub(crate) erased_calls: Vec<(FnId, Vec<Ty>, Span)>,
+    /// A literal zero divided into a value whose type was not yet settled,
+    /// with that type: `7 / 0` aborts only if it settles on an integer.
+    pub(crate) zero_divisors: Vec<(Ty, Span)>,
     pub(crate) role: Role,
     /// Whether the body being checked supplies a method of an *effect*.
     ///
@@ -699,6 +702,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             bounds_used: Default::default(),
             hole_checks: Vec::new(),
             erased_calls: Vec::new(),
+            zero_divisors: Vec::new(),
             role,
             in_effect_impl: false,
             in_main: false,
@@ -761,6 +765,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.check_literal_ranges();
         self.check_template_holes();
         self.check_erased_calls();
+        self.check_zero_divisors();
         // After the checks above, never before: they read an unbound variable
         // as "not yet known" and would report a type the body never wrote.
         self.subst.default_unconstrained();
@@ -768,7 +773,6 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.retract_from_broken_blocks();
         let mut expr = expr;
         self.resolve_expr(&mut expr);
-        self.check_doomed_operands(&expr);
         let mut locals = std::mem::take(&mut self.locals);
         locals
             .iter_mut()
@@ -1844,75 +1848,53 @@ impl<'a, 'b> Infer<'a, 'b> {
 impl<'a, 'b> Infer<'a, 'b> {
     /// A literal zero divisor, or a literal shift count outside the width,
     /// aborts every time it runs, so it is a compile error instead.
-    fn check_doomed_operands(&mut self, body: &typed::Expr) {
-        let mut found = Vec::new();
-        let tables = &self.c.tables;
-        typed::walk(body, &mut |e| {
-            // `None` for an operation with no rule, `Some(None)` for a
-            // division, `Some(Some(_))` for a shift and its width.
-            let (rule, second) = match &e.kind {
-                typed::ExprKind::Prim {
-                    op: typed::PrimOp::Div | typed::PrimOp::Rem,
-                    prim,
-                    args,
-                } if prim.is_integer() => {
-                    let [_, d] = &**args;
-                    (Some(None), d)
-                }
-                // `7 / 0` settles its type after the operator is checked, so it
-                // is a call of `Divide` here rather than a primitive operation.
-                typed::ExprKind::CallTrait {
-                    trait_id,
-                    recv,
-                    args,
-                    ..
-                } if (*trait_id == TraitId::DIVIDE || *trait_id == TraitId::REMAINDER)
-                    && tables.as_prim(recv).is_some_and(|p| p.is_integer()) =>
-                {
-                    let [_, d] = args.as_slice() else { return };
-                    (Some(None), d)
-                }
-                typed::ExprKind::CallFn { func, args } => {
-                    let [_, d] = args.as_slice() else { return };
-                    let info = tables.fn_info(func.id);
-                    let path = self.c.module(info.module).path.as_str();
-                    let rule = divisor_or_shift_width(path, &info.name)
-                        .map(|w| w.map(|w| (info.name.as_str(), w)));
-                    (rule, d)
-                }
-                _ => return,
-            };
-            let typed::ExprKind::Int(m, negative) = second.kind else {
-                return;
-            };
-            let m = m.get();
-            match rule {
-                Some(None) if m == 0 => found.push((second.span, None)),
-                Some(Some((name, width))) if negative || m >= u128::from(width) => {
-                    let count = if negative {
-                        format!("-{m}")
-                    } else {
-                        m.to_string()
-                    };
-                    found.push((second.span, Some((count, name.to_string(), width))));
-                }
-                _ => {}
+    pub(crate) fn report_zero_divisor(&mut self, span: Span) {
+        self.c.diags.push(
+            Diagnostic::templated("divide-by-zero", span)
+                .with_label("this divisor is always zero")
+                .with_fix("divide by a value that isn't zero, or check for zero first"),
+        );
+    }
+
+    /// [`Infer::report_zero_divisor`] for a call of `f` whose second argument
+    /// is `second`, and the same for a shift's count.
+    pub(crate) fn check_literal_operand(&mut self, f: FnId, second: &typed::Expr) {
+        let typed::ExprKind::Int(m, negative) = second.kind else {
+            return;
+        };
+        let info = self.c.tables.fn_info(f);
+        let path = self.c.module(info.module).path.as_str();
+        let m = m.get();
+        match divisor_or_shift_width(path, &info.name) {
+            Some(None) if m == 0 => self.report_zero_divisor(second.span),
+            Some(Some(width)) if negative || m >= u128::from(width) => {
+                let name = info.name.clone();
+                let count = if negative {
+                    format!("-{m}")
+                } else {
+                    m.to_string()
+                };
+                self.c.diags.push(
+                    Diagnostic::templated("shift-out-of-range", second.span)
+                        .with_bind("count", count)
+                        .with_label(format!("`{name}` shifts within {width} bits"))
+                        .with_fix(format!(
+                            "shift by a count from 0 to {}",
+                            width.saturating_sub(1)
+                        )),
+                );
             }
-        });
-        for (span, shift) in found {
-            let d = match shift {
-                None => Diagnostic::templated("divide-by-zero", span)
-                    .with_label("this divisor is always zero")
-                    .with_fix("divide by a value that isn't zero, or check for zero first"),
-                Some((count, name, width)) => Diagnostic::templated("shift-out-of-range", span)
-                    .with_bind("count", count)
-                    .with_label(format!("`{name}` shifts within {width} bits"))
-                    .with_fix(format!(
-                        "shift by a count from 0 to {}",
-                        width.saturating_sub(1)
-                    )),
-            };
-            self.c.diags.push(d);
+            _ => {}
+        }
+    }
+
+    /// Runs once every literal has settled.
+    fn check_zero_divisors(&mut self) {
+        for (ty, span) in std::mem::take(&mut self.zero_divisors) {
+            let ty = self.subst.resolve(&ty);
+            if self.c.tables.as_prim(&ty).is_some_and(|p| p.is_integer()) {
+                self.report_zero_divisor(span);
+            }
         }
     }
 }

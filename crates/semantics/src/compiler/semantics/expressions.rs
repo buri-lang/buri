@@ -1302,6 +1302,13 @@ impl<'a, 'b> Infer<'a, 'b> {
         params.clear();
         self.ty_lists.push(params);
         self.check_lazy_load(f, &hir_args, args, span);
+        if let [_, second @ typed::Expr {
+            kind: typed::ExprKind::Int(..),
+            ..
+        }] = hir_args.as_slice()
+        {
+            self.check_literal_operand(f, second);
+        }
         typed::Expr::new(
             typed::ExprKind::CallFn {
                 func: typed::Callee { id: f, targs },
@@ -3319,6 +3326,12 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let usable = prim
                     .filter(|p| (p.is_integer() || p.is_float()) && (!bitwise || p.is_integer()));
                 if let Some(p) = usable {
+                    if matches!(prim_op, typed::PrimOp::Div | typed::PrimOp::Rem)
+                        && p.is_integer()
+                        && is_zero(&r)
+                    {
+                        self.report_zero_divisor(r.span);
+                    }
                     return typed::Expr::new(
                         typed::ExprKind::Prim {
                             op: prim_op,
@@ -3435,6 +3448,11 @@ impl<'a, 'b> Infer<'a, 'b> {
         let index = MethodId::FIRST;
         let sig = self.c.tables.trait_(tid).methods.get(index).clone();
         let ret = substitute(&sig.ret, &[], Some(&ty));
+        if tid == TraitId::DIVIDE || tid == TraitId::REMAINDER {
+            if let Some(r) = rhs.as_ref().filter(|r| is_zero(r)) {
+                self.zero_divisors.push((ty, r.span));
+            }
+        }
         let mut args = vec![lhs];
         if let Some(r) = rhs {
             args.push(r);
@@ -4002,6 +4020,11 @@ impl<'a, 'b> Infer<'a, 'b> {
             span,
         )
     }
+}
+
+/// Whether `e` is the literal `0`.
+fn is_zero(e: &typed::Expr) -> bool {
+    matches!(e.kind, typed::ExprKind::Int(m, _) if m.get() == 0)
 }
 
 /// What a binary operator does with its operands.
