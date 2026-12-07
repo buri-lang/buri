@@ -31,3 +31,5 @@ export fn spread(n: Int): Int { number.divideFloor(n, 2) }
 export fn plain(): Int { 7 / 2 }
 
 export fn remains(): Int { 7 % 0 }
+
+export fn stretch(d: time.Duration): time.Duration { d / 0 }
