@@ -1500,10 +1500,22 @@ fn call_graph(program: &Program) -> (Deps, Effects) {
                 fx.purity = ir::Purity::Effectful;
             }
             // Division by zero aborts (SPEC 6.9), and so does an exhausted
-            // allocation budget (MEMORY.md §7.2).
-            ExprKind::Prim { op, .. } => {
-                fx.aborts |= matches!(op, typed::PrimOp::Div | typed::PrimOp::Rem);
+            // allocation budget (MEMORY.md §7.2), and integer overflow
+            // (SPEC 6.2).
+            ExprKind::Prim { op, prim, .. } => {
+                fx.aborts |= match op {
+                    typed::PrimOp::Div | typed::PrimOp::Rem => true,
+                    typed::PrimOp::Add | typed::PrimOp::Sub | typed::PrimOp::Mul => {
+                        prim.is_integer()
+                    }
+                    _ => false,
+                };
             }
+            ExprKind::Unary {
+                op: typed::UnaryOp::Neg,
+                prim,
+                ..
+            } => fx.aborts |= prim.prim().is_integer(),
             ExprKind::Array { .. } | ExprKind::Template { .. } => {
                 fx.purity = worse(fx.purity, ir::Purity::Allocating);
             }

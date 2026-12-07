@@ -193,6 +193,10 @@ fn number(num: Num, op: &str) -> Option<Number> {
         "abs" => Number::AbsSignum(true),
         "signum" => Number::AbsSignum(false),
         "compare" => Number::Compare,
+        // At an integer, the checked `addv`, `subv` and `mulv`, as for `+`.
+        "add" if num.prim().is_integer() => Number::Bin("addv"),
+        "subtract" if num.prim().is_integer() => Number::Bin("subv"),
+        "multiply" if num.prim().is_integer() => Number::Bin("mulv"),
         "add" => Number::Bin("add"),
         "subtract" => Number::Bin("sub"),
         "multiply" => Number::Bin("mul"),

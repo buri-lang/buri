@@ -1914,7 +1914,11 @@ impl FnLower<'_> {
 
     fn prim(&mut self, ty: Type, op: PrimOp, prim: Prim, [lhs, rhs]: &[Expr; 2]) -> ValueId {
         let (lhs, rhs) = (self.expr(lhs), self.expr(rhs));
+        let checked = prim.is_integer();
         let op = match op {
+            PrimOp::Add if checked => BinOp::AddChecked,
+            PrimOp::Sub if checked => BinOp::SubChecked,
+            PrimOp::Mul if checked => BinOp::MulChecked,
             PrimOp::Add => BinOp::Add,
             PrimOp::Sub => BinOp::Sub,
             PrimOp::Mul => BinOp::Mul,
