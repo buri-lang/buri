@@ -858,7 +858,7 @@ fn allDigits(s: Str, i: Int): Bool {
 fn digitsValue(s: Str, i: Int, acc: Int): Int {
     match (s.charAt(i)) {
         .None => acc,
-        .Some(c) => digitsValue(s, i + 1, acc * 10 + c.toU32().toI64() - 48),
+        .Some(c) => digitsValue(s, i + 1, acc * 10 + (c.toU32().toI64() - 48)),
     }
 }
 
