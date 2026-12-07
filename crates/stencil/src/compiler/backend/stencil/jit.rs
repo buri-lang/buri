@@ -5644,10 +5644,9 @@ fn literal(c: &ir::Const, ty: ir::Type) -> Option<u64> {
 /// C library — the boundary `runtime.rs` draws — so this list is checked
 /// against `cli/runtime/lib.rs`'s exports by a test rather than left to a link
 /// error to discover.
-pub const EXTERNALS: [&str; 9] = [
+pub const EXTERNALS: [&str; 8] = [
     runtime::ABORT,
     runtime::ABORT_DIV_ZERO,
-    runtime::ABORT_OVERFLOW,
     runtime::ABORT_UNREACHABLE,
     runtime::ALLOC,
     runtime::DROP,
