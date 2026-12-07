@@ -487,6 +487,36 @@ test "the scalars each refuse the other shapes" {
     assert.equal(u, .Err(.WrongType { path: "$", wanted: "null", found: "a number" }));
 }
 
+test "an F32 takes a number its range holds and refuses one past it" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let fits: Result<F32, DecodeError> = json.decode(ctx, doc(ctx, "0.5"));
+    let past: Result<F32, DecodeError> = json.decode(ctx, doc(ctx, "1e39"));
+    assert.equal(fits, .Ok(0.5));
+    assert.equal(
+        past,
+        .Err(.WrongType {
+            path: "$",
+            wanted: "a number from -3.4028235e+38 to 3.4028235e+38",
+            found: "a number",
+        }),
+    );
+}
+
+test "a narrow signed integer takes a whole number its range holds and refuses one past it" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let fits: Result<I8, DecodeError> = json.decode(ctx, doc(ctx, "-128"));
+    let past: Result<I8, DecodeError> = json.decode(ctx, doc(ctx, "128"));
+    assert.equal(fits, .Ok(-128));
+    assert.equal(
+        past,
+        .Err(.WrongType { path: "$", wanted: "an integer from -128 to 127", found: "a number" }),
+    );
+}
+
 test "a Char is one character, not a word" {
     let ctx = context {
         Allocator: alloc(),

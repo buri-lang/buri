@@ -275,6 +275,16 @@ test "a number whose text spells no number is refused" {
     assert.equal(proto.asUint64(Json.Num("x"), "$"), anInteger);
 }
 
+test "a number whose text spells an integer is read as that integer" {
+    let refused: Result<Int, ProtoError> = .Err(.BadJson {
+        path: "$",
+        wanted: "an integer",
+    });
+    assert.equal(proto.asInt(Json.Num("7"), "$", 0, 9), .Ok(7));
+    assert.isFalse(proto.asInt(Json.Num("7"), "$", 0, 9) == refused);
+    assert.isFalse(refused == proto.asInt(Json.Num("7"), "$", 0, 9));
+}
+
 test "a number whose text spells NaN is refused, as JSON has no NaN number" {
     assert.equal(proto.asFloat(Json.Num("NaN"), "$"), notANumber());
 }

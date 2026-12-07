@@ -46,6 +46,15 @@ test "a Float is a JSON number, written as Show writes it" {
     assert.equal(text(ctx, 3.0), "3.0");
 }
 
+test "an F32 is a JSON number, written as Show writes it" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let tenth: F32 = 0.1;
+    assert.equal(text(ctx, tenth), "0.1");
+    assert.equal(json.stringify(ctx, tenth.toJson(ctx)), "0.1");
+}
+
 test "a Str is a JSON string, escaped" {
     let ctx = context {
         Allocator: alloc(),
