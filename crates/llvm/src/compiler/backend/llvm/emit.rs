@@ -7097,11 +7097,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///  1. **In place** — the left operand's block is uniquely owned and has
     ///     the room. Nothing is allocated and nothing is copied but the right
     ///     operand's bytes; the result is the same `base` and `ptr` with a
-    ///     longer length, and takes a reference of its own.
+    ///     longer length, and keeps the count the caller handed over.
     ///  2. **Grown** — uniquely owned but out of room: `max(n * 2,
     ///     GROWTH_FLOOR)` bytes, so the next step of a chain takes path 1.
     ///  3. **Exact** — shared, immortal or a literal: exactly `n` bytes, which
     ///     is what this emitted unconditionally before.
+    ///
+    /// The left operand is **taken** (`middle::rc`'s `TAKEN_NATIVELY`), so
+    /// paths 2 and 3 release it once its bytes are copied out.
     ///
     /// A `memmove` on path 1 rather than a `memcpy`: where the right operand is
     /// a second view into the same block the two ranges can touch, and the
@@ -7245,10 +7248,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let written = self.declare_rt(runtime::STR_WRITTEN, &[ptr_ty.into()], None);
         self.call_c(b, written, &[a_base.into()]);
         b.memmove(at, Align::of(1), b_ptr, Align::of(1), b_len);
-        self.incref_pointer(state, a_base, Counted::NonNull);
-        // Both halves of MEMORY.md §5.3 write through `a_base`, which is
-        // routinely a parameter: the `memmove` above and the count `incref`
-        // just stored. `readonly` is a promise about bytes and this breaks it,
+        // The join takes `a`'s count (`middle::rc`'s `TAKEN_NATIVELY`), so
+        // the result holds the one the caller gave up and the count stays at
+        // one. The `memmove` above writes through `a_base`, which is routinely
+        // a parameter. `readonly` is a promise about bytes and this breaks it,
         // whatever a Buri caller can observe — see `attrs.rs`'s header.
         //
         // The pre-pass already reached the same answer by a shorter route:
@@ -7289,6 +7292,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // call just allocated.
         let second = b.offset(block, a_len, "cat.at");
         b.memcpy(second, Align::of(1), b_ptr, Align::of(1), b_len);
+        // The join took `a`'s count and its bytes are copied out, so the count
+        // goes back here. A literal has no block, and a `Str`'s bytes hold
+        // nothing to release.
+        self.decref_pointer(state, a_base, Counted::Nullable, None);
         let from_fresh = b.block();
         b.br(join);
 

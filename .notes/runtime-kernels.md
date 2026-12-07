@@ -20,7 +20,7 @@ Measured 2026-12-06 on an M3 Pro, macOS 26.6, at 412f9fc8a. Counts are the lowes
 - concat: 20 allocations, no copies. Its 4.4× is per-append work, not memory.
 - matmul: 5 allocations, no copies. Its 3.7× is likely `list.get` in the inner loop.
 - pipeline: 502 allocations, one per `map` and `filter` result.
-- queens: 428,709 allocations and 428,707 copies (26 MB). Every `push` onto `placed` copies, because the backtracking keeps the old list alive. C and Rust undo in place.
+- queens: 428,709 allocations and 428,707 copies (26 MB), half its 856k pushes. A push onto a list only the caller holds writes in place and shares the block; the child's push then finds it shared and copies. C and Rust undo in place.
 - concat_int: 990,020 allocations, one per `fromInt`. C loses here because it formats with `snprintf`.
 
 Retains and releases, from a release build by a toolchain built with `--features rc-counts` and run with `BURI_RC_COUNTS=1` (2026-12-06):
@@ -38,7 +38,7 @@ cargo bench -p buri --features rc-counts --bench instructions -- --kernels --run
 | queens | 0 | 856,189 |
 | concat_int | 999,981 | 1,990,001 |
 
-- concat retains three times per append. That's a lead for its 4.3×.
+- concat does 3 M appends, so that's one retain and one release per append.
 - These count the program's own code. The runtime's retains and a dev build's aren't counted.
 - A default toolchain compiles none of it. Its six kernel binaries at fbf4f5b8e have the same machine code as at 60ea01f5f (`otool -tv`, no diff), and run the same instructions within noise (concat 153.08 M before, 153.07 M after; matmul 335.74 M, 335.73 M).
 
@@ -48,3 +48,14 @@ Not counted yet:
 
 - Retains and releases in dev builds: stencils open-code them too.
 - Shared-string copies in release builds. LLVM open-codes `str.concat`; only dev builds count them.
+
+## After `str.concat` took its left side (2026-12-07)
+
+`str.concat` now takes its receiver's count, and a template's first join takes its first hole's (design/native/MEMORY.md §5.3).
+
+| kernel | release | ×C | dev | dev ×C | retains | releases |
+|---|---|---|---|---|---|---|
+| concat | 101.0 M | 2.90 | 338 M | 9.71 | 0 | 20 |
+| concat_int | 234.0 M | 0.31 | 272 M | 0.35 | 0 | 990,020 |
+
+Queens is unchanged.

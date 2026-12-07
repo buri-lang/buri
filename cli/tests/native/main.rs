@@ -432,6 +432,10 @@ mod snapshot_costs;
 // counted rather than timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod repeat_text;
+// Appending to a string the loop alone holds: the text, and what an append
+// costs, counted rather than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod append_text;
 // Lists built in a zeroed block: what `filter` keeps at every length, in
 // blocks that held other text, and what mapping a short list costs, counted
 // rather than timed, on every backend built in.

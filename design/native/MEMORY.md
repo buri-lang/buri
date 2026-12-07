@@ -467,6 +467,14 @@ optimizing are the two that build the first two, and both are done:
   `scalars::forget`, and the release backend's open-coded arm calls
   `buri_rt_str_written`.
 
+  Unlike `list.push`, the join **takes** its left side's count
+  (`middle::rc`'s `TAKEN_NATIVELY`). The in-place arm hands that count back
+  as the answer, and the copying arms release it. A loop building a string
+  then pays no retain or release per step. The cost: a string that stays
+  live while it is joined, like a prefix reused across branches, copies
+  every time instead of appending past its view. Lists keep the borrow,
+  because backtracking pushes onto a list that stays live.
+
   Two implementations rather than the list's one, because `str.concat` is
   **open-coded** where a backend can afford it. The release backend emits the
   three paths as instructions. The copy-and-patch backend cannot — a header

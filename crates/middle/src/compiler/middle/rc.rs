@@ -1270,6 +1270,10 @@ const TAKEN_BY: &[(&str, usize)] = &[
 ///    moves it in without a retain of its own, so a caller done with the item
 ///    hands its count over rather than lending it and releasing it after.
 ///  * **The folds' seed and `str.show`'s receiver**, as [`TAKEN_BY`] says.
+///  * **`str.concat`'s receiver.** The join answers it grown in place when it
+///    holds the only count, and releases it after copying otherwise. Lent, a
+///    caller done with the string released it after the join had retained it
+///    for the answer: a pair on every step of a loop that builds a string.
 const TAKEN_NATIVELY: &[(&str, usize)] = &[
     ("map.insertAt", 1),
     ("map.insertAt", 3),
@@ -1291,6 +1295,7 @@ const TAKEN_NATIVELY: &[(&str, usize)] = &[
     ("list.foldResult", 2),
     ("list.foldResultCtx", 3),
     ("str.show", 0),
+    ("str.concat", 0),
 ];
 
 /// The intrinsic parameters JavaScript **keeps**: the element `push`,

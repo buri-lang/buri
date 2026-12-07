@@ -2001,6 +2001,10 @@ impl FnLower<'_> {
         // A template of one part is its own value, so only a join copies a
         // number out of its digit slot.
         let (rendered, _) = self.render(ty, parts, parts.len() > 1);
+        // The first join takes its left side's count. A hole is a value the
+        // plan accounts for and lends here, so it gets a count of its own; a
+        // literal and a number's slot have no block to count.
+        let lent = matches!(parts.first(), Some(TemplatePart::Hole(_)));
         // A template is written with at least one part; one with none would be
         // the empty string.
         let (mut acc, mut acc_is_mine) = rendered
@@ -2015,6 +2019,9 @@ impl FnLower<'_> {
             // how long the whole string will be: `str.concatRoom` takes the
             // parts still to come and allocates room for them as well, and
             // each later join writes into that block instead of allocating.
+            if first && lent {
+                self.push(Inst::IncRef { value: acc });
+            }
             let joined = if first && !rest.is_empty() {
                 let args = [acc, next]
                     .into_iter()
@@ -2024,17 +2031,13 @@ impl FnLower<'_> {
             } else {
                 self.call_intrinsic(ty, &str_ty, "str.concat", Box::new([acc, next]))
             };
-            // *After* the join, not before. On MEMORY.md §5.3's in-place path
-            // the result is `acc`'s own block with one more count on it, so
-            // this drop takes that count back and frees nothing; on the two
-            // allocating paths the bytes have already been copied out. Either
-            // way the operand is dead the instant the join has run, and a
-            // `str.concat` chain of *k* parts ends holding exactly one block.
+            // *After* the join, not before: the bytes have been copied out.
+            // `acc` needs no drop, as the join took its count: on MEMORY.md
+            // §5.3's in-place path the result keeps it, and the allocating
+            // paths release it. So a `str.concat` chain of *k* parts ends
+            // holding exactly one block.
             if next_is_mine {
                 self.push(Inst::DecRef { value: next });
-            }
-            if acc_is_mine {
-                self.push(Inst::DecRef { value: acc });
             }
             acc = joined;
             acc_is_mine = true;

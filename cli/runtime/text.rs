@@ -59,7 +59,7 @@
 
 use crate::list::{copy_small, move_small};
 use crate::memory::{
-    BURI_RT_GROWTH_FLOOR, buri_rt_alloc, buri_rt_incref, buri_rt_incref_unique, buri_rt_unique_cap,
+    BURI_RT_GROWTH_FLOOR, buri_rt_alloc, buri_rt_decref, buri_rt_incref, buri_rt_unique_cap,
 };
 use crate::value::{BURI_RT_STR_ASCII, BURI_RT_STR_LEN_MASK, BuriList, BuriStr, str_of};
 use crate::{BURI_OK, scalars};
@@ -1234,8 +1234,8 @@ fn is_js_float_literal(t: &str) -> bool {
 ///
 ///  1. **In place.** The left operand's block is uniquely owned and has room
 ///     for the result past the start of the view. The right operand's bytes go
-///     at `ptr + len`, the block takes one more reference, and the answer is
-///     the same `base` and `ptr` with a longer length. Nothing is allocated
+///     at `ptr + len`, and the answer is the same `base` and `ptr` with a
+///     longer length, holding the count the caller handed over. Nothing is allocated
 ///     and the left operand's own bytes are not copied.
 ///  2. **Grown.** Uniquely owned but out of room: `max(n * 2, GROWTH_FLOOR)`
 ///     bytes rather than exactly `n`, so the next concatenation in a chain
@@ -1245,6 +1245,12 @@ fn is_js_float_literal(t: &str) -> bool {
 ///
 /// [`buri_rt_unique_cap`]'s doc comment is the argument for why path 1 is
 /// unobservable, and there is no separate one to make here.
+///
+/// The left operand is **taken**: the caller hands over a count of `a_base`
+/// (`middle::rc`'s `TAKEN_NATIVELY`). Path 1 answers it, and paths 2, 3 and
+/// the empty result release it once its bytes are copied out. Lent instead, a
+/// caller done with the string released it after a path 1 that had retained
+/// it, a pair on every step of a loop that builds a string.
 ///
 /// The capacity test allows for a view that starts inside its block, so what
 /// has to fit is `(ptr - base) + n`. The copy is `copy` rather than
@@ -1278,8 +1284,12 @@ pub unsafe extern "C" fn buri_rt_str_concat(
     let n = la.saturating_add(lb);
     let ascii = a_len & b_len & BURI_RT_STR_ASCII;
     if n == 0 {
-        // SAFETY: the caller promises a writable, aligned destination.
-        unsafe { out.write(BuriStr::empty()) };
+        // SAFETY: the caller promises a writable, aligned destination, and
+        // hands over `a`'s count.
+        unsafe {
+            out.write(BuriStr::empty());
+            buri_rt_decref(a_base, None);
+        }
         return;
     }
     // Path 1 where it calls nothing: no index to forget and a copy short
@@ -1292,11 +1302,10 @@ pub unsafe extern "C" fn buri_rt_str_concat(
         && lb <= 64
         && !scalars::indexed(a_base)
     {
-        // SAFETY: as in `concat_slow`'s path 1, and the block's count is one,
-        // so a second is a plain store.
+        // SAFETY: as in `concat_slow`'s path 1. The count the caller handed
+        // over is the result's.
         unsafe {
             move_small(b_ptr, a_ptr.cast_mut().add(la), lb);
-            buri_rt_incref_unique(a_base);
             out.write(BuriStr {
                 base: a_base,
                 ptr: a_ptr,
@@ -1341,8 +1350,12 @@ pub unsafe extern "C" fn buri_rt_str_concat_room(
     let ascii = a_len & b_len & BURI_RT_STR_ASCII;
     if n == 0 {
         // Nothing to hold yet, and the next join allocates what it needs.
-        // SAFETY: the caller promises a writable, aligned destination.
-        unsafe { out.write(BuriStr::empty()) };
+        // SAFETY: the caller promises a writable, aligned destination, and
+        // hands over `a`'s count.
+        unsafe {
+            out.write(BuriStr::empty());
+            buri_rt_decref(a_base, None);
+        }
         return;
     }
     let room = (n as u64).saturating_add(rest & BURI_RT_STR_LEN_MASK);
@@ -1392,7 +1405,6 @@ unsafe fn concat_slow(
         // `copy` allows.
         unsafe {
             move_small(b_ptr, a_ptr.cast_mut().add(la), lb);
-            buri_rt_incref(a_base);
             out.write(BuriStr {
                 base: a_base,
                 ptr: a_ptr,
@@ -1424,6 +1436,8 @@ unsafe fn concat_slow(
             ptr: block,
             len: n as u64 | ascii,
         });
+        // The count the caller handed over, now that the bytes are copied.
+        buri_rt_decref(a_base, None);
     }
 }
 
@@ -2326,7 +2340,8 @@ mod tests {
         let mut allocations = 0u32;
         for _ in 0..1000 {
             let mut out = BuriStr::empty();
-            // SAFETY: `acc` is this test's only reference, and "xy" is live.
+            // SAFETY: `acc` is this test's only reference, which the join
+            // takes, and "xy" is live.
             unsafe {
                 buri_rt_str_concat(
                     acc.base,
@@ -2337,7 +2352,6 @@ mod tests {
                     bl,
                     &raw mut out,
                 );
-                crate::memory::buri_rt_decref(acc.base, None);
             }
             if out.base != acc.base {
                 allocations += 1;
@@ -2385,7 +2399,9 @@ mod tests {
         let mut a = BuriStr::empty();
         let mut b = BuriStr::empty();
         // SAFETY: `base` holds two references, so neither call may append.
+        // Each call takes a third, which it gives back once it has copied.
         unsafe {
+            buri_rt_incref(base.base);
             buri_rt_str_concat(
                 base.base,
                 base.ptr,
@@ -2395,6 +2411,7 @@ mod tests {
                 ol,
                 &raw mut a,
             );
+            buri_rt_incref(base.base);
             buri_rt_str_concat(
                 base.base,
                 base.ptr,

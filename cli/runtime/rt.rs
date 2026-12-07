@@ -5075,6 +5075,8 @@ mod tests {
                 let b = &*state.cast::<Base>();
                 let digits = b"0123456789abcdef";
                 let suffix = &digits[index as usize % 16..][..1];
+                // The join takes a count, and the step keeps its borrow.
+                crate::memory::buri_rt_incref(b.base as *mut u8);
                 crate::buri_rt_str_concat(
                     b.base as *mut u8,
                     b.ptr as *const u8,
