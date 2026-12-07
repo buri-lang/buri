@@ -1191,3 +1191,29 @@ pub fn set_metadata(inst: InstructionValue<'_>, node: MetadataValue<'_>, kind: u
     // `Context::metadata_node`.
     unsafe { llvm::LLVMSetMetadata(inst.as_value_ref(), kind, node.as_value_ref()) };
 }
+
+/// The blocks `term` can branch to, in LLVM's successor order.
+pub fn successors<'ctx>(term: InstructionValue<'ctx>) -> Vec<BasicBlock<'ctx>> {
+    // SAFETY: `term` is a terminator, so it has successors to count, and
+    // each one LLVM answers is a live block of the same function.
+    unsafe {
+        let n = llvm::LLVMGetNumSuccessors(term.as_value_ref());
+        (0..n)
+            .filter_map(|i| BasicBlock::new(llvm::LLVMGetSuccessor(term.as_value_ref(), i)))
+            .collect()
+    }
+}
+
+/// Points `term`'s `i`th successor at `to`.
+pub fn set_successor(term: InstructionValue<'_>, i: u32, to: BasicBlock<'_>) {
+    // SAFETY: `term` is a terminator with at least `i + 1` successors (every
+    // caller takes `i` from [`successors`]), and `to` is a block.
+    unsafe { llvm::LLVMSetSuccessor(term.as_value_ref(), i, to.as_mut_ptr()) };
+}
+
+/// `poison` of type `ty`.
+pub fn poison(ty: BasicTypeEnum<'_>) -> BasicValueEnum<'_> {
+    // SAFETY: `ty` is a first-class type, so it has a poison value of the
+    // same type.
+    unsafe { BasicValueEnum::new(llvm::LLVMGetPoison(ty.as_type_ref())) }
+}
