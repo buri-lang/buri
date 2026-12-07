@@ -11,7 +11,7 @@
               length, and offsets inside a stack mapping"
 )]
 
-use crate::abort::{buri_rt_abort_alloc_budget, buri_rt_abort_oom};
+use crate::abort::buri_rt_abort_oom;
 use crate::allocator::valgrind;
 use crate::sync::{Mutex, MutexGuard};
 use std::alloc::{GlobalAlloc, Layout};
@@ -3834,20 +3834,6 @@ pub extern "C" fn buri_rt_host_allocator_allocate(bytes: i64) -> i64 {
     bytes
 }
 
-/// A `FixedBuffer(n)` overrun.
-///
-/// MEMORY.md §7.2: `allocate` returns `Region`, not `Result<Region, _>`, so
-/// there is no value to report failure with and exceeding the budget aborts —
-/// with the budget and the request in the message, which is the only way a
-/// reader of the abort can tell what to change.
-#[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_alloc_budget_check(requested: i64, used: i64, budget: i64) -> i64 {
-    if used.saturating_add(requested) > budget {
-        buri_rt_abort_alloc_budget(requested, used, budget);
-    }
-    requested
-}
-
 // ---------------------------------------------------------------------------
 // `core/alloc`'s counters
 // ---------------------------------------------------------------------------
@@ -3868,11 +3854,10 @@ pub extern "C" fn buri_rt_alloc_budget_check(requested: i64, used: i64, budget: 
 // one: the language has no threads, so it is never contended, and an
 // uncontended lock is cheaper than a soundness argument.
 
-/// One allocator's accounting. A negative `budget` is unbounded.
+/// One allocator's accounting.
 struct Counter {
     allocations: i64,
     bytes: i64,
-    budget: i64,
 }
 
 static COUNTERS: crate::sync::Mutex<Vec<Counter>> = crate::sync::Mutex::new(Vec::new());
@@ -3889,45 +3874,33 @@ fn counters<T>(f: impl FnOnce(&mut Vec<Counter>) -> T) -> T {
     f(&mut guard)
 }
 
-/// `core/alloc`'s `newCounter(budget)` — a fresh counter, and its handle.
+/// `core/alloc`'s `newCounter()` — a fresh counter, and its handle.
 ///
 /// Handles are indices and are never reused, so a copy of an allocator value
 /// reaches the same counter as the original, which is what `core/alloc` says
 /// about copies.
 #[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_alloc_new_counter(budget: i64) -> i64 {
+pub extern "C" fn buri_rt_alloc_new_counter() -> i64 {
     counters(|c| {
         c.push(Counter {
             allocations: 0,
             bytes: 0,
-            budget,
         });
         // A `usize` index that does not fit an `i64` is a table with 2^63
-        // entries, which is not reachable: every entry costs 24 bytes.
+        // entries, which is not reachable: every entry costs 16 bytes.
         i64::try_from(c.len().saturating_sub(1)).unwrap_or(i64::MAX)
     })
 }
 
 /// `core/alloc`'s `charge(handle, bytes)` — add, then answer what was added.
-///
-/// A bounded counter is checked *before* the charge lands, so the totals a
-/// program can observe never include the request that ended the process. The
-/// abort happens after the lock is released, because
-/// [`buri_rt_abort_alloc_budget`] does not return.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_alloc_charge(handle: i64, bytes: i64) -> i64 {
-    let over = counters(|c| {
-        let entry = index(handle).and_then(|i| c.get_mut(i))?;
-        if entry.budget >= 0 && entry.bytes.saturating_add(bytes) > entry.budget {
-            return Some((entry.bytes, entry.budget));
+    counters(|c| {
+        if let Some(entry) = index(handle).and_then(|i| c.get_mut(i)) {
+            entry.allocations = entry.allocations.saturating_add(1);
+            entry.bytes = entry.bytes.saturating_add(bytes);
         }
-        entry.allocations = entry.allocations.saturating_add(1);
-        entry.bytes = entry.bytes.saturating_add(bytes);
-        None
     });
-    if let Some((used, budget)) = over {
-        buri_rt_abort_alloc_budget(bytes, used, budget);
-    }
     bytes
 }
 

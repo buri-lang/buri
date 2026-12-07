@@ -200,7 +200,7 @@ payloads, array literals, closures and templates never do.
 
 `Allocator` is the one effect whose implementation grants nothing: `allocate`
 answers a region, which is a number nothing reads. So `core/alloc` ships
-`generalPurpose()`, `arena()` and `fixedBuffer(n)`, and you may import it
+`generalPurpose()`, `arena()` and `fixedBuffer(ctx, n, body)`, and you may import it
 anywhere rather than only from `main`. Binding one says what a program is
 willing to spend, not what authority it holds.
 

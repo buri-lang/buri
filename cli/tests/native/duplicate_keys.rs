@@ -1,9 +1,6 @@
 //! Two rows with one key, in `platform/effect/testing`'s `render`, on
-//! JavaScript and on every native backend this toolchain has built in.
-//!
-//! A browser refuses the list where the keys are read and names the key
-//! (`cli/tests/crash/ui_duplicate_row_key.buri`). A document with no browser
-//! refuses it the same way, for `ui.each` and for `shape.each` alike.
+//! JavaScript and on every native backend this toolchain has built in: each
+//! repeat gets a row of its own, for `ui.each` and for `shape.each` alike.
 
 use std::path::Path;
 use std::process::Command;
@@ -17,7 +14,7 @@ fn write(at: &Path, body: &str) {
 
 /// A repository whose one test renders `node`, a list keyed by its items, from
 /// `["milk", "eggs", "milk"]`.
-fn rendering(name: &str, node: &str) -> crate::sweep::Owned {
+fn rendering(name: &str, node: &str, tag: &str) -> crate::sweep::Owned {
     let repo = crate::sweep::owned("native-duplicate-keys", name);
     write(&repo.join("REPO.buri"), "");
     write(
@@ -37,6 +34,7 @@ fn rendering(name: &str, node: &str) -> crate::sweep::Owned {
         &repo.join("list/test/list_test.buri"),
         &format!(
             r#"from "platform/effect" import {{ Allocator, Ui, Watch }};
+from "core/testing/assert" import * as assert;
 from "platform/effect/testing" import {{ alloc, headless, observer, render }};
 from "ui/node" import * as ui;
 from "ui/shape" import * as shape;
@@ -45,7 +43,8 @@ from "//list" import {{ itself }};
 test "two rows with one key" {{
     let ctx = context {{ Allocator: alloc(), Ui: headless(), Watch: observer() }};
     let shopping = ["milk", "eggs", "milk"];
-    let _ = render(ctx, {node});
+    let page = render(ctx, {node});
+    assert.equal(page.count("{tag}"), 3);
 }}
 "#
         ),
@@ -53,7 +52,7 @@ test "two rows with one key" {{
     repo
 }
 
-fn refused(repo: &Path) {
+fn rendered(repo: &Path) {
     let mut modes = crate::e2e::build_modes();
     modes.push(("js", &["--output=js"]));
     for (backend, flags) in modes {
@@ -61,9 +60,7 @@ fn refused(repo: &Path) {
         cmd.current_dir(repo).arg("test").args(flags).arg("//list");
         let ran = crate::shared::ran_command(&mut cmd);
         assert!(
-            ran.status != 0
-                && format!("{}{}", ran.stdout, ran.stderr)
-                    .contains("two rows share the key \"milk\""),
+            ran.status == 0,
             "{backend}: two rows with one key:\n{}\n{}",
             ran.stdout,
             ran.stderr
@@ -72,20 +69,22 @@ fn refused(repo: &Path) {
 }
 
 #[test]
-fn a_list_with_two_rows_of_one_key_is_refused_naming_the_key() {
+fn a_list_with_two_rows_of_one_key_renders_every_row() {
     let repo = rendering(
         "nodes",
-        "ui.each(.Const(shopping), itself, fn(_c, item, _i) => ui.text({ content: .Const(item) }))",
+        "ui.each(.Const(shopping), itself, fn(_c, item, _i) => ui.text({ content: .Const(item), headingLevel: .Some(2) }))",
+        "h2",
     );
-    refused(&repo);
+    rendered(&repo);
 }
 
 #[test]
-fn a_drawing_with_two_rows_of_one_key_is_refused_naming_the_key() {
+fn a_drawing_with_two_rows_of_one_key_renders_every_row() {
     let repo = rendering(
         "shapes",
         "ui.drawing({ alt: .Decorative, size: .Const((10.0, 10.0)), styles: [], shapes: [\
          shape.each(.Const(shopping), itself, fn(_c, item, _i) => shape.text({ at: .Const((0.0, 0.0)), content: .Const(item) }))] })",
+        "text",
     );
-    refused(&repo);
+    rendered(&repo);
 }

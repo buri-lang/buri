@@ -148,49 +148,73 @@ test "an arena per phase attributes without subtracting" {
 // --- FixedBuffer -------------------------------------------------------------------
 
 test "a fixed buffer reports its budget and what is left of it" {
-    let buffer = alloc.fixedBuffer(64);
-    let ctx = context {
-        Allocator: buffer,
-    };
-    assert.equal(buffer.budget, 64);
-    assert.equal(buffer.remaining(), 64);
-    let _ = alloc.allocate(ctx, 24);
-    assert.equal(buffer.remaining(), 40);
-    assert.equal(buffer.stats().allocations, 1);
-    assert.equal(buffer.stats().bytes, 24);
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        let before = buffer.remaining();
+        let _ = alloc.allocate(buffer, 24);
+        (buffer.budget, before, buffer.remaining(), buffer.stats())
+    });
+    assert.equal(answer, .Ok((64, 64, 40, Stats { allocations: 1, bytes: 24 })));
 }
 
 test "a request that exactly fills the budget is not an overrun" {
-    let buffer = alloc.fixedBuffer(48);
-    let ctx = context {
-        Allocator: buffer,
-    };
-    let _ = alloc.allocate(ctx, 16);
-    let _ = alloc.allocate(ctx, 32);
-    assert.equal(buffer.remaining(), 0);
-    assert.equal(buffer.stats().bytes, 48);
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 48, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 16);
+        let _ = alloc.allocate(buffer, 32);
+        buffer.remaining()
+    });
+    assert.equal(answer, .Ok(0));
+}
+
+test "a request past the budget is an error naming the request and the budget" {
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 32);
+        let _ = alloc.allocate(buffer, 40);
+        "fits"
+    });
+    assert.equal(
+        answer,
+        .Err("allocation budget exhausted: 40 bytes requested, 32 of 64 already used"),
+    );
+}
+
+test "the error names the first request that did not fit" {
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 32);
+        let _ = alloc.allocate(buffer, 40);
+        let _ = alloc.allocate(buffer, 8);
+        let _ = alloc.allocate(buffer, 50);
+        "fits"
+    });
+    assert.equal(
+        answer,
+        .Err("allocation budget exhausted: 40 bytes requested, 32 of 64 already used"),
+    );
 }
 
 test "a negative budget is a budget of nothing, not an unbounded one" {
-    // The one mistake the type exists to prevent is a `FixedBuffer` that
-    // silently has no limit, so a negative budget clamps to zero rather than
-    // meaning unbounded. The request that proves it is a crash, not an
-    // assertion; what is assertable is the budget it reports.
-    let buffer = alloc.fixedBuffer(0 - 1);
-    assert.equal(buffer.budget, 0);
-    assert.equal(buffer.remaining(), 0);
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0 - 1, fn(buffer) => {
+        let before = (buffer.budget, buffer.remaining());
+        let _ = alloc.allocate(buffer, 1);
+        before
+    });
+    assert.equal(
+        answer,
+        .Err("allocation budget exhausted: 1 bytes requested, 0 of 0 already used"),
+    );
 }
 
-// The overrun itself is `cli/tests/crash/alloc_budget_exhausted.buri`: it ends
-// the process, so it cannot be observed from inside a test.
+test "a request for nothing fits an empty budget" {
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 0);
+        buffer.stats()
+    });
+    assert.equal(answer, .Ok(Stats { allocations: 1, bytes: 0 }));
+}
 
 test "a copy of an allocator shares its counter" {
-    // The context holds a copy of `buffer`, and charging through the copy is
-    // visible on the original. There is one budget, not two.
-    let buffer = alloc.fixedBuffer(100);
-    let ctx = context {
-        Allocator: buffer,
-    };
-    let _ = alloc.allocate(ctx, 30);
-    assert.equal(buffer.remaining(), 70);
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 100, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 30);
+        buffer.remaining()
+    });
+    assert.equal(answer, .Ok(70));
 }

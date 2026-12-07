@@ -1,17 +1,14 @@
 FAIL //lib/arith  test/arith.buri  "division by zero"
   division by zero
-  --> lib/arith/test/arith.buri:12:1
+  --> lib/arith/test/arith.buri:10:1
 FAIL //lib/arith  test/arith.buri  "remainder by zero"
   division by zero
-  --> lib/arith/test/arith.buri:16:1
+  --> lib/arith/test/arith.buri:14:1
 FAIL //lib/arith  test/arith.buri  "a shift as wide as the type"
   shift out of range
-  --> lib/arith/test/arith.buri:20:1
-FAIL //lib/arith  test/arith.buri  "an allocation past a fixed budget"
-  allocation budget exhausted: 40 bytes requested, 32 of 64 already used
-  --> lib/arith/test/arith.buri:24:1
+  --> lib/arith/test/arith.buri:18:1
 FAIL //lib/arith  test/arith.buri  "a recursion with no end"
   stack exhausted
-  --> lib/arith/test/arith.buri:39:1
+  --> lib/arith/test/arith.buri:27:1
 
-1 passed, 5 failed, 0 skipped (0.0s)
+1 passed, 4 failed, 0 skipped (0.0s)

@@ -392,7 +392,7 @@
 //!
 //! ## 5.1 `Allocator`, which is accounting and not allocation
 //!
-//! Five symbols, and none of them reaches the heap. MEMORY.md §7 makes the
+//! Five symbols, and none of them reaches the heap or ends the process. MEMORY.md §7 makes the
 //! `Allocator` cost model a **definition** computed from the types rather than a
 //! measurement, so the accounting is a set of counters beside the allocator
 //! and not inside it:
@@ -403,13 +403,6 @@
 //!     [`buri_rt_alloc_count`], [`buri_rt_alloc_total`] — `core/alloc`'s
 //!     `GeneralPurpose`, `Arena` and `FixedBuffer`, which carry a handle into
 //!     this table because Buri has no mutation to hold a running total with.
-//!
-//! [`buri_rt_alloc_charge`] is the one entry in this file that can end the
-//! process on an ordinary success path: a `FixedBuffer` overrun aborts through
-//! [`buri_rt_abort_alloc_budget`], because `allocate` answers `Region` and not
-//! `Result` and there is no value to report the failure with (SPEC 6.9).
-//! [`buri_rt_alloc_budget_check`] is the same check exposed on its own, for a
-//! backend that would rather open-code the charge.
 //!
 //! The counters are deliberately *not* [`buri_rt_heap_stats`]. That one is a
 //! measurement of `malloc` and has no counterpart on the JavaScript backend;

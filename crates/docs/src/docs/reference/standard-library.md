@@ -1989,11 +1989,10 @@ has been granted nothing.
 
 - **`GeneralPurpose`** — unbounded, counts. `gp.stats()` answers
   `Stats { allocations, bytes }`.
-- **`FixedBuffer(n)`** — a byte budget, and charging past it **aborts**. That is
-  forced: `allocate` answers `Region` and not `Result<Region, _>`, so there is
-  no value to report a failure with, and
-  [`language/expressions.md` §6.9](../language/expressions.md) says that is
-  what an abort is for. The message carries both numbers.
+- **`FixedBuffer`** — a byte budget. `alloc.fixedBuffer(ctx, 64, body)` runs
+  `body` with the buffer and answers `Result<T, Str>`. A request past the budget
+  is refused, and the error names it:
+  `allocation budget exhausted: 40 bytes requested, 32 of 64 already used`.
 - **`Arena`** — a separate counter, and nothing more than a counter. It does
   not free in bulk, and it says so.
 

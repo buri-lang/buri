@@ -474,8 +474,8 @@ export fn group<C>(config: Group<C>): Shape<C> {
 
 /// One shape per item, kept by key, the way `ui/node`'s `each` keeps a row.
 ///
-/// The key is a parameter rather than a convention, and two items with the
-/// same key is a mistake the runtime refuses where you make it. A row whose key
+/// The key is a parameter rather than a convention. A key that repeats gives
+/// each repeat a shape of its own, the way `each` does. A row whose key
 /// is still in the list moves rather than being built again, so a row is built
 /// from its item once: if what a row shows can change while its key stays the
 /// same, make the changing part a `Prop`. A row's index is one: it follows the
@@ -511,16 +511,18 @@ export fn each<C, T: Equal>(
                 fn(scope) => items.read(scope).map(scope, key),
                 fn(c, scope, index) => {
                     let keys = fn(s: Scope) => items.read(s).map(s, key);
-                    items
-                        .read(scope)
-                        .slice(scope, index, index + 1)
-                        .foldCtx(
-                            c,
-                            fn(at, _was, item) => {
-                                row(at, item, placeOf(keys, key(item)))
-                            },
-                            nothing(),
-                        )
+                    let all = items.read(scope);
+                    let here = all.slice(scope, index, index + 1);
+                    let k = here.fold(fn(_was, item) => key(item), "");
+                    let nth = all
+                        .slice(scope, 0, index)
+                        .filter(scope, fn(item) => key(item) == k)
+                        .length();
+                    here.foldCtx(
+                        c,
+                        fn(at, _was, item) => row(at, item, placeOf(keys, k, nth)),
+                        nothing(),
+                    )
                 },
             ),
         ),
@@ -529,13 +531,14 @@ export fn each<C, T: Equal>(
     )
 }
 
-/// Where `k` is among `keys`, as they change: a row's index.
-fn placeOf(keys: fn(Scope) => [Str], k: Str): Prop<Int> {
+/// Where the `nth` `k` is among `keys`, as they change: a row's index.
+fn placeOf(keys: fn(Scope) => [Str], k: Str, nth: Int): Prop<Int> {
     .Computed(fn(s) => {
         let all = keys(s);
         all
             .zip(s, list.range(s, 0, all.length()))
             .filter(s, fn(pair) => pair.0 == k)
+            .slice(s, nth, nth + 1)
             .fold(fn(_was, pair) => pair.1, 0)
     })
 }

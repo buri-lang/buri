@@ -5406,3 +5406,77 @@ console.log(said());
         assert_eq!(run_served(&path, mode), expected, "{mode}");
     }
 }
+
+/// A shopping list keyed by item, with "milk" twice, and a button that moves
+/// "eggs" to the front.
+const REPEATED_KEYS_PAGE: &str = r#"from "core/str" import * as str;
+from "platform/effect" import { Allocator, Ui };
+from "ui/node" import * as ui;
+from "ui/signal" import { signal };
+from "web" import { WebHost };
+
+fn itself(item: Str): Str {
+    item
+}
+
+export fn main(host: WebHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Ui: host.ui,
+    };
+    let items = signal(ctx, ["milk", "eggs", "milk"]);
+    ui.mount(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                ui.button({
+                    label: .Const("Eggs first"),
+                    styles: [],
+                    onPress: .Some(fn(c) => items.set(c, ["eggs", "milk", "milk"])),
+                }),
+                ui.stack({
+                    styles: [],
+                    role: .Some(.List),
+                    children: [
+                        ui.each(.Cell(items), itself, fn(_c, item, index) => {
+                            ui.stack({
+                                styles: [],
+                                role: .Some(.ListItem),
+                                children: [
+                                    ui.text({
+                                        content: .Computed(fn(s) => str.format(s, "${item}${index.read(s)}")),
+                                    }),
+                                ],
+                            })
+                        }),
+                    ],
+                }),
+            ],
+        }),
+        [],
+    )
+}
+"#;
+
+#[test]
+fn a_browser_gives_each_repeat_of_a_key_a_row_of_its_own() {
+    let printed = drive(
+        "repeated-keys-page",
+        REPEATED_KEYS_PAGE,
+        r#"
+const rows = () => [...document.querySelectorAll("li")];
+const before = rows();
+console.log(before.map((r) => r.textContent).join(" "));
+labelled("Eggs first").click();
+await new Promise((done) => setTimeout(done, 0));
+const after = rows();
+console.log(after.map((r) => r.textContent).join(" "));
+console.log([after[0] === before[1], after[1] === before[0], after[2] === before[2]].join(" "));
+"#,
+    );
+    assert_eq!(
+        printed,
+        "milk0 eggs1 milk2\neggs0 milk1 milk2\ntrue true true\n"
+    );
+}

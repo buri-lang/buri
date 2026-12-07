@@ -28,7 +28,7 @@ function __cmd_x_main_buri$main(){
   return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([[],[__cmd_x_main_buri$badge$npfqdy($k2),__cmd_x_main_buri$badge$npfqdy($k4)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
 function __cmd_x_main_buri$badge$npfqdy(look_0){
-  [$alloc_newCounter(-1n)];
+  [$alloc_newCounter()];
   return ui_node$stack$npfqdy([[ui_style_classify$classifyOne$htol58(0,look_0,$k7,false,ui_style$extracted,-1n,-1n)],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
 function ui_node$stack$npfqdy(config_0){
@@ -248,7 +248,7 @@ function ui_style_classify$stateIndex(state_0){
   }
 }
 function ui_style_classify$classify(styles_0,known_1,strict_2,make_3){
-  [$alloc_newCounter(-1n)];
+  [$alloc_newCounter()];
   return ui_style_classify$classifyList$htol58(0,styles_0,known_1,strict_2,make_3,-1n,-1n);
 }
 function ui_style_classify$atomsIn$htol58(ctx_0,styles_1,state_2,screen_3,acc_4){

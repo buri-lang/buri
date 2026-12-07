@@ -977,13 +977,13 @@ allocators.
   `platform/effect/testing`'s captured stdout is a handle. The type still exposes
   the total through `gp.stats()`. One consequence a program can see: a copy of
   an allocator shares its counter, because the handle is the identity.
-- **`FixedBuffer(n)`** — a budget of *n* bytes. Exceeding it **aborts**. That
-  is forced, and it is the right answer: `allocate` returns `Region`, not
-  `Result<Region, _>` (`effect.buri`), so there is no value to report failure
-  with; SPEC 10.5 already says `Allocator` "can fail (out of memory)"; and SPEC
-  6.9 says an abort is what a failure with no value to return does. So
-  exceeding a `FixedBuffer` is `$abort("allocation budget exhausted")`, with
-  the budget and the request in the message.
+- **`FixedBuffer(n)`** — a budget of *n* bytes, handed to the body of
+  `alloc.fixedBuffer(ctx, n, body)`. A request past it is refused rather than
+  aborted: it charges nothing, nor does any request after it, and
+  `fixedBuffer` answers `.Err("allocation budget exhausted: …")` with the
+  budget and the request in the message. The body runs to its end, which is
+  harmless because the buffer reserves nothing. Its counters are two plain
+  `core/alloc` counters, so the runtime has no budget logic.
 - **`Arena`** — in v1, `GeneralPurpose` with its own separate counter. It does
   *not* free in bulk.
 

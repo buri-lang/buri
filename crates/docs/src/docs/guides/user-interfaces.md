@@ -214,7 +214,8 @@ export fn bars<C>(totals: Prop<[Float]>): Node<C> {
 When the list changes, the rows whose keys stay keep their elements and move
 into the new order, in a browser and in `render` alike. A row's index is a
 `Prop<Int>` that follows its place in the list, so a row placed by its index
-moves with it. Two rows with one key stop the program, naming the key.
+moves with it. A key that repeats gives each repeat its own row, and the second
+row with a key keeps the row the second one had.
 
 **A label is a `shape.text`.** It's centred on its point's `x`, with its
 baseline on `y`, 5 units tall, in the colour of the text around the drawing:

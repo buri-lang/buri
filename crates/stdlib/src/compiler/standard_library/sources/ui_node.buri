@@ -1970,8 +1970,9 @@ export fn computed<C>(build: fn(Scope) => Node<C>): Node<C> {
 /// One row per item, reconciled by key.
 ///
 /// The key is a parameter rather than a convention: keying a list by position
-/// silently corrupts it the moment anything reorders the list. Two items with
-/// the same key is a mistake the runtime refuses at the point you make it.
+/// silently corrupts it the moment anything reorders the list. A key that
+/// repeats gives each repeat a row of its own, and the nth row with a key keeps
+/// the row the nth one had.
 ///
 /// A row whose key is still in the list *moves*, never rebuilds, which keeps the
 /// focus, the scroll position and the computations inside a row alive across a
@@ -1999,26 +2000,31 @@ export fn each<C, T: Equal>(
             },
             fn(c, scope, index) => {
                 let keys = fn(s: Scope) => items.read(s).map(s, key);
-                items
-                    .read(scope)
-                    .slice(scope, index, index + 1)
-                    .foldCtx(
-                        c,
-                        fn(at, _was, item) => row(at, item, placeOf(keys, key(item))),
-                        Node(.Empty),
-                    )
+                let all = items.read(scope);
+                let here = all.slice(scope, index, index + 1);
+                let k = here.fold(fn(_was, item) => key(item), "");
+                let nth = all
+                    .slice(scope, 0, index)
+                    .filter(scope, fn(item) => key(item) == k)
+                    .length();
+                here.foldCtx(
+                    c,
+                    fn(at, _was, item) => row(at, item, placeOf(keys, k, nth)),
+                    Node(.Empty),
+                )
             },
         ),
     )
 }
 
-/// Where `k` is among `keys`, as they change: a row's index.
-fn placeOf(keys: fn(Scope) => [Str], k: Str): Prop<Int> {
+/// Where the `nth` `k` is among `keys`, as they change: a row's index.
+fn placeOf(keys: fn(Scope) => [Str], k: Str, nth: Int): Prop<Int> {
     .Computed(fn(s) => {
         let all = keys(s);
         all
             .zip(s, list.range(s, 0, all.length()))
             .filter(s, fn(pair) => pair.0 == k)
+            .slice(s, nth, nth + 1)
             .fold(fn(_was, pair) => pair.1, 0)
     })
 }

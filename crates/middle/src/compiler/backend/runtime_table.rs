@@ -1236,13 +1236,10 @@ pub const ENTRIES: &[Entry] = &[
     ),
     // -- core/alloc's counters ----------------------------------------------
     //
-    // Four scalars in, one scalar out, and no context anywhere in them: the
+    // Scalars in, one scalar out, and no context anywhere in them: the
     // handle *is* the allocator here, so these are the one part of the `Allocator`
     // story that needs no argument this ABI drops (`runtime_call`, above).
-    // `charge` is the one that can end the process, and it is `Ret::Scalar`
-    // rather than `Ret::NoReturn` because it returns on every request that
-    // fits.
-    e("alloc.newCounter", &[Scalar], Ret::Scalar(U64)),
+    e("alloc.newCounter", &[], Ret::Scalar(U64)),
     e("alloc.charge", &[Scalar, Scalar], Ret::Scalar(U64)),
     e("alloc.count", &[Scalar], Ret::Scalar(U64)),
     e("alloc.total", &[Scalar], Ret::Scalar(U64)),

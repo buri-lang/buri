@@ -1135,13 +1135,12 @@ pub unsafe extern "C" fn buri_rt_ui_node_reconcile(
     };
     // SAFETY: the caller promises `keys_len` `BuriStr` elements at `keys_ptr`.
     let keys = unsafe { keys_of(keys_ptr, keys_len) };
-    // Two rows with one key cannot both be kept, so the list is refused and
-    // the key named — the JavaScript `$tree_each`'s rule.
-    let mut seen = std::collections::HashSet::with_capacity(keys.len());
+    // A key that repeats names one row per repeat: the nth row with a key
+    // keeps the nth row that had it — the JavaScript `$tree_reconcile`'s rule.
+    let mut repeats: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(keys.len());
     for key in &keys {
-        if !seen.insert(key.as_str()) {
-            crate::abort::die(&[b"two rows share the key \"", key.as_bytes(), b"\""]);
-        }
+        *repeats.entry(key.as_str()).or_insert(0) += 1;
     }
 
     // The list's markers, its parent and owner, and the rows as they stand.
@@ -1154,8 +1153,23 @@ pub unsafe extern "C" fn buri_rt_ui_node_reconcile(
         return;
     };
 
+    // A key's first row, and the rows after it under `(key, n)`, so a list
+    // whose keys never repeat clones nothing more than one key per row.
     let mut by_key: std::collections::HashMap<String, RowRec> =
-        prev.into_iter().map(|r| (r.key.clone(), r)).collect();
+        std::collections::HashMap::with_capacity(prev.len());
+    let mut later: std::collections::HashMap<(String, usize), RowRec> =
+        std::collections::HashMap::new();
+    for row in prev {
+        if by_key.contains_key(&row.key) {
+            let mut id = (row.key.clone(), 1);
+            while later.contains_key(&id) {
+                id.1 += 1;
+            }
+            later.insert(id, row);
+        } else {
+            by_key.insert(row.key.clone(), row);
+        }
+    }
     let mut next: Vec<RowRec> = Vec::with_capacity(keys.len());
     for _ in 0..keys.len() {
         next.push(RowRec {
@@ -1168,7 +1182,16 @@ pub unsafe extern "C" fn buri_rt_ui_node_reconcile(
     let mut anchor = end;
 
     for (i, key) in keys.iter().enumerate().rev() {
-        if let Some(row) = by_key.remove(key) {
+        let nth = repeats.get_mut(key.as_str()).map_or(0, |n| {
+            *n -= 1;
+            *n
+        });
+        let kept = if nth == 0 {
+            by_key.remove(key)
+        } else {
+            later.remove(&(key.clone(), nth))
+        };
+        if let Some(row) = kept {
             let (start, end) = (row.start, row.end);
             with_doc(handle, |doc| doc.move_block(parent, start, end, anchor));
             anchor = start;
@@ -1226,7 +1249,7 @@ pub unsafe extern "C" fn buri_rt_ui_node_reconcile(
     // Whatever key is left never appeared this time: its records leave the tree
     // and its owner is disposed and forgotten, so the next write runs the
     // computations of the rows that stayed and no others.
-    for (_key, row) in by_key.drain() {
+    for row in by_key.into_values().chain(later.into_values()) {
         with_doc(handle, |doc| doc.detach_block(parent, row.start, row.end));
         crate::ui::rows::dispose(row.owner);
         crate::ui::rows::forget(list_owner, row.owner);

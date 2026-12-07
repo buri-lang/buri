@@ -145,15 +145,6 @@ impl Digits {
     }
 }
 
-/// Signed decimal, as two parts: an optional `-` and the magnitude.
-fn signed(n: i64) -> (&'static [u8], Digits) {
-    if n < 0 {
-        (b"-", Digits::of(n.unsigned_abs()))
-    } else {
-        (b"", Digits::of(n as u64))
-    }
-}
-
 /// `division by zero` — SPEC 6.2, and `$divz` (`runtime.js:44-47`).
 ///
 /// Overflow and underflow are undefined and go unchecked; division by zero
@@ -231,26 +222,6 @@ pub unsafe extern "C" fn buri_rt_abort_assert(kind: *const u8, len: u64) -> ! {
         unsafe { std::slice::from_raw_parts(kind, len as usize) }
     };
     die(&[b"assert.", text, b" failed"])
-}
-
-/// A `FixedBuffer(n)` budget exceeded. MEMORY.md §7.2.
-#[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_abort_alloc_budget(requested: i64, used: i64, budget: i64) -> ! {
-    let (rsign, r) = signed(requested);
-    let (usign, u) = signed(used);
-    let (bsign, b) = signed(budget);
-    die(&[
-        b"allocation budget exhausted: ",
-        rsign,
-        r.as_bytes(),
-        b" bytes requested, ",
-        usign,
-        u.as_bytes(),
-        b" of ",
-        bsign,
-        b.as_bytes(),
-        b" already used",
-    ])
 }
 
 /// The allocator could not satisfy a request.

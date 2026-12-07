@@ -4,9 +4,7 @@
 // tests after it still run. That last claim is the one a native run cannot
 // make, and it is why the passing test sits at the bottom of this file.
 
-from "core/alloc" import * as alloc;
 from "core/testing/assert" import * as assert;
-from "platform/effect" import { Allocator };
 from "//lib/arith" import { leftover, push, ratio };
 
 test "division by zero" {
@@ -21,16 +19,6 @@ test "a shift as wide as the type" {
     assert.equal(push(1, 64), 0);
 }
 
-test "an allocation past a fixed budget" {
-    let buffer = alloc.fixedBuffer(64);
-    let ctx = context {
-        Allocator: buffer,
-    };
-    let _ = alloc.allocate(ctx, 32);
-    let _ = alloc.allocate(ctx, 40);
-    assert.equal(1, 1);
-}
-
 // Not a tail call, so it runs out of stack (SPEC 8.3).
 fn deep(n: Int): Int {
     if (n == 0) { 0 } else { deep(n + 1) * 2 + n }
@@ -40,6 +28,6 @@ test "a recursion with no end" {
     assert.equal(deep(1), 0);
 }
 
-test "the test after five aborts still runs" {
+test "the test after four aborts still runs" {
     assert.equal(1, 1);
 }

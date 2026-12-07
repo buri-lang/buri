@@ -714,21 +714,6 @@ fn abort_messages_match_the_javascript_backend() {
     }
 }
 
-/// The aborts the JavaScript backend has no counterpart for. Nothing pins the
-/// wording, so this is what pins it.
-#[test]
-fn the_unpinned_aborts_say_what_they_mean() {
-    if skip() {
-        return;
-    }
-    let out = run(&["abort-budget"]);
-    assert_eq!(
-        stderr(&out),
-        "abort: allocation budget exhausted: 4096 bytes requested, 0 of 1024 already used\n"
-    );
-    assert_eq!(out.status.code(), Some(70));
-}
-
 /// Buffered output is flushed before an abort, so the last thing a program
 /// printed is above the reason it stopped — `generate.rs:337`'s ordering.
 #[test]

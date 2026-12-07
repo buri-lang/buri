@@ -76,9 +76,7 @@ extern void buri_rt_abort_div_zero(void);
 extern void buri_rt_abort_shift(void);
 extern void buri_rt_abort_random_range(void);
 extern void buri_rt_abort_unreachable(void);
-extern void buri_rt_abort_alloc_budget(int64_t requested, int64_t used, int64_t budget);
 extern void buri_rt_abort_oom(uint64_t bytes);
-extern int64_t buri_rt_alloc_budget_check(int64_t requested, int64_t used, int64_t budget);
 
 /* host */
 extern void buri_rt_argv_init(int32_t argc, const uint8_t **argv);
@@ -1299,14 +1297,6 @@ int main(int argc, char **argv) {
   if (strcmp(mode, "abort-entropy-count") == 0) {
     BuriList out;
     buri_rt_host_entropy_bytes(-1, &out);
-  }
-  if (strcmp(mode, "abort-budget") == 0) {
-    /* Under the budget passes through; over it aborts. */
-    if (buri_rt_alloc_budget_check(512, 0, 1024) != 512) {
-      fprintf(stderr, "a request inside the budget was refused\n");
-      return 1;
-    }
-    buri_rt_alloc_budget_check(4096, 0, 1024);
   }
   if (strcmp(mode, "heap-leak") == 0) {
     return mode_heap_leak();

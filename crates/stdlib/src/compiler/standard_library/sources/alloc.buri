@@ -70,20 +70,21 @@
 //!     let s = gp.stats();
 //!     let _ = io.println(ctx, "${s.allocations} allocations, ${s.bytes} bytes").ignore();
 //!
-//!     // A budget refuses rather than reports: this one has 32 bytes left.
-//!     let buffer = alloc.fixedBuffer(64);
-//!     let small = context {
-//!         Allocator: buffer,
-//!     };
-//!     let _ = alloc.allocate(small, 32);
-//!     let _ = io.println(ctx, "${buffer.remaining()} of ${buffer.budget} left").ignore();
+//!     let left = alloc.fixedBuffer(ctx, 64, fn(buffer) => {
+//!         let _ = alloc.allocate(buffer, 32);
+//!         buffer.remaining()
+//!     });
+//!     let _ = io.println(ctx, "${left}").ignore();
+//!     let over = alloc.fixedBuffer(ctx, 64, fn(buffer) => alloc.allocate(buffer, 65));
+//!     let _ = io.println(ctx, "${over}").ignore();
 //!     .Ok(())
 //! }
 //! ```
 //!
 //! ```stdout
 //! 2 allocations, 85 bytes
-//! 32 of 64 left
+//! .Ok(32)
+//! .Err("allocation budget exhausted: 65 bytes requested, 0 of 64 already used")
 //! ```
 
 // The filesystem's two effects, and the type their methods take. Declared in
@@ -91,6 +92,7 @@
 from "core/fs" import { FileSystemRead, FileSystemWrite, Metadata };
 from "core/path" import { Path };
 from "core/process" import { Output, Spawn };
+from "core/str" import * as str;
 from "platform/effect" import {
     Allocator, Clock, Environment, Header, IoError, Listen, Listener, NetError, Network,
     Process, Random, Received, Region, Request, Response, Serve, ServeError, Sockets,
@@ -163,13 +165,10 @@ export struct Stats {
 // One counter behind three types. Nothing tells the three policies apart
 // except which counter they open and whether it has a budget.
 
-/// A fresh counter. A negative budget is unbounded.
-fn newCounter(budget: Int): I64;
+/// A fresh counter.
+fn newCounter(): I64;
 
 /// Adds `bytes` to the counter and answers them.
-///
-/// Aborts when the counter has a budget and this request would pass it. See
-/// `FixedBuffer` for why that is an abort rather than an error value.
 fn charge(handle: I64, bytes: Int): Int;
 
 /// How many charges this counter has taken.
@@ -177,9 +176,6 @@ fn count(handle: I64): Int;
 
 /// How many bytes this counter has taken.
 fn total(handle: I64): Int;
-
-/// Unbounded, in the shape `newCounter` wants it.
-let UNBOUNDED: Int = -1;
 
 // --- GeneralPurpose -----------------------------------------------------------
 
@@ -199,7 +195,7 @@ impl Allocator for GeneralPurpose {
 
 /// A fresh general-purpose allocator, with its own counter at zero.
 export fn generalPurpose(): GeneralPurpose {
-    GeneralPurpose { handle: newCounter(UNBOUNDED) }
+    GeneralPurpose { handle: newCounter() }
 }
 
 impl GeneralPurpose {
@@ -237,7 +233,7 @@ impl Allocator for Arena {
 
 /// A fresh arena, with its own counter at zero.
 export fn arena(): Arena {
-    Arena { handle: newCounter(UNBOUNDED) }
+    Arena { handle: newCounter() }
 }
 
 impl Arena {
@@ -250,36 +246,73 @@ impl Arena {
 
 // --- FixedBuffer --------------------------------------------------------------
 
-/// A byte budget. Charging past it **aborts**.
+/// A byte budget, handed to the body of `fixedBuffer`.
 ///
-/// `allocate` answers `Region`, not `Result<Region, _>` (`platform/effect`), so
-/// there is no value to report a failure with, and SPEC 6.9 makes that an
-/// abort. The message names the request and what the budget already holds:
-/// `allocation budget exhausted: 40 bytes requested, 32 of 64 already used`.
+/// A request that would pass the budget is refused: it charges nothing, and
+/// neither does any request after it. `fixedBuffer` then answers an error that
+/// names the request, and a body that fits answers its value.
 ///
-/// The check is against the *defined* charge, so it is byte-exact and fires on
+/// The check is against the *defined* charge, so it is byte-exact and refuses
 /// the same request on both backends. That makes a budget a test a program can
-/// write: give a function 64 bytes and it either fits or the process ends.
+/// write: give a function 64 bytes and see whether it fits.
 export struct FixedBuffer {
     handle: I64,
+    /// The first request this buffer refused, charged to a counter of its own.
+    refused: I64,
     /// What this buffer was made with, in bytes.
     export budget: Int,
 }
 
 impl Allocator for FixedBuffer {
     fn allocate(self, bytes: Int): Region {
-        Region(charge(self.handle, bytes))
+        if (count(self.refused) > 0) {
+            Region(0)
+        } else if (total(self.handle) + bytes > self.budget) {
+            let _ = charge(self.refused, bytes);
+            Region(0)
+        } else {
+            Region(charge(self.handle, bytes))
+        }
     }
 }
 
-/// A buffer of exactly `budget` bytes.
+/// Runs `body` with a buffer of exactly `budget` bytes. `ctx` allocates the
+/// error, never the body's requests.
+///
+/// ```text
+/// alloc.fixedBuffer(ctx, 64, fn(buffer) => parse(buffer, text))
+/// ```
+///
+/// A request past the budget makes the answer
+/// `.Err("allocation budget exhausted: 40 bytes requested, 32 of 64 already used")`,
+/// naming the first request that did not fit. The body still runs to its end.
 ///
 /// A negative budget is **clamped to zero** rather than refused, and it does
-/// not mean "unbounded". So `fixedBuffer(-1).budget` is `0`, and the first
-/// request for a byte or more ends the process.
-export fn fixedBuffer(budget: Int): FixedBuffer {
+/// not mean "unbounded". So the first request for a byte or more is refused.
+export fn fixedBuffer<C: Allocator, T>(
+    ctx: C,
+    budget: Int,
+    body: fn(FixedBuffer) => T,
+): Result<T, Str> {
     let limit = if (budget < 0) { 0 } else { budget };
-    FixedBuffer { handle: newCounter(limit), budget: limit }
+    let buffer = FixedBuffer {
+        handle: newCounter(),
+        refused: newCounter(),
+        budget: limit,
+    };
+    let answer = body(buffer);
+    if (count(buffer.refused) > 0) {
+        .Err(
+            str.format(
+                ctx,
+                "allocation budget exhausted: ${total(
+                    buffer.refused,
+                )} bytes requested, ${total(buffer.handle)} of ${limit} already used",
+            ),
+        )
+    } else {
+        .Ok(answer)
+    }
 }
 
 impl FixedBuffer {
@@ -288,7 +321,7 @@ impl FixedBuffer {
     }
 
     /// `budget` less what it has charged so far. Never negative: a request that
-    /// would make it negative aborts instead.
+    /// would make it negative is refused instead.
     export fn remaining(self): Int {
         self.budget - total(self.handle)
     }

@@ -55,8 +55,7 @@ fn labelRow<C>(ctx: C, item: Str, index: Prop<Int>): Node<C> {
     })
 }
 
-/// The key of a row is the item itself. Two rows with one key is a mistake the
-/// runtime refuses, and this is the shape that never makes it.
+/// The key of a row is the item itself.
 fn itself(item: Str): Str {
     item
 }
@@ -3440,6 +3439,29 @@ test "a row of an each follows its own props" {
     assert.containsText(page.markup(), "<circle cx='0' cy='1' r='1' fill='none'/>");
     lift.set(ctx, 2.0);
     assert.containsText(page.markup(), "<circle cx='0' cy='2' r='1' fill='none'/>");
+}
+
+test "a shape key that repeats gives each repeat a shape of its own" {
+    let ctx = context {
+        Ui: headless(),
+        Watch: observer(),
+    };
+    let names = signal(ctx, ["a", "b", "a"]);
+    let page = render(
+        ctx,
+        drawingOf(
+            shape.each(.Cell(names), itself, fn(_c, _name, i) => {
+                shape.circle({
+                    center: .Computed(fn(s) => (i.read(s).toF64(), 0.0)),
+                    radius: .Const(1.0),
+                })
+            }),
+        ),
+    );
+    assert.containsText(page.markup(), "<circle cx='2' cy='0' r='1' fill='none'/>");
+    names.set(ctx, ["a", "a"]);
+    assert.containsText(page.markup(), "<circle cx='1' cy='0' r='1' fill='none'/>");
+    assert.equal(page.count("circle"), 2);
 }
 
 /// Two labelled bars, a dot with no label, and a labelled band, each label
@@ -8468,6 +8490,48 @@ test "a row's index follows its place in the list" {
     assert.equal(page.text(), "c0 a1 d2");
     let _ = items.set(ctx, ["a"]);
     assert.equal(page.text(), "a0");
+}
+
+test "a key that repeats gives each repeat a row of its own" {
+    let ctx = context {
+        Ui: headless(),
+    };
+    let items = signal(ctx, ["milk", "eggs", "milk"]);
+    let page = render(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                ui.each(.Cell(items), itself, fn(_c, item, index) => {
+                    ui.stack({
+                        styles: [],
+                        children: [
+                            ui.text({
+                                content: .Computed(fn(s) => "${item}${index.read(s)}"),
+                            }),
+                        ],
+                        role: .Some(.ListItem),
+                    })
+                }),
+            ],
+            role: .Some(.List),
+        }),
+    );
+    assert.equal(page.text(), "milk0 eggs1 milk2");
+    let first = page.identity("li", 0);
+    let eggs = page.identity("li", 1);
+    let second = page.identity("li", 2);
+
+    let _ = items.set(ctx, ["eggs", "milk", "milk"]);
+    assert.equal(page.text(), "eggs0 milk1 milk2");
+    assert.equal(page.identity("li", 0), eggs);
+    assert.equal(page.identity("li", 1), first);
+    assert.equal(page.identity("li", 2), second);
+
+    let _ = items.set(ctx, ["milk", "eggs"]);
+    assert.equal(page.text(), "milk0 eggs1");
+    assert.equal(page.identity("li", 0), first);
+    assert.equal(page.identity("li", 1), eggs);
 }
 
 test "a list nested in a list reconciles on its own" {

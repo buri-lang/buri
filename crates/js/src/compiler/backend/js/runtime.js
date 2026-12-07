@@ -3115,29 +3115,14 @@ function $host_HostAllocator_allocate(self, n) {
 // nothing here is measured, on either backend.
 const $alloc = { c: [] };
 
-function $alloc_newCounter(budget) {
-  $alloc.c.push({ n: 0, bytes: 0, budget: Number(budget) });
+function $alloc_newCounter() {
+  $alloc.c.push({ n: 0, bytes: 0 });
   return BigInt($alloc.c.length - 1);
 }
 
-// A budget is checked *before* the charge lands, and exceeding it ends the
-// process: `allocate` answers `Region` and not `Result`, so there is no value
-// to report the failure with (SPEC 6.9, MEMORY.md §7.2). The message is
-// `cli/runtime/abort.rs`'s, word for word.
 function $alloc_charge(h, bytes) {
   const c = $alloc.c[Number(h)];
   const n = Number(bytes);
-  if (c.budget >= 0 && c.bytes + n > c.budget) {
-    $abort(
-      "allocation budget exhausted: " +
-        n +
-        " bytes requested, " +
-        c.bytes +
-        " of " +
-        c.budget +
-        " already used",
-    );
-  }
   c.n += 1;
   c.bytes += n;
   return BigInt(n);
@@ -7126,6 +7111,20 @@ function $tree_move(parent, row, anchor) {
 // everything. A row whose key is still in the list is moved and never rebuilt:
 // that is what keyed means, and it is what keeps the focus, the scroll
 // position and the computations inside a row alive across a reorder.
+// The rows as they stand, by key, each key's rows in order, and which of them
+// each of `keys` keeps: a key that repeats names one row per repeat, and the
+// nth row with a key keeps the nth row that had it. What no key took stays in
+// `byKey`.
+function $rows_kept(rows, keys) {
+  const byKey = new Map();
+  for (const row of rows) {
+    const same = byKey.get(row.key);
+    if (same === undefined) byKey.set(row.key, [row]);
+    else same.push(row);
+  }
+  return [keys.map((key) => byKey.get(key)?.shift()), byKey];
+}
+
 function $tree_reconcile(ctx, parent, end, owner, rows, keys, rowAt, render) {
   // A resume walks forwards, so the rows the server wrote are taken in order.
   // Nothing moves on that pass: every row is already where it belongs.
@@ -7136,23 +7135,21 @@ function $tree_reconcile(ctx, parent, end, owner, rows, keys, rowAt, render) {
     }
     return adopted;
   }
-  const byKey = new Map();
-  for (const row of rows) byKey.set(row.key, row);
+  const [kept, left] = $rows_kept(rows, keys);
   const next = new Array(keys.length);
   let anchor = end;
   for (let i = keys.length - 1; i >= 0; i--) {
     const key = keys[i];
-    let row = byKey.get(key);
+    let row = kept[i];
     if (row === undefined) {
       row = $tree_row(ctx, parent, anchor, owner, key, i, rowAt, render);
     } else {
-      byKey.delete(key);
       $tree_move(parent, row, anchor);
     }
     next[i] = row;
     anchor = row.start;
   }
-  for (const row of byKey.values()) {
+  for (const row of [...left.values()].flat()) {
     $tree_detach(parent, row);
     $ui_dispose(row.owner);
     $ui_forget(owner, row.owner);
@@ -7171,18 +7168,8 @@ function $tree_each(ctx, parent, anchor, count, keyAt, rowAt, render) {
   $ui_run(
     $ui_cell(2, undefined, (scope) => {
       const keys = [];
-      const seen = new Set();
       const n = count(scope);
-      for (let i = 0; i < n; i++) {
-        const key = keyAt(scope, BigInt(i));
-        // Two rows with one key is not a thing to resolve: whichever way it is
-        // resolved, one of the two rows is wrong, and the list will go on
-        // rebuilding both. Refusing it at the point it happens is the only
-        // report that names the key.
-        if (seen.has(key)) $abort('two rows share the key "' + key + '"');
-        seen.add(key);
-        keys.push(key);
-      }
+      for (let i = 0; i < n; i++) keys.push(keyAt(scope, BigInt(i)));
       rows = $tree_reconcile(ctx, parent, end, owner, rows, keys, rowAt, render);
       if (adopting) {
         adopting = false;
@@ -9297,21 +9284,13 @@ function $ui_node_reconcile(builder, region, keys, build) {
   const end = reg.end;
   const parent = reg.parent;
   const listOwner = reg.listOwner;
-  // Two rows with one key cannot both be kept — `$tree_each`'s rule.
-  const seen = new Set();
-  for (const key of keys) {
-    if (seen.has(key)) $abort('two rows share the key "' + key + '"');
-    seen.add(key);
-  }
-  const byKey = new Map();
-  for (const row of reg.rows) byKey.set(row.key, row);
+  const [kept, left] = $rows_kept(reg.rows, keys);
   const next = new Array(keys.length);
   let anchor = end;
   for (let i = keys.length - 1; i >= 0; i--) {
     const key = keys[i];
-    if (byKey.has(key)) {
-      const row = byKey.get(key);
-      byKey.delete(key);
+    const row = kept[i];
+    if (row !== undefined) {
       $scene_moveBlock(doc, parent, row.start, row.end, anchor);
       anchor = row.start;
       next[i] = row;
@@ -9329,7 +9308,7 @@ function $ui_node_reconcile(builder, region, keys, build) {
       next[i] = { key, start, end: rowEnd, owner: rowOwner };
     }
   }
-  for (const row of byKey.values()) {
+  for (const row of [...left.values()].flat()) {
     $scene_detachBlock(doc, parent, row.start, row.end);
     $ui_dispose(row.owner);
     $ui_forget(listOwner, row.owner);

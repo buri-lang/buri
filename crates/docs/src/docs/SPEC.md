@@ -2146,7 +2146,7 @@ interface is what makes testing free.
 
 `Allocator` is the one effect whose implementation grants nothing: `allocate` answers
 a `Region`, which is a number nothing reads. So `core/alloc` ships three
-implementations — `generalPurpose()`, `arena()`, `fixedBuffer(n)` — and any
+implementations — `generalPurpose()`, `arena()`, `fixedBuffer(ctx, n, body)` — and any
 module may import it, not only `main`. Binding one is how a program asks what it
 is spending, or refuses to spend more than a budget.
 
