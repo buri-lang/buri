@@ -865,6 +865,13 @@ fn row_01_integer_overflow_aborts() {
             "126, 127 + zero.wrapToI8()",
         ),
         (
+            "add after a recursive call",
+            "Int",
+            "n: Int, a: Int",
+            "if (n == 0) { 0 } else { f(n - 1, a) + a }",
+            "3 + zero, 4611686018427387904",
+        ),
+        (
             "i128 add",
             "I128",
             "a: I128, b: I128",
@@ -911,6 +918,7 @@ fn subI8(a: I8, b: I8): I8 { a - b }
 fn mulI128(a: I128, b: I128): I128 { a * b }
 fn up(a: I8, b: I8): I8 { if (a >= b) { a } else { a + 1 } }
 fn down(a: U8, b: U8): U8 { if (a > b) { a - 1 } else { a } }
+fn total(n: Int, a: Int): Int { if (n == 0) { 0 } else { total(n - 1, a) + a } }
 
 export fn main(host: NativeHost): Result<(), Str> {
   let zero = "".length();
@@ -921,6 +929,7 @@ export fn main(host: NativeHost): Result<(), Str> {
   let _ = io.println(host.stdout, "${addU8(254, 1 + zero.wrapToU8())} ${subI8(-127, 1 + zero.wrapToI8())}").ignore();
   let _ = io.println(host.stdout, "${mulI128(-85070591730234615865843651857942052864, 2 + zero.toI128())}").ignore();
   let _ = io.println(host.stdout, "${up(126, 127 + zero.wrapToI8())} ${down(1, zero.wrapToU8())}").ignore();
+  let _ = io.println(host.stdout, "${total(3 + zero, 3074457345618258602)} ${total(zero, 1)}").ignore();
   .Ok(())
 }
 "#,
@@ -928,7 +937,8 @@ export fn main(host: NativeHost): Result<(), Str> {
          -9223372036854775807 -9223372036854775808 0 -9223372036854775807\n\
          255 -128\n\
          -170141183460469231731687303715884105728\n\
-         127 0\n",
+         127 0\n\
+         9223372036854775806 0\n",
     );
 }
 
