@@ -312,10 +312,10 @@ branches only run on one platform, such as the Mach-O writer, arm64 code
 generation and the macOS program store. So CI measures on x86_64 Linux, arm64
 Linux and arm64 macOS and gates the merge:
 
-- `--build` builds each platform's instrumented `buri` and its tests once.
-- `--shard=i/n` runs part of the tests and writes what they took to
-  `coverage.txt`, from `llvm-cov export`'s JSON.
-- `--merge=<dir>` merges every shard, gates, and writes lcov to
+- `--build` builds the platform's instrumented `buri` and its tests.
+- `--measure` runs every test executable at once and writes what they took
+  to `coverage.txt`, from `llvm-cov export`'s JSON.
+- `--merge=<dir>` merges every platform, gates, and writes lcov to
   `target/coverage/lcov`: `<host>.lcov` for each platform and `merged.lcov`
   for all of them. CI uploads those as `coverage-baseline`, so main's
   uncovered branches can be read without running the suite.
@@ -367,7 +367,7 @@ covered unless a platform ran it.
 
 `debug_assertions` is a `cfg` too, so the release profile is one more
 platform. CI's x86_64 Linux also measures a `buri` built in it, as
-`x86_64-unknown-linux-gnu+release` (`--release` on `--build` and `--shard`).
+`x86_64-unknown-linux-gnu+release` (`--release` on `--build` and `--measure`).
 A branch on `cfg!(debug_assertions)`, such as the stencil backend's IR check,
 then counts both ways. That build turns off link-time optimization, which
 changes how long it takes and not which branches it has. It also has

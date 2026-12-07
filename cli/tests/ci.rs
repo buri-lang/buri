@@ -948,13 +948,78 @@ fn the_workflow_runs_at_most_five_macos_jobs() {
             counted.join("\n  ")
         );
         assert!(
-            total >= 3,
-            "only {total} macOS job(s) were counted in {file}, and there were five when this was \
-             written; the reading below has stopped seeing them:\n  {}",
+            total >= 2,
+            "only {total} macOS job(s) were counted in {file}, and each has had at least two; \
+             the reading below has stopped seeing them:\n  {}",
             counted.join("\n  ")
         );
         println!("{file}: {total} macOS job(s): {}", counted.join(", "));
     }
+}
+
+/// **Each coverage platform builds and runs its whole suite in its own jobs.**
+///
+/// A platform was a build job plus three or four shard jobs, each paying its
+/// own setup and artifact download. Now each job builds and runs `--measure`
+/// itself. A platform may split into parts, `--measure=<i>/<n>`, when one job
+/// would be the run's longest; its rows must then hold every part once.
+#[test]
+fn each_coverage_platform_builds_and_measures_in_its_own_jobs() {
+    let text = workflow();
+    let building: Vec<(String, String)> = jobs(&text)
+        .into_iter()
+        .filter(|(_, body)| body.contains("buri-compiler-coverage -- --build"))
+        .collect();
+    let [(name, body)] = building.as_slice() else {
+        panic!(
+            "{} jobs build the coverage gate's `buri`, not one: {:?}",
+            building.len(),
+            building.iter().map(|(n, _)| n).collect::<Vec<_>>()
+        )
+    };
+    assert!(
+        body.contains("buri-compiler-coverage -- --measure"),
+        "ci.yml's `{name}` job builds the coverage gate's `buri` and doesn't run `--measure` \
+         itself, so another job has to download the build"
+    );
+    assert!(
+        !text.contains("--shard") && !text.contains("--partition"),
+        "ci.yml splits a coverage platform's tests some other way than `--measure=<i>/<n>`"
+    );
+    let mut parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in body
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("- { platform: "))
+    {
+        let platform = row.split(',').next().unwrap().trim().to_string();
+        let part = row
+            .split_once("part: ")
+            .map_or("1/1", |(_, rest)| rest.trim_end_matches([' ', '}']))
+            .to_string();
+        parts.entry(platform).or_default().push(part);
+    }
+    for (platform, got) in &parts {
+        let count = got.len();
+        let want: Vec<String> = (1..=count).map(|i| format!("{i}/{count}")).collect();
+        assert_eq!(
+            got, &want,
+            "ci.yml's `{name}` rows for {platform} don't hold each part once"
+        );
+    }
+    let baseline =
+        std::fs::read_to_string(repo_root().join("coverage/compiler-branches.txt")).unwrap();
+    let hosts = baseline
+        .lines()
+        .find_map(|line| line.strip_prefix("hosts "))
+        .expect("compiler-branches.txt names its hosts")
+        .split_whitespace()
+        .count();
+    assert_eq!(
+        parts.len(),
+        hosts,
+        "ci.yml's `{name}` job measures {:?}, and compiler-branches.txt merges {hosts} host(s)",
+        parts.keys().collect::<Vec<_>>()
+    );
 }
 
 /// How many macOS jobs a workflow runs, and how many each of its jobs adds.
@@ -1515,7 +1580,6 @@ fn the_build_cache_is_one_per_architecture() {
                 words.windows(2).any(|w| {
                     w[0] == "cargo" && ["test", "build", "bench", "clippy", "run"].contains(&w[1])
                 }) && !line.contains("--no-default-features")
-                    && !line.contains("buri-compiler-coverage -- --shard")
                     && !line.contains("buri-compiler-coverage -- --merge")
             });
             let restore = body.find("step: restore");

@@ -67,7 +67,7 @@ pub(crate) fn against_ci(
         None => {
             let gate = Gate::new(root.to_path_buf(), release);
             gate.build();
-            gate.shard("1/1");
+            gate.measure(None);
             shards(&gate.target.join("shard"))
         }
     };
@@ -154,7 +154,7 @@ pub(crate) fn against_ci(
         if !unvouched.is_empty() {
             println!(
                 "\nThese {} changed line(s) may run on Linux alone, and no shard here is Linux's, \
-                 so this verdict can't stand. Measure an aarch64 Linux shard (`--shard=1/1` \
+                 so this verdict can't stand. Measure an aarch64 Linux shard (`--measure` \
                  there), put it beside this host's in one directory, and gate both with \
                  `--against-ci=<dir> --run={id}`:{}",
                 unvouched.len(),

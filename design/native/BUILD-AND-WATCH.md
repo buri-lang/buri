@@ -595,7 +595,7 @@ types. The three jobs this document is about:
   compiles. It is a step rather than an assertion because "it builds without
   the optional system library" is only true if something builds it that way.
   The default-feature build needs no job of its own: every `test` leg is one.
-- **`backend-llvm`** — the coverage shards run the suite with it, and
+- **`backend-llvm`** — the coverage jobs run the suite with it, and
   `llvm conformance` runs the native set and `buri-llvm`'s own tests. Both
   take LLVM 21 from the flake, so neither depends on apt.llvm.org.
 

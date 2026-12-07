@@ -3,8 +3,9 @@
 //!
 //! ```text
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage                  # this host's tests, measured
-//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --build       # CI: build once, for the shards
-//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --shard=2/4   # CI: one shard's lcov
+//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --build       # CI: build `buri` and the tests
+//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --measure     # CI: run them, this platform's lcov
+//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --measure=1/2 # CI: half the test executables
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --release     # any of the three, of a release `buri`
 //! cargo run -p buri-compiler-coverage -- --merge=<dir>                           # CI: merge every platform's shards, gate
 //! cargo run -p buri-compiler-coverage -- --raise                                 # CI: the ratchet
@@ -65,8 +66,8 @@ fn main() {
         Gate::new(root, release).build();
         return;
     }
-    if let Some(shard) = args.iter().find_map(|a| a.strip_prefix("--shard=")) {
-        Gate::new(root, release).shard(shard);
+    if let Some(measure) = args.iter().find(|a| a.starts_with("--measure")) {
+        Gate::new(root, release).measure(measure.strip_prefix("--measure="));
         return;
     }
     let against = args.iter().find(|a| a.starts_with("--against-ci"));
@@ -83,7 +84,7 @@ fn main() {
     } else {
         let gate = Gate::new(root.clone(), release);
         gate.build();
-        gate.shard("1/1");
+        gate.measure(None);
         check(&root, &shards(&gate.target.join("shard")), false)
     };
     if !passed {
@@ -297,14 +298,14 @@ impl Gate {
         self.target.join("debug").join("buri")
     }
 
-    /// What `build` writes: the instrumented `buri`, the archived tests, and
-    /// the root `buri` was built in, which its source paths start with.
+    /// What `build` writes: the instrumented `buri`, the list of test
+    /// executables, and the root `buri` was built in, which its source paths
+    /// start with.
     fn built(&self) -> PathBuf {
         self.target.join("build")
     }
 
-    /// Builds an instrumented `buri` and uninstrumented tests. Once, so every
-    /// shard runs the same `buri` and its profiles merge.
+    /// Builds an instrumented `buri` and uninstrumented tests.
     fn build(&self) {
         let started = std::time::Instant::now();
         let built = self.built();
@@ -341,61 +342,61 @@ impl Gate {
         let profile = if self.release { "release" } else { "debug" };
         std::fs::copy(instrumented.join(profile).join("buri"), built.join("buri")).unwrap();
         std::fs::write(built.join("root"), self.root.display().to_string()).unwrap();
-        // Archived, so nothing rebuilds the `buri` that `test` swaps in.
-        run(self
-            .cargo()
+        // Every artifact whose profile says `test`: what `cargo test -p buri` runs.
+        let mut tests = self.cargo();
+        tests
             .args([
-                "nextest",
-                "archive",
+                "test",
                 "-p",
                 "buri",
                 "--features",
                 self.features(),
-                "--archive-file",
+                "--no-run",
+                "--message-format=json-render-diagnostics",
             ])
-            .arg(built.join("tests.tar.zst"))
             .env_remove("RUSTFLAGS")
-            .env("CARGO_TARGET_DIR", &self.target));
-        eprintln!("built in {:.0?}", started.elapsed());
+            .env("CARGO_TARGET_DIR", &self.target)
+            .stderr(Stdio::inherit());
+        let units = test_executables(&output(&mut tests));
+        assert!(
+            !units.is_empty(),
+            "cargo built no test executable for -p buri"
+        );
+        let listed: String = units.iter().map(|u| format!("{}\n", u.display())).collect();
+        std::fs::write(built.join("units"), listed).unwrap();
+        eprintln!(
+            "built {} test executable(s) in {:.0?}",
+            units.len(),
+            started.elapsed()
+        );
     }
 
-    /// Runs the end-to-end tests (one shard of them, if asked) against the
-    /// instrumented `buri`, and merges its profiles.
-    fn test(&self, (index, count): (u32, u32)) -> PathBuf {
-        // Where every test looks for it: `env!("CARGO_BIN_EXE_buri")`.
+    /// Runs every end-to-end test against the instrumented `buri` and merges
+    /// its profiles. No cargo runs between `build` and here, so nothing relinks it.
+    fn test(&self, which: (usize, usize)) -> PathBuf {
         let _ = std::fs::remove_file(self.buri());
         std::fs::create_dir_all(self.buri().parent().unwrap()).unwrap();
         std::fs::copy(self.built().join("buri"), self.buri()).unwrap();
         let mut mode = std::fs::metadata(self.buri()).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
         std::fs::set_permissions(self.buri(), mode).unwrap();
-        let archive = self.built().join("tests.tar.zst");
+        let units: Vec<PathBuf> = std::fs::read_to_string(self.built().join("units"))
+            .unwrap()
+            .lines()
+            .map(PathBuf::from)
+            .collect();
 
         let profiles = self.target.join("profiles");
         let _ = std::fs::remove_dir_all(&profiles);
         std::fs::create_dir_all(&profiles).unwrap();
-        let extracted = self.target.join("extracted");
-        std::fs::create_dir_all(&extracted).unwrap();
-        let mut nextest = self.cargo();
-        nextest
-            .args(["nextest", "run", "--no-fail-fast", "--archive-file"])
-            .arg(&archive)
-            .arg("--workspace-remap")
-            .arg(&self.root)
-            .arg("--extract-to")
-            .arg(&extracted)
-            .arg("--extract-overwrite")
-            .env(
-                "LLVM_PROFILE_FILE",
-                profiles.join(format!("{POOL}.profraw")),
-            );
-        if count > 1 {
-            nextest.arg(format!("--partition=count:{index}/{count}"));
-        }
+        let pool = profiles.join(format!("{POOL}.profraw"));
         let started = std::time::Instant::now();
-        let status = nextest.status().expect("cargo nextest runs");
+        let units = part(&units, &self.root, which);
+        let passed = overlapped(&units, &self.target.join("units"), &self.root, &|command| {
+            command.env("LLVM_PROFILE_FILE", &pool);
+        });
         eprintln!("the tests took {:.0?}", started.elapsed());
-        if !status.success() {
+        if !passed {
             eprintln!("some end-to-end tests failed, so their coverage can't count");
             std::process::exit(1);
         }
@@ -467,14 +468,18 @@ impl Gate {
         name.split('_').next().unwrap().to_string()
     }
 
-    /// One shard's lcov, from the `buri` that `--build` left in
-    /// `target/coverage/build`, written to `target/coverage/shard`.
-    fn shard(&self, which: &str) {
-        let (index, count) = which
-            .split_once('/')
-            .and_then(|(i, n)| Some((i.parse::<u32>().ok()?, n.parse::<u32>().ok()?)))
-            .filter(|&(i, n)| i >= 1 && i <= n)
-            .unwrap_or_else(|| panic!("--shard=<index>/<count>, from 1, not {which}"));
+    /// This platform's lcov, from the `buri` and tests that `--build` left in
+    /// `target/coverage/build`, written to `target/coverage/shard`. `which`
+    /// is the part of the test executables to run, `<index>/<count>`; all of
+    /// them unless given.
+    fn measure(&self, which: Option<&str>) {
+        let (index, count) = which.map_or((1, 1), |which| {
+            which
+                .split_once('/')
+                .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)))
+                .filter(|&(i, n)| i >= 1 && i <= n)
+                .unwrap_or_else(|| panic!("--measure=<index>/<count>, from 1, not {which}"))
+        });
         let profile = self.test((index, count));
         let measured = self.export(&profile);
         let out = self.target.join("shard");
@@ -1317,6 +1322,112 @@ fn output(command: &mut Command) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// The test executables in `cargo test --no-run --message-format=json`'s
+/// output: every artifact whose **profile** says `test`. Cargo marks the plain
+/// `buri` binary testable in its target too, and running that one runs the CLI
+/// with `--test-threads` as its subcommand.
+fn test_executables(messages: &str) -> Vec<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| json::parse(line).ok())
+        .filter(|m| m.get("profile").and_then(|p| p.get("test")) == Some(&json::Value::Bool(true)))
+        .filter_map(|m| match m.get("executable") {
+            Some(json::Value::String(path)) => Some(PathBuf::from(path)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs every test executable in `units` in `dir`, each logging under `logs`,
+/// and says whether all passed. As the `test` job's suite step does, twice as
+/// many run at once as there are cores, two test threads each, except the
+/// first, which runs with a thread per core.
+/// Part `index` of `count` of `units`, biggest first: each unit goes to the
+/// part with the fewest tests so far, the most tests first.
+fn part(units: &[PathBuf], dir: &Path, (index, count): (usize, usize)) -> Vec<PathBuf> {
+    let mut sized: Vec<(usize, &PathBuf)> = units.iter().map(|u| (tests_in(u, dir), u)).collect();
+    sized.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let mut parts: Vec<(usize, Vec<PathBuf>)> = vec![(0, Vec::new()); count];
+    for (tests, unit) in sized {
+        let smallest = (0..count).min_by_key(|&p| parts[p].0).unwrap();
+        parts[smallest].0 += tests;
+        parts[smallest].1.push(unit.clone());
+    }
+    parts.swap_remove(index - 1).1
+}
+
+/// How many tests `unit` has, from libtest's `--list`.
+fn tests_in(unit: &Path, dir: &Path) -> usize {
+    output(
+        Command::new(unit)
+            .args(["--list", "--format=terse"])
+            .current_dir(dir),
+    )
+    .lines()
+    .filter(|line| line.ends_with(": test"))
+    .count()
+}
+
+fn overlapped(
+    units: &[PathBuf],
+    logs: &Path,
+    dir: &Path,
+    prepare: &(dyn Fn(&mut Command) + Sync),
+) -> bool {
+    let _ = std::fs::remove_dir_all(logs);
+    std::fs::create_dir_all(logs).unwrap();
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let mut queue: Vec<(&PathBuf, usize)> = units
+        .iter()
+        .enumerate()
+        .map(|(i, unit)| (unit, if i == 0 { cores } else { 2 }))
+        .collect();
+    queue.reverse();
+    let queue = std::sync::Mutex::new(queue);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let start = |(unit, threads): (&PathBuf, usize)| {
+        let name = unit.file_name().unwrap().to_string_lossy().to_string();
+        let log = std::fs::File::create(logs.join(format!("{name}.log"))).unwrap();
+        let mut command = Command::new(unit);
+        command
+            .arg(format!("--test-threads={threads}"))
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log);
+        prepare(&mut command);
+        let passed = command
+            .status()
+            .unwrap_or_else(|e| panic!("{} didn't start: {e}", unit.display()))
+            .success();
+        if !passed {
+            eprintln!("{name} failed");
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..cores * 2 {
+            scope.spawn(|| loop {
+                let Some(next) = queue.lock().unwrap().pop() else {
+                    break;
+                };
+                start(next);
+            });
+        }
+    });
+    let mut names: Vec<PathBuf> = std::fs::read_dir(logs)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    for log in names {
+        println!("==> {} <==", log.display());
+        println!("{}", std::fs::read_to_string(&log).unwrap_or_default());
+    }
+    !failed.into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1639,6 +1750,120 @@ mod tests {
         assert!(!counted("crates/stencil/build.rs"));
         assert!(!counted("crates/js/src/compiler/backend/js/runtime.js"));
         assert!(!counted("target/debug/build/x/out/gen.rs"));
+    }
+
+    #[test]
+    fn the_test_executables_are_the_artifacts_whose_profile_says_test() {
+        let messages = [
+            r#"{"reason":"compiler-artifact","target":{"name":"buri","test":true},"profile":{"test":false},"executable":"/t/debug/buri"}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"language","test":true},"profile":{"test":true},"executable":"/t/debug/deps/language-0a1b"}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"buri","test":true},"profile":{"test":true},"executable":null}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+            "not json",
+        ]
+        .join("\n");
+        assert_eq!(
+            test_executables(&messages),
+            vec![PathBuf::from("/t/debug/deps/language-0a1b")]
+        );
+    }
+
+    /// Test executables that record how they were started, in `dir`.
+    fn units(dir: &Path, failing: &str) -> Vec<PathBuf> {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        [
+            ("language-00aa", 1),
+            ("build-11bb", 1),
+            ("native-22cc", 3),
+            ("ci-33dd", 2),
+        ]
+        .iter()
+        .map(|&(name, tests)| {
+            let path = bin.join(name);
+            let exit = if name == failing { 1 } else { 0 };
+            let listed: String = (0..tests).map(|t| format!("t{t}: test\\n")).collect();
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = --list ]; then printf '{listed}'; exit 0; fi\n\
+                         echo \"{name} $1 $PROFILED\" >> started\necho ran {name}\nexit {exit}\n"
+                ),
+            )
+            .unwrap();
+            let mut mode = std::fs::metadata(&path).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+            std::fs::set_permissions(&path, mode).unwrap();
+            path
+        })
+        .collect()
+    }
+
+    fn overlapped_in(name: &str, failing: &str) -> (bool, Vec<String>, String) {
+        let dir = std::env::temp_dir().join(format!("buri-coverage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let units = units(&dir, failing);
+        let units = part(&units, &dir, (1, 1));
+        let passed = overlapped(&units, &dir.join("logs"), &dir, &|command| {
+            command.env("PROFILED", "yes");
+        });
+        let mut started: Vec<String> = std::fs::read_to_string(dir.join("started"))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        started.sort();
+        let log = std::fs::read_to_string(dir.join("logs/native-22cc.log")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (passed, started, log)
+    }
+
+    #[test]
+    fn every_test_executable_runs_once_and_the_biggest_one_runs_wide() {
+        let cores = std::thread::available_parallelism().unwrap().get();
+        let (passed, started, log) = overlapped_in("all", "");
+        assert!(passed);
+        assert_eq!(
+            started,
+            vec![
+                "build-11bb --test-threads=2 yes".to_string(),
+                "ci-33dd --test-threads=2 yes".to_string(),
+                "language-00aa --test-threads=2 yes".to_string(),
+                format!("native-22cc --test-threads={cores} yes"),
+            ]
+        );
+        assert_eq!(log, "ran native-22cc\n");
+    }
+
+    #[test]
+    fn the_parts_hold_every_test_executable_once_with_the_tests_spread() {
+        let dir = std::env::temp_dir().join(format!("buri-coverage-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let units = units(&dir, "");
+        let name = |part: Vec<PathBuf>| -> Vec<String> {
+            part.iter()
+                .map(|u| u.file_name().unwrap().to_string_lossy().to_string())
+                .collect()
+        };
+        assert_eq!(
+            name(part(&units, &dir, (1, 1))),
+            ["native-22cc", "ci-33dd", "build-11bb", "language-00aa"]
+        );
+        assert_eq!(
+            name(part(&units, &dir, (1, 2))),
+            ["native-22cc", "language-00aa"]
+        );
+        assert_eq!(name(part(&units, &dir, (2, 2))), ["ci-33dd", "build-11bb"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_failing_test_executable_fails_the_run_and_the_rest_still_run() {
+        let (passed, started, _) = overlapped_in("failing", "build-11bb");
+        assert!(!passed);
+        assert_eq!(started.len(), 4, "{started:?}");
     }
 
     /// A program built and profiled as `buri` is, which echoes each line it

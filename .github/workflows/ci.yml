@@ -702,7 +702,7 @@ jobs:
       # would ask musl for fortify's `__*_chk`.
       - run: nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm --test native -- conformance::the_native_set_passes
       # The release backend's own tests, and the doctests with it built. The
-      # rest of the suite with `backend-llvm` runs in the coverage shards.
+      # rest of the suite with `backend-llvm` runs in the coverage jobs.
       - if: matrix.arch == 'x86_64'
         run: |
           nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri-llvm
@@ -807,21 +807,16 @@ jobs:
   # three platforms and merged, since some branches only run on one: a branch
   # counts when any platform's tests took it (design/COVERAGE.md). A release
   # `buri` on x86_64 Linux is one more platform, so a branch on
-  # `cfg!(debug_assertions)` counts both ways.
-  # `coverage-build` builds each platform's instrumented `buri` and tests once,
-  # so every shard of it runs the same `buri`. On Linux each shard runs a
-  # quarter of the tests; macOS runs a third in each of three, `coverage-macos`,
-  # because a free account runs at most five macOS jobs at once and this
-  # workflow's other two are the `test` leg and this build. `coverage` merges
-  # every shard and gates.
+  # `cfg!(debug_assertions)` counts both ways. `coverage` merges every
+  # platform's measure and gates.
   #
-  # The macOS build is its own job, `coverage-build-macos`, because `needs`
-  # waits for a whole matrix. In one matrix the Linux shards waited for the
-  # macOS build, 90-330 s after their own (runs 42405326397 to 42436433796).
-  coverage-build:
+  # Each platform's job builds, then runs every test executable at once, as
+  # `test` does. macOS, on three cores, takes two jobs with half the test
+  # executables each, so it stays under the rest of the run's wall time.
+  coverage-platform:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
-    name: coverage build (${{ matrix.platform }})
+    name: coverage (${{ matrix.platform }}${{ matrix.part && format(', {0}', matrix.part) || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -829,13 +824,18 @@ jobs:
           - { platform: x86_64-linux, os: ubuntu-24.04 }
           - { platform: arm64-linux, os: ubuntu-24.04-arm, cc: CC=/usr/bin/clang }
           - { platform: x86_64-linux-release, os: ubuntu-24.04, release: --release }
+          - { platform: arm64-macos, os: macos-26, part: 1/2 }
+          - { platform: arm64-macos, os: macos-26, part: 2/2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
-    steps: &coverage-build
+    steps:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           determinate: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -847,117 +847,36 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: restore
-      # On arm64 the shell's clang wrapper adds `-target-cpu armv8-a` to every
-      # compile, which an x86_64 target refuses, so `cli/build.rs` would write
-      # empty x86_64 stencils. The runner's own clang, as the `test` job's,
-      # adds nothing.
-      - if: matrix.cc
+      # The test job's tools, which the suite checks are on PATH. On arm64
+      # the shell's clang wrapper adds `-target-cpu armv8-a` to every compile,
+      # which an x86_64 target refuses, so `cli/build.rs` would write empty
+      # x86_64 stencils; the runner's own clang, as the `test` job's, adds
+      # nothing.
+      - if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
-          packages: clang lld musl-dev musl-tools
+          packages: clang lld mold llvm binutils musl-dev musl-tools
       - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --build ${{ matrix.release }}
+      # Debian's unversioned llvm tools, which the cross tests probe for.
+      # After the build, which takes LLVM from the shell.
+      - if: runner.os == 'Linux'
+        run: ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+      # The build's `cc`, for the tests that cross-compile C.
+      - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --measure${{ matrix.part && format('={0}', matrix.part) || '' }} ${{ matrix.release }}
+        timeout-minutes: 60
       - uses: actions/upload-artifact@v7
         with:
-          name: coverage-build-${{ matrix.platform }}
-          path: target/coverage/build
+          name: coverage-shard-${{ matrix.platform }}-${{ strategy.job-index }}
+          path: target/coverage/shard
           retention-days: 7
       - *prune
       - uses: ./.github/actions/build-cache
         with:
           step: keep
 
-  coverage-build-macos:
-    needs: tested
-    if: needs.tested.outputs.skip != 'true'
-    name: coverage build (${{ matrix.platform }})
-    strategy:
-      matrix:
-        include:
-          - { platform: arm64-macos, os: macos-26, cc: "", release: "" }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    steps: *coverage-build
-
-  coverage-shard:
-    name: coverage shard (${{ matrix.platform }}, ${{ matrix.shard }}/4)
-    needs: coverage-build
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [x86_64-linux, arm64-linux, x86_64-linux-release]
-        shard: [1, 2, 3, 4]
-        include:
-          - { platform: x86_64-linux, os: ubuntu-24.04 }
-          - { platform: x86_64-linux-release, os: ubuntu-24.04, release: --release }
-          - { platform: arm64-linux, os: ubuntu-24.04-arm, cc: CC=/usr/bin/clang }
-    runs-on: ${{ matrix.os }}
-    # Twice the runner's four cores.
-    env:
-      NEXTEST_TEST_THREADS: 8
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: DeterminateSystems/nix-installer-action@v23
-        with:
-          determinate: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      # The test job's tools, which the suite checks are on PATH.
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: clang lld mold llvm binutils musl-dev musl-tools
-      - run: ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
-      - uses: actions/download-artifact@v8
-        with:
-          name: coverage-build-${{ matrix.platform }}
-          path: target/coverage/build
-      # The build's `cc`, for the tests that cross-compile C.
-      - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --shard=${{ matrix.shard }}/4 ${{ matrix.release }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: coverage-shard-${{ matrix.platform }}-${{ matrix.shard }}
-          path: target/coverage/shard
-          retention-days: 7
-
-  # macOS in three shards rather than Linux's four: with the `test` leg and
-  # the macOS build, three makes the five macOS jobs a free account runs at
-  # once (`cli/tests/ci.rs` counts them). In one shard it was the critical
-  # path, 26 minutes after a 14-minute build (run 42361847351).
-  coverage-macos:
-    name: coverage shard (arm64-macos, ${{ matrix.shard }}/3)
-    needs: coverage-build-macos
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    runs-on: macos-26
-    # Twice the runner's three cores.
-    env:
-      NEXTEST_TEST_THREADS: 6
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: DeterminateSystems/nix-installer-action@v23
-        with:
-          determinate: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - uses: actions/download-artifact@v8
-        with:
-          name: coverage-build-arm64-macos
-          path: target/coverage/build
-      - run: nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --shard=${{ matrix.shard }}/3
-      - uses: actions/upload-artifact@v7
-        with:
-          name: coverage-shard-arm64-macos-${{ matrix.shard }}
-          path: target/coverage/shard
-          retention-days: 7
-
   coverage:
     name: coverage
-    needs: [coverage-shard, coverage-macos]
+    needs: coverage-platform
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
