@@ -7,7 +7,7 @@
 //! that does the same.
 
 use crate::compiler::backend::js::generate::{as_int_n, as_uint_n, Gen};
-use crate::compiler::backend::js::javascript::{BinOp, Expr};
+use crate::compiler::backend::js::javascript::{BinOp, Expr, F64};
 use crate::compiler::middle::monomorphize::Func;
 use crate::compiler::semantics::builtins::conversion_is_exact;
 use crate::compiler::semantics::types::Prim;
@@ -164,10 +164,10 @@ impl<'a> Gen<'a> {
         // `Wrapping`; the float types satisfy `Bounded` only (SPEC 6.2.2).
         if p.is_float() {
             return Some(match (name, p) {
-                ("minValue", Prim::F32) => Expr::Num(-(f32::MAX as f64)),
-                ("maxValue", Prim::F32) => Expr::Num(f32::MAX as f64),
-                ("minValue", _) => Expr::Num(f64::MIN),
-                ("maxValue", _) => Expr::Num(f64::MAX),
+                ("minValue", Prim::F32) => Expr::Num(F64(-(f32::MAX as f64))),
+                ("maxValue", Prim::F32) => Expr::Num(F64(f32::MAX as f64)),
+                ("minValue", _) => Expr::Num(F64(f64::MIN)),
+                ("maxValue", _) => Expr::Num(F64(f64::MAX)),
                 _ => return None,
             });
         }
@@ -426,10 +426,10 @@ impl<'a> Gen<'a> {
                 Some(Expr::call(
                     Expr::ident("$wrapOp"),
                     vec![
-                        Expr::Num(selector),
+                        Expr::Num(F64(selector)),
                         x,
                         y,
-                        Expr::Num(bits as f64),
+                        Expr::Num(F64(bits as f64)),
                         Expr::Bool(from.is_signed()),
                     ],
                 ))
@@ -466,7 +466,7 @@ impl<'a> Gen<'a> {
         // A narrow integer is a `number`, so `-x` or `0 * -1` can leave `-0`,
         // which no integer is. `+ 0` drops that sign before a float shows it.
         let v = if from.is_integer() && !from.is_bigint() && to.is_float() {
-            Expr::bin(BinOp::Add, v, Expr::Num(0.0))
+            Expr::bin(BinOp::Add, v, Expr::Num(F64(0.0)))
         } else {
             v
         };
@@ -529,7 +529,7 @@ impl<'a> Gen<'a> {
             Expr::ident("$wrapTo"),
             vec![
                 value,
-                Expr::Num(f64::from(to.bits())),
+                Expr::Num(F64(f64::from(to.bits()))),
                 Expr::Bool(to.is_signed()),
             ],
         )
@@ -553,7 +553,7 @@ fn unwiden(e: &Expr) -> Expr {
 fn count(e: &Expr) -> Expr {
     match unwiden(e) {
         Expr::BigInt(d) => match d.parse::<i32>() {
-            Ok(v) => Expr::Num(f64::from(v)),
+            Ok(v) => Expr::Num(F64(f64::from(v))),
             Err(_) => Expr::BigInt(d),
         },
         other => other,
@@ -587,7 +587,7 @@ fn int_const(p: Prim, v: i128) -> Expr {
     if p.is_bigint() {
         Expr::BigInt(v.to_string())
     } else {
-        Expr::Num(v as f64)
+        Expr::Num(F64(v as f64))
     }
 }
 
@@ -597,7 +597,7 @@ fn upper_const(p: Prim, v: u128) -> Expr {
     if p.is_bigint() {
         Expr::BigInt(v.to_string())
     } else {
-        Expr::Num(v as f64)
+        Expr::Num(F64(v as f64))
     }
 }
 
@@ -625,11 +625,11 @@ fn compare_inline(a: &Expr, b: &Expr) -> Option<Expr> {
     }
     Some(Expr::cond(
         Expr::bin(BinOp::Lt, a.clone(), b.clone()),
-        Expr::Num(0.0),
+        Expr::Num(F64(0.0)),
         Expr::cond(
             Expr::bin(BinOp::Gt, a.clone(), b.clone()),
-            Expr::Num(2.0),
-            Expr::Num(1.0),
+            Expr::Num(F64(2.0)),
+            Expr::Num(F64(1.0)),
         ),
     ))
 }

@@ -28,7 +28,7 @@ pub enum VarKind {
     Let,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Stmt {
     Var {
         kind: VarKind,
@@ -80,7 +80,7 @@ pub enum Stmt {
 /// source mentions are scanned here, once, rather than by each minifier pass
 /// that needs them: the runtime is 340 KB of text, and four passes per build
 /// used to rescan all of it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct RuntimeDecl {
     pub name: String,
     pub src: String,
@@ -202,9 +202,39 @@ impl UnOp {
     }
 }
 
-#[derive(Debug)]
+/// A number literal's value. Two are equal, and hash alike, when their bits
+/// are, so `0` and `-0` stay apart, and every `NaN` is one value, as it is
+/// once printed.
+#[derive(Clone, Copy, Debug)]
+pub struct F64(pub f64);
+
+impl F64 {
+    fn bits(self) -> u64 {
+        if self.0.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            self.0.to_bits()
+        }
+    }
+}
+
+impl PartialEq for F64 {
+    fn eq(&self, other: &F64) -> bool {
+        self.bits() == other.bits()
+    }
+}
+
+impl Eq for F64 {}
+
+impl std::hash::Hash for F64 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.bits().hash(h);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub enum Expr {
-    Num(f64),
+    Num(F64),
     /// Emitted with an `n` suffix. `Int` is `I64` on every target, so ordinary
     /// integer code lands here (design/resolved-questions.md).
     BigInt(String),
@@ -278,7 +308,7 @@ impl Clone for Expr {
     fn clone(&self) -> Expr {
         crate::profile::work(crate::profile::Work::JsNodesCopied, 1);
         match self {
-            Expr::Num(n) => Expr::Num(*n),
+            Expr::Num(F64(n)) => Expr::Num(F64(*n)),
             Expr::BigInt(s) => Expr::BigInt(s.clone()),
             Expr::Str(s) => Expr::Str(s.clone()),
             Expr::Bool(b) => Expr::Bool(*b),
@@ -405,10 +435,10 @@ impl Expr {
             // `(void 0).x` and `(-1).x` keep their parentheses.
             Expr::Undefined => 13,
             Expr::BigInt(d) if d.starts_with('-') => 13,
-            Expr::Num(n) if n.is_infinite() => BinOp::Div.prec(),
-            Expr::Num(n) if n.is_sign_negative() && !n.is_nan() => 13,
+            Expr::Num(F64(n)) if n.is_infinite() => BinOp::Div.prec(),
+            Expr::Num(F64(n)) if n.is_sign_negative() && !n.is_nan() => 13,
             // `1.x` reads as a malformed number, where `(1).x` is a property.
-            Expr::Num(n) if !n.is_nan() && !number(*n).contains(['.', 'e']) => 15,
+            Expr::Num(F64(n)) if !n.is_nan() && !number(*n).contains(['.', 'e']) => 15,
             _ => 17,
         }
     }
@@ -504,7 +534,7 @@ impl Expr {
             (Expr::Str(a), Expr::Str(b)) => a == b,
             (Expr::Bool(a), Expr::Bool(b)) => a == b,
             // By bits: `-0 == 0`, but they are different values.
-            (Expr::Num(a), Expr::Num(b)) => a.to_bits() == b.to_bits(),
+            (Expr::Num(F64(a)), Expr::Num(F64(b))) => a.to_bits() == b.to_bits(),
             (Expr::BigInt(a), Expr::BigInt(b)) => a == b,
             (Expr::Null, Expr::Null) | (Expr::Undefined, Expr::Undefined) => true,
             (Expr::Member { obj: a, prop: p }, Expr::Member { obj: b, prop: q }) => {
@@ -817,7 +847,7 @@ fn concise(e: Expr) -> Expr {
 fn simplify_un(op: UnOp, operand: Box<Expr>) -> Expr {
     match (op, &*operand) {
         (UnOp::Not, Expr::Bool(b)) => return Expr::Bool(!b),
-        (UnOp::Neg, Expr::Num(n)) => return Expr::Num(-n),
+        (UnOp::Neg, Expr::Num(F64(n))) => return Expr::Num(F64(-n)),
         // Folded rather than printed: `-` in front of `-5n` is `--5n`, which
         // JavaScript reads as a decrement.
         (UnOp::Neg, Expr::BigInt(d)) => {
@@ -849,12 +879,12 @@ fn simplify_un(op: UnOp, operand: Box<Expr>) -> Expr {
 
 fn simplify_bin(op: BinOp, lhs: Box<Expr>, rhs: Box<Expr>) -> Expr {
     // Both operands known.
-    if let (Expr::Num(a), Expr::Num(b)) = (&*lhs, &*rhs) {
+    if let (Expr::Num(F64(a)), Expr::Num(F64(b))) = (&*lhs, &*rhs) {
         let (a, b) = (*a, *b);
         match op {
-            BinOp::Add => return Expr::Num(a + b),
-            BinOp::Sub => return Expr::Num(a - b),
-            BinOp::Mul => return Expr::Num(a * b),
+            BinOp::Add => return Expr::Num(F64(a + b)),
+            BinOp::Sub => return Expr::Num(F64(a - b)),
+            BinOp::Mul => return Expr::Num(F64(a * b)),
             BinOp::Lt => return Expr::Bool(a < b),
             BinOp::Le => return Expr::Bool(a <= b),
             BinOp::Gt => return Expr::Bool(a > b),
@@ -864,8 +894,8 @@ fn simplify_bin(op: BinOp, lhs: Box<Expr>, rhs: Box<Expr>) -> Expr {
             // A zero divisor is left alone: `1/0` is `Infinity` in JavaScript
             // and an abort in Buri, so folding it would answer a question the
             // language says has no answer.
-            BinOp::Div if b != 0.0 => return Expr::Num(a / b),
-            BinOp::Rem if b != 0.0 => return Expr::Num(a % b),
+            BinOp::Div if b != 0.0 => return Expr::Num(F64(a / b)),
+            BinOp::Rem if b != 0.0 => return Expr::Num(F64(a % b)),
             _ => {}
         }
     }
@@ -1315,7 +1345,7 @@ impl Printer {
             self.out.push('(');
         }
         match e {
-            Expr::Num(n) => self.out.push_str(&number(*n)),
+            Expr::Num(F64(n)) => self.out.push_str(&number(*n)),
             Expr::BigInt(s) => {
                 self.out.push_str(s);
                 self.out.push('n');
@@ -1477,7 +1507,7 @@ impl Printer {
 fn starts_with_sign(e: &Expr) -> bool {
     match e {
         // `-0` too: `a - -0` printed as `a--0` is a decrement.
-        Expr::Num(n) => n.is_sign_negative() && !n.is_nan(),
+        Expr::Num(F64(n)) => n.is_sign_negative() && !n.is_nan(),
         Expr::BigInt(s) => s.starts_with('-'),
         Expr::Unary { op: UnOp::Neg, .. } => true,
         _ => false,
@@ -1821,9 +1851,9 @@ impl Rewrite for Fold {
             Expr::Call { callee, args } => {
                 // `Math.trunc` of something already known. Integer division emits
                 // one of these, so this is what finishes folding `18 / 3`.
-                if let (Expr::Member { obj, prop }, [Expr::Num(n)]) = (&*callee, &args[..]) {
+                if let (Expr::Member { obj, prop }, [Expr::Num(F64(n))]) = (&*callee, &args[..]) {
                     if prop == "trunc" && matches!(&**obj, Expr::Ident(m) if m == "Math") {
-                        return Expr::Num(n.trunc());
+                        return Expr::Num(F64(n.trunc()));
                     }
                 }
                 Expr::Call { callee, args }
@@ -1834,7 +1864,7 @@ impl Rewrite for Fold {
                 // inlined accessor leaves behind once its argument has been moved
                 // to where it is read.
                 // Every literal index the backend writes is a slot position.
-                if let (Expr::Array(items), Expr::Num(i)) = (&*obj, &*index) {
+                if let (Expr::Array(items), Expr::Num(F64(i))) = (&*obj, &*index) {
                     let n = *i as usize;
                     if let Some(item) = items.get(n) {
                         // Only a scalar comes out. Lifting an aggregate out of a
@@ -1900,7 +1930,7 @@ impl Rewrite for ReadThrough<'_> {
     fn expr(&mut self, e: Expr) -> Expr {
         // `$k0[2]`, where slot 2 holds something free to copy.
         if let Expr::Index { obj, index } = &e {
-            if let (Expr::Ident(name), Expr::Num(i)) = (&**obj, &**index) {
+            if let (Expr::Ident(name), Expr::Num(F64(i))) = (&**obj, &**index) {
                 if let Some(items) = self.0.get(name) {
                     // Only a literal: copying a nested aggregate out of a shared
                     // one would undo the sharing.
@@ -2087,8 +2117,8 @@ enum LiteralKey<'a> {
 impl LiteralKey<'_> {
     fn of(e: &Expr) -> Option<LiteralKey<'_>> {
         Some(match e {
-            Expr::Num(n) if *n == 0.0 => LiteralKey::Num(0f64.to_bits()),
-            Expr::Num(n) => LiteralKey::Num(n.to_bits()),
+            Expr::Num(F64(n)) if *n == 0.0 => LiteralKey::Num(0f64.to_bits()),
+            Expr::Num(F64(n)) => LiteralKey::Num(n.to_bits()),
             Expr::BigInt(s) => LiteralKey::BigInt(s),
             Expr::Str(s) => LiteralKey::Str(s),
             Expr::Bool(b) => LiteralKey::Bool(*b),
@@ -3304,7 +3334,7 @@ impl<'a> Visit<'a> for Survey<'_> {
     fn expr(&mut self, e: &'a Expr) {
         // `t[k]`, the only shape that does not need the array itself.
         if let Expr::Index { obj, index } = e {
-            if let (Expr::Ident(name), Expr::Num(i)) = (&**obj, &**index) {
+            if let (Expr::Ident(name), Expr::Num(F64(i))) = (&**obj, &**index) {
                 if let Some(u) = self.0.get_mut(name) {
                     u.record_read(*i as usize);
                     return;
@@ -3339,7 +3369,7 @@ impl Rewrite for Extract<'_> {
 
     fn expr(&mut self, e: Expr) -> Expr {
         if let Expr::Index { obj, index } = &e {
-            if let (Expr::Ident(name), Expr::Num(i)) = (&**obj, &**index) {
+            if let (Expr::Ident(name), Expr::Num(F64(i))) = (&**obj, &**index) {
                 if let Some(items) = self.0.get(name) {
                     return items
                         .get(*i as usize)
@@ -3495,25 +3525,15 @@ struct FuncKey<'a> {
 
 impl<'a> FuncKey<'a> {
     fn new(params: &'a [String], body: &'a [Stmt], is_async: bool) -> FuncKey<'a> {
-        use std::hash::Hasher as _;
-        let mut key = FuncKey {
-            hash: 0,
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = crate::hash::FxHasher::default();
+        (params, body, is_async).hash(&mut h);
+        FuncKey {
+            hash: h.finish(),
             params,
             body,
             is_async,
-        };
-        let mut h = crate::hash::FxHasher::default();
-        key.feed(&mut h);
-        key.hash = h.finish();
-        key
-    }
-
-    /// Everything that makes two functions one, minus the name.
-    fn feed<H: std::hash::Hasher>(&self, h: &mut H) {
-        use std::hash::Hash as _;
-        self.params.hash(h);
-        self.is_async.hash(h);
-        hash_stmts(self.body, h);
+        }
     }
 }
 
@@ -3525,182 +3545,11 @@ impl std::hash::Hash for FuncKey<'_> {
 
 impl PartialEq for FuncKey<'_> {
     fn eq(&self, other: &Self) -> bool {
-        let encoded = |key: &FuncKey<'_>| {
-            let mut e = Encoding::default();
-            key.feed(&mut e);
-            e.0
-        };
-        encoded(self) == encoded(other)
+        (self.params, self.body, self.is_async) == (other.params, other.body, other.is_async)
     }
 }
 
 impl Eq for FuncKey<'_> {}
-
-/// A `Hasher` that keeps every byte it is fed. `hash_stmts` writes each node's
-/// discriminant and every field, lengths first, so two bodies feed it the same
-/// bytes exactly when their trees are the same.
-#[derive(Default)]
-struct Encoding(Vec<u8>);
-
-impl std::hash::Hasher for Encoding {
-    fn write(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
-    }
-
-    fn finish(&self) -> u64 {
-        0
-    }
-}
-
-/// A number's bits, with every `NaN` the same one.
-fn num_bits(n: f64) -> u64 {
-    if n.is_nan() {
-        f64::NAN.to_bits()
-    } else {
-        n.to_bits()
-    }
-}
-
-fn hash_stmts<H: std::hash::Hasher>(body: &[Stmt], h: &mut H) {
-    use std::hash::Hash as _;
-    body.len().hash(h);
-    for s in body {
-        hash_stmt(s, h);
-    }
-}
-
-fn hash_stmt<H: std::hash::Hasher>(s: &Stmt, h: &mut H) {
-    use std::hash::Hash as _;
-    std::mem::discriminant(s).hash(h);
-    match s {
-        Stmt::Var { kind, name, init } => {
-            kind.hash(h);
-            name.hash(h);
-            hash_opt(init.as_ref(), h);
-        }
-        Stmt::Func {
-            name,
-            params,
-            body,
-            is_async,
-        } => {
-            name.hash(h);
-            params.hash(h);
-            is_async.hash(h);
-            hash_stmts(body, h);
-        }
-        Stmt::Return(e) => hash_opt(e.as_ref(), h),
-        Stmt::If { cond, then, else_ } => {
-            hash_expr(cond, h);
-            hash_stmts(then, h);
-            hash_stmts(else_, h);
-        }
-        Stmt::While { cond, body } => {
-            hash_expr(cond, h);
-            hash_stmts(body, h);
-        }
-        Stmt::Switch { disc, cases } => {
-            hash_expr(disc, h);
-            cases.len().hash(h);
-            for (label, body) in cases {
-                hash_opt(label.as_ref(), h);
-                hash_stmts(body, h);
-            }
-        }
-        Stmt::Expr(e) | Stmt::Throw(e) | Stmt::ExportDefault(e) => hash_expr(e, h),
-        Stmt::Block(body) => hash_stmts(body, h),
-        Stmt::Raw(src) => src.hash(h),
-        Stmt::RawDecl(decl) => {
-            decl.name.hash(h);
-            decl.src.hash(h);
-        }
-        Stmt::Break | Stmt::Continue => {}
-    }
-}
-
-fn hash_opt<H: std::hash::Hasher>(e: Option<&Expr>, h: &mut H) {
-    use std::hash::Hash as _;
-    e.is_some().hash(h);
-    if let Some(e) = e {
-        hash_expr(e, h);
-    }
-}
-
-fn hash_exprs<H: std::hash::Hasher>(xs: &[Expr], h: &mut H) {
-    use std::hash::Hash as _;
-    xs.len().hash(h);
-    for x in xs {
-        hash_expr(x, h);
-    }
-}
-
-fn hash_expr<H: std::hash::Hasher>(e: &Expr, h: &mut H) {
-    use std::hash::Hash as _;
-    std::mem::discriminant(e).hash(h);
-    match e {
-        Expr::Num(n) => num_bits(*n).hash(h),
-        Expr::BigInt(s) | Expr::Str(s) | Expr::Ident(s) => s.hash(h),
-        Expr::Bool(b) => b.hash(h),
-        Expr::Null | Expr::Undefined => {}
-        Expr::Array(xs) | Expr::Seq(xs) => hash_exprs(xs, h),
-        Expr::Object(fields) => {
-            fields.len().hash(h);
-            for (k, v) in fields {
-                k.hash(h);
-                hash_expr(v, h);
-            }
-        }
-        Expr::Member { obj, prop } => {
-            hash_expr(obj, h);
-            prop.hash(h);
-        }
-        Expr::Index { obj: a, index: b }
-        | Expr::Assign {
-            target: a,
-            value: b,
-        } => {
-            hash_expr(a, h);
-            hash_expr(b, h);
-        }
-        Expr::Call { callee, args } => {
-            hash_expr(callee, h);
-            hash_exprs(args, h);
-        }
-        Expr::Unary { op, operand } => {
-            op.hash(h);
-            hash_expr(operand, h);
-        }
-        Expr::Binary { op, lhs, rhs } => {
-            op.hash(h);
-            hash_expr(lhs, h);
-            hash_expr(rhs, h);
-        }
-        Expr::Cond { test, cons, alt } => {
-            hash_expr(test, h);
-            hash_expr(cons, h);
-            hash_expr(alt, h);
-        }
-        Expr::Arrow {
-            params,
-            body,
-            is_async,
-        } => {
-            params.hash(h);
-            is_async.hash(h);
-            hash_expr(body, h);
-        }
-        Expr::ArrowBlock {
-            params,
-            body,
-            is_async,
-        } => {
-            params.hash(h);
-            is_async.hash(h);
-            hash_stmts(body, h);
-        }
-        Expr::Await(x) | Expr::Spread(x) => hash_expr(x, h),
-    }
-}
 
 // -- dead code elimination ---------------------------------------------------
 
@@ -4665,7 +4514,10 @@ const $c = 1;
             p(sub(Expr::BigInt("0".into()), Expr::BigInt("-1".into()))),
             "0n- -1n;"
         );
-        assert_eq!(p(sub(Expr::Num(0.0), Expr::Num(-128.0))), "0- -128;");
+        assert_eq!(
+            p(sub(Expr::Num(F64(0.0)), Expr::Num(F64(-128.0)))),
+            "0- -128;"
+        );
         assert_eq!(
             p(Expr::Binary {
                 op: BinOp::Add,
@@ -4701,14 +4553,14 @@ const $c = 1;
         let length = |obj| Expr::member(obj, "length");
         assert_eq!(f(length(Expr::Undefined)), "(void 0).length");
         assert_eq!(
-            f(Expr::index(Expr::Undefined, Expr::Num(0.0))),
+            f(Expr::index(Expr::Undefined, Expr::Num(F64(0.0)))),
             "(void 0)[0]"
         );
         assert_eq!(f(Expr::call(Expr::Undefined, vec![])), "(void 0)()");
-        assert_eq!(f(length(Expr::Num(1.0))), "(1).length");
-        assert_eq!(f(length(Expr::Num(-1.5))), "(-1.5).length");
+        assert_eq!(f(length(Expr::Num(F64(1.0)))), "(1).length");
+        assert_eq!(f(length(Expr::Num(F64(-1.5)))), "(-1.5).length");
         assert_eq!(f(length(Expr::BigInt("-1".into()))), "(-1n).length");
-        assert_eq!(f(length(Expr::Num(0.5))), ".5.length");
+        assert_eq!(f(length(Expr::Num(F64(0.5)))), ".5.length");
         assert_eq!(f(length(Expr::BigInt("1".into()))), "1n.length");
         // `1/0` is a division, so dividing by it needs the parentheses too.
         let raw = |op, lhs, rhs| Expr::Binary {
@@ -4716,12 +4568,15 @@ const $c = 1;
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
         };
-        assert_eq!(f(raw(BinOp::Div, a(), Expr::Num(f64::INFINITY))), "a/(1/0)");
-        assert_eq!(f(raw(BinOp::Sub, a(), Expr::Num(-0.0))), "a- -0");
+        assert_eq!(
+            f(raw(BinOp::Div, a(), Expr::Num(F64(f64::INFINITY)))),
+            "a/(1/0)"
+        );
+        assert_eq!(f(raw(BinOp::Sub, a(), Expr::Num(F64(-0.0)))), "a- -0");
         assert_eq!(
             f(Expr::Unary {
                 op: UnOp::Neg,
-                operand: Box::new(Expr::Num(-1.0))
+                operand: Box::new(Expr::Num(F64(-1.0)))
             }),
             "- -1"
         );
@@ -4739,7 +4594,7 @@ const $c = 1;
             Expr::bin(
                 BinOp::StrictEq,
                 Expr::member(Expr::Undefined, "length"),
-                Expr::Num(0.0),
+                Expr::Num(F64(0.0)),
             ),
         );
         assert_eq!(
@@ -4759,15 +4614,19 @@ const $c = 1;
             "false"
         );
         assert_eq!(
-            f(Expr::bin(BinOp::StrictNe, Expr::Undefined, Expr::Num(0.0))),
+            f(Expr::bin(
+                BinOp::StrictNe,
+                Expr::Undefined,
+                Expr::Num(F64(0.0))
+            )),
             "true"
         );
         // Different literals of one type stay with the folds that know the type.
         assert_eq!(
             f(Expr::bin(
                 BinOp::StrictEq,
-                Expr::Num(f64::NAN),
-                Expr::Num(f64::NAN)
+                Expr::Num(F64(f64::NAN)),
+                Expr::Num(F64(f64::NAN))
             )),
             "false"
         );
@@ -4776,9 +4635,9 @@ const $c = 1;
     #[test]
     fn constant_folding_removes_dead_branches() {
         let s = Stmt::If {
-            cond: Expr::bin(BinOp::Lt, Expr::Num(1.0), Expr::Num(2.0)),
-            then: vec![Stmt::Return(Some(Expr::Num(1.0)))],
-            else_: vec![Stmt::Return(Some(Expr::Num(2.0)))],
+            cond: Expr::bin(BinOp::Lt, Expr::Num(F64(1.0)), Expr::Num(F64(2.0))),
+            then: vec![Stmt::Return(Some(Expr::Num(F64(1.0))))],
+            else_: vec![Stmt::Return(Some(Expr::Num(F64(2.0))))],
         };
         let out = print(&fold_block(vec![s]), false);
         assert_eq!(out, "return 1;");
@@ -4855,8 +4714,8 @@ const $c = 1;
     /// narrowed by the branch it sits under.
     #[test]
     fn one_value_cannot_equal_two_constants() {
-        let is1 = Expr::bin(BinOp::StrictEq, a(), Expr::Num(1.0));
-        let is2 = Expr::bin(BinOp::StrictEq, a(), Expr::Num(2.0));
+        let is1 = Expr::bin(BinOp::StrictEq, a(), Expr::Num(F64(1.0)));
+        let is2 = Expr::bin(BinOp::StrictEq, a(), Expr::Num(F64(2.0)));
         assert_eq!(f(Expr::bin(BinOp::And, is1, is2)), "false");
     }
 
@@ -4926,8 +4785,8 @@ const $c = 1;
     fn two_branches_that_only_return_become_one_expression() {
         let s = Stmt::If {
             cond: cmp(),
-            then: vec![Stmt::Return(Some(Expr::Num(1.0)))],
-            else_: vec![Stmt::Return(Some(Expr::Num(2.0)))],
+            then: vec![Stmt::Return(Some(Expr::Num(F64(1.0))))],
+            else_: vec![Stmt::Return(Some(Expr::Num(F64(2.0))))],
         };
         assert_eq!(print(&fold_block(vec![s]), false), "return a===b?1:2;");
     }
@@ -4936,12 +4795,12 @@ const $c = 1;
     #[test]
     fn a_chain_of_returning_branches_collapses_entirely() {
         let inner = Stmt::If {
-            cond: Expr::bin(BinOp::Gt, a(), Expr::Num(10.0)),
+            cond: Expr::bin(BinOp::Gt, a(), Expr::Num(F64(10.0))),
             then: vec![Stmt::Return(Some(Expr::Str("big".into())))],
             else_: vec![Stmt::Return(Some(Expr::Str("small".into())))],
         };
         let outer = Stmt::If {
-            cond: Expr::bin(BinOp::Lt, a(), Expr::Num(0.0)),
+            cond: Expr::bin(BinOp::Lt, a(), Expr::Num(F64(0.0))),
             then: vec![Stmt::Return(Some(Expr::Str("neg".into())))],
             else_: vec![inner],
         };
@@ -4957,11 +4816,11 @@ const $c = 1;
             cond: cmp(),
             then: vec![Stmt::Expr(Expr::Assign {
                 target: Box::new(Expr::ident("r")),
-                value: Box::new(Expr::Num(1.0)),
+                value: Box::new(Expr::Num(F64(1.0))),
             })],
             else_: vec![Stmt::Expr(Expr::Assign {
                 target: Box::new(Expr::ident("r")),
-                value: Box::new(Expr::Num(2.0)),
+                value: Box::new(Expr::Num(F64(2.0))),
             })],
         };
         assert_eq!(print(&fold_block(vec![s]), false), "r=a===b?1:2;");
@@ -5058,14 +4917,17 @@ mod shared_constant_tests {
             Stmt::Var {
                 kind: VarKind::Const,
                 name: "$k0".into(),
-                init: Some(Expr::Array(vec![Expr::Num(3.0), Expr::Str("x".into())])),
+                init: Some(Expr::Array(vec![
+                    Expr::Num(F64(3.0)),
+                    Expr::Str("x".into()),
+                ])),
             },
             Stmt::Func {
                 name: "f".into(),
                 params: vec![],
                 body: vec![Stmt::Return(Some(Expr::index(
                     Expr::ident("$k0"),
-                    Expr::Num(0.0),
+                    Expr::Num(F64(0.0)),
                 )))],
                 is_async: false,
             },
