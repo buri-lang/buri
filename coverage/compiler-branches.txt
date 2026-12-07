@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17616 17693 99.56%
+total 17626 17703 99.57%
 area cli/build 1820 1822 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -19,7 +19,7 @@ area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
 area crates/js 1102 1122 98.22%
 area crates/llvm 580 580 100.00%
-area crates/middle 2777 2800 99.18%
+area crates/middle 2787 2810 99.18%
 area crates/project 1368 1370 99.85%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
@@ -152,7 +152,7 @@ area crates/syntax 1268 1268 100.00%
 18 18 crates/middle/src/compiler/middle/forward.rs
 28 28 crates/middle/src/compiler/middle/fuse.rs
 80 80 crates/middle/src/compiler/middle/inline.rs
-86 86 crates/middle/src/compiler/middle/ir.rs
+88 88 crates/middle/src/compiler/middle/ir.rs
 28 28 crates/middle/src/compiler/middle/known_calls.rs
 48 48 crates/middle/src/compiler/middle/layout.rs
 166 166 crates/middle/src/compiler/middle/lower.rs
@@ -166,7 +166,7 @@ area crates/syntax 1268 1268 100.00%
 62 62 crates/middle/src/compiler/middle/pairs.rs
 703 708 crates/middle/src/compiler/middle/rc.rs
 100 100 crates/middle/src/compiler/middle/slices.rs
-18 18 crates/middle/src/compiler/middle/steps.rs
+26 26 crates/middle/src/compiler/middle/steps.rs
 40 40 crates/middle/src/compiler/middle/tail_calls.rs
 60 60 crates/middle/src/compiler/middle/vacate.rs
 188 188 crates/project/src/build/buildfile.rs
