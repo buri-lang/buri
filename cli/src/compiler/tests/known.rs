@@ -6,7 +6,7 @@ use crate::compiler::backend::intrinsic_keys::JsonArm;
 use crate::compiler::driver::{self, Analysis};
 use crate::compiler::modules::Role;
 use crate::compiler::semantics::resolve::Sym;
-use crate::compiler::semantics::types::{MethodId, Scalar, TraitId, TyConId};
+use crate::compiler::semantics::types::{MethodId, Prim, TraitId, TyConId, VariantId};
 use crate::compiler::standard_library;
 use crate::diagnostics::SourceMap;
 
@@ -118,11 +118,7 @@ fn each_json_arm_is_the_variant_it_names() {
         panic!("`core/json` exports the type `Json`");
     };
     let variants = tables.tycon(json).variants();
-    for (arm, name) in [
-        (JsonArm::Bool, "Bool"),
-        (JsonArm::Num(Scalar::F64), "Num"),
-        (JsonArm::Str, "Str"),
-    ] {
+    for (arm, name) in [(JsonArm::Bool, "Bool"), (JsonArm::Str, "Str")] {
         let v = variants.get(arm.variant());
         assert_eq!(v.name, name, "`VariantId::JSON_*` are `Json`'s order");
         let fields: Vec<_> = v.fields.iter().map(|f| f.ty).collect();
@@ -132,6 +128,14 @@ fn each_json_arm_is_the_variant_it_names() {
             "`Json.{name}`'s field"
         );
     }
+    let num = variants.get(VariantId::JSON_NUM);
+    assert_eq!(num.name, "Num", "`VariantId::JSON_NUM` is `Json.Num`");
+    let fields: Vec<_> = num.fields.iter().map(|f| f.ty).collect();
+    assert_eq!(
+        fields,
+        [tables.prim(Prim::Str)],
+        "`Json.Num` holds its text"
+    );
 }
 
 #[test]
