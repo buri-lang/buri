@@ -19,7 +19,9 @@ runs:
   using: composite
   steps:
     # The binary is a static-PIE musl (Linux) or native arm64 (macOS)
-    # executable, so it runs on the runner directly.
+    # executable, so it runs on the runner directly. Printing the release also
+    # proves `BURI_VERSION` was set at build time, which `rc-counts` can't
+    # compile with, so no released binary carries the counter.
     - name: smoke test (buri version)
       shell: bash
       run: |
