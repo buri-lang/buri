@@ -474,7 +474,9 @@ fn millisFrom(fraction: Str, i: Int, acc: Int): Int {
     } else {
         match (fraction.charAt(i)) {
             .None => millisFrom(fraction, i + 1, acc * 10),
-            .Some(c) => millisFrom(fraction, i + 1, acc * 10 + (c.toU32().toI64() - 48)),
+            .Some(c) => {
+                millisFrom(fraction, i + 1, acc * 10 + (c.toU32().toI64() - 48))
+            },
         }
     }
 }

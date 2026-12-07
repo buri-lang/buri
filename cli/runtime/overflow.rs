@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 pub(crate) const MESSAGE: &[u8] = b"stack exhausted";
 
 const SIGSEGV: i32 = 11;
+const SIG_IGN: usize = 1;
 
 /// The signal [`OVERFLOW_TRAP`] raises: `SIGTRAP` and `SIGILL` are the same
 /// numbers on Linux and macOS.
@@ -206,6 +207,17 @@ pub(crate) fn arm() {
         ] {
             // SAFETY: a zeroed `struct sigaction` is an empty mask and no flags.
             let mut act: SigAction = unsafe { std::mem::zeroed() };
+            // A trap the program started ignoring stays ignored, so the
+            // programs it starts inherit that too.
+            if sig == TRAP_SIGNAL {
+                // SAFETY: reads the current action into `act`.
+                unsafe { sigaction(sig, std::ptr::null(), (&raw mut act).cast()) };
+                if act.handler == SIG_IGN {
+                    continue;
+                }
+                // SAFETY: as above.
+                act = unsafe { std::mem::zeroed() };
+            }
             act.handler = handler as usize;
             act.flags = flags;
             // SAFETY: a valid action for a signal that has one.
