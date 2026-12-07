@@ -1859,18 +1859,15 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     /// [`Infer::report_zero_divisor`] for a call of `f` whose second argument
-    /// is `second`, and the same for a shift's count.
+    /// is the literal `m` at `at`, negated if `negative`, and the same for a
+    /// shift's count.
     #[cold]
     #[inline(never)]
-    pub(crate) fn check_literal_operand(&mut self, f: FnId, second: &typed::Expr) {
-        let typed::ExprKind::Int(m, negative) = second.kind else {
-            return;
-        };
+    pub(crate) fn check_literal_operand(&mut self, f: FnId, m: u128, negative: bool, at: Span) {
         let info = self.c.tables.fn_info(f);
         let path = self.c.module(info.module).path.as_str();
-        let m = m.get();
         match divisor_or_shift_width(path, &info.name) {
-            Some(None) if m == 0 => self.report_zero_divisor(second.span),
+            Some(None) if m == 0 => self.report_zero_divisor(at),
             Some(Some(width)) if negative || m >= u128::from(width) => {
                 let name = info.name.clone();
                 let count = if negative {
@@ -1879,7 +1876,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     m.to_string()
                 };
                 self.c.diags.push(
-                    Diagnostic::templated("shift-out-of-range", second.span)
+                    Diagnostic::templated("shift-out-of-range", at)
                         .with_bind("count", count)
                         .with_label(format!("`{name}` shifts within {width} bits"))
                         .with_fix(format!(

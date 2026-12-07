@@ -69,3 +69,19 @@ error: dividing by a literal zero always aborts [divide-by-zero]
    |                                 ^ this divisor is always zero
    |
    = fix: divide by a value that isn't zero, or check for zero first
+error: expected `T`, found an integer literal [type-mismatch]
+  --> cmd/divide_by_literal_zero/main.buri:27:52
+   |
+27 | export fn generic<T: number.Divide>(x: T): T { x / 0 }
+   |                                                    ^ the left operand's type is `T`
+   |
+   = expected: `T`
+   = actual: an integer literal
+   = an integer literal defaults to `Int` but takes any integer type, and `T` is not one
+error: dividing by a literal zero always aborts [divide-by-zero]
+  --> cmd/divide_by_literal_zero/main.buri:33:32
+   |
+33 | export fn remains(): Int { 7 % 0 }
+   |                                ^ this divisor is always zero
+   |
+   = fix: divide by a value that isn't zero, or check for zero first

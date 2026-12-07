@@ -339,9 +339,7 @@ impl Monomorphizer<'_> {
         if self.cell_equal.contains_key(&ty) {
             return;
         }
-        let Some(trait_id) = self.order_trait(Op::Equal) else {
-            return;
-        };
+        let trait_id = TraitId::EQUAL;
         let f = if self.satisfies(trait_id, &ty, &mut Vec::new()) {
             self.unbounded_fn(Op::Equal, ty, None)
         } else {
