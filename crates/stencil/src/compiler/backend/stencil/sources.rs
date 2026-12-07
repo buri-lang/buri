@@ -1281,15 +1281,15 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
     Ok(())
 }
 
-/// `if (a == MIN && b == -1) OVERFLOW();` for a signed
-/// division: the one quotient outside its type.
+/// `if (a == MIN && b == -1) OVERFLOW();` for a signed division: the one
+/// quotient outside its type.
 fn min_over_minus_one(t: Sc, ra: &str, rb: &str) -> String {
     let cty = t.cty;
     format!(
         "if ((({ra}) == ({cty})((uint{bits}_t)1 << {top})) & (({rb}) == ({cty})-1)) \
          OVERFLOW();\n  ",
         bits = t.bits,
-        top = t.bits - 1
+        top = t.bits.saturating_sub(1)
     )
 }
 
