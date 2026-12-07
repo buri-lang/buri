@@ -3615,8 +3615,8 @@ impl Jit<'_> {
 
     /// `abs` and `signum`.
     ///
-    /// `abs` of a signed minimum overflows, and overflow is undefined
-    /// (SPEC 6.2), so there is nothing to check. A float's is the sign bit
+    /// `abs` of a signed minimum aborts in `un/neg`'s overflow check
+    /// (SPEC 6.2). A float's is the sign bit
     /// cleared, which is exact for every value including the infinities and
     /// leaves a NaN a NaN.
     fn abs_signum(&mut self, st: &mut Fn2, prim: Scalar, abs: bool, a: u32, dest: u32) {

@@ -276,7 +276,7 @@ Lambdas capture by value. The one exception is the effect capture rule in the
   only when nothing else pins them. No literal suffixes; a literal that doesn't
   fit its type is a compile error.
 - Integer `/` truncates toward zero and `%` takes the dividend's sign. Division
-  by zero aborts, and overflow is **undefined behaviour**, so use
+  by zero and overflow both abort, so use
   `checkedAdd`/`wrappingAdd`/`saturatingAdd` or `core/bits` when it matters.
 - Float `==` is an equivalence, so `NaN == NaN`; `<` and friends stay IEEE-754.
   `compare` is a total order: `-0.0` equals `0.0`, and every `NaN` is last.

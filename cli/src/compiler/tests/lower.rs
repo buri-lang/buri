@@ -319,7 +319,7 @@ fn arithmetic_lowers_to_one_block() {
         "; test:add [unit test]\n\
          fn test$add(i64, i64) -> i64 {\n\
          \x20 b0(v0: i64, v1: i64):\n\
-         \x20   v2 = add.I64 v0, v1\n\
+         \x20   v2 = addv.I64 v0, v1\n\
          \x20   return v2\n\
          }\n"
     );
