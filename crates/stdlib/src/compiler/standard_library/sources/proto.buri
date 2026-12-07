@@ -177,16 +177,9 @@ export fn writeStr<C: Allocator>(ctx: C, out: [U8], s: Str): [U8] {
 
 /// A 64-bit value as (high 32 bits, low 32 bits), both non-negative.
 fn halves(value: Int): (Int, Int) {
-    if (value < 0) {
-        let a = 0 - value;
-        let alo = a % TWO32;
-        let ahi = (a - alo) / TWO32;
-        let borrow = if (alo > 0) { 1 } else { 0 };
-        ((TWO32 - ahi - borrow) % TWO32, (TWO32 - alo) % TWO32)
-    } else {
-        let lo = value % TWO32;
-        ((value - lo) / TWO32, lo)
-    }
+    let lo = (value % TWO32 + TWO32) % TWO32;
+    let hi = value / TWO32 - if (value % TWO32 < 0) { 1 } else { 0 };
+    ((hi + TWO32) % TWO32, lo)
 }
 
 // -----------------------------------------------------------------------------
