@@ -16,97 +16,192 @@ use std::cell::Cell;
 use crate::diagnostics::{Diagnostic, FileId, Span};
 use crate::parsing::flat::{Docs, Location};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Keyword {
-    As,
-    Const,
-    Context,
-    Ctx,
-    Derive,
-    Effect,
-    Else,
-    Enum,
-    Export,
-    False,
-    Fn,
-    For,
-    From,
-    If,
-    Impl,
-    Import,
-    Let,
-    Match,
-    SelfValue,
-    SelfType,
-    Struct,
-    Test,
-    Trait,
-    True,
-    Type,
+/// The keyword and punctuator tables, written once and expanded in both
+/// directions.
+///
+/// A token's kind has to become a `Keyword` or a `Punctuation` again — the
+/// formatter's tables and every "expected `,`" message are written against
+/// those — so the mapping is needed forwards and backwards. Written as two
+/// hand-kept matches they could disagree, and a disagreement is a keyword that
+/// lexes as another keyword: not a compile error, not obviously a bug in a
+/// diff. One list generating both makes that unrepresentable, and the forward
+/// arm is exhaustive over the source enum, so a new keyword or punctuator is a
+/// build error here rather than a token nothing produces.
+macro_rules! token_tables {
+    (
+        keyword: $($k:ident $ktext:literal $kt:ident),* $(,)?;
+        punctuation: $($p:ident $ptext:literal),* $(,)?;
+        reserved: $($r:literal),* $(,)?
+    ) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Keyword { $($k),* }
+
+        impl Keyword {
+            /// Every keyword, so a test can hold the hand-written grammar and
+            /// the lexer to the same list.
+            pub const ALL: &'static [Keyword] = &[$(Keyword::$k),*];
+
+            pub fn text(self) -> &'static str {
+                match self { $(Keyword::$k => $ktext),* }
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Punctuation { $($p),* }
+
+        impl Punctuation {
+            pub fn text(self) -> &'static str {
+                match self { $(Punctuation::$p => $ptext),* }
+            }
+        }
+
+        /// What a token is, with the keyword and the punctuator folded into the byte.
+        ///
+        /// The parser asks "is this a `,`" several times per token, and against a
+        /// tagged union each question was a load of the discriminant followed by a
+        /// load of the payload beside it. Here it is one byte against a constant, and
+        /// the kind column is a dense `u8` stream the parser walks in order — which is
+        /// the whole reason the token buffer is columns rather than records.
+        ///
+        /// `Keyword` and `Punctuation` survive as public enums, and
+        /// [`TokenKind::as_keyword`] and [`TokenKind::as_punctuation`] hand one back,
+        /// so the formatter's tables and every diagnostic that spells a token are
+        /// untouched.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u8)]
+        pub enum TokenKind {
+            Ident,
+            Int,
+            Float,
+            Str,
+            Char,
+            TemplateHead,
+            TemplateSpan,
+            TemplateTail,
+            Eof,
+            $($kt,)*
+            $($p,)*
+        }
+
+        impl TokenKind {
+            /// The kind a keyword lexes to.
+            pub fn of_keyword(k: Keyword) -> TokenKind {
+                match k { $(Keyword::$k => TokenKind::$kt),* }
+            }
+
+            /// The kind a punctuator lexes to.
+            pub fn of_punctuation(p: Punctuation) -> TokenKind {
+                match p { $(Punctuation::$p => TokenKind::$p),* }
+            }
+
+            /// The keyword this kind is, if it is one.
+            pub fn as_keyword(self) -> Option<Keyword> {
+                Some(match self { $(TokenKind::$kt => Keyword::$k,)* _ => return None })
+            }
+
+            /// The punctuator this kind is, if it is one.
+            pub fn as_punctuation(self) -> Option<Punctuation> {
+                Some(match self { $(TokenKind::$p => Punctuation::$p,)* _ => return None })
+            }
+        }
+
+        /// The words [`Word::of`] knows, written once.
+        ///
+        /// "unreachable" is the one reserved word longer than the eight bytes a key
+        /// holds, so it is not in the table and [`Word::of`] asks for it by name.
+        const WORDS: &[(&[u8], Word)] = &[
+            (b"_", Word::Kind(TokenKind::Underscore)),
+            $(($ktext.as_bytes(), Word::Kind(TokenKind::$kt)),)*
+            $(($r.as_bytes(), Word::Reserved),)*
+        ];
+    };
 }
 
-impl Keyword {
-    /// Every keyword, so a test can hold the hand-written grammar and the
-    /// lexer to the same list. Adding a variant without adding it here is a
-    /// compile error, because `text` matches exhaustively and this is checked
-    /// against it.
-    pub const ALL: &'static [Keyword] = &[
-        Keyword::As,
-        Keyword::Const,
-        Keyword::Context,
-        Keyword::Ctx,
-        Keyword::Derive,
-        Keyword::Effect,
-        Keyword::Else,
-        Keyword::Enum,
-        Keyword::Export,
-        Keyword::False,
-        Keyword::Fn,
-        Keyword::For,
-        Keyword::From,
-        Keyword::If,
-        Keyword::Impl,
-        Keyword::Import,
-        Keyword::Let,
-        Keyword::Match,
-        Keyword::SelfValue,
-        Keyword::SelfType,
-        Keyword::Struct,
-        Keyword::Test,
-        Keyword::Trait,
-        Keyword::True,
-        Keyword::Type,
-    ];
-
-    pub fn text(self) -> &'static str {
-        match self {
-            Keyword::As => "as",
-            Keyword::Const => "const",
-            Keyword::Context => "context",
-            Keyword::Ctx => "ctx",
-            Keyword::Derive => "derive",
-            Keyword::Effect => "effect",
-            Keyword::Else => "else",
-            Keyword::Enum => "enum",
-            Keyword::Export => "export",
-            Keyword::False => "false",
-            Keyword::Fn => "fn",
-            Keyword::For => "for",
-            Keyword::From => "from",
-            Keyword::If => "if",
-            Keyword::Impl => "impl",
-            Keyword::Import => "import",
-            Keyword::Let => "let",
-            Keyword::Match => "match",
-            Keyword::SelfValue => "self",
-            Keyword::SelfType => "Self",
-            Keyword::Struct => "struct",
-            Keyword::Test => "test",
-            Keyword::Trait => "trait",
-            Keyword::True => "true",
-            Keyword::Type => "type",
-        }
-    }
+token_tables! {
+    keyword:
+    As "as" KeywordAs,
+    Const "const" KeywordConst,
+    Context "context" KeywordContext,
+    Ctx "ctx" KeywordCtx,
+    Derive "derive" KeywordDerive,
+    Effect "effect" KeywordEffect,
+    Else "else" KeywordElse,
+    Enum "enum" KeywordEnum,
+    Export "export" KeywordExport,
+    False "false" KeywordFalse,
+    Fn "fn" KeywordFn,
+    For "for" KeywordFor,
+    From "from" KeywordFrom,
+    If "if" KeywordIf,
+    Impl "impl" KeywordImpl,
+    Import "import" KeywordImport,
+    Let "let" KeywordLet,
+    Match "match" KeywordMatch,
+    SelfValue "self" KeywordSelfValue,
+    SelfType "Self" KeywordSelfType,
+    Struct "struct" KeywordStruct,
+    Test "test" KeywordTest,
+    Trait "trait" KeywordTrait,
+    True "true" KeywordTrue,
+    Type "type" KeywordType;
+    punctuation:
+    LBrace "{",
+    RBrace "}",
+    LParen "(",
+    RParen ")",
+    LBracket "[",
+    RBracket "]",
+    Comma ",",
+    Semi ";",
+    Colon ":",
+    ColonColon "::",
+    Dot ".",
+    DotDot "..",
+    At "@",
+    Underscore "_",
+    Eq "=",
+    FatArrow "=>",
+    EqEq "==",
+    BangEq "!=",
+    Lt "<",
+    LtEq "<=",
+    Gt ">",
+    GtEq ">=",
+    Plus "+",
+    Minus "-",
+    Star "*",
+    Slash "/",
+    Percent "%",
+    AndAnd "&&",
+    OrOr "||",
+    Bang "!",
+    QuestionQuestion "??",
+    And "&",
+    Or "|",
+    Caret "^",
+    Tilde "~",
+    Question "?";
+    reserved:
+    "async",
+    "await",
+    "break",
+    "continue",
+    "do",
+    "in",
+    "is",
+    "loop",
+    "module",
+    "mut",
+    "opaque",
+    "panic",
+    "pub",
+    "return",
+    "use",
+    "when",
+    "where",
+    "while",
+    "with",
+    "yield"
 }
 
 /// What an identifier-shaped word is, when it is not an identifier: a token
@@ -118,59 +213,6 @@ enum Word {
     Kind(TokenKind),
     Reserved,
 }
-
-/// The words [`Word::of`] knows, written once.
-///
-/// "unreachable" is the one reserved word longer than the eight bytes a key
-/// holds, so it is not in the table and [`Word::of`] asks for it by name.
-const WORDS: &[(&[u8], Word)] = &[
-    (b"_", Word::Kind(TokenKind::Underscore)),
-    (b"as", Word::Kind(TokenKind::KeywordAs)),
-    (b"const", Word::Kind(TokenKind::KeywordConst)),
-    (b"context", Word::Kind(TokenKind::KeywordContext)),
-    (b"ctx", Word::Kind(TokenKind::KeywordCtx)),
-    (b"derive", Word::Kind(TokenKind::KeywordDerive)),
-    (b"effect", Word::Kind(TokenKind::KeywordEffect)),
-    (b"else", Word::Kind(TokenKind::KeywordElse)),
-    (b"enum", Word::Kind(TokenKind::KeywordEnum)),
-    (b"export", Word::Kind(TokenKind::KeywordExport)),
-    (b"false", Word::Kind(TokenKind::KeywordFalse)),
-    (b"fn", Word::Kind(TokenKind::KeywordFn)),
-    (b"for", Word::Kind(TokenKind::KeywordFor)),
-    (b"from", Word::Kind(TokenKind::KeywordFrom)),
-    (b"if", Word::Kind(TokenKind::KeywordIf)),
-    (b"impl", Word::Kind(TokenKind::KeywordImpl)),
-    (b"import", Word::Kind(TokenKind::KeywordImport)),
-    (b"let", Word::Kind(TokenKind::KeywordLet)),
-    (b"match", Word::Kind(TokenKind::KeywordMatch)),
-    (b"self", Word::Kind(TokenKind::KeywordSelfValue)),
-    (b"Self", Word::Kind(TokenKind::KeywordSelfType)),
-    (b"struct", Word::Kind(TokenKind::KeywordStruct)),
-    (b"test", Word::Kind(TokenKind::KeywordTest)),
-    (b"trait", Word::Kind(TokenKind::KeywordTrait)),
-    (b"true", Word::Kind(TokenKind::KeywordTrue)),
-    (b"type", Word::Kind(TokenKind::KeywordType)),
-    (b"async", Word::Reserved),
-    (b"await", Word::Reserved),
-    (b"break", Word::Reserved),
-    (b"continue", Word::Reserved),
-    (b"do", Word::Reserved),
-    (b"in", Word::Reserved),
-    (b"is", Word::Reserved),
-    (b"loop", Word::Reserved),
-    (b"module", Word::Reserved),
-    (b"mut", Word::Reserved),
-    (b"opaque", Word::Reserved),
-    (b"panic", Word::Reserved),
-    (b"pub", Word::Reserved),
-    (b"return", Word::Reserved),
-    (b"use", Word::Reserved),
-    (b"when", Word::Reserved),
-    (b"where", Word::Reserved),
-    (b"while", Word::Reserved),
-    (b"with", Word::Reserved),
-    (b"yield", Word::Reserved),
-];
 
 /// A word of at most eight bytes as one integer: its bytes little-endian,
 /// zero above the last. An identifier byte is never zero, so two words have
@@ -246,281 +288,6 @@ impl Word {
             _ => None,
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Punctuation {
-    LBrace,
-    RBrace,
-    LParen,
-    RParen,
-    LBracket,
-    RBracket,
-    Comma,
-    Semi,
-    Colon,
-    ColonColon,
-    Dot,
-    DotDot,
-    At,
-    Underscore,
-    Eq,
-    FatArrow,
-    EqEq,
-    BangEq,
-    Lt,
-    LtEq,
-    Gt,
-    GtEq,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    AndAnd,
-    OrOr,
-    Bang,
-    QuestionQuestion,
-    And,
-    Or,
-    Caret,
-    Tilde,
-    Question,
-}
-
-impl Punctuation {
-    pub fn text(self) -> &'static str {
-        match self {
-            Punctuation::LBrace => "{",
-            Punctuation::RBrace => "}",
-            Punctuation::LParen => "(",
-            Punctuation::RParen => ")",
-            Punctuation::LBracket => "[",
-            Punctuation::RBracket => "]",
-            Punctuation::Comma => ",",
-            Punctuation::Semi => ";",
-            Punctuation::Colon => ":",
-            Punctuation::ColonColon => "::",
-            Punctuation::Dot => ".",
-            Punctuation::DotDot => "..",
-            Punctuation::At => "@",
-            Punctuation::Underscore => "_",
-            Punctuation::Eq => "=",
-            Punctuation::FatArrow => "=>",
-            Punctuation::EqEq => "==",
-            Punctuation::BangEq => "!=",
-            Punctuation::Lt => "<",
-            Punctuation::LtEq => "<=",
-            Punctuation::Gt => ">",
-            Punctuation::GtEq => ">=",
-            Punctuation::Plus => "+",
-            Punctuation::Minus => "-",
-            Punctuation::Star => "*",
-            Punctuation::Slash => "/",
-            Punctuation::Percent => "%",
-            Punctuation::AndAnd => "&&",
-            Punctuation::OrOr => "||",
-            Punctuation::Bang => "!",
-            Punctuation::QuestionQuestion => "??",
-            Punctuation::And => "&",
-            Punctuation::Or => "|",
-            Punctuation::Caret => "^",
-            Punctuation::Tilde => "~",
-            Punctuation::Question => "?",
-        }
-    }
-}
-
-/// What a token is, with the keyword and the punctuator folded into the byte.
-///
-/// The parser asks "is this a `,`" several times per token, and against a
-/// tagged union each question was a load of the discriminant followed by a
-/// load of the payload beside it. Here it is one byte against a constant, and
-/// the kind column is a dense `u8` stream the parser walks in order — which is
-/// the whole reason the token buffer is columns rather than records.
-///
-/// `Keyword` and `Punctuation` survive as public enums, and
-/// [`TokenKind::as_keyword`] and [`TokenKind::as_punctuation`] hand one back,
-/// so the formatter's tables and every diagnostic that spells a token are
-/// untouched.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum TokenKind {
-    Ident,
-    Int,
-    Float,
-    Str,
-    Char,
-    TemplateHead,
-    TemplateSpan,
-    TemplateTail,
-    Eof,
-    // `Keyword`, in its own order.
-    KeywordAs,
-    KeywordConst,
-    KeywordContext,
-    KeywordCtx,
-    KeywordDerive,
-    KeywordEffect,
-    KeywordElse,
-    KeywordEnum,
-    KeywordExport,
-    KeywordFalse,
-    KeywordFn,
-    KeywordFor,
-    KeywordFrom,
-    KeywordIf,
-    KeywordImpl,
-    KeywordImport,
-    KeywordLet,
-    KeywordMatch,
-    KeywordSelfValue,
-    KeywordSelfType,
-    KeywordStruct,
-    KeywordTest,
-    KeywordTrait,
-    KeywordTrue,
-    KeywordType,
-    // `Punctuation`, in its own order.
-    LBrace,
-    RBrace,
-    LParen,
-    RParen,
-    LBracket,
-    RBracket,
-    Comma,
-    Semi,
-    Colon,
-    ColonColon,
-    Dot,
-    DotDot,
-    At,
-    Underscore,
-    Eq,
-    FatArrow,
-    EqEq,
-    BangEq,
-    Lt,
-    LtEq,
-    Gt,
-    GtEq,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    AndAnd,
-    OrOr,
-    Bang,
-    QuestionQuestion,
-    And,
-    Or,
-    Caret,
-    Tilde,
-    Question,
-}
-
-/// The keyword and punctuator tables, written once and expanded in both
-/// directions.
-///
-/// A token's kind has to become a `Keyword` or a `Punctuation` again — the
-/// formatter's tables and every "expected `,`" message are written against
-/// those — so the mapping is needed forwards and backwards. Written as two
-/// hand-kept matches they could disagree, and a disagreement is a keyword that
-/// lexes as another keyword: not a compile error, not obviously a bug in a
-/// diff. One list generating both makes that unrepresentable, and the forward
-/// arm is exhaustive over the source enum, so a new keyword or punctuator is a
-/// build error here rather than a token nothing produces.
-macro_rules! kind_tables {
-    (keyword: $($k:ident => $kt:ident),* $(,)?; punctuation: $($p:ident => $pt:ident),* $(,)?) => {
-        impl TokenKind {
-            /// The kind a keyword lexes to.
-            pub fn of_keyword(k: Keyword) -> TokenKind {
-                match k { $(Keyword::$k => TokenKind::$kt),* }
-            }
-
-            /// The kind a punctuator lexes to.
-            pub fn of_punctuation(p: Punctuation) -> TokenKind {
-                match p { $(Punctuation::$p => TokenKind::$pt),* }
-            }
-
-            /// The keyword this kind is, if it is one.
-            pub fn as_keyword(self) -> Option<Keyword> {
-                Some(match self { $(TokenKind::$kt => Keyword::$k,)* _ => return None })
-            }
-
-            /// The punctuator this kind is, if it is one.
-            pub fn as_punctuation(self) -> Option<Punctuation> {
-                Some(match self { $(TokenKind::$pt => Punctuation::$p,)* _ => return None })
-            }
-        }
-    };
-}
-
-kind_tables! {
-    keyword:
-        As => KeywordAs,
-        Const => KeywordConst,
-        Context => KeywordContext,
-        Ctx => KeywordCtx,
-        Derive => KeywordDerive,
-        Effect => KeywordEffect,
-        Else => KeywordElse,
-        Enum => KeywordEnum,
-        Export => KeywordExport,
-        False => KeywordFalse,
-        Fn => KeywordFn,
-        For => KeywordFor,
-        From => KeywordFrom,
-        If => KeywordIf,
-        Impl => KeywordImpl,
-        Import => KeywordImport,
-        Let => KeywordLet,
-        Match => KeywordMatch,
-        SelfValue => KeywordSelfValue,
-        SelfType => KeywordSelfType,
-        Struct => KeywordStruct,
-        Test => KeywordTest,
-        Trait => KeywordTrait,
-        True => KeywordTrue,
-        Type => KeywordType;
-    punctuation:
-        LBrace => LBrace,
-        RBrace => RBrace,
-        LParen => LParen,
-        RParen => RParen,
-        LBracket => LBracket,
-        RBracket => RBracket,
-        Comma => Comma,
-        Semi => Semi,
-        Colon => Colon,
-        ColonColon => ColonColon,
-        Dot => Dot,
-        DotDot => DotDot,
-        At => At,
-        Underscore => Underscore,
-        Eq => Eq,
-        FatArrow => FatArrow,
-        EqEq => EqEq,
-        BangEq => BangEq,
-        Lt => Lt,
-        LtEq => LtEq,
-        Gt => Gt,
-        GtEq => GtEq,
-        Plus => Plus,
-        Minus => Minus,
-        Star => Star,
-        Slash => Slash,
-        Percent => Percent,
-        AndAnd => AndAnd,
-        OrOr => OrOr,
-        Bang => Bang,
-        QuestionQuestion => QuestionQuestion,
-        And => And,
-        Or => Or,
-        Caret => Caret,
-        Tilde => Tilde,
-        Question => Question,
 }
 
 /// One token, decoded.
