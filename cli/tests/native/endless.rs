@@ -215,13 +215,15 @@ fn runs_forever(row: &str, source: &str) {
     }
 }
 
-/// A tail call to itself is a loop (SPEC 8.3), and this one has no exit.
+/// A tail call to itself is a loop (SPEC 8.3), and this one has no exit. The
+/// step wraps, because a checked `n + 1` would end it with an overflow abort,
+/// and LLVM may take that exit at once.
 #[test]
 fn a_tail_recursion_with_no_end_and_no_effects_runs_forever() {
     rows_or_skip!();
     runs_forever(
         "endless tail recursion",
-        &printing("fn spin(n: Int): Int { spin(n + 1) }", "spin(1)"),
+        &printing("fn spin(n: Int): Int { spin(n.wrappingAdd(1)) }", "spin(1)"),
     );
 }
 

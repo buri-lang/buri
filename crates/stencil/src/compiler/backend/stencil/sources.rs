@@ -316,8 +316,12 @@ NORET void buri_rt_abort(const char *, uint64_t);
 // An integer overflow traps rather than calls `buri_rt_abort_overflow`: a call
 // is one more hole to patch in every checked stencil. The runtime's trap
 // handler (`cli/runtime/overflow.rs`) knows the instruction and aborts.
-#if defined(__aarch64__)
+#if defined(__aarch64__) && __has_builtin(__builtin_arm_trap)
 #define OVERFLOW() __builtin_arm_trap(0x4f56)
+#elif defined(__aarch64__)
+// Older clangs, such as the coverage build's, lack the builtin.
+#define OVERFLOW() \
+  do { __asm__ volatile("brk #0x4f56"); __builtin_unreachable(); } while (0)
 #else
 #define OVERFLOW() \
   do { __asm__ volatile("ud2; .byte 0x4f, 0x56"); __builtin_unreachable(); } while (0)
