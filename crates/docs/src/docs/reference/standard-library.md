@@ -66,11 +66,10 @@ the power as well as the four operators, at every integer width.
 and `roundEven` — banker's rounding, the tie to the even neighbour, which is
 what a column of money wants — plus `isCloseAbsolute`, `isCloseRelative`, and
 the constants `EPSILON`, `MIN_POSITIVE` and `TAU`. Each of those is `+ - * /`,
-`squareRoot` and the comparisons, so each answers the same bits on every backend. The
-six hyperbolics, their inverses, `lnOnePlus`, `expMinusOne` and `logBase` are
-built on `exp` and `ln`, which call the platform's libm, so their last digit can
-differ between macOS and Linux (`cli/runtime/math.rs` says by how much).
-`power` answers the same bits everywhere.
+`squareRoot` and the comparisons, so each answers the same bits on every backend.
+So do the transcendentals: `sin`, `exp`, `power` and the rest are fdlibm's
+arithmetic, not the platform's libm, so `math.exp(1.0)` is `2.7182818284590455`
+on macOS, Linux and in JavaScript alike.
 
 `core/bits` covers the unsigned widths as well as `Int`: `rotateLeftU8` and
 `rotateRightU8`, the same pair at 32 and 64 bits, `byteSwapU32` and

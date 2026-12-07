@@ -1723,29 +1723,28 @@ function $character_toDigit(c, radix) {
 // --- core/math --------------------------------------------------------------------
 
 const $math_squareRoot = Math.sqrt;
-const $math_cubeRoot = Math.cbrt;
 // fdlibm's `e_pow.c`, not `Math.pow`: engines differ in `Math.pow`'s last
 // bit (node 20 and node 24 disagree at `pow(2, 1.5)`), and this is IEEE
 // arithmetic and bit operations only, so it answers the same on every engine
 // and the same as the native runtime's port (`math.rs`). The first line is
 // ECMA-262's two `NaN` cases where fdlibm answers one.
-function $powHi(x) {
+function $f64Hi(x) {
   $hashF64[0] = x;
   return $hashWords[$hashHi] | 0;
 }
-function $powLo(x) {
+function $f64Lo(x) {
   $hashF64[0] = x;
   return $hashWords[$hashLo];
 }
-function $powWords(hi, lo) {
+function $f64Words(hi, lo) {
   $hashWords[$hashHi] = hi;
   $hashWords[$hashLo] = lo;
   return $hashF64[0];
 }
-const $powDropLo = (x) => $powWords($powHi(x), 0);
+const $f64DropLo = (x) => $f64Words($f64Hi(x), 0);
 
 // `x * 2^n`, as musl's `scalbn`.
-function $powScale(x, n) {
+function $f64Scale(x, n) {
   if (n > 1023) {
     x *= 8.98846567431158e307;
     n -= 1023;
@@ -1761,12 +1760,12 @@ function $powScale(x, n) {
       n = Math.max(n + 969, -1022);
     }
   }
-  return x * $powWords((0x3ff + n) << 20, 0);
+  return x * $f64Words((0x3ff + n) << 20, 0);
 }
 
 function $math_power(x, y) {
   if (y !== y || (Math.abs(x) === 1 && Math.abs(y) === Infinity)) return NaN;
-  const hx = $powHi(x), lx = $powLo(x), hy = $powHi(y), ly = $powLo(y);
+  const hx = $f64Hi(x), lx = $f64Lo(x), hy = $f64Hi(y), ly = $f64Lo(y);
   let ix = hx & 0x7fffffff;
   const iy = hy & 0x7fffffff;
   if ((iy | ly) === 0) return 1;
@@ -1821,14 +1820,14 @@ function $math_power(x, y) {
     const w = t * t * (0.5 - t * (3.3333333333333331e-1 - t * 0.25));
     const u = 1.44269502162933349609 * t;
     const v = t * 1.92596299112661746887e-8 - w * 1.442695040888963387;
-    t1 = $powDropLo(u + v);
+    t1 = $f64DropLo(u + v);
     t2 = v - (t1 - u);
   } else {
     n = 0;
     if (ix < 0x00100000) {
       ax *= 9007199254740992;
       n -= 53;
-      ix = $powHi(ax);
+      ix = $f64Hi(ax);
     }
     n += (ix >> 20) - 0x3ff;
     const j = ix & 0x000fffff;
@@ -1839,15 +1838,15 @@ function $math_power(x, y) {
       n += 1;
       ix -= 0x00100000;
     }
-    ax = $powWords(ix, $powLo(ax));
+    ax = $f64Words(ix, $f64Lo(ax));
     const bp = k === 0 ? 1 : 1.5;
     const dpH = k === 0 ? 0 : 5.84962487220764160156e-1;
     const dpL = k === 0 ? 0 : 1.35003920212974897128e-8;
     let u = ax - bp;
     let v = 1 / (ax + bp);
     const ss = u * v;
-    const sH = $powDropLo(ss);
-    let tH = $powWords(((ix >> 1) | 0x20000000) + 0x00080000 + (k << 18), 0);
+    const sH = $f64DropLo(ss);
+    let tH = $f64Words(((ix >> 1) | 0x20000000) + 0x00080000 + (k << 18), 0);
     let tL = ax - (tH - bp);
     const sL = v * (u - sH * tH - sH * tL);
     let s2 = ss * ss;
@@ -1856,24 +1855,24 @@ function $math_power(x, y) {
       s2 * (2.30660745775561754067e-1 + s2 * 2.06975017800338417784e-1)))));
     r += sL * (sH + ss);
     s2 = sH * sH;
-    tH = $powDropLo(3 + s2 + r);
+    tH = $f64DropLo(3 + s2 + r);
     tL = r - (tH - 3 - s2);
     u = sH * tH;
     v = sL * tH + tL * ss;
-    const pH = $powDropLo(u + v);
+    const pH = $f64DropLo(u + v);
     const pL = v - (pH - u);
     const zH = 9.61796700954437255859e-1 * pH;
     const zL = -7.02846165095275826516e-9 * pH + pL * 9.61796693925975554329e-1 + dpL;
-    t1 = $powDropLo(zH + zL + dpH + n);
+    t1 = $f64DropLo(zH + zL + dpH + n);
     t2 = zL - (t1 - n - dpH - zH);
   }
   // y * log2(x) as pH + pL, then 2 to that.
-  const y1 = $powDropLo(y);
+  const y1 = $f64DropLo(y);
   const pL = (y - y1) * t1 + y * t2;
   let pH = y1 * t1;
   let z = pL + pH;
-  let j = $powHi(z);
-  let i = $powLo(z);
+  let j = $f64Hi(z);
+  let i = $f64Lo(z);
   if (j >= 0x40900000) {
     if (((j - 0x40900000) | i) !== 0) return s * Infinity;
     if (pL + 8.0085662595372944372e-17 > z - pH) return s * Infinity;
@@ -1887,12 +1886,12 @@ function $math_power(x, y) {
   if (i > 0x3fe00000) {
     n = j + (0x00100000 >> (k + 1));
     k = ((n & 0x7fffffff) >> 20) - 0x3ff;
-    const t = $powWords(n & ~(0x000fffff >> k), 0);
+    const t = $f64Words(n & ~(0x000fffff >> k), 0);
     n = ((n & 0x000fffff) | 0x00100000) >> (20 - k);
     if (j < 0) n = -n;
     pH -= t;
   }
-  let t = $powDropLo(pL + pH);
+  let t = $f64DropLo(pL + pH);
   const u = t * 6.93147182464599609375e-1;
   const v = (pL - (t - pH)) * 6.93147180559945286227e-1 + t * -1.90465429995776804525e-9;
   z = u + v;
@@ -1903,21 +1902,594 @@ function $math_power(x, y) {
     t * 4.13813679705723846039e-8))));
   const r = (z * t1) / (t1 - 2) - (w + z * w);
   z = 1 - (r - z);
-  j = $powHi(z) + (n << 20);
-  z = j >> 20 <= 0 ? $powScale(z, n) : $powWords(j, $powLo(z));
+  j = $f64Hi(z) + (n << 20);
+  z = j >> 20 <= 0 ? $f64Scale(z, n) : $f64Words(j, $f64Lo(z));
   return s * z;
 }
-const $math_exp = Math.exp;
-const $math_ln = Math.log;
-const $math_log10 = Math.log10;
-const $math_log2 = Math.log2;
-const $math_sin = Math.sin;
-const $math_cos = Math.cos;
-const $math_tan = Math.tan;
-const $math_asin = Math.asin;
-const $math_acos = Math.acos;
-const $math_atan = Math.atan;
-const $math_atan2 = Math.atan2;
+
+// The other twelve transcendentals are FreeBSD msun's too, for the same
+// reason as `$math_power`, and take the same steps as their twins in
+// `math.rs`.
+//
+// Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+// Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved.
+
+function $math_cubeRoot(x) {
+  let hx = $f64Hi(x);
+  const sign = hx & 0x80000000;
+  hx ^= sign;
+  if (hx >= 0x7ff00000) return x + x;
+  let t;
+  if (hx < 0x00100000) {
+    if ((hx | $f64Lo(x)) === 0) return x;
+    t = x * 18014398509481984;
+    t = $f64Words(sign | ((($f64Hi(t) & 0x7fffffff) / 3 | 0) + 696219795), 0);
+  } else {
+    t = $f64Words(sign | ((hx / 3 | 0) + 715094163), 0);
+  }
+  // 23 bits from a polynomial in t^3 / x, rounded away from zero to 23 bits.
+  let r = (t * t) * (t / x);
+  t *= (1.87595182427177009643 + r * (-1.88497979543377169875 + r * 1.621429720105354466140)) +
+    ((r * r) * r) * (-0.758397934778766047437 + r * 0.145996192886612446982);
+  const lo = $f64Lo(t) + 0x80000000;
+  t = $f64Words($f64Hi(t) + (lo > 0xffffffff ? 1 : 0), lo & 0xc0000000);
+  // One Newton step to 53 bits.
+  const s = t * t;
+  r = x / s;
+  const w = t + t;
+  r = (r - t) / (w + r);
+  return t + t * r;
+}
+
+function $math_exp(x) {
+  const hx = $f64Hi(x) & 0x7fffffff;
+  const negative = $f64Hi(x) < 0;
+  if (hx >= 0x4086232b) {
+    if (x !== x) return x;
+    if (x > 709.782712893383973096) return x * 8.98846567431158e307;
+    if (x < -745.13321910194110842) return 0;
+  }
+  let k, hi, lo;
+  if (hx > 0x3fd62e42) {
+    if (hx >= 0x3ff0a2b2) k = (1.44269504088896338700 * x + (negative ? -0.5 : 0.5)) | 0;
+    else k = negative ? -1 : 1;
+    hi = x - k * 6.93147180369123816490e-01;
+    lo = k * 1.90821492927058770002e-10;
+  } else if (hx > 0x3e300000) {
+    k = 0;
+    hi = x;
+    lo = 0;
+  } else {
+    return 1 + x;
+  }
+  x = hi - lo;
+  const xx = x * x;
+  const c = x - xx * (1.66666666666666019037e-01 + xx * (-2.77777777770155933842e-03 +
+    xx * (6.61375632143793436117e-05 + xx * (-1.65339022054652515390e-06 +
+    xx * 4.13813679705723846039e-08))));
+  const y = 1 + (x * c / (2 - c) - lo + hi);
+  return k === 0 ? y : $f64Scale(y, k);
+}
+
+// What the three logarithms share: x as 2^k * (1 + f) with 1 + f in
+// [sqrt(2)/2, sqrt(2)], and log(1 + f) split as f - hfsq + s * (hfsq + r),
+// left in `$logParts` as [k, f, hfsq, s, r]. Answers the logarithm itself
+// for zero, a negative, an infinity, NaN and one, and otherwise undefined.
+const $logParts = new Float64Array(5);
+function $logReduce(x) {
+  let hx = $f64Hi(x);
+  let k = 0;
+  if (hx < 0x00100000) {
+    if (x === 0) return -Infinity;
+    if (hx < 0) return NaN;
+    k -= 54;
+    x *= 18014398509481984;
+    hx = $f64Hi(x);
+  } else if (hx >= 0x7ff00000) {
+    return x;
+  } else if (hx === 0x3ff00000 && $f64Lo(x) === 0) {
+    return 0;
+  }
+  hx += 0x3ff00000 - 0x3fe6a09e;
+  k += (hx >> 20) - 0x3ff;
+  hx = (hx & 0x000fffff) + 0x3fe6a09e;
+  const f = $f64Words(hx, $f64Lo(x)) - 1;
+  const hfsq = 0.5 * f * f;
+  const s = f / (2 + f);
+  const z = s * s;
+  const w = z * z;
+  const t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+  const t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 +
+    w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
+  $logParts[0] = k;
+  $logParts[1] = f;
+  $logParts[2] = hfsq;
+  $logParts[3] = s;
+  $logParts[4] = t2 + t1;
+  return undefined;
+}
+
+function $math_ln(x) {
+  const answer = $logReduce(x);
+  if (answer !== undefined) return answer;
+  const k = $logParts[0], f = $logParts[1], hfsq = $logParts[2], s = $logParts[3], r = $logParts[4];
+  return s * (hfsq + r) + k * 1.90821492927058770002e-10 - hfsq + f + k * 6.93147180369123816490e-01;
+}
+
+function $math_log10(x) {
+  const answer = $logReduce(x);
+  if (answer !== undefined) return answer;
+  const k = $logParts[0], f = $logParts[1], hfsq = $logParts[2], s = $logParts[3], r = $logParts[4];
+  const hi = $f64DropLo(f - hfsq);
+  const lo = f - hi - hfsq + s * (hfsq + r);
+  const valHi = hi * 4.34294481878168880939e-01;
+  const y = k * 3.01029995663611771306e-01;
+  let valLo = k * 3.69423907715893078616e-13 + (lo + hi) * 2.50829467116452752298e-11 +
+    lo * 4.34294481878168880939e-01;
+  const w = y + valHi;
+  valLo += (y - w) + valHi;
+  return valLo + w;
+}
+
+function $math_log2(x) {
+  const answer = $logReduce(x);
+  if (answer !== undefined) return answer;
+  const k = $logParts[0], f = $logParts[1], hfsq = $logParts[2], s = $logParts[3], r = $logParts[4];
+  const hi = $f64DropLo(f - hfsq);
+  const lo = f - hi - hfsq + s * (hfsq + r);
+  const valHi = hi * 1.44269504072144627571e+00;
+  let valLo = (lo + hi) * 1.67517131648865118353e-10 + lo * 1.44269504072144627571e+00;
+  const w = k + valHi;
+  valLo += (k - w) + valHi;
+  return valLo + w;
+}
+
+// sin(x + y) for |x| <= pi/4, y the tail of x, which `tail` says is zero
+// when false.
+function $kernelSin(x, y, tail) {
+  const z = x * x;
+  const w = z * z;
+  const r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06) +
+    z * w * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10);
+  const v = z * x;
+  if (tail) return x - ((z * (0.5 * y - v * r) - y) - v * -1.66666666666666324348e-01);
+  return x + v * (-1.66666666666666324348e-01 + z * r);
+}
+
+function $kernelCos(x, y) {
+  const z = x * x;
+  const w = z * z;
+  const r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05)) +
+    w * w * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11));
+  const hz = 0.5 * z;
+  const v = 1 - hz;
+  return v + (((1 - v) - hz) + (z * r - x * y));
+}
+
+const $tanT = [
+  3.33333333333334091986e-01, 1.33333333333201242699e-01, 5.39682539762260521377e-02,
+  2.18694882948595424599e-02, 8.86323982359930005737e-03, 3.59207910759131235356e-03,
+  1.45620945432529025516e-03, 5.88041240820264096874e-04, 2.46463134818469906812e-04,
+  7.81794442939557092300e-05, 7.14072491382608190305e-05, -1.85586374855275456654e-05,
+  2.59073051863633712884e-05,
+];
+// tan(x + y) for |x| <= pi/4, or -1/tan when `odd`.
+function $kernelTan(x, y, odd) {
+  const T = $tanT;
+  const negative = $f64Hi(x) < 0;
+  const big = ($f64Hi(x) & 0x7fffffff) >= 0x3fe59428;
+  if (big) {
+    if (negative) {
+      x = -x;
+      y = -y;
+    }
+    x = (7.85398163397448278999e-01 - x) + (3.06161699786838301793e-17 - y);
+    y = 0;
+  }
+  const z = x * x;
+  let w = z * z;
+  let r = T[1] + w * (T[3] + w * (T[5] + w * (T[7] + w * (T[9] + w * T[11]))));
+  let v = z * (T[2] + w * (T[4] + w * (T[6] + w * (T[8] + w * (T[10] + w * T[12])))));
+  let s = z * x;
+  r = y + z * (s * (r + v) + y) + s * T[0];
+  w = x + r;
+  if (big) {
+    s = odd ? -1 : 1;
+    v = s - 2 * (x + (r - w * w / (w + s)));
+    return negative ? -v : v;
+  }
+  if (!odd) return w;
+  // -1/(x + r) to under a unit in the last place.
+  const w0 = $f64DropLo(w);
+  v = r - (w0 - x);
+  const a = -1 / w;
+  const a0 = $f64DropLo(a);
+  return a0 + a * (1 + a0 * w0 + a0 * v);
+}
+
+// x as n * pi/2 + (y0 + y1) with |y0 + y1| <= pi/4, for a finite x past
+// pi/4: answers n and leaves y0 and y1 in `$remPio2Y`.
+const $remPio2Y = new Float64Array(2);
+function $remPio2(x) {
+  const negative = $f64Hi(x) < 0;
+  const ix = $f64Hi(x) & 0x7fffffff;
+  if (ix <= 0x400f6a7a) {
+    if ((ix & 0xfffff) === 0x921fb) return $remPio2Medium(x, ix);
+    return $remPio2Near(x, ix <= 0x4002d97c ? 1 : 2, negative);
+  }
+  if (ix <= 0x401c463b) {
+    if (ix <= 0x4015fdbc) {
+      if (ix === 0x4012d97c) return $remPio2Medium(x, ix);
+      return $remPio2Near(x, 3, negative);
+    }
+    if (ix === 0x401921fb) return $remPio2Medium(x, ix);
+    return $remPio2Near(x, 4, negative);
+  }
+  if (ix < 0x413921fb) return $remPio2Medium(x, ix);
+  // The long reduction, on x's mantissa cut into three 24-bit pieces.
+  let z = $f64Words((ix & 0xfffff) | ((0x3ff + 23) << 20), $f64Lo(x));
+  const tx = [0, 0, 0];
+  for (let i = 0; i < 2; i++) {
+    tx[i] = z | 0;
+    z = (z - tx[i]) * 16777216;
+  }
+  tx[2] = z;
+  let nx = 3;
+  while (nx > 1 && tx[nx - 1] === 0) nx--;
+  const n = $remPio2Large(tx, nx, (ix >> 20) - (0x3ff + 23));
+  if (!negative) return n;
+  $remPio2Y[0] = -$remPio2Y[0];
+  $remPio2Y[1] = -$remPio2Y[1];
+  return -n;
+}
+
+// Below 9pi/4 and away from the multiples of pi/2 where it cancels, one
+// subtraction of n * pi/2 is enough.
+function $remPio2Near(x, n, negative) {
+  if (negative) {
+    const z = x + n * 1.57079632673412561417e+00;
+    const y0 = z + n * 6.07710050650619224932e-11;
+    $remPio2Y[0] = y0;
+    $remPio2Y[1] = (z - y0) + n * 6.07710050650619224932e-11;
+    return -n;
+  }
+  const z = x - n * 1.57079632673412561417e+00;
+  const y0 = z - n * 6.07710050650619224932e-11;
+  $remPio2Y[0] = y0;
+  $remPio2Y[1] = (z - y0) - n * 6.07710050650619224932e-11;
+  return n;
+}
+
+function $remPio2Medium(x, ix) {
+  const fn = x * 6.36619772367581382433e-01 + 6755399441055744 - 6755399441055744;
+  const n = fn | 0;
+  let r = x - fn * 1.57079632673412561417e+00;
+  let w = fn * 6.07710050650619224932e-11;
+  let y0 = r - w;
+  const ex = ix >> 20;
+  if (ex - (($f64Hi(y0) >> 20) & 0x7ff) > 16) {
+    let t = r;
+    w = fn * 6.07710050630396597660e-11;
+    r = t - w;
+    w = fn * 2.02226624879595063154e-21 - ((t - r) - w);
+    y0 = r - w;
+    if (ex - (($f64Hi(y0) >> 20) & 0x7ff) > 49) {
+      t = r;
+      w = fn * 2.02226624871116645580e-21;
+      r = t - w;
+      w = fn * 8.47842766036889956997e-32 - ((t - r) - w);
+      y0 = r - w;
+    }
+  }
+  $remPio2Y[0] = y0;
+  $remPio2Y[1] = (r - y0) - w;
+  return n;
+}
+
+// 1584 bits of 2/pi, in 24-bit pieces, and pi/2 in 24-bit pieces.
+const $twoOverPi = [
+  0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
+  0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+  0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C,
+  0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+  0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292,
+  0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3,
+  0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA,
+  0x73A8C9, 0x60E27B, 0xC08C6B,
+];
+const $piOverTwo = [
+  1.57079625129699707031e+00, 7.54978941586159635335e-08, 5.39030252995776476554e-15,
+  3.28200341580791294123e-22, 1.27065575308067607349e-29,
+];
+// fdlibm's `__kernel_rem_pio2` at double precision: x * 2^e0, given as its
+// first nx 24-bit pieces, reduced by pi/2 against `$twoOverPi`.
+function $remPio2Large(x, nx, e0) {
+  const jk = 4, jx = nx - 1;
+  const jv = Math.max(((e0 - 3) / 24) | 0, 0);
+  let q0 = e0 - 24 * (jv + 1);
+  const f = new Float64Array(20), q = new Float64Array(20), fq = new Float64Array(20);
+  const iq = new Int32Array(20);
+  for (let i = 0; i <= jx + jk; i++) {
+    const j = jv + i - jx;
+    f[i] = j < 0 ? 0 : $twoOverPi[j];
+  }
+  const product = (i) => {
+    let fw = 0;
+    for (let j = 0; j <= jx; j++) fw += x[j] * f[jx + i - j];
+    return fw;
+  };
+  for (let i = 0; i <= jk; i++) q[i] = product(i);
+  let jz = jk, z, n, ih;
+  for (;;) {
+    // q[0..=jz] into 24-bit pieces, most significant last.
+    z = q[jz];
+    for (let j = jz, i = 0; j >= 1; j--, i++) {
+      const fw = (5.9604644775390625e-8 * z) | 0;
+      iq[i] = (z - 16777216 * fw) | 0;
+      z = q[j - 1] + fw;
+    }
+    z = $f64Scale(z, q0);
+    z -= 8 * Math.floor(z * 0.125);
+    n = z | 0;
+    z -= n;
+    ih = 0;
+    if (q0 > 0) {
+      const i = iq[jz - 1] >> (24 - q0);
+      n += i;
+      iq[jz - 1] -= i << (24 - q0);
+      ih = iq[jz - 1] >> (23 - q0);
+    } else if (q0 === 0) {
+      ih = iq[jz - 1] >> 23;
+    } else if (z >= 0.5) {
+      ih = 2;
+    }
+    if (ih > 0) {
+      n += 1;
+      let carry = false;
+      for (let i = 0; i < jz; i++) {
+        if (carry) iq[i] = 0xffffff - iq[i];
+        else if (iq[i] !== 0) {
+          carry = true;
+          iq[i] = 0x1000000 - iq[i];
+        }
+      }
+      if (q0 === 1) iq[jz - 1] &= 0x7fffff;
+      else if (q0 === 2) iq[jz - 1] &= 0x3fffff;
+      if (ih === 2) {
+        z = 1 - z;
+        if (carry) z -= $f64Scale(1, q0);
+      }
+    }
+    // A zero fraction may be cancellation: take more terms of 2/pi.
+    if (z === 0) {
+      let j = 0;
+      for (let i = jk; i < jz; i++) j |= iq[i];
+      if (j === 0) {
+        let k = 1;
+        while (iq[jk - k] === 0) k++;
+        for (let i = jz + 1; i <= jz + k; i++) {
+          f[jx + i] = $twoOverPi[jv + i];
+          q[i] = product(i);
+        }
+        jz += k;
+        continue;
+      }
+    }
+    break;
+  }
+  if (z === 0) {
+    jz--;
+    q0 -= 24;
+    while (iq[jz] === 0) {
+      jz--;
+      q0 -= 24;
+    }
+  } else {
+    z = $f64Scale(z, -q0);
+    if (z >= 16777216) {
+      const fw = (5.9604644775390625e-8 * z) | 0;
+      iq[jz] = (z - 16777216 * fw) | 0;
+      jz++;
+      q0 += 24;
+      iq[jz] = fw;
+    } else {
+      iq[jz] = z | 0;
+    }
+  }
+  let fw = $f64Scale(1, q0);
+  for (let i = jz; i >= 0; i--) {
+    q[i] = fw * iq[i];
+    fw *= 5.9604644775390625e-8;
+  }
+  for (let i = jz; i >= 0; i--) {
+    let sum = 0;
+    for (let k = 0; k <= Math.min(jk, jz - i); k++) sum += $piOverTwo[k] * q[i + k];
+    fq[jz - i] = sum;
+  }
+  fw = 0;
+  for (let i = jz; i >= 0; i--) fw += fq[i];
+  $remPio2Y[0] = ih === 0 ? fw : -fw;
+  fw = fq[0] - fw;
+  for (let i = 1; i <= jz; i++) fw += fq[i];
+  $remPio2Y[1] = ih === 0 ? fw : -fw;
+  return n & 7;
+}
+
+function $math_sin(x) {
+  const ix = $f64Hi(x) & 0x7fffffff;
+  if (ix <= 0x3fe921fb) {
+    if (ix < 0x3e500000) return x;
+    return $kernelSin(x, 0, false);
+  }
+  if (ix >= 0x7ff00000) return NaN;
+  const n = $remPio2(x), y0 = $remPio2Y[0], y1 = $remPio2Y[1];
+  switch (n & 3) {
+    case 0: return $kernelSin(y0, y1, true);
+    case 1: return $kernelCos(y0, y1);
+    case 2: return -$kernelSin(y0, y1, true);
+    default: return -$kernelCos(y0, y1);
+  }
+}
+
+function $math_cos(x) {
+  const ix = $f64Hi(x) & 0x7fffffff;
+  if (ix <= 0x3fe921fb) {
+    if (ix < 0x3e46a09e) return 1;
+    return $kernelCos(x, 0);
+  }
+  if (ix >= 0x7ff00000) return NaN;
+  const n = $remPio2(x), y0 = $remPio2Y[0], y1 = $remPio2Y[1];
+  switch (n & 3) {
+    case 0: return $kernelCos(y0, y1);
+    case 1: return -$kernelSin(y0, y1, true);
+    case 2: return -$kernelCos(y0, y1);
+    default: return $kernelSin(y0, y1, true);
+  }
+}
+
+function $math_tan(x) {
+  const ix = $f64Hi(x) & 0x7fffffff;
+  if (ix <= 0x3fe921fb) {
+    if (ix < 0x3e400000) return x;
+    return $kernelTan(x, 0, false);
+  }
+  if (ix >= 0x7ff00000) return NaN;
+  const n = $remPio2(x);
+  return $kernelTan($remPio2Y[0], $remPio2Y[1], (n & 1) === 1);
+}
+
+// The rational approximation `asin` and `acos` share.
+function $asinRatio(z) {
+  const p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 +
+    z * (2.01212532134862925881e-01 + z * (-4.00555345006794114027e-02 +
+    z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))));
+  const q = 1 + z * (-2.40339491173441421878e+00 + z * (2.02094576023350569471e+00 +
+    z * (-6.88283971605453293030e-01 + z * 7.70381505559019352791e-02)));
+  return p / q;
+}
+
+function $math_asin(x) {
+  const pio2Hi = 1.57079632679489655800e+00, pio2Lo = 6.12323399573676603587e-17;
+  const ix = $f64Hi(x) & 0x7fffffff;
+  if (ix >= 0x3ff00000) {
+    if (ix === 0x3ff00000 && $f64Lo(x) === 0) return x * pio2Hi;
+    return NaN;
+  }
+  if (ix < 0x3fe00000) {
+    if (ix >= 0x00100000 && ix < 0x3e500000) return x;
+    return x + x * $asinRatio(x * x);
+  }
+  const z = (1 - Math.abs(x)) * 0.5;
+  const s = Math.sqrt(z);
+  const r = $asinRatio(z);
+  let y;
+  if (ix >= 0x3fef3333) {
+    y = pio2Hi - (2 * (s + s * r) - pio2Lo);
+  } else {
+    const f = $f64DropLo(s);
+    const c = (z - f * f) / (s + f);
+    y = 0.5 * pio2Hi - (2 * s * r - (pio2Lo - 2 * c) - (0.5 * pio2Hi - 2 * f));
+  }
+  return $f64Hi(x) < 0 ? -y : y;
+}
+
+function $math_acos(x) {
+  const pio2Hi = 1.57079632679489655800e+00, pio2Lo = 6.12323399573676603587e-17;
+  const ix = $f64Hi(x) & 0x7fffffff;
+  const negative = $f64Hi(x) < 0;
+  if (ix >= 0x3ff00000) {
+    if (ix === 0x3ff00000 && $f64Lo(x) === 0) return negative ? 2 * pio2Hi : 0;
+    return NaN;
+  }
+  if (ix < 0x3fe00000) {
+    if (ix <= 0x3c600000) return pio2Hi;
+    return pio2Hi - (x - (pio2Lo - x * $asinRatio(x * x)));
+  }
+  if (negative) {
+    const z = (1 + x) * 0.5;
+    const s = Math.sqrt(z);
+    const w = $asinRatio(z) * s - pio2Lo;
+    return 2 * (pio2Hi - (s + w));
+  }
+  const z = (1 - x) * 0.5;
+  const s = Math.sqrt(z);
+  const df = $f64DropLo(s);
+  const c = (z - df * df) / (s + df);
+  const w = $asinRatio(z) * s + c;
+  return 2 * (df + w);
+}
+
+const $atanHi = [
+  4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01,
+  1.57079632679489655800e+00,
+];
+const $atanLo = [
+  2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17,
+  6.12323399573676603587e-17,
+];
+const $atanT = [
+  3.33333333333329318027e-01, -1.99999999998764832476e-01, 1.42857142725034663711e-01,
+  -1.11111104054623557880e-01, 9.09088713343650656196e-02, -7.69187620504482999495e-02,
+  6.66107313738753120669e-02, -5.83357013379057348645e-02, 4.97687799461593236017e-02,
+  -3.65315727442169155270e-02, 1.62858201153657823623e-02,
+];
+function $math_atan(x) {
+  const T = $atanT;
+  const negative = $f64Hi(x) < 0;
+  const ix = $f64Hi(x) & 0x7fffffff;
+  if (ix >= 0x44100000) {
+    if (x !== x) return x;
+    return negative ? -$atanHi[3] : $atanHi[3];
+  }
+  let id = -1;
+  if (ix < 0x3fdc0000) {
+    if (ix < 0x3e400000) return x;
+  } else {
+    x = Math.abs(x);
+    if (ix < 0x3fe60000) {
+      id = 0;
+      x = (2 * x - 1) / (2 + x);
+    } else if (ix < 0x3ff30000) {
+      id = 1;
+      x = (x - 1) / (x + 1);
+    } else if (ix < 0x40038000) {
+      id = 2;
+      x = (x - 1.5) / (1 + 1.5 * x);
+    } else {
+      id = 3;
+      x = -1 / x;
+    }
+  }
+  const z = x * x;
+  const w = z * z;
+  const s1 = z * (T[0] + w * (T[2] + w * (T[4] + w * (T[6] + w * (T[8] + w * T[10])))));
+  const s2 = w * (T[1] + w * (T[3] + w * (T[5] + w * (T[7] + w * T[9]))));
+  if (id < 0) return x - x * (s1 + s2);
+  const r = $atanHi[id] - (x * (s1 + s2) - $atanLo[id] - x);
+  return negative ? -r : r;
+}
+
+function $math_atan2(y, x) {
+  const pi = 3.1415926535897931160E+00;
+  if (x !== x || y !== y) return NaN;
+  if (x === 1) return $math_atan(y);
+  const ix = $f64Hi(x) & 0x7fffffff, iy = $f64Hi(y) & 0x7fffffff;
+  const xNegative = $f64Hi(x) < 0, yNegative = $f64Hi(y) < 0;
+  if (y === 0) return xNegative ? (yNegative ? -pi : pi) : y;
+  let z;
+  if (x === 0) z = pi / 2;
+  else if (ix === 0x7ff00000) {
+    if (iy === 0x7ff00000) z = xNegative ? 3 * pi / 4 : pi / 4;
+    else z = xNegative ? pi : 0;
+  } else if (ix + (64 << 20) < iy || iy === 0x7ff00000) z = pi / 2;
+  else {
+    z = xNegative && iy + (64 << 20) < ix ? 0 : $math_atan(Math.abs(y / x));
+    if (xNegative) z = pi - (z - 1.2246467991473531772E-16);
+  }
+  return yNegative ? -z : z;
+}
+
 const $math_floor = Math.floor;
 const $math_ceiling = Math.ceil;
 const $math_round = Math.round;

@@ -6,8 +6,7 @@
 // what is asserted here is both halves: the exact sequence a seed replays, and
 // the properties that hold whatever the seed was.
 //
-// `nextGaussian` is next door in `gaussian.buri`, because it reaches `math.ln`
-// and this file does not.
+// `nextGaussian` is next door in `gaussian.buri`.
 
 from "core/list" import * as list;
 from "core/random" import * as random;
