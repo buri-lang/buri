@@ -1605,30 +1605,29 @@ impl Monomorphizer<'_> {
                     span,
                 });
                 f.params.push(site);
-                if let Some(body) = f.take_body() {
-                    let at = typed::Expr::new(
-                        ExprKind::Intrinsic {
-                            name: Name::new("test.at"),
-                            targs: Box::default(),
-                            args: vec![typed::Expr::new(
-                                ExprKind::Local(site),
-                                self.tables().prim(Prim::I64),
-                                span,
-                            )],
-                        },
-                        Ty::UNIT,
-                        span,
-                    );
-                    let ty = body.ty;
-                    f.set_body(typed::Expr::new(
-                        ExprKind::Block {
-                            stmts: vec![typed::Stmt::Expr(at)],
-                            tail: Some(Box::new(body)),
-                        },
-                        ty,
-                        span,
-                    ));
-                }
+                let body = f.take_body();
+                let at = typed::Expr::new(
+                    ExprKind::Intrinsic {
+                        name: Name::new("test.at"),
+                        targs: Box::default(),
+                        args: vec![typed::Expr::new(
+                            ExprKind::Local(site),
+                            self.tables().prim(Prim::I64),
+                            span,
+                        )],
+                    },
+                    Ty::UNIT,
+                    span,
+                );
+                let ty = body.as_ref().map_or(Ty::UNIT, |b| b.ty);
+                f.set_body(typed::Expr::new(
+                    ExprKind::Block {
+                        stmts: vec![typed::Stmt::Expr(at)],
+                        tail: body.map(Box::new),
+                    },
+                    ty,
+                    span,
+                ));
             }
             Key::Fn(id, targs) => {
                 self.build_fn(id, targs, f);
@@ -1746,12 +1745,9 @@ impl Monomorphizer<'_> {
     fn site_of(&mut self, callee: FnId, span: Span) -> Option<u64> {
         let here = self.site_module?;
         let module = self.checked.tables.fn_info(callee).module.index();
-        // Only a body can hand its site on: a call to an operation the
-        // runtime supplies stays as written.
-        if self.asserting.get(module) != Some(&true)
-            || span.is_none()
-            || !self.extracted.bodies.contains_key(&callee)
-        {
+        // Every function user code can call there has a body to hand the
+        // site on; the runtime-backed ones are private to their module.
+        if self.asserting.get(module) != Some(&true) {
             return None;
         }
         let tree = self.trees.get(here)?;
@@ -1779,8 +1775,9 @@ impl Monomorphizer<'_> {
         if self.site_in_test {
             return Some(u64::from(token));
         }
-        let path = self.module_paths.get(here)?;
-        Some(assertion_site(path, token))
+        self.module_paths
+            .get(here)
+            .map(|path| assertion_site(path, token))
     }
 
     /// A site as the trailing argument of a [`Key::Sited`] call.

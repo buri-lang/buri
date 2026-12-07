@@ -6154,7 +6154,7 @@ fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Op
     let tree = crate::parsing::parser::parse(&f.text, FileId::NONE)
         .module
         .tree;
-    let call = node.index() < tree.nodes().len() && tree.kind(node) == Kind::Call;
+    let call = tree.nodes().get(node.index()).map(|n| n.kind) == Some(Kind::Call);
     let (line, col) = f.line_col(call.then(|| tree.span(node).start)?);
     Some(format!("{}:{line}:{col}", f.name))
 }
