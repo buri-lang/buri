@@ -2003,10 +2003,7 @@ export fn each<C, T: Equal>(
                 let all = items.read(scope);
                 let here = all.slice(scope, index, index + 1);
                 let k = here.fold(fn(_was, item) => key(item), "");
-                let nth = all
-                    .slice(scope, 0, index)
-                    .filter(scope, fn(item) => key(item) == k)
-                    .length();
+                let nth = repeats(scope, all.slice(scope, 0, index).map(scope, key), k);
                 here.foldCtx(
                     c,
                     fn(at, _was, item) => row(at, item, placeOf(keys, k, nth)),
@@ -2015,6 +2012,11 @@ export fn each<C, T: Equal>(
             },
         ),
     )
+}
+
+/// How many of `keys` are `k`: which repeat of `k` the next row is.
+fn repeats(ctx: Scope, keys: [Str], k: Str): Int {
+    keys.filter(ctx, fn(other) => other == k).length()
 }
 
 /// Where the `nth` `k` is among `keys`, as they change: a row's index.

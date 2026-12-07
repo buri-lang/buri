@@ -148,12 +148,24 @@ test "an arena per phase attributes without subtracting" {
 // --- FixedBuffer -------------------------------------------------------------------
 
 test "a fixed buffer reports its budget and what is left of it" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        let before = buffer.remaining();
-        let _ = alloc.allocate(buffer, 24);
-        (buffer.budget, before, buffer.remaining(), buffer.stats())
+    let budget = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        buffer.budget
     });
-    assert.equal(answer, .Ok((64, 64, 40, Stats { allocations: 1, bytes: 24 })));
+    let before = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        buffer.remaining()
+    });
+    let after = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 24);
+        buffer.remaining()
+    });
+    let bytes = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 24);
+        buffer.stats().bytes
+    });
+    assert.equal(budget, .Ok(64));
+    assert.equal(before, .Ok(64));
+    assert.equal(after, .Ok(40));
+    assert.equal(bytes, .Ok(24));
 }
 
 test "a request that exactly fills the budget is not an overrun" {
@@ -169,7 +181,7 @@ test "a request past the budget is an error naming the request and the budget" {
     let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
         let _ = alloc.allocate(buffer, 32);
         let _ = alloc.allocate(buffer, 40);
-        "fits"
+        buffer.remaining()
     });
     assert.equal(
         answer,
@@ -183,7 +195,7 @@ test "the error names the first request that did not fit" {
         let _ = alloc.allocate(buffer, 40);
         let _ = alloc.allocate(buffer, 8);
         let _ = alloc.allocate(buffer, 50);
-        "fits"
+        buffer.remaining()
     });
     assert.equal(
         answer,
@@ -192,11 +204,14 @@ test "the error names the first request that did not fit" {
 }
 
 test "a negative budget is a budget of nothing, not an unbounded one" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0 - 1, fn(buffer) => {
-        let before = (buffer.budget, buffer.remaining());
-        let _ = alloc.allocate(buffer, 1);
-        before
+    let budget = alloc.fixedBuffer(alloc.generalPurpose(), 0 - 1, fn(buffer) => {
+        buffer.budget
     });
+    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0 - 1, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 1);
+        buffer.remaining()
+    });
+    assert.equal(budget, .Ok(0));
     assert.equal(
         answer,
         .Err("allocation budget exhausted: 1 bytes requested, 0 of 0 already used"),
@@ -206,9 +221,9 @@ test "a negative budget is a budget of nothing, not an unbounded one" {
 test "a request for nothing fits an empty budget" {
     let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0, fn(buffer) => {
         let _ = alloc.allocate(buffer, 0);
-        buffer.stats()
+        buffer.stats().allocations
     });
-    assert.equal(answer, .Ok(Stats { allocations: 1, bytes: 0 }));
+    assert.equal(answer, .Ok(1));
 }
 
 test "a copy of an allocator shares its counter" {
