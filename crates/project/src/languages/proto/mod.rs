@@ -32,120 +32,8 @@
               the first character"
 )]
 
+use super::tokens::{lex, Kind, Syntax, Token};
 use crate::layout::Doc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Word,
-    Number,
-    Str,
-    Symbol,
-    LineComment,
-    BlockComment,
-}
-
-#[derive(Clone, Debug)]
-struct Token {
-    kind: Kind,
-    text: String,
-    /// Line breaks between the previous token and this one.
-    newlines: usize,
-}
-
-impl Token {
-    fn is(&self, symbol: &str) -> bool {
-        self.kind == Kind::Symbol && self.text == symbol
-    }
-
-    fn is_comment(&self) -> bool {
-        matches!(self.kind, Kind::LineComment | Kind::BlockComment)
-    }
-}
-
-/// Splits `text` into tokens, comments included. `None` for a string or a
-/// block comment that does not close.
-fn lex(text: &str) -> Option<Vec<Token>> {
-    let cs: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut newlines = 0;
-    let at = |k: usize| cs.get(k).copied().unwrap_or('\0');
-    let word_start = |c: char| c.is_ascii_alphabetic() || c == '_';
-    let word_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-    while i < cs.len() {
-        let c = at(i);
-        let start = i;
-        let kind = if c == '\n' {
-            newlines += 1;
-            i += 1;
-            continue;
-        } else if c.is_whitespace() || c == '\u{feff}' {
-            i += 1;
-            continue;
-        } else if c == '/' && at(i + 1) == '/' {
-            while i < cs.len() && at(i) != '\n' {
-                i += 1;
-            }
-            Kind::LineComment
-        } else if c == '/' && at(i + 1) == '*' {
-            i += 2;
-            while !(at(i) == '*' && at(i + 1) == '/') {
-                if i >= cs.len() {
-                    return None;
-                }
-                i += 1;
-            }
-            i += 2;
-            Kind::BlockComment
-        } else if word_start(c) || (c == '.' && word_start(at(i + 1))) {
-            i += 1;
-            while word_part(at(i)) {
-                i += 1;
-            }
-            Kind::Word
-        } else if c.is_ascii_digit() || (c == '.' && at(i + 1).is_ascii_digit()) {
-            let hex = c == '0' && matches!(at(i + 1), 'x' | 'X');
-            i += 1;
-            loop {
-                let d = at(i);
-                let exponent = matches!(d, '+' | '-') && !hex && matches!(at(i - 1), 'e' | 'E');
-                if !(d.is_ascii_alphanumeric() || d == '_' || d == '.' || exponent) {
-                    break;
-                }
-                i += 1;
-            }
-            Kind::Number
-        } else if c == '"' || c == '\'' {
-            i += 1;
-            loop {
-                if i >= cs.len() || at(i) == '\n' {
-                    return None;
-                }
-                match at(i) {
-                    '\\' => i += 2,
-                    d if d == c => break,
-                    _ => i += 1,
-                }
-            }
-            i += 1;
-            Kind::Str
-        } else {
-            i += 1;
-            Kind::Symbol
-        };
-        let mut text: String = cs.get(start..i.min(cs.len()))?.iter().collect();
-        if kind == Kind::LineComment {
-            text.truncate(text.trim_end().len());
-        }
-        out.push(Token {
-            kind,
-            text,
-            newlines,
-        });
-        newlines = 0;
-    }
-    Some(out)
-}
 
 #[derive(Debug)]
 struct Comment {
@@ -320,7 +208,7 @@ impl Reader {
 /// or a bracket in it does not close.
 pub fn format(text: &str) -> Option<String> {
     let mut reader = Reader {
-        tokens: lex(text)?,
+        tokens: lex(text, Syntax::Proto)?,
         at: 0,
     };
     let items = reader.items(false)?;
@@ -577,7 +465,7 @@ mod tests {
 
     /// Non-comment tokens, and comments with their whitespace squeezed.
     fn meaning(text: &str) -> (Vec<String>, Vec<String>) {
-        let tokens = lex(text).expect("lexes");
+        let tokens = lex(text, Syntax::Proto).expect("lexes");
         let (comments, rest): (Vec<Token>, Vec<Token>) =
             tokens.into_iter().partition(Token::is_comment);
         let squeeze = |t: Token| t.text.split_whitespace().collect::<Vec<_>>().join(" ");

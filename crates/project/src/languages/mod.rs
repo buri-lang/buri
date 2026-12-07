@@ -20,6 +20,7 @@
 pub mod json;
 pub mod proto;
 pub mod textproto;
+mod tokens;
 
 use crate::build::buildfile::Spanned;
 use crate::diagnostics::{Diagnostic, Span};

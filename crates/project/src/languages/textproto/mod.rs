@@ -36,103 +36,8 @@
               the first character"
 )]
 
+use super::tokens::{lex, Kind, Syntax, Token};
 use crate::layout::Doc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Word,
-    Number,
-    Str,
-    Symbol,
-    Comment,
-}
-
-#[derive(Clone, Debug)]
-struct Token {
-    kind: Kind,
-    text: String,
-    /// Line breaks between the previous token and this one.
-    newlines: usize,
-}
-
-impl Token {
-    fn is(&self, symbol: &str) -> bool {
-        self.kind == Kind::Symbol && self.text == symbol
-    }
-}
-
-/// Splits `text` into tokens, comments included. `None` for a string that does
-/// not close on its line.
-fn lex(text: &str) -> Option<Vec<Token>> {
-    let cs: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut newlines = 0;
-    let at = |k: usize| cs.get(k).copied().unwrap_or('\0');
-    let word_start = |c: char| c.is_ascii_alphabetic() || c == '_';
-    while i < cs.len() {
-        let c = at(i);
-        let start = i;
-        let kind = if c == '\n' {
-            newlines += 1;
-            i += 1;
-            continue;
-        } else if c.is_whitespace() || c == '\u{feff}' {
-            i += 1;
-            continue;
-        } else if c == '#' {
-            while i < cs.len() && at(i) != '\n' {
-                i += 1;
-            }
-            Kind::Comment
-        } else if word_start(c) {
-            while at(i).is_ascii_alphanumeric() || at(i) == '_' {
-                i += 1;
-            }
-            Kind::Word
-        } else if c.is_ascii_digit() || (c == '.' && at(i + 1).is_ascii_digit()) {
-            let hex = c == '0' && matches!(at(i + 1), 'x' | 'X');
-            i += 1;
-            loop {
-                let d = at(i);
-                let exponent = matches!(d, '+' | '-') && !hex && matches!(at(i - 1), 'e' | 'E');
-                if !(d.is_ascii_alphanumeric() || d == '_' || d == '.' || exponent) {
-                    break;
-                }
-                i += 1;
-            }
-            Kind::Number
-        } else if c == '"' || c == '\'' {
-            i += 1;
-            loop {
-                if i >= cs.len() || at(i) == '\n' {
-                    return None;
-                }
-                match at(i) {
-                    '\\' => i += 2,
-                    d if d == c => break,
-                    _ => i += 1,
-                }
-            }
-            i += 1;
-            Kind::Str
-        } else {
-            i += 1;
-            Kind::Symbol
-        };
-        let mut text: String = cs.get(start..i.min(cs.len()))?.iter().collect();
-        if kind == Kind::Comment {
-            text.truncate(text.trim_end().len());
-        }
-        out.push(Token {
-            kind,
-            text,
-            newlines,
-        });
-        newlines = 0;
-    }
-    Some(out)
-}
 
 #[derive(Debug)]
 struct Comment {
@@ -224,7 +129,7 @@ impl Reader {
     /// Every comment from here, wherever it sits.
     fn comments(&mut self) -> Vec<Comment> {
         let mut out = Vec::new();
-        while let Some(t) = self.peek().filter(|t| t.kind == Kind::Comment) {
+        while let Some(t) = self.peek().filter(|t| t.kind == Kind::LineComment) {
             out.push(Comment {
                 text: t.text.clone(),
                 newlines: t.newlines,
@@ -239,7 +144,7 @@ impl Reader {
         let mut out = Vec::new();
         while let Some(t) = self
             .peek()
-            .filter(|t| t.kind == Kind::Comment && t.newlines == 0)
+            .filter(|t| t.kind == Kind::LineComment && t.newlines == 0)
         {
             out.push(Comment {
                 text: t.text.clone(),
@@ -257,7 +162,7 @@ impl Reader {
             let Some(t) = self.peek() else {
                 return close.is_none().then_some(out);
             };
-            if t.kind == Kind::Comment {
+            if t.kind == Kind::LineComment {
                 out.push(Item::Comment(Comment {
                     text: t.text.clone(),
                     newlines: t.newlines,
@@ -281,7 +186,7 @@ impl Reader {
                 let mut name = String::from("[");
                 loop {
                     let t = self.next()?;
-                    if t.kind == Kind::Comment {
+                    if t.kind == Kind::LineComment {
                         return None;
                     }
                     name.push_str(&t.text);
@@ -380,7 +285,7 @@ impl Reader {
 /// message or a list in it does not close.
 pub fn format(text: &str) -> Option<String> {
     let mut reader = Reader {
-        tokens: lex(text)?,
+        tokens: lex(text, Syntax::Textproto)?,
         at: 0,
     };
     let items = reader.items(None)?;
@@ -572,9 +477,9 @@ mod tests {
     fn meaning(text: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut sign = false;
-        for t in lex(text).expect("lexes") {
+        for t in lex(text, Syntax::Textproto).expect("lexes") {
             match t.kind {
-                Kind::Comment => {}
+                Kind::LineComment => {}
                 Kind::Symbol if t.text == "-" => sign = true,
                 Kind::Symbol if matches!(t.text.as_str(), ":" | ";" | ",") => {}
                 Kind::Symbol if t.text == "<" => out.push("{".to_string()),
@@ -590,10 +495,10 @@ mod tests {
     }
 
     fn comments(text: &str) -> Vec<String> {
-        lex(text)
+        lex(text, Syntax::Textproto)
             .expect("lexes")
             .into_iter()
-            .filter(|t| t.kind == Kind::Comment)
+            .filter(|t| t.kind == Kind::LineComment)
             .map(|t| t.text)
             .collect()
     }
