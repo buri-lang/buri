@@ -71,11 +71,12 @@ use std::fmt::{self, Write as _};
 
 use crate::compiler::backend::intrinsic_keys::{ComputeRow, Handoff, PressRow, Tasks, WalkRow};
 use crate::compiler::middle::layout::EnumHead;
+use crate::compiler::middle::lower::Types;
 pub use crate::compiler::middle::monomorphize::Root;
 use crate::compiler::semantics::layered::{Dense, DenseId, Mint};
 use crate::compiler::semantics::typed::Magnitude;
 use crate::compiler::semantics::types::{
-    self, FieldId, FuncIdx, Prim, ResultShape, Scalar, Ty, VariantId,
+    self, FieldId, FuncIdx, Prim, ResultShape, Scalar, Tables, Ty, VariantId,
 };
 use crate::diagnostics::{invariant_with, Span};
 use crate::hash::Map as HashMap;
@@ -448,8 +449,9 @@ impl TypeList {
             .map(|(i, t)| (TypeId::at(i), t))
     }
 
-    /// Each entry interned again in another list, by kind, in id order.
-    pub fn remap(self, to: &mut impl Adopt) -> Remap {
+    /// Each entry interned again in `to`, by kind, in id order, so the entry
+    /// keeps its kind.
+    pub(super) fn remap(self, to: &mut Types, tables: &Tables) -> Remap {
         let mut remap = Remap {
             aggs: Vec::with_capacity(self.infos.len()),
             records: Vec::with_capacity(self.records.len()),
@@ -459,35 +461,26 @@ impl TypeList {
         for info in self.infos {
             let agg = match info.kind {
                 Kind::Record(_) => {
-                    let r = to.record(info.ty);
+                    let r = to.record(tables, info.ty);
                     remap.records.push(r);
                     Agg::Record(r)
                 }
                 Kind::Enum(row) => {
-                    let e = to.enum_(self.enums[row as usize]);
+                    let e = to.enum_head(tables, self.enums[row as usize]);
                     remap.enums.push(e);
                     Agg::Enum(e)
                 }
                 Kind::List(row) => {
-                    let l = to.list(info.ty, self.lists[row as usize]);
+                    let l = to.list_of(tables, self.lists[row as usize]);
                     remap.lists.push(l);
                     Agg::List(l)
                 }
-                Kind::Fn => Agg::Fn(to.closure(info.ty)),
+                Kind::Fn => Agg::Fn(to.closure(tables, info.ty)),
             };
             remap.aggs.push(agg);
         }
         remap
     }
-}
-
-/// Where [`TypeList::remap`] interns each entry again, one call per kind, so
-/// the entry keeps its kind.
-pub trait Adopt {
-    fn record(&mut self, ty: Ty) -> RecTy;
-    fn enum_(&mut self, head: EnumHead) -> EnumTy;
-    fn list(&mut self, ty: Ty, elem: Ty) -> ListTy;
-    fn closure(&mut self, ty: Ty) -> FnTy;
 }
 
 /// The aggregates one [`TypeList`] minted, mapped to another's: by id, and
