@@ -513,7 +513,11 @@ test "a narrow signed integer takes a whole number its range holds and refuses o
     assert.equal(fits, .Ok(-128));
     assert.equal(
         past,
-        .Err(.WrongType { path: "$", wanted: "an integer from -128 to 127", found: "a number" }),
+        .Err(.WrongType {
+            path: "$",
+            wanted: "an integer from -128 to 127",
+            found: "a number",
+        }),
     );
 }
 
