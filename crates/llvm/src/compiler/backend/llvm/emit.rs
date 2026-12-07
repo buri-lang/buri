@@ -6500,9 +6500,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// neither decides anything on its own: [`json_arm`] says which arm a
     /// primitive encodes to, and [`JsonArm::variant`] and [`JsonArm::payload`]
     /// say where that arm sits in `core/json`'s declaration and what its one
-    /// field is, which supplies the slots `build_variant` fills. `.Num`'s
-    /// field is `Float`, which is why every numeric arm is one `cast` and not
-    /// a per-width table.
+    /// field is, which supplies the slots `build_variant` fills. A number
+    /// never reaches here: `middle::derives` encodes it as `.Num` of its
+    /// `Show` text.
     ///
     /// The `Str` arm carries the one count. `middle::rc`'s contract is that a
     /// runtime intrinsic **borrows** its arguments and returns a fresh count
@@ -6519,7 +6519,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         arg: ir::ValueId,
     ) {
         let b = state.b;
-        let arm = json_arm(prim);
+        let arm = json_arm(prim).or_ice("a number encodes through `derivePrimShow`");
         let field = self.tables.prim(arm.payload());
         let (slots, size, align) = {
             let r = self.reprs.of_ty(&field);
@@ -6527,11 +6527,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let pieces = match arm {
             JsonArm::Bool => self.pieces(b, &slots, self.get(state, arg)),
-            JsonArm::Num(_) => {
-                let want = self.ctx.f64_type().as_basic_type_enum();
-                let x = self.cast(b, self.get(state, arg), prim, Prim::F64, want);
-                vec![x]
-            }
             JsonArm::Str if matches!(prim, Prim::Str | Prim::Template) => {
                 self.incref(state, code, arg);
                 self.pieces(b, &slots, self.get(state, arg))

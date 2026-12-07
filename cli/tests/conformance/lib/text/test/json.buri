@@ -32,13 +32,13 @@ test "booleans parse" {
 }
 
 test "numbers parse" {
-    assert.equal(parsed("0"), Json.Num(0.0));
-    assert.equal(parsed("42"), Json.Num(42.0));
-    assert.equal(parsed("-7"), Json.Num(-7.0));
-    assert.equal(parsed("1.5"), Json.Num(1.5));
-    assert.equal(parsed("1e3"), Json.Num(1000.0));
-    assert.equal(parsed("1.5e-2"), Json.Num(0.015));
-    assert.equal(parsed("-2.5E+2"), Json.Num(-250.0));
+    assert.equal(parsed("0"), Json.Num("0"));
+    assert.equal(parsed("42"), Json.Num("42"));
+    assert.equal(parsed("-7"), Json.Num("-7"));
+    assert.equal(parsed("1.5"), Json.Num("1.5"));
+    assert.equal(parsed("1e3"), Json.Num("1e3"));
+    assert.equal(parsed("1.5e-2"), Json.Num("1.5e-2"));
+    assert.equal(parsed("-2.5E+2"), Json.Num("-2.5E+2"));
 }
 
 test "strings parse" {
@@ -68,15 +68,15 @@ test "the empty array and the empty object" {
 
 test "arrays parse and index" {
     let a = parsed("[1, 2, 3]");
-    assert.equal(assert.some(a.at(0)), Json.Num(1.0));
-    assert.equal(assert.some(a.at(2)), Json.Num(3.0));
+    assert.equal(assert.some(a.at(0)), Json.Num("1"));
+    assert.equal(assert.some(a.at(2)), Json.Num("3"));
     assert.isTrue(a.at(3).isNone());
     assert.equal(assert.some(a.asArray()).length(), 3);
 }
 
 test "objects parse and look up" {
     let o = parsed("{\"a\": 1, \"b\": \"two\"}");
-    assert.equal(assert.some(o.get("a")), Json.Num(1.0));
+    assert.equal(assert.some(o.get("a")), Json.Num("1"));
     assert.equal(assert.some(o.get("b")), Json.Str("two"));
     assert.isTrue(o.get("c").isNone());
 }
@@ -84,7 +84,7 @@ test "objects parse and look up" {
 test "nesting works in both directions" {
     let o = parsed("{\"xs\": [1, {\"y\": null}]}");
     let xs = assert.some(o.get("xs"));
-    assert.equal(assert.some(xs.at(0)), Json.Num(1.0));
+    assert.equal(assert.some(xs.at(0)), Json.Num("1"));
     assert.isTrue(assert.some(assert.some(xs.at(1)).get("y")).isNull());
 }
 
@@ -139,7 +139,7 @@ test "a value round trips through stringify and parse" {
         Allocator: alloc(),
     };
     let v = Json.Object([
-        ("k", Json.Array([Json.Num(1.0), Json.Bool(false), Json.Null])),
+        ("k", Json.Array([Json.Num("1"), Json.Bool(false), Json.Null])),
     ]);
     assert.equal(assert.ok(json.parse(ctx, json.stringify(ctx, v))), v);
 }
@@ -185,10 +185,10 @@ test "a number is what JSON's grammar says one is" {
     assert.equal(failure("-"), JsonError.BadNumber(0));
     assert.equal(failure("1e"), JsonError.BadNumber(0));
     assert.equal(failure("1.e5"), JsonError.BadNumber(0));
-    assert.equal(parsed("0"), Json.Num(0.0));
-    assert.equal(parsed("-0.5"), Json.Num(-0.5));
-    assert.equal(parsed("0e1"), Json.Num(0.0));
-    assert.equal(parsed("10"), Json.Num(10.0));
+    assert.equal(parsed("0"), Json.Num("0"));
+    assert.equal(parsed("-0.5"), Json.Num("-0.5"));
+    assert.equal(parsed("0e1"), Json.Num("0e1"));
+    assert.equal(parsed("10"), Json.Num("10"));
 }
 
 test "an object key must be a string" {
@@ -419,18 +419,14 @@ test "sorting is by Str order, and stable where two keys are equal" {
     );
 }
 
-test "asInt at the edge of what a Float counts one at a time" {
-    // Two to the fifty-third is the last integer a `Float` has to itself.
+test "asInt reads the document's digits exactly, up to the ends of an Int" {
     assert.equal(parsed("9007199254740992").asInt(), .Some(9_007_199_254_740_992));
     assert.equal(parsed("-9007199254740992").asInt(), .Some(0 - 9_007_199_254_740_992));
-    // Past it the document's own digits are already gone: every number in a
-    // `Json` is a `Float`, so `2^53 + 1` arrived as `2^53` and reads back as
-    // that. The refusal `asInt` makes is about the *fraction*, not the width.
-    assert.equal(parsed("9007199254740993").asInt(), .Some(9_007_199_254_740_992));
-    // A whole number well past it, still exactly a `Float`.
+    assert.equal(parsed("9007199254740993").asInt(), .Some(9_007_199_254_740_993));
     assert.equal(parsed("1e18").asInt(), .Some(1_000_000_000_000_000_000));
-    // `Int`'s own largest value is not a `Float`: it rounds up, past the end.
-    assert.equal(parsed("9223372036854775807").asInt(), .None);
+    assert.equal(parsed("9223372036854775807").asInt(), .Some(9_223_372_036_854_775_807));
+    assert.equal(parsed("-9223372036854775808").asInt(), .Some(0 - 9_223_372_036_854_775_807 - 1));
+    assert.equal(parsed("9223372036854775808").asInt(), .None);
     assert.equal(parsed("1e19").asInt(), .None);
     assert.equal(parsed("-1e19").asInt(), .None);
     // A fraction is a fraction however small.

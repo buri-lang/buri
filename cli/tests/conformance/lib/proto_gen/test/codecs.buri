@@ -85,7 +85,7 @@ test "an enum brings four" {
     let out = lines(ctx, [HEAD, "enum E { E_UNSPECIFIED = 0; }\n"].join(ctx, ""));
     assert.contains(out, "export fn encodeE(value: E): Int {");
     assert.contains(out, "export fn decodeE(number: Int): E {");
-    assert.contains(out, "export fn encodeEJson(value: E): Json {");
+    assert.contains(out, "export fn encodeEJson<C: Allocator>(ctx: C, value: E): Json {");
     assert.contains(
         out,
         "export fn decodeEJson(doc: Json, path: Str): Result<E, ProtoError> {",

@@ -1039,6 +1039,133 @@ pub unsafe extern "C" fn buri_rt_str_to_float(
     BURI_OK
 }
 
+/// `core/json`'s `wholeI64(text) -> Option<I64>` — `$json_wholeI64`.
+///
+/// # Safety
+/// `ptr` covers `len` bytes; `out` is writable and aligned for an `i64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_json_whole_i64(
+    _base: *mut u8,
+    ptr: *const u8,
+    len: u64,
+    out: *mut i64,
+) -> i32 {
+    // SAFETY: the caller promises `len` readable bytes.
+    let read = whole(unsafe { view(ptr, len) }).and_then(|n| i64::try_from(n).ok());
+    let Some(v) = read else {
+        return BURI_ABSENT;
+    };
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(v) };
+    BURI_OK
+}
+
+/// `core/json`'s `wholeU64(text) -> Option<U64>` — `$json_wholeU64`.
+///
+/// # Safety
+/// `ptr` covers `len` bytes; `out` is writable and aligned for a `u64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_json_whole_u64(
+    _base: *mut u8,
+    ptr: *const u8,
+    len: u64,
+    out: *mut u64,
+) -> i32 {
+    // SAFETY: the caller promises `len` readable bytes.
+    let read = whole(unsafe { view(ptr, len) }).and_then(|n| u64::try_from(n).ok());
+    let Some(v) = read else {
+        return BURI_ABSENT;
+    };
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(v) };
+    BURI_OK
+}
+
+/// The whole number a JSON number's text names, exactly: `1.50e1` is 15 and
+/// `9007199254740993` is itself. `None` where the text is no JSON number,
+/// names a fraction, or names a number past 2^64, which no integer type holds.
+/// `runtime.js`'s `$jsonWhole` reads the same texts.
+fn whole(t: &[u8]) -> Option<i128> {
+    let (negative, t) = match t.strip_prefix(b"-") {
+        Some(rest) => (true, rest),
+        None => (false, t),
+    };
+    let int_len = t
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(t.len());
+    let (int, rest) = t.split_at(int_len);
+    if int.is_empty() || (int.len() > 1 && int.first() == Some(&b'0')) {
+        return None;
+    }
+    let (frac, rest) = match rest.strip_prefix(b".") {
+        Some(r) => {
+            let n = r
+                .iter()
+                .position(|b| !b.is_ascii_digit())
+                .unwrap_or(r.len());
+            if n == 0 {
+                return None;
+            }
+            r.split_at(n)
+        }
+        None => (&[][..], rest),
+    };
+    let exp: i64 = match rest {
+        [] => 0,
+        [b'e' | b'E', e @ ..] => {
+            let (minus, digits) = match e {
+                [b'-', d @ ..] => (true, d),
+                [b'+', d @ ..] => (false, d),
+                d => (false, d),
+            };
+            if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            // Past a few dozen, every exponent says the same: zero, a fraction
+            // or too big.
+            let mut n: i64 = 0;
+            for d in digits {
+                n = n
+                    .saturating_mul(10)
+                    .saturating_add(i64::from(d.wrapping_sub(b'0')))
+                    .min(1_000_000);
+            }
+            if minus { n.saturating_neg() } else { n }
+        }
+        _ => return None,
+    };
+    let mut digits: Vec<u8> = int
+        .iter()
+        .chain(frac)
+        .copied()
+        .skip_while(|d| *d == b'0')
+        .collect();
+    if digits.is_empty() {
+        return Some(0);
+    }
+    let mut exp = exp.checked_sub(i64::try_from(frac.len()).ok()?)?;
+    while exp < 0 && digits.last() == Some(&b'0') {
+        digits.pop();
+        exp = exp.saturating_add(1);
+    }
+    let width = i64::try_from(digits.len()).ok()?.checked_add(exp)?;
+    if exp < 0 || width > 20 {
+        return None;
+    }
+    let mut n: i128 = 0;
+    for d in digits
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(b'0', usize::try_from(exp).ok()?))
+    {
+        n = n
+            .checked_mul(10)?
+            .checked_add(i128::from(d.wrapping_sub(b'0')))?;
+    }
+    Some(if negative { n.checked_neg()? } else { n })
+}
+
 /// `^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`, as a hand-rolled scan.
 fn is_js_float_literal(t: &str) -> bool {
     let bytes = t.as_bytes();

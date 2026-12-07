@@ -1119,7 +1119,7 @@ test "a Some is never equal to a None, whatever it holds" {
     bothVariants(decimal.of(15, 1));
     bothVariants(path.of(ctx, "a/b"));
     bothVariants(uuid.zero());
-    let doc: Json = .Num(1.0);
+    let doc: Json = .Num("1");
     bothVariants(doc);
     let fields: [(Str, Json)] = [("a", .Null)];
     bothVariants(fields);

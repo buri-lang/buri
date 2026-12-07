@@ -1065,19 +1065,12 @@ impl<'a> Jit<'a> {
         arg: ir::ValueId,
         dest: ir::ValueId,
     ) {
-        let arm = json_arm(prim);
+        let arm = json_arm(prim).or_ice("a number encodes through `derivePrimShow`");
         let (d, a) = (st.at(dest), st.at(arg));
         // Where the payload is before it is stored: the argument itself, or a
         // scratch word the conversion wrote it to.
         let src = match arm {
             JsonArm::Bool => a,
-            // JSON's one number type is a double, so every numeric primitive
-            // widens to `F64` — the same narrowing `$json_of` does with
-            // `Number(v)`, and lossy in the same place.
-            JsonArm::Num(number) => {
-                self.convert(st, number, Scalar::F64, a, st.scratch);
-                st.scratch
-            }
             JsonArm::Str => match prim {
                 Prim::Str | Prim::Template => {
                     self.rc(prog, code, st, arg, Op::Retain);

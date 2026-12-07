@@ -619,14 +619,14 @@ export fn jsonInt64<C: Allocator>(ctx: C, x: Int): Json {
 }
 
 /// A 32-bit integer, which fits a JSON number exactly.
-export fn jsonInt32(x: Int): Json {
-    Json.Num(x.toF64())
+export fn jsonInt32<C: Allocator>(ctx: C, x: Int): Json {
+    Json.Num(str.fromInt(ctx, x))
 }
 
 /// A `double` or `float`, as proto3 JSON writes one.
 ///
 /// JSON has no NaN and no infinities, so proto3 spells all three as strings.
-export fn jsonFloat(x: Float): Json {
+export fn jsonFloat<C: Allocator>(ctx: C, x: Float): Json {
     if (math.isNan(x)) {
         Json.Str("NaN")
     } else if (x > number.maxValue<F64>()) {
@@ -634,7 +634,7 @@ export fn jsonFloat(x: Float): Json {
     } else if (x < number.minValue<F64>()) {
         Json.Str("-Infinity")
     } else {
-        Json.Num(x)
+        Json.Num(str.fromFloat(ctx, x))
     }
 }
 
@@ -714,7 +714,7 @@ export fn atMostOne<C: Allocator>(
 /// no surrounding space.
 export fn asInt(doc: Json, path: Str, lo: Int, hi: Int): Result<Int, ProtoError> {
     match (doc) {
-        .Num(x) => inRange(x, path, lo, hi),
+        .Num(text) => inRange(text.toFloat().withDefault(0.0), path, lo, hi),
         .Str(s) => {
             match (numericText(s)) {
                 .Some(x) => inRange(x, path, lo, hi),
@@ -794,7 +794,7 @@ export fn asUint64(doc: Json, path: Str): Result<Int, ProtoError> {
         },
         .None => {
             match (doc) {
-                .Num(x) => unsignedFloat(x, path),
+                .Num(text) => unsignedFloat(text.toFloat().withDefault(0.0), path),
                 .Str(s) => {
                     match (numericText(s)) {
                         .Some(x) => unsignedFloat(x, path),
@@ -891,7 +891,7 @@ fn allNumeric(s: Str, i: Int): Bool {
 /// cannot hold is an error rather than an infinity.
 export fn asFloat(doc: Json, path: Str): Result<Float, ProtoError> {
     match (doc) {
-        .Num(x) => finite(x, path),
+        .Num(text) => finite(text.toFloat().withDefault(0.0), path),
         .Str(s) => {
             if (s == "NaN") {
                 .Ok(nan())
@@ -1449,11 +1449,11 @@ fn camelFrom<C: Allocator>(
 
 /// A `Value`'s number. JSON has none for NaN or the infinities, and a `Value`,
 /// unlike a `double` field, has no string to spell them as.
-export fn jsonNumber(x: Float): Result<Json, ProtoError> {
+export fn jsonNumber<C: Allocator>(ctx: C, x: Float): Result<Json, ProtoError> {
     if (math.isNan(x) || x > number.maxValue<F64>() || x < number.minValue<F64>()) {
         unwritable("a number JSON cannot hold")
     } else {
-        .Ok(Json.Num(x))
+        .Ok(Json.Num(str.fromFloat(ctx, x)))
     }
 }
 

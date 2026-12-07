@@ -1175,11 +1175,11 @@ fn enumEncodeJson<C: Allocator>(
         .map(ctx, fn(v) => {
             armOf(dotP0(v.buri), callOf(dot(id("Json"), "Str"), [strE(v.declared)]))
         })
-        .push(ctx, armOf(dotP1(unknown, "n"), nsCall("proto", "jsonInt32", [id("n")])));
+        .push(ctx, armOf(dotP1(unknown, "n"), nsCall("proto", "jsonInt32", [id("ctx"), id("n")])));
     fnItem(ast.FnDecl {
         name: nm(str.format(ctx, "encode${name}Json")),
-        generics: [],
-        params: [param("value", tyNamed(name))],
+        generics: allocGeneric(),
+        params: [ctxParam(), param("value", tyNamed(name))],
         ret: tyNamed("Json"),
         body: [tailBlock(matchE(id("value"), arms))],
         exported: true,
@@ -1197,7 +1197,13 @@ fn enumDecodeJson<C: Allocator>(ctx: C, name: Str, values: [Valued]): ast.Item {
     });
     let byName = chainExpr(ctx, arms, badJson(id("path"), wanted));
     let byNumber = variantCall("Ok", [
-        callName(str.format(ctx, "decode${name}"), [method(id("x"), "wrapToI64", [])]),
+        callName(str.format(ctx, "decode${name}"), [
+            method(
+                method(method(id("x"), "toFloat", []), "withDefault", [ex(.Float(0.0))]),
+                "wrapToI64",
+                [],
+            ),
+        ]),
     ]);
     let body = matchE(id("doc"), [
         armOf(dotP1("Str", "s"), byName),
@@ -2676,14 +2682,14 @@ fn jsonOf<C: Allocator>(
             } else if (k == "bytes") {
                 nsCall("proto", "jsonBytes", [c, value])
             } else if (k == "double" || k == "float") {
-                nsCall("proto", "jsonFloat", [value])
+                nsCall("proto", "jsonFloat", [c, value])
             } else {
-                nsCall("proto", "jsonInt32", [value])
+                nsCall("proto", "jsonInt32", [c, value])
             }
         },
         .Named(e) => {
             match (e.kind) {
-                .Enum => callName(str.format(ctx, "encode${e.buri}Json"), [value]),
+                .Enum => callName(str.format(ctx, "encode${e.buri}Json"), [c, value]),
                 .Message => {
                     callName(str.format(ctx, "encode${e.buri}Json"), [c, value])
                 },

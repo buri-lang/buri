@@ -14,9 +14,9 @@
 //! `parse` reads `\uXXXX`, surrogate pairs included. A lone surrogate is an
 //! error rather than a replacement character.
 //!
-//! **Every number is a `Float`**, which is what JSON says a number is. A
-//! document holding an integer larger than 2^53 does not survive the round
-//! trip.
+//! **A number keeps the text the document wrote**, so `12345678901234567890`
+//! survives the round trip and decodes into a `U64` exactly. `asNumber` reads
+//! the text as a `Float` and `asInt` as an `Int`.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -55,7 +55,9 @@ derive Equal, Show for Json;
 export enum Json {
     Null,
     Bool(Bool),
-    Num(Float),
+    /// The number as the document wrote it, such as `"7"` or `"2.5e3"`.
+    /// `stringify` writes the text unchanged, so it must be a JSON number.
+    Num(Str),
     Str(Str),
     Array([Json]),
     /// Key and value, in the order the document wrote them.
@@ -370,9 +372,9 @@ fn number<C: Allocator>(ctx: C, cs: [Char], i: Int): Result<(Json, Int), JsonErr
     let end = numberEnd(cs, i, i);
     let text = str.fromChars(ctx, cs.slice(ctx, i, end));
     match (text.toFloat()) {
-        .Some(x) => {
+        .Some(_x) => {
             if (grammatical(cs, i, end)) {
-                .Ok((Json.Num(x), end))
+                .Ok((Json.Num(text), end))
             } else {
                 .Err(.BadNumber(i))
             }
@@ -459,7 +461,7 @@ export fn stringify<C: Allocator>(ctx: C, value: Json): Str {
     match (value) {
         .Null => "null",
         .Bool(b) => if (b) { "true" } else { "false" },
-        .Num(x) => numberText(ctx, x),
+        .Num(text) => text,
         .Str(s) => quote(ctx, s),
         .Array(items) => {
             let parts = items.mapCtx(ctx, fn(c, item) => stringify(c, item));
@@ -493,7 +495,7 @@ export fn stringify<C: Allocator>(ctx: C, value: Json): Str {
 ///         Allocator: host.alloc,
 ///         Stdout: host.stdout,
 ///     };
-///     let doc = Json.Object([("id", Json.Num(7.0)), ("tags", Json.Array([]))]);
+///     let doc = Json.Object([("id", Json.Num("7")), ("tags", Json.Array([]))]);
 ///     let _ = io.println(ctx, json.stringifyPretty(ctx, doc, 2)).ignore();
 ///     .Ok(())
 /// }
@@ -573,15 +575,6 @@ fn byKey<C: Allocator>(ctx: C, v: Json): Json {
     }
 }
 
-/// A number, the way JSON writes one.
-///
-/// `str.fromFloat` renders a whole number as `3.0`. JSON has one number type
-/// and writes it `3`, so the trailing `.0` comes off.
-fn numberText<C: Allocator>(ctx: C, x: Float): Str {
-    let s = str.fromFloat(ctx, x);
-    if (s.endsWith(".0")) { s.slice(0, s.length() - 2) } else { s }
-}
-
 /// A quoted, escaped string literal.
 export fn quote<C: Allocator>(ctx: C, text: Str): Str {
     let inner = text.chars(ctx).mapCtx(ctx, fn(c, ch) => escape(c, ch)).join(ctx, "");
@@ -653,9 +646,11 @@ impl Json {
         }
     }
 
+    /// The number as a `Float`, if this is a number: the double nearest the
+    /// text.
     export fn asNumber(self): Option<Float> {
         match (self) {
-            .Num(x) => .Some(x),
+            .Num(text) => text.toFloat(),
             _ => .None,
         }
     }
@@ -667,22 +662,13 @@ impl Json {
         }
     }
 
-    /// The number as an `Int`, if this is a number and a whole one an `Int`
-    /// holds. `7` and `7.0` are the same document, so both answer `.Some(7)`;
-    /// `7.5` and `1e300` answer `.None`.
-    ///
-    /// Every number in a `Json` is a `Float`, so this is the conversion an
-    /// integer field pays either way. Doing it here means paying it once and
-    /// finding out whether it was one.
+    /// The number as an `Int`, if this is a number and the text names a whole
+    /// one an `Int` holds, exactly. `7`, `7.0` and `0.7e1` all answer
+    /// `.Some(7)`; `7.5` and `1e300` answer `.None`, and so does
+    /// `9223372036854775808`, one past `Int`'s largest.
     export fn asInt(self): Option<Int> {
         match (self) {
-            .Num(x) => {
-                match (x.toI64()) {
-                    // `toI64` is exact: a fraction is `.Err` (SPEC 6.2.1).
-                    .Ok(n) => .Some(n),
-                    .Err(_e) => .None,
-                }
-            },
+            .Num(text) => wholeI64(text),
             _ => .None,
         }
     }
@@ -753,8 +739,10 @@ impl Json {
 //
 // **The mapping**:
 //
-//   * `Bool` is a JSON boolean; every integer and float type is a JSON number;
-//     `Str` is a string, and `Char` is a one-character string.
+//   * `Bool` is a JSON boolean; every integer and float type is a JSON number,
+//     written as `Show` writes it; `Str` is a string, and `Char` is a
+//     one-character string. An integer type reads a number whose text names a
+//     whole number inside the type, exactly.
 //   * `()` is `null`.
 //   * `[T]` is an array, and so is a tuple.
 //   * `Option<T>` is the encoding of `T`, or `null` for `.None`. When `T` can
@@ -790,6 +778,13 @@ export trait ToJson {
 export trait FromJson {
     fn fromJson(value: Json): Result<Self, DecodeError>;
 }
+
+/// The whole number a JSON number's text names, exactly, if an `I64` holds it.
+/// `json.decode` reads every integer type but `U64` through it.
+fn wholeI64(text: Str): Option<I64>;
+
+/// [`wholeI64`] for a `U64`.
+fn wholeU64(text: Str): Option<U64>;
 
 derive Equal, Show for DecodeError;
 /// Why a document could not be read as the type asked for, and *where*.

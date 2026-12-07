@@ -474,7 +474,7 @@ export fn main(host: NativeHost): Result<(), Str> {
          {\"Rect\":{\"width\":3,\"height\":4}} true true\n\
          {\"Branch\":[[{\"Leaf\":[3]},{\"Branch\":[[{\"Leaf\":[2]},{\"Branch\":[[{\"Leaf\":[1]},{\"Leaf\":[0]}]]}]]}]]} true true\n\
          {\"head\":2,\"rest\":[{\"head\":1,\"rest\":[{\"head\":0,\"rest\":null}]}]} true true\n\
-         {\"name\":\"a \\\"b\\\"\",\"letter\":\"q\",\"ok\":false,\"ratio\":1.5,\"tags\":[\"x\",\"y\"],\"shape\":{\"Circle\":[2]},\"maybe\":{\"x\":1,\"y\":1},\"pair\":[7,\"z\"],\"nothing\":null} true true\n\
+         {\"name\":\"a \\\"b\\\"\",\"letter\":\"q\",\"ok\":false,\"ratio\":1.5,\"tags\":[\"x\",\"y\"],\"shape\":{\"Circle\":[2.0]},\"maybe\":{\"x\":1,\"y\":1},\"pair\":[7,\"z\"],\"nothing\":null} true true\n\
          [{\"x\":1,\"y\":2},{\"x\":3,\"y\":4}] true true\n\
          null true true\n",
     );
@@ -673,6 +673,12 @@ export fn main(host: NativeHost): Result<(), Str> {
     let small: U8 = 200;
     let _ = say(ctx, small);
     let _ = say(ctx, [1, 2]);
+    let _ = say(ctx, 9007199254740993);
+    let big: U64 = 18446744073709551615;
+    let _ = say(ctx, big);
+    let _ = say(ctx, 1.0);
+    let _ = say(ctx, 1e300);
+    let _ = say(ctx, -0.5);
     .Ok(())
 }
 "#,
@@ -684,15 +690,18 @@ export fn main(host: NativeHost): Result<(), Str> {
          true\n\
          \"c\"\n\
          200\n\
-         [1,2]\n",
+         [1,2]\n\
+         9007199254740993\n\
+         18446744073709551615\n\
+         1.0\n\
+         1e+300\n\
+         -0.5\n",
     );
 }
 
 /// A sized integer takes exactly the whole numbers its type holds: both bounds
 /// decode, and one past either is `WrongType` naming the type's range, at
-/// every width. A
-/// 64-bit bound is read as the double a document can say, so `2^63` is past
-/// `I64`'s and `2^64` past `U64`'s.
+/// every width. A number is read exactly from the text the document wrote.
 #[test]
 fn a_sized_integer_refuses_a_number_past_its_bounds() {
     rows_or_skip!();
@@ -740,7 +749,14 @@ export fn main(host: NativeHost): Result<(), Str> {
     let _ = read(ctx, "-9223372036854775808", i64);
     let _ = read(ctx, "9223372036854774784", i64);
     let _ = read(ctx, "9223372036854775808", i64);
+    let _ = read(ctx, "9223372036854775807", i64);
     let _ = read(ctx, "9007199254740993", i64);
+    let _ = read(ctx, "9007199254740993.0", i64);
+    let _ = read(ctx, "1.0", i64);
+    let _ = read(ctx, "1e2", i64);
+    let _ = read(ctx, "0.7e1", i64);
+    let _ = read(ctx, "-0", i64);
+    let _ = read(ctx, "7.5", i64);
     let _ = read(ctx, "1e300", i64);
     let u8: Option<U8> = .None;
     let _ = read(ctx, "-1", u8);
@@ -759,6 +775,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     let _ = read(ctx, "-1", u64);
     let _ = read(ctx, "0", u64);
     let _ = read(ctx, "18446744073709549568", u64);
+    let _ = read(ctx, "18446744073709551615", u64);
     let _ = read(ctx, "18446744073709551616", u64);
     let small: Option<Small> = .None;
     let _ = read(ctx, "{\"b\":300}", small);
@@ -782,7 +799,14 @@ export fn main(host: NativeHost): Result<(), Str> {
          -9223372036854775808 .Ok(-9223372036854775808)\n\
          9223372036854774784 .Ok(9223372036854774784)\n\
          9223372036854775808 .Err(.WrongType { path: \"$\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
-         9007199254740993 .Ok(9007199254740992)\n\
+         9223372036854775807 .Ok(9223372036854775807)\n\
+         9007199254740993 .Ok(9007199254740993)\n\
+         9007199254740993.0 .Ok(9007199254740993)\n\
+         1.0 .Ok(1)\n\
+         1e2 .Ok(100)\n\
+         0.7e1 .Ok(7)\n\
+         -0 .Ok(0)\n\
+         7.5 .Err(.WrongType { path: \"$\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
          1e300 .Err(.WrongType { path: \"$\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a number\" })\n\
          -1 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n\
          0 .Ok(0)\n\
@@ -797,6 +821,7 @@ export fn main(host: NativeHost): Result<(), Str> {
          -1 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 18446744073709551615\", found: \"a number\" })\n\
          0 .Ok(0)\n\
          18446744073709549568 .Ok(18446744073709549568)\n\
+         18446744073709551615 .Ok(18446744073709551615)\n\
          18446744073709551616 .Err(.WrongType { path: \"$\", wanted: \"an integer from 0 to 18446744073709551615\", found: \"a number\" })\n\
          {\"b\":300} .Err(.WrongType { path: \"$.b\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n\
          {\"b\":1.5} .Err(.WrongType { path: \"$.b\", wanted: \"an integer from 0 to 255\", found: \"a number\" })\n",

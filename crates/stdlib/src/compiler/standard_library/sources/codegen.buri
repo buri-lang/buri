@@ -217,7 +217,7 @@ fn encodeResponse<C: Allocator>(ctx: C, response: Response): Str {
             let (name, tree) = entry;
             moduleJson(c, name, ast.print(c, tree))
         });
-    let diagnostics = response.diagnostics.map(ctx, fn(d) => diagnosticJson(d));
+    let diagnostics = response.diagnostics.mapCtx(ctx, fn(c, d) => diagnosticJson(c, d));
     json.stringify(
         ctx,
         Json.Object([
@@ -228,7 +228,7 @@ fn encodeResponse<C: Allocator>(ctx: C, response: Response): Str {
 }
 
 fn moduleJson<C: Allocator>(ctx: C, name: Str, printed: ast.Printed): Json {
-    let anchors = printed.anchors.map(ctx, fn(a) => anchorJson(a));
+    let anchors = printed.anchors.mapCtx(ctx, fn(c, a) => anchorJson(c, a));
     Json.Object([
         ("name", Json.Str(name)),
         ("text", Json.Str(printed.text)),
@@ -236,16 +236,16 @@ fn moduleJson<C: Allocator>(ctx: C, name: Str, printed: ast.Printed): Json {
     ])
 }
 
-fn anchorJson(a: ast.Anchor): Json {
+fn anchorJson<C: Allocator>(ctx: C, a: ast.Anchor): Json {
     Json.Object([
-        ("start", offset(a.start)),
-        ("end", offset(a.end)),
+        ("start", offset(ctx, a.start)),
+        ("end", offset(ctx, a.end)),
         ("file", Json.Str(a.origin.file)),
-        ("span", spanJson(a.origin.span)),
+        ("span", spanJson(ctx, a.origin.span)),
     ])
 }
 
-fn diagnosticJson(d: Diagnostic): Json {
+fn diagnosticJson<C: Allocator>(ctx: C, d: Diagnostic): Json {
     Json.Object([
         ("code", Json.Str(d.code)),
         ("message", Json.Str(d.message)),
@@ -254,19 +254,19 @@ fn diagnosticJson(d: Diagnostic): Json {
         (
             "origin",
             match (d.origin) {
-                .Some(o) => originJson(o),
+                .Some(o) => originJson(ctx, o),
                 .None => Json.Null,
             },
         ),
     ])
 }
 
-fn originJson(o: ast.Origin): Json {
-    Json.Object([("file", Json.Str(o.file)), ("span", spanJson(o.span))])
+fn originJson<C: Allocator>(ctx: C, o: ast.Origin): Json {
+    Json.Object([("file", Json.Str(o.file)), ("span", spanJson(ctx, o.span))])
 }
 
-fn spanJson(span: ast.Span): Json {
-    Json.Object([("start", offset(span.start)), ("end", offset(span.end))])
+fn spanJson<C: Allocator>(ctx: C, span: ast.Span): Json {
+    Json.Object([("start", offset(ctx, span.start)), ("end", offset(ctx, span.end))])
 }
 
 fn textOrNull(text: Option<Str>): Json {
@@ -276,8 +276,7 @@ fn textOrNull(text: Option<Str>): Json {
     }
 }
 
-/// A byte offset. `stringify` writes a whole `Float` with no point and no
-/// exponent, which is what the other end reads.
-fn offset(n: Int): Json {
-    Json.Num(n.toF64())
+/// A byte offset.
+fn offset<C: Allocator>(ctx: C, n: Int): Json {
+    Json.Num(str.fromInt(ctx, n))
 }

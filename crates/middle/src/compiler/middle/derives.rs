@@ -315,24 +315,36 @@ pub fn run(program: &mut Program) -> Derives {
 
 /// Gives `ToJson::toJson` at a primitive — `str.toJson`, `number.U8.toJson` —
 /// the body `derivePrimJson(self)`, which is the leaf a derived `ToJson`
-/// reaches at a field of that type.
+/// reaches at a field of that type. A number's is `.Num(derivePrimShow(self))`
+/// instead, because a number keeps its text.
 fn prim_to_json_body(f: &mut Func) {
-    if f.intrinsic_key()
-        .and_then(intrinsic_keys::prim_to_json)
-        .is_none()
-    {
+    let Some(prim) = f.intrinsic_key().and_then(intrinsic_keys::prim_to_json) else {
         return;
-    }
+    };
     let this = *f.params.first().or_ice("`toJson` takes `self`");
     let ty = f.locals.get(this).ty;
     let x = Expr::new(ExprKind::Local(this), ty, Span::NONE);
-    let name = Name::new("derivePrimJson");
-    let body = ExprKind::Intrinsic {
-        name,
-        targs: Box::new([ty]),
-        args: vec![x],
-    };
     let ret = f.ret;
+    let body = if intrinsic_keys::json_arm(prim).is_none() {
+        let str_ty = Ty::con(Prim::Str.con(), []);
+        let text = ExprKind::Intrinsic {
+            name: Name::new("derivePrimShow"),
+            targs: Box::new([ty]),
+            args: vec![x],
+        };
+        ExprKind::EnumLit {
+            con: ret.head().or_ice("`toJson` answers `Json`"),
+            targs: Vec::new(),
+            variant: VariantId::JSON_NUM,
+            args: vec![Expr::new(text, str_ty, Span::NONE)],
+        }
+    } else {
+        ExprKind::Intrinsic {
+            name: Name::new("derivePrimJson"),
+            targs: Box::new([ty]),
+            args: vec![x],
+        }
+    };
     f.set_body(Expr::new(body, ret, Span::NONE));
 }
 
@@ -2345,6 +2357,13 @@ impl Generator {
         let json = self.result_ty(Op::ToJson);
         let descs = std::rc::Rc::clone(&self.descs);
         match descs.get(desc)? {
+            // A number keeps its text, which is its `show`.
+            Desc::Prim(p) if intrinsic_keys::json_arm(*p).is_none() => {
+                let ty = self.ty_of(desc);
+                let str_ty = self.str_ty();
+                let text = self.intrinsic("derivePrimShow", vec![ty], vec![x], str_ty);
+                self.json_lit("Num", vec![text])
+            }
             Desc::Prim(_) => {
                 let ty = self.ty_of(desc);
                 Some(self.intrinsic("derivePrimJson", vec![ty], vec![x], json))
@@ -2740,16 +2759,15 @@ impl Generator {
             Prim::Bool => ("Bool", Prim::Bool, "a boolean".to_string()),
             Prim::Str | Prim::Template => ("Str", Prim::Str, "a string".to_string()),
             Prim::Char => ("Str", Prim::Str, "a one-character string".to_string()),
-            Prim::F32 => ("Num", Prim::F64, F32_WANTED.to_string()),
-            p if p.is_float() => ("Num", Prim::F64, "a number".to_string()),
-            p => ("Num", Prim::F64, integer_wanted(p)),
+            Prim::F32 => ("Num", Prim::Str, F32_WANTED.to_string()),
+            p if p.is_float() => ("Num", Prim::Str, "a number".to_string()),
+            p => ("Num", Prim::Str, integer_wanted(p)),
         };
         let payload_ty = self.prim_ty(payload);
         let x = frame.local("x", &payload_ty);
         let xe = self.local_expr(x, &payload_ty);
         let otherwise = self.wrong(ty, pe, &wanted, je.clone())?;
         let ret = otherwise.ty;
-        let float = |v: f64| Expr::new(ExprKind::Float(v), payload_ty, Span::NONE);
         let bool_ty = self.bool_ty();
         let both = |a: Expr, b: Expr| {
             let kind = ExprKind::And {
@@ -2758,27 +2776,48 @@ impl Generator {
             };
             Expr::new(kind, bool_ty, Span::NONE)
         };
+        // A number's text, read as the type: the double nearest it, or the
+        // whole number it names exactly.
+        let read = |this: &mut Self, key: &str, read_ty: Ty, frame: &mut Frame| {
+            let v = frame.local("v", &read_ty);
+            let opt = this.option_of(read_ty)?;
+            let got = this.rt(key, vec![xe.clone()], opt);
+            let some = this.variant_pattern(&opt, OPTION_SOME, &[(FieldId::FIRST, v, read_ty)])?;
+            Some((got, opt, some, this.local_expr(v, &read_ty)))
+        };
         let then = match prim {
-            Prim::Bool | Prim::Str | Prim::Template | Prim::F64 => self.ok(ty, xe)?,
-            // The binary32 nearest the number, and a finite number past
-            // `F32`'s range refused rather than read as infinite: from
-            // `2^128 - 2^103` on, a double rounds to infinity.
-            Prim::F32 => {
-                let limit = 2f64.powi(128) - 2f64.powi(103);
-                let test = |op, v: f64| self.prim_test(op, Prim::F64, xe.clone(), float(v));
-                let high = both(test(PrimOp::Ge, limit), test(PrimOp::Lt, f64::INFINITY));
-                let low = both(
-                    test(PrimOp::Le, -limit),
-                    test(PrimOp::Gt, f64::NEG_INFINITY),
-                );
-                let kind = ExprKind::Or {
-                    lhs: Box::new(high),
-                    rhs: Box::new(low),
+            Prim::Bool | Prim::Str | Prim::Template => self.ok(ty, xe.clone())?,
+            Prim::F64 | Prim::F32 => {
+                let f64_ty = self.prim_ty(Prim::F64);
+                let (got, opt, some, v) = read(self, "str.toFloat", f64_ty, frame)?;
+                let body = if prim == Prim::F64 {
+                    self.ok(ty, v)?
+                } else {
+                    // The binary32 nearest the number, and a finite number past
+                    // `F32`'s range refused rather than read as infinite: from
+                    // `2^128 - 2^103` on, a double rounds to infinity.
+                    let float = |x: f64| Expr::new(ExprKind::Float(x), f64_ty, Span::NONE);
+                    let limit = 2f64.powi(128) - 2f64.powi(103);
+                    let test = |op, x: f64| self.prim_test(op, Prim::F64, v.clone(), float(x));
+                    let high = both(test(PrimOp::Ge, limit), test(PrimOp::Lt, f64::INFINITY));
+                    let low = both(
+                        test(PrimOp::Le, -limit),
+                        test(PrimOp::Gt, f64::NEG_INFINITY),
+                    );
+                    let kind = ExprKind::Or {
+                        lhs: Box::new(high),
+                        rhs: Box::new(low),
+                    };
+                    let past = Expr::new(kind, bool_ty, Span::NONE);
+                    let narrowed = self.rt("number.F64.wrapToF32", vec![v], *ty);
+                    let got = self.ok(ty, narrowed)?;
+                    self.choose(past, otherwise.clone(), got, ret)
                 };
-                let past = Expr::new(kind, bool_ty, Span::NONE);
-                let narrowed = self.rt("number.F64.wrapToF32", vec![xe], *ty);
-                let got = self.ok(ty, narrowed)?;
-                self.choose(past, otherwise.clone(), got, ret)
+                let arms = vec![
+                    self.arm(some, body),
+                    self.arm(self.wild(&opt), otherwise.clone()),
+                ];
+                self.match_(got, arms, ret)
             }
             // One Unicode scalar value, which is one step of `str.length`.
             Prim::Char => {
@@ -2798,28 +2837,42 @@ impl Generator {
                 let read = self.match_(first, arms, ret);
                 self.choose(one, read, otherwise.clone(), ret)
             }
-            // A whole number the type holds: inside its bounds, and rounded
-            // into the type and back, still the number the document wrote.
-            // Each bound is zero or a power of two, so it is exact as a double.
+            // A whole number the type holds, exactly: `json.wholeI64` reads
+            // every integer type but `U64`, which has a reader of its own.
             p => {
-                let n = frame.local("n", ty);
-                let into = format!("number.F64.wrapTo{}", p.name());
-                let rounded = self.rt(&into, vec![xe.clone()], *ty);
-                let out = format!("number.{}.toF64", p.name());
-                let back = self.rt(&out, vec![self.local_expr(n, ty)], payload_ty);
-                let bits = i32::try_from(p.bits()).unwrap_or(64);
-                let (low, past) = if p.is_signed() {
-                    (-(2f64.powi(bits - 1)), 2f64.powi(bits - 1))
+                let int = self.prim_ty(Prim::I64);
+                let wide = if p == Prim::U64 { *ty } else { int };
+                let key = if p == Prim::U64 {
+                    "json.wholeU64"
                 } else {
-                    (0.0, 2f64.powi(bits))
+                    "json.wholeI64"
                 };
-                let above = self.prim_test(PrimOp::Ge, Prim::F64, xe.clone(), float(low));
-                let below = self.prim_test(PrimOp::Lt, Prim::F64, xe.clone(), float(past));
-                let whole = self.prim_test(PrimOp::Eq, Prim::F64, back, xe);
-                let fits = both(both(above, below), whole);
-                let got = self.ok(ty, self.local_expr(n, ty))?;
-                let checked = self.choose(fits, got, otherwise.clone(), ret);
-                self.block(vec![self.let_(n, *ty, rounded)], checked)
+                let (got, opt, some, n) = read(self, key, wide, frame)?;
+                let body = if wide == *ty {
+                    self.ok(ty, n)?
+                } else {
+                    let bits = p.bits();
+                    let (low, high): (i128, i128) = if p.is_signed() {
+                        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                    } else {
+                        (0, (1i128 << bits) - 1)
+                    };
+                    let lit = |v: i128| {
+                        let m = typed::Magnitude::new(v.unsigned_abs());
+                        Expr::new(ExprKind::Int(m, v < 0), int, Span::NONE)
+                    };
+                    let above = self.prim_test(PrimOp::Ge, Prim::I64, n.clone(), lit(low));
+                    let below = self.prim_test(PrimOp::Le, Prim::I64, n.clone(), lit(high));
+                    let into = format!("number.I64.wrapTo{}", p.name());
+                    let narrowed = self.rt(&into, vec![n], *ty);
+                    let got = self.ok(ty, narrowed)?;
+                    self.choose(both(above, below), got, otherwise.clone(), ret)
+                };
+                let arms = vec![
+                    self.arm(some, body),
+                    self.arm(self.wild(&opt), otherwise.clone()),
+                ];
+                self.match_(got, arms, ret)
             }
         };
         self.on_json(je, variant, Some((x, payload_ty)), then, otherwise)

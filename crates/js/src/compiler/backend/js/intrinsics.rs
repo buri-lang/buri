@@ -246,17 +246,17 @@ impl<'a> Gen<'a> {
                 )
             }
             "hash" => Some(Expr::call(Expr::ident("$hash"), vec![a?])),
-            // JSON has one number type and it is a double, so a `BigInt` is
-            // narrowed on the way in — a document cannot hold the value a
-            // `BigInt` can, and `JSON.stringify` refuses one outright.
+            // A JSON number keeps its text, which is the number's `show`.
             "toJson" => {
                 let v = a?;
-                let num = if from.is_bigint() {
-                    Expr::call(Expr::ident("Number"), vec![v])
+                let text = if from == Prim::F32 {
+                    Expr::call(Expr::ident("$f32"), vec![v])
+                } else if from.is_float() {
+                    Expr::call(Expr::ident("$f64"), vec![v])
                 } else {
-                    v
+                    Expr::call(Expr::ident("String"), vec![v])
                 };
-                Some(Expr::call(Expr::ident("$json_num"), vec![num]))
+                Some(Expr::call(Expr::ident("$json_num"), vec![text]))
             }
             "show" => {
                 let v = a?;

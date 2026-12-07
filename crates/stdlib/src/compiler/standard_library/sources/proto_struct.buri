@@ -41,7 +41,8 @@ export fn decodeNullValue(number: Int): NullValue {
 }
 
 /// proto3 JSON writes `NullValue` as `null`.
-export fn encodeNullValueJson(value: NullValue): Json {
+export fn encodeNullValueJson<C: Allocator>(ctx: C, value: NullValue): Json {
+    let _ = ctx;
     let _ = value;
     Json.Null
 }
@@ -448,7 +449,7 @@ export fn encodeValueJson<C: Allocator>(
         .Some(k) => {
             match (k) {
                 .NullValue(_n) => .Ok(Json.Null),
-                .NumberValue(x) => proto.jsonNumber(x),
+                .NumberValue(x) => proto.jsonNumber(ctx, x),
                 .StringValue(s) => .Ok(Json.Str(s)),
                 .BoolValue(b) => .Ok(Json.Bool(b)),
                 .StructValue(s) => encodeStructJson(ctx, s),
@@ -478,7 +479,7 @@ export fn decodeValueJsonAt<C: Allocator>(
 fn valueFromJson<C: Allocator>(ctx: C, doc: Json): Value {
     match (doc) {
         .Null => Value { kind: .Some(Value_Kind.NullValue(NullValue.NULL_VALUE)) },
-        .Num(x) => Value { kind: .Some(Value_Kind.NumberValue(x)) },
+        .Num(text) => Value { kind: .Some(Value_Kind.NumberValue(text.toFloat().withDefault(0.0))) },
         .Str(s) => Value { kind: .Some(Value_Kind.StringValue(s)) },
         .Bool(b) => Value { kind: .Some(Value_Kind.BoolValue(b)) },
         .Object(members) => {

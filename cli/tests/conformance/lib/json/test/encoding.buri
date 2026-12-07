@@ -38,12 +38,12 @@ test "an Int is a JSON number" {
     assert.equal(text(ctx, -17), "-17");
 }
 
-test "a Float is a JSON number, and a whole one keeps no point" {
+test "a Float is a JSON number, written as Show writes it" {
     let ctx = context {
         Allocator: alloc(),
     };
     assert.equal(text(ctx, 1.5), "1.5");
-    assert.equal(text(ctx, 3.0), "3");
+    assert.equal(text(ctx, 3.0), "3.0");
 }
 
 test "a Str is a JSON string, escaped" {
@@ -77,12 +77,12 @@ test "the encoder builds the Json this module declares" {
     };
     assert.equal(json.encode(ctx, ()), Json.Null);
     assert.equal(json.encode(ctx, true), Json.Bool(true));
-    assert.equal(json.encode(ctx, 1), Json.Num(1.0));
+    assert.equal(json.encode(ctx, 1), Json.Num("1"));
     assert.equal(json.encode(ctx, "s"), Json.Str("s"));
-    assert.equal(json.encode(ctx, [1]), Json.Array([Json.Num(1.0)]));
+    assert.equal(json.encode(ctx, [1]), Json.Array([Json.Num("1")]));
     assert.equal(
         json.encode(ctx, point(1, 2)),
-        Json.Object([("x", Json.Num(1.0)), ("y", Json.Num(2.0))]),
+        Json.Object([("x", Json.Num("1")), ("y", Json.Num("2"))]),
     );
 }
 

@@ -1349,7 +1349,7 @@ fn enumValue<C: Allocator>(
                             ),
                         )
                     } else {
-                        .Ok(Json.Num(i.toF64()))
+                        .Ok(Json.Num(str.fromInt(ctx, i)))
                     }
                 },
                 .None => {
@@ -1459,7 +1459,7 @@ fn scalar<C: Allocator>(
         match (v) {
             .Number(n, _o) => {
                 match (floating(ctx, n)) {
-                    .Some(x) => .Ok(Json.Num(x)),
+                    .Some(x) => .Ok(Json.Num(str.fromFloat(ctx, x))),
                     .None => .Err(notA(ctx, o, name, kind, "a number")),
                 }
             },

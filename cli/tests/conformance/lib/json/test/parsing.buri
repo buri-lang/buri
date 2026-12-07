@@ -56,8 +56,8 @@ test "a sign belongs to a number only at its start or after its e" {
     let ctx = context {
         Allocator: alloc(),
     };
-    assert.equal(json.parse(ctx, "1e-2"), .Ok(Json.Num(0.01)));
-    assert.equal(json.parse(ctx, "1E+2"), .Ok(Json.Num(100.0)));
+    assert.equal(json.parse(ctx, "1e-2"), .Ok(Json.Num("1e-2")));
+    assert.equal(json.parse(ctx, "1E+2"), .Ok(Json.Num("1E+2")));
     assert.equal(json.parse(ctx, "[1-2]"), .Err(JsonError.Unexpected(2)));
     assert.equal(json.parse(ctx, "[1.5+2]"), .Err(JsonError.Unexpected(4)));
 }
@@ -130,7 +130,7 @@ test "an exponent with no digit is a bad number wherever it ends" {
     assert.equal(json.parse(ctx, "1e5.0"), .Err(JsonError.BadNumber(0)));
     assert.equal(
         json.parse(ctx, "[-1E+0, 2e9]"),
-        .Ok(Json.Array([Json.Num(-1.0), Json.Num(2e9)])),
+        .Ok(Json.Array([Json.Num("-1E+0"), Json.Num("2e9")])),
     );
 }
 
@@ -143,8 +143,8 @@ test "a carriage return and a tab are written as their escapes" {
 
 test "values of different kinds are never equal" {
     assert.isFalse(Json.Null == Json.Bool(false));
-    assert.isFalse(Json.Bool(false) == Json.Num(0.0));
-    assert.isFalse(Json.Num(0.0) == Json.Str("0"));
+    assert.isFalse(Json.Bool(false) == Json.Num("0"));
+    assert.isFalse(Json.Num("0") == Json.Str("0"));
     assert.isFalse(Json.Str("") == Json.Array([]));
     assert.isFalse(Json.Array([]) == Json.Object([]));
     assert.isFalse(Json.Object([]) == Json.Null);
@@ -170,10 +170,10 @@ test "errors of different kinds are never equal, and each shows itself" {
 }
 
 test "a number that isn't whole is no Int, and a value that isn't a number is neither" {
-    assert.equal(Json.Num(7.0).asInt(), .Some(7));
-    assert.equal(Json.Num(7.5).asInt(), .None);
-    assert.equal(Json.Num(-0.5).asInt(), .None);
-    assert.equal(Json.Num(1e300).asInt(), .None);
+    assert.equal(Json.Num("7.0").asInt(), .Some(7));
+    assert.equal(Json.Num("7.5").asInt(), .None);
+    assert.equal(Json.Num("-0.5").asInt(), .None);
+    assert.equal(Json.Num("1e300").asInt(), .None);
     assert.equal(Json.Null.asNumber(), .None);
 }
 

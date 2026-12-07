@@ -226,27 +226,24 @@ pub enum Leaf {
 /// `$json_of`'s primitive arm (`backend/js/runtime.js`) read as a three-way
 /// answer: a `Bool` is a JSON boolean; a `Str` or a `Char` is a JSON string,
 /// because a `Char` is a one-scalar string and JavaScript already makes it
-/// one; and everything else is JSON's single number type, a double.
+/// one; and everything else is a JSON number, whose text is the number's
+/// `Show` text, so `middle::derives` builds it and no backend leaf does.
 ///
 /// VALUE-MODEL.md §12 row 10 is byte-for-byte agreement on that encoding, so
 /// the mapping is one function here rather than one `match` per backend.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JsonArm {
     Bool,
-    /// `.Num(Float)`. Every numeric primitive widens to the double JSON has,
-    /// which rounds above 2^53 — and rounds in the same place on JavaScript,
-    /// which is what `json.buri`'s header says a JSON number is. Carries
-    /// the number it widens from.
-    Num(Scalar),
     Str,
 }
 
-/// The arm a primitive encodes to. Total: every primitive is one of the three.
-pub fn json_arm(prim: Prim) -> JsonArm {
+/// The arm a primitive encodes to, or `None` for a number, which encodes as
+/// `.Num` of its `Show` text.
+pub fn json_arm(prim: Prim) -> Option<JsonArm> {
     match prim.scalar() {
-        Some(Scalar::Bool) => JsonArm::Bool,
-        None | Some(Scalar::Char) => JsonArm::Str,
-        Some(number) => JsonArm::Num(number),
+        Some(Scalar::Bool) => Some(JsonArm::Bool),
+        None | Some(Scalar::Char) => Some(JsonArm::Str),
+        Some(_) => None,
     }
 }
 
@@ -262,16 +259,14 @@ impl JsonArm {
     pub fn variant(self) -> VariantId {
         match self {
             JsonArm::Bool => VariantId::JSON_BOOL,
-            JsonArm::Num(_) => VariantId::JSON_NUM,
             JsonArm::Str => VariantId::JSON_STR,
         }
     }
 
-    /// The primitive this arm's one field is: `Bool`, `Float` or `Str`.
+    /// The primitive this arm's one field is: `Bool` or `Str`.
     pub fn payload(self) -> Prim {
         match self {
             JsonArm::Bool => Prim::Bool,
-            JsonArm::Num(_) => Prim::F64,
             JsonArm::Str => Prim::Str,
         }
     }
@@ -679,10 +674,10 @@ mod tests {
     /// `p === "c"` and what a reader expecting `Char::toU32` would get wrong.
     #[test]
     fn every_primitive_encodes_to_one_json_arm() {
-        assert_eq!(json_arm(Prim::Bool), JsonArm::Bool);
-        assert_eq!(json_arm(Prim::Str), JsonArm::Str);
-        assert_eq!(json_arm(Prim::Char), JsonArm::Str);
-        assert_eq!(json_arm(Prim::Template), JsonArm::Str);
+        assert_eq!(json_arm(Prim::Bool), Some(JsonArm::Bool));
+        assert_eq!(json_arm(Prim::Str), Some(JsonArm::Str));
+        assert_eq!(json_arm(Prim::Char), Some(JsonArm::Str));
+        assert_eq!(json_arm(Prim::Template), Some(JsonArm::Str));
         // Everything else is a number, asserted over the whole roll rather
         // than over a list here, so that a primitive added later cannot
         // quietly acquire a fourth answer or fall through to the wrong one.
@@ -690,11 +685,7 @@ mod tests {
             if matches!(*prim, Prim::Bool | Prim::Str | Prim::Char | Prim::Template) {
                 continue;
             }
-            assert!(
-                matches!(json_arm(*prim), JsonArm::Num(_)),
-                "{}",
-                prim.name()
-            );
+            assert!(json_arm(*prim).is_none(), "{}", prim.name());
         }
     }
 

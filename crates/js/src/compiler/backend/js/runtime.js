@@ -558,9 +558,8 @@ function $json_of(v, d) {
     if (p === "b") return [1, v];
     // A `Char` is a one-scalar string, so it is a JSON string like `Str`.
     if (p === "s" || p === "c") return [3, v];
-    // JSON's one number type is a double, so a `BigInt` narrows on the way
-    // out. Above 2^53 that rounds — a document cannot say the value.
-    return [2, p === "I" ? Number(v) : v];
+    // A number keeps its text, which is its `show`: exact at any width.
+    return [2, $show(v, d)];
   }
   if (k === 1) return [0];
   if (k === 2) {
@@ -671,13 +670,41 @@ function $jsonVariantInto(j, d, p) {
   return out;
 }
 
-// Whether a whole number is one the integer type `t` holds, `t` being its name:
-// `U8`, `I64`. Every bound is zero or a power of two, so each comparison is
-// exact on a double: `2 ** 63` is past `I64`, whose largest value is not a
-// double at all.
-function $jsonFits(x, t) {
-  const top = 2 ** (t[0] === "I" ? t.slice(1) - 1 : +t.slice(1));
-  return x >= (t[0] === "I" ? -top : 0) && x < top;
+// The whole number a JSON number's text names, as a `BigInt`, or `undefined`
+// where the text is no JSON number or names a fraction. Exact at any size:
+// `1.50e1` is 15 and `9007199254740993` is itself. A number past 2^64 is
+// `undefined` too, since no integer type holds it. `cli/runtime/text.rs`'s
+// `whole` reads the same texts.
+function $jsonWhole(s) {
+  const m = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (m === null) return undefined;
+  let digits = (m[2] + (m[3] ?? "")).replace(/^0+/, "");
+  if (digits === "") return 0n;
+  let exp = (m[4] === undefined ? 0 : Number(m[4])) - (m[3] ?? "").length;
+  while (exp < 0 && digits.endsWith("0")) {
+    digits = digits.slice(0, -1);
+    exp++;
+  }
+  if (exp < 0 || digits.length + exp > 20) return undefined;
+  const n = BigInt(digits + "0".repeat(exp));
+  return m[1] ? -n : n;
+}
+
+function $json_wholeI64(s) {
+  const n = $jsonWhole(s);
+  return n === undefined || n < $i64Min || n > $i64Max ? undefined : $some(n);
+}
+
+function $json_wholeU64(s) {
+  const n = $jsonWhole(s);
+  return n === undefined || n < 0n || n >= 2n ** 64n ? undefined : $some(n);
+}
+
+// Whether the whole number `n` is one the integer type `t` holds, `t` being
+// its name: `U8`, `I64`.
+function $jsonFits(n, t) {
+  const top = 2n ** BigInt(t[0] === "I" ? t.slice(1) - 1 : +t.slice(1));
+  return n >= (t[0] === "I" ? -top : 0n) && n < top;
 }
 
 const $jsonF32 = "a number from -3.4028235e+38 to 3.4028235e+38";
@@ -710,23 +737,21 @@ function $json_into(j, d, p) {
     }
     if (t === "f") {
       const wanted = d[2] === "F32" ? $jsonF32 : "a number";
-      if (j[0] !== 2) $jsonWrong(p, wanted, j);
-      if (d[2] !== "F32") return j[1];
+      const read = j[0] === 2 ? $str_toFloat(j[1]) : undefined;
+      if (read === undefined) $jsonWrong(p, wanted, j);
+      const v = $val(read);
+      if (d[2] !== "F32") return v;
       // An `F32` holds the binary32 nearest the number, and a finite number
       // past its range is refused rather than read as infinite.
-      const x = Math.fround(j[1]);
-      if (!Number.isFinite(x) && Number.isFinite(j[1])) $jsonWrong(p, wanted, j);
+      const x = Math.fround(v);
+      if (!Number.isFinite(x) && Number.isFinite(v)) $jsonWrong(p, wanted, j);
       return x;
     }
-    // JSON has one number type, so an integer field is a number that happens
-    // to be whole and that its type holds — `1.5` is neither, `300` is not a
-    // `U8`.
-    if (j[0] !== 2 || !Number.isInteger(j[1]) || !$jsonFits(j[1], d[2])) {
-      $jsonWrong(p, $jsonInteger(d[2]), j);
-    }
-    // A `BigInt` field is built from that whole number, which is as much as a
-    // document carries: JSON's number is a double.
-    return t === "I" ? BigInt(j[1]) : j[1];
+    // An integer field is a number whose text names a whole number its type
+    // holds, exactly — `1.5` is not whole, `300` is not a `U8`.
+    const n = j[0] === 2 ? $jsonWhole(j[1]) : undefined;
+    if (n === undefined || !$jsonFits(n, d[2])) $jsonWrong(p, $jsonInteger(d[2]), j);
+    return t === "I" ? n : Number(n);
   }
   if (k === 1) {
     if (j[0] !== 0) $jsonWrong(p, "null", j);
