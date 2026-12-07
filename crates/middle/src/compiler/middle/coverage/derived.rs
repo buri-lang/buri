@@ -205,7 +205,7 @@ fn precede(
         });
         let value = std::mem::replace(arg, Expr::new(ExprKind::Local(id), arg.ty, span));
         values.push(Expr::new(ExprKind::Local(id), value.ty, span));
-        stmts.push(bind(id, value, span));
+        stmts.push(super::bind(id, value, span));
     }
     let shadowed = Expr::new(
         ExprKind::CallFunc {
@@ -234,19 +234,6 @@ fn precede(
         ty,
         span,
     );
-}
-
-fn bind(local: LocalId, value: Expr, span: Span) -> Stmt {
-    let pattern = Pattern {
-        kind: PatKind::Bind { local, sub: None },
-        ty: value.ty,
-        span,
-    };
-    Stmt::Let {
-        pattern,
-        value,
-        span,
-    }
 }
 
 struct Shadows<'a> {

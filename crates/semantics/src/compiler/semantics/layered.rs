@@ -88,11 +88,6 @@ impl<T> Layered<T> {
         self.base.iter().chain(self.own.iter())
     }
 
-    /// The analysis's own entries, the ones after the base.
-    pub fn own_mut(&mut self) -> &mut [T] {
-        &mut self.own
-    }
-
     /// Replaces the analysis's own entries.
     pub fn set_own(&mut self, own: Vec<T>) {
         self.own = own;

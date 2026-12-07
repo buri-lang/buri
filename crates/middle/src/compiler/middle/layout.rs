@@ -1219,12 +1219,6 @@ pub fn charge_str(bytes: u64) -> u64 {
     u64::from(HEADER_BYTES).saturating_add(bytes)
 }
 
-/// `allocate(ctx, n)` charges exactly `n`: the program asked for bytes and the
-/// accounting is of bytes.
-pub fn charge_allocate(n: u64) -> u64 {
-    n
-}
-
 /// A `Str` view — `slice`, `trim`, `splitOnce` — charges nothing, because the
 /// language says so: none of them carries an `Allocator` bound. The same zero is
 /// the charge for a fixed-size construction, which SPEC 10.5 says never
@@ -2774,7 +2768,6 @@ mod tests {
         assert_eq!(charge_str(7), 23);
         // A view charges nothing, because `slice` carries no `Allocator` bound.
         assert_eq!(CHARGE_VIEW, 0);
-        assert_eq!(charge_allocate(4096), 4096);
     }
 
     #[test]

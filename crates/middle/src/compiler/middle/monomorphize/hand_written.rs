@@ -176,21 +176,6 @@ fn call(slot: FuncIdx, args: Vec<Expr>, ret: Ty) -> Expr {
     Expr::new(ExprKind::CallFunc { func: slot, args }, ret, Span::NONE)
 }
 
-fn project(base: Expr, index: FieldId, tuple: bool, ty: Ty) -> Expr {
-    let kind = if tuple {
-        ExprKind::TupleIndex {
-            base: Box::new(base),
-            index,
-        }
-    } else {
-        ExprKind::Field {
-            base: Box::new(base),
-            index,
-        }
-    };
-    Expr::new(kind, ty, Span::NONE)
-}
-
 fn array_pattern(elem: Ty, elems: Vec<Pattern>, rest: ArrayRest) -> Pattern {
     Pattern {
         kind: PatKind::Array { elem, elems, rest },
@@ -920,11 +905,11 @@ impl Monomorphizer<'_> {
         let ids: Dense<FieldId, &Part> = parts.iter().collect();
         let a_parts: Vec<Expr> = ids
             .entries()
-            .map(|(i, p)| project(a.clone(), i, tuple, p.ty))
+            .map(|(i, p)| Expr::project(a.clone(), i, tuple, p.ty))
             .collect();
         let b_parts: Option<Vec<Expr>> = b.map(|b| {
             ids.entries()
-                .map(|(i, p)| project(b.clone(), i, tuple, p.ty))
+                .map(|(i, p)| Expr::project(b.clone(), i, tuple, p.ty))
                 .collect()
         });
         self.combine(d, name, record, tuple, parts, a_parts, b_parts)
