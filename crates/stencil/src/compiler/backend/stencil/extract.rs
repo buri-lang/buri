@@ -1360,8 +1360,9 @@ fn may_read(w: u32, r: u32) -> bool {
     if w & 0xff00_0010 == 0x5400_0000 {
         return false;
     }
-    // nop and the rest of the hint space.
-    if w & 0xffff_f01f == 0xd503_201f {
+    // nop and the rest of the hint space, and `brk`, whose sixteen bits are a
+    // comment.
+    if w & 0xffff_f01f == 0xd503_201f || w & 0xffe0_001f == 0xd420_0000 {
         return false;
     }
     let f = [
@@ -1433,16 +1434,21 @@ fn to_add_sub_imm(w: u32, r: u32) -> Option<u32> {
 fn dead_after(code: &[u32], dead: &[bool], from: usize, r: u32) -> bool {
     let mut saw_branch = false;
     // `dead` is one flag per word of `code`, so the zip is the whole of both.
-    for (&w, &is_dead) in code.iter().zip(dead).skip(from) {
+    for (i, (&w, &is_dead)) in code.iter().zip(dead).enumerate().skip(from) {
         if is_dead {
             continue;
         }
         // A `bl` is not a join: control comes back to the next instruction, so
-        // an overwrite after one is still an overwrite on every path.
-        let is_branch = w & 0xfc00_0000 == 0x1400_0000
-            || w & 0xfe00_0000 == 0x5400_0000
-            || w & 0x7e00_0000 == 0x3400_0000
-            || w & 0x7e00_0000 == 0x3600_0000;
+        // an overwrite after one is still an overwrite on every path. Nor is
+        // a branch over the overflow trap, which never comes back.
+        let over_trap = w & 0xff00_0010 == 0x5400_0000
+            && (w >> 5) & 0x7ffff == 2
+            && code.get(i + 1) == Some(&OVERFLOW_TRAP);
+        let is_branch = !over_trap
+            && (w & 0xfc00_0000 == 0x1400_0000
+                || w & 0xfe00_0000 == 0x5400_0000
+                || w & 0x7e00_0000 == 0x3400_0000
+                || w & 0x7e00_0000 == 0x3600_0000);
         if !saw_branch && kills(w, r) {
             return true;
         }
