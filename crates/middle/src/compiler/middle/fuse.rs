@@ -551,6 +551,7 @@ mod tests {
         }];
         funcs.extend(keys.iter().map(|k| intrinsic(k)));
         Program {
+            sites: Default::default(),
             funcs: funcs.into_iter().collect(),
             roots: ProgramRoots::Main(Root::assumed(func_id(0))),
             descriptors: Vec::new(),

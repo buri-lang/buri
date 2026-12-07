@@ -18,8 +18,8 @@ function __cmd_x_main_buri$main(){
   return $k3;
 }
 function __cmd_x_main_buri$total$pgqe8e(x_0,n_1){
-  return n_1<=0n?$ovI64(x_0[0]*10n):$ovI64($ovI64(x_0[0]*10n)+__cmd_x_main_buri$total$pgqe8e(x_0,$ovI64(n_1-1n)));
+  return n_1<=0n?$ovI64(x_0[0]*10n,'cmd/x/main.buri:24:9'):$ovI64($ovI64(x_0[0]*10n,'cmd/x/main.buri:24:9')+__cmd_x_main_buri$total$pgqe8e(x_0,$ovI64(n_1-1n,'cmd/x/main.buri:35:61')),'cmd/x/main.buri:35:39');
 }
 function __cmd_x_main_buri$total$pgqe8eist2y3(x_0,n_1){
-  return n_1<=0n?$ovI64(x_0[0]*100n):$ovI64($ovI64(x_0[0]*100n)+__cmd_x_main_buri$total$pgqe8eist2y3(x_0,$ovI64(n_1-1n)));
+  return n_1<=0n?$ovI64(x_0[0]*100n,'cmd/x/main.buri:30:9'):$ovI64($ovI64(x_0[0]*100n,'cmd/x/main.buri:30:9')+__cmd_x_main_buri$total$pgqe8eist2y3(x_0,$ovI64(n_1-1n,'cmd/x/main.buri:35:61')),'cmd/x/main.buri:35:39');
 }

@@ -242,6 +242,7 @@ mod tests {
 
     fn program(funcs: Vec<Func>) -> Program {
         Program {
+            sites: Default::default(),
             funcs: funcs.into_iter().collect(),
             roots: ProgramRoots::Main(Root::assumed(func_id(0))),
             descriptors: Vec::new(),

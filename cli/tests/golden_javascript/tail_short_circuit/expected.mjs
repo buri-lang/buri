@@ -50,7 +50,7 @@ function __cmd_x_main_buri$allBelow(xs_0,limit_1,i_2){
         $abort('no arm matched');
       }
       if($t1<limit_1){
-        i_2=$ovI64(i_2+1n);
+        i_2=$ovI64(i_2+1n,'cmd/x/main.buri:22:65');
         continue;
       }else{
         return false;
@@ -75,7 +75,7 @@ function __cmd_x_main_buri$anyAtLeast(xs_0,limit_1,i_2){
       if($t1>=limit_1){
         return true;
       }else{
-        i_2=$ovI64(i_2+1n);
+        i_2=$ovI64(i_2+1n,'cmd/x/main.buri:31:68');
         continue;
       }
     }

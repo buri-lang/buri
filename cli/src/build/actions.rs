@@ -496,7 +496,7 @@ fn monomorphized(
         .restyled
         .as_ref()
         .map_or_else(|| analysis.checked.extracted(), |r| r.extracted());
-    let program = monomorphize::run_extracted(
+    let mut program = monomorphize::run_extracted(
         &analysis.checked,
         extracted,
         module_paths,
@@ -512,7 +512,23 @@ fn monomorphized(
     if diagnostics.has_errors() {
         return Err(std::mem::take(diagnostics));
     }
+    program.sites = abort_sites(analysis, &session.map);
     Ok(program)
+}
+
+/// The files of `analysis`'s own source, the ones an abort raised there names
+/// (`monomorphize::AbortSites`): ordinary source read from disk, which the
+/// standard library, the bundled platforms and generated modules never are.
+pub fn abort_sites(
+    analysis: &crate::compiler::driver::Analysis,
+    map: &crate::diagnostics::SourceMap,
+) -> monomorphize::AbortSites {
+    use crate::compiler::modules::Role;
+    monomorphize::AbortSites::new(
+        (analysis.loaded.modules.iter())
+            .filter(|m| matches!(m.role, Role::Source | Role::Entry) && m.disk.is_some())
+            .map(|m| (m.file, map.get(m.file).clone())),
+    )
 }
 
 /// `missing-main`: the binary doesn't export the function its output enters
@@ -2426,6 +2442,11 @@ fn unit_hashes(
         let mut types: Vec<ir::TypeId> = Vec::new();
         for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
             program.render_func_into(func, text);
+            // The places its aborts print are in the object too.
+            for place in func.code().map_or(&[][..], ir::Code::sites) {
+                text.push_str(place);
+                text.push('\n');
+            }
             // The LLVM backend drops a function no other unit names
             // (`backend::linkage`), so who names it is part of the object.
             if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {

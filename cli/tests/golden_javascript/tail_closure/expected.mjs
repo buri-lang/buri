@@ -78,8 +78,8 @@ function __cmd_x_main_buri$adders$htol58(ctx_0,i_loop_4,acc_2){
     if(i_1>=4n){
       return acc_2;
     }else{
-      const $t1=$ovI64(i_1+1n);
-      acc_2=$list_push(acc_2,ctx_0,x_3=>$ovI64(x_3+i_1));
+      const $t1=$ovI64(i_1+1n,'cmd/x/main.buri:21:44');
+      acc_2=$list_push(acc_2,ctx_0,x_3=>$ovI64(x_3+i_1,'cmd/x/main.buri:21:74'));
       i_loop_4=$t1;
       continue;
     }
@@ -90,8 +90,8 @@ function __cmd_x_main_buri$scalers$htol58(ctx_0,k_1,i_2,acc_3){
     if(i_2>=3n){
       return acc_3;
     }else{
-      const $t1=$ovI64(i_2+1n);
-      acc_3=$list_push(acc_3,ctx_0,x_4=>$ovI64(x_4*k_1));
+      const $t1=$ovI64(i_2+1n,'cmd/x/main.buri:31:48');
+      acc_3=$list_push(acc_3,ctx_0,x_4=>$ovI64(x_4*k_1,'cmd/x/main.buri:31:78'));
       i_2=$t1;
       continue;
     }
@@ -102,8 +102,8 @@ function __cmd_x_main_buri$sumTo(n_0,acc_1){
     if(n_0===0n){
       return acc_1;
     }else{
-      const $t1=$ovI64(n_0-1n);
-      acc_1=$ovI64(acc_1+n_0);
+      const $t1=$ovI64(n_0-1n,'cmd/x/main.buri:36:38');
+      acc_1=$ovI64(acc_1+n_0,'cmd/x/main.buri:36:45');
       n_0=$t1;
       continue;
     }

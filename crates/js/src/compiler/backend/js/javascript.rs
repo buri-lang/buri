@@ -826,20 +826,23 @@ const RANGE_CHECKS: [(&str, Prim); 10] = [
 
 impl Expr {
     /// `v` checked to be inside the integer `p`, or `v` itself when it is a
-    /// literal that is.
-    pub fn in_range(v: Expr, p: Prim) -> Expr {
+    /// literal that is. `at` is where the operation was written, for the
+    /// abort to name.
+    pub fn in_range(v: Expr, p: Prim, at: Option<&str>) -> Expr {
         let name = RANGE_CHECKS
             .iter()
             .find(|c| c.1 == p)
             .map_or("$ovU128", |c| c.0);
-        Expr::checked(Box::new(Expr::ident(name)), vec![v])
+        let mut args = vec![v];
+        args.extend(at.map(|at| Expr::Str(at.to_string())));
+        Expr::checked(Box::new(Expr::ident(name)), args)
     }
 
-    /// A call, or its one argument when the call is a range check that
+    /// A call, or its first argument when the call is a range check that
     /// argument is a literal inside of.
     fn checked(callee: Box<Expr>, args: Vec<Expr>) -> Expr {
         let fits = match (&*callee, args.as_slice()) {
-            (Expr::Ident(name), [arg]) if name.starts_with("$ov") => {
+            (Expr::Ident(name), [arg, ..]) if name.starts_with("$ov") => {
                 let range = RANGE_CHECKS
                     .iter()
                     .find(|c| c.0 == name)
@@ -857,14 +860,15 @@ impl Expr {
             }
             _ => false,
         };
-        match <[Expr; 1]>::try_from(args) {
-            Ok([v]) if fits => v,
-            Ok(one) => Expr::Call {
-                callee,
-                args: Vec::from(one),
-            },
-            Err(args) => Expr::Call { callee, args },
+        let mut args = args;
+        if fits {
+            // The checked value, without the place the check would name.
+            args.truncate(1);
+            if let Some(v) = args.pop() {
+                return v;
+            }
         }
+        Expr::Call { callee, args }
     }
 }
 

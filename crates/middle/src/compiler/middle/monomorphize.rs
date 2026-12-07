@@ -291,6 +291,34 @@ impl ProgramRoots {
     }
 }
 
+/// The files of a program's own source by id: what an operation written there
+/// that aborts names under the abort's reason, as `file:line:col`.
+#[derive(Clone, Default)]
+pub struct AbortSites(
+    std::sync::Arc<HashMap<crate::diagnostics::FileId, crate::diagnostics::SourceFile>>,
+);
+
+impl AbortSites {
+    pub fn new(
+        files: impl IntoIterator<Item = (crate::diagnostics::FileId, crate::diagnostics::SourceFile)>,
+    ) -> AbortSites {
+        AbortSites(std::sync::Arc::new(files.into_iter().collect()))
+    }
+
+    /// Whether it holds no file, so that no abort names a place.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `span`'s start as `file:line:col`, or `None` outside the program's own
+    /// source.
+    pub fn place(&self, span: Span) -> Option<String> {
+        let file = self.0.get(&span.file)?;
+        let (line, col) = file.line_col(span.start);
+        Some(format!("{}:{line}:{col}", file.name))
+    }
+}
+
 pub struct Program {
     pub funcs: Dense<FuncIdx, Func>,
     pub roots: ProgramRoots,
@@ -333,6 +361,10 @@ pub struct Program {
     /// Empty for every program that never styles anything, which is every
     /// program that is not a user interface.
     pub stylesheet: String,
+    /// The files of the program's own source, for naming where an abort was
+    /// raised ([`AbortSites::place`]). Empty until the build fills it, and
+    /// then an abort raised in the standard library still names nothing.
+    pub sites: AbortSites,
     /// Whether any style in this program can reach the **inline tier** — one
     /// property lowered to a `style=` declaration at run time, rather than to
     /// a class the compiler put in the sheet.
@@ -1073,6 +1105,7 @@ fn run_on(
         // inlining and dead-code elimination have settled which functions
         // there still are.
         chunks: Vec::new(),
+        sites: AbortSites::default(),
         hosted: Hosted {
             request: checked.known_types.get("Request").copied(),
             response: checked.known_types.get("Response").copied(),

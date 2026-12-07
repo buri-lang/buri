@@ -29,8 +29,8 @@ function __cmd_x_main_buri$sumTo(n_0,acc_1){
     if(n_0===0n){
       return acc_1;
     }else{
-      const $t1=$ovI64(n_0-1n);
-      acc_1=$ovI64(acc_1+n_0);
+      const $t1=$ovI64(n_0-1n,'cmd/x/main.buri:9:38');
+      acc_1=$ovI64(acc_1+n_0,'cmd/x/main.buri:9:45');
       n_0=$t1;
       continue;
     }
@@ -41,9 +41,9 @@ function __cmd_x_main_buri$fib(n_0,a_1,b_2){
     if(n_0===0n){
       return a_1;
     }else{
-      n_0=$ovI64(n_0-1n);
+      n_0=$ovI64(n_0-1n,'cmd/x/main.buri:13:34');
       const $t1=b_2;
-      b_2=$ovI64(a_1+b_2);
+      b_2=$ovI64(a_1+b_2,'cmd/x/main.buri:13:44');
       a_1=$t1;
       continue;
     }
@@ -52,10 +52,10 @@ function __cmd_x_main_buri$fib(n_0,a_1,b_2){
 function __cmd_x_main_buri$countDigits(n_0,acc_1){
   while(true){
     if(n_0<10n){
-      return $ovI64(acc_1+1n);
+      return $ovI64(acc_1+1n,'cmd/x/main.buri:17:19');
     }else{
       n_0=n_0/10n;
-      acc_1=$ovI64(acc_1+1n);
+      acc_1=$ovI64(acc_1+1n,'cmd/x/main.buri:17:56');
       continue;
     }
   }
@@ -63,11 +63,11 @@ function __cmd_x_main_buri$countDigits(n_0,acc_1){
 function __cmd_x_main_buri$swapDown(a_0,b_1,fuel_2){
   while(true){
     if(fuel_2===0n){
-      return $ovI64($ovI64(a_0*10n)+b_1);
+      return $ovI64($ovI64(a_0*10n,'cmd/x/main.buri:23:22')+b_1,'cmd/x/main.buri:23:22');
     }else{
       const $t1=b_1;
       b_1=a_0;
-      fuel_2=$ovI64(fuel_2-1n);
+      fuel_2=$ovI64(fuel_2-1n,'cmd/x/main.buri:23:57');
       a_0=$t1;
       continue;
     }

@@ -6647,7 +6647,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     ));
     let total = function_body(&ir, "@\"main_buri$total\"(i64 %");
     assert!(
-        total.contains("@buri_rt_abort_overflow()"),
+        total.contains("@buri_rt_abort_overflow"),
         "`total`'s sum can overflow, so it calls the abort:\n{total}"
     );
     assert!(
@@ -6694,4 +6694,15 @@ export fn main(host: NativeHost): Result<(), Str> {
 #[test]
 fn a_native_release_build_answers_every_step() {
     crate::narrowed_steps::runs("release", "native", "native", "NativeHost", &["--release"]);
+}
+
+/// **The LLVM backend names the place.**
+#[test]
+fn an_llvm_abort_names_its_place() {
+    if let Some(why) = crate::llvm::can_execute() {
+        crate::ci::missing("llvm", why);
+        return;
+    }
+    let dir = crate::abort_sites::repo("llvm", "native", "native", "NativeHost");
+    crate::abort_sites::aborts_name_their_place(&dir, &["--release"], "llvm");
 }

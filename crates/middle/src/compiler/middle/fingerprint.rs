@@ -181,6 +181,9 @@ pub fn units(program: &Program, answers: &rc::Answers, units: &[ir::Unit]) -> Ve
     crate::parallel::map_items(units, |_, unit| {
         let mut h = Hasher::new();
         h.str(&unit.name);
+        // Whether its aborts name their places: a test's program and a
+        // binary's can share tables, and only a binary's names them.
+        h.word(u64::from(program.sites.is_empty()));
         for &i in &unit.funcs {
             func(&mut h, &summaries, i, program.funcs.get(i));
         }

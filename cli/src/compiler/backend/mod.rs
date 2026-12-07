@@ -602,6 +602,7 @@ mod tests {
             .collect();
         let first = *roots.first().expect("the program holds a key");
         Program {
+            sites: Default::default(),
             funcs,
             roots: ProgramRoots::Main(first),
             descriptors: Vec::new(),

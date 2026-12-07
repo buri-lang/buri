@@ -31,7 +31,7 @@ function __cmd_x_main_buri$main(){
   }
   const label_8='clicks';
   const count_9=[$host_HostUi_signal(ctx_1[3],0n)];
-  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[ui_node$button$npfqdy([[0,label_8],[],void 0,c_10=>$host_HostUi_write(c_10[3],count_9[0],(n_11=>$ovI64(n_11+1n))($host_HostUi_read(c_10[3],count_9[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_8],[1,count_9]),__cmd_x_main_buri$badge$npfqdy($k6,[2,c_12=>$ovI64(ui_signal$Signal_get$prr42g(count_9,c_12)*2n)])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[ui_node$button$npfqdy([[0,label_8],[],void 0,c_10=>$host_HostUi_write(c_10[3],count_9[0],(n_11=>$ovI64(n_11+1n))($host_HostUi_read(c_10[3],count_9[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_8],[1,count_9]),__cmd_x_main_buri$badge$npfqdy($k6,[2,c_12=>$ovI64(ui_signal$Signal_get$prr42g(count_9,c_12)*2n,'cmd/x/main.buri:88:57')])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
 function ui_node$button$npfqdy(config_0){
   const events_1=ui_node$listen$npfqdy(config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17]);

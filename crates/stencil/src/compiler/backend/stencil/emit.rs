@@ -416,6 +416,7 @@ impl<'a> Jit<'a> {
                 op,
                 prim,
                 arg,
+                ..
             } => self.unary(prog, code, st, *dest, *op, *prim, *arg),
             Inst::Binary {
                 dest,
@@ -423,6 +424,7 @@ impl<'a> Jit<'a> {
                 prim,
                 lhs,
                 rhs,
+                ..
             } => self.binary(st, *dest, *op, *prim, *lhs, *rhs),
             Inst::Call { dest, func, args } => self.call(prog, code, st, *dest, *func, args),
             Inst::CallIndirect { dest, callee, args } => {

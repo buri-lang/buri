@@ -44,6 +44,7 @@ pub fn run(code: &mut Code) {
                     prim,
                     lhs,
                     rhs,
+                    ..
                 } => *compare.get_mut(dest) = Some((op, prim, lhs, rhs)),
                 Inst::Binary {
                     op: BinOp::AddChecked | BinOp::SubChecked,

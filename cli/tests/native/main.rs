@@ -265,6 +265,7 @@ mod fan_out;
 #[cfg(feature = "backend-llvm")]
 mod llvm;
 // Buri suites under `buri test --release`, from `release/` and the corpus.
+mod abort_sites;
 #[cfg(feature = "backend-llvm")]
 mod release;
 mod runtime;

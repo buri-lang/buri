@@ -674,6 +674,16 @@ impl BinOp {
     }
 }
 
+/// Where an operation that may abort was written in the program's own
+/// source: an index into its function's [`Code::sites`], or [`Site::NONE`]
+/// for one written in the standard library or made by the middle end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct Site(pub u32);
+
+impl Site {
+    pub const NONE: Site = Site(u32::MAX);
+}
+
 /// One instruction. Every one either defines its results or is executed for
 /// effect; none of them transfers control, which is [`Term`]'s job.
 #[derive(Clone, Debug)]
@@ -687,6 +697,8 @@ pub enum Inst {
         op: UnOp,
         prim: Scalar,
         arg: ValueId,
+        /// Where a negation that may abort was written.
+        site: Site,
     },
     Binary {
         dest: ValueId,
@@ -694,6 +706,9 @@ pub enum Inst {
         prim: Prim,
         lhs: ValueId,
         rhs: ValueId,
+        /// Where an operation that may abort ([`BinOp::may_abort`]) was
+        /// written.
+        site: Site,
     },
 
     // -- aggregates ---------------------------------------------------------
@@ -1447,6 +1462,9 @@ pub struct Code {
     /// One row per value, by id. A value is defined exactly once, so this is
     /// the one place its type is written down.
     values: Vec<Type>,
+    /// Each [`Site`]'s `file:line:col`, by index: what an abort there prints
+    /// under its reason.
+    sites: Vec<Box<str>>,
 }
 
 impl BlockId {
@@ -1525,11 +1543,29 @@ side_table!(PerType, TypeId);
     reason = "only `value` and `push_block` mint an id, at the length the table then grows past; `retain_reachable` renumbers every id it keeps"
 )]
 impl Code {
+    /// A new [`Site`] at `place`, a `file:line:col`.
+    pub fn site(&mut self, place: String) -> Site {
+        let site = Site(u32::try_from(self.sites.len()).unwrap_or(u32::MAX));
+        self.sites.push(place.into_boxed_str());
+        site
+    }
+
+    /// The `file:line:col` a [`Site`] names, or `None` for [`Site::NONE`].
+    pub fn site_place(&self, site: Site) -> Option<&str> {
+        self.sites.get(site.0 as usize).map(|s| &**s)
+    }
+
+    /// Every site's `file:line:col`, by index.
+    pub fn sites(&self) -> &[Box<str>] {
+        &self.sites
+    }
+
     /// Code whose entry takes `params`.
     pub fn new(params: &[Type]) -> Code {
         let mut code = Code {
             blocks: Vec::new(),
             values: Vec::new(),
+            sites: Vec::new(),
         };
         code.block(params);
         code
@@ -2445,6 +2481,7 @@ impl Program {
                 op,
                 prim,
                 arg,
+                ..
             } => {
                 dest(out, d);
                 out.push_str(un_op(*op));
@@ -2459,6 +2496,7 @@ impl Program {
                 prim,
                 lhs,
                 rhs,
+                ..
             } => {
                 dest(out, d);
                 out.push_str(op.name());
@@ -2818,6 +2856,7 @@ mod tests {
         };
         let sum = code.value(Type::I64);
         code.get_mut(entry).insts.push(Inst::Binary {
+            site: Site::NONE,
             dest: sum,
             op: BinOp::Add,
             prim: Prim::I64,

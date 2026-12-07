@@ -1154,11 +1154,11 @@ impl<'a> Gen<'a> {
     }
 
     pub(crate) fn prim_op_pub(&mut self, op: PrimOp, prim: Prim, args: [Expr; 2]) -> Expr {
-        self.prim_op(op, prim, args)
+        self.prim_op(op, prim, args, None)
     }
 
     pub(crate) fn prim_unary_pub(&mut self, op: UnaryOp, prim: Prim, arg: Expr) -> Expr {
-        self.prim_unary(op, prim, arg)
+        self.prim_unary(op, prim, arg, None)
     }
 
     /// A callee that still names a declaration rather than a concrete function
@@ -2853,11 +2853,13 @@ impl<'a> Gen<'a> {
                 let mut first = [self.expr(a, out)];
                 let b = self.after(&mut first, b, out);
                 let [a] = first;
-                self.prim_op(*op, *prim, [a, b])
+                let at = self.program.sites.place(e.span);
+                self.prim_op(*op, *prim, [a, b], at.as_deref())
             }
             ExprKind::Unary { op, prim, arg } => {
                 let a = self.expr(arg, out);
-                self.prim_unary(*op, prim.prim(), a)
+                let at = self.program.sites.place(e.span);
+                self.prim_unary(*op, prim.prim(), a, at.as_deref())
             }
             ExprKind::Template { parts } => {
                 // Every part is rendered to a string from its static type, so
@@ -3104,7 +3106,9 @@ impl<'a> Gen<'a> {
     // Primitive operations
     // -----------------------------------------------------------------------
 
-    fn prim_op(&mut self, op: PrimOp, p: Prim, [a, b]: [Expr; 2]) -> Expr {
+    ///
+    /// `at` is where the operation was written, for an abort to name.
+    fn prim_op(&mut self, op: PrimOp, p: Prim, [a, b]: [Expr; 2], at: Option<&str>) -> Expr {
         let big = p.is_bigint();
         let float = p.is_float();
         // The bitwise operators, where the answer is already in hand.
@@ -3196,7 +3200,7 @@ impl<'a> Gen<'a> {
                 // that wants another answer at the boundary says so:
                 // `checkedAdd`, `wrappingAdd`, `saturatingAdd`.
                 if p.is_integer() {
-                    Expr::in_range(v, p)
+                    Expr::in_range(v, p, at)
                 } else {
                     self.rounded(v, p)
                 }
@@ -3223,12 +3227,12 @@ impl<'a> Gen<'a> {
                         Expr::call(Expr::member(Expr::ident("Math"), "trunc"), vec![v])
                     }
                 } else if big {
-                    Expr::call(Expr::ident("$divb"), vec![a, b])
+                    Expr::call(Expr::ident("$divb"), placed(vec![a, b], at))
                 } else {
-                    Expr::call(Expr::ident("$divi"), vec![a, b])
+                    Expr::call(Expr::ident("$divi"), placed(vec![a, b], at))
                 };
                 if check {
-                    Expr::in_range(v, p)
+                    Expr::in_range(v, p, at)
                 } else {
                     v
                 }
@@ -3240,16 +3244,16 @@ impl<'a> Gen<'a> {
                 } else if nonzero_literal(&b) {
                     Expr::bin(BinOp::Rem, a, b)
                 } else if big {
-                    Expr::call(Expr::ident("$remb"), vec![a, b])
+                    Expr::call(Expr::ident("$remb"), placed(vec![a, b], at))
                 } else {
-                    Expr::call(Expr::ident("$remi"), vec![a, b])
+                    Expr::call(Expr::ident("$remi"), placed(vec![a, b], at))
                 }
             }
         }
     }
 
     /// [`Gen::prim_op`]'s one-operand operations.
-    fn prim_unary(&mut self, op: UnaryOp, p: Prim, a: Expr) -> Expr {
+    fn prim_unary(&mut self, op: UnaryOp, p: Prim, a: Expr, at: Option<&str>) -> Expr {
         match op {
             UnaryOp::Not => Expr::un(UnOp::Not, a),
             // A `BigInt` complement of an unsigned value is negative and
@@ -3274,7 +3278,7 @@ impl<'a> Gen<'a> {
                 if plain {
                     v
                 } else {
-                    Expr::in_range(v, p)
+                    Expr::in_range(v, p, at)
                 }
             }
             UnaryOp::Neg => {
@@ -3808,4 +3812,11 @@ mod tests {
             3
         );
     }
+}
+
+/// A runtime call's arguments, then `at`, the place an abort in it names,
+/// where there is one.
+fn placed(mut args: Vec<Expr>, at: Option<&str>) -> Vec<Expr> {
+    args.extend(at.map(|at| Expr::Str(at.to_string())));
+    args
 }

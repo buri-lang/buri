@@ -42,7 +42,7 @@
 //! [`offsets`] then replaces a loop's back-edge `slice.owned` with an offset.
 
 use crate::compiler::middle::ir::{
-    BinOp, Block, BlockId, Code, Const, Inst, ListTy, PerBlock, Target, Term, Type, ValueId,
+    BinOp, Block, BlockId, Code, Const, Inst, ListTy, PerBlock, Site, Target, Term, Type, ValueId,
 };
 use crate::compiler::semantics::typed::Magnitude;
 use crate::compiler::semantics::types::Prim;
@@ -616,6 +616,7 @@ fn make_whole(
 
 fn binary(op: BinOp, dest: ValueId, lhs: ValueId, rhs: ValueId) -> Inst {
     Inst::Binary {
+        site: Site::NONE,
         dest,
         op,
         prim: Prim::I64,
