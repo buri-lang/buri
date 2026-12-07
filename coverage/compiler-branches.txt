@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17588 17665 99.56%
+total 17614 17691 99.56%
 area cli/build 1820 1822 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -17,9 +17,9 @@ area crates/backend 68 68 100.00%
 area crates/diagnostics 295 296 99.66%
 area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
-area crates/js 1100 1120 98.21%
+area crates/js 1102 1122 98.22%
 area crates/llvm 580 580 100.00%
-area crates/middle 2751 2774 99.17%
+area crates/middle 2775 2798 99.18%
 area crates/project 1368 1370 99.85%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
@@ -125,7 +125,7 @@ area crates/syntax 1268 1268 100.00%
 8 8 crates/hash/src/hash.rs
 12 12 crates/js/src/compiler/backend/js/crossing.rs
 314 316 crates/js/src/compiler/backend/js/generate.rs
-102 102 crates/js/src/compiler/backend/js/intrinsics.rs
+104 104 crates/js/src/compiler/backend/js/intrinsics.rs
 526 544 crates/js/src/compiler/backend/js/javascript.rs
 6 6 crates/js/src/compiler/backend/js/mod.rs
 140 140 crates/js/src/compiler/backend/js/park.rs
@@ -145,7 +145,7 @@ area crates/syntax 1268 1268 100.00%
 136 136 crates/middle/src/compiler/middle/coverage/mod.rs
 18 18 crates/middle/src/compiler/middle/dce.rs
 40 40 crates/middle/src/compiler/middle/decision.rs
-244 248 crates/middle/src/compiler/middle/derives.rs
+256 260 crates/middle/src/compiler/middle/derives.rs
 32 32 crates/middle/src/compiler/middle/edge_values.rs
 0 0 crates/middle/src/compiler/middle/fingerprint.rs
 6 6 crates/middle/src/compiler/middle/flags.rs
@@ -160,7 +160,7 @@ area crates/syntax 1268 1268 100.00%
 16 16 crates/middle/src/compiler/middle/mod.rs
 197 204 crates/middle/src/compiler/middle/monomorphize.rs
 106 106 crates/middle/src/compiler/middle/monomorphize/erase.rs
-113 116 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
+125 128 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
 52 52 crates/middle/src/compiler/middle/monomorphize/narrow.rs
 116 116 crates/middle/src/compiler/middle/monomorphize/upsert.rs
 62 62 crates/middle/src/compiler/middle/pairs.rs
