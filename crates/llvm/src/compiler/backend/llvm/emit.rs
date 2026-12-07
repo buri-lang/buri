@@ -1316,7 +1316,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let min = if bits == 128 {
                 t.const_int_arbitrary_precision(&[0, 1 << 63])
             } else {
-                t.const_int(1 << (bits - 1), false)
+                t.const_int(1u64 << bits.saturating_sub(1), false)
             };
             let is_min = b.icmp(IntPredicate::EQ, l, min, "div.min");
             let is_neg_one = b.icmp(IntPredicate::EQ, r, t.const_all_ones(), "div.m1");
