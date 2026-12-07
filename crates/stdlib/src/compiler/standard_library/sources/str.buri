@@ -729,7 +729,7 @@ fn exponentOf<C: Allocator>(ctx: C, text: Str): Int {
     let size: Int = text
         .slice(1, text.length())
         .chars(ctx)
-        .fold(fn(acc, c) => acc * 10 + c.toU32().toI64() - 48, 0);
+        .fold(fn(acc, c) => acc * 10 + (c.toU32().toI64() - 48), 0);
     if (text.startsWith("-")) { -size } else { size }
 }
 

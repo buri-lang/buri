@@ -874,6 +874,27 @@ fn row_01_integer_overflow_aborts() {
             "18446744073709551615, 1 + zero.wrapToU64()",
         ),
         (
+            "add past a bound it may equal",
+            "I8",
+            "a: I8, b: I8",
+            "if (a > b) { a } else { a + 1 }",
+            "127, 127 + zero.wrapToI8()",
+        ),
+        (
+            "subtract past a bound it may equal",
+            "I8",
+            "a: I8, b: I8",
+            "if (a < b) { a } else { a - 1 }",
+            "-128, -128 + zero.wrapToI8()",
+        ),
+        (
+            "add past the other operand's bound",
+            "I8",
+            "a: I8, b: I8",
+            "if (a < b) { b + 1 } else { a }",
+            "126, 127 + zero.wrapToI8()",
+        ),
+        (
             "i128 add",
             "I128",
             "a: I128, b: I128",
@@ -918,6 +939,8 @@ fn neg(a: Int): Int { -a }
 fn addU8(a: U8, b: U8): U8 { a + b }
 fn subI8(a: I8, b: I8): I8 { a - b }
 fn mulI128(a: I128, b: I128): I128 { a * b }
+fn up(a: I8, b: I8): I8 { if (a >= b) { a } else { a + 1 } }
+fn down(a: U8, b: U8): U8 { if (a > b) { a - 1 } else { a } }
 
 export fn main(host: NativeHost): Result<(), Str> {
   let zero = "".length();
@@ -927,13 +950,15 @@ export fn main(host: NativeHost): Result<(), Str> {
   let _ = io.println(host.stdout, "${mul(max, -1)} ${div(min, 1)} ${rem(min, -1)} ${neg(max)}").ignore();
   let _ = io.println(host.stdout, "${addU8(254, 1 + zero.wrapToU8())} ${subI8(-127, 1 + zero.wrapToI8())}").ignore();
   let _ = io.println(host.stdout, "${mulI128(-85070591730234615865843651857942052864, 2 + zero.toI128())}").ignore();
+  let _ = io.println(host.stdout, "${up(126, 127 + zero.wrapToI8())} ${down(1, zero.wrapToU8())}").ignore();
   .Ok(())
 }
 "#,
         "9223372036854775807 -9223372036854775808\n\
          -9223372036854775807 -9223372036854775808 0 -9223372036854775807\n\
          255 -128\n\
-         -170141183460469231731687303715884105728\n",
+         -170141183460469231731687303715884105728\n\
+         127 0\n",
     );
 }
 
