@@ -1606,13 +1606,14 @@ fn willreturn_is_claimed_only_where_nothing_can_cycle() {
         r#"
 // No call, no loop: the proof is that the body is straight-line. Called
 // twice so `middle::inline` leaves it where it can be read (a single-use
-// callee is moved into its caller).
-fn leaf(x: Int, y: Int): Int { x * x + y * y }
+// callee is moved into its caller). Bitwise, because checked arithmetic may
+// abort.
+fn leaf(x: Int, y: Int): Int { (x & 4095) & (y & 255) }
 
 // A leaf's caller is proven too: the callee returns and this adds to it.
 // Two calls and a body above `middle::inline`'s trivial size, or it would be
 // moved into `main` and there would be nothing here to read.
-fn viaLeaf(x: Int): Int { leaf(x, x) + leaf(x, 1) }
+fn viaLeaf(x: Int): Int { leaf(x, x) & leaf(x, 1) }
 
 // Branches, and still no cycle. This is the row that decided how the
 // question is asked: `lower` numbers blocks in the order it built them, and
