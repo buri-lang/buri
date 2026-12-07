@@ -435,6 +435,9 @@ fn next_before_answer(n: u64) -> String {
 /// computes it there itself. In instructions a step on copy-and-patch: 16.0
 /// on macOS, now 14.0. The bound is 15.0, halfway, many times the noise of a
 /// difference of 30 million steps, which is under 0.001 a step.
+///
+/// Integer overflow checks (SPEC 6.2) raised it to 15.0, one instruction for each check
+/// the loop requires, and the bound to 15.1.
 #[test]
 fn a_next_value_computed_before_a_test_is_computed_where_the_loop_takes_it() {
     let (fewer, more) = READ_AFTER_STEPS;
@@ -462,7 +465,7 @@ fn a_next_value_computed_before_a_test_is_computed_where_the_loop_takes_it() {
 }
 
 /// See [`a_next_value_computed_before_a_test_is_computed_where_the_loop_takes_it`].
-const NEXT_BEFORE_BOUND_TENTHS: u64 = 150;
+const NEXT_BEFORE_BOUND_TENTHS: u64 = 151;
 
 /// `main` takes a count `n` and runs a loop of `n` steps over an `Int`, a
 /// bound and a `Float`, each of whose next values is computed on the way
@@ -801,6 +804,9 @@ fn record_index_answer(n: u64) -> String {
 /// step on copy-and-patch: 22.0 on macOS, now 19.0. The bound is 20.5,
 /// halfway, many times the noise of a difference of 30 million steps, which
 /// is under 0.001 a step.
+///
+/// Integer overflow checks (SPEC 6.2) raised it to 22.0, one instruction for each check
+/// the loop requires, and the bound to 22.1.
 #[test]
 fn a_loop_reads_a_record_element_at_an_index_in_a_register() {
     let (fewer, more) = READ_AFTER_STEPS;
@@ -828,7 +834,7 @@ fn a_loop_reads_a_record_element_at_an_index_in_a_register() {
 }
 
 /// See [`a_loop_reads_a_record_element_at_an_index_in_a_register`].
-const RECORD_INDEX_BOUND_TENTHS: u64 = 205;
+const RECORD_INDEX_BOUND_TENTHS: u64 = 221;
 
 /// The texts [`a_loop_that_asks_lengths_keeps_its_variables`] walks: ASCII,
 /// whose length is read straight out of the text, and text with accents, CJK
