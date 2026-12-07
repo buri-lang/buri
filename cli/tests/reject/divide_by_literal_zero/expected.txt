@@ -85,3 +85,12 @@ error: dividing by a literal zero always aborts [divide-by-zero]
    |                                ^ this divisor is always zero
    |
    = fix: divide by a value that isn't zero, or check for zero first
+error: expected `Duration`, found an integer literal [type-mismatch]
+  --> cmd/divide_by_literal_zero/main.buri:35:58
+   |
+35 | export fn stretch(d: time.Duration): time.Duration { d / 0 }
+   |                                                          ^ the left operand's type is `Duration`
+   |
+   = expected: `Duration`
+   = actual: an integer literal
+   = an integer literal defaults to `Int` but takes any integer type, and `Duration` is not one

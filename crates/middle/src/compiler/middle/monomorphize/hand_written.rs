@@ -340,18 +340,19 @@ impl Monomorphizer<'_> {
             return;
         }
         let trait_id = TraitId::EQUAL;
-        let f = if self.satisfies(trait_id, &ty, &mut Vec::new()) {
-            self.unbounded_fn(Op::Equal, ty, None)
-        } else {
-            Some(self.request(Key::Derived {
-                derive: Derivable {
-                    trait_id,
-                    op: Op::Equal,
-                },
-                ty,
-                ctx: None,
-                unbounded: true,
-            }))
+        let f = match self.unbounded_fn(Op::Equal, ty, None) {
+            None if !self.satisfies(trait_id, &ty, &mut Vec::new()) => {
+                Some(self.request(Key::Derived {
+                    derive: Derivable {
+                        trait_id,
+                        op: Op::Equal,
+                    },
+                    ty,
+                    ctx: None,
+                    unbounded: true,
+                }))
+            }
+            f => f,
         };
         if let Some(f) = f {
             self.cell_equal.insert(ty, f);
