@@ -792,7 +792,13 @@ fn ent<T: Copy>(t: &[T], i: usize, d: T) -> T {
 /// comparison. A non-zero divisor still folds: there the deleted guard is a
 /// guard that could not have fired.
 fn zero_divisor(name: &str, tag: &str, k: u64) -> bool {
-    matches!(name, "div" | "rem") && !matches!(tag, "f32" | "f64") && k == 0
+    let int = !matches!(tag, "f32" | "f64");
+    // `-1` too, at a signed division: its `MIN / -1` guard compares with the
+    // hole the same way.
+    let minus_one = name == "div"
+        && matches!(tag, "i64" | "i32" | "i16" | "i8")
+        && matches!(k, u64::MAX | 0xFFFF_FFFF | 0xFFFF | 0xFF);
+    int && (matches!(name, "div" | "rem") && k == 0 || minus_one)
 }
 
 /// What a register of [`Jit::regalloc`]'s holds.
@@ -5638,9 +5644,10 @@ fn literal(c: &ir::Const, ty: ir::Type) -> Option<u64> {
 /// C library — the boundary `runtime.rs` draws — so this list is checked
 /// against `cli/runtime/lib.rs`'s exports by a test rather than left to a link
 /// error to discover.
-pub const EXTERNALS: [&str; 8] = [
+pub const EXTERNALS: [&str; 9] = [
     runtime::ABORT,
     runtime::ABORT_DIV_ZERO,
+    runtime::ABORT_OVERFLOW,
     runtime::ABORT_UNREACHABLE,
     runtime::ALLOC,
     runtime::DROP,

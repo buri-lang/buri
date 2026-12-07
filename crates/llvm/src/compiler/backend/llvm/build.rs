@@ -796,6 +796,12 @@ pub struct Known {
     pub fptosi_sat: Intrinsic,
     pub fshl: Intrinsic,
     pub fshr: Intrinsic,
+    pub sadd_overflow: Intrinsic,
+    pub uadd_overflow: Intrinsic,
+    pub ssub_overflow: Intrinsic,
+    pub usub_overflow: Intrinsic,
+    pub smul_overflow: Intrinsic,
+    pub umul_overflow: Intrinsic,
 }
 
 /// The process's [`Known`], looked up the first time it's asked for.
@@ -832,6 +838,12 @@ impl Known {
             fptosi_sat: intrinsic("llvm.fptosi.sat"),
             fshl: intrinsic("llvm.fshl"),
             fshr: intrinsic("llvm.fshr"),
+            sadd_overflow: intrinsic("llvm.sadd.with.overflow"),
+            uadd_overflow: intrinsic("llvm.uadd.with.overflow"),
+            ssub_overflow: intrinsic("llvm.ssub.with.overflow"),
+            usub_overflow: intrinsic("llvm.usub.with.overflow"),
+            smul_overflow: intrinsic("llvm.smul.with.overflow"),
+            umul_overflow: intrinsic("llvm.umul.with.overflow"),
         };
         // LLVM answers 0 for a name it doesn't know. Taken apart whole, so a
         // new row can't be left out of the check.
@@ -855,6 +867,12 @@ impl Known {
             fptosi_sat,
             fshl,
             fshr,
+            sadd_overflow,
+            uadd_overflow,
+            ssub_overflow,
+            usub_overflow,
+            smul_overflow,
+            umul_overflow,
         } = &known;
         let ids = [
             align,
@@ -876,6 +894,12 @@ impl Known {
             &fptosi_sat.0,
             &fshl.0,
             &fshr.0,
+            &sadd_overflow.0,
+            &uadd_overflow.0,
+            &ssub_overflow.0,
+            &usub_overflow.0,
+            &smul_overflow.0,
+            &umul_overflow.0,
         ];
         crate::diagnostics::invariant(
             !ids.contains(&&0),

@@ -36,7 +36,7 @@
 //! run in a loop the first is outside of. LLVM gets the same code, and does
 //! the same work on each path through it.
 
-use crate::compiler::middle::ir::{BinOp, BlockId, Code, Inst, Term, Type, ValueId};
+use crate::compiler::middle::ir::{BlockId, Code, Inst, Term, Type, ValueId};
 use crate::diagnostics::Invariant as _;
 
 /// Writes out again, at each jump that hands it on, every value of `code`'s
@@ -66,7 +66,7 @@ pub fn sink(code: &mut Code) {
     for (b, block) in code.iter() {
         for inst in &block.insts {
             if let Inst::Binary { dest, op, prim, .. } = inst {
-                let moves = !matches!(op, BinOp::Div | BinOp::Rem)
+                let moves = !op.may_abort()
                     && !op.is_comparison()
                     && Type::of_prim(*prim) == Some(Type::I64);
                 if moves && back.binary_search(dest).is_ok() {

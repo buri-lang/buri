@@ -730,36 +730,210 @@ fn abort_agrees(row: &str, source: &str, stdout: &str, message: &str) {
 // Row 1 — `Int` overflow
 // -------------------------------------------------------------------
 
-/// Undefined on both, and the two implementations differ: a `BigInt` has no
-/// width to overflow, so JavaScript answers the exact sum, and a native
-/// backend wraps.
-///
-/// This is what is *left* of row 1 now that `I64` is a `BigInt`. The old
-/// divergence was that neither answer was the sum; the remaining one is that
-/// both are exact and only one of them is an `I64`.
-///
-/// Both answers are pinned rather than compared, which is §11.1's own
-/// position — "descriptions of two implementations rather than a
-/// specification of one".
+/// A program that prints `before`, then `f(args)`, where `f` answers `body`
+/// at type `ty`.
+fn overflow_program(ty: &str, params: &str, body: &str, args: &str) -> String {
+    let extra = if body.contains("twice") {
+        "from \"core/number\" import { Add };\n\nfn twice<T: Add>(x: T): T { x + x }\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"
+from "native" import {{ NativeHost }};
+from "core/io" import * as io;
+{extra}
+fn f({params}): {ty} {{ {body} }}
+
+export fn main(host: NativeHost): Result<(), Str> {{
+  let zero = "".length();
+  let _ = io.println(host.stdout, "before").ignore();
+  let _ = io.println(host.stdout, "${{f({args})}}").ignore();
+  .Ok(())
+}}
+"#
+    )
+}
+
+/// Integer overflow aborts on every backend, at every width, for every
+/// operation that can leave the type's range.
 #[test]
-fn row_01_int_overflow() {
+fn row_01_integer_overflow_aborts() {
     rows_or_skip!();
-    diverge(
-        "row 1",
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "add",
+            "Int",
+            "a: Int, b: Int",
+            "a + b",
+            "9223372036854775807 + zero, 1",
+        ),
+        (
+            "subtract",
+            "Int",
+            "a: Int, b: Int",
+            "a - b",
+            "-9223372036854775807 + zero, 2",
+        ),
+        (
+            "multiply",
+            "Int",
+            "a: Int, b: Int",
+            "a * b",
+            "4611686018427387904 + zero, 2",
+        ),
+        (
+            "negate",
+            "Int",
+            "a: Int",
+            "-a",
+            "-9223372036854775807 - 1 + zero",
+        ),
+        (
+            "divide",
+            "Int",
+            "a: Int, b: Int",
+            "a / b",
+            "-9223372036854775807 - 1 + zero, -1",
+        ),
+        (
+            "abs",
+            "Int",
+            "a: Int",
+            "a.abs()",
+            "-9223372036854775807 - 1 + zero",
+        ),
+        (
+            "trait add",
+            "Int",
+            "a: Int, b: Int",
+            "a.add(b)",
+            "9223372036854775807 + zero, 1",
+        ),
+        (
+            "generic add",
+            "Int",
+            "a: Int, b: Int",
+            "twice(a) + b",
+            "4611686018427387904 + zero, 0",
+        ),
+        (
+            "discarded",
+            "Int",
+            "a: Int, b: Int",
+            "{ let _ = a + b; 0 }",
+            "9223372036854775807 + zero, 1",
+        ),
+        (
+            "i32 add",
+            "I32",
+            "a: I32, b: I32",
+            "a + b",
+            "2147483647, 1 + zero.wrapToI32()",
+        ),
+        (
+            "i32 divide",
+            "I32",
+            "a: I32, b: I32",
+            "a / b",
+            "-2147483647 - 1, -1 + zero.wrapToI32()",
+        ),
+        (
+            "i16 multiply",
+            "I16",
+            "a: I16, b: I16",
+            "a * b",
+            "200, 200 + zero.wrapToI16()",
+        ),
+        (
+            "i8 negate",
+            "I8",
+            "a: I8",
+            "-a",
+            "-127 - 1 + zero.wrapToI8()",
+        ),
+        (
+            "u8 subtract",
+            "U8",
+            "a: U8, b: U8",
+            "a - b",
+            "0, 1 + zero.wrapToU8()",
+        ),
+        (
+            "u32 multiply",
+            "U32",
+            "a: U32, b: U32",
+            "a * b",
+            "65536, 65536 + zero.wrapToU32()",
+        ),
+        (
+            "u64 add",
+            "U64",
+            "a: U64, b: U64",
+            "a + b",
+            "18446744073709551615, 1 + zero.wrapToU64()",
+        ),
+        (
+            "i128 add",
+            "I128",
+            "a: I128, b: I128",
+            "a + b",
+            "170141183460469231731687303715884105727, 1 + zero.toI128()",
+        ),
+        (
+            "u128 multiply",
+            "U128",
+            "a: U128, b: U128",
+            "a * b",
+            "18446744073709551616, 18446744073709551616 + zero.wrapToU128()",
+        ),
+    ];
+    for (name, ty, params, body, args) in cases {
+        abort_agrees(
+            &format!("row 1 {name}"),
+            &overflow_program(ty, params, body, args),
+            "before\n",
+            "integer overflow",
+        );
+    }
+}
+
+/// Arithmetic that reaches a type's bounds without leaving them answers the
+/// bound on every backend.
+#[test]
+fn row_01_arithmetic_at_the_bounds_does_not_abort() {
+    rows_or_skip!();
+    agree(
+        "row 1 bounds",
         r#"
 from "native" import { NativeHost };
 from "core/io" import * as io;
-from "core/number" import * as number;
+
+fn add(a: Int, b: Int): Int { a + b }
+fn sub(a: Int, b: Int): Int { a - b }
+fn mul(a: Int, b: Int): Int { a * b }
+fn div(a: Int, b: Int): Int { a / b }
+fn rem(a: Int, b: Int): Int { a % b }
+fn neg(a: Int): Int { -a }
+fn addU8(a: U8, b: U8): U8 { a + b }
+fn subI8(a: I8, b: I8): I8 { a - b }
+fn mulI128(a: I128, b: I128): I128 { a * b }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let m = number.maxValue<Int>();
-  let over = m + 1;
-  let _ = io.println(host.stdout, "${over}").ignore();
+  let zero = "".length();
+  let max = add(9223372036854775806 + zero, 1);
+  let min = sub(-9223372036854775807 + zero, 1);
+  let _ = io.println(host.stdout, "${max} ${min}").ignore();
+  let _ = io.println(host.stdout, "${mul(max, -1)} ${div(min, 1)} ${rem(min, -1)} ${neg(max)}").ignore();
+  let _ = io.println(host.stdout, "${addU8(254, 1 + zero.wrapToU8())} ${subI8(-127, 1 + zero.wrapToI8())}").ignore();
+  let _ = io.println(host.stdout, "${mulI128(-85070591730234615865843651857942052864, 2 + zero.toI128())}").ignore();
   .Ok(())
 }
 "#,
-        "9223372036854775808\n",
-        "-9223372036854775808\n",
+        "9223372036854775807 -9223372036854775808\n\
+         -9223372036854775807 -9223372036854775808 0 -9223372036854775807\n\
+         255 -128\n\
+         -170141183460469231731687303715884105728\n",
     );
 }
 

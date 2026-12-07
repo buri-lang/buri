@@ -2169,6 +2169,9 @@ pub const ABORT: &str = "buri_rt_abort";
 /// message shared between the two backends so `cli/tests/crash/` pins one
 /// string.
 pub const ABORT_DIV_ZERO: &str = "buri_rt_abort_div_zero";
+/// `buri_rt_abort_overflow()` — `-> !`. An integer operation whose answer is
+/// outside its type (SPEC 6.2), with one message for every backend.
+pub const ABORT_OVERFLOW: &str = "buri_rt_abort_overflow";
 /// `buri_rt_abort_shift()` — `-> !`. A `core/bits` shift count outside
 /// `0 ..< bits`, with the message shared between the two backends and with
 /// `$shiftCount` (`runtime.js:925`) so one string is pinned.
