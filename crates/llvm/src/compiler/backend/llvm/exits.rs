@@ -130,12 +130,19 @@ fn route_function<'ctx>(
     // Only a function with such a path gains anything, and only one without
     // a loop: a loop's registers are saved once for all its iterations, and
     // moving its exits moves the loop's own code around.
-    let early: Vec<BasicBlock<'ctx>> = cfg.preds[cfg.index[&ret_block]]
+    //
+    // And only one with a path that does reach the `ret` through `checks`. If
+    // every path bypasses it, the `ret` would be left to the exits, with
+    // nothing to gain, and a value it reads from a block below `checks` would
+    // not reach it along theirs. With such a path, whatever block the value is
+    // made in dominates that path and `checks`, and so the exits as well.
+    let preds = &cfg.preds[cfg.index[&ret_block]];
+    let early: Vec<BasicBlock<'ctx>> = preds
         .iter()
         .filter(|&&p| !cfg.dominates(checks, p))
         .map(|&p| blocks[p])
         .collect();
-    if early.is_empty() || cfg.loops {
+    if early.is_empty() || early.len() == preds.len() || cfg.loops {
         return;
     }
     let ret_value = ret.get_operand(0).and_then(|o| o.value());
