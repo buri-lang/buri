@@ -1308,12 +1308,13 @@ impl<'a, 'b> Infer<'a, 'b> {
         if intrinsic {
             self.check_lazy_load(f, &hir_args, args, span);
         }
-        if let [_, second @ typed::Expr {
-            kind: typed::ExprKind::Int(..),
+        if let [_, typed::Expr {
+            kind: typed::ExprKind::Int(m, negative),
+            span: at,
             ..
         }] = hir_args.as_slice()
         {
-            self.check_literal_operand(f, second);
+            self.check_literal_operand(f, m.get(), *negative, *at);
         }
         typed::Expr::new(
             typed::ExprKind::CallFn {
@@ -1501,7 +1502,8 @@ impl<'a, 'b> Infer<'a, 'b> {
     fn check_lazy_load(&mut self, f: FnId, checked: &[typed::Expr], args: &[ExprId], span: Span) {
         {
             let info = self.c.tables.fn_info(f);
-            if !info.intrinsic || info.name != "load" {
+            // Only a bodyless declaration reaches here (`call_fn`).
+            if info.name != "load" {
                 return;
             }
             if self.c.module(info.module).path != "core/lazy" {

@@ -23,3 +23,11 @@ export fn literals(): Int { 7 / 0 }
 export fn halved(n: Int): Int { n / 2 }
 
 export fn real(x: F64): F64 { x / 0.0 }
+
+export fn generic<T: number.Divide>(x: T): T { x / 0 }
+
+export fn spread(n: Int): Int { number.divideFloor(n, 2) }
+
+export fn plain(): Int { 7 / 2 }
+
+export fn remains(): Int { 7 % 0 }
