@@ -625,7 +625,7 @@ fn from_leaves<'ctx>(
             }
             agg.into()
         }
-        _ => leaves.next().expect("one leaf per scalar field"),
+        _ => leaves.next().or_ice("one leaf per scalar field"),
     }
 }
 
@@ -723,12 +723,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 }
                 // Every phi first, then the aggregates built from them.
                 for (p, ty, leaf) in merged {
-                    let value = match ty {
-                        BasicTypeEnum::StructType(_) => {
-                            from_leaves(b, ty, &mut leaf.iter().map(|phi| phi.as_basic_value()))
-                        }
-                        _ => leaf[0].as_basic_value(),
-                    };
+                    let value =
+                        from_leaves(b, ty, &mut leaf.iter().map(|phi| phi.as_basic_value()));
                     self.set(&mut state, p, value);
                 }
             }
