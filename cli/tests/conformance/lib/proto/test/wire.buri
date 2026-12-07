@@ -299,6 +299,38 @@ test "a fixed-width field that runs past its nested message is truncated there" 
     assert.equal(decodePage(ctx, raw(ctx, "12030d000000000000")), .Err(.Truncated(1)));
 }
 
+test "a fixed64 writes and reads the end values of its range" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let lowest = -9223372036854775807 - 1;
+    assert.equal(proto.writeFixed64(ctx, [], lowest), [0, 0, 0, 0, 0, 0, 0, 128]);
+    assert.equal(proto.writeFixed64(ctx, [], 9223372036854775807), [
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        127,
+    ]);
+    assert.equal(proto.writeFixed64(ctx, [], -1), [
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+    ]);
+    assert.equal(
+        proto.readFixed64([0, 0, 0, 0, 0, 0, 0, 128], 0, 8, 0),
+        .Ok((lowest, 8)),
+    );
+}
+
 // `end` is where the reader stops, but the bytes can stop sooner. Past them is
 // truncated too, not zeros.
 test "a reader whose end is past its bytes is truncated there" {
