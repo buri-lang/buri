@@ -502,6 +502,8 @@ test "an F32 takes a number its range holds and refuses one past it" {
             found: "a number",
         }),
     );
+    assert.isFalse(fits == past);
+    assert.isFalse(past == fits);
 }
 
 test "a narrow signed integer takes a whole number its range holds and refuses one past it" {
@@ -519,6 +521,8 @@ test "a narrow signed integer takes a whole number its range holds and refuses o
             found: "a number",
         }),
     );
+    assert.isFalse(fits == past);
+    assert.isFalse(past == fits);
 }
 
 test "a Char is one character, not a word" {

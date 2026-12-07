@@ -719,8 +719,11 @@ impl Error {
                 if let Some((_, why)) = UNSEEN.iter().find(|(p, _)| frame.contains(p)) {
                     return Some(why);
                 }
-                // Below our own code is only where it was called from.
-                if frame.contains("buri") {
+                // Below our own code is only where it was called from. The
+                // name says whose code a frame is; the object it's in, a
+                // path under the checkout, says nothing.
+                let name = frame.split_once(" in /").map_or(frame.as_str(), |(n, _)| n);
+                if name.contains("buri") {
                     break;
                 }
             }
@@ -1063,6 +1066,23 @@ fn a_race_ordered_by_code_helgrind_cannot_see_is_not_ours() {
             + &frame("{closure#0}<std::thread::lifecycle::spawn_unchecked>")),
     ));
     assert_eq!(spawned[0].unseen_order(), None);
+    // A frame with no line information is named with its object, whose path
+    // can hold "buri" without the frame being the runtime's.
+    let checkout = |name: &str| {
+        format!(
+            "<frame><obj>/home/runner/work/buri/buri/target/program</obj><fn>{name}</fn></frame>"
+        )
+    };
+    let unlined = errors(&race(
+        &(checkout("__rustc::__rust_realloc")
+            + &checkout("core::ptr::drop_in_place::<tokio::io::async_fd::AsyncFd<i32>>")
+            + &checkout("buri_rt::net::sockets::retire")),
+    ));
+    assert_eq!(unlined[0].unseen_order(), Some("tokio's own locks"));
+    let ours = errors(&race(
+        &(checkout("buri_rt::net::sockets::retire") + &checkout("tokio::runtime::task::raw::poll")),
+    ));
+    assert_eq!(ours[0].unseen_order(), None);
     // The `std` inlined into a caller isn't the culprit; the caller is.
     let inlined = errors(
         "<error><kind>Race</kind><stack>\
