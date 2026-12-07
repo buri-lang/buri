@@ -8,7 +8,7 @@
 //! `undefined`, `()` is `0`, and a `Result` is `[0, value]` or `[1, error]`.
 
 use crate::compiler::backend::js::generate::Gen;
-use crate::compiler::backend::js::javascript::{BinOp, Expr, Stmt, UnOp, VarKind};
+use crate::compiler::backend::js::javascript::{BinOp, Expr, Stmt, UnOp, VarKind, F64};
 use crate::compiler::middle::monomorphize::Func;
 use crate::compiler::semantics::crossing::{classify, Crossing, Known};
 use crate::compiler::semantics::types::Ty;
@@ -63,7 +63,7 @@ pub fn to_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
                     .map(|(i, c)| {
                         to_js(
                             c,
-                            Expr::index(t.clone(), Expr::Num(i as f64)),
+                            Expr::index(t.clone(), Expr::Num(F64(i as f64))),
                             depth.saturating_add(1),
                         )
                     })
@@ -92,7 +92,7 @@ pub fn to_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
                     .iter()
                     .enumerate()
                     .map(|(i, (name, c))| {
-                        let field = Expr::index(r.clone(), Expr::Num(i as f64));
+                        let field = Expr::index(r.clone(), Expr::Num(F64(i as f64)));
                         (name.clone(), to_js(c, field, depth.saturating_add(1)))
                     })
                     .collect(),
@@ -136,7 +136,9 @@ pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
                 items
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| from_js(c, Expr::index(t.clone(), Expr::Num(i as f64)), next))
+                    .map(|(i, c)| {
+                        from_js(c, Expr::index(t.clone(), Expr::Num(F64(i as f64))), next)
+                    })
                     .collect(),
             )
         }),
@@ -153,7 +155,7 @@ pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
             }
         }),
         // Evaluated for its effect, since `e` may be the call itself.
-        Crossing::Unit => Expr::Seq(vec![e, Expr::Num(0.0)]),
+        Crossing::Unit => Expr::Seq(vec![e, Expr::Num(F64(0.0))]),
         Crossing::Result(inner) => from_js(inner, e, depth),
         Crossing::Record(fields) => applied(e, depth, c.waits(), |r| {
             Expr::Array(

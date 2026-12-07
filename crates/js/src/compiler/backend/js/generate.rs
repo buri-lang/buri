@@ -18,7 +18,7 @@
 
 use crate::compiler::backend::js::crossing::HOSTED_PROGRAM;
 use crate::compiler::backend::js::javascript::{
-    self, BinOp, Expr, RuntimeDecl, Stmt, UnOp, VarKind,
+    self, BinOp, Expr, RuntimeDecl, Stmt, UnOp, VarKind, F64,
 };
 use crate::compiler::backend::js::park::{self, Call, In, Parking};
 use crate::compiler::backend::Profile;
@@ -1080,7 +1080,7 @@ fn eq_name(i: usize) -> String {
 pub(crate) fn as_int_n(bits: u32, v: Expr) -> Expr {
     Expr::call(
         Expr::member(Expr::ident("BigInt"), "asIntN"),
-        vec![Expr::Num(f64::from(bits)), v],
+        vec![Expr::Num(F64(f64::from(bits))), v],
     )
 }
 
@@ -1088,7 +1088,7 @@ pub(crate) fn as_int_n(bits: u32, v: Expr) -> Expr {
 pub(crate) fn as_uint_n(bits: u32, v: Expr) -> Expr {
     Expr::call(
         Expr::member(Expr::ident("BigInt"), "asUintN"),
-        vec![Expr::Num(f64::from(bits)), v],
+        vec![Expr::Num(F64(f64::from(bits))), v],
     )
 }
 
@@ -1309,7 +1309,7 @@ const MAX_SPELLED_UPDATE: usize = 8;
 /// Whether a divisor is written down and is not zero.
 fn nonzero_literal(e: &Expr) -> bool {
     match e {
-        Expr::Num(n) => *n != 0.0,
+        Expr::Num(F64(n)) => *n != 0.0,
         Expr::BigInt(s) => s != "0",
         _ => false,
     }
@@ -1439,7 +1439,7 @@ fn fold_bitwise(op: PrimOp, p: Prim, a: &Expr, b: &Expr) -> Option<Expr> {
         if p.is_bigint() {
             Expr::BigInt("0".into())
         } else {
-            Expr::Num(0.0)
+            Expr::Num(F64(0.0))
         }
     };
     // A zero on either side. `&` answers zero and needs the other operand
@@ -1468,14 +1468,17 @@ fn fold_bitwise(op: PrimOp, p: Prim, a: &Expr, b: &Expr) -> Option<Expr> {
 
 /// `v` narrowed to the unsigned width of `p`, which is at most 32 bits.
 fn umask(v: Expr, p: Prim) -> Expr {
-    Expr::call(Expr::ident("$umask"), vec![v, Expr::Num(p.bits() as f64)])
+    Expr::call(
+        Expr::ident("$umask"),
+        vec![v, Expr::Num(F64(p.bits() as f64))],
+    )
 }
 
 /// An integer literal's value. An integer's `number` is always whole and
 /// finite.
 fn int_literal(e: &Expr) -> Option<i128> {
     match e {
-        Expr::Num(n) => Some(*n as i128),
+        Expr::Num(F64(n)) => Some(*n as i128),
         Expr::BigInt(s) => s.parse::<i128>().ok(),
         _ => None,
     }
@@ -1500,7 +1503,7 @@ fn narrow_literal(p: Prim, v: i128) -> Option<Expr> {
         return Some(Expr::BigInt(signed.to_string()));
     }
     // At most 32 bits, which a double holds exactly.
-    Some(Expr::Num(signed as f64))
+    Some(Expr::Num(F64(signed as f64)))
 }
 
 /// Whether an expression reads `name`.
@@ -1564,7 +1567,7 @@ impl<'a> Gen<'a> {
                 }
                 match tail {
                     Some(t) => self.tail(t, out),
-                    None => out.push(Stmt::Return(Some(Expr::Num(0.0)))),
+                    None => out.push(Stmt::Return(Some(Expr::Num(F64(0.0))))),
                 }
             }
             ExprKind::If { cond, then, else_ } => {
@@ -1606,7 +1609,7 @@ impl<'a> Gen<'a> {
                             // case, so the collision would appear only once
                             // names are shortened, in release, with debug
                             // passing.
-                            cases.push((Some(Expr::Num(i as f64)), vec![Stmt::Block(inner)]));
+                            cases.push((Some(Expr::Num(F64(i as f64))), vec![Stmt::Block(inner)]));
                         }
                         vec![Stmt::Switch {
                             disc: Expr::ident(DISPATCH),
@@ -1732,7 +1735,7 @@ impl<'a> Gen<'a> {
             out.push(assign(&target, v));
         }
         if let Some((w, index)) = which {
-            out.push(assign(&w, Expr::Num(index as f64)));
+            out.push(assign(&w, Expr::Num(F64(index as f64))));
         }
         out.push(Stmt::Continue);
     }
@@ -1812,7 +1815,7 @@ impl<'a> Gen<'a> {
     /// bit `n - 1 - i` (`middle::flags`), so its field is a bit test.
     fn field_of(&self, con: TyConId, subject: &Expr, index: usize) -> Expr {
         let Some(prim) = self.tables.flags_word(con) else {
-            return Expr::index(subject.clone(), Expr::Num(index as f64));
+            return Expr::index(subject.clone(), Expr::Num(F64(index as f64)));
         };
         let n = self.tables.tycon(con).fields().len();
         let shift = n.saturating_sub(1).saturating_sub(index);
@@ -2059,7 +2062,11 @@ impl<'a> Gen<'a> {
             PatKind::Number {
                 value: typed::NumberLit::Float(v),
                 ..
-            } => Some(Expr::bin(BinOp::StrictEq, subject.clone(), Expr::Num(*v))),
+            } => Some(Expr::bin(
+                BinOp::StrictEq,
+                subject.clone(),
+                Expr::Num(F64(*v)),
+            )),
             PatKind::Str(s) => Some(Expr::bin(
                 BinOp::StrictEq,
                 subject.clone(),
@@ -2073,7 +2080,7 @@ impl<'a> Gen<'a> {
             PatKind::Tuple(ps) => self.all_tests(
                 ps.iter()
                     .enumerate()
-                    .map(|(i, p)| (p, Expr::index(subject.clone(), Expr::Num(i as f64)))),
+                    .map(|(i, p)| (p, Expr::index(subject.clone(), Expr::Num(F64(i as f64))))),
             ),
             PatKind::Struct { con, fields } => {
                 let parts: Vec<(&typed::Pattern, Expr)> = fields
@@ -2112,22 +2119,29 @@ impl<'a> Gen<'a> {
                 let tag = if flat {
                     subject.clone()
                 } else {
-                    Expr::index(subject.clone(), Expr::Num(0.0))
+                    Expr::index(subject.clone(), Expr::Num(F64(0.0)))
                 };
-                let mut cond = Expr::bin(BinOp::StrictEq, tag, Expr::Num(variant.index() as f64));
+                let mut cond =
+                    Expr::bin(BinOp::StrictEq, tag, Expr::Num(F64(variant.index() as f64)));
                 // A single-variant enum needs no tag test.
                 if self.tables.tycon(*con).variants().len() == 1 {
                     return self.all_tests(fields.iter().map(|f| {
                         (
                             &f.pattern,
-                            Expr::index(subject.clone(), Expr::Num((f.index.index() + 1) as f64)),
+                            Expr::index(
+                                subject.clone(),
+                                Expr::Num(F64((f.index.index() + 1) as f64)),
+                            ),
                         )
                     }));
                 }
                 if let Some(inner) = self.all_tests(fields.iter().map(|f| {
                     (
                         &f.pattern,
-                        Expr::index(subject.clone(), Expr::Num((f.index.index() + 1) as f64)),
+                        Expr::index(
+                            subject.clone(),
+                            Expr::Num(F64((f.index.index() + 1) as f64)),
+                        ),
                     )
                 })) {
                     cond = Expr::bin(BinOp::And, cond, inner);
@@ -2137,15 +2151,15 @@ impl<'a> Gen<'a> {
             PatKind::Array { elems, rest, .. } => {
                 let len = Expr::member(subject.clone(), "length");
                 let mut cond = if rest.is_open() {
-                    Expr::bin(BinOp::Ge, len, Expr::Num(elems.len() as f64))
+                    Expr::bin(BinOp::Ge, len, Expr::Num(F64(elems.len() as f64)))
                 } else {
-                    Expr::bin(BinOp::StrictEq, len, Expr::Num(elems.len() as f64))
+                    Expr::bin(BinOp::StrictEq, len, Expr::Num(F64(elems.len() as f64)))
                 };
                 if let Some(inner) = self.all_tests(
                     elems
                         .iter()
                         .enumerate()
-                        .map(|(i, p)| (p, Expr::index(subject.clone(), Expr::Num(i as f64)))),
+                        .map(|(i, p)| (p, Expr::index(subject.clone(), Expr::Num(F64(i as f64))))),
                 ) {
                     cond = Expr::bin(BinOp::And, cond, inner);
                 }
@@ -2215,7 +2229,11 @@ impl<'a> Gen<'a> {
             }
             PatKind::Tuple(ps) => {
                 for (i, p) in ps.iter().enumerate() {
-                    self.bind(p, &Expr::index(subject.clone(), Expr::Num(i as f64)), out);
+                    self.bind(
+                        p,
+                        &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
+                        out,
+                    );
                 }
             }
             PatKind::Struct { con, fields } => {
@@ -2235,14 +2253,21 @@ impl<'a> Gen<'a> {
                 for f in fields {
                     self.bind(
                         &f.pattern,
-                        &Expr::index(subject.clone(), Expr::Num((f.index.index() + 1) as f64)),
+                        &Expr::index(
+                            subject.clone(),
+                            Expr::Num(F64((f.index.index() + 1) as f64)),
+                        ),
                         out,
                     );
                 }
             }
             PatKind::Array { elems, rest, .. } => {
                 for (i, p) in elems.iter().enumerate() {
-                    self.bind(p, &Expr::index(subject.clone(), Expr::Num(i as f64)), out);
+                    self.bind(
+                        p,
+                        &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
+                        out,
+                    );
                 }
                 if let typed::ArrayRest::Bound(local) = rest {
                     let name = self.local_name_of(local);
@@ -2251,7 +2276,7 @@ impl<'a> Gen<'a> {
                         name,
                         init: Some(Expr::call(
                             Expr::member(subject.clone(), "slice"),
-                            vec![Expr::Num(elems.len() as f64)],
+                            vec![Expr::Num(F64(elems.len() as f64))],
                         )),
                     });
                 }
@@ -2342,7 +2367,7 @@ impl<'a> Gen<'a> {
                 for (i, p) in ps.iter().enumerate() {
                     self.bind_assignments(
                         p,
-                        &Expr::index(subject.clone(), Expr::Num(i as f64)),
+                        &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
                         out,
                     );
                 }
@@ -2364,7 +2389,10 @@ impl<'a> Gen<'a> {
                 for f in fields {
                     self.bind_assignments(
                         &f.pattern,
-                        &Expr::index(subject.clone(), Expr::Num((f.index.index() + 1) as f64)),
+                        &Expr::index(
+                            subject.clone(),
+                            Expr::Num(F64((f.index.index() + 1) as f64)),
+                        ),
                         out,
                     );
                 }
@@ -2373,7 +2401,7 @@ impl<'a> Gen<'a> {
                 for (i, p) in elems.iter().enumerate() {
                     self.bind_assignments(
                         p,
-                        &Expr::index(subject.clone(), Expr::Num(i as f64)),
+                        &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
                         out,
                     );
                 }
@@ -2383,7 +2411,7 @@ impl<'a> Gen<'a> {
                         target: Box::new(Expr::ident(name)),
                         value: Box::new(Expr::call(
                             Expr::member(subject.clone(), "slice"),
-                            vec![Expr::Num(elems.len() as f64)],
+                            vec![Expr::Num(F64(elems.len() as f64))],
                         )),
                     });
                 }
@@ -2478,16 +2506,16 @@ impl<'a> Gen<'a> {
                 // A literal takes its type from context, so an `F32` one is
                 // stored as the binary32 value it denotes.
                 match self.tables.as_prim(&e.ty) {
-                    Some(Prim::F32) => Expr::Num(*v as f32 as f64),
-                    _ => Expr::Num(*v),
+                    Some(Prim::F32) => Expr::Num(F64(*v as f32 as f64)),
+                    _ => Expr::Num(F64(*v)),
                 }
             }
             ExprKind::Str(s) => Expr::Str(s.to_string()),
             ExprKind::Char(c) => Expr::Str(c.to_string()),
             ExprKind::Bool(b) => Expr::Bool(*b),
-            ExprKind::Unit => Expr::Num(0.0),
+            ExprKind::Unit => Expr::Num(F64(0.0)),
             ExprKind::Local(l) => Expr::ident(self.func.names.get(*l).clone()),
-            ExprKind::Const(_) => Expr::Num(0.0),
+            ExprKind::Const(_) => Expr::Num(F64(0.0)),
             // A callee still naming a declaration means monomorphization did
             // not run over this tree.
             ExprKind::CallFn { .. } | ExprKind::FnRef(_) => self.abort_unmonomorphized(),
@@ -2523,7 +2551,7 @@ impl<'a> Gen<'a> {
                     call
                 }
             }
-            ExprKind::CallTrait { .. } => Expr::Num(0.0),
+            ExprKind::CallTrait { .. } => Expr::Num(F64(0.0)),
             ExprKind::StructLit { fields, .. } => {
                 let a = self.exprs(fields, out);
                 self.intern(a)
@@ -2556,7 +2584,7 @@ impl<'a> Gen<'a> {
                     init: Some(b),
                 });
                 let read_base = || Expr::ident(name.clone());
-                let read = |i: FieldId| Expr::index(read_base(), Expr::Num(i.index() as f64));
+                let read = |i: FieldId| Expr::index(read_base(), Expr::Num(F64(i.index() as f64)));
                 let shared =
                     |i: FieldId| Expr::call(Expr::ident("$fromShared"), vec![read_base(), read(i)]);
 
@@ -2578,7 +2606,7 @@ impl<'a> Gen<'a> {
                         out.push(Stmt::Expr(Expr::Assign {
                             target: Box::new(Expr::index(
                                 Expr::ident(copy.clone()),
-                                Expr::Num(i.index() as f64),
+                                Expr::Num(F64(i.index() as f64)),
                             )),
                             value: Box::new(value),
                         }));
@@ -2620,9 +2648,9 @@ impl<'a> Gen<'a> {
                     };
                 }
                 if self.payloadless(*con) {
-                    Expr::Num(variant.index() as f64)
+                    Expr::Num(F64(variant.index() as f64))
                 } else {
-                    let mut items = vec![Expr::Num(variant.index() as f64)];
+                    let mut items = vec![Expr::Num(F64(variant.index() as f64))];
                     items.extend(self.exprs(args, out));
                     self.intern(items)
                 }
@@ -2633,7 +2661,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Field { base, index } | ExprKind::TupleIndex { base, index } => {
                 let b = self.expr(base, out);
-                Expr::index(b, Expr::Num(index.index() as f64))
+                Expr::index(b, Expr::Num(F64(index.index() as f64)))
             }
             ExprKind::Index { base, index, .. } => {
                 let b = self.expr(base, out);
@@ -2653,7 +2681,7 @@ impl<'a> Gen<'a> {
                 }
                 match tail {
                     Some(t) => self.expr(t, out),
-                    None => Expr::Num(0.0),
+                    None => Expr::Num(F64(0.0)),
                 }
             }
             ExprKind::If { cond, then, else_ } => {
@@ -2727,7 +2755,7 @@ impl<'a> Gen<'a> {
                 args,
             } => {
                 let at = self.call_of(*target, args);
-                let args = std::iter::once(Expr::Num(*entry as f64))
+                let args = std::iter::once(Expr::Num(F64(*entry as f64)))
                     .chain(self.exprs(args, out))
                     .collect();
                 let call = Expr::call(Expr::ident(self.callee_symbol(*target, at)), args);
@@ -2812,13 +2840,13 @@ impl<'a> Gen<'a> {
                 out.push(Stmt::If {
                     cond: Expr::bin(
                         BinOp::StrictNe,
-                        Expr::index(Expr::ident(name.clone()), Expr::Num(0.0)),
-                        Expr::Num(0.0),
+                        Expr::index(Expr::ident(name.clone()), Expr::Num(F64(0.0))),
+                        Expr::Num(F64(0.0)),
                     ),
                     then: vec![Stmt::Return(Some(Expr::ident(name.clone())))],
                     else_: Vec::new(),
                 });
-                Expr::index(Expr::ident(name), Expr::Num(1.0))
+                Expr::index(Expr::ident(name), Expr::Num(F64(1.0)))
             }
             ExprKind::Prim { op, prim, args } => {
                 let [a, b] = &**args;
@@ -2869,9 +2897,9 @@ impl<'a> Gen<'a> {
             }
             ExprKind::CtxGet { base, field, .. } => {
                 let b = self.expr(base, out);
-                Expr::index(b, Expr::Num(field.index() as f64))
+                Expr::index(b, Expr::Num(F64(field.index() as f64)))
             }
-            ExprKind::CtxCall { .. } => Expr::Num(0.0),
+            ExprKind::CtxCall { .. } => Expr::Num(F64(0.0)),
             // `core/lazy`. The argument is the function the chunk holds and it
             // is deliberately *not* emitted: naming it here is what would keep
             // it in this file. The chunk exports it under the same symbol, so
@@ -2889,7 +2917,7 @@ impl<'a> Gen<'a> {
                 Expr::member(
                     Expr::Await(Box::new(Expr::call(
                         Expr::ident("$lazy"),
-                        vec![Expr::Num(n as f64), Expr::ident(env_name(n))],
+                        vec![Expr::Num(F64(n as f64)), Expr::ident(env_name(n))],
                     ))),
                     &symbol,
                 )
@@ -2904,7 +2932,7 @@ impl<'a> Gen<'a> {
                         let mut a = a;
                         let desc = a.pop();
                         match (desc, <[Expr; 2]>::try_from(a)) {
-                            (Some(Expr::Num(d)), Ok([lhs, rhs])) => {
+                            (Some(Expr::Num(F64(d))), Ok([lhs, rhs])) => {
                                 self.eq_call(d as usize, lhs, rhs)
                             }
                             (_, Ok(pair)) => Expr::call(Expr::ident("$eq"), Vec::from(pair)),
@@ -2914,7 +2942,7 @@ impl<'a> Gen<'a> {
                     "structuralCompare" => {
                         let mut a = a;
                         let desc = match a.pop() {
-                            Some(Expr::Num(d)) => Some(d as usize),
+                            Some(Expr::Num(F64(d))) => Some(d as usize),
                             _ => None,
                         };
                         self.cmp_call(desc, a)
@@ -2926,7 +2954,7 @@ impl<'a> Gen<'a> {
                         let desc = a.pop();
                         let v = a.remove(0);
                         match desc {
-                            Some(Expr::Num(d))
+                            Some(Expr::Num(F64(d)))
                                 if self.holds(d as usize, |d| matches!(d, Desc::Option(_))) =>
                             {
                                 let d = Expr::ident(descriptor_name(d as usize));
@@ -2941,7 +2969,7 @@ impl<'a> Gen<'a> {
                         // The descriptor, last, by name.
                         let mut a = a;
                         let desc = a.pop().map(|desc| match desc {
-                            Expr::Num(n) => Expr::ident(descriptor_name(n as usize)),
+                            Expr::Num(F64(n)) => Expr::ident(descriptor_name(n as usize)),
                             other => other,
                         });
                         a.extend(desc);
@@ -2980,14 +3008,14 @@ impl<'a> Gen<'a> {
                     }
                     other => {
                         self.missing.push(other.to_string());
-                        Expr::Num(0.0)
+                        Expr::Num(F64(0.0))
                     }
                 };
                 // None of these waits: the one inline node that does, a lazy
                 // chunk's, has its own arm above.
                 e
             }
-            ExprKind::Error => Expr::Num(0.0),
+            ExprKind::Error => Expr::Num(F64(0.0)),
         }
     }
 
@@ -3069,7 +3097,7 @@ impl<'a> Gen<'a> {
             return Expr::BigInt(if neg { format!("-{digits}") } else { digits });
         }
         let n = v as f64;
-        Expr::Num(if neg { -n } else { n })
+        Expr::Num(F64(if neg { -n } else { n }))
     }
 
     // -----------------------------------------------------------------------
@@ -3128,7 +3156,7 @@ impl<'a> Gen<'a> {
                     PrimOp::Gt => BinOp::Gt,
                     _ => BinOp::Ge,
                 };
-                Expr::bin(against, tag, Expr::Num(1.0))
+                Expr::bin(against, tag, Expr::Num(F64(1.0)))
             }
             PrimOp::Lt => Expr::bin(BinOp::Lt, a, b),
             PrimOp::Le => Expr::bin(BinOp::Le, a, b),
@@ -3261,7 +3289,7 @@ impl<'a> Gen<'a> {
                     p if p.is_bigint() => "I",
                     _ => "i",
                 };
-                let mut desc = vec![Expr::Num(0.0), Expr::Str(tag.into())];
+                let mut desc = vec![Expr::Num(F64(0.0)), Expr::Str(tag.into())];
                 // Decoding needs the type itself: an integer's bounds, and
                 // whether a float is an `F32` (`runtime.js`'s `$json_into`).
                 if p.is_integer() || *p == Prim::F32 {
@@ -3269,13 +3297,13 @@ impl<'a> Gen<'a> {
                 }
                 desc
             }
-            Desc::Unit => vec![Expr::Num(1.0)],
+            Desc::Unit => vec![Expr::Num(F64(1.0))],
             Desc::Struct {
                 name,
                 record,
                 fields,
             } => vec![
-                Expr::Num(2.0),
+                Expr::Num(F64(2.0)),
                 Expr::Str(name.clone()),
                 Expr::Bool(*record),
                 Expr::Array(fields.iter().map(|f| Expr::Str(f.name.clone())).collect()),
@@ -3287,7 +3315,7 @@ impl<'a> Gen<'a> {
                 ),
             ],
             Desc::Enum { name, variants } => vec![
-                Expr::Num(3.0),
+                Expr::Num(F64(3.0)),
                 Expr::Str(name.clone()),
                 Expr::Array(
                     variants
@@ -3312,10 +3340,10 @@ impl<'a> Gen<'a> {
                 Expr::Bool(d.payloadless()),
             ],
             Desc::Array(inner) => {
-                vec![Expr::Num(4.0), Expr::ident(descriptor_name(*inner))]
+                vec![Expr::Num(F64(4.0)), Expr::ident(descriptor_name(*inner))]
             }
             Desc::Tuple(items) => vec![
-                Expr::Num(5.0),
+                Expr::Num(F64(5.0)),
                 Expr::Array(
                     items
                         .iter()
@@ -3324,13 +3352,13 @@ impl<'a> Gen<'a> {
                 ),
             ],
             Desc::Option(inner) => {
-                vec![Expr::Num(7.0), Expr::ident(descriptor_name(*inner))]
+                vec![Expr::Num(F64(7.0)), Expr::ident(descriptor_name(*inner))]
             }
-            Desc::Opaque(_) => vec![Expr::Num(6.0)],
+            Desc::Opaque(_) => vec![Expr::Num(F64(6.0))],
             // [9, list, toList, of]: an `IndexSet`, read as the list of its
             // members and built back from one.
             Desc::Members { list, to, from } => vec![
-                Expr::Num(9.0),
+                Expr::Num(F64(9.0)),
                 Expr::ident(descriptor_name(*list)),
                 Expr::ident(self.symbol(*to)),
                 Expr::ident(self.symbol(*from)),
@@ -3356,7 +3384,7 @@ impl<'a> Gen<'a> {
                     fields: fields.clone(),
                 };
                 vec![
-                    Expr::Num(8.0),
+                    Expr::Num(F64(8.0)),
                     Expr::Array(self.descriptor(&plain)),
                     Expr::Array(masks),
                     Expr::ident("$unflag"),
@@ -3446,7 +3474,7 @@ impl<'a> Gen<'a> {
         }
         let a = || Expr::ident("a");
         let b = || Expr::ident("b");
-        let at = |e: Expr, k: usize| Expr::index(e, Expr::Num(k as f64));
+        let at = |e: Expr, k: usize| Expr::index(e, Expr::Num(F64(k as f64)));
         let mut body = vec![Stmt::If {
             cond: Expr::bin(BinOp::StrictEq, a(), b()),
             then: vec![Stmt::Return(Some(Expr::Bool(true)))],
@@ -3485,7 +3513,7 @@ impl<'a> Gen<'a> {
                 body.push(Stmt::Var {
                     kind: VarKind::Let,
                     name: "$i".into(),
-                    init: Some(Expr::Num(0.0)),
+                    init: Some(Expr::Num(F64(0.0))),
                 });
                 let step = self.eq_call(*inner, Expr::index(a(), idx()), Expr::index(b(), idx()));
                 body.push(Stmt::While {
@@ -3498,7 +3526,7 @@ impl<'a> Gen<'a> {
                         },
                         Stmt::Expr(Expr::Assign {
                             target: Box::new(idx()),
-                            value: Box::new(Expr::bin(BinOp::Add, idx(), Expr::Num(1.0))),
+                            value: Box::new(Expr::bin(BinOp::Add, idx(), Expr::Num(F64(1.0)))),
                         }),
                     ],
                 });
@@ -3519,7 +3547,7 @@ impl<'a> Gen<'a> {
                         // Payloads start at 1: slot 0 is the tag.
                         let types: Vec<usize> = v.fields.iter().map(|f| f.ty).collect();
                         (
-                            Some(Expr::Num(k as f64)),
+                            Some(Expr::Num(F64(k as f64))),
                             vec![Stmt::Return(Some(fields(&types, 1)))],
                         )
                     })
@@ -3666,11 +3694,11 @@ mod tests {
     fn a_repeated_argument_is_seen() {
         let v = arg(0);
         let e = Expr::cond(
-            Expr::bin(BinOp::Lt, v.clone(), Expr::Num(0.0)),
-            Expr::Num(-1.0),
+            Expr::bin(BinOp::Lt, v.clone(), Expr::Num(F64(0.0))),
+            Expr::Num(F64(-1.0)),
             Expr::cond(
-                Expr::bin(BinOp::Gt, v.clone(), Expr::Num(0.0)),
-                Expr::Num(1.0),
+                Expr::bin(BinOp::Gt, v.clone(), Expr::Num(F64(0.0))),
+                Expr::Num(F64(1.0)),
                 v,
             ),
         );
@@ -3681,7 +3709,7 @@ mod tests {
     /// An argument under a `?:` branch might not run at all.
     #[test]
     fn an_argument_under_a_branch_is_conditional() {
-        let e = Expr::cond(Expr::ident("c"), arg(0), Expr::Num(0.0));
+        let e = Expr::cond(Expr::ident("c"), arg(0), Expr::Num(F64(0.0)));
         assert_eq!(survey(&e), vec![("c", false), ("$$arg0", true)]);
     }
 
