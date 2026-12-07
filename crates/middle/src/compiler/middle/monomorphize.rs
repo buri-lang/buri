@@ -1767,17 +1767,18 @@ impl Monomorphizer<'_> {
         });
         // The call's node in the tree, which a comment or a blank line does
         // not move: a build kept across such an edit still names it.
-        let at = calls.partition_point(|&(start, end, _)| (start, end) < (span.start, span.end));
-        let token = match calls.get(at) {
-            Some(&(start, end, node)) if (start, end) == (span.start, span.end) => node,
-            _ => return None,
-        };
-        if self.site_in_test {
-            return Some(u64::from(token));
-        }
-        self.module_paths
-            .get(here)
-            .map(|path| assertion_site(path, token))
+        let token = calls
+            .binary_search_by_key(&(span.start, span.end), |&(start, end, _)| (start, end))
+            .ok()
+            .and_then(|at| calls.get(at))
+            .map(|&(_, _, node)| node);
+        token.and_then(|token| {
+            if self.site_in_test {
+                Some(u64::from(token))
+            } else {
+                (self.module_paths.get(here)).map(|path| assertion_site(path, token))
+            }
+        })
     }
 
     /// A site as the trailing argument of a [`Key::Sited`] call.
