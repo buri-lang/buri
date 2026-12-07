@@ -201,14 +201,18 @@ impl<'a> Gen<'a> {
         // fewer is a missing intrinsic rather than a crash.
         let two = || Some((args.first()?.clone(), args.get(1)?.clone()));
         match name {
+            // `abs` of a signed minimum is outside the type and aborts.
             "abs" => {
-                // `abs` of a signed minimum overflows, and overflow is
-                // undefined, so there is nothing to check.
                 let v = a?;
-                Some(if from.is_bigint() {
+                let abs = if from.is_bigint() {
                     Expr::call(Expr::ident("$absBig"), vec![v])
                 } else {
                     Expr::call(Expr::member(Expr::ident("Math"), "abs"), vec![v])
+                };
+                Some(if from.is_integer() {
+                    crate::compiler::backend::js::generate::in_range(abs, from)
+                } else {
+                    abs
                 })
             }
             "signum" => {
