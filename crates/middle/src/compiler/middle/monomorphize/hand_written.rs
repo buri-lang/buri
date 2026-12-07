@@ -33,6 +33,17 @@ use crate::diagnostics::{Invariant as _, Span};
 
 type Expr = typed::Expr;
 
+/// What `Show` renders a value with no shape as, where a report walks a value
+/// holding one: a function or a context. Never the function's code or the
+/// context's bindings, which may hold a secret.
+fn shapeless_shown(ty: &Ty) -> Option<&'static str> {
+    match ty.kind() {
+        TyKind::Fn(..) => Some("<function>"),
+        TyKind::Ctx(..) => Some("<context>"),
+        _ => None,
+    }
+}
+
 /// The four traits this covers. `ToJson` and `FromJson` cannot be written by
 /// hand, and the operator traits derive only on a primitive.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -229,12 +240,18 @@ impl Monomorphizer<'_> {
     /// is walked as it always was. Answers the generated function.
     fn unbounded_fn(&mut self, op: Op, ty: Ty, ctx: Option<Ty>) -> Option<FuncIdx> {
         let trait_id = self.order_trait(op)?;
-        if !self.hand_written(trait_id, &ty) && !self.reaches_hand_written(trait_id, &ty, true) {
-            return None;
-        }
-        // A function has no shape to walk, so a value holding one keeps the
-        // comparison and rendering it had.
-        if self.meets_opaque(trait_id, &ty, &mut Vec::new()) {
+        let opaque = self.meets_opaque(trait_id, &ty, &mut Vec::new());
+        let walked =
+            self.hand_written(trait_id, &ty) || self.reaches_hand_written(trait_id, &ty, true);
+        // A function has no shape to walk. `Show` renders one as
+        // [`shapeless_shown`] says, never as its code, so a value holding one is
+        // walked here; a comparison keeps the one it had.
+        let keep = if op == Op::Show {
+            walked || opaque
+        } else {
+            walked && !opaque
+        };
+        if !keep {
             return None;
         }
         let slot = self.request(Key::Derived {
@@ -620,6 +637,9 @@ impl Monomorphizer<'_> {
                 args.extend(b);
                 self.component(&d, ty, args)
             }
+            _ if let Some(shown) = shapeless_shown(&ty).filter(|_| d.op == Op::Show) => {
+                self.str_lit(shown)
+            }
             TyKind::Array(e) => self.list(&d, *e, a, b, slot),
             TyKind::Tuple(es) => {
                 let parts: Vec<Part> = es
@@ -699,9 +719,15 @@ impl Monomorphizer<'_> {
             args.push(local(c, ct));
             targs.push(ct);
         }
+        if let Some(shown) = shapeless_shown(&ty).filter(|_| d.op == Op::Show) {
+            return self.str_lit(shown);
+        }
         let kind = if self.hand_written(d.trait_id, &ty) {
             self.resolve_trait_call(d.trait_id, MethodId::FIRST, ty, targs, args, Span::NONE)
-        } else if d.unbounded && self.reaches_hand_written(d.trait_id, &ty, true) {
+        } else if d.unbounded
+            && (self.reaches_hand_written(d.trait_id, &ty, true)
+                || (d.op == Op::Show && self.meets_opaque(d.trait_id, &ty, &mut Vec::new())))
+        {
             let ctx = d.ctx.map(|(_, ct)| ct);
             let slot = self.request(Key::Derived {
                 derive: d.derivable(),

@@ -728,3 +728,125 @@ fn a_type_mixing_maps_that_show_and_maps_that_dont_is_reported_on_every_backend(
         );
     }
 }
+
+const SHAPELESS: &str = r#"from "core/testing/assert" import * as assert;
+from "core/testing/check" import * as check;
+from "core/orderedmap" import * as ordmap;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Secret {
+    value: Str,
+}
+
+impl Show for Secret {
+    fn show<C: Allocator>(self, ctx: C): Str {
+        "***"
+    }
+}
+
+struct Held {
+    secret: Secret,
+    run: fn(Int) => Int,
+}
+
+enum Action {
+    Run(fn(Int) => Int),
+    Keep(Secret),
+}
+
+enum Chain {
+    End,
+    Link(fn(Int) => Int, Chain),
+}
+
+struct Boxed<T> {
+    inner: T,
+}
+
+fn one(): Secret {
+    Secret { value: "hunter2" }
+}
+
+test "a tuple" {
+    assert.isEmpty([(1, fn(x: Int) => x + 1)]);
+}
+
+test "a tuple with a secret" {
+    assert.isEmpty([(one(), fn(x: Int) => x + 1)]);
+}
+
+test "a struct" {
+    assert.isEmpty([Held { secret: one(), run: fn(x: Int) => x + 1 }]);
+}
+
+test "an enum" {
+    assert.isEmpty([Action.Run(fn(x: Int) => x + 1), Action.Keep(one())]);
+}
+
+test "a bare function" {
+    assert.none(.Some(fn(x: Int) => x + 1));
+}
+
+test "ok" {
+    let r: Result<Int, fn(Int) => Int> = .Err(fn(x: Int) => x + 1);
+    let _ = assert.ok(r);
+}
+
+test "a recursive type" {
+    assert.isEmpty([Chain.Link(fn(x: Int) => x + 1, .End)]);
+}
+
+test "a generic struct" {
+    assert.isEmpty([Boxed { inner: fn(x: Int) => x + 1 }]);
+}
+
+test "a map" {
+    assert.none(.Some(ordmap.empty().insert(alloc(), 1, fn(x: Int) => x + 1)));
+}
+
+test "a property's counterexample" {
+    check.forAll(fn(g) => ((one(), fn(x: Int) => x + 1), g), fn(_s) => false);
+}
+
+test "a context" {
+    let ctx = context { Allocator: alloc() };
+    assert.none(.Some(ctx));
+}
+"#;
+
+/// A failing assertion whose value holds a function or a context renders it
+/// as `<function>` or `<context>`, never its code, and still renders every
+/// hand-written `Show` beside it.
+#[test]
+fn a_failing_assert_on_a_value_holding_a_function_hides_it_on_every_backend() {
+    let repo = repository("shapeless", SHAPELESS);
+    let expected = [
+        "    actual:   [(1, <function>)]\n",
+        "    actual:   [(***, <function>)]\n",
+        "    actual:   [Held { secret: ***, run: <function> }]\n",
+        "    actual:   [.Run(<function>), .Keep(***)]\n",
+        "  assert.none failed\n    actual:   .Some(<function>)\n",
+        "  assert.ok failed\n    actual:   <function>\n",
+        "    actual:   [.Link(<function>, .End)]\n",
+        "    actual:   [Boxed { inner: <function> }]\n",
+        "values: [<function>]",
+        "case: (***, <function>) })\n",
+        "    actual:   .Some(<context>)\n",
+    ];
+    for (backend, status, stdout, stderr) in every_backend(&repo) {
+        let context = format!("{backend}:\n{stdout}\n{stderr}");
+        assert_eq!(status, 1, "{context}");
+        assert!(stdout.contains("0 passed, 11 failed"), "{context}");
+        assert!(
+            !stdout.contains("hunter2") && !stdout.contains("x + 1") && !stdout.contains("=>"),
+            "{context}"
+        );
+        for line in expected {
+            assert!(
+                stdout.contains(line),
+                "{backend}: missing\n{line}\nin\n{stdout}\n{stderr}"
+            );
+        }
+    }
+}
