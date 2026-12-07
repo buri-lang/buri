@@ -42,6 +42,17 @@ pub type Set<T> = std::collections::HashSet<T, BuildHasherDefault<FxHasher>>;
 /// The multiplier: an MCG constant from Steele and Vigna, "Computationally
 /// Easy, Spectrally Good Multipliers for Congruential Pseudorandom Number
 /// Generators" (2020; linked from `reference/README.md`).
+/// FNV-1a's offset basis, where a hash with [`fnv1a`] starts.
+pub const FNV1A: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a over `bytes`, going on from `h`. Hashing pieces one after another is
+/// the hash of them joined.
+pub fn fnv1a(h: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 const K: u64 = 0xf135_7aea_2e62_a9c5;
 
 // Seeds for the byte path, and the constant that keeps a run of zero bytes

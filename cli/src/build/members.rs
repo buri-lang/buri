@@ -69,9 +69,7 @@ fn usize_at(bytes: &[u8], at: usize) -> Option<usize> {
 /// Two names with one hash only make [`Index::keep`] keep more members, never
 /// fewer, so a collision costs a little speed and never a link.
 pub fn hash(name: &[u8]) -> u64 {
-    name.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
+    crate::hash::fnv1a(crate::hash::FNV1A, name)
 }
 
 /// A GNU archive's members, each as the offset of its contents in `archive`
