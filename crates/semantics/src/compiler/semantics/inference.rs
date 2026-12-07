@@ -1847,46 +1847,57 @@ impl<'a, 'b> Infer<'a, 'b> {
     fn check_doomed_operands(&mut self, body: &typed::Expr) {
         let mut found = Vec::new();
         let tables = &self.c.tables;
-        let zero = |e: &typed::Expr| matches!(e.kind, typed::ExprKind::Int(m, _) if m.get() == 0);
-        typed::walk(body, &mut |e| match &e.kind {
-            typed::ExprKind::Prim {
-                op: typed::PrimOp::Div | typed::PrimOp::Rem,
-                prim,
-                args,
-            } if prim.is_integer() && zero(&args[1]) => found.push((args[1].span, None)),
-            // `7 / 0` settles its type after the operator is checked, so it is
-            // a call of `Divide` here rather than a primitive operation.
-            typed::ExprKind::CallTrait {
-                trait_id,
-                recv,
-                args,
-                ..
-            } if (*trait_id == TraitId::DIVIDE || *trait_id == TraitId::REMAINDER)
-                && tables.as_prim(recv).is_some_and(|p| p.is_integer())
-                && args.get(1).is_some_and(zero) =>
-            {
-                found.push((args[1].span, None))
-            }
-            typed::ExprKind::CallFn { func, args } if args.len() == 2 => {
-                let typed::ExprKind::Int(m, negative) = args[1].kind else {
-                    return;
-                };
-                let info = tables.fn_info(func.id);
-                let path = self.c.module(info.module).path.as_str();
-                match divisor_or_shift_width(path, &info.name) {
-                    Some(None) if m.get() == 0 => found.push((args[1].span, None)),
-                    Some(Some(width)) if negative || m.get() >= width as u128 => {
-                        let count = if negative {
-                            format!("-{}", m.get())
-                        } else {
-                            m.get().to_string()
-                        };
-                        found.push((args[1].span, Some((count, info.name.clone(), width))));
-                    }
-                    _ => {}
+        typed::walk(body, &mut |e| {
+            // `None` for an operation with no rule, `Some(None)` for a
+            // division, `Some(Some(_))` for a shift and its width.
+            let (rule, second) = match &e.kind {
+                typed::ExprKind::Prim {
+                    op: typed::PrimOp::Div | typed::PrimOp::Rem,
+                    prim,
+                    args,
+                } if prim.is_integer() => {
+                    let [_, d] = &**args;
+                    (Some(None), d)
                 }
+                // `7 / 0` settles its type after the operator is checked, so it
+                // is a call of `Divide` here rather than a primitive operation.
+                typed::ExprKind::CallTrait {
+                    trait_id,
+                    recv,
+                    args,
+                    ..
+                } if (*trait_id == TraitId::DIVIDE || *trait_id == TraitId::REMAINDER)
+                    && tables.as_prim(recv).is_some_and(|p| p.is_integer()) =>
+                {
+                    let [_, d] = args.as_slice() else { return };
+                    (Some(None), d)
+                }
+                typed::ExprKind::CallFn { func, args } => {
+                    let [_, d] = args.as_slice() else { return };
+                    let info = tables.fn_info(func.id);
+                    let path = self.c.module(info.module).path.as_str();
+                    let rule = divisor_or_shift_width(path, &info.name)
+                        .map(|w| w.map(|w| (info.name.as_str(), w)));
+                    (rule, d)
+                }
+                _ => return,
+            };
+            let typed::ExprKind::Int(m, negative) = second.kind else {
+                return;
+            };
+            let m = m.get();
+            match rule {
+                Some(None) if m == 0 => found.push((second.span, None)),
+                Some(Some((name, width))) if negative || m >= u128::from(width) => {
+                    let count = if negative {
+                        format!("-{m}")
+                    } else {
+                        m.to_string()
+                    };
+                    found.push((second.span, Some((count, name.to_string(), width))));
+                }
+                _ => {}
             }
-            _ => {}
         });
         for (span, shift) in found {
             let d = match shift {
@@ -1896,7 +1907,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 Some((count, name, width)) => Diagnostic::templated("shift-out-of-range", span)
                     .with_bind("count", count)
                     .with_label(format!("`{name}` shifts within {width} bits"))
-                    .with_fix(format!("shift by a count from 0 to {}", width - 1)),
+                    .with_fix(format!(
+                        "shift by a count from 0 to {}",
+                        width.saturating_sub(1)
+                    )),
             };
             self.c.diags.push(d);
         }
