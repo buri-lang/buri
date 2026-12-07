@@ -12,7 +12,8 @@ export fn main(host: NativeHost): Result<(), Str> {
         Entropy: host.entropy,
     };
     let key = crypto.randomBytes(ctx, 32);
+    let sealed = crypto.seal(ctx, secret.of(key), [], [])?;
     io
-        .println(ctx, "${crypto.seal(ctx, secret.of(key), [], []).length()}")
+        .println(ctx, "${sealed.length()}")
         .mapErr(fn(_e) => "could not write")
 }

@@ -1175,7 +1175,13 @@ fn enumEncodeJson<C: Allocator>(
         .map(ctx, fn(v) => {
             armOf(dotP0(v.buri), callOf(dot(id("Json"), "Str"), [strE(v.declared)]))
         })
-        .push(ctx, armOf(dotP1(unknown, "n"), nsCall("proto", "jsonInt32", [id("ctx"), id("n")])));
+        .push(
+            ctx,
+            armOf(
+                dotP1(unknown, "n"),
+                nsCall("proto", "jsonInt32", [id("ctx"), id("n")]),
+            ),
+        );
     fnItem(ast.FnDecl {
         name: nm(str.format(ctx, "encode${name}Json")),
         generics: allocGeneric(),
@@ -1199,7 +1205,9 @@ fn enumDecodeJson<C: Allocator>(ctx: C, name: Str, values: [Valued]): ast.Item {
     let byNumber = variantCall("Ok", [
         callName(str.format(ctx, "decode${name}"), [
             method(
-                method(method(id("x"), "toFloat", []), "withDefault", [ex(.Float(0.0))]),
+                method(method(id("x"), "toFloat", []), "withDefault", [
+                    ex(.Float(0.0)),
+                ]),
                 "wrapToI64",
                 [],
             ),

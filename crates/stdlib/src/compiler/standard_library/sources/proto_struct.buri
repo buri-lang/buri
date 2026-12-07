@@ -479,7 +479,11 @@ export fn decodeValueJsonAt<C: Allocator>(
 fn valueFromJson<C: Allocator>(ctx: C, doc: Json): Value {
     match (doc) {
         .Null => Value { kind: .Some(Value_Kind.NullValue(NullValue.NULL_VALUE)) },
-        .Num(text) => Value { kind: .Some(Value_Kind.NumberValue(text.toFloat().withDefault(0.0))) },
+        .Num(text) => {
+            Value {
+                kind: .Some(Value_Kind.NumberValue(text.toFloat().withDefault(0.0))),
+            }
+        },
         .Str(s) => Value { kind: .Some(Value_Kind.StringValue(s)) },
         .Bool(b) => Value { kind: .Some(Value_Kind.BoolValue(b)) },
         .Object(members) => {
