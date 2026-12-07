@@ -8,7 +8,7 @@ cli/documentation                  489/490   99.80%         2831/2901   97.59%
 cli/format                         102/102  100.00%           412/414   99.52%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
 cli/lint                           632/632  100.00%         3138/3163   99.21%
-cli/other                          641/646   99.23%         3720/3841   96.85%
+cli/other                          644/649   99.23%         3725/3846   96.85%
 cli/run                              64/64  100.00%           344/354   97.18%
 cli/serve+watch                      66/66  100.00%           376/395   95.19%
 cli/test                           490/500   98.00%         3744/3816   98.11%
@@ -16,15 +16,15 @@ crates/backend                       70/70  100.00%           421/441   95.46%
 crates/diagnostics                 295/296   99.66%         2319/2410   96.22%
 crates/docs                        296/296  100.00%           888/991   89.61%
 crates/hash                          18/18  100.00%           241/294   81.97%
-crates/js                        1096/1116   98.21%         5736/5980   95.92%
+crates/js                        1100/1120   98.21%         5742/5986   95.92%
 crates/llvm                        564/564  100.00%         7731/7925   97.55%
-crates/middle                    2741/2764   99.17%       19193/19745   97.20%
+crates/middle                    2751/2774   99.17%       19222/19788   97.14%
 crates/project                   1368/1370   99.85%         6489/6660   97.43%
-crates/semantics                 2440/2440  100.00%       15077/15375   98.06%
+crates/semantics                 2464/2464  100.00%       15138/15436   98.07%
 crates/stdlib                        12/12  100.00%           134/158   84.81%
 crates/stencil                   1550/1556   99.61%        9975/10498   95.02%
 crates/syntax                    1490/1490  100.00%         7701/7863   97.94%
-total                          17547/17624   99.56%     111130/114357   97.18%
+total                          17588/17665   99.56%     111231/114472   97.17%
 
 cli/src                           branches                      lines         
 build                            1820/1822   99.89%       12406/12721   97.52%
@@ -50,7 +50,7 @@ compiler                           302/304   99.34%         1828/1888   96.82%
 documentation                      489/490   99.80%         2831/2901   97.59%
 hold                                 18/18  100.00%             67/73   91.78%
 language_server                  1303/1310   99.47%         8254/8412   98.12%
-main                                 11/12   91.67%             65/70   92.86%
+main                                 14/15   93.33%             70/75   93.33%
 
 The 30 files with the most uncovered branches:
 
@@ -59,11 +59,11 @@ uncovered          branches           file
        10           488/498   97.99%  cli/src/commands/test.rs
         7           197/204   96.57%  crates/middle/src/compiler/middle/monomorphize.rs
         5           703/708   99.29%  crates/middle/src/compiler/middle/rc.rs
-        4           242/246   98.37%  crates/middle/src/compiler/middle/derives.rs
+        4           244/248   98.39%  crates/middle/src/compiler/middle/derives.rs
         3           157/160   98.12%  cli/src/language_server/mod.rs
         3             45/48   93.75%  crates/middle/src/compiler/middle/coverage/derived.rs
-        3           105/108   97.22%  crates/middle/src/compiler/middle/monomorphize/hand_written.rs
-        2           310/312   99.36%  crates/js/src/compiler/backend/js/generate.rs
+        3           113/116   97.41%  crates/middle/src/compiler/middle/monomorphize/hand_written.rs
+        2           314/316   99.37%  crates/js/src/compiler/backend/js/generate.rs
         2           736/738   99.73%  crates/stencil/src/compiler/backend/stencil/jit.rs
         2             46/48   95.83%  crates/stencil/src/compiler/backend/stencil/mod.rs
         1           290/291   99.66%  cli/src/build/actions.rs
@@ -77,7 +77,7 @@ uncovered          branches           file
         1             77/78   98.72%  cli/src/language_server/file_operations.rs
         1             29/30   96.67%  cli/src/language_server/pull_diagnostics.rs
         1           109/110   99.09%  cli/src/language_server/state.rs
-        1             11/12   91.67%  cli/src/main.rs
+        1             14/15   93.33%  cli/src/main.rs
         1             45/46   97.83%  crates/diagnostics/src/profile.rs
         1             27/28   96.43%  crates/middle/src/compiler/backend/intrinsic_keys.rs
         1               1/2   50.00%  crates/project/src/build/platforms.rs
