@@ -74,13 +74,8 @@
 //! — three claims, because the third alone would pass on a corpus that had
 //! rotted on both sides at once.
 //!
-//! For the *divergent* rows [`diverge`] pins **both** documented behaviours
-//! instead, and asserts that they still differ. A divergence that quietly
-//! closed is a documentation bug in the other direction, and rows 2 and 5 are
-//! what that looks like when nobody checks. [`diverge`] is also this file's
-//! answer to "a suite that cannot fail proves nothing": it fails if the two
-//! pipelines ever agree, so the comparison is demonstrably able to see a
-//! difference.
+//! No row is a divergence any more. Integer overflow was the last one, and it
+//! now aborts on every backend.
 //!
 //! # Which backends
 //!
@@ -655,31 +650,6 @@ pub(crate) fn agree(row: &str, source: &str, expected: &str) {
             ran.stdout, js.stdout,
             "{row}: `{name}` and JavaScript disagree.\n  javascript: {:?}\n  {name}: {:?}",
             js.stdout, ran.stdout
-        );
-    }
-}
-
-/// A **listed divergence** row: JavaScript prints one thing, every native
-/// backend prints another, and both are pinned.
-///
-/// The inequality is asserted too, and that is what makes this file able to
-/// fail: a comparison that could not tell the two pipelines apart would
-/// fail here rather than passing everywhere.
-fn diverge(row: &str, source: &str, javascript: &str, native: &str) {
-    assert_ne!(
-        javascript, native,
-        "{row}: a divergence row whose two sides are equal is not a divergence"
-    );
-    let (js, natives) = both(row, source);
-    assert_eq!(
-        js.stdout, javascript,
-        "{row}: JavaScript's documented answer moved"
-    );
-    for (name, ran) in &natives {
-        assert_eq!(
-            ran.stdout, native,
-            "{row}: `{name}`'s documented answer moved (JavaScript printed {:?})",
-            js.stdout
         );
     }
 }
