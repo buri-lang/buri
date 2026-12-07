@@ -18,8 +18,8 @@ function __cmd_x_main_buri$main(){
   return $k3;
 }
 function __cmd_x_main_buri$total$pgqe8e(x_0,n_1){
-  return n_1<=0n?x_0[0]*10n:x_0[0]*10n+__cmd_x_main_buri$total$pgqe8e(x_0,n_1-1n);
+  return n_1<=0n?$ovI64(x_0[0]*10n):$ovI64($ovI64(x_0[0]*10n)+__cmd_x_main_buri$total$pgqe8e(x_0,$ovI64(n_1-1n)));
 }
 function __cmd_x_main_buri$total$pgqe8eist2y3(x_0,n_1){
-  return n_1<=0n?x_0[0]*100n:x_0[0]*100n+__cmd_x_main_buri$total$pgqe8eist2y3(x_0,n_1-1n);
+  return n_1<=0n?$ovI64(x_0[0]*100n):$ovI64($ovI64(x_0[0]*100n)+__cmd_x_main_buri$total$pgqe8eist2y3(x_0,$ovI64(n_1-1n)));
 }

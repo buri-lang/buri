@@ -25,6 +25,16 @@
 //!
 //! The handler writes no `buri test` record: the runner names the block a
 //! process died in from the blocks that returned, with what it wrote to stderr.
+//!
+//! # Integer overflow
+//!
+//! A copy-and-patch stencil stops on an integer overflow with a trap rather
+//! than a call, because a call is one more hole to patch in every checked
+//! stencil. The trap is [`OVERFLOW_TRAP`]: `brk #0x4f56` on AArch64, which
+//! raises `SIGTRAP`, and `ud2` followed by the bytes `4f 56` on x86-64, which
+//! raises `SIGILL`. [`on_trap`] aborts with `integer overflow` when the
+//! instruction it is handed is that trap, and leaves any other to kill the
+//! process.
 
 use crate::memory::BURI_RT_STACK_GUARD as GUARD;
 use core::ffi::c_void as Void;
@@ -35,6 +45,20 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 pub(crate) const MESSAGE: &[u8] = b"stack exhausted";
 
 const SIGSEGV: i32 = 11;
+
+/// The signal [`OVERFLOW_TRAP`] raises: `SIGTRAP` and `SIGILL` are the same
+/// numbers on Linux and macOS.
+#[cfg(target_arch = "aarch64")]
+const TRAP_SIGNAL: i32 = 5;
+#[cfg(not(target_arch = "aarch64"))]
+const TRAP_SIGNAL: i32 = 4;
+
+/// The instruction a stencil stops on at an integer overflow
+/// (`stencil/sources.rs`'s `OVERFLOW`).
+#[cfg(target_arch = "aarch64")]
+const OVERFLOW_TRAP: [u8; 4] = 0xd429_eac0_u32.to_le_bytes();
+#[cfg(not(target_arch = "aarch64"))]
+const OVERFLOW_TRAP: [u8; 4] = [0x0f, 0x0b, 0x4f, 0x56];
 #[cfg(target_os = "macos")]
 const SIGBUS: i32 = 10;
 #[cfg(not(target_os = "macos"))]
@@ -173,11 +197,17 @@ pub(crate) fn arm() {
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if !INSTALLED.swap(true, Ordering::AcqRel) {
         zerofill_of_this_executable();
-        for sig in [SIGSEGV, SIGBUS] {
+        // The trap's handler runs on the trapping thread's own stack, which
+        // has room: the exit it ends in unmaps the alternate one.
+        for (sig, handler, flags) in [
+            (SIGSEGV, on_fault as *const (), SA_SIGINFO | SA_ONSTACK),
+            (SIGBUS, on_fault as *const (), SA_SIGINFO | SA_ONSTACK),
+            (TRAP_SIGNAL, on_trap as *const (), SA_SIGINFO),
+        ] {
             // SAFETY: a zeroed `struct sigaction` is an empty mask and no flags.
             let mut act: SigAction = unsafe { std::mem::zeroed() };
-            act.handler = on_fault as *const () as usize;
-            act.flags = SA_SIGINFO | SA_ONSTACK;
+            act.handler = handler as usize;
+            act.flags = flags;
             // SAFETY: a valid action for a signal that has one.
             unsafe { sigaction(sig, (&raw const act).cast(), std::ptr::null_mut()) };
         }
@@ -514,6 +544,31 @@ extern "C" fn on_fault(sig: i32, info: *mut u8, context: *mut u8) {
     // Some other fault: the default action, as if this handler weren't here.
     // SAFETY: a zeroed action is `SIG_DFL`; the signal is blocked until this
     // handler returns, and then ends the process.
+    unsafe {
+        let default: SigAction = std::mem::zeroed();
+        sigaction(sig, (&raw const default).cast(), std::ptr::null_mut());
+        raise(sig);
+    }
+}
+
+/// The `SIGTRAP` or `SIGILL` handler: an integer overflow when the trapping
+/// instruction is [`OVERFLOW_TRAP`] ([the module docs](self)).
+///
+/// The trap is where a stencil would have called the runtime's abort, so the
+/// handler calls it. Valgrind may report the AArch64 trap's address as the
+/// instruction after it, so that one is asked too.
+extern "C" fn on_trap(sig: i32, info: *mut u8, _context: *mut u8) {
+    // SAFETY: the kernel hands this handler, installed with `SA_SIGINFO`, it.
+    let addr = unsafe { fault_address(info) };
+    let at = |a: usize| {
+        // SAFETY: the address of an instruction that just ran, or of the one
+        // before it, is mapped code.
+        unsafe { (a as *const [u8; 4]).read_unaligned() == OVERFLOW_TRAP }
+    };
+    if at(addr) || (cfg!(target_arch = "aarch64") && at(addr.wrapping_sub(4))) {
+        crate::abort::buri_rt_abort_overflow();
+    }
+    // SAFETY: as in `on_fault`.
     unsafe {
         let default: SigAction = std::mem::zeroed();
         sigaction(sig, (&raw const default).cast(), std::ptr::null_mut());

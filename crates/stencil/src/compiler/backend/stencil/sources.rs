@@ -311,9 +311,17 @@ extern uint64_t *_JIT_CONT0(ARGS0) HID;
 // `stp`/`ldp` of callee-saved registers on the path that never traps.
 #define NORET __attribute__((noreturn))
 NORET void buri_rt_abort_div_zero(void);
-NORET void buri_rt_abort_overflow(void);
 NORET void buri_rt_abort_unreachable(void);
 NORET void buri_rt_abort(const char *, uint64_t);
+// An integer overflow traps rather than calls `buri_rt_abort_overflow`: a call
+// is one more hole to patch in every checked stencil. The runtime's trap
+// handler (`cli/runtime/overflow.rs`) knows the instruction and aborts.
+#if defined(__aarch64__)
+#define OVERFLOW() __builtin_arm_trap(0x4f56)
+#else
+#define OVERFLOW() \
+  do { __asm__ volatile("ud2; .byte 0x4f, 0x56"); __builtin_unreachable(); } while (0)
+#endif
 void buri_rt_decref(uint64_t, void *);
 void buri_rt_free(uint64_t);
 void buri_rt_drop(uint64_t, void *);
@@ -1236,7 +1244,7 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
                         (
                             format!(
                                 "{cty} r; if (__builtin_sub_overflow(({cty})0, {ra}, &r)) \
-                                 buri_rt_abort_overflow();\n  ",
+                                 OVERFLOW();\n  ",
                                 cty = t.cty
                             ),
                             String::from("r"),
@@ -1273,13 +1281,13 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
     Ok(())
 }
 
-/// `if (a == MIN && b == -1) buri_rt_abort_overflow();` for a signed
+/// `if (a == MIN && b == -1) OVERFLOW();` for a signed
 /// division: the one quotient outside its type.
 fn min_over_minus_one(t: Sc, ra: &str, rb: &str) -> String {
     let cty = t.cty;
     format!(
         "if ((({ra}) == ({cty})((uint{bits}_t)1 << {top})) & (({rb}) == ({cty})-1)) \
-         buri_rt_abort_overflow();\n  ",
+         OVERFLOW();\n  ",
         bits = t.bits,
         top = t.bits - 1
     )
@@ -1310,7 +1318,7 @@ fn checked_arithmetic(o: &mut Out, t: Sc, locs: &[Loc], dsts: &[Loc]) -> Result<
                         &format!("bin/{name}/{}/{}{}/{}", t.tag, a.tag(), b.tag(), d.tag()),
                         format!(
                             "void $NAME(ARGS) {{ {cty} r; if ({builtin}({ra}, {rb}, &r)) \
-                             buri_rt_abort_overflow();\n  {w} TAIL; }}",
+                             OVERFLOW();\n  {w} TAIL; }}",
                             cty = t.cty
                         ),
                     );
@@ -1491,7 +1499,7 @@ fn wide(o: &mut Out) {
             if matches!(name, "div" | "rem") {
                 let want = if name == "div" { "q" } else { "r" };
                 let guard = if name == "div" && t.signed {
-                    "if (x == (u128_t)1 << 127 && y == ~(u128_t)0) buri_rt_abort_overflow(); "
+                    "if (x == (u128_t)1 << 127 && y == ~(u128_t)0) OVERFLOW(); "
                 } else {
                     ""
                 };
@@ -1532,7 +1540,7 @@ fn wide(o: &mut Out) {
             let body = if name == "neg" && t.signed {
                 format!(
                     "{cty} r; if (__builtin_sub_overflow(({cty})0, {a}, &r)) \
-                     buri_rt_abort_overflow(); wr128(fp, OFF(_JIT_D), (u128_t)r);"
+                     OVERFLOW(); wr128(fp, OFF(_JIT_D), (u128_t)r);"
                 )
             } else {
                 format!("wr128(fp, OFF(_JIT_D), (u128_t)({cop}{a}));")
@@ -1551,7 +1559,7 @@ fn wide(o: &mut Out) {
                 &format!("bin/{name}/{tag}/ff/f"),
                 format!(
                     "void $NAME(ARGS) {{ {cty} r; if ({builtin}({a}, {b}, &r)) \
-                     buri_rt_abort_overflow(); wr128(fp, OFF(_JIT_D), (u128_t)r); TAIL; }}"
+                     OVERFLOW(); wr128(fp, OFF(_JIT_D), (u128_t)r); TAIL; }}"
                 ),
             );
         }
