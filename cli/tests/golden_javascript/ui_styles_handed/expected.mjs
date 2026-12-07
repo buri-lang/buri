@@ -273,7 +273,7 @@ function ui_style_classify$named$htol58(ctx_0,atoms_1,known_2,at_3,acc_4){
       if($t2===void 0){
         return [1,$t1[1]];
       }else if($t2!==void 0){
-        at_3=at_3+1n;
+        at_3=$ovI64(at_3+1n);
         acc_4=$list_push(acc_4,ctx_0,[$t1[0],$t2[1]]);
         continue;
       }else{
@@ -1296,7 +1296,8 @@ function ui_style_classify$declared$htol58(ctx_0,style_1,state_2,screen_3){
   }
 }
 function ui_style_classify$atom$htol58(ctx_0,variant_1,sub_2,state_3,screen_4,abbreviation_5,key_6){
-  return [((variant_1===41n?40n:variant_1)*5n+sub_2)*40n+(state_3+1n)*5n+screen_4+1n,$str_format(ctx_0,(screen_4===0n?'sm_':screen_4===1n?'md_':screen_4===2n?'lg_':screen_4===3n?'xl_':'')+(state_3===0n?'hover_':state_3===1n?'focus_':state_3===2n?'focuswithin_':state_3===3n?'active_':state_3===4n?'disabled_':state_3===5n?'checked_':state_3===6n?'invalid_':'')+abbreviation_5+'-'+key_6)];
+  const slot_9=$ovI64($ovI64($ovI64($ovI64($ovI64($ovI64((variant_1===41n?40n:variant_1)*5n)+sub_2)*40n)+$ovI64($ovI64(state_3+1n)*5n))+screen_4)+1n);
+  return [slot_9,$str_format(ctx_0,(screen_4===0n?'sm_':screen_4===1n?'md_':screen_4===2n?'lg_':screen_4===3n?'xl_':'')+(state_3===0n?'hover_':state_3===1n?'focus_':state_3===2n?'focuswithin_':state_3===3n?'active_':state_3===4n?'disabled_':state_3===5n?'checked_':state_3===6n?'invalid_':'')+abbreviation_5+'-'+key_6)];
 }
 function ui_style_classify$alignKey(align_0){
   switch(align_0){
@@ -1338,7 +1339,7 @@ function ui_style_classify$alignKey(align_0){
 function ui_style_classify$integerKey$htol58(ctx_0,n_1){
   const $t1=n_1<0n;
   if($t1){
-    return $str_format(ctx_0,'n'+$str_fromInt(ctx_0,0n-n_1));
+    return $str_format(ctx_0,'n'+$str_fromInt(ctx_0,$ovI64(0n-n_1)));
   }else if(!$t1){
     return $str_fromInt(ctx_0,n_1);
   }else{
@@ -1540,7 +1541,7 @@ function ui_style_classify$number$htol58(ctx_0,n_1){
   const text_2=$str_fromFloat(ctx_0,n_1);
   const $t1=$str_endsWith(text_2,'.0');
   if($t1){
-    return $str_slice(text_2,0n,$str_length(text_2)-2n);
+    return $str_slice(text_2,0n,$ovI64($str_length(text_2)-2n));
   }else if(!$t1){
     return text_2;
   }else{
@@ -1550,8 +1551,8 @@ function ui_style_classify$number$htol58(ctx_0,n_1){
 function ui_style_classify$hex$htol58(ctx_0,n_1){
   const digits_2='0123456789abcdef';
   if(n_1>=0n&&n_1<256n){
-    const high_3=$str_slice(digits_2,n_1/16n,n_1/16n+1n);
-    const low_4=$str_slice(digits_2,n_1%16n,n_1%16n+1n);
+    const high_3=$str_slice(digits_2,n_1/16n,$ovI64(n_1/16n+1n));
+    const low_4=$str_slice(digits_2,n_1%16n,$ovI64(n_1%16n+1n));
     return $str_format(ctx_0,high_3+low_4);
   }else{
     return '?';

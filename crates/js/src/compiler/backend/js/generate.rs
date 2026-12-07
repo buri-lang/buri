@@ -1307,24 +1307,6 @@ const MAX_INLINE_INTRINSIC: usize = 8;
 const MAX_SPELLED_UPDATE: usize = 8;
 
 /// Whether a divisor is written down and is not zero.
-/// `v`, an answer of the integer `p`, or `integer overflow` when it is
-/// outside `p`'s range: `$ovI64(v)` and its siblings in `runtime.js`.
-pub(crate) fn in_range(v: Expr, p: Prim) -> Expr {
-    let name = match p {
-        Prim::I8 => "$ovI8",
-        Prim::I16 => "$ovI16",
-        Prim::I32 => "$ovI32",
-        Prim::I64 => "$ovI64",
-        Prim::I128 => "$ovI128",
-        Prim::U8 => "$ovU8",
-        Prim::U16 => "$ovU16",
-        Prim::U32 => "$ovU32",
-        Prim::U64 => "$ovU64",
-        _ => "$ovU128",
-    };
-    Expr::call(Expr::ident(name), vec![v])
-}
-
 fn nonzero_literal(e: &Expr) -> bool {
     match e {
         Expr::Num(F64(n)) => *n != 0.0,
@@ -3214,7 +3196,7 @@ impl<'a> Gen<'a> {
                 // that wants another answer at the boundary says so:
                 // `checkedAdd`, `wrappingAdd`, `saturatingAdd`.
                 if p.is_integer() {
-                    in_range(v, p)
+                    Expr::in_range(v, p)
                 } else {
                     self.rounded(v, p)
                 }
@@ -3246,7 +3228,7 @@ impl<'a> Gen<'a> {
                     Expr::call(Expr::ident("$divi"), vec![a, b])
                 };
                 if check {
-                    in_range(v, p)
+                    Expr::in_range(v, p)
                 } else {
                     v
                 }
@@ -3292,7 +3274,7 @@ impl<'a> Gen<'a> {
                 if plain {
                     v
                 } else {
-                    in_range(v, p)
+                    Expr::in_range(v, p)
                 }
             }
             UnaryOp::Neg => {

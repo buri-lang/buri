@@ -37,7 +37,7 @@ function __cmd_x_main_buri$main(){
   }
   const label_11='clicks';
   const count_12=ui_signal$signal$pfvuzk(ctx_1,0n);
-  const $t4=ui_node$stack$npfqdy([$k7,[ui_node$button$npfqdy([[0,label_11],[],void 0,c_13=>ui_signal$Signal_update$l3shef(count_12,c_13,n_14=>n_14+1n),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_11],[1,count_12])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
+  const $t4=ui_node$stack$npfqdy([$k7,[ui_node$button$npfqdy([[0,label_11],[],void 0,c_13=>ui_signal$Signal_update$l3shef(count_12,c_13,n_14=>$ovI64(n_14+1n)),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_11],[1,count_12])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
   const $t3=ui_theme$themed([[__cmd_x_main_buri$Card_color(0),__cmd_x_main_buri$cardTheme(0)],[__cmd_x_main_buri$Card_color(1),__cmd_x_main_buri$cardTheme(1)],[__cmd_x_main_buri$Card_color(2),__cmd_x_main_buri$cardTheme(2)]]);
   const whenTrue_17=__cmd_x_main_buri$appThemed(__cmd_x_main_buri$night);
   const whenFalse_18=__cmd_x_main_buri$appThemed(__cmd_x_main_buri$day);

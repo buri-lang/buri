@@ -23,7 +23,7 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_18=String(0n)+' '+String($list_length($k4))+' '+String($list_fold($k4,(acc_15,x_16)=>acc_15+x_16,0n));
+  const text_18=String(0n)+' '+String($list_length($k4))+' '+String($list_fold($k4,(acc_15,x_16)=>$ovI64(acc_15+x_16),0n));
   const self_19=$host_HostStdout_println(ctx_1[1],text_18);
   let $t9;
   if(self_19[0]===0){
