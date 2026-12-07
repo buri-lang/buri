@@ -524,6 +524,11 @@ fn memory_effects(facts: &ir::Facts, observed: Observed) -> MemoryEffects {
     if observed.opaque {
         return MemoryEffects::everything();
     }
+    // `rc-counts`: every count also writes a runtime counter.
+    #[cfg(feature = "rc-counts")]
+    if super::target::rc_counts() {
+        return MemoryEffects::everything();
+    }
     let aborts = facts.can_abort || observed.aborts;
     let allocates = observed.allocates || matches!(facts.purity, ir::Purity::Allocating);
     let base = match facts.purity {

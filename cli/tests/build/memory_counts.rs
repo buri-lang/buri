@@ -61,6 +61,19 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
+/// Puts one string in a list twice, so the list holds two counts of it.
+const TWICE: &str = r#"from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/str" import * as str;
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let s = str.fromInt(host.alloc, 12345);
+    let xs = [s, s];
+    let _ = io.println(host.stdout, "${xs.length()}").ignore();
+    .Ok(())
+}
+"#;
+
 /// Builds a list by pushing onto the one list it holds, 1,000 times.
 const UNIQUE: &str = r#"from "native" import { NativeHost };
 from "core/io" import * as io;
@@ -184,7 +197,7 @@ fn a_release_build_counts_the_same_copies_or_is_refused_by_name() {
 fn retains_and_releases_are_counted_only_by_a_measurement_toolchain() {
     let run = run(
         "counts-rc",
-        SHARED,
+        TWICE,
         &["--release"],
         &[("BURI_RC_COUNTS", "1"), ("BURI_RT_COUNTS", "1")],
     );
