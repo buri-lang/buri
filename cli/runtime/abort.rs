@@ -9,12 +9,13 @@
 //! VALUE-MODEL.md §12 row 14 says the abort message and the exit status must
 //! agree between backends, and `cli/tests/crash/` is where that is pinned: each
 //! file's `// CRASH:` line is a substring the process's standard error must
-//! contain. Three messages are pinned today and all three are byte-identical
+//! contain. Four messages are pinned today and all four are byte-identical
 //! here to `runtime.js`:
 //!
 //! | Message | JavaScript | Corpus |
 //! |---|---|---|
 //! | `division by zero` | `runtime.js:45` | `{int,i8,u8}_*_by_zero`, four files |
+//! | `integer overflow` | `runtime.js`'s `$overflow` | `int_*_overflow` and others |
 //! | `shift out of range` | `runtime.js:925` | `shift_*`, six files |
 //! | `random range is empty` | `runtime.js:1418` | `random_range_empty`, `random_range_inverted` |
 //!
@@ -145,13 +146,19 @@ impl Digits {
     }
 }
 
-/// `division by zero` — SPEC 6.2, and `$divz` (`runtime.js:44-47`).
-///
-/// Overflow and underflow are undefined and go unchecked; division by zero
-/// still aborts, because there is no answer to give.
+/// `division by zero` — SPEC 6.2, and `$divz` in `runtime.js`.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_abort_div_zero() -> ! {
     die(&[b"division by zero"])
+}
+
+/// `integer overflow` — SPEC 6.2, and `$overflow` in `runtime.js`.
+///
+/// An integer `+`, `-`, `*`, negation, `abs` or division whose answer is
+/// outside its type. The `wrapping*` methods never reach it.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_abort_overflow() -> ! {
+    die(&[b"integer overflow"])
 }
 
 /// `shift out of range` — `runtime.js:925`.

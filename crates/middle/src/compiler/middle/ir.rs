@@ -583,6 +583,8 @@ pub enum Const {
 /// A one-operand primitive operation, at the type in the instruction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UnOp {
+    /// At a signed integer type, aborts on the minimum, which has no negation
+    /// in the type (SPEC 6.2).
     Neg,
     Not,
     BitNot,
@@ -602,10 +604,19 @@ pub enum UnOp {
 /// operation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BinOp {
+    /// Wraps at the type's width. Only the middle end's own arithmetic uses
+    /// it, on values it knows stay in range: indices, lengths and counts.
     Add,
     Sub,
     Mul,
-    /// Truncates toward zero. Division by zero aborts (SPEC 6.2).
+    /// A program's `+`, `-` and `*` at an integer type: aborts when the answer
+    /// leaves the type's range (SPEC 6.2). At a float type they are `Add`,
+    /// `Sub` and `Mul`.
+    AddChecked,
+    SubChecked,
+    MulChecked,
+    /// Truncates toward zero. Division by zero aborts, and so does a signed
+    /// minimum divided by `-1`, whose quotient the type can't hold (SPEC 6.2).
     Div,
     /// Takes the sign of the dividend.
     Rem,
@@ -629,12 +640,25 @@ impl BinOp {
         )
     }
 
-    /// The operation's short name: `add`, `and`, `le`.
+    /// Whether the operation may abort rather than answer: a division, or a
+    /// program's integer `+`, `-` or `*`.
+    pub fn may_abort(self) -> bool {
+        matches!(
+            self,
+            BinOp::Div | BinOp::Rem | BinOp::AddChecked | BinOp::SubChecked | BinOp::MulChecked
+        )
+    }
+
+    /// The operation's short name: `add`, `and`, `le`. A checked operation's
+    /// ends in `v`, for the overflow flag it tests: `addv`.
     pub fn name(self) -> &'static str {
         match self {
             BinOp::Add => "add",
             BinOp::Sub => "sub",
             BinOp::Mul => "mul",
+            BinOp::AddChecked => "addv",
+            BinOp::SubChecked => "subv",
+            BinOp::MulChecked => "mulv",
             BinOp::Div => "div",
             BinOp::Rem => "rem",
             BinOp::BitAnd => "and",
