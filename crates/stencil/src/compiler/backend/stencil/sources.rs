@@ -220,6 +220,9 @@ fn binary_expr(t: Sc, name: &str, cop: &str, ra: &str, rb: &str) -> String {
         let eq = format!("((({ra}) == ({rb})) | ((({ra}) != ({ra})) & (({rb}) != ({rb}))))");
         return if name == "eq" { eq } else { format!("!{eq}") };
     }
+    if name == "rem" && t.signed {
+        return format!("SREM({ra}, {rb})");
+    }
     format!("({ra}) {cop} ({rb})")
 }
 
@@ -325,6 +328,13 @@ NORET void buri_rt_abort(const char *, uint64_t);
 #else
 #define OVERFLOW() \
   do { __asm__ volatile("ud2; .byte 0x4f, 0x56"); __builtin_unreachable(); } while (0)
+#endif
+// A signed remainder. `MIN % -1` is 0, and x86-64's `idiv` faults on it, so
+// a divisor of -1 answers 0 there; AArch64's `sdiv` and `msub` already do.
+#if defined(__x86_64__)
+#define SREM(a, b) ((b) == -1 ? 0 : (a) % (b))
+#else
+#define SREM(a, b) ((a) % (b))
 #endif
 void buri_rt_decref(uint64_t, void *);
 void buri_rt_free(uint64_t);
