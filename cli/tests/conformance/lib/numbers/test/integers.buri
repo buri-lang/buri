@@ -220,7 +220,7 @@ test "U64 arithmetic is exact up to its own maximum" {
     assert.equal(top / 3, 6148914691236517205);
     assert.equal(top % 1000, 615);
     let big: U64 = 4294967296;
-    assert.equal(big * big - 1, top);
+    assert.equal((big - 1) * (big + 1), top);
 }
 
 test "U128 adds, subtracts, multiplies and divides inside its range" {
@@ -1623,8 +1623,9 @@ test "divideEuclidean and remainderEuclidean still pair up at the ends of Int" {
         top,
     );
     assert.equal(
-        number.divideEuclidean(bottom, -3) * -3 + number.remainderEuclidean(bottom, -3),
-        bottom,
+        number.divideEuclidean(bottom, -3).toI128() * -3
+            + number.remainderEuclidean(bottom, -3).toI128(),
+        bottom.toI128(),
     );
 }
 
