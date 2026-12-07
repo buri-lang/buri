@@ -311,6 +311,7 @@ extern uint64_t *_JIT_CONT0(ARGS0) HID;
 // `stp`/`ldp` of callee-saved registers on the path that never traps.
 #define NORET __attribute__((noreturn))
 NORET void buri_rt_abort_div_zero(void);
+NORET void buri_rt_abort_overflow(void);
 NORET void buri_rt_abort_unreachable(void);
 NORET void buri_rt_abort(const char *, uint64_t);
 void buri_rt_decref(uint64_t, void *);
@@ -1201,11 +1202,14 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
                         let ra = read(t, *a, "A");
                         let rb = read(t, *b, "B");
                         let expr = binary_expr(t, name, cop, &ra, &rb);
-                        let guard = if (name == "div" || name == "rem") && !t.float {
+                        let mut guard = if (name == "div" || name == "rem") && !t.float {
                             format!("if (({}) == 0) buri_rt_abort_div_zero();\n  ", rb)
                         } else {
                             String::new()
                         };
+                        if name == "div" && t.signed && !t.float {
+                            guard.push_str(&min_over_minus_one(t, &ra, &rb));
+                        }
                         let w = write(rt, *d, &expr)?;
                         let key =
                             format!("bin/{name}/{}/{}{}/{}", t.tag, a.tag(), b.tag(), d.tag());
@@ -1214,7 +1218,10 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
                 }
             }
         }
-        // Unary.
+        if !t.float {
+            checked_arithmetic(o, t, &locs, &dsts)?;
+        }
+        // Unary. A signed negation aborts at the minimum, which has none.
         for (name, cop) in [("neg", "-"), ("bnot", "~")] {
             if name == "bnot" && t.float {
                 continue;
@@ -1224,11 +1231,23 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
                     continue;
                 }
                 for d in &dsts {
-                    let expr = format!("{cop}({})", read(t, *a, "A"));
+                    let ra = read(t, *a, "A");
+                    let (guard, expr) = if name == "neg" && t.signed && !t.float {
+                        (
+                            format!(
+                                "{cty} r; if (__builtin_sub_overflow(({cty})0, {ra}, &r)) \
+                                 buri_rt_abort_overflow();\n  ",
+                                cty = t.cty
+                            ),
+                            String::from("r"),
+                        )
+                    } else {
+                        (String::new(), format!("{cop}({ra})"))
+                    };
                     let w = write(t, *d, &expr)?;
                     o.push(
                         &format!("un/{name}/{}/{}/{}", t.tag, a.tag(), d.tag()),
-                        format!("void $NAME(ARGS) {{ {w} TAIL; }}"),
+                        format!("void $NAME(ARGS) {{ {guard}{w} TAIL; }}"),
                     );
                 }
             }
@@ -1249,6 +1268,54 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
                 &format!("un/lnot/b/{}/{}", a.tag(), d.tag()),
                 format!("void $NAME(ARGS) {{ {w} TAIL; }}"),
             );
+        }
+    }
+    Ok(())
+}
+
+/// `if (a == MIN && b == -1) buri_rt_abort_overflow();` for a signed
+/// division: the one quotient outside its type.
+fn min_over_minus_one(t: Sc, ra: &str, rb: &str) -> String {
+    let cty = t.cty;
+    format!(
+        "if ((({ra}) == ({cty})((uint{bits}_t)1 << {top})) & (({rb}) == ({cty})-1)) \
+         buri_rt_abort_overflow();\n  ",
+        bits = t.bits,
+        top = t.bits - 1
+    )
+}
+
+/// `addv`, `subv` and `mulv`: a program's integer `+`, `-` and `*`, which
+/// abort with `integer overflow` when the answer is outside the type. The
+/// plain `add`, `sub` and `mul` wrap, for the middle end's own arithmetic and
+/// for `wrappingAdd` and its siblings. The locations are `add`'s, including
+/// `k - x` at `I64`.
+fn checked_arithmetic(o: &mut Out, t: Sc, locs: &[Loc], dsts: &[Loc]) -> Result<(), String> {
+    for (name, builtin) in [
+        ("addv", "__builtin_add_overflow"),
+        ("subv", "__builtin_sub_overflow"),
+        ("mulv", "__builtin_mul_overflow"),
+    ] {
+        for a in locs {
+            for b in locs {
+                if matches!(a, Loc::Imm)
+                    && !(name == "subv" && t.tag == I64.tag && !matches!(b, Loc::Imm))
+                {
+                    continue;
+                }
+                for d in dsts {
+                    let (ra, rb) = (read(t, *a, "A"), read(t, *b, "B"));
+                    let w = write(t, *d, "r")?;
+                    o.push(
+                        &format!("bin/{name}/{}/{}{}/{}", t.tag, a.tag(), b.tag(), d.tag()),
+                        format!(
+                            "void $NAME(ARGS) {{ {cty} r; if ({builtin}({ra}, {rb}, &r)) \
+                             buri_rt_abort_overflow();\n  {w} TAIL; }}",
+                            cty = t.cty
+                        ),
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -1423,11 +1490,16 @@ fn wide(o: &mut Out) {
             }
             if matches!(name, "div" | "rem") {
                 let want = if name == "div" { "q" } else { "r" };
+                let guard = if name == "div" && t.signed {
+                    "if (x == (u128_t)1 << 127 && y == ~(u128_t)0) buri_rt_abort_overflow(); "
+                } else {
+                    ""
+                };
                 o.push(
                     &format!("bin/{name}/{tag}/ff/f"),
                     format!(
                         "void $NAME(ARGS0) {{ u128_t x = rd128(fp, OFF(_JIT_A)), \
-                         y = rd128(fp, OFF(_JIT_B)); uint64_t q[2], r[2]; \
+                         y = rd128(fp, OFF(_JIT_B)); {guard}uint64_t q[2], r[2]; \
                          buri_rt_i128_divmod((uint64_t)x, (uint64_t)(x >> 64), \
                          (uint64_t)y, (uint64_t)(y >> 64), {}, q, r); \
                          memcpy((char *)fp + OFF(_JIT_D), {want}, 16); TAIL0; }}",
@@ -1457,9 +1529,30 @@ fn wide(o: &mut Out) {
             }
         }
         for (name, cop) in [("neg", "-"), ("bnot", "~")] {
+            let body = if name == "neg" && t.signed {
+                format!(
+                    "{cty} r; if (__builtin_sub_overflow(({cty})0, {a}, &r)) \
+                     buri_rt_abort_overflow(); wr128(fp, OFF(_JIT_D), (u128_t)r);"
+                )
+            } else {
+                format!("wr128(fp, OFF(_JIT_D), (u128_t)({cop}{a}));")
+            };
             o.push(
                 &format!("un/{name}/{tag}/f/f"),
-                format!("void $NAME(ARGS) {{ wr128(fp, OFF(_JIT_D), (u128_t)({cop}{a})); TAIL; }}"),
+                format!("void $NAME(ARGS) {{ {body} TAIL; }}"),
+            );
+        }
+        for (name, builtin) in [
+            ("addv", "__builtin_add_overflow"),
+            ("subv", "__builtin_sub_overflow"),
+            ("mulv", "__builtin_mul_overflow"),
+        ] {
+            o.push(
+                &format!("bin/{name}/{tag}/ff/f"),
+                format!(
+                    "void $NAME(ARGS) {{ {cty} r; if ({builtin}({a}, {b}, &r)) \
+                     buri_rt_abort_overflow(); wr128(fp, OFF(_JIT_D), (u128_t)r); TAIL; }}"
+                ),
             );
         }
         // The overflow pair, as `checks` builds it at every other width.

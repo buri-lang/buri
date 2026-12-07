@@ -1029,11 +1029,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             ir::Inst::Unary {
                 dest,
                 op,
-                prim: _,
+                prim,
                 arg,
             } => {
                 let a = self.get(state, *arg);
-                let v = self.unary(state.b, *op, a);
+                let v = if matches!(op, ir::UnOp::Neg) && prim.prim().is_signed() {
+                    self.checked_neg(state, int(a))
+                } else {
+                    self.unary(state.b, *op, a)
+                };
                 self.set(state, *dest, v);
             }
             ir::Inst::Binary {
@@ -1227,9 +1231,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     fn unary(&self, b: At<'ctx>, op: ir::UnOp, arg: BasicValueEnum<'ctx>) -> BasicValueEnum<'ctx> {
         match (op, arg) {
             (ir::UnOp::Neg, BasicValueEnum::FloatValue(v)) => b.fneg(v, "fneg").into(),
-            // No `nsw`/`nuw` on the negation either, for §3.4's reason: a
-            // program that overflows is wrong, and "two's-complement wrap" is
-            // a description it can be debugged against.
+            // A signed one is `Unit::checked_neg`; this is the unsigned wrap.
             (ir::UnOp::Neg, v) => b.neg(int(v), "neg").into(),
             (ir::UnOp::Not | ir::UnOp::BitNot, v) => b.not(int(v), "not").into(),
             (ir::UnOp::FromBool, v) => b.zext(int(v), self.ctx.i64_type(), "frombool").into(),
@@ -1262,12 +1264,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let signed = prim.is_signed();
         let b = state.b;
         match op {
-            // **No `nsw` and no `nuw`, anywhere.** SPEC 6.2 says overflow is
-            // undefined and `nsw` is exactly how LLVM spells that, so setting
-            // it would be *correct*. It is still not set: VALUE-MODEL.md §11
-            // describes two backends whose overflow behaviour differs, and
-            // "two's-complement wrap" is a description a program can be
-            // debugged against while "whatever the optimizer inferred" is not.
+            // A program's `+`, `-` and `*` abort out of range (SPEC 6.2). The
+            // plain ones are the middle end's own arithmetic and wrap.
+            ir::BinOp::AddChecked | ir::BinOp::SubChecked | ir::BinOp::MulChecked => {
+                self.checked_arith(state, op, signed, l, r)
+            }
             ir::BinOp::Add => b.add(l, r, "add").into(),
             ir::BinOp::Sub => b.sub(l, r, "sub").into(),
             ir::BinOp::Mul => b.mul(l, r, "mul").into(),
@@ -1277,6 +1278,60 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             ir::BinOp::Div | ir::BinOp::Rem => self.divide(state, op, prim, l, r),
             _ => b.icmp(int_predicate(op, signed), l, r, "cmp").into(),
         }
+    }
+
+    /// An integer `+`, `-` or `*` that aborts with `integer overflow` when
+    /// its answer is outside the type: LLVM's `*.with.overflow`, whose flag
+    /// branches to a cold block.
+    fn checked_arith(
+        &mut self,
+        state: &mut Function<'ctx>,
+        op: ir::BinOp,
+        signed: bool,
+        l: IntValue<'ctx>,
+        r: IntValue<'ctx>,
+    ) -> BasicValueEnum<'ctx> {
+        let known = build::known();
+        let id = match (op, signed) {
+            (ir::BinOp::AddChecked, true) => known.sadd_overflow,
+            (ir::BinOp::AddChecked, false) => known.uadd_overflow,
+            (ir::BinOp::SubChecked, true) => known.ssub_overflow,
+            (ir::BinOp::SubChecked, false) => known.usub_overflow,
+            (_, true) => known.smul_overflow,
+            (_, false) => known.umul_overflow,
+        };
+        let b = state.b;
+        let ty = l.get_type().as_basic_type_enum();
+        let pair = self.llvm_intrinsic(b, id, [ty], &[l.into(), r.into()]);
+        let pair = pair.into_struct_value();
+        let value = b.extract(pair, 0, "ov.v");
+        let over = int(b.extract(pair, 1, "ov.f"));
+        self.overflow_guard(state, over);
+        value
+    }
+
+    /// `0 - x` at a signed integer, which aborts at the minimum.
+    fn checked_neg(
+        &mut self,
+        state: &mut Function<'ctx>,
+        x: IntValue<'ctx>,
+    ) -> BasicValueEnum<'ctx> {
+        let zero = x.get_type().const_zero();
+        self.checked_arith(state, ir::BinOp::SubChecked, true, zero, x)
+    }
+
+    /// A branch to `buri_rt_abort_overflow` when `bad` holds.
+    fn overflow_guard(&mut self, state: &mut Function<'ctx>, bad: IntValue<'ctx>) {
+        let b = state.b;
+        let abort = self.ctx.append_basic_block(state.value, "ov.abort");
+        let ok = self.ctx.append_basic_block(state.value, "ov.ok");
+        b.cond_br(bad, abort, ok);
+        b.to_end(abort);
+        let f = self.rt_abort_named(runtime::ABORT_OVERFLOW);
+        self.call_noreturn(b, f, &[]);
+        b.unreachable();
+        state.observed.aborts = true;
+        b.to_end(ok);
     }
 
     fn binary_float(
@@ -1324,6 +1379,21 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         r: IntValue<'ctx>,
     ) -> BasicValueEnum<'ctx> {
         state.observed.aborts = true;
+        if matches!(op, ir::BinOp::Div) && prim.is_signed() {
+            // The minimum over -1 is one past the maximum.
+            let b = state.b;
+            let t = l.get_type();
+            let bits = t.get_bit_width();
+            let min = if bits == 128 {
+                t.const_int_arbitrary_precision(&[0, 1 << 63])
+            } else {
+                t.const_int(1 << (bits - 1), false)
+            };
+            let is_min = b.icmp(IntPredicate::EQ, l, min, "div.min");
+            let is_neg_one = b.icmp(IntPredicate::EQ, r, t.const_all_ones(), "div.m1");
+            let bad = b.and(is_min, is_neg_one, "div.ov");
+            self.overflow_guard(state, bad);
+        }
         if prim.bits() == 128 {
             return self.divmod_128(state, op, prim, l, r);
         }
@@ -1344,7 +1414,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         match (op, signed) {
             (ir::BinOp::Div, true) => b.sdiv(l, r, "sdiv"),
             (ir::BinOp::Div, false) => b.udiv(l, r, "udiv"),
-            (_, true) => b.srem(l, r, "srem"),
+            // `MIN % -1` is `0`, and an `srem` of it is undefined; any value
+            // `% 1` is `0` too.
+            (_, true) => {
+                let t = r.get_type();
+                let minus_one = b.icmp(IntPredicate::EQ, r, t.const_all_ones(), "rem.m1");
+                let r = int(b.select(minus_one, t.const_int(1, false), r, "rem.by"));
+                b.srem(l, r, "srem")
+            }
             (_, false) => b.urem(l, r, "urem"),
         }
         .into()
@@ -7533,11 +7610,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         }
         let signed = from.is_signed();
         let value = match (op, a, rhs, from.as_int(), answer) {
-            // `wrappingAdd` and `add` are the same instruction here: §3.4
-            // declines to set `nsw`/`nuw`, so the plain operation already wraps
-            // and the `Wrapping` trait's promise is the one this backend keeps
-            // by default. The keys stay separate because the *checker* uses
-            // them to say whether a program meant it.
+            // `add` aborts out of range, as `+` does; `wrappingAdd` wraps.
             (
                 "add" | "subtract" | "multiply" | "divide" | "remainder" | "wrappingAdd"
                 | "wrappingSubtract" | "wrappingMultiply",
@@ -7546,7 +7619,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 _,
                 _,
             ) => {
+                let int = from.is_integer();
                 let binop = match op {
+                    "add" if int => ir::BinOp::AddChecked,
+                    "subtract" if int => ir::BinOp::SubChecked,
+                    "multiply" if int => ir::BinOp::MulChecked,
                     "add" | "wrappingAdd" => ir::BinOp::Add,
                     "subtract" | "wrappingSubtract" => ir::BinOp::Sub,
                     "multiply" | "wrappingMultiply" => ir::BinOp::Mul,
@@ -7558,14 +7635,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 // one place rather than from two that have to agree.
                 self.binary(state, binop, from, code.ty_of(dest), x, y)
             }
+            ("negate", Some(BasicValueEnum::IntValue(x)), _, _, _) if signed => {
+                self.checked_neg(state, x)
+            }
             ("negate", Some(x), _, _, _) => self.unary(b, ir::UnOp::Neg, x),
             ("abs", Some(BasicValueEnum::FloatValue(x)), _, _, _) => self.fabs(b, x),
-            // `abs` of a signed minimum overflows, and overflow is undefined
-            // (SPEC 6.2), so there is nothing to check. The checker refuses an
-            // unsigned one.
+            // `abs` of a signed minimum aborts, as its negation does. The
+            // checker refuses an unsigned one.
             ("abs", Some(BasicValueEnum::IntValue(x)), _, _, _) => {
                 let zero = x.get_type().const_zero();
-                let flipped = b.neg(x, "abs.neg");
+                let flipped = int(self.checked_neg(state, x));
                 let below = b.icmp(IntPredicate::SLT, x, zero, "abs.lt");
                 b.select(below, flipped, x, "abs")
             }
@@ -9427,15 +9506,16 @@ fn local(code: &ir::Code, boxes: &Boxes<'_>) -> Observed {
                 ir::Inst::Abort { .. } => o.aborts = true,
                 // SPEC 6.2: integer division by zero aborts. Float division is
                 // an infinity and does not.
-                ir::Inst::Binary {
-                    op: ir::BinOp::Div | ir::BinOp::Rem,
-                    prim,
-                    ..
-                } => {
+                ir::Inst::Binary { op, prim, .. } if op.may_abort() => {
                     if !prim.is_float() {
                         o.aborts = true;
                     }
                 }
+                ir::Inst::Unary {
+                    op: ir::UnOp::Neg,
+                    prim,
+                    ..
+                } if prim.prim().is_signed() => o.aborts = true,
                 // A host capability, and a `decref` whose free path calls the
                 // allocator, are both the world. All of it, as a runtime callee
                 // is in [`observe`]: an intrinsic or a closure may grow a list
