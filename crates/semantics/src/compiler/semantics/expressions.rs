@@ -2746,46 +2746,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let ty = Ty::con(con, targs.clone());
         let decl_fields = self.c.tables.tycon(con).fields().clone();
 
-        let mut values: Vec<Option<typed::Expr>> = vec![None; decl_fields.len()];
-        let mut seen: Vec<&str> = Vec::new();
-        for init in fields {
-            let t = self.tree();
-            let iname = t.text(init.name);
-            let ispan = t.span_of(init.name);
-            let found = decl_fields
-                .iter()
-                .zip(values.iter_mut())
-                .find(|(f, _)| f.name == iname);
-            let Some((decl, slot)) = found else {
-                let t = self.c.tables.tycon(con).name.clone();
-                self.templated("unknown-field", ispan)
-                    .bind("type", t)
-                    .bind("field", iname.to_string());
-                continue;
-            };
-            if seen.contains(&iname) {
-                self.templated("duplicate-field-value", ispan)
-                    .bind("field", iname.to_string());
-            }
-            seen.push(iname);
-            self.check_field_visible(con, decl, ispan);
-            let want = substitute(&decl.ty, &targs, None);
-            let value = match t.opt(init.value) {
-                Some(v) => {
-                    let c = self.check_expr(v, Some(&want));
-                    let vspan = t.span(v);
-                    self.unify_at(vspan, &c.ty, &want, "the field type");
-                    c
-                }
-                // Field shorthand: `Point { x, y }` binds `x: x`.
-                None => {
-                    let c = self.check_ident(iname, ispan, Some(&want));
-                    self.unify_at(ispan, &c.ty, &want, "the field type");
-                    c
-                }
-            };
-            *slot = Some(value);
-        }
+        let values = self.check_inits(&decl_fields, Some(con), "", &targs, fields);
 
         match spread {
             Some(base) => {
@@ -2850,6 +2811,65 @@ impl<'a, 'b> Infer<'a, 'b> {
                 )
             }
         }
+    }
+
+    /// The values a literal's `field: value` initialisers give `decl`, in
+    /// declaration order: the fields of the struct `con`, or else of the
+    /// record variant named `variant`.
+    fn check_inits(
+        &mut self,
+        decl: &FieldList,
+        con: Option<TyConId>,
+        variant: &str,
+        targs: &[Ty],
+        fields: &[InitData],
+    ) -> Vec<Option<typed::Expr>> {
+        let mut values: Vec<Option<typed::Expr>> = vec![None; decl.len()];
+        let mut seen: Vec<&str> = Vec::new();
+        for init in fields {
+            let t = self.tree();
+            let iname = t.text(init.name);
+            let ispan = t.span_of(init.name);
+            let found = decl
+                .iter()
+                .zip(values.iter_mut())
+                .find(|(f, _)| f.name == iname);
+            let Some((field, slot)) = found else {
+                let owner = match con {
+                    Some(con) => self.c.tables.tycon(con).name.clone(),
+                    None => variant.to_string(),
+                };
+                self.templated("unknown-field", ispan)
+                    .bind("type", owner)
+                    .bind("field", iname.to_string());
+                continue;
+            };
+            if seen.contains(&iname) {
+                self.templated("duplicate-field-value", ispan)
+                    .bind("field", iname.to_string());
+            }
+            seen.push(iname);
+            if let Some(con) = con {
+                self.check_field_visible(con, field, ispan);
+            }
+            let want = substitute(&field.ty, targs, None);
+            let value = match t.opt(init.value) {
+                Some(v) => {
+                    let c = self.check_expr(v, Some(&want));
+                    let vspan = t.span(v);
+                    self.unify_at(vspan, &c.ty, &want, "the field type");
+                    c
+                }
+                // Field shorthand: `Point { x, y }` binds `x: x`.
+                None => {
+                    let c = self.check_ident(iname, ispan, Some(&want));
+                    self.unify_at(ispan, &c.ty, &want, "the field type");
+                    c
+                }
+            };
+            *slot = Some(value);
+        }
+        values
     }
 
     /// The `.None` a left-out `Option` field stands for (SPEC 5.6). Judged on
@@ -3016,40 +3036,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             Some(TyKind::Con(c, ts)) if *c == con => ts.to_vec(),
             _ => (0..arity).map(|_| self.fresh(span)).collect(),
         };
-        let mut values: Vec<Option<typed::Expr>> = vec![None; variant.fields.len()];
-        for init in fields {
-            let t = self.tree();
-            let iname = t.text(init.name);
-            let ispan = t.span_of(init.name);
-            let found = variant
-                .fields
-                .iter()
-                .zip(values.iter_mut())
-                .find(|(f, _)| f.name == iname)
-                .map(|(f, slot)| (f.ty, slot));
-            let Some((decl_ty, slot)) = found else {
-                let v = variant.name.clone();
-                self.templated("unknown-field", ispan)
-                    .bind("type", v)
-                    .bind("field", iname.to_string());
-                continue;
-            };
-            let want = substitute(&decl_ty, &targs, None);
-            let value = match t.opt(init.value) {
-                Some(v) => {
-                    let c = self.check_expr(v, Some(&want));
-                    let vspan = t.span(v);
-                    self.unify_at(vspan, &c.ty, &want, "the field type");
-                    c
-                }
-                None => {
-                    let c = self.check_ident(iname, ispan, Some(&want));
-                    self.unify_at(ispan, &c.ty, &want, "the field type");
-                    c
-                }
-            };
-            *slot = Some(value);
-        }
+        let values = self.check_inits(&variant.fields, None, &variant.name, &targs, fields);
         let missing: Vec<String> = variant
             .fields
             .iter()

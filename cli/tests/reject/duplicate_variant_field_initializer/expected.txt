@@ -1,0 +1,7 @@
+error: field `w` is given twice [duplicate-field-value]
+ --> cmd/duplicate_variant_field_initializer/main.buri:7:17
+  |
+7 |   .Rect { w: 1, w: 2, h: 3 }
+  |                 ^
+  |
+  = fix: delete one of the two

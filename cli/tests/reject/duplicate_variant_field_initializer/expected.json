@@ -1,0 +1,1 @@
+{"severity":"error","message":"field `w` is given twice","code":"duplicate-field-value","location":{"file":"cmd/duplicate_variant_field_initializer/main.buri","line":7,"column":17,"endLine":7,"endColumn":18,"text":"  .Rect { w: 1, w: 2, h: 3 }"},"fix":"delete one of the two","notes":[],"related":[]}

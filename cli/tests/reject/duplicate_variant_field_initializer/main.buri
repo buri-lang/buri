@@ -1,0 +1,8 @@
+// EXPECT: field `w` is given twice
+enum Shape {
+  Rect { w: Int, h: Int },
+}
+
+fn go(): Shape {
+  .Rect { w: 1, w: 2, h: 3 }
+}
