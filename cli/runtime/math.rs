@@ -1183,6 +1183,8 @@ mod tests {
     /// Apple's `tan` is the one exception: about one answer in a hundred is two
     /// or three units from fdlibm's, and at those it is Apple's that is off.
     /// [`tan_is_correctly_rounded_where_apples_is_not`] has four of them.
+    /// glibc's `log10` is the other: it can be two units off, as in
+    /// [`log10_is_correctly_rounded_where_glibcs_is_not`].
     #[test]
     fn each_transcendental_is_within_a_unit_of_libm() {
         type Pair = (
@@ -1223,10 +1225,10 @@ mod tests {
                     uniform(next(), lo, hi)
                 };
                 let (ours, theirs) = (port(x), libm(x));
-                let allowed = if cfg!(target_vendor = "apple") && name == "tan" {
-                    3
-                } else {
-                    1
+                let allowed = match name {
+                    "tan" if cfg!(target_vendor = "apple") => 3,
+                    "log10" if cfg!(target_env = "gnu") => 2,
+                    _ => 1,
                 };
                 assert!(
                     units_apart(ours, theirs) <= allowed,
@@ -1259,5 +1261,12 @@ mod tests {
             buri_rt_math_tan(-1.1067375578619106e257),
             -0.9325269415002064
         );
+    }
+
+    /// The true value is 0.2453458182131024598…; glibc answers
+    /// 0.24534581821310242, two units below.
+    #[test]
+    fn log10_is_correctly_rounded_where_glibcs_is_not() {
+        assert_eq!(buri_rt_math_log10(1.759323963558689), 0.24534581821310247);
     }
 }
