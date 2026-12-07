@@ -4,7 +4,11 @@ from "native" import { NativeHost };
 from "platform/effect" import { Allocator };
 
 fn build<C: Allocator>(ctx: C, acc: Str, i: Int, end: Int): Str {
-    if (i == end) { acc } else { build(ctx, acc.concat(ctx, str.fromInt(ctx, i)), i + 1, end) }
+    if (i == end) {
+        acc
+    } else {
+        build(ctx, acc.concat(ctx, str.fromInt(ctx, i)), i + 1, end)
+    }
 }
 
 export fn main(host: NativeHost): Result<(), Str> {

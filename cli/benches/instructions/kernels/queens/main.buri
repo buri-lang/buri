@@ -22,7 +22,11 @@ fn place<C: Allocator>(ctx: C, placed: [Int], n: Int, col: Int, found: Int): Int
         found
     } else {
         let row = placed.length();
-        let more = if (safe(placed, col, row, 0)) { solve(ctx, placed.push(ctx, col), n) } else { 0 };
+        let more = if (safe(placed, col, row, 0)) {
+            solve(ctx, placed.push(ctx, col), n)
+        } else {
+            0
+        };
         place(ctx, placed, n, col + 1, found + more)
     }
 }

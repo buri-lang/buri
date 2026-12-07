@@ -3,13 +3,7 @@ from "core/str" import * as str;
 from "native" import { NativeHost };
 
 fn isPrime(n: Int, d: Int): Bool {
-    if (d * d > n) {
-        true
-    } else if (n % d == 0) {
-        false
-    } else {
-        isPrime(n, d + 2)
-    }
+    if (d * d > n) { true } else if (n % d == 0) { false } else { isPrime(n, d + 2) }
 }
 
 fn count(n: Int, end: Int, found: Int): Int {
