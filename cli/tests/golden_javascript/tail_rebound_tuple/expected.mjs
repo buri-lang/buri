@@ -15,12 +15,12 @@ function __cmd_x_main_buri$main(){
 }
 function __cmd_x_main_buri$doubledSum(n_0,acc_1){
   while(true){
-    const pair_2=[n_0*2n,acc_1+1n];
+    const pair_2=[$ovI64(n_0*2n),$ovI64(acc_1+1n)];
     if(n_0===0n){
       return acc_1;
     }else{
-      n_0=n_0-1n;
-      acc_1=acc_1+pair_2[0];
+      n_0=$ovI64(n_0-1n);
+      acc_1=$ovI64(acc_1+pair_2[0]);
       continue;
     }
   }
@@ -33,24 +33,24 @@ function $tc0($w,a0_0,a1_1){
     switch($w){
       case 0:
         {
-          const pair_4=[a0_0*2n,a1_1];
+          const pair_4=[$ovI64(a0_0*2n),a1_1];
           if(a0_0===0n){
             return a1_1;
           }else{
-            a0_0=a0_0-1n;
-            a1_1=a1_1+pair_4[0];
+            a0_0=$ovI64(a0_0-1n);
+            a1_1=$ovI64(a1_1+pair_4[0]);
             $w=1;
             continue;
           }
         }
       case 1:
         {
-          const pair_7=[a0_0*3n,a1_1];
+          const pair_7=[$ovI64(a0_0*3n),a1_1];
           if(a0_0===0n){
             return a1_1;
           }else{
-            a0_0=a0_0-1n;
-            a1_1=a1_1+pair_7[0];
+            a0_0=$ovI64(a0_0-1n);
+            a1_1=$ovI64(a1_1+pair_7[0]);
             $w=0;
             continue;
           }

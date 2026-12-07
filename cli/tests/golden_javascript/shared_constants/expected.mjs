@@ -29,10 +29,10 @@ function __cmd_x_main_buri$main(){
 function __cmd_x_main_buri$tally(n_0,acc_1){
   while(true){
     if(n_0===0n){
-      return acc_1+0n;
+      return $ovI64(acc_1+0n);
     }else{
-      const $t3=n_0-1n;
-      const n_2=n_0-5n;
+      const $t3=$ovI64(n_0-1n);
+      const n_2=$ovI64(n_0-5n);
       let $t1;
       const $t2=n_2<0n?$k1:n_2===0n?$k4:[2,n_2];
       switch($t2[0]){
@@ -58,7 +58,7 @@ function __cmd_x_main_buri$tally(n_0,acc_1){
           break;
       }
       n_0=$t3;
-      acc_1=acc_1+$t1;
+      acc_1=$ovI64(acc_1+$t1);
       continue;
     }
   }

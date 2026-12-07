@@ -40,7 +40,7 @@ function __cmd_x_main_buri$main(){
     }else{
       $abort('no arm matched');
     }
-    $t5=a_11*10n+b_12;
+    $t5=$ovI64($ovI64(a_11*10n)+b_12);
   }else{
     $t5=0n;
   }
@@ -82,7 +82,7 @@ function __cmd_x_main_buri$upTo$htol58(ctx_0,n_1,acc_2){
     if(n_1===0n){
       return $list_reverse(acc_2,ctx_0);
     }else{
-      const $t1=n_1-1n;
+      const $t1=$ovI64(n_1-1n);
       acc_2=$list_push(acc_2,ctx_0,n_1);
       n_1=$t1;
       continue;
