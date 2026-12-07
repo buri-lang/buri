@@ -24,6 +24,6 @@ let maybe = big.toI32(); // may not fit  — returns Result<I32, RangeError>
 let wrapped = big.wrapToU8(); // modular      — keeps the low bits, for wire formats
 ```
 
-The return type says whether a conversion can fail. Overflow is undefined
-behaviour, not silent wrapping: use `x.wrappingAdd(y)` or `x.saturatingAdd(y)`
+The return type says whether a conversion can fail. Arithmetic that overflows
+aborts rather than wrapping: use `x.wrappingAdd(y)` or `x.saturatingAdd(y)`
 when you mean it, and `x.checkedAdd(y)` to be told.

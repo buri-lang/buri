@@ -1773,7 +1773,10 @@ export fn main(host: NodeHost): Result<(), Str> {
         ir::Purity::Effectful,
         "printing is not pure"
     );
-    assert!(!plan.func(find(&program, "double")).can_abort);
+    assert!(
+        plan.func(find(&program, "double")).can_abort,
+        "a multiplication can overflow"
+    );
 }
 
 /// A type the classifier cannot answer for carries no operations and is named,
