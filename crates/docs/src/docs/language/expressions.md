@@ -39,12 +39,18 @@ Integer `/` truncates toward zero and `%` takes the dividend's sign, so
 error. Float division by zero follows IEEE-754:
 `1.0 / 0.0` is `+inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0` is `NaN`.
 
-Integer overflow and underflow are **undefined behaviour**, not wrapping. In
-practice a **native** backend wraps at the type's width, and on **JavaScript**
-widths of 64 bits and up are `BigInt`s, so overflow yields a value too large for
-the type. Neither is promised. For a defined answer, pick one: `Checked` answers
-`.None`, `Wrapping` the low bits, `Saturating` the bound, the same on every
-backend.
+An integer answer outside its type **aborts** with `integer overflow`, on every
+backend:
+
+```buri
+fn next(x: I8): I8 {
+    x + 1 // aborts when x is 127
+}
+```
+
+That covers `+`, `-`, `*`, negation, `abs`, and `MIN / -1`. For another answer,
+pick one: `Checked` answers `.None`, `Wrapping` the low bits, `Saturating` the
+bound.
 
 Floats follow IEEE-754 except that **`==` is an equivalence relation**. It
 compares numerically (`-0.0 == 0.0`, `0.1 + 0.2 != 0.3`) and is reflexive:

@@ -28,10 +28,6 @@
 //! `ir::Purity::Pure` doc comment (`ir.rs:565`, "cannot abort") is the sentence
 //! that is wrong about the code rather than the code being wrong about itself.
 //!
-//! The second qualifier — "in the absence of undefined behaviour" — is not
-//! modelled anywhere in the middle end, and does not need to be: §3.4 declines
-//! to tell LLVM about overflow at all, so there is nothing to fold in.
-//!
 //! Two further gaps in the landed fixpoint are compensated *here* rather than
 //! reported as attributes we know to be lies:
 //!

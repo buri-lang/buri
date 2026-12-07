@@ -381,11 +381,11 @@ is spending, or refuses to spend more than a budget.
 > **Purity theorem.** If a function has no `ctx` parameter, no
 > effect-carrying `self`, captures no effect-carrying value, and constructs no
 > context, then any two evaluations on **identical** arguments that **terminate
-> without aborting**, in the **absence of undefined behaviour**, produce
-> identical results and perform no observable effect — and a call that
-> terminates without aborting may be freely cached, reordered, or eliminated.
+> without aborting** produce identical results and perform no observable
+> effect — and a call that terminates without aborting may be freely cached,
+> reordered, or eliminated.
 
-Each of those three qualifiers is load-bearing, and each is there because the
+Each of those qualifiers is load-bearing, and each is there because the
 sentence without it is false:
 
 - **Identical, not equal.** Function types have no `Equal` (Section 5.11), so
@@ -395,9 +395,6 @@ sentence without it is false:
   `x = 0` does — and an abort is observable (Section 6.9). Divergence has the
   same shape. So an implementation may drop a pure call only where it can also
   show the call returns.
-- **In the absence of undefined behaviour.** Overflow is undefined (Section
-  6.2), and what it does depends on the target. Two evaluations agree only where
-  the program's behaviour is defined at all.
 
 Top-level functions capture nothing but other top-level declarations, which are
 themselves effect-free, so for a top-level `fn` the theorem reduces to: *is

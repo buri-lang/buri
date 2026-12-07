@@ -822,9 +822,8 @@ pub unsafe extern "C" fn buri_rt_i128_divmod(
     let (q, r) = if signed == 0 {
         (a / b, a % b)
     } else {
-        // `i128::MIN / -1` overflows. Overflow is undefined in this language
-        // (SPEC 6.2) and the two's-complement wrap is the native answer
-        // (VALUE-MODEL.md §11.1), so wrap rather than abort.
+        // Callers abort on `i128::MIN / -1` before reaching here, and
+        // `i128::MIN % -1` is `0`, which the wrapping remainder answers.
         let (sa, sb) = (a as i128, b as i128);
         (sa.wrapping_div(sb) as u128, sa.wrapping_rem(sb) as u128)
     };
