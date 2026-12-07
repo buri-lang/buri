@@ -231,7 +231,9 @@ test "constant first" {
 /// subtraction, and 16 when it was put in a frame slot first. A step may
 /// cost up to half an instruction more than this, since macOS's counter
 /// reads a little over or under the cost and 15 is the cost itself.
-const FLIP_BOUND: u64 = 15;
+/// Integer overflow checks (SPEC 6.2) raised it to 17.0, one instruction for
+/// each check the loop requires.
+const FLIP_BOUND: u64 = 17;
 
 /// The two counts of steps [`FLIPS`] is measured between. A run's count
 /// is off by up to about 60,000 instructions on macOS, so ten million steps
