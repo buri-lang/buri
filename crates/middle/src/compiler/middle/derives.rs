@@ -1214,6 +1214,23 @@ impl Generator {
         Expr::new(ExprKind::FuncRef(f), Ty::func(params, ret), Span::NONE)
     }
 
+    /// `x.i`, by index — a struct field or a tuple element, whichever the
+    /// descriptor says.
+    fn project(&self, base: Expr, index: FieldId, tuple: bool, ty: Ty) -> Expr {
+        let kind = if tuple {
+            ExprKind::TupleIndex {
+                base: Box::new(base),
+                index,
+            }
+        } else {
+            ExprKind::Field {
+                base: Box::new(base),
+                index,
+            }
+        };
+        Expr::new(kind, ty, Span::NONE)
+    }
+
     fn variant_pattern(
         &self,
         ty: &Ty,
@@ -1409,8 +1426,8 @@ impl Generator {
         let mut acc: Option<Expr> = None;
         for (i, d) in fields.iter().rev() {
             let fty = self.ty_of(*d);
-            let ae = Expr::project(a.clone(), *i, tuple, fty);
-            let be = Expr::project(b.clone(), *i, tuple, fty);
+            let ae = self.project(a.clone(), *i, tuple, fty);
+            let be = self.project(b.clone(), *i, tuple, fty);
             let one = self.at(Op::Eq, *d, vec![ae, be])?;
             acc = Some(self.then_eq(one, acc));
         }
@@ -1612,8 +1629,8 @@ impl Generator {
         let mut acc: Option<Expr> = None;
         for (i, d) in fields.iter().rev() {
             let fty = self.ty_of(*d);
-            let ae = Expr::project(a.clone(), *i, tuple, fty);
-            let be = Expr::project(b.clone(), *i, tuple, fty);
+            let ae = self.project(a.clone(), *i, tuple, fty);
+            let be = self.project(b.clone(), *i, tuple, fty);
             let one = self.at(Op::Compare, *d, vec![ae, be])?;
             acc = Some(self.then_compare(one, acc, frame)?);
         }
@@ -2279,7 +2296,7 @@ impl Generator {
                 parts.push(Part::Text(format!("{fname}: ")));
             }
             let fty = self.ty_of(*d);
-            let proj = Expr::project(x.clone(), *index, tuple, fty);
+            let proj = self.project(x.clone(), *index, tuple, fty);
             let shown = self.at(Op::Show, *d, vec![proj])?;
             parts.push(Part::Str(shown));
         }
@@ -2378,7 +2395,7 @@ impl Generator {
                 let mut items: Vec<Expr> = Vec::new();
                 for (i, f) in fields.entries() {
                     let fty = self.ty_of(f.ty);
-                    let proj = Expr::project(x.clone(), i, false, fty);
+                    let proj = self.project(x.clone(), i, false, fty);
                     let v = self.at(Op::ToJson, f.ty, vec![proj])?;
                     if *record {
                         members.push((f.name.clone(), v));
@@ -2398,7 +2415,7 @@ impl Generator {
                 let mut items: Vec<Expr> = Vec::new();
                 for (i, d) in es.entries() {
                     let fty = self.ty_of(*d);
-                    let proj = Expr::project(x.clone(), i, true, fty);
+                    let proj = self.project(x.clone(), i, true, fty);
                     items.push(self.at(Op::ToJson, *d, vec![proj])?);
                 }
                 let arr = self.json_array(items);
@@ -3149,9 +3166,9 @@ impl Generator {
                 self.let_(
                     name,
                     str_ty,
-                    Expr::project(pair_e.clone(), MEMBER_NAME, true, str_ty),
+                    self.project(pair_e.clone(), MEMBER_NAME, true, str_ty),
                 ),
-                self.let_(inner, json, Expr::project(pair_e, MEMBER_VALUE, true, json)),
+                self.let_(inner, json, self.project(pair_e, MEMBER_VALUE, true, json)),
             ],
             by_name,
         );
@@ -3250,9 +3267,9 @@ impl Generator {
                 let pair_e = self.local_expr(pair, &pair_ty);
                 let some =
                     self.variant_pattern(&opt, OPTION_SOME, &[(FieldId::FIRST, pair, pair_ty)])?;
-                let k = Expr::project(pair_e.clone(), MEMBER_NAME, true, str_ty);
+                let k = self.project(pair_e.clone(), MEMBER_NAME, true, str_ty);
                 let same = self.prim_test(PrimOp::Eq, Prim::Str, k, keye.clone());
-                let here = self.ok(&json, Expr::project(pair_e, MEMBER_VALUE, true, json))?;
+                let here = self.ok(&json, self.project(pair_e, MEMBER_VALUE, true, json))?;
                 let args = vec![ese, keye.clone(), pe.clone(), self.plus_one(ie)];
                 let again = Expr::new(
                     ExprKind::Continue {
@@ -3493,7 +3510,7 @@ impl Generator {
         let mut cur = self.mix(h, fields.len() as u128);
         for (i, d) in fields {
             let fty = self.ty_of(*d);
-            let proj = Expr::project(x.clone(), *i, tuple, fty);
+            let proj = self.project(x.clone(), *i, tuple, fty);
             cur = self.at_hash(*d, cur, proj)?;
         }
         Some(cur)

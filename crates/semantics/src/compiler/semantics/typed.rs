@@ -87,18 +87,6 @@ impl Expr {
         Expr { kind, ty, span }
     }
 
-    /// A generated `x.i`, by index: a struct field, or a tuple element when
-    /// `tuple` is set.
-    pub fn project(base: Expr, index: FieldId, tuple: bool, ty: Ty) -> Expr {
-        let base = Box::new(base);
-        let kind = if tuple {
-            ExprKind::TupleIndex { base, index }
-        } else {
-            ExprKind::Field { base, index }
-        };
-        Expr::new(kind, ty, Span::NONE)
-    }
-
     /// What a struct literal or update wrote for one field, through an
     /// update's base when the update leaves it alone.
     pub fn written_field(&self, index: FieldId) -> Option<&Expr> {
