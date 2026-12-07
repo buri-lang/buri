@@ -11599,6 +11599,34 @@ bounds program bytes keyed at twice the source; they're 1.2 times it.
 `incrementality::an_edit_inside_a_long_literal_re_runs_its_suite` covers
 a length over one varint byte.
 
+### 6.201 A program renders each type's layout once for its unit keys, 2026-12-07
+
+```text
+bench full, cold `buri build //...`, macOS release, unit keys only   before   after
+one thread, 3 runs                                                    796 M    783 M
+every core (12), 4 runs                                           1.75-1.97 B  1.12-1.59 B
+```
+
+Each core keying units kept its own `Shapes` memo, so each rendered almost
+every type a program reaches: `types::show`, the layout's `Debug` text and
+its field types, about 50 k instructions a type. `unit_hashes` now renders
+and hashes each unit's IR on every core, then takes the layout terms on one
+thread through one memo. Keys didn't change.
+
+Where the one-thread figure goes on bench full:
+
+- Rendering 40 MB of IR text, 69 k functions in 738 units: about 400 M,
+  10 instructions a byte. Hashing it: 70 M.
+- The layout memo, 2,889 types: about 150 M, two-thirds of it formatting
+  each type's line, mostly the `Debug` text of its `Layout`.
+- A binary encoding of the IR wouldn't shrink the text much: most of it is
+  symbols, type names and string constants. Dropping the punctuation would
+  take a second encoder kept in step with the renderer.
+
+`profile::a_build_on_many_threads_keys_each_types_layout_once` checks that
+`type layouts keyed` is the same on one thread and on eight. Before, eight
+threads rendered 288 types where one rendered 148.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

@@ -2411,42 +2411,51 @@ fn unit_hashes(
     known: &[Option<UnitHashes>],
 ) -> Vec<UnitHashes> {
     let elsewhere = linkage.then(|| crate::compiler::backend::linkage::named_elsewhere(program));
-    // A unit at a time, over the cores this machine has. Each unit's two hashes
-    // are a pure function of the unit's members and of `tables`, and nothing
-    // here writes to the program — so the only per-worker state is the
-    // [`Shapes`] memo, which is a cache of an answer rather than an answer that
-    // accumulates. `parallel::map_with` returns in index order, which is what
-    // keeps `keys` in unit order for `codegen_units_for` and in link order for
-    // `link_key`.
+    // First each unit's rendered IR and the aggregates it names, a unit at a
+    // time over the cores this machine has. Both are a pure function of the
+    // unit's members, and nothing here writes to the program, so the only
+    // per-worker state is a buffer for the text. `parallel::map_items_with`
+    // returns in index order, which is what keeps `keys` in unit order for
+    // `codegen_units_for` and in link order for `link_key`.
     let units: Vec<_> = program.units.iter().zip(known).collect();
-    crate::parallel::map_items_with(
-        &units,
-        || Shapes::new(tables),
-        |shapes, _, &(unit, known)| {
-            if let Some(known) = known {
-                return known.clone();
+    let named = crate::parallel::map_items_with(&units, String::new, |text, _, &(unit, known)| {
+        if known.is_some() {
+            return (String::new(), Vec::new());
+        }
+        text.clear();
+        let mut types: Vec<ir::TypeId> = Vec::new();
+        for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
+            program.render_func_into(func, text);
+            // The LLVM backend drops a function no other unit names
+            // (`backend::linkage`), so who names it is part of the object.
+            if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {
+                text.push_str("named elsewhere\n");
             }
-            let mut text = String::new();
-            let mut types: Vec<ir::TypeId> = Vec::new();
-            for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
-                program.render_func_into(func, &mut text);
-                // The LLVM backend drops a function no other unit names
-                // (`backend::linkage`), so who names it is part of the object.
-                if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {
-                    text.push_str("named elsewhere\n");
-                }
-                collect_types(func, &mut types);
-            }
-            types.sort_unstable();
-            types.dedup();
-            let seeds = types.iter().map(|id| program.types.get(*id).ty);
-            let layout = shapes.closure_signature(seeds);
-            UnitHashes {
-                ir: hash_bytes(text.as_bytes()),
-                layout: hash_bytes(layout.as_bytes()),
-            }
-        },
-    )
+            collect_types(func, &mut types);
+        }
+        types.sort_unstable();
+        types.dedup();
+        (hash_bytes(text.as_bytes()), types)
+    });
+    // Then each unit's layout term, on this thread, so that one [`Shapes`]
+    // memo renders each type once. The units of a program reach mostly the
+    // same types, and a memo per core rendered each of them once per core.
+    let mut shapes = Shapes::new(tables);
+    known
+        .iter()
+        .zip(named)
+        .map(|(known, (ir, types))| match known {
+            Some(known) => known.clone(),
+            None => UnitHashes {
+                ir,
+                layout: hash_bytes(
+                    shapes
+                        .closure_signature(types.iter().map(|id| program.types.get(*id).ty))
+                        .as_bytes(),
+                ),
+            },
+        })
+        .collect()
 }
 
 /// A unit's two [`unit_hashes`]: its rendered IR and its layout term.
@@ -2667,10 +2676,10 @@ struct Shape {
     reaches: Vec<crate::compiler::semantics::types::Ty>,
 }
 
-/// One worker's memo of [`Shape`]s, over one program's `Tables`.
+/// A memo of [`Shape`]s, over one program's `Tables`.
 ///
 /// A program's units name mostly the same types — strings, lists, the
-/// prelude's options — so each type is rendered and walked once per worker
+/// prelude's options — so each type is rendered and walked once per program
 /// rather than once per unit that reaches it. A line is a function of the type
 /// and `tables` alone, so the memo changes no key.
 struct Shapes<'a> {
@@ -2745,6 +2754,7 @@ impl<'a> Shapes<'a> {
         let tables = self.tables;
         let layouts = &mut self.layouts;
         self.memo.entry(ty).or_insert_with(|| {
+            crate::profile::work(crate::profile::Work::TypeLayoutsKeyed, 1);
             let line = format!(
                 "{} {:?}\n",
                 types::show(tables, None, &[], &ty),

@@ -501,6 +501,35 @@ fn a_build_on_one_thread_folds_each_function_as_it_is_lowered() {
     assert!(held("2") > 300.0, "two threads hold every function");
 }
 
+/// **A build on many threads works out each type's layout for the unit keys
+/// once, as one thread does.** Each core keying units kept its own table of
+/// the types it had rendered, so a type every unit reaches, such as `Str`,
+/// was rendered once per core: on twelve cores, keying a large program cost
+/// three times what it cost on one. The program runs.
+#[test]
+fn a_build_on_many_threads_keys_each_types_layout_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let (items, body) = many_instantiated_types(40);
+    let keyed = |threads: &str| {
+        let scratch = large_shape("native", &items, &body);
+        let run = scratch.run_with_env(
+            &["build", "//app"],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", threads)],
+        );
+        run.ok();
+        let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+        let ran = std::process::Command::new(binary).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        work_count(&run.all(), "type layouts keyed").unwrap()
+    };
+    let alone = keyed("1");
+    assert!(alone > 40.0, "keyed {alone} types");
+    assert_eq!(keyed("8"), alone, "type layouts keyed");
+}
+
 /// **Lint looks each identifier a module writes up once.** It looked each up
 /// in two tables, one for the names written outside an import and one for
 /// the names counted as undeclared. A function of [`many_recursive`] writes

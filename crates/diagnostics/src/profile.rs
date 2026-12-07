@@ -257,9 +257,12 @@ pub enum Work {
     ResultsHeldForAFold,
     /// Names lint looked up for the identifiers a module writes (`lint.rs`).
     NamesLookedUpForLint,
+    /// Types whose layout a native program's unit keys rendered
+    /// (`build/actions.rs`).
+    TypeLayoutsKeyed,
 }
 
-const WORKS: usize = Work::NamesLookedUpForLint as usize + 1;
+const WORKS: usize = Work::TypeLayoutsKeyed as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -303,6 +306,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "unit code bytes copied",
     "results held for a fold",
     "names looked up for lint",
+    "type layouts keyed",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
