@@ -863,7 +863,7 @@ let TAG_BYTES: Int = 16;
 ///     };
 ///     let key = secret.of(crypto.randomBytes(ctx, 32));
 ///     let aad = bytes.toUtf8(ctx, "user:42");
-///     let sealed = crypto.seal(ctx, key, bytes.toUtf8(ctx, "refresh-token"), aad);
+///     let sealed = crypto.seal(ctx, key, bytes.toUtf8(ctx, "refresh-token"), aad)?;
 ///     let opened = crypto.open(ctx, key, sealed, aad)?;
 ///     let _ = io
 ///         .println(ctx, "${sealed.length()} ${bytes.fromUtf8Lossy(ctx, opened)}")
@@ -887,16 +887,21 @@ let TAG_BYTES: Int = 16;
 /// A random 12-byte nonce repeats by chance after about 2^32 seals under one
 /// key, and a repeat leaks both plaintexts. Rotate keys well before that.
 ///
-/// A `key` that is not 32 bytes aborts. Make one with
-/// `secret.of(randomBytes(ctx, 32))`.
+/// A `key` that is not 32 bytes is an error, and nothing is sealed. Make one
+/// with `secret.of(randomBytes(ctx, 32))`.
 export fn seal<C: Allocator + Entropy>(
     ctx: C,
     key: Secret<[U8]>,
     plaintext: [U8],
     aad: [U8],
-): [U8] {
-    let nonce = randomBytes(ctx, NONCE_BYTES);
-    nonce.concat(ctx, chacha20Poly1305Seal(ctx, key.reveal(), nonce, plaintext, aad))
+): Result<[U8], Str> {
+    let key = key.reveal();
+    if (key.length() != KEY_BYTES) {
+        .Err("a sealing key is 32 bytes")
+    } else {
+        let nonce = randomBytes(ctx, NONCE_BYTES);
+        .Ok(nonce.concat(ctx, chacha20Poly1305Seal(ctx, key, nonce, plaintext, aad)))
+    }
 }
 
 /// The plaintext `seal` encrypted, or why it cannot be had.

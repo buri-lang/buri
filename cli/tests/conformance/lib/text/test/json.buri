@@ -424,8 +424,14 @@ test "asInt reads the document's digits exactly, up to the ends of an Int" {
     assert.equal(parsed("-9007199254740992").asInt(), .Some(0 - 9_007_199_254_740_992));
     assert.equal(parsed("9007199254740993").asInt(), .Some(9_007_199_254_740_993));
     assert.equal(parsed("1e18").asInt(), .Some(1_000_000_000_000_000_000));
-    assert.equal(parsed("9223372036854775807").asInt(), .Some(9_223_372_036_854_775_807));
-    assert.equal(parsed("-9223372036854775808").asInt(), .Some(0 - 9_223_372_036_854_775_807 - 1));
+    assert.equal(
+        parsed("9223372036854775807").asInt(),
+        .Some(9_223_372_036_854_775_807),
+    );
+    assert.equal(
+        parsed("-9223372036854775808").asInt(),
+        .Some(0 - 9_223_372_036_854_775_807 - 1),
+    );
     assert.equal(parsed("9223372036854775808").asInt(), .None);
     assert.equal(parsed("1e19").asInt(), .None);
     assert.equal(parsed("-1e19").asInt(), .None);

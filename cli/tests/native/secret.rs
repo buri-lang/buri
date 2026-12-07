@@ -148,7 +148,7 @@ export fn main(host: NativeHost): Result<(), Str> {
         "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.",
     );
     let fixed = context { Allocator: host.alloc, Entropy: FixedNonce(hex(ctx, "070000004041424344454647")) };
-    let sealed = crypto.seal(fixed, key, plaintext, aad);
+    let sealed = crypto.seal(fixed, key, plaintext, aad)?;
     let _ = io.println(ctx, "${bytes.toHex(ctx, sealed)}").ignore();
     let opened = crypto.open(ctx, key, sealed, aad)?;
     let _ = io.println(ctx, "${bytes.fromUtf8Lossy(ctx, opened)}").ignore();

@@ -217,7 +217,9 @@ fn encodeResponse<C: Allocator>(ctx: C, response: Response): Str {
             let (name, tree) = entry;
             moduleJson(c, name, ast.print(c, tree))
         });
-    let diagnostics = response.diagnostics.mapCtx(ctx, fn(c, d) => diagnosticJson(c, d));
+    let diagnostics = response
+        .diagnostics
+        .mapCtx(ctx, fn(c, d) => diagnosticJson(c, d));
     json.stringify(
         ctx,
         Json.Object([

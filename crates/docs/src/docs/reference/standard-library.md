@@ -833,14 +833,14 @@ export fn roundTrip<C: Allocator + Entropy>(
     key: Secret<[U8]>,
     token: [U8],
 ): Result<[U8], Str> {
-    let sealed = crypto.seal(ctx, key, token, []);
+    let sealed = crypto.seal(ctx, key, token, [])?;
     crypto.open(ctx, key, sealed, [])
 }
 ```
 
 - **The key is a 32-byte `Secret<[U8]>`.** Make one with
   `secret.of(crypto.randomBytes(ctx, 32))` and keep it away from what it
-  protects. `seal` aborts on any other size.
+  protects. `seal` answers an error for any other size.
 - **You never pick a nonce.** `Entropy` mints a fresh 12-byte one per call, and
   `sealed` is `nonce ++ ciphertext ++ tag`. Rotate the key well before 2^32
   seals, where random nonces start to repeat.

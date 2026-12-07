@@ -69,11 +69,8 @@ test "sealing section 2.8.2's input gives its nonce, ciphertext and tag" {
         Allocator: alloc(),
         Entropy: FixedNonce(hex(NONCE)),
     };
-    let sealed = crypto.seal(
-        ctx,
-        secret.of(hex(KEY)),
-        bytes.toUtf8(ctx, PLAINTEXT),
-        hex(AAD),
+    let sealed = assert.ok(
+        crypto.seal(ctx, secret.of(hex(KEY)), bytes.toUtf8(ctx, PLAINTEXT), hex(AAD)),
     );
     assert.equal(show(sealed), show(rfcSealed()));
 }
@@ -196,9 +193,20 @@ test "an empty plaintext seals to a nonce and a tag, and opens to nothing" {
         Entropy: entropy(),
     };
     let key = secret.of(crypto.randomBytes(ctx, 32));
-    let sealed = crypto.seal(ctx, key, [], []);
+    let sealed = assert.ok(crypto.seal(ctx, key, [], []));
     assert.equal(sealed.length(), 28);
     assert.equal(crypto.open(ctx, key, sealed, []).map(fn(b) => b.length()), .Ok(0));
+}
+
+test "a key that is not 32 bytes is refused, and nothing is sealed" {
+    let ctx = context {
+        Allocator: alloc(),
+        Entropy: entropy(),
+    };
+    let short = secret.of(crypto.randomBytes(ctx, 16));
+    let long = secret.of(crypto.randomBytes(ctx, 33));
+    assert.equal(crypto.seal(ctx, short, [1], []), .Err("a sealing key is 32 bytes"));
+    assert.equal(crypto.seal(ctx, long, [1], []), .Err("a sealing key is 32 bytes"));
 }
 
 test "sealing twice draws two nonces, and both open" {
@@ -208,8 +216,8 @@ test "sealing twice draws two nonces, and both open" {
     };
     let key = secret.of(crypto.randomBytes(ctx, 32));
     let message = bytes.toUtf8(ctx, "refresh-token");
-    let first = crypto.seal(ctx, key, message, []);
-    let second = crypto.seal(ctx, key, message, []);
+    let first = assert.ok(crypto.seal(ctx, key, message, []));
+    let second = assert.ok(crypto.seal(ctx, key, message, []));
     assert.isFalse(show(first) == show(second));
     assert.equal(
         crypto.open(ctx, key, first, []).map(fn(b) => show(b)),
@@ -228,7 +236,9 @@ test "a long plaintext crosses many ChaCha20 blocks and comes back" {
     };
     let key = secret.of(crypto.randomBytes(ctx, 32));
     let message = crypto.randomBytes(ctx, 1000);
-    let sealed = crypto.seal(ctx, key, message, bytes.toUtf8(ctx, "column:token"));
+    let sealed = assert.ok(
+        crypto.seal(ctx, key, message, bytes.toUtf8(ctx, "column:token")),
+    );
     assert.equal(sealed.length(), 1028);
     assert.equal(
         crypto
