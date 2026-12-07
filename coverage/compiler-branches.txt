@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17509 17586 99.56%
-area cli/build 1814 1816 99.89%
+total 17533 17610 99.56%
+area cli/build 1820 1822 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -25,7 +25,7 @@ area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1550 1556 99.61%
 area crates/syntax 1268 1268 100.00%
-288 289 cli/src/build/actions.rs
+290 291 cli/src/build/actions.rs
 44 44 cli/src/build/cache.rs
 20 20 cli/src/build/counted.rs
 92 92 cli/src/build/coverage.rs
@@ -44,7 +44,7 @@ area crates/syntax 1268 1268 100.00%
 2 2 cli/src/build/runtime_src.rs
 18 18 cli/src/build/session.rs
 28 28 cli/src/build/sources.rs
-16 16 cli/src/build/spawn.rs
+20 20 cli/src/build/spawn.rs
 14 14 cli/src/build/test_host.rs
 108 108 cli/src/build/tools.rs
 308 308 cli/src/build/workspace.rs
@@ -61,7 +61,7 @@ area crates/syntax 1268 1268 100.00%
 28 28 cli/src/commands/lint_cache.rs
 20 20 cli/src/commands/mod.rs
 38 38 cli/src/commands/query.rs
-62 62 cli/src/commands/run.rs
+64 64 cli/src/commands/run.rs
 34 34 cli/src/commands/serve.rs
 484 494 cli/src/commands/test.rs
 2 2 cli/src/commands/test_times.rs
@@ -223,7 +223,7 @@ area crates/syntax 1268 1268 100.00%
 464 464 crates/syntax/src/formatting.rs
 30 30 crates/syntax/src/layout.rs
 20 20 crates/syntax/src/parsing/flat.rs
-190 190 crates/syntax/src/parsing/lexer.rs
+192 192 crates/syntax/src/parsing/lexer.rs
 0 0 crates/syntax/src/parsing/mod.rs
-768 768 crates/syntax/src/parsing/parser.rs
+782 782 crates/syntax/src/parsing/parser.rs
 2 2 crates/syntax/src/parsing/tree.rs
