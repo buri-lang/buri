@@ -1,0 +1,31 @@
+# Runtime kernels: first figures
+
+```text
+cargo bench -p buri --features backend-llvm --bench instructions -- --kernels --runs=9
+```
+
+Measured 2026-12-06 on an M3 Pro, macOS 26.6, at 412f9fc8a. Counts are the lowest of 9 runs, less 11 k per preemption. Load was 9 to 17, so recount in a quiet window; two runs half an hour apart agreed within 0.5%.
+
+| kernel | C | Rust | release | ×C | ×Rust | dev | dev ×C |
+|---|---|---|---|---|---|---|---|
+| concat | 34.5 M | 43.7 M | 151 M | 4.38 | 3.45 | 379 M | 11.0 |
+| matmul | 90.5 M | 103 M | 333 M | 3.68 | 3.25 | 969 M | 10.7 |
+| pipeline | 64.2 M | 103 M | 93.5 M | 1.46 | 0.91 | 409 M | 6.37 |
+| primes | 728 M | 731 M | 730 M | 1.00 | 1.00 | 1.02 B | 1.40 |
+| queens | 773 M | 502 M | 621 M | 0.80 | 1.24 | 2.60 B | 3.37 |
+| concat_int | 765 M | 261 M | 248 M | 0.32 | 0.95 | 284 M | 0.37 |
+
+`BURI_RT_COUNTS=1`, the same for release and dev:
+
+- concat: 20 allocations, no copies. Its 4.4× is per-append work, not memory.
+- matmul: 5 allocations, no copies. Its 3.7× is likely `list.get` in the inner loop.
+- pipeline: 502 allocations, one per `map` and `filter` result.
+- queens: 428,709 allocations and 428,707 copies (26 MB). Every `push` onto `placed` copies, because the backtracking keeps the old list alive. C and Rust undo in place.
+- concat_int: 990,020 allocations, one per `fromInt`. C loses here because it formats with `snprintf`.
+
+Counters off cost nothing. The gate programs built by `--release` at ac8c0b6fe and here, lowest of 9 interleaved, run equal or fewer instructions (tree 1,211 M before, 1,206 M after). A first try cost one instruction per allocation: an arm64 `tst` can't take 0b1011 as an immediate. The gate bits are now ordered so both masks are one run of ones.
+
+Not counted yet:
+
+- Retains and releases. Both backends open-code them, so counting needs a codegen hook.
+- Shared-string copies in release builds. LLVM open-codes `str.concat`; only dev builds count them.
