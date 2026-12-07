@@ -46,6 +46,21 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
+/// Joins two strings onto one the program still reads. The first join writes
+/// into the string's room, so the second copies its six bytes.
+const SHARED_STR: &str = r#"from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/str" import * as str;
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let s = str.fromInt(host.alloc, 12345).concat(host.alloc, "6");
+    let t = s.concat(host.alloc, "7");
+    let u = s.concat(host.alloc, "8");
+    let _ = io.println(host.stdout, t.concat(host.alloc, u)).ignore();
+    .Ok(())
+}
+"#;
+
 /// Builds a list by pushing onto the one list it holds, 1,000 times.
 const UNIQUE: &str = r#"from "native" import { NativeHost };
 from "core/io" import * as io;
@@ -103,6 +118,17 @@ fn a_push_onto_a_shared_list_is_counted_as_a_copy() {
         "two copies of a shared list of three `Int`s: {line}"
     );
     assert!(!line.contains("allocations=0 "), "{line}");
+}
+
+/// **A dev build counts a join onto a string another name still reads.** A
+/// release build joins strings in its own code, so it doesn't see them.
+#[test]
+fn a_join_onto_a_shared_string_is_counted_as_a_copy() {
+    let line = counts("counts-shared-str", SHARED_STR);
+    if line.is_empty() {
+        return;
+    }
+    assert!(line.contains(" copies=1 copied-bytes=6"), "{line}");
 }
 
 /// **Growing a list the program alone holds copies nothing.** Its block grows

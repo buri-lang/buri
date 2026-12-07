@@ -7,10 +7,11 @@
 //! cargo bench -p buri --features backend-llvm --bench instructions -- --runs=3   # and show the spread
 //! cargo bench -p buri --features backend-llvm --bench instructions -- run/       # only names containing `run/`
 //! cargo bench -p buri --features backend-llvm --bench instructions -- --levels   # stencils against LLVM's levels
+//! cargo bench -p buri --features backend-llvm --bench instructions -- --kernels  # the runtime kernels against C and Rust
 //! cargo bench -p buri --bench instructions                                       # aarch64: the runtime benchmark only
 //! ```
 //!
-//! Linux only. On x86_64 it counts every workload but `run-dev/kvstore`; on
+//! Linux only, but for `--kernels`, which also counts on macOS. On x86_64 it counts every workload but `run-dev/kvstore`; on
 //! aarch64 it counts only that one, the stencil build of the runtime benchmark
 //! in `kvstore`, so the arm64 job needs no LLVM. Every measured process is
 //! pinned to one core, so the compiler and the runtime start no workers and the
@@ -54,6 +55,18 @@ const PROGRAMS: [&str; 7] = [
 /// builds. `--levels` counts it beside [`PROGRAMS`].
 const BENCHMARK: (&str, &str) = ("kvstore", "apps/soak/soak");
 
+/// `--kernels`: the runtime kernels of design/PERFORMANCE.md §6.2, each a
+/// package under `instructions/kernels` with a C and a Rust version beside it.
+/// They aren't gate rows.
+const KERNELS: [&str; 6] = [
+    "primes",
+    "queens",
+    "matmul",
+    "pipeline",
+    "concat",
+    "concat_int",
+];
+
 /// What the `buri test` workload adds to one test file before its measured run.
 const EDIT: &str =
     "\ntest \"an edit the gate makes\" {\n    assert.equal(fromCents(7), fromCents(7));\n}\n";
@@ -74,6 +87,19 @@ fn main() {
         .cloned()
         .unwrap_or_default();
 
+    if args.iter().any(|a| a == "--kernels") {
+        if !cfg!(feature = "backend-llvm") {
+            eprintln!("`--kernels` needs `--features backend-llvm`: it builds with `--release`");
+            std::process::exit(2);
+        }
+        kernels(
+            &filter,
+            args.iter()
+                .any(|a| a.starts_with("--runs="))
+                .then_some(runs),
+        );
+        return;
+    }
     if !cfg!(target_os = "linux") {
         eprintln!("the instruction-count gate runs on Linux only: cachegrind does (design/PERFORMANCE.md §9)");
         std::process::exit(2);
@@ -196,23 +222,7 @@ struct Gate {
 
 impl Gate {
     fn new() -> Gate {
-        let root = Path::new(ROOT);
-        let _ = std::fs::remove_dir_all(root);
-        for dir in ["bin", "home", "out", "work"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        // The measured processes get a PATH of these links alone, so a probe
-        // for a linker walks the same directories on every machine.
-        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-        let mut linked = vec![("cc", which(&cc))];
-        for tool in ["clang", "mold", "ld.mold", "ld.lld", "lld"] {
-            linked.push((tool, which(tool)));
-        }
-        for (name, found) in linked {
-            if let Some(found) = found {
-                std::os::unix::fs::symlink(found, root.join("bin").join(name)).unwrap();
-            }
-        }
+        let root = fresh_root();
         let need = |tool: &str| which(tool).unwrap_or_else(|| panic!("`{tool}` is not on PATH"));
         let gate = Gate {
             buri: PathBuf::from(env!("CARGO_BIN_EXE_buri")),
@@ -483,10 +493,227 @@ fn which(program: &str) -> Option<PathBuf> {
 }
 
 fn host_variant() -> &'static str {
-    match std::env::consts::ARCH {
-        "aarch64" => "linux-arm64",
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos-arm64",
+        ("macos", _) => "macos-x86_64",
+        (_, "aarch64") => "linux-arm64",
         _ => "linux-x86_64",
     }
+}
+
+/// Empties [`ROOT`] and links the tools every measured process may look for.
+fn fresh_root() -> &'static Path {
+    let root = Path::new(ROOT);
+    let _ = std::fs::remove_dir_all(root);
+    for dir in ["bin", "home", "out", "work"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    // The measured processes get a PATH of these links alone, so a probe
+    // for a linker walks the same directories on every machine.
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let mut linked = vec![("cc", which(&cc))];
+    for tool in ["clang", "mold", "ld.mold", "ld.lld", "lld"] {
+        linked.push((tool, which(tool)));
+    }
+    for (name, found) in linked {
+        if let Some(found) = found {
+            std::os::unix::fs::symlink(found, root.join("bin").join(name)).unwrap();
+        }
+    }
+    root
+}
+
+/// `--kernels`: each kernel's instructions as `buri build --release` and the
+/// dev build make it, and as `cc -O2` and `rustc -O` make its C and Rust
+/// versions, with each Buri count read as a multiple of C's and Rust's. Then
+/// what `BURI_RT_COUNTS=1` says of each Buri build. Every version must print
+/// the same answer.
+///
+/// Linux counts with cachegrind, so `runs` defaults to 1. macOS reads the
+/// kernel's own count, which a busy machine inflates, so it keeps the lowest
+/// of `runs`, 5 by default.
+fn kernels(filter: &str, runs: Option<usize>) {
+    let runs = runs.unwrap_or(if cfg!(target_os = "linux") { 1 } else { 5 });
+    let root = fresh_root();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/instructions/kernels");
+    let buri = PathBuf::from(env!("CARGO_BIN_EXE_buri"));
+    let native = root.join("work/native");
+    std::fs::create_dir_all(&native).unwrap();
+    let builds: Vec<PathBuf> = [&RELEASE, &LEVELS[0]]
+        .iter()
+        .map(|level| {
+            let repo = root.join(format!("work/kernels-{}", level.name));
+            copy(&source, &repo);
+            let mut args: Vec<OsString> = vec!["build".into()];
+            args.extend(level.flags.iter().map(OsString::from));
+            args.push("//...".into());
+            checked(run(&buri, &args, &repo, level.env), "buri build");
+            repo.join(".buri/out/native").join(host_variant())
+        })
+        .collect();
+    let rustc = which("rustc").expect("`rustc` is on PATH");
+    let cc = root.join("bin/cc");
+    println!(
+        "{:<18} {:>13} {:>13} {:>13} {:>7} {:>7} {:>13} {:>7}   counts (release | dev)",
+        "workload", "C", "Rust", "release", "×C", "×Rust", "dev", "×C"
+    );
+    for kernel in KERNELS.iter().filter(|k| k.contains(filter)) {
+        let dir = source.join(kernel);
+        let c = native.join(format!("{kernel}-c"));
+        let rust = native.join(format!("{kernel}-rust"));
+        let c_args: Vec<OsString> = vec![
+            "-O2".into(),
+            dir.join(format!("{kernel}.c")).into(),
+            "-o".into(),
+            c.clone().into(),
+        ];
+        checked(run(&cc, &c_args, root, &[]), "cc");
+        let rust_args: Vec<OsString> = vec![
+            "-O".into(),
+            "--edition".into(),
+            "2021".into(),
+            dir.join(format!("{kernel}.rs")).into(),
+            "-o".into(),
+            rust.clone().into(),
+        ];
+        checked(run(&rustc, &rust_args, root, &[]), "rustc");
+        let programs = [
+            c,
+            rust,
+            builds[0].join(kernel).join(kernel),
+            builds[1].join(kernel).join(kernel),
+        ];
+        let mut answer = None;
+        let counts: Vec<u64> = programs
+            .iter()
+            .map(|program| {
+                (0..runs)
+                    .map(|_| {
+                        let (said, count) = instructions(program, &[]);
+                        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+                        let expected = answer.get_or_insert_with(|| said.clone());
+                        assert_eq!(&said, expected, "{} disagrees", program.display());
+                        count
+                    })
+                    .min()
+                    .unwrap()
+            })
+            .collect();
+        let memory: Vec<String> = programs[2..]
+            .iter()
+            .map(|program| {
+                let said = run(program, &[], root, &[("BURI_RT_COUNTS", "1")]);
+                let stderr = String::from_utf8_lossy(&said.stderr).into_owned();
+                stderr
+                    .lines()
+                    .find_map(|l| l.strip_prefix("buri counts: "))
+                    .unwrap_or("none")
+                    .to_string()
+            })
+            .collect();
+        let times = |of: usize, by: usize| counts[of] as f64 / counts[by] as f64;
+        println!(
+            "{:<18} {:>13} {:>13} {:>13} {:>7.2} {:>7.2} {:>13} {:>7.2}   {}",
+            format!("run/{kernel}"),
+            counts[0],
+            counts[1],
+            counts[2],
+            times(2, 0),
+            times(2, 1),
+            counts[3],
+            times(3, 0),
+            memory.join(" | ")
+        );
+    }
+}
+
+/// Runs `program` and returns its output and the instructions it executed:
+/// cachegrind's count on Linux, the kernel's on macOS less its preemptions,
+/// as `cli/tests/harness/counted.rs` reads it.
+#[cfg(target_os = "linux")]
+fn instructions(program: &Path, args: &[OsString]) -> (Output, u64) {
+    let out = Path::new(ROOT).join("out/kernel.cachegrind");
+    let valgrind = which("valgrind").expect("`valgrind` is on PATH");
+    let mut argv: Vec<OsString> = vec![
+        "--tool=cachegrind".into(),
+        "--cache-sim=no".into(),
+        format!("--cachegrind-out-file={}", out.display()).into(),
+        program.into(),
+    ];
+    argv.extend(args.iter().cloned());
+    let ran = run(&valgrind, &argv, Path::new(ROOT), &[]);
+    checked(ran.clone(), &program.display().to_string());
+    let text = std::fs::read_to_string(&out).unwrap();
+    let count = text
+        .lines()
+        .find_map(|l| l.strip_prefix("summary:"))
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no summary in {}", out.display()));
+    (ran, count)
+}
+
+#[cfg(target_os = "macos")]
+fn instructions(program: &Path, args: &[OsString]) -> (Output, u64) {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+        fn waitid(idtype: i32, id: u32, info: *mut u64, options: i32) -> i32;
+        fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut i64) -> i32;
+    }
+    const P_PID: i32 = 1;
+    const WEXITED: i32 = 4;
+    const WNOWAIT: i32 = 32;
+    const RUSAGE_INFO_V4: i32 = 4;
+    const PER_PREEMPTION: u64 = 11_000;
+    let root = Path::new(ROOT);
+    let stdout = root.join("out/kernel.stdout");
+    #[allow(
+        clippy::zombie_processes,
+        reason = "`wait4` below reaps it, after its usage is read"
+    )]
+    let child = Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", root.join("bin"))
+        .env("HOME", root.join("home"))
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&stdout).unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("cannot start {}: {e}", program.display()));
+    let pid = child.id();
+    let id = i32::try_from(pid).unwrap();
+    let mut info = [0u64; 16];
+    // SAFETY: `info` is larger than the 104-byte `siginfo_t`. It waits for the
+    // exit and leaves the child a zombie, so its usage can still be read.
+    assert_eq!(
+        unsafe { waitid(P_PID, pid, info.as_mut_ptr(), WEXITED | WNOWAIT) },
+        0
+    );
+    let mut usage = [0u64; 37];
+    // SAFETY: `rusage_info_v4` is 37 `u64`s.
+    assert_eq!(
+        unsafe { proc_pid_rusage(id, RUSAGE_INFO_V4, usage.as_mut_ptr()) },
+        0
+    );
+    let mut status = 0;
+    let mut rusage = [0i64; 18];
+    // SAFETY: `rusage` is the 144-byte `struct rusage`. This reaps the child.
+    assert_eq!(
+        unsafe { wait4(id, &mut status, 0, rusage.as_mut_ptr()) },
+        id
+    );
+    let ran = Output {
+        status: std::process::ExitStatus::from_raw(status),
+        stdout: std::fs::read(&stdout).unwrap(),
+        stderr: Vec::new(),
+    };
+    checked(ran.clone(), &program.display().to_string());
+    let preemptions = u64::try_from(rusage[17]).unwrap_or(0);
+    (ran, usage[31].saturating_sub(preemptions * PER_PREEMPTION))
 }
 
 /// `cli/benches/corpora/mixed-10k` as a repository: one package, one binary.

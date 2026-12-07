@@ -849,7 +849,7 @@ pub(crate) fn alloc_copy(payload: u64, copied: usize) -> *mut u8 {
 /// [`alloc_copy`] past the cache.
 #[inline(never)]
 fn alloc_copy_missed(payload: u64, copied: usize) -> *mut u8 {
-    if copied != 0 && gated(GATE_COUNTS) {
+    if gated(GATE_COUNTS) {
         crate::counts::copied(copied);
     }
     buri_rt_alloc(payload)
@@ -3176,15 +3176,20 @@ fn heap_check_off() -> bool {
 /// The latches themselves stay, for the slow paths that need the detail.
 static GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(GATE_HEAP_CHECK);
 
-/// [`GATE`]'s bit for a heap check that is on or not yet decided.
-const GATE_HEAP_CHECK: u8 = 1;
-/// [`GATE`]'s bit for a process that has opened a scope.
-const GATE_SCOPES: u8 = 2;
-/// [`GATE`]'s bit for a process that has built a scalar index.
-pub(crate) const GATE_INDEXED: u8 = 4;
 /// [`GATE`]'s bit for a process counting its memory work (`counts.rs`), so
 /// that every copy's allocation reaches [`alloc_copy_missed`].
-const GATE_COUNTS: u8 = 8;
+const GATE_COUNTS: u8 = 1;
+/// [`GATE`]'s bit for a process that has opened a scope.
+const GATE_SCOPES: u8 = 2;
+/// [`GATE`]'s bit for a heap check that is on or not yet decided.
+const GATE_HEAP_CHECK: u8 = 4;
+/// [`GATE`]'s bit for a process that has built a scalar index.
+pub(crate) const GATE_INDEXED: u8 = 8;
+
+// Each mask is one run of set bits, which an arm64 `tst` takes as an
+// immediate. A mask such as 0b1011 needs a `mov` first: one more instruction
+// on every allocation.
+const _: () = assert!(ALLOC_GATE == 0b0111 && FREE_GATE == 0b1100);
 
 /// The bits that send an allocation the long way round.
 const ALLOC_GATE: u8 = GATE_HEAP_CHECK | GATE_SCOPES | GATE_COUNTS;
