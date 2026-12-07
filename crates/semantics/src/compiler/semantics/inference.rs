@@ -1848,6 +1848,8 @@ impl<'a, 'b> Infer<'a, 'b> {
 impl<'a, 'b> Infer<'a, 'b> {
     /// A literal zero divisor, or a literal shift count outside the width,
     /// aborts every time it runs, so it is a compile error instead.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn report_zero_divisor(&mut self, span: Span) {
         self.c.diags.push(
             Diagnostic::templated("divide-by-zero", span)
@@ -1858,6 +1860,8 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// [`Infer::report_zero_divisor`] for a call of `f` whose second argument
     /// is `second`, and the same for a shift's count.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn check_literal_operand(&mut self, f: FnId, second: &typed::Expr) {
         let typed::ExprKind::Int(m, negative) = second.kind else {
             return;
