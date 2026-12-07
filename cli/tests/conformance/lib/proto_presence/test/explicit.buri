@@ -152,11 +152,11 @@ test "a wrapper whose value is absent writes the zero of its type" {
     };
     assert.equal(
         text(ctx, encodeDoubleValueJson(ctx, DoubleValue { value: .None })),
-        "0.0",
+        "0",
     );
     assert.equal(
         text(ctx, encodeFloatValueJson(ctx, FloatValue { value: .None })),
-        "0.0",
+        "0",
     );
     assert.equal(
         text(ctx, encodeInt64ValueJson(ctx, Int64Value { value: .None })),
@@ -269,7 +269,7 @@ test "the well-known types with no singular scalar keep their JSON form" {
     );
     assert.equal(
         text(ctx, encodeStructJson(ctx, object)),
-        "{\"a\":1.0,\"b\":[\"x\",true,null]}",
+        "{\"a\":1,\"b\":[\"x\",true,null]}",
     );
 }
 

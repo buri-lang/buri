@@ -264,3 +264,17 @@ test "a quoted double is a JSON number and nothing else" {
 test "a number keeps the text the document wrote" {
     assert.equal(proto.asFloat(Json.Num("2.5e3"), "$"), .Ok(2500.0));
 }
+
+test "a number whose text spells no number is refused" {
+    let anInteger: Result<Int, ProtoError> = .Err(.BadJson {
+        path: "$",
+        wanted: "an integer",
+    });
+    assert.equal(proto.asFloat(Json.Num("x"), "$"), notANumber());
+    assert.equal(proto.asInt(Json.Num("x"), "$", 0, 9), anInteger);
+    assert.equal(proto.asUint64(Json.Num("x"), "$"), anInteger);
+}
+
+test "a number whose text spells NaN is refused, as JSON has no NaN number" {
+    assert.equal(proto.asFloat(Json.Num("NaN"), "$"), notANumber());
+}

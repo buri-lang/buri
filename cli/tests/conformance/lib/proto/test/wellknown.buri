@@ -288,7 +288,7 @@ test "a Struct and a ListValue are the object and the array, at any depth" {
         Allocator: alloc(),
     };
     let doc =
-        "{\"object\":{\"a\":[1.0,\"x\",true,null,{\"b\":{}}],\"c\":{}},\"list\":[[],{}],\"values\":[null,2.0]}";
+        "{\"object\":{\"a\":[1,\"x\",true,null,{\"b\":{}}],\"c\":{}},\"list\":[[],{}],\"values\":[null,2]}";
     rewrites(ctx, doc, doc);
     match (read(ctx, doc)) {
         .Ok(v) => assert.equal(decodeKnown(ctx, encodeKnown(ctx, v)), .Ok(v)),
@@ -355,9 +355,9 @@ test "every well-known type at once is written as it always was" {
         Allocator: alloc(),
     };
     let doc =
-        "{\"duration\":\"-1.5s\",\"timestamp\":\"1970-01-01T00:00:10.5Z\",\"mask\":\"foo,barBaz\",\"object\":{\"a\":1.0,\"b\":[\"x\",true,null]},\"value\":1.5,\"list\":[{}],\"big\":\"7\",\"huge\":\"18446744073709551615\",\"flag\":false,\"text\":\"\",\"blob\":\"AQ==\",\"ratio\":\"NaN\",\"rough\":\"-Infinity\",\"small\":-1,\"count\":4294967295,\"nothing\":{},\"any\":{\"typeUrl\":\"t\",\"value\":\"AQ==\"},\"noneValue\":null,\"times\":[\"0001-01-01T00:00:00Z\"],\"values\":[null,2.0]}";
+        "{\"duration\":\"-1.5s\",\"timestamp\":\"1970-01-01T00:00:10.5Z\",\"mask\":\"foo,barBaz\",\"object\":{\"a\":1,\"b\":[\"x\",true,null]},\"value\":1.5,\"list\":[{}],\"big\":\"7\",\"huge\":\"18446744073709551615\",\"flag\":false,\"text\":\"\",\"blob\":\"AQ==\",\"ratio\":\"NaN\",\"rough\":\"-Infinity\",\"small\":-1,\"count\":4294967295,\"nothing\":{},\"any\":{\"typeUrl\":\"t\",\"value\":\"AQ==\"},\"noneValue\":null,\"times\":[\"0001-01-01T00:00:00Z\"],\"values\":[null,2]}";
     let out =
-        "{\"duration\":\"-1.500s\",\"timestamp\":\"1970-01-01T00:00:10.500Z\",\"mask\":\"foo,barBaz\",\"object\":{\"a\":1.0,\"b\":[\"x\",true,null]},\"value\":1.5,\"list\":[{}],\"big\":\"7\",\"huge\":\"18446744073709551615\",\"flag\":false,\"text\":\"\",\"blob\":\"AQ==\",\"ratio\":\"NaN\",\"rough\":\"-Infinity\",\"small\":-1,\"count\":4294967295,\"nothing\":{},\"any\":{\"typeUrl\":\"t\",\"value\":\"AQ==\"},\"noneValue\":null,\"times\":[\"0001-01-01T00:00:00Z\"],\"values\":[null,2.0]}";
+        "{\"duration\":\"-1.500s\",\"timestamp\":\"1970-01-01T00:00:10.500Z\",\"mask\":\"foo,barBaz\",\"object\":{\"a\":1,\"b\":[\"x\",true,null]},\"value\":1.5,\"list\":[{}],\"big\":\"7\",\"huge\":\"18446744073709551615\",\"flag\":false,\"text\":\"\",\"blob\":\"AQ==\",\"ratio\":\"NaN\",\"rough\":\"-Infinity\",\"small\":-1,\"count\":4294967295,\"nothing\":{},\"any\":{\"typeUrl\":\"t\",\"value\":\"AQ==\"},\"noneValue\":null,\"times\":[\"0001-01-01T00:00:00Z\"],\"values\":[null,2]}";
     rewrites(ctx, doc, out);
 }
 
