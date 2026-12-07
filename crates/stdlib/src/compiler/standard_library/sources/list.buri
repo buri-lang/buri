@@ -69,16 +69,19 @@ impl<T> [T] {
 
 impl<T: Equal> [T] {
     export fn contains(self, needle: T): Bool {
-        containsFrom(self, needle, 0)
+        indexFrom(self, needle, 0) >= 0
     }
 }
 
-/// `contains` from `at` on. It reads each element by index, which neither
-/// retains it nor allocates a closure over the needle as `any` would.
-fn containsFrom<T: Equal>(xs: [T], needle: T, at: Int): Bool {
+/// Where `needle` first is in `xs` from `at` on, or -1. It reads each element
+/// by index, which neither retains it nor allocates a closure over the needle
+/// as `any` would. An index rather than a `Bool`, because LLVM merges a loop's
+/// two ways out when both answer the last comparison, and keeps that answer in
+/// a register on every step.
+fn indexFrom<T: Equal>(xs: [T], needle: T, at: Int): Int {
     match (xs[at]) {
-        .None => false,
-        .Some(x) => if (x == needle) { true } else { containsFrom(xs, needle, at + 1) },
+        .None => -1,
+        .Some(x) => if (x == needle) { at } else { indexFrom(xs, needle, at + 1) },
     }
 }
 

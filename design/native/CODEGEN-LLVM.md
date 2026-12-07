@@ -56,7 +56,7 @@ phi nodes are the same construct in two notations, and the transliteration is:
 
 | `middle::ir` | LLVM |
 |---|---|
-| `Block { params: [(v, t), ...] }` | one `phi t` per parameter, at the top of the basic block |
+| `Block { params: [(v, t), ...] }` | one `phi` per scalar leaf of each parameter, at the top of the basic block, and `insertvalue`s that rebuild a struct from its leaves |
 | `Term::Jump(b, args)` | `br label %b`, and each `args[i]` becomes an incoming pair on `b`'s *i*th phi |
 | `Term::Branch { cond, then, else_ }` | `br i1 %cond, label %then, label %else` plus incoming pairs on both sides |
 | `Term::Switch { on, cases, default }` | `switch` |
@@ -67,6 +67,12 @@ right type but no incoming values, then fill bodies, then add incoming values
 once every predecessor's terminator has a `BasicBlock` to name. inkwell's
 `PhiValue::add_incoming(&[(&dyn BasicValue, BasicBlock)])` takes them in any
 order.
+
+A struct parameter gets a phi per leaf because `default<O2>` sees through few
+phis of a first-class aggregate. An `Option` merged out of `list.get`'s two arms
+stayed a `{ i8, i64 }` phi, and its tag was rebuilt and tested on every step of
+the loop that read it. With a phi per leaf, each arm's constant tag folds into
+the branch that chose it.
 
 There is no critical-edge splitting to do: a block parameter carries a *distinct*
 argument list per edge by construction, so the two-predecessors-with-different-values
