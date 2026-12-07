@@ -1320,6 +1320,7 @@ impl Term {
     }
 }
 
+#[derive(Clone)]
 pub struct Block {
     /// The parameters, which are this block's phis in the other notation.
     /// Their types are in [`Code`], because a value's type is written down
@@ -1654,6 +1655,25 @@ impl Code {
             term: Term::Unreachable,
         });
         id
+    }
+
+    /// Puts `n` empty blocks in right after `after`, and returns them. Every
+    /// later block moves along by `n`, and the jumps to it with it, so a jump
+    /// to an earlier block is still a way back.
+    pub fn open_after(&mut self, after: BlockId, n: usize) -> Vec<BlockId> {
+        let at = after.index().saturating_add(1);
+        for t in self.blocks.iter_mut().flat_map(|b| b.term.targets_mut()) {
+            if t.block.index() >= at {
+                t.block = BlockId::at(t.block.index().saturating_add(n));
+            }
+        }
+        let empty = (0..n).map(|_| Block {
+            params: Vec::new(),
+            insts: Vec::new(),
+            term: Term::Unreachable,
+        });
+        self.blocks.splice(at..at, empty);
+        (at..at.saturating_add(n)).map(BlockId::at).collect()
     }
 
     pub fn get(&self, b: BlockId) -> &Block {
