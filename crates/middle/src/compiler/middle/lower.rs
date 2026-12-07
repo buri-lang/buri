@@ -80,7 +80,7 @@
 
 use crate::compiler::backend::runtime_table::{self, Ret};
 use crate::compiler::middle::ir::{
-    self, Adopt, Agg, Answer, BinOp, BlockId, Body, Code, Const, EnumTy, Facts, FnTy, Func, Inst,
+    self, Agg, Answer, BinOp, BlockId, Body, Code, Const, EnumTy, Facts, FnTy, Func, Inst,
     IntrinsicId, ListTy, Ownership, Passing, RecTy, Remap, ResTy, RuntimeId, Signature, Target,
     Term, Type, TypeList, UnOp, ValueId,
 };
@@ -543,7 +543,7 @@ impl<I: DenseId> Interner<I> {
 /// kind ([`Types::enum_of`], [`Types::list_of`], [`Types::record_of`]) and
 /// gets that kind's id back.
 #[derive(Default)]
-struct Types {
+pub(super) struct Types {
     list: TypeList,
     records: HashMap<Ty, RecTy>,
     enums: HashMap<Ty, EnumTy>,
@@ -642,7 +642,7 @@ impl Types {
     }
 
     /// `[elem]`.
-    fn list_of(&mut self, tables: &Tables, elem: Ty) -> ListTy {
+    pub(super) fn list_of(&mut self, tables: &Tables, elem: Ty) -> ListTy {
         let ty = Ty::array(elem);
         if let Some(l) = self.lists.get(&ty) {
             return *l;
@@ -658,7 +658,7 @@ impl Types {
         self.record(tables, ty)
     }
 
-    fn record(&mut self, tables: &Tables, ty: Ty) -> RecTy {
+    pub(super) fn record(&mut self, tables: &Tables, ty: Ty) -> RecTy {
         if let Some(r) = self.records.get(&ty) {
             return *r;
         }
@@ -670,7 +670,7 @@ impl Types {
         r
     }
 
-    fn enum_head(&mut self, tables: &Tables, head: EnumHead) -> EnumTy {
+    pub(super) fn enum_head(&mut self, tables: &Tables, head: EnumHead) -> EnumTy {
         if let Some(e) = self.enums.get(&head.ty) {
             return *e;
         }
@@ -679,7 +679,7 @@ impl Types {
         e
     }
 
-    fn closure(&mut self, tables: &Tables, ty: Ty) -> FnTy {
+    pub(super) fn closure(&mut self, tables: &Tables, ty: Ty) -> FnTy {
         if let Some(f) = self.fns.get(&ty) {
             return *f;
         }
@@ -693,10 +693,7 @@ impl Types {
     /// [`Types::runtime_ty`]-normalized, so a merged table is byte-for-byte a
     /// serial one.
     fn adopt(&mut self, tables: &Tables, local: TypeList) -> Remap {
-        local.remap(&mut Adopting {
-            types: self,
-            tables,
-        })
+        local.remap(self, tables)
     }
 
     /// `Template` is `Str` — VALUE-MODEL.md §3.3, "there is no `Template`
@@ -746,31 +743,6 @@ impl Types {
             Some(t) => t,
             None => Type::Agg(self.agg(tables, ty)),
         }
-    }
-}
-
-/// The program's [`Types`], as the table [`TypeList::remap`] adopts a
-/// function's entries into.
-struct Adopting<'a> {
-    types: &'a mut Types,
-    tables: &'a Tables,
-}
-
-impl Adopt for Adopting<'_> {
-    fn record(&mut self, ty: Ty) -> RecTy {
-        self.types.record(self.tables, ty)
-    }
-
-    fn enum_(&mut self, head: EnumHead) -> EnumTy {
-        self.types.enum_head(self.tables, head)
-    }
-
-    fn list(&mut self, _ty: Ty, elem: Ty) -> ListTy {
-        self.types.list_of(self.tables, elem)
-    }
-
-    fn closure(&mut self, ty: Ty) -> FnTy {
-        self.types.closure(self.tables, ty)
     }
 }
 
