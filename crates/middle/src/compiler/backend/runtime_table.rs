@@ -2194,11 +2194,6 @@ pub const TEST_LEAVE: &str = "buri_rt_test_leave";
 /// `buri_rt_test_fail_compared(kind, len, actual, len, expected, len)` — `-> !`,
 /// a failed comparison with both values already rendered by the `Show`
 /// `middle::derives` generated at their type.
-/// `buri_rt_test_replay(index) -> u8` — whether to run this `test` body again,
-/// which `TestTasks.everyOrder` answers yes to once per completion order.
-/// Emitted by `middle::monomorphize` immediately after [`TEST_LEAVE`], and
-/// reached through the table for the same reason.
-pub const TEST_REPLAY: &str = "buri_rt_test_replay";
 pub const TEST_FAIL_COMPARED: &str = "buri_rt_test_fail_compared";
 /// `buri_rt_test_fail_expected(kind, len, shown, len)` — `-> !`, `failExpected`
 /// with its one value rendered.
