@@ -112,8 +112,7 @@ function core_json$stringify$htol58(ctx_0,value_1){
       }
     case 2:
       {
-        const s_17=$str_fromFloat(ctx_0,value_1[1]);
-        return $str_endsWith(s_17,'.0')?$str_slice(s_17,0n,$str_length(s_17)-2n):s_17;
+        return value_1[1];
       }
     case 3:
       {

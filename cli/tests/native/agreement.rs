@@ -2618,7 +2618,7 @@ fn row_10_derived_tojson() {
     agree(
         "row 10",
         TOJSON,
-        "{\"a\":3.0,\"b\":\"hi\",\"c\":false,\"d\":1.5,\"e\":{\"flag\":true,\"note\":\"n\"}}\n",
+        "{\"a\":3,\"b\":\"hi\",\"c\":false,\"d\":1.5,\"e\":{\"flag\":true,\"note\":\"n\"}}\n",
     );
 }
 
@@ -2681,8 +2681,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// three-way answer in it, and the arms that can differ are the ones the four
 /// do not reach: a `Char`, whose JSON is a **string** and whose native answer
 /// is a runtime call rather than a copy; and the narrow integers, which sit in
-/// a frame slot zero-extended, so a signed one has to be widened by its own
-/// signedness before it becomes a double. `-3` at `I8` arriving as `253.0` is
+/// a frame slot zero-extended, so a signed one has to be read by its own
+/// signedness before its text is written. `-3` at `I8` arriving as `253` is
 /// the bug this test is shaped to catch, and it is the same bug
 /// `show_prim`'s `sext` comment describes at the other leaf.
 ///
@@ -2694,8 +2694,8 @@ fn row_10_derived_tojson_at_every_primitive() {
     agree(
         "row 10 widths",
         TOJSON_WIDTHS,
-        "{\"ch\":\"é\",\"em\":\"😀\",\"u8v\":255.0,\"i8v\":-3.0,\"u16v\":65535.0,\
-         \"i16v\":-300.0,\"u32v\":4294967295.0,\"i32v\":-70000.0,\"u64v\":7.0,\
+        "{\"ch\":\"é\",\"em\":\"😀\",\"u8v\":255,\"i8v\":-3,\"u16v\":65535,\
+         \"i16v\":-300,\"u32v\":4294967295,\"i32v\":-70000,\"u64v\":7,\
          \"f32v\":1.5}\n",
     );
 }
