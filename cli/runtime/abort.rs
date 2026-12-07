@@ -155,7 +155,8 @@ pub extern "C" fn buri_rt_abort_div_zero() -> ! {
 /// `integer overflow` — SPEC 6.2, and `$overflow` in `runtime.js`.
 ///
 /// An integer `+`, `-`, `*`, negation, `abs` or division whose answer is
-/// outside its type. The `wrapping*` methods never reach it.
+/// outside its type. The `wrapping*` methods never reach it. LLVM code calls
+/// it, and a stencil traps instead (`overflow.rs`'s `on_trap`).
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_abort_overflow() -> ! {
     die(&[b"integer overflow"])
