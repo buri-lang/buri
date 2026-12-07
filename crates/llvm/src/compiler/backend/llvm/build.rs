@@ -102,6 +102,42 @@ fn instruction<'ctx>(v: LLVMValueRef) -> InstructionValue<'ctx> {
     unsafe { InstructionValue::new(v) }
 }
 
+/// `At` methods building `l op r` with LLVM's `$build`, wrapped by `$wrap`.
+macro_rules! binary {
+    ($wrap:ident, $ty:ident: $($(#[$doc:meta])* $name:ident $build:ident),* $(,)?) => {$(
+        $(#[$doc])*
+        pub fn $name(self, l: $ty<'ctx>, r: $ty<'ctx>, name: &str) -> $ty<'ctx> {
+            let (l, r) = (l.as_value_ref(), r.as_value_ref());
+            // SAFETY: as the invocation says.
+            $wrap(unsafe { llvm::$build(self.raw(), l, r, NONE) }, name)
+        }
+    )*};
+}
+
+/// `At` methods building `op v` with LLVM's `$build`, wrapped by `$wrap`.
+macro_rules! unary {
+    ($wrap:ident, $ty:ident: $($name:ident $build:ident),* $(,)?) => {$(
+        pub fn $name(self, v: $ty<'ctx>, name: &str) -> $ty<'ctx> {
+            // SAFETY: as the invocation says.
+            $wrap(unsafe { llvm::$build(self.raw(), v.as_value_ref(), NONE) }, name)
+        }
+    )*};
+}
+
+/// `At` methods casting a `$from` to a `$to` type with opcode `$op`, through
+/// [`At::cast`], so nothing is built where `v` already has that type.
+macro_rules! casts {
+    ($($(#[$doc:meta])* $name:ident $op:ident: $from:ident -> $to:ident = $out:ident),* $(,)?) => {$(
+        $(#[$doc])*
+        pub fn $name(self, v: $from<'ctx>, to: $to<'ctx>, name: &str) -> $out<'ctx> {
+            let v = self.cast(LLVMOpcode::$op, v.as_value_ref(), to.as_type_ref(), name);
+            // SAFETY: each row pairs a value kind with a type kind its opcode
+            // casts between, so the result is a `$out`.
+            unsafe { $out::new(v) }
+        }
+    )*};
+}
+
 impl<'ctx> At<'ctx> {
     /// Positions `b` at the end of `block`.
     pub fn end_of(b: &'ctx Builder<'ctx>, block: BasicBlock<'ctx>) -> At<'ctx> {
@@ -163,127 +199,18 @@ impl<'ctx> At<'ctx> {
 
     // -- integers -------------------------------------------------------------
 
-    pub fn add(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: `l` and `r` are integers of one type (this file's header).
-        int(
-            unsafe { llvm::LLVMBuildAdd(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
+    // SAFETY (each): `l` and `r` are integers of one type (this file's
+    // header), and `v` is an integer.
+    binary! { int, IntValue:
+        add LLVMBuildAdd, sub LLVMBuildSub, mul LLVMBuildMul, and LLVMBuildAnd,
+        or LLVMBuildOr, xor LLVMBuildXor, shl LLVMBuildShl,
+        /// A logical (zero-filling) right shift.
+        lshr LLVMBuildLShr,
+        /// An arithmetic (sign-filling) right shift.
+        ashr LLVMBuildAShr,
+        sdiv LLVMBuildSDiv, udiv LLVMBuildUDiv, srem LLVMBuildSRem, urem LLVMBuildURem,
     }
-
-    pub fn sub(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildSub(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn mul(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildMul(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn and(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildAnd(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn or(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildOr(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn xor(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildXor(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn shl(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildShl(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    /// A logical (zero-filling) right shift.
-    pub fn lshr(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildLShr(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    /// An arithmetic (sign-filling) right shift.
-    pub fn ashr(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildAShr(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn sdiv(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildSDiv(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn udiv(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildUDiv(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn srem(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildSRem(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn urem(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: as `add`.
-        int(
-            unsafe { llvm::LLVMBuildURem(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn neg(self, v: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: `v` is an integer.
-        int(
-            unsafe { llvm::LLVMBuildNeg(self.raw(), v.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn not(self, v: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
-        // SAFETY: `v` is an integer.
-        int(
-            unsafe { llvm::LLVMBuildNot(self.raw(), v.as_value_ref(), NONE) },
-            name,
-        )
-    }
+    unary! { int, IntValue: neg LLVMBuildNeg, not LLVMBuildNot }
 
     pub fn icmp(
         self,
@@ -313,72 +240,21 @@ impl<'ctx> At<'ctx> {
         }
     }
 
-    /// A zero extension, or nothing where `v` is already `to`.
-    pub fn zext(self, v: IntValue<'ctx>, to: IntType<'ctx>, name: &str) -> IntValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMZExt,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: an integer cast to an integer type.
-        unsafe { IntValue::new(v) }
-    }
-
-    /// A sign extension, or nothing where `v` is already `to`.
-    pub fn sext(self, v: IntValue<'ctx>, to: IntType<'ctx>, name: &str) -> IntValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMSExt,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: as `zext`.
-        unsafe { IntValue::new(v) }
-    }
-
-    /// A truncation, or nothing where `v` is already `to`.
-    pub fn trunc(self, v: IntValue<'ctx>, to: IntType<'ctx>, name: &str) -> IntValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMTrunc,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: as `zext`.
-        unsafe { IntValue::new(v) }
-    }
-
-    pub fn ptr_to_int(
-        self,
-        p: PointerValue<'ctx>,
-        to: IntType<'ctx>,
-        name: &str,
-    ) -> IntValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMPtrToInt,
-            p.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: a pointer cast to an integer type.
-        unsafe { IntValue::new(v) }
-    }
-
-    pub fn int_to_ptr(
-        self,
-        v: IntValue<'ctx>,
-        to: PointerType<'ctx>,
-        name: &str,
-    ) -> PointerValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMIntToPtr,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: an integer cast to a pointer type.
-        unsafe { PointerValue::new(v) }
+    casts! {
+        /// A zero extension, or nothing where `v` is already `to`.
+        zext LLVMZExt: IntValue -> IntType = IntValue,
+        /// A sign extension, or nothing where `v` is already `to`.
+        sext LLVMSExt: IntValue -> IntType = IntValue,
+        /// A truncation, or nothing where `v` is already `to`.
+        trunc LLVMTrunc: IntValue -> IntType = IntValue,
+        ptr_to_int LLVMPtrToInt: PointerValue -> IntType = IntValue,
+        int_to_ptr LLVMIntToPtr: IntValue -> PointerType = PointerValue,
+        fpext LLVMFPExt: FloatValue -> FloatType = FloatValue,
+        fptrunc LLVMFPTrunc: FloatValue -> FloatType = FloatValue,
+        /// An integer as the float nearest it, read as signed.
+        sitofp LLVMSIToFP: IntValue -> FloatType = FloatValue,
+        /// An integer as the float nearest it, read as unsigned.
+        uitofp LLVMUIToFP: IntValue -> FloatType = FloatValue,
     }
 
     /// The same bits as another type of the same width.
@@ -398,101 +274,14 @@ impl<'ctx> At<'ctx> {
         unsafe { BasicValueEnum::new(v) }
     }
 
-    pub fn fpext(self, v: FloatValue<'ctx>, to: FloatType<'ctx>, name: &str) -> FloatValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMFPExt,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: a float cast to a float type.
-        unsafe { FloatValue::new(v) }
-    }
-
-    pub fn fptrunc(self, v: FloatValue<'ctx>, to: FloatType<'ctx>, name: &str) -> FloatValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMFPTrunc,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: as `fpext`.
-        unsafe { FloatValue::new(v) }
-    }
-
-    /// An integer as the float nearest it, read as signed.
-    pub fn sitofp(self, v: IntValue<'ctx>, to: FloatType<'ctx>, name: &str) -> FloatValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMSIToFP,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: an integer cast to a float type.
-        unsafe { FloatValue::new(v) }
-    }
-
-    /// An integer as the float nearest it, read as unsigned.
-    pub fn uitofp(self, v: IntValue<'ctx>, to: FloatType<'ctx>, name: &str) -> FloatValue<'ctx> {
-        let v = self.cast(
-            LLVMOpcode::LLVMUIToFP,
-            v.as_value_ref(),
-            to.as_type_ref(),
-            name,
-        );
-        // SAFETY: as `sitofp`.
-        unsafe { FloatValue::new(v) }
-    }
-
     // -- floats ---------------------------------------------------------------
 
-    pub fn fadd(self, l: FloatValue<'ctx>, r: FloatValue<'ctx>, name: &str) -> FloatValue<'ctx> {
-        // SAFETY: `l` and `r` are floats of one type.
-        float(
-            unsafe { llvm::LLVMBuildFAdd(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
+    // SAFETY (each): `l` and `r` are floats of one type, and `v` is a float.
+    binary! { float, FloatValue:
+        fadd LLVMBuildFAdd, fsub LLVMBuildFSub, fmul LLVMBuildFMul, fdiv LLVMBuildFDiv,
+        frem LLVMBuildFRem,
     }
-
-    pub fn fsub(self, l: FloatValue<'ctx>, r: FloatValue<'ctx>, name: &str) -> FloatValue<'ctx> {
-        // SAFETY: as `fadd`.
-        float(
-            unsafe { llvm::LLVMBuildFSub(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn fmul(self, l: FloatValue<'ctx>, r: FloatValue<'ctx>, name: &str) -> FloatValue<'ctx> {
-        // SAFETY: as `fadd`.
-        float(
-            unsafe { llvm::LLVMBuildFMul(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn fdiv(self, l: FloatValue<'ctx>, r: FloatValue<'ctx>, name: &str) -> FloatValue<'ctx> {
-        // SAFETY: as `fadd`.
-        float(
-            unsafe { llvm::LLVMBuildFDiv(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn frem(self, l: FloatValue<'ctx>, r: FloatValue<'ctx>, name: &str) -> FloatValue<'ctx> {
-        // SAFETY: as `fadd`.
-        float(
-            unsafe { llvm::LLVMBuildFRem(self.raw(), l.as_value_ref(), r.as_value_ref(), NONE) },
-            name,
-        )
-    }
-
-    pub fn fneg(self, v: FloatValue<'ctx>, name: &str) -> FloatValue<'ctx> {
-        // SAFETY: `v` is a float.
-        float(
-            unsafe { llvm::LLVMBuildFNeg(self.raw(), v.as_value_ref(), NONE) },
-            name,
-        )
-    }
+    unary! { float, FloatValue: fneg LLVMBuildFNeg }
 
     pub fn fcmp(
         self,
