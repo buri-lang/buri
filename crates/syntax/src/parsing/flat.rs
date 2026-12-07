@@ -1359,22 +1359,13 @@ impl Tree {
         PatId(id)
     }
 
-    pub fn push_kids(&mut self, ids: &[ExprId]) -> (u32, u32) {
-        let at = self.kids.len() as u32;
-        self.kids.extend_from_slice(ids);
-        (at, ids.len() as u32)
-    }
-
-    pub fn push_pkids(&mut self, ids: &[PatId]) -> (u32, u32) {
-        let at = self.pkids.len() as u32;
-        self.pkids.extend_from_slice(ids);
-        (at, ids.len() as u32)
-    }
-
-    pub fn push_names(&mut self, path: &[Location]) -> (u32, u32) {
-        let at = self.names.len() as u32;
-        self.names.extend_from_slice(path);
-        (at, path.len() as u32)
+    /// Appends `items` to the side table their type lives in, and returns
+    /// where they start and how many there are.
+    pub fn append<T: Column>(&mut self, items: &[T]) -> (u32, u32) {
+        let list = T::column(self);
+        let at = list.len() as u32;
+        list.extend_from_slice(items);
+        (at, items.len() as u32)
     }
 
     pub fn push_name(&mut self, at: Location) -> u32 {
@@ -1386,48 +1377,6 @@ impl Tree {
     pub fn push_block(&mut self, d: BlockData) -> BlockId {
         self.blocks.push(d);
         BlockId(self.blocks.len().saturating_sub(1) as u32)
-    }
-
-    pub fn push_stmts(&mut self, ds: &[StmtData]) -> (u32, u32) {
-        let at = self.stmts.len() as u32;
-        self.stmts.extend_from_slice(ds);
-        (at, ds.len() as u32)
-    }
-
-    pub fn push_arms(&mut self, ds: &[ArmData]) -> (u32, u32) {
-        let at = self.arms.len() as u32;
-        self.arms.extend_from_slice(ds);
-        (at, ds.len() as u32)
-    }
-
-    pub fn push_inits(&mut self, ds: &[InitData]) -> (u32, u32) {
-        let at = self.inits.len() as u32;
-        self.inits.extend_from_slice(ds);
-        (at, ds.len() as u32)
-    }
-
-    pub fn push_fpats(&mut self, ds: &[FieldPatData]) -> (u32, u32) {
-        let at = self.fpats.len() as u32;
-        self.fpats.extend_from_slice(ds);
-        (at, ds.len() as u32)
-    }
-
-    pub fn push_lparams(&mut self, ds: &[LambdaParamData]) -> (u32, u32) {
-        let at = self.lparams.len() as u32;
-        self.lparams.extend_from_slice(ds);
-        (at, ds.len() as u32)
-    }
-
-    pub fn push_parts(&mut self, ds: &[PartData]) -> (u32, u32) {
-        let at = self.parts.len() as u32;
-        self.parts.extend_from_slice(ds);
-        (at, ds.len() as u32)
-    }
-
-    pub fn push_bindings(&mut self, ds: &[CtxBindData]) -> (u32, u32) {
-        let at = self.ctxbind.len() as u32;
-        self.ctxbind.extend_from_slice(ds);
-        (at, ds.len() as u32)
     }
 
     pub fn push_ctx_body(&mut self, d: CtxBodyData) -> CtxBodyId {
@@ -1898,4 +1847,31 @@ pub enum PatView<'t> {
     Error {
         span: Span,
     },
+}
+/// A side table of [`Tree`] that [`Tree::append`] can append to.
+pub trait Column: Copy {
+    fn column(tree: &mut Tree) -> &mut Vec<Self>;
+}
+
+macro_rules! columns {
+    ($($ty:ty => $field:ident),* $(,)?) => {
+        $(impl Column for $ty {
+            fn column(tree: &mut Tree) -> &mut Vec<Self> {
+                &mut tree.$field
+            }
+        })*
+    };
+}
+
+columns! {
+    ExprId => kids,
+    PatId => pkids,
+    Location => names,
+    StmtData => stmts,
+    ArmData => arms,
+    InitData => inits,
+    FieldPatData => fpats,
+    LambdaParamData => lparams,
+    PartData => parts,
+    CtxBindData => ctxbind,
 }

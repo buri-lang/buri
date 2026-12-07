@@ -3623,7 +3623,7 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect_close(Punctuation::RBrace, "context", start)?;
-        let (bs, bl) = self.tree.push_bindings(since(&self.scratch.binds, base));
+        let (bs, bl) = self.tree.append(since(&self.scratch.binds, base));
         self.scratch.binds.truncate(base);
         Ok(self.tree.push_ctx_body(CtxBodyData {
             spread,
@@ -3666,7 +3666,7 @@ impl<'a> Parser<'a> {
             let seg = self.expect_name()?;
             self.scratch.names.push(Location::of(seg));
         }
-        let (ps, pl) = self.tree.push_names(since(&self.scratch.names, nbase));
+        let (ps, pl) = self.tree.append(since(&self.scratch.names, nbase));
         self.scratch.names.truncate(nbase);
         let args = self.type_args()?;
         let span = start.to(self.prev_span());
@@ -3988,7 +3988,7 @@ impl<'a> Parser<'a> {
         if tail == NONE {
             tail = broken;
         }
-        let (ss, sl) = self.tree.push_stmts(since(&self.scratch.stmts, base));
+        let (ss, sl) = self.tree.append(since(&self.scratch.stmts, base));
         self.scratch.stmts.truncate(base);
         let block = self.tree.push_block(BlockData {
             stmts_start: ss,
@@ -4288,7 +4288,7 @@ impl<'a> Parser<'a> {
         self.expect(Punctuation::FatArrow)?;
         let body = self.expr()?;
         let span = start.to(self.tree.span(body));
-        let (ps, pl) = self.tree.push_lparams(since(&self.scratch.lparams, base));
+        let (ps, pl) = self.tree.append(since(&self.scratch.lparams, base));
         self.scratch.lparams.truncate(base);
         let lambda = self
             .tree
@@ -4624,7 +4624,7 @@ impl<'a> Parser<'a> {
             };
         }
         let end = self.expect_close(Punctuation::RBrace, "`match`", open)?;
-        let (as_, al) = self.tree.push_arms(since(&self.scratch.arms, base));
+        let (as_, al) = self.tree.append(since(&self.scratch.arms, base));
         self.scratch.arms.truncate(base);
         let match_ = self
             .tree
@@ -4818,7 +4818,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let end = self.expect_close(Punctuation::RBracket, "array", start)?;
-                let (ks, kl) = self.tree.push_kids(since(&self.scratch.exprs, base));
+                let (ks, kl) = self.tree.append(since(&self.scratch.exprs, base));
                 self.scratch.exprs.truncate(base);
                 let array = self
                     .tree
@@ -4863,7 +4863,7 @@ impl<'a> Parser<'a> {
                     self.templated("tuple-element-count", start.to(end))
                         .bind("tuple", "tuple");
                 }
-                let (ks, kl) = self.tree.push_kids(since(&self.scratch.exprs, base));
+                let (ks, kl) = self.tree.append(since(&self.scratch.exprs, base));
                 self.scratch.exprs.truncate(base);
                 let tuple = self
                     .tree
@@ -4925,7 +4925,7 @@ impl<'a> Parser<'a> {
                         });
                     }
                     let end = self.bump();
-                    let (ps, pl) = self.tree.push_parts(since(&self.scratch.parts, base));
+                    let (ps, pl) = self.tree.append(since(&self.scratch.parts, base));
                     self.scratch.parts.truncate(base);
                     let template =
                         self.tree
@@ -5032,7 +5032,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                     let end = self.expect_close(Punctuation::RParen, "call", open)?;
-                    let (ks, kl) = self.tree.push_kids(since(&self.scratch.exprs, abase));
+                    let (ks, kl) = self.tree.append(since(&self.scratch.exprs, abase));
                     self.scratch.exprs.truncate(abase);
                     base = self
                         .tree
@@ -5162,7 +5162,7 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect_close(Punctuation::RBrace, "struct literal", open)?;
-        let (is, il) = self.tree.push_inits(since(&self.scratch.inits, fbase));
+        let (is, il) = self.tree.append(since(&self.scratch.inits, fbase));
         self.scratch.inits.truncate(fbase);
         Ok(self
             .tree
@@ -5257,7 +5257,7 @@ impl<'a> Parser<'a> {
         }
         let last = self.scratch.pats.last().copied();
         let end = last.map_or(start, |p| self.tree.pspan(p));
-        let (ks, kl) = self.tree.push_pkids(since(&self.scratch.pats, base));
+        let (ks, kl) = self.tree.append(since(&self.scratch.pats, base));
         self.scratch.pats.truncate(base);
         Ok(self
             .tree
@@ -5360,7 +5360,7 @@ impl<'a> Parser<'a> {
                 }
                 let name = self.expect_name()?;
                 let payload = self.pattern_payload("variant pattern")?;
-                let (ns, nl) = self.tree.push_names(&[Location::of(name)]);
+                let (ns, nl) = self.tree.append(&[Location::of(name)]);
                 Ok(self.tree.ppush(
                     PatternKind::Path,
                     [ns, nl, payload, 1],
@@ -5396,7 +5396,7 @@ impl<'a> Parser<'a> {
                     self.scratch.pats.push(p);
                 }
                 let end = self.expect_close(Punctuation::RParen, "tuple pattern", start)?;
-                let (ks, kl) = self.tree.push_pkids(since(&self.scratch.pats, base));
+                let (ks, kl) = self.tree.append(since(&self.scratch.pats, base));
                 self.scratch.pats.truncate(base);
                 Ok(self
                     .tree
@@ -5414,7 +5414,7 @@ impl<'a> Parser<'a> {
                         self.scratch.names.push(Location::of(n));
                     }
                     let payload = self.pattern_payload("variant pattern")?;
-                    let (ns, nl) = self.tree.push_names(since(&self.scratch.names, nbase));
+                    let (ns, nl) = self.tree.append(since(&self.scratch.names, nbase));
                     self.scratch.names.truncate(nbase);
                     return Ok(self.tree.ppush(
                         PatternKind::Path,
@@ -5425,7 +5425,7 @@ impl<'a> Parser<'a> {
                 }
                 if self.is(Punctuation::LParen) || self.is(Punctuation::LBrace) {
                     let payload = self.pattern_payload("struct pattern")?;
-                    let (ns, nl) = self.tree.push_names(&[Location::of(first)]);
+                    let (ns, nl) = self.tree.append(&[Location::of(first)]);
                     return Ok(self.tree.ppush(
                         PatternKind::Path,
                         [ns, nl, payload, 0],
@@ -5531,7 +5531,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect_close(Punctuation::RParen, "variant payload pattern", open)?;
-            let (s, l) = self.tree.push_pkids(since(&self.scratch.pats, base));
+            let (s, l) = self.tree.append(since(&self.scratch.pats, base));
             self.scratch.pats.truncate(base);
             return Ok(self.tree.push_payload(PatPayloadData {
                 record: false,
@@ -5569,7 +5569,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect_close(Punctuation::RBrace, braced, open)?;
-            let (s, l) = self.tree.push_fpats(since(&self.scratch.fpats, base));
+            let (s, l) = self.tree.append(since(&self.scratch.fpats, base));
             self.scratch.fpats.truncate(base);
             return Ok(self.tree.push_payload(PatPayloadData {
                 record: true,
@@ -5627,7 +5627,7 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect_close(Punctuation::RBracket, "array pattern", start)?;
-        let (ks, kl) = self.tree.push_pkids(since(&self.scratch.pats, base));
+        let (ks, kl) = self.tree.append(since(&self.scratch.pats, base));
         self.scratch.pats.truncate(base);
         Ok(self.tree.ppush(
             PatternKind::Array,
