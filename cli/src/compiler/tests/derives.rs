@@ -597,8 +597,8 @@ export fn main(host: NodeHost): Result<(), Str> {
     assert_eq!(out.from_json.len(), 1, "one type is decoded");
     let json_fns = printed(&program, &out, Op::ToJson);
     assert!(
-        json_fns.iter().any(|s| s.contains("derivePrimJson")),
-        "encoding is generated: {json_fns:?}"
+        json_fns.iter().any(|s| s.contains("derivePrimShow")),
+        "encoding is generated, a number as its text: {json_fns:?}"
     );
     // The record becomes an object of one member, keyed by the field name.
     assert!(json_fns.iter().any(|s| s.contains("\"x\"")), "{json_fns:?}");
