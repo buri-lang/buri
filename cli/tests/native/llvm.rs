@@ -6620,3 +6620,42 @@ fn a_wide_variants_derived_functions_read_each_field_where_they_use_it() {
          fields and {large} at 200"
     );
 }
+
+/// **An abort leaves an early return free to skip the register saves.**
+/// A block that calls the runtime's abort and ends in `unreachable` is an exit
+/// of its own to code generation, and shrink-wrapping needs one block every
+/// path from the saves reaches, so the leaf of a recursion like `total` paid
+/// the saves and restores of the whole function. After `default<O2>` the
+/// abort branches to the function's `ret` instead, and the leaf, which reaches
+/// no check, returns on its own.
+#[test]
+fn an_abort_joins_the_return_and_a_path_without_checks_returns_on_its_own() {
+    skip_unless_executable!();
+    let ir = optimized_ir(&program(
+        r#"
+fn total(n: Int, a: Int): Int { if (n == 0) { 0 } else { total(n - 1, a) + a } }
+
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let zero = "".length();
+  let _ = io.println(ctx, "${total(3 + zero, 5)}").ignore();
+  .Ok(())
+}
+"#,
+    ));
+    let total = function_body(&ir, "@\"main_buri$total\"(i64 %");
+    assert!(
+        total.contains("@buri_rt_abort_overflow()"),
+        "`total`'s sum can overflow, so it calls the abort:\n{total}"
+    );
+    assert!(
+        !total.contains("unreachable"),
+        "the abort branches to the return rather than ending in `unreachable`:\n{total}"
+    );
+    assert!(
+        total.matches("ret i64").count() >= 2,
+        "the leaf returns on its own, apart from the return the abort joins:\n{total}"
+    );
+}
