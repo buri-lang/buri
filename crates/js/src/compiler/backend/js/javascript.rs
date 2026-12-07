@@ -15,6 +15,7 @@
               through a bounds check"
 )]
 
+use crate::compiler::semantics::types::Prim;
 use crate::diagnostics::Invariant as _;
 use crate::hash::{Map as HashMap, Set as HashSet};
 
@@ -803,7 +804,65 @@ fn simplified(e: Expr) -> Expr {
         Expr::Binary { op, lhs, rhs } => simplify_bin(op, lhs, rhs),
         Expr::Cond { test, cons, alt } => simplify_cond(test, cons, alt),
         Expr::Await(x) => Expr::awaited(*x),
+        Expr::Call { callee, args } => Expr::checked(callee, args),
         other => other,
+    }
+}
+
+/// The runtime's range checks: `$ovI64(v)` answers `v`, or aborts with
+/// `integer overflow` when `v` is outside an `I64`.
+const RANGE_CHECKS: [(&str, Prim); 10] = [
+    ("$ovI8", Prim::I8),
+    ("$ovI16", Prim::I16),
+    ("$ovI32", Prim::I32),
+    ("$ovI64", Prim::I64),
+    ("$ovI128", Prim::I128),
+    ("$ovU8", Prim::U8),
+    ("$ovU16", Prim::U16),
+    ("$ovU32", Prim::U32),
+    ("$ovU64", Prim::U64),
+    ("$ovU128", Prim::U128),
+];
+
+impl Expr {
+    /// `v` checked to be inside the integer `p`, or `v` itself when it is a
+    /// literal that is.
+    pub fn in_range(v: Expr, p: Prim) -> Expr {
+        let name = RANGE_CHECKS
+            .iter()
+            .find(|c| c.1 == p)
+            .map_or("$ovU128", |c| c.0);
+        Expr::checked(Box::new(Expr::ident(name)), vec![v])
+    }
+
+    /// A call, or its one argument when the call is a range check that
+    /// argument is a literal inside of.
+    fn checked(callee: Box<Expr>, args: Vec<Expr>) -> Expr {
+        let fits = match (&*callee, args.as_slice()) {
+            (Expr::Ident(name), [arg]) if name.starts_with("$ov") => {
+                let range = RANGE_CHECKS
+                    .iter()
+                    .find(|c| c.0 == name)
+                    .and_then(|c| c.1.int_range());
+                let value = match arg {
+                    Expr::Num(n) if n.fract() == 0.0 => Some(*n as i128),
+                    Expr::BigInt(d) => d.parse::<i128>().ok(),
+                    _ => None,
+                };
+                range.zip(value).is_some_and(|((lo, hi), x)| {
+                    x >= lo && u128::try_from(x).map_or(true, |u| u <= hi)
+                })
+            }
+            _ => false,
+        };
+        match <[Expr; 1]>::try_from(args) {
+            Ok([v]) if fits => v,
+            Ok(one) => Expr::Call {
+                callee,
+                args: Vec::from(one),
+            },
+            Err(args) => Expr::Call { callee, args },
+        }
     }
 }
 

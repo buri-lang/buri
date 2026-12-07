@@ -44,7 +44,7 @@ function __cmd_x_main_buri$main(){
 function __cmd_x_main_buri$readTuple$rvjhys(ctx_0,depth_1){
   while(true){
     if(depth_1>0n){
-      depth_1=depth_1-1n;
+      depth_1=$ovI64(depth_1-1n);
       continue;
     }else{
       const self_4=$host_HostStdout_println(ctx_0[1],'read a tuple');
@@ -63,7 +63,7 @@ function __cmd_x_main_buri$readTuple$rvjhys(ctx_0,depth_1){
 function __cmd_x_main_buri$readPair$rvjhys(ctx_0,depth_1){
   while(true){
     if(depth_1>0n){
-      depth_1=depth_1-1n;
+      depth_1=$ovI64(depth_1-1n);
       continue;
     }else{
       const self_4=$host_HostStdout_println(ctx_0[1],'read a pair');
