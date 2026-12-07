@@ -585,7 +585,7 @@ let TWO32: Int = 4294967296;
 /// zigzag instead — `toVarint(ctx, zigzag(x))` — and -1 costs two bytes rather
 /// than ten, which is the whole reason `sint64` exists.
 export fn toVarint<C: Allocator>(ctx: C, value: Int): [U8] {
-    varintBytes(ctx, bits.shiftRight(value, 32), value & (TWO32 - 1))
+    varintBytes(ctx, bits.shiftRight(value, 32), value & TWO32 - 1)
 }
 
 /// Seven bits at a time off the low end of a 64-bit value held as two halves.
