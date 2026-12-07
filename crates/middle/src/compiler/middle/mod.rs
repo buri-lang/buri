@@ -73,6 +73,7 @@ pub mod known_calls;
 pub mod layout;
 pub mod lower;
 pub mod monomorphize;
+pub mod narrow;
 pub mod pairs;
 pub mod rc;
 pub mod slices;
