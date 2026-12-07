@@ -3457,8 +3457,9 @@ impl<'a, 'b> Infer<'a, 'b> {
         let sig = self.c.tables.trait_(tid).methods.get(index).clone();
         let ret = substitute(&sig.ret, &[], Some(&ty));
         if tid == TraitId::DIVIDE || tid == TraitId::REMAINDER {
+            // An integer literal divisor type-checks only at an integer type.
             if let Some(r) = rhs.as_ref().filter(|r| is_zero(r)) {
-                self.zero_divisors.push((ty, r.span));
+                self.report_zero_divisor(r.span);
             }
         }
         let mut args = vec![lhs];

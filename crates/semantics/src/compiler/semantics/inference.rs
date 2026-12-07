@@ -564,9 +564,6 @@ pub struct Infer<'a, 'b> {
     /// Calls to a bodyless declaration — an intrinsic the runtime supplies —
     /// with the type arguments the call site instantiated it at.
     pub(crate) erased_calls: Vec<(FnId, Vec<Ty>, Span)>,
-    /// A literal zero divided into a value whose type was not yet settled,
-    /// with that type: `7 / 0` aborts only if it settles on an integer.
-    pub(crate) zero_divisors: Vec<(Ty, Span)>,
     pub(crate) role: Role,
     /// Whether the body being checked supplies a method of an *effect*.
     ///
@@ -702,7 +699,6 @@ impl<'a, 'b> Infer<'a, 'b> {
             bounds_used: Default::default(),
             hole_checks: Vec::new(),
             erased_calls: Vec::new(),
-            zero_divisors: Vec::new(),
             role,
             in_effect_impl: false,
             in_main: false,
@@ -765,7 +761,6 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.check_literal_ranges();
         self.check_template_holes();
         self.check_erased_calls();
-        self.check_zero_divisors();
         // After the checks above, never before: they read an unbound variable
         // as "not yet known" and would report a type the body never wrote.
         self.subst.default_unconstrained();
@@ -1886,16 +1881,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                 );
             }
             _ => {}
-        }
-    }
-
-    /// Runs once every literal has settled.
-    fn check_zero_divisors(&mut self) {
-        for (ty, span) in std::mem::take(&mut self.zero_divisors) {
-            let ty = self.subst.resolve(&ty);
-            if self.c.tables.as_prim(&ty).is_some_and(|p| p.is_integer()) {
-                self.report_zero_divisor(span);
-            }
         }
     }
 }
