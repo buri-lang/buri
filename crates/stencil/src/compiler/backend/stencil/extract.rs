@@ -299,6 +299,7 @@ fn finish_arm64(raws: Vec<RawFn>) -> Result<Vec<Stencil>, String> {
         // before a tail call. They are caller-saved, unused by the
         // continuation's prototype, and provably dead; dropping the trailing
         // run is worth ~10% of a small stencil's instruction count.
+        hoist_trap(&mut code, &mut sites);
         let mut trimmed = strip_dead_movs(&mut code, &mut sites);
         while trimmed {
             trimmed = strip_dead_movs(&mut code, &mut sites);
@@ -566,7 +567,7 @@ fn to_unsigned_offset(w: u32, imm12: u32) -> u32 {
 ///
 /// Relocation sites are never re-displaced: their fields are the JIT's to fill.
 /// With `onto_next`, a branch into a deleted word lands on the next word kept,
-/// which is right only where every deleted word does nothing.
+/// which is right only where no word kept reads what a deleted word wrote.
 fn remove(
     s: &Stencil,
     dead: &[bool],
@@ -892,7 +893,123 @@ pub fn fold_addressing(s: &Stencil) -> Option<Stencil> {
         hole.pairs = pairs;
         hole.lo12 = lo12;
     }
-    remove(&s2, &dead, &mut code, format!("{}+fold", s.name), false)
+    // The deleted words are pairs only the folded instruction read, so a
+    // branch to one lands on the next word kept: the overflow check's
+    // `b.vc` over its trap (`hoist_trap`) lands on a pair.
+    remove(&s2, &dead, &mut code, format!("{}+fold", s.name), true)
+}
+
+/// `brk #0x4f56`, the overflow trap (`OVERFLOW()` in `sources.rs`).
+const OVERFLOW_TRAP: u32 = 0xd420_0000 | (0x4f56 << 5);
+
+/// Moves an overflow trap clang put after the continuation branch to just
+/// after the one conditional branch that reaches it, with that branch's
+/// condition inverted to jump over the trap. Answers whether it moved one.
+///
+/// Clang lays a checked operation out as `adds; b.vs L; b _JIT_CONT; L: brk`,
+/// where the continuation branch is not the last word, so the JIT can't drop
+/// it when the next stencil follows, and the dead clear before it stays. As
+/// `adds; b.vc 1f; brk; 1: b _JIT_CONT` the branch is last again: the check
+/// costs the `b.vc` alone.
+fn hoist_trap(code: &mut [u8], sites: &mut [RawSite]) -> bool {
+    let Some(mut w) = words_of(code) else {
+        return false;
+    };
+    let n = w.len();
+    if n < 3 || w.last() != Some(&OVERFLOW_TRAP) {
+        return false;
+    }
+    let last = n - 1;
+    let reloc = |i: usize| sites.iter().any(|s| s.off as usize / 4 == i);
+    if reloc(last) {
+        return false;
+    }
+    // The PC-relative fields this rewrite re-displaces: (shift, bits).
+    let field = |x: u32| {
+        if x & 0x7c00_0000 == 0x1400_0000 {
+            Some((0u32, 26u32))
+        } else if x & 0xff00_0010 == 0x5400_0000 || x & 0x7e00_0000 == 0x3400_0000 {
+            Some((5, 19))
+        } else if x & 0x7e00_0000 == 0x3600_0000 {
+            Some((5, 14))
+        } else {
+            None
+        }
+    };
+    let target = |i: usize, x: u32| {
+        let (shift, bits) = field(x)?;
+        let raw = i64::from(x >> shift) & ((1i64 << bits) - 1);
+        let d = if raw & (1 << (bits - 1)) != 0 {
+            raw - (1 << bits)
+        } else {
+            raw
+        };
+        usize::try_from(i as i64 + d).ok()
+    };
+    let mut to_trap = None;
+    for (i, &x) in w.iter().enumerate() {
+        if reloc(i) {
+            continue;
+        }
+        // `adr` or a literal load: PC-relative in a way this does not handle.
+        if x & 0x1f00_0000 == 0x1000_0000 || x & 0x3b00_0000 == 0x1800_0000 {
+            return false;
+        }
+        if target(i, x) == Some(last) {
+            if to_trap.is_some() || x & 0x7c00_0000 == 0x1400_0000 {
+                return false;
+            }
+            to_trap = Some(i);
+        }
+    }
+    let Some(at) = to_trap else {
+        return false;
+    };
+    // Old word `i` moves to `pos(i)`; the trap goes to `at + 1`.
+    let pos = |i: usize| {
+        if i <= at {
+            i
+        } else if i == last {
+            at + 1
+        } else {
+            i + 1
+        }
+    };
+    let mut out = vec![0u32; n];
+    for (i, &x) in w.iter().enumerate() {
+        let x = match (reloc(i), field(x), target(i, x)) {
+            (false, Some((shift, bits)), Some(t)) => {
+                // The branch to the trap now jumps over it, to the word after.
+                let (x, to) = if i == at {
+                    let inverted = if x & 0xff00_0010 == 0x5400_0000 {
+                        x ^ 1
+                    } else {
+                        x ^ (1 << 24)
+                    };
+                    (inverted, at + 2)
+                } else {
+                    (x, pos(t))
+                };
+                let mask = (1u32 << bits) - 1;
+                let d = (to as i64 - pos(i) as i64) as u32 & mask;
+                (x & !(mask << shift)) | (d << shift)
+            }
+            _ => x,
+        };
+        if let Some(slot) = out.get_mut(pos(i)) {
+            *slot = x;
+        }
+    }
+    for s in sites.iter_mut() {
+        s.off = pos(s.off as usize / 4) as u32 * 4 + s.off % 4;
+    }
+    w = out;
+    for (i, x) in w.iter().enumerate() {
+        if let Some(b) = code.get_mut(i * 4..i * 4 + 4) {
+            b.copy_from_slice(&x.to_le_bytes());
+        }
+    }
+    true
 }
 
 /// Removes one trailing `movz Xn, #0` (n >= 8) sitting immediately before the
@@ -1416,7 +1533,10 @@ pub fn fold_imm(s: &Stencil) -> Option<Stencil> {
     for h in s2.holes.iter_mut() {
         h.pairs.retain(|p| p.0 != u32::MAX);
     }
-    remove(&s2, &dead, &mut code, format!("{}+ifold", s.name), false)
+    // The deleted words are pairs only the folded instruction read, so a
+    // branch to one lands on the next word kept: the overflow check's
+    // `b.vc` over its trap (`hoist_trap`) lands on a pair.
+    remove(&s2, &dead, &mut code, format!("{}+ifold", s.name), true)
 }
 
 /// Answers the twin of a stencil whose immediate pairs are one `movz` each:
