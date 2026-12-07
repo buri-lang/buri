@@ -1212,8 +1212,12 @@ impl<'a, 'b> Infer<'a, 'b> {
     ) -> typed::Expr {
         // The declaration is read, not owned: copying `FnInfo` here copied the
         // name, every parameter's name, and every parameter's type tree, once
-        // per call site in the program.
-        self.refuse_platform_declaration(f, span);
+        // per call site in the program. Only a bodyless declaration can be a
+        // platform's or `lazy.load`, so the flag is read once for both.
+        let intrinsic = self.c.tables.fn_info(f).intrinsic;
+        if intrinsic {
+            self.refuse_platform_declaration(f, span);
+        }
         let targs = self.instantiate_fn(f, explicit, span);
         // A bodyless declaration is the runtime's, and its key carries no type
         // arguments: what is written here is the only record of what the value
@@ -1301,7 +1305,9 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
         params.clear();
         self.ty_lists.push(params);
-        self.check_lazy_load(f, &hir_args, args, span);
+        if intrinsic {
+            self.check_lazy_load(f, &hir_args, args, span);
+        }
         if let [_, second @ typed::Expr {
             kind: typed::ExprKind::Int(..),
             ..
