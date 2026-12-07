@@ -1093,13 +1093,13 @@ test "the state crosses as every shape JSON has" {
         ("nothing", .Null),
         ("yes", .Bool(true)),
         ("no", .Bool(false)),
-        ("whole", .Num(7.0)),
-        ("fraction", .Num(0.5)),
-        ("negative", .Num(-2.0)),
+        ("whole", .Num("7")),
+        ("fraction", .Num("0.5")),
+        ("negative", .Num("-2")),
         ("text", .Str("héllo ✓ 𝄞")),
         ("no fields", .Object([])),
         ("no items", .Array([])),
-        ("items", .Array([.Num(1.0), .Str("two"), .Object([("deep", .Bool(true))])])),
+        ("items", .Array([.Num("1"), .Str("two"), .Object([("deep", .Bool(true))])])),
     ]);
     let document = web.shell(ctx, "/", named("Titles"), "", shapes);
     assert.equal(

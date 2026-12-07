@@ -103,7 +103,7 @@ test "an open enum keeps a number it does not name" {
     ]);
     assert.contains(out, "    Unrecognized(Int),");
     assert.contains(out, "        .Unrecognized(n) => n,");
-    assert.contains(out, "        .Unrecognized(n) => proto.jsonInt32(n),");
+    assert.contains(out, "        .Unrecognized(n) => proto.jsonInt32(ctx, n),");
 }
 
 test "a schema that already names Unrecognized keeps its meaning" {

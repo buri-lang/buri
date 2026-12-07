@@ -21,7 +21,7 @@ struct Point {
 
 impl ToJson for Point {
     fn toJson<C: Allocator>(self, ctx: C): Json {
-        Json.Num(0.0)
+        Json.Num("0")
     }
 }
 ```

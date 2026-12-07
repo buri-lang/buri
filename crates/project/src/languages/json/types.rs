@@ -1107,7 +1107,7 @@ fn helper_text(helper: &str) -> &'static str {
         "readF64" => concat!(
             "fn readF64(value: Json): Result<F64, Str> {\n",
             "    match (value) {\n",
-            "        .Num(x) => .Ok(x),\n",
+            "        .Num(text) => text.toFloat().okOr(\"expected a number\"),\n",
             "        .Str(s) => {\n",
             "            match (s) {\n",
             "                \"Infinity\" => .Ok(1.0 / 0.0),\n",
@@ -1299,7 +1299,10 @@ fn json_literal(node: &Node, indent: usize) -> String {
     match &node.value {
         Value::Null => "Json.Null".to_string(),
         Value::Bool(b) => format!("Json.Bool({b})"),
-        Value::Number(n) => format!("Json.Num({})", float(n)),
+        Value::Number(Number::Infinity(false)) => "Json.Str(\"Infinity\")".to_string(),
+        Value::Number(Number::Infinity(true)) => "Json.Str(\"-Infinity\")".to_string(),
+        Value::Number(Number::NaN) => "Json.Str(\"NaN\")".to_string(),
+        Value::Number(n) => format!("Json.Num(\"{}\")", integer(n)),
         Value::Str(s) => format!("Json.Str({})", quote(s)),
         Value::Array(items, _) => {
             format!(

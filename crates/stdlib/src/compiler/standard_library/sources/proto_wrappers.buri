@@ -100,8 +100,7 @@ export fn encodeDoubleValueJson<C: Allocator>(
     ctx: C,
     value: DoubleValue,
 ): Result<Json, ProtoError> {
-    let _ = ctx;
-    .Ok(proto.jsonFloat(value.value))
+    .Ok(proto.jsonFloat(ctx, value.value))
 }
 
 /// Reads a proto3 JSON document.
@@ -209,8 +208,7 @@ export fn encodeFloatValueJson<C: Allocator>(
     ctx: C,
     value: FloatValue,
 ): Result<Json, ProtoError> {
-    let _ = ctx;
-    .Ok(proto.jsonFloat(value.value))
+    .Ok(proto.jsonFloat(ctx, value.value))
 }
 
 /// Reads a proto3 JSON document.
@@ -537,8 +535,7 @@ export fn encodeInt32ValueJson<C: Allocator>(
     ctx: C,
     value: Int32Value,
 ): Result<Json, ProtoError> {
-    let _ = ctx;
-    .Ok(proto.jsonInt32(value.value))
+    .Ok(proto.jsonInt32(ctx, value.value))
 }
 
 /// Reads a proto3 JSON document.
@@ -649,8 +646,7 @@ export fn encodeUInt32ValueJson<C: Allocator>(
     ctx: C,
     value: UInt32Value,
 ): Result<Json, ProtoError> {
-    let _ = ctx;
-    .Ok(proto.jsonInt32(value.value))
+    .Ok(proto.jsonInt32(ctx, value.value))
 }
 
 /// Reads a proto3 JSON document.

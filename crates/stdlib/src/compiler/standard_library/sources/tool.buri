@@ -338,7 +338,7 @@ fn docsJson<C: Allocator>(ctx: C, all: [Doc]): Json {
 }
 
 fn moduleJson<C: Allocator>(ctx: C, name: Str, printed: ast.Printed): Json {
-    let anchors = printed.anchors.map(ctx, fn(a) => anchorJson(a));
+    let anchors = printed.anchors.mapCtx(ctx, fn(c, a) => anchorJson(c, a));
     Json.Object([
         ("name", Json.Str(name)),
         ("text", Json.Str(printed.text)),
@@ -346,20 +346,20 @@ fn moduleJson<C: Allocator>(ctx: C, name: Str, printed: ast.Printed): Json {
     ])
 }
 
-fn anchorJson(a: ast.Anchor): Json {
+fn anchorJson<C: Allocator>(ctx: C, a: ast.Anchor): Json {
     Json.Object([
-        ("start", offset(a.start)),
-        ("end", offset(a.end)),
+        ("start", offset(ctx, a.start)),
+        ("end", offset(ctx, a.end)),
         ("file", Json.Str(a.origin.file)),
-        ("span", spanJson(a.origin.span)),
+        ("span", spanJson(ctx, a.origin.span)),
     ])
 }
 
 fn diagnosticsJson<C: Allocator>(ctx: C, diagnostics: [Diagnostic]): Json {
-    Json.Array(diagnostics.map(ctx, fn(d) => diagnosticJson(d)))
+    Json.Array(diagnostics.mapCtx(ctx, fn(c, d) => diagnosticJson(c, d)))
 }
 
-fn diagnosticJson(d: Diagnostic): Json {
+fn diagnosticJson<C: Allocator>(ctx: C, d: Diagnostic): Json {
     Json.Object([
         ("code", Json.Str(d.code)),
         ("message", Json.Str(d.message)),
@@ -371,7 +371,7 @@ fn diagnosticJson(d: Diagnostic): Json {
                 .Some(o) => {
                     Json.Object([
                         ("file", Json.Str(o.file)),
-                        ("span", spanJson(o.span)),
+                        ("span", spanJson(ctx, o.span)),
                     ])
                 },
                 .None => Json.Null,
@@ -380,8 +380,8 @@ fn diagnosticJson(d: Diagnostic): Json {
     ])
 }
 
-fn spanJson(span: ast.Span): Json {
-    Json.Object([("start", offset(span.start)), ("end", offset(span.end))])
+fn spanJson<C: Allocator>(ctx: C, span: ast.Span): Json {
+    Json.Object([("start", offset(ctx, span.start)), ("end", offset(ctx, span.end))])
 }
 
 fn textOrNull(text: Option<Str>): Json {
@@ -391,6 +391,6 @@ fn textOrNull(text: Option<Str>): Json {
     }
 }
 
-fn offset(n: Int): Json {
-    Json.Num(n.toF64())
+fn offset<C: Allocator>(ctx: C, n: Int): Json {
+    Json.Num(str.fromInt(ctx, n))
 }

@@ -583,7 +583,8 @@ pub fn handoff(row: Handoff) -> &'static Entry {
 ///    two lengths go **unmasked** (`stencil/rtcall.rs`'s `str_concat`), because
 ///    VALUE-MODEL.md §3.1's ASCII flag is an input to a concatenation rather
 ///    than a tag, and the flattening this table drives masks every length.
-///  * **`json.*`, and every `list.*` entry taking a closure.**
+///  * **`json.decode`, `json.encode`, and every `list.*` entry taking a
+///    closure.**
 ///    `cli/runtime/list.rs`'s header states why they are not in the archive: a
 ///    Buri closure's `code` is a thunk at the *flattened* signature of its own
 ///    element type, so calling one from C would mean synthesizing a parameter
@@ -610,6 +611,8 @@ pub const ENTRIES: &[Entry] = &[
     e("str.hash", &[Str], Ret::Scalar(U64)),
     e("str.toInt", &[Str], Ret::Sum),
     e("str.toFloat", &[Str], Ret::Sum),
+    e("json.wholeI64", &[Str], Ret::Sum),
+    e("json.wholeU64", &[Str], Ret::Sum),
     e("str.utf8Length", &[Str], Ret::Scalar(U64)),
     // -- core/str, `Allocator`-bounded ------------------------------------------
     e("str.split", &[Str, Dropped, Str], Ret::Out),

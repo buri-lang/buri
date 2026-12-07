@@ -25,7 +25,7 @@ test "each of protobuf's own schemas gets the JSON codecs of its kind" {
         all,
         "export fn encodeDurationJson<C: Allocator>(ctx: C, value: Duration): Result<Json, ProtoError> {",
     );
-    assert.contains(all, "export fn encodeNullValueJson(value: NullValue): Json {");
+    assert.contains(all, "export fn encodeNullValueJson<C: Allocator>(ctx: C, value: NullValue): Json {");
     assert.contains(
         all,
         "export fn encodeBytesValueJson<C: Allocator>(ctx: C, value: BytesValue): Result<Json, ProtoError> {",

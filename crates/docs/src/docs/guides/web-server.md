@@ -137,7 +137,7 @@ fn route<C: Allocator + Tasks>(
         "/health" => {
             let body = Json.Object([
                 ("status", .Str("ok")),
-                ("served", .Num(seen.toF64())),
+                ("served", .Num(str.fromInt(ctx, seen))),
             ]);
             http.json(ctx, json.stringify(ctx, body))
         },

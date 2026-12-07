@@ -157,6 +157,6 @@ test "a derived decoder reads what the derived encoder wrote" {
         back.show(ctx),
         ".Ok(Item { name: \"a\", tags: [\"x\", \"y\"], size: .Some(3) })",
     );
-    let bad: Result<Item, DecodeError> = json.decode(ctx, Json.Num(1.0));
+    let bad: Result<Item, DecodeError> = json.decode(ctx, Json.Num("1"));
     assert.equal(bad.isOk(), false);
 }

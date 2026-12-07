@@ -811,8 +811,8 @@ fn element<C: Allocator>(
 fn enumLiteral<C: Allocator>(ctx: C, name: Str, x: schema.Enum, v: Json): ast.Expr {
     match (v) {
         .Str(written) => dot(id(name), proto.escape(ctx, written)),
-        .Num(n) => {
-            let number = n.wrapToI64();
+        .Num(text) => {
+            let number = text.toFloat().withDefault(0.0).wrapToI64();
             match (x.values.find(fn(value) => value.number == number)) {
                 .Some(value) => dot(id(name), proto.escape(ctx, value.name)),
                 .None => {
@@ -832,7 +832,7 @@ fn floatLiteral(v: Json): ast.Expr {
         ex(.Binary(.Div, [ex(.Float(top))], [ex(.Float(0.0))]))
     };
     match (v) {
-        .Num(x) => ex(.Float(x)),
+        .Num(text) => ex(.Float(text.toFloat().withDefault(0.0))),
         .Str(text) => {
             if (text == "Infinity") {
                 divided(1.0)

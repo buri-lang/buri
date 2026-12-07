@@ -261,7 +261,6 @@ test "a quoted double is a JSON number and nothing else" {
     assert.isFalse(notANumber() == proto.asFloat(Json.Str("1"), "$"));
 }
 
-test "a NaN a document already holds is read as one" {
-    let x = assert.ok(proto.asFloat(Json.Num(0.0 / 0.0), "$"));
-    assert.isTrue(math.isNan(x));
+test "a number keeps the text the document wrote" {
+    assert.equal(proto.asFloat(Json.Num("2.5e3"), "$"), .Ok(2500.0));
 }
