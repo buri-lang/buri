@@ -242,15 +242,16 @@ export fn readVarint(
             if (first < 128) {
                 .Ok((first, at + 1))
             } else {
-                varintFrom(b, at, at + 1, end, base, 7, first - 128)
+                varintFrom(b, at, at + 1, end, base, 7, 128, first - 128)
             }
         },
         _ => .Err(.Truncated(at - base)),
     }
 }
 
-/// The groups past the first, each shifted into place. The tenth byte's shift
-/// is 63, which keeps its lowest bit as the sign and drops the rest.
+/// The groups past the first, each multiplied into place by `place`, which is
+/// 2^`shift`. The tenth byte's place is 2^63, which keeps its lowest bit as the
+/// sign and drops the rest.
 fn varintFrom(
     b: [U8],
     start: Int,
@@ -258,13 +259,14 @@ fn varintFrom(
     end: Int,
     base: Int,
     shift: Int,
+    place: Int,
     acc: Int,
 ): Result<(Int, Int), ProtoError> {
     match ((i < end && shift <= 63, b.get(i))) {
         (true, .Some(octet)) => {
             let x = octet.toI64();
             if (x < 128) {
-                .Ok((acc + bits.shiftLeft(x, shift), i + 1))
+                .Ok((acc + x.wrappingMultiply(place), i + 1))
             } else {
                 varintFrom(
                     b,
@@ -273,7 +275,8 @@ fn varintFrom(
                     end,
                     base,
                     shift + 7,
-                    acc + bits.shiftLeft(x - 128, shift),
+                    bits.shiftLeft(place, 7),
+                    acc + (x - 128).wrappingMultiply(place),
                 )
             }
         },
@@ -634,8 +637,14 @@ export fn jsonFloat<C: Allocator>(ctx: C, x: Float): Json {
     } else if (x < number.minValue<F64>()) {
         Json.Str("-Infinity")
     } else {
-        Json.Num(str.fromFloat(ctx, x))
+        Json.Num(numberText(ctx, x))
     }
+}
+
+/// A double as JSON writes it: a whole one without the `.0`.
+fn numberText<C: Allocator>(ctx: C, x: Float): Str {
+    let s = str.fromFloat(ctx, x);
+    if (s.endsWith(".0")) { s.slice(0, s.length() - 2) } else { s }
 }
 
 /// A `uint64` or `fixed64`, whose bits a negative `Int` holds when the value
@@ -714,14 +723,17 @@ export fn atMostOne<C: Allocator>(
 /// no surrounding space.
 export fn asInt(doc: Json, path: Str, lo: Int, hi: Int): Result<Int, ProtoError> {
     match (doc) {
-        .Num(text) => inRange(text.toFloat().withDefault(0.0), path, lo, hi),
-        .Str(s) => {
-            match (numericText(s)) {
-                .Some(x) => inRange(x, path, lo, hi),
-                .None => .Err(.BadJson { path: path, wanted: "an integer" }),
-            }
-        },
+        .Num(text) => integerFrom(text.toFloat(), path, lo, hi),
+        .Str(s) => integerFrom(numericText(s), path, lo, hi),
         _ => .Err(.BadJson { path: path, wanted: "an integer" }),
+    }
+}
+
+/// A number read from a document, or `.None` where its text is none.
+fn integerFrom(x: Option<Float>, path: Str, lo: Int, hi: Int): Result<Int, ProtoError> {
+    match (x) {
+        .Some(x) => inRange(x, path, lo, hi),
+        .None => .Err(.BadJson { path: path, wanted: "an integer" }),
     }
 }
 
@@ -794,13 +806,8 @@ export fn asUint64(doc: Json, path: Str): Result<Int, ProtoError> {
         },
         .None => {
             match (doc) {
-                .Num(text) => unsignedFloat(text.toFloat().withDefault(0.0), path),
-                .Str(s) => {
-                    match (numericText(s)) {
-                        .Some(x) => unsignedFloat(x, path),
-                        .None => .Err(.BadJson { path: path, wanted: "an integer" }),
-                    }
-                },
+                .Num(text) => unsignedFloat(text.toFloat(), path),
+                .Str(s) => unsignedFloat(numericText(s), path),
                 _ => .Err(.BadJson { path: path, wanted: "an integer" }),
             }
         },
@@ -809,11 +816,16 @@ export fn asUint64(doc: Json, path: Str): Result<Int, ProtoError> {
 
 /// A double from 2^63 to 2^64 is an integer, and less 2^64 it is the negative
 /// `Int` with the same bits — exactly, because the two are in one binade.
-fn unsignedFloat(x: Float, path: Str): Result<Int, ProtoError> {
-    if (x >= 9223372036854775808.0 && x < 18446744073709551616.0) {
-        inRange(x - 18446744073709551616.0, path, -9223372036854775807 - 1, -1)
-    } else {
-        inRange(x, path, 0, 9223372036854775807)
+fn unsignedFloat(x: Option<Float>, path: Str): Result<Int, ProtoError> {
+    match (x) {
+        .Some(x) => {
+            if (x >= 9223372036854775808.0 && x < 18446744073709551616.0) {
+                inRange(x - 18446744073709551616.0, path, -9223372036854775807 - 1, -1)
+            } else {
+                inRange(x, path, 0, 9223372036854775807)
+            }
+        },
+        .None => .Err(.BadJson { path: path, wanted: "an integer" }),
     }
 }
 
@@ -891,7 +903,7 @@ fn allNumeric(s: Str, i: Int): Bool {
 /// cannot hold is an error rather than an infinity.
 export fn asFloat(doc: Json, path: Str): Result<Float, ProtoError> {
     match (doc) {
-        .Num(text) => finite(text.toFloat().withDefault(0.0), path),
+        .Num(text) => finite(text.toFloat(), path),
         .Str(s) => {
             if (s == "NaN") {
                 .Ok(nan())
@@ -900,10 +912,7 @@ export fn asFloat(doc: Json, path: Str): Result<Float, ProtoError> {
             } else if (s == "-Infinity") {
                 .Ok(0.0 - infinity())
             } else {
-                match (numericText(s)) {
-                    .Some(x) => finite(x, path),
-                    .None => .Err(.BadJson { path: path, wanted: "a number" }),
-                }
+                finite(numericText(s), path)
             }
         },
         _ => .Err(.BadJson { path: path, wanted: "a number" }),
@@ -928,13 +937,16 @@ export fn asFloat32(doc: Json, path: Str): Result<Float, ProtoError> {
 
 /// A written-out number that overflowed to an infinity is a number the type
 /// cannot hold, and proto3 JSON says so rather than rounding to infinity.
-fn finite(x: Float, path: Str): Result<Float, ProtoError> {
-    if (math.isNan(x)) {
-        .Ok(x)
-    } else if (x > number.maxValue<F64>() || x < number.minValue<F64>()) {
-        .Err(.BadJson { path: path, wanted: "a number a double can hold" })
-    } else {
-        .Ok(x)
+fn finite(x: Option<Float>, path: Str): Result<Float, ProtoError> {
+    match (x) {
+        .Some(x) => {
+            if (x > number.maxValue<F64>() || x < number.minValue<F64>()) {
+                .Err(.BadJson { path: path, wanted: "a number a double can hold" })
+            } else {
+                .Ok(x)
+            }
+        },
+        .None => .Err(.BadJson { path: path, wanted: "a number" }),
     }
 }
 
@@ -1453,7 +1465,7 @@ export fn jsonNumber<C: Allocator>(ctx: C, x: Float): Result<Json, ProtoError> {
     if (math.isNan(x) || x > number.maxValue<F64>() || x < number.minValue<F64>()) {
         unwritable("a number JSON cannot hold")
     } else {
-        .Ok(Json.Num(str.fromFloat(ctx, x)))
+        .Ok(Json.Num(numberText(ctx, x)))
     }
 }
 

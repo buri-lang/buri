@@ -327,6 +327,14 @@ test "a Value writes whichever kind it holds, and nothing when it holds none" {
     assert.equal(structs.decodeValue(ctx, [50, 1, 128]), .Err(.Truncated(0)));
 }
 
+test "a Value read from a number keeps the number the text spells" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(structs.decodeValueJson(ctx, Json.Num("2.5e3")), .Ok(number(2500.0)));
+    assert.equal(structs.decodeValueJson(ctx, Json.Num("x")), .Ok(number(0.0)));
+}
+
 test "a Struct or a ListValue refuses what ends early inside what it holds" {
     let ctx = context {
         Allocator: alloc(),
