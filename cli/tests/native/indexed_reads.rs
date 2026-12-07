@@ -39,7 +39,9 @@ fn dot_answer(k: u64) -> String {
     let a = |i: u64| i % 97;
     let b = |i: u64| if i < 1000 { i * 7 % 89 } else { 1 };
     let dot: u64 = (0..1000).map(|i| a(i) * b(i + 1)).sum();
-    let total = (1..=k).rev().fold(0, |acc, k| (acc + dot + k) % 1_000_000_007);
+    let total = (1..=k)
+        .rev()
+        .fold(0, |acc, k| (acc + dot + k) % 1_000_000_007);
     format!("{total}\n")
 }
 

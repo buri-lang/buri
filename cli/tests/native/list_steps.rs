@@ -45,6 +45,8 @@ export fn main(host: NativeHost): Result<(), Str> {
     ints(ctx, xs.map(ctx, big)),
     ints(ctx, xs.map(ctx, bytes.zigzag)),
     ints(ctx, xs.map(ctx, fn(x) => if (x > 1) { x } else { 0 - x })),
+    ints(ctx, xs.map(ctx, fn(x) => if (x > 2) { x * 100 } else if (x > 1) { x * 10 } else { 0 - x })),
+    xs.fold(fn(acc, x) => if (x > 1) { acc + x } else { acc * 2 }, 1).show(ctx),
     ints(ctx, words.map(ctx, fn(w) => w.length())),
     words.map(ctx, fn(w) => [w, w]).mapCtx(ctx, fn(c, p) => p.join(c, "")).join(ctx, ","),
     words.mapCtx(ctx, fn(c, w) => w.concat(c, "!")).join(ctx, ","),
@@ -59,8 +61,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// **Each kind of list step answers as it did.** A step whose body is one
-/// short block is written out in its loop, and the rest stay calls, so each
+/// **Each kind of list step answers as it did.** A step whose body is a few
+/// short blocks is written out in its loop, and the rest stay calls, so each
 /// kind of step is here, once each: one that builds, reads, captures,
 /// branches, retains or joins texts, one passed by name, one of another
 /// module, and one too big to write out. Under the heap check, so a step
@@ -77,6 +79,8 @@ fn each_kind_of_list_step_answers_as_it_did() {
         "313,116,510",      // a body too big to write out
         "6,2,4",            // a function of another module
         "3,-1,2",           // a body that branches
+        "300,-1,20",        // a body that branches twice
+        "10",               // a fold that branches
         "3,3,1",            // texts read
         "abcabc,defdef,gg", // texts retained in a list, then joined
         "abc!,def!,g!",     // texts joined, with the context
@@ -165,6 +169,72 @@ fn a_map_through_a_small_lambda_costs_no_call_an_element() {
 
 /// See [`a_map_through_a_small_lambda_costs_no_call_an_element`].
 const MAP_BOUND_TENTHS: u64 = 251;
+
+/// `main` takes a count `n` and folds 64 numbers `n` times with a step that
+/// adds only the even ones, halved, and prints the last fold's total.
+const FOLDS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn rounds(xs: [Int], i: Int, n: Int, last: Int): Int {
+  if (i >= n) {
+    last
+  } else {
+    rounds(xs, i + 1, n, xs.fold(fn(acc, x) => if ((x + i) % 2 == 0) { acc + (x + i) / 2 } else { acc }, 0))
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let xs = list.range(ctx, 0, 64);
+  io.println(ctx, "${rounds(xs, 0, n, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`FOLDS`] prints after `n` rounds.
+fn fold_after(n: u64) -> String {
+    let total = match n.checked_sub(1) {
+        None => 0,
+        Some(i) => (0..64u64)
+            .map(|x| x + i)
+            .filter(|v| v % 2 == 0)
+            .map(|v| v / 2)
+            .sum(),
+    };
+    format!("{total}\n")
+}
+
+/// **A fold through a lambda that branches costs no call an element.** The
+/// lambda's body is a test and two arms, and it is written out in the loop
+/// like a body of one block. In instructions an element on macOS
+/// copy-and-patch: 38.8 before, 23.3 now. The bound is 31.0, halfway.
+#[test]
+fn a_fold_through_a_lambda_that_branches_costs_no_call_an_element() {
+    let (fewer, more) = ROUNDS;
+    let elements = (more - fewer) * 64;
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("list-steps-fold", FOLDS);
+        let n = steps_cost(backend, &binary, ROUNDS, fold_after);
+        // In tenths of an instruction an element.
+        let tenths = n.map(|n| n * 10 / elements);
+        eprintln!("{backend}: {tenths:?} tenths of an instruction an element");
+        if backend == "stencil" {
+            if let Some(tenths) = tenths {
+                assert!(
+                    tenths < FOLD_BOUND_TENTHS,
+                    "{backend}: {tenths} tenths of an instruction an element"
+                );
+            }
+        }
+    }
+}
+
+/// See [`a_fold_through_a_lambda_that_branches_costs_no_call_an_element`].
+const FOLD_BOUND_TENTHS: u64 = 310;
 
 /// **A step that makes a record besides the one it answers answers its
 /// own.** `buri test` on every backend: the record the step answers is stored

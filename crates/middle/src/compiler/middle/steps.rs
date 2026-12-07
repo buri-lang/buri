@@ -5,8 +5,9 @@
 //! and moves each argument and the answer through the calling convention, and
 //! on the copy-and-patch backend a loop that calls anything keeps its
 //! variables in frame slots rather than registers. So once both functions are
-//! lowered, a step whose body is one block of a few instructions is copied
-//! into the loop in place of the call.
+//! lowered, a step of a few instructions in at most [`BLOCKS`] blocks is
+//! copied into the loop in place of the call. A step of more blocks, a filter
+//! or a `match`, splits the loop's block at the call.
 //!
 //! The copy does what the call did: the counts are instructions in the step's
 //! body, so it retains and releases the same values, however each parameter
@@ -14,7 +15,7 @@
 //! a unit's fingerprint covers its own members' bodies and no other unit's.
 
 use crate::compiler::middle::ir::{
-    Block, BlockId, Code, Func, Inst, PerValue, Term, Type, ValueId,
+    Block, BlockId, Code, Func, Inst, PerValue, Target, Term, Type, ValueId,
 };
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::FuncIdx;
@@ -64,18 +65,25 @@ pub fn inline(funcs: &mut Dense<FuncIdx, Func>, sites: &Dense<FuncIdx, Vec<Value
 /// A step's body, copied out of its function, with what the call it replaces
 /// passed and answered.
 struct Body {
-    insts: Vec<Inst>,
+    /// The step's blocks, its entry first. A body of one block answers the
+    /// value its `Return` names; a body of more ends each way out in a
+    /// `Return`, which becomes a jump to the rest of the caller's block.
+    blocks: Vec<Block>,
     /// The type of each of the step's values.
     types: PerValue<Type>,
     /// What each of the step's values is called in the loop, where that is
-    /// known already: each parameter the argument the call passed, and the
-    /// answer the call's own.
+    /// known already: each parameter the argument the call passed, and, for a
+    /// body of one block, the answer the call's own.
     names: PerValue<Option<ValueId>>,
 }
 
+/// The most blocks a step may have to be copied: an `if` and its join, or a
+/// `match` of a few arms. Its instructions still count against [`SMALL`].
+const BLOCKS: usize = 4;
+
 /// `g`'s body, if `f` may write it out in place of a call to it that passes
-/// `args` and answers `dest`: one block of at most [`SMALL`] instructions,
-/// answering a value one of them defines.
+/// `args` and answers `dest`: at most [`BLOCKS`] blocks and [`SMALL`]
+/// instructions, each jump forward, so the copy is no loop of its own.
 fn small(f: &Func, g: &Func, dest: ValueId, args: &[ValueId]) -> Option<Body> {
     if f.unit != g.unit {
         return None;
@@ -83,24 +91,35 @@ fn small(f: &Func, g: &Func, dest: ValueId, args: &[ValueId]) -> Option<Body> {
     let code = g
         .code()
         .or_ice("`lower` calls a step directly only where it has a body");
-    let [Block {
-        params,
-        insts,
-        term: Term::Return(answer),
-    }] = code.blocks()
-    else {
-        return None;
-    };
-    if insts.len() > SMALL || params.contains(answer) {
+    let blocks = code.blocks();
+    let insts: usize = blocks.iter().map(|b| b.insts.len()).sum();
+    if blocks.len() > BLOCKS || insts > SMALL {
         return None;
     }
+    let forward = code
+        .iter()
+        .all(|(b, block)| block.term.targets().all(|t| t.block > b));
+    if !forward {
+        return None;
+    }
+    let [entry, ..] = blocks else { return None };
     let mut names = code.per_value(None);
-    for (p, a) in params.iter().zip(args) {
+    for (p, a) in entry.params.iter().zip(args) {
         *names.get_mut(*p) = Some(*a);
     }
-    *names.get_mut(*answer) = Some(dest);
+    if let [Block {
+        params,
+        term: Term::Return(answer),
+        ..
+    }] = blocks
+    {
+        if params.contains(answer) {
+            return None;
+        }
+        *names.get_mut(*answer) = Some(dest);
+    }
     Some(Body {
-        insts: insts.clone(),
+        blocks: blocks.to_vec(),
         types: code.per_value_from(&mut PerValue::default(), |v| code.ty_of(v)),
         names,
     })
@@ -109,24 +128,91 @@ fn small(f: &Func, g: &Func, dest: ValueId, args: &[ValueId]) -> Option<Body> {
 /// Replaces the call at instruction `i` of block `b` with `body`. The value
 /// the body answers takes the call's answer's name, so nothing that read it
 /// changes.
+///
+/// A body of more than one block splits `b` at the call: `b` keeps what came
+/// before and runs the step's entry, the step's other blocks follow it, and a
+/// block taking the answer as its parameter runs the rest of `b`. They go in
+/// right after `b`, so every block keeps its place in the order the backends
+/// read loops by, where a jump to an earlier block is a way back.
 fn splice(code: &mut Code, b: BlockId, i: usize, body: Body) {
     let Body {
-        mut insts,
+        mut blocks,
         types,
         mut names,
     } = body;
-    for inst in &mut insts {
-        // Every operand is a parameter or an earlier instruction's result,
-        // both named by now.
-        inst.operands_mut(|v| *v = names.get(*v).unwrap_or(*v));
-        if let Some(r) = inst.results_mut() {
-            let v = match *names.get(*r) {
-                Some(v) => v,
-                None => code.value(*types.get(*r)),
-            };
-            *names.get_mut(*r) = Some(v);
-            *r = v;
+    let name = |code: &mut Code, names: &mut PerValue<Option<ValueId>>, v: &mut ValueId| {
+        let to = match *names.get(*v) {
+            Some(to) => to,
+            None => code.value(*types.get(*v)),
+        };
+        *names.get_mut(*v) = Some(to);
+        *v = to;
+    };
+    // Every value is a parameter or an instruction's result, and each is
+    // named before it is read: parameters first, then the blocks in order,
+    // which is an order every definition comes before its reads in, since
+    // every jump goes forward.
+    for block in blocks.iter_mut().skip(1) {
+        for p in &mut block.params {
+            name(code, &mut names, p);
         }
     }
-    code.get_mut(b).insts.splice(i..=i, insts);
+    for block in &mut blocks {
+        for inst in &mut block.insts {
+            inst.operands_mut(|v| *v = names.get(*v).unwrap_or(*v));
+            if let Some(r) = inst.results_mut() {
+                name(code, &mut names, r);
+            }
+        }
+        let rename = |v: &mut ValueId| *v = names.get(*v).unwrap_or(*v);
+        match &mut block.term {
+            Term::Branch { cond: v, .. } | Term::Switch { on: v, .. } | Term::Return(v) => {
+                rename(v)
+            }
+            Term::Jump(_) | Term::Unreachable => {}
+        }
+        block
+            .term
+            .targets_mut()
+            .flat_map(|t| t.args.iter_mut())
+            .for_each(rename);
+    }
+    if let [only] = blocks.as_mut_slice() {
+        let insts = std::mem::take(&mut only.insts);
+        code.get_mut(b).insts.splice(i..=i, insts);
+        return;
+    }
+    let Some(&Inst::Call { dest, .. }) = code.get(b).insts.get(i) else {
+        return;
+    };
+    // The step's blocks after the entry, then the rest of `b`.
+    let ids = code.open_after(b, blocks.len());
+    let rest = *ids
+        .last()
+        .or_ice("a body of more than one block opens blocks");
+    let mut entry = blocks.remove(0);
+    for block in blocks.iter_mut().chain([&mut entry]) {
+        for t in block.term.targets_mut() {
+            // The step's entry has no jumps into it, so each target is a
+            // later block of the step.
+            t.block = *ids
+                .get(t.block.index().wrapping_sub(1))
+                .or_ice("a step's jump names one of its blocks");
+        }
+        if let Term::Return(v) = block.term {
+            block.term = Term::Jump(Target::new(rest, vec![v]));
+        }
+    }
+    let caller = code.get_mut(b);
+    let tail = Block {
+        params: vec![dest],
+        insts: caller.insts.split_off(i.saturating_add(1)),
+        term: std::mem::replace(&mut caller.term, entry.term),
+    };
+    caller.insts.pop();
+    caller.insts.extend(entry.insts);
+    blocks.push(tail);
+    for (id, block) in ids.into_iter().zip(blocks) {
+        *code.get_mut(id) = block;
+    }
 }

@@ -24,7 +24,7 @@
 //! the thunk loads them from the closure in pairs. The intrinsic function
 //! gets the same loop as its own body, for the one caller that cannot see a
 //! step: a function value, called through its thunk. Once every function is
-//! lowered, `middle::steps` writes a step whose body is one short block out in
+//! lowered, `middle::steps` writes a step of a few short blocks out in
 //! the loop in place of the call.
 //!
 //! # The counts
