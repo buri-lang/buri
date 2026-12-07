@@ -83,6 +83,13 @@ alloc-counter = []
 # they run it (design/native/MEMORY.md §8). Off, the runtime holds no trace of it.
 valgrind = []
 
+# Off by default, and only `benches/instructions.rs --kernels` asks for it.
+# With `BURI_RC_COUNTS=1` set, a release build counts every retain and release
+# its code makes, and `BURI_RT_COUNTS=1` prints them. Off, the counter isn't
+# compiled into this toolchain or the runtime, and `BURI_RC_COUNTS` is refused.
+# A build with `BURI_VERSION` set, which every release is, fails with it on.
+rc-counts = ["backend-llvm", "buri-llvm/rc-counts"]
+
 # Off by default. The places a test drives `buri` from outside: `BURI_HOLD`
 # (`src/hold.rs`) and `BURI_INTERNAL_ERROR_TEST`. Off, neither is compiled and
 # both variables do nothing. The dev-dependency below turns it on for every

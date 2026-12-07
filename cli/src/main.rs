@@ -135,6 +135,15 @@ fn command() -> ExitCode {
         }
     };
 
+    // The retain and release counter exists only in a toolchain built for
+    // measurement (`rc-counts` in Cargo.toml), so any other refuses the switch
+    // rather than build a program that counts nothing.
+    if !cfg!(feature = "rc-counts") && std::env::var_os("BURI_RC_COUNTS").is_some() {
+        eprintln!("error: BURI_RC_COUNTS needs a toolchain built with `--features rc-counts`");
+        eprintln!("  = only the instruction benchmark builds one; unset BURI_RC_COUNTS");
+        return ExitCode::from(2);
+    }
+
     // Test hook: lets an end-to-end test see the internal-error report, which
     // otherwise only a compiler bug reaches.
     #[cfg(feature = "test-hooks")]

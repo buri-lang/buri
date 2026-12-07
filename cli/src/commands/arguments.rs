@@ -14,6 +14,15 @@ pub const VERSION: &str = match option_env!("BURI_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+// A release is built with `BURI_VERSION` set, and must not carry the retain
+// and release counter, which is for measurement only. The nightly's smoke test
+// checks `buri version` prints the release, so it ran with this check.
+#[cfg(feature = "rc-counts")]
+const _: () = assert!(
+    option_env!("BURI_VERSION").is_none(),
+    "`rc-counts` is for measurement builds, and a release must not carry it"
+);
+
 pub struct Args {
     pub command: String,
     pub targets: Vec<String>,

@@ -175,3 +175,54 @@ fn a_release_build_counts_the_same_copies_or_is_refused_by_name() {
     assert_ne!(run.code, 0, "{}", run.all());
     run.says("native-artifact-unavailable");
 }
+
+/// **`BURI_RC_COUNTS=1` counts retains and releases in a toolchain built for
+/// measurement, and a shipped one refuses it.** The counter exists only under
+/// `--features rc-counts`, which only the instruction benchmark turns on, so
+/// every other toolchain refuses the switch rather than build without it.
+#[test]
+fn retains_and_releases_are_counted_only_by_a_measurement_toolchain() {
+    let run = run(
+        "counts-rc",
+        SHARED,
+        &["--release"],
+        &[("BURI_RC_COUNTS", "1"), ("BURI_RT_COUNTS", "1")],
+    );
+    if cfg!(feature = "rc-counts") {
+        let run = run.ok();
+        let line = run
+            .stderr
+            .lines()
+            .find(|l| l.starts_with("buri counts: "))
+            .unwrap_or_default();
+        let field = |name: &str| -> u64 {
+            line.split(' ')
+                .find_map(|f| f.strip_prefix(name))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0)
+        };
+        assert!(field("retains=") > 0, "{line}");
+        assert!(field("releases=") > 0, "{line}");
+        return;
+    }
+    assert_eq!(run.code, 2, "{}", run.all());
+    run.says("BURI_RC_COUNTS needs a toolchain built with `--features rc-counts`");
+}
+
+/// **Without the switch, a measurement toolchain's release build counts no
+/// retains or releases**, so its programs are the shipped toolchain's.
+#[test]
+fn a_release_build_without_the_switch_counts_no_retains() {
+    let run = run(
+        "counts-rc-off",
+        SHARED,
+        &["--release"],
+        &[("BURI_RT_COUNTS", "1")],
+    );
+    if !run.all().contains("buri counts:") {
+        run.says("native-artifact-unavailable");
+        return;
+    }
+    let run = run.ok();
+    assert!(!run.stderr.contains("retains="), "{}", run.stderr);
+}

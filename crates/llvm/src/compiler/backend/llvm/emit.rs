@@ -3642,6 +3642,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 Some(join)
             }
         };
+        #[cfg(feature = "rc-counts")]
+        self.count_rc(b, Count::Retain);
         let word = self.ctx.i64_type();
         let header = b.byte_offset(p, i64::from(HEADER_RC_OFFSET), "rc.p");
 
@@ -3806,6 +3808,27 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     // === G2 end ============================================================
 
+    /// `rc-counts`: one more retain or release in the runtime's counter, when
+    /// `BURI_RC_COUNTS=1` asked for it (`cli/runtime/counts.rs`).
+    #[cfg(feature = "rc-counts")]
+    fn count_rc(&mut self, b: At<'ctx>, count: Count) {
+        if !super::target::rc_counts() {
+            return;
+        }
+        let name = match count {
+            Count::Retain => "buri_rt_retains",
+            Count::Release => "buri_rt_releases",
+        };
+        let word = self.ctx.i64_type();
+        let global = self.module.get_global(name).unwrap_or_else(|| {
+            let g = self.module.add_global(word, None, name);
+            g.set_linkage(Linkage::External);
+            g.set_alignment(8);
+            g
+        });
+        b.atomic_add(global.as_pointer_value(), word.const_int(1, false));
+    }
+
     /// `decref`: the decrement, with the free on the cold path.
     ///
     /// MEMORY.md §5.1:
@@ -3842,6 +3865,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             b.cond_br(is_null, join, live);
             b.to_end(live);
         }
+        #[cfg(feature = "rc-counts")]
+        self.count_rc(b, Count::Release);
         let word = self.ctx.i64_type();
         let header = b.byte_offset(p, i64::from(HEADER_RC_OFFSET), "rc.p");
 

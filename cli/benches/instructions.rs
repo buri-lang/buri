@@ -8,6 +8,7 @@
 //! cargo bench -p buri --features backend-llvm --bench instructions -- run/       # only names containing `run/`
 //! cargo bench -p buri --features backend-llvm --bench instructions -- --levels   # stencils against LLVM's levels
 //! cargo bench -p buri --features backend-llvm --bench instructions -- --kernels  # the runtime kernels against C and Rust
+//! cargo bench -p buri --features rc-counts --bench instructions -- --kernels     # and their retains and releases
 //! cargo bench -p buri --bench instructions                                       # aarch64: the runtime benchmark only
 //! ```
 //!
@@ -381,6 +382,14 @@ const RELEASE: Level = Level {
     env: &[],
 };
 
+/// `--kernels` under `--features rc-counts`: the release build again, with
+/// retains and releases counted. Only its counts are read.
+const COUNTED: Level = Level {
+    name: "counted",
+    flags: &["--release"],
+    env: &[("BURI_RC_COUNTS", "1")],
+};
+
 /// What `--levels` compares: the debug build's stencils, LLVM at `-O0` and
 /// `-O1` through `BURI_LLVM_OPT`, and the release build.
 const LEVELS: [Level; 4] = [
@@ -527,7 +536,8 @@ fn fresh_root() -> &'static Path {
 /// dev build make it, and as `cc -O2` and `rustc -O` make its C and Rust
 /// versions, with each Buri count read as a multiple of C's and Rust's. Then
 /// what `BURI_RT_COUNTS=1` says of each Buri build. Every version must print
-/// the same answer.
+/// the same answer. Under `--features rc-counts`, the release counts come from
+/// a second release build that also counts retains and releases.
 ///
 /// Linux counts with cachegrind, so `runs` defaults to 1. macOS reads the
 /// kernel's own count, which a busy machine inflates, so it keeps the lowest
@@ -539,7 +549,11 @@ fn kernels(filter: &str, runs: Option<usize>) {
     let buri = PathBuf::from(env!("CARGO_BIN_EXE_buri"));
     let native = root.join("work/native");
     std::fs::create_dir_all(&native).unwrap();
-    let builds: Vec<PathBuf> = [&RELEASE, &LEVELS[0]]
+    let mut levels = vec![&RELEASE, &LEVELS[0]];
+    if cfg!(feature = "rc-counts") {
+        levels.push(&COUNTED);
+    }
+    let builds: Vec<PathBuf> = levels
         .iter()
         .map(|level| {
             let repo = root.join(format!("work/kernels-{}", level.name));
@@ -599,8 +613,9 @@ fn kernels(filter: &str, runs: Option<usize>) {
                     .unwrap()
             })
             .collect();
-        let memory: Vec<String> = programs[2..]
-            .iter()
+        let counted = builds.get(2).map(|b| b.join(kernel).join(kernel));
+        let memory: Vec<String> = [counted.as_ref().unwrap_or(&programs[2]), &programs[3]]
+            .into_iter()
             .map(|program| {
                 let said = run(program, &[], root, &[("BURI_RT_COUNTS", "1")]);
                 let stderr = String::from_utf8_lossy(&said.stderr).into_owned();

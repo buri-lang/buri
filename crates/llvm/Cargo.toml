@@ -48,5 +48,11 @@ inkwell = { version = "0.10", features = ["llvm21-1-prefer-dynamic"] }
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 inkwell = { version = "0.10", features = ["llvm21-1"] }
 
+[features]
+# Off by default, and on only in the instruction benchmark's toolchain: every
+# retain and release also adds one to a runtime counter when `BURI_RC_COUNTS=1`
+# is set at build time. Off, none of that code is compiled.
+rc-counts = []
+
 [lints]
 workspace = true

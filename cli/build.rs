@@ -1561,6 +1561,10 @@ fn runtime_archive(manifest: &Path) {
     if std::env::var_os("CARGO_FEATURE_VALGRIND").is_some() {
         features.push("valgrind");
     }
+    // And `rc-counts`, for the counters a measurement toolchain's code adds to.
+    if std::env::var_os("CARGO_FEATURE_RC_COUNTS").is_some() {
+        features.push("rc-counts");
+    }
 
     // The command line is built **before** the freshness question rather than
     // after it, because it is one of the things the stamp is a digest of: the

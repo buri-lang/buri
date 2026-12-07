@@ -33,3 +33,4 @@ crypto = ["dep:getrandom"]
 # No crate: runtime tests build the painter into `lib.rs`'s crate under it.
 paint = []
 valgrind = []
+rc-counts = []

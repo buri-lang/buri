@@ -717,6 +717,22 @@ impl<'ctx> At<'ctx> {
         }
     }
 
+    /// `rc-counts`: a `monotonic` atomic add of `v` to the integer at `p`.
+    #[cfg(feature = "rc-counts")]
+    pub fn atomic_add(self, p: PointerValue<'ctx>, v: IntValue<'ctx>) {
+        // SAFETY: `p` is a pointer to an integer of `v`'s type.
+        unsafe {
+            llvm::LLVMBuildAtomicRMW(
+                self.raw(),
+                inkwell::llvm_sys::LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAdd,
+                p.as_value_ref(),
+                v.as_value_ref(),
+                AtomicOrdering::Monotonic.into(),
+                0,
+            );
+        }
+    }
+
     /// [`At::load`] of an integer.
     pub fn load_int(
         self,

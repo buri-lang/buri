@@ -387,6 +387,8 @@ paint = ["dep:buri-rt-paint", "buri-rt-paint/paint"]
 # Off: the client requests that show Valgrind's tools each block and lock, which
 # `buri`'s own `valgrind` feature turns on (design/native/MEMORY.md §8).
 valgrind = ["buri-rt-core/valgrind"]
+# Off: the retain and release counters, which `buri`'s own `rc-counts` turns on.
+rc-counts = ["buri-rt-core/rc-counts"]
 
 # The flags that used to be spelled out in `cli/build.rs`'s `rustc` command
 # line, in the one place a `cargo build --release` reads them from. Each is a

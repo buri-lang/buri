@@ -103,6 +103,14 @@ pub fn release_level() -> u8 {
     })
 }
 
+/// `rc-counts`: whether `BURI_RC_COUNTS=1` asks this build to count every
+/// retain and release, which is part of [`Llvm`](super::Llvm)'s identity.
+#[cfg(feature = "rc-counts")]
+pub fn rc_counts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BURI_RC_COUNTS").is_some_and(|v| v == "1"))
+}
+
 /// The pass pipeline: `default<O2>`, as a pipeline string.
 ///
 /// **`default<O2>`, not `default<O3>`.** O3 differs mainly in unroll and

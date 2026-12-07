@@ -148,6 +148,10 @@ impl Backend for Llvm {
         if level != 2 {
             id.push_str(&format!(" O{level}"));
         }
+        #[cfg(feature = "rc-counts")]
+        if target::rc_counts() {
+            id.push_str(" rc-counts");
+        }
         // Derived from the platform list rather than written out beside it, so
         // that a fifth platform cannot leave this naming four. The
         // JavaScript ones render no triple and drop out here, which is the

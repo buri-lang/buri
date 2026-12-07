@@ -13,9 +13,15 @@
 //!   a concatenation onto a shared string, and a scope's copy out.
 //! * `copied-bytes`: the bytes those copies took from the values they copied.
 //!
-//! Retains and releases aren't counted: both backends open-code them, so the
-//! runtime never sees most of them. A release build also open-codes string
-//! concatenation, so only a dev build counts copies of shared strings.
+//! A release build also open-codes string concatenation, so only a dev build
+//! counts copies of shared strings.
+//!
+//! Retains and releases are counted only by a toolchain built with
+//! `--features rc-counts`, which only the instruction benchmark turns on. Its
+//! release builds made with `BURI_RC_COUNTS=1` add one to `buri_rt_retains` or
+//! `buri_rt_releases` at every retain and release their own code makes, and
+//! the line ends ` retains=… releases=…`. The runtime's own retains, and a dev
+//! build's, aren't counted, and a program that counted none prints neither.
 //!
 //! **Off costs a shipped program nothing.** A copy allocates through
 //! [`crate::memory::alloc_copy`], whose fast path is `buri_rt_alloc`'s. Only a
@@ -27,6 +33,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Copies counted, and the bytes they copied.
 static COPIES: AtomicU64 = AtomicU64::new(0);
 static COPIED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Retains and releases, which only `rc-counts` code adds to.
+#[cfg(feature = "rc-counts")]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static buri_rt_retains: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "rc-counts")]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static buri_rt_releases: AtomicU64 = AtomicU64::new(0);
 
 /// Whether this process was asked to count.
 pub(crate) fn asked() -> bool {
@@ -45,6 +61,7 @@ pub(crate) extern "C" fn report() {
     crate::host::buri_rt_flush();
     let err = std::io::stderr();
     let mut err = err.lock();
+    #[cfg(not(feature = "rc-counts"))]
     let _ = writeln!(
         err,
         "buri counts: allocations={} copies={} copied-bytes={}",
@@ -52,5 +69,25 @@ pub(crate) extern "C" fn report() {
         COPIES.load(Ordering::Relaxed),
         COPIED_BYTES.load(Ordering::Relaxed),
     );
+    #[cfg(feature = "rc-counts")]
+    let _ = writeln!(
+        err,
+        "buri counts: allocations={} copies={} copied-bytes={}{}",
+        crate::memory::allocated_blocks(),
+        COPIES.load(Ordering::Relaxed),
+        COPIED_BYTES.load(Ordering::Relaxed),
+        retains_and_releases(),
+    );
     let _ = err.flush();
+}
+
+/// The line's end: nothing, unless `rc-counts` code counted something.
+#[cfg(feature = "rc-counts")]
+fn retains_and_releases() -> String {
+    let retains = buri_rt_retains.load(Ordering::Relaxed);
+    let releases = buri_rt_releases.load(Ordering::Relaxed);
+    if retains == 0 && releases == 0 {
+        return String::new();
+    }
+    format!(" retains={retains} releases={releases}")
 }
