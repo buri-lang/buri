@@ -3,16 +3,11 @@
 //! Free functions rather than methods, because `F64`'s methods live in
 //! `core/number` and a type's operations must be declared in its defining module.
 //!
-//! `squareRoot`, the rounding functions and the classifiers give the same answer
-//! on every target. The transcendentals (`sin`, `exp`, `ln` and the rest) call
-//! the platform's libm, so their last digit can differ between macOS and Linux,
-//! by up to three units in the last place. Values IEEE 754 fixes are the same
-//! everywhere: `sin(-0.0)` is `-0.0`, `ln(0.0)` is negative infinity and
-//! `exp(-infinity)` is `0.0`.
-//!
-//! `power` is the exception: it is the same arithmetic on every target, so it
-//! answers the same bits everywhere. It follows JavaScript's `Math.pow` in its
-//! special cases, so `power(1.0, nan)` is NaN.
+//! Every function gives the same bits on every target. The transcendentals
+//! (`sin`, `exp`, `ln`, `power` and the rest) are fdlibm's arithmetic rather than
+//! the platform's libm, within one unit in the last place of the true value.
+//! `power` follows JavaScript's `Math.pow` in its special cases, so
+//! `power(1.0, nan)` is NaN.
 
 export fn squareRoot(x: Float): Float;
 
@@ -326,10 +321,8 @@ export fn isCloseRelative(a: Float, b: Float, tolerance: Float): Bool {
 
 // --- Built on `exp` and `ln` -------------------------------------------------------
 //
-// Everything below reaches one of the transcendentals, whose last digit IEEE 754
-// does not fix, and inherits the platform difference this module's header
-// describes. Nothing here adds a second implementation for a target to disagree
-// with.
+// Everything below reaches one of the transcendentals. Nothing here adds a
+// second implementation for a target to disagree with.
 
 /// `exp(x) - 1`, without the digits that subtracting one from a number near
 /// `1.0` throws away.
@@ -411,7 +404,7 @@ export fn lnOnePlus(x: Float): Float {
 /// }
 /// ```
 ///
-/// `log2` and `log10` are the two the platform computes directly and are more
+/// `log2` and `log10` are computed directly and are more
 /// accurate than this at those bases. Reach for this one where the base is data.
 export fn logBase(x: Float, base: Float): Float {
     ln(x) / ln(base)

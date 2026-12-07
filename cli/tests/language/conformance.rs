@@ -496,8 +496,8 @@ export fn main(host: NodeHost): Result<(), Str> {
 /// The engines don't agree on every float. V8 keeps a NaN's payload through a
 /// `DataView` where JavaScriptCore drops it, so `bytes.f64FromBytes` broke
 /// SPEC 6.2's canonical NaN under node until the runtime stopped relying on
-/// the engine. And the two engines' `Math.exp` differ in the last bit, which
-/// every function built on it inherits.
+/// the engine. `Math.exp` differs between them in the last bit too, which is
+/// why `runtime.js` carries its own.
 ///
 /// `conformance_suite_passes` runs under bun, so this runs `//lib/numbers` and
 /// `//lib/text` under node, debug and release.
