@@ -1307,6 +1307,24 @@ const MAX_INLINE_INTRINSIC: usize = 8;
 const MAX_SPELLED_UPDATE: usize = 8;
 
 /// Whether a divisor is written down and is not zero.
+/// `v`, an answer of the integer `p`, or `integer overflow` when it is
+/// outside `p`'s range: `$ovI64(v)` and its siblings in `runtime.js`.
+pub(crate) fn in_range(v: Expr, p: Prim) -> Expr {
+    let name = match p {
+        Prim::I8 => "$ovI8",
+        Prim::I16 => "$ovI16",
+        Prim::I32 => "$ovI32",
+        Prim::I64 => "$ovI64",
+        Prim::I128 => "$ovI128",
+        Prim::U8 => "$ovU8",
+        Prim::U16 => "$ovU16",
+        Prim::U32 => "$ovU32",
+        Prim::U64 => "$ovU64",
+        _ => "$ovU128",
+    };
+    Expr::call(Expr::ident(name), vec![v])
+}
+
 fn nonzero_literal(e: &Expr) -> bool {
     match e {
         Expr::Num(F64(n)) => *n != 0.0,
@@ -3192,20 +3210,28 @@ impl<'a> Gen<'a> {
                     _ => BinOp::Mul,
                 };
                 let v = Expr::bin(jsop, a, b);
-                // Overflow and underflow are undefined, so the operation is
-                // emitted and nothing else. Code that wants a defined answer
-                // at the boundary says so: `checkedAdd`, `wrappingAdd`,
-                // `saturatingAdd`.
-                self.rounded(v, p)
+                // An integer answer outside its type aborts (SPEC 6.2). Code
+                // that wants another answer at the boundary says so:
+                // `checkedAdd`, `wrappingAdd`, `saturatingAdd`.
+                if p.is_integer() {
+                    in_range(v, p)
+                } else {
+                    self.rounded(v, p)
+                }
             }
             // Integer division and remainder go through the runtime because
             // a zero divisor aborts — there is no answer to give. Divide by a
             // literal that is not zero and there is nothing to ask, so the
             // check and the call both go.
+            //
+            // A signed `MIN / -1` is the one quotient outside its type, so a
+            // signed division is range-checked unless its divisor is a literal
+            // other than `-1`.
             PrimOp::Div => {
-                if float {
+                let check = p.is_signed() && int_literal(&b).is_none_or(|k| k == -1);
+                let v = if float {
                     let v = Expr::bin(BinOp::Div, a, b);
-                    self.rounded(v, p)
+                    return self.rounded(v, p);
                 } else if nonzero_literal(&b) {
                     let v = Expr::bin(BinOp::Div, a, b);
                     // A `BigInt` quotient already truncates toward zero.
@@ -3218,6 +3244,11 @@ impl<'a> Gen<'a> {
                     Expr::call(Expr::ident("$divb"), vec![a, b])
                 } else {
                     Expr::call(Expr::ident("$divi"), vec![a, b])
+                };
+                if check {
+                    in_range(v, p)
+                } else {
+                    v
                 }
             }
             PrimOp::Rem => {
@@ -3251,6 +3282,17 @@ impl<'a> Gen<'a> {
                     (true, _) => v,
                     (false, true) => as_uint_n(p.bits(), v),
                     (false, false) => umask(v, p),
+                }
+            }
+            // A signed minimum has no negation and aborts.
+            UnaryOp::Neg if p.is_signed() && p.is_integer() => {
+                let (lo, _) = p.int_range().unwrap_or_default();
+                let plain = int_literal(&a).is_some_and(|x| x != lo);
+                let v = Expr::un(UnOp::Neg, a);
+                if plain {
+                    v
+                } else {
+                    in_range(v, p)
                 }
             }
             UnaryOp::Neg => {

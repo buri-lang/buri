@@ -38,10 +38,65 @@ function $abort(m) {
   throw e;
 }
 
-// Overflow and underflow are undefined and go unchecked. Division by zero
-// still aborts: there is no answer to give.
+// Division by zero aborts: there is no answer to give.
 function $divz() {
   $abort("division by zero");
+}
+
+// An integer answer outside its type aborts too (SPEC 6.2). Each `$ov*` takes
+// the exact answer and hands it back when it is in range.
+function $overflow() {
+  $abort("integer overflow");
+}
+
+function $ovI8(v) {
+  if (v < -128 || v > 127) $overflow();
+  return v;
+}
+
+function $ovI16(v) {
+  if (v < -32768 || v > 32767) $overflow();
+  return v;
+}
+
+function $ovI32(v) {
+  if ((v | 0) !== v) $overflow();
+  return v;
+}
+
+function $ovI64(v) {
+  if (v < -0x8000000000000000n || v > 0x7fffffffffffffffn) $overflow();
+  return v;
+}
+
+function $ovI128(v) {
+  if (v < -(1n << 127n) || v >= 1n << 127n) $overflow();
+  return v;
+}
+
+function $ovU8(v) {
+  if (v < 0 || v > 255) $overflow();
+  return v;
+}
+
+function $ovU16(v) {
+  if (v < 0 || v > 65535) $overflow();
+  return v;
+}
+
+function $ovU32(v) {
+  if (v >>> 0 !== v) $overflow();
+  return v;
+}
+
+function $ovU64(v) {
+  if (v < 0n || v > 0xffffffffffffffffn) $overflow();
+  return v;
+}
+
+function $ovU128(v) {
+  if (v < 0n || v >= 1n << 128n) $overflow();
+  return v;
 }
 
 // Truncating toward zero, so `a == (a / b) * b + (a % b)` holds.
