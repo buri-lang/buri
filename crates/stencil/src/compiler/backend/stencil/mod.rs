@@ -1096,7 +1096,9 @@ fn assemble_unit(
             &mut out,
         );
         sections.push(section);
-        for offset in starts {
+        // ELF keeps or drops the whole section with the unit's code
+        // (`SHF_LINK_ORDER`), so only Mach-O's blocks need a symbol each.
+        for offset in starts.into_iter().filter(|_| !target.is_elf()) {
             defs.insert(
                 symbols.len(),
                 (

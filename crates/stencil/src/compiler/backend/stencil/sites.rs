@@ -30,9 +30,9 @@ use crate::compiler::middle::ir;
 /// where each of its records starts. `want` answers the object's symbol by
 /// name.
 ///
-/// The caller puts a local symbol at each record's start: that is what starts
-/// a block Mach-O's dead-stripping can drop alone. They can all have one name,
-/// so none is formatted or looked up.
+/// On Mach-O the caller puts a local symbol at each record's start: that is
+/// what starts a block dead-stripping can drop alone. They can all have one
+/// name, so none is formatted or looked up.
 pub(super) fn section(
     program: &ir::Program,
     target: abi::StencilTarget,
@@ -41,7 +41,7 @@ pub(super) fn section(
     mut want: impl FnMut(&str) -> usize,
     relocs: &mut Vec<object::Reloc>,
 ) -> (object::Section, Vec<u64>) {
-    let mut data: Vec<u8> = Vec::new();
+    let mut data: Vec<u8> = Vec::with_capacity(placed.len().saturating_mul(48));
     let mut starts = Vec::new();
     let mut rest = placed;
     while let Some(first) = rest.first() {
