@@ -61,7 +61,7 @@ runs:
         linker="$RUNNER_TEMP/linker"
         mkdir -p "$linker"
         ln -s "$lld/bin/ld64.lld" "$linker/ld64.lld"
-        clang++ -std=c++17 -O2 -Wall -Werror -I"$lld/include" -I"$llvm/include" \
+        clang++ -std=c++17 -O2 -Wall -Werror -isystem "$lld/include" -isystem "$llvm/include" \
           cli/linker/resident.cpp -L"$lld/lib" -llldMachO -llldCommon \
           -L"$llvm/lib" -lLLVM -Wl,-rpath,"$lld/lib" -Wl,-rpath,"$llvm/lib" \
           -o "$linker/ld64.lld-resident"
