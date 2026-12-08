@@ -1,7 +1,7 @@
-const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=[0,0];
-function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1]];
+const $k0=[0,0];
+const $k1=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+function __cmd_x_main_buri$main$withHost(host_0){
+  const ctx_1=[host_0[0],host_0[1]];
   const fs_2=__cmd_x_main_buri$adders$htol58(0,0n,[]);
   const gs_3=__cmd_x_main_buri$scalers$htol58(0,7n,0n,[]);
   const text_10=String($list_length($list_map(fs_2,0,f_4=>f_4(100n))))+' '+String(__cmd_x_main_buri$sumTo(100n,0n));
@@ -70,7 +70,10 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  return $k1;
+  return $k0;
+}
+function __cmd_x_main_buri$main(){
+  return __cmd_x_main_buri$main$withHost($k1);
 }
 function __cmd_x_main_buri$adders$htol58(ctx_0,i_loop_4,acc_2){
   while(true){

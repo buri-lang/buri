@@ -22,12 +22,12 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_17=String(1n)+' '+String(2n);
-  const self_18=$host_HostStdout_println(ctx_1[1],text_17);
+  const text_23=String(1n)+' '+String(2n);
+  const self_24=$host_HostStdout_println(ctx_1[1],text_23);
   let $t5;
-  if(self_18[0]===0){
+  if(self_24[0]===0){
     $t5=0;
-  }else if(self_18[0]===1){
+  }else if(self_24[0]===1){
     $t5=0;
   }else{
     $abort('no arm matched');

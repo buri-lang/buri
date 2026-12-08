@@ -13,22 +13,22 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_10=String(1n)+' '+String(3n);
-  const self_11=$host_HostStdout_println(ctx_1[1],text_10);
+  const text_12=String(1n)+' '+String(3n);
+  const self_13=$host_HostStdout_println(ctx_1[1],text_12);
   let $t7;
-  if(self_11[0]===0){
+  if(self_13[0]===0){
     $t7=0;
-  }else if(self_11[0]===1){
+  }else if(self_13[0]===1){
     $t7=0;
   }else{
     $abort('no arm matched');
   }
-  const text_18=String(0n)+' '+String($list_length($k4))+' '+String($list_fold($k4,(acc_15,x_16)=>$ovI64(acc_15+x_16),0n));
-  const self_19=$host_HostStdout_println(ctx_1[1],text_18);
+  const text_20=String(0n)+' '+String($list_length($k4))+' '+String($list_fold($k4,(acc_17,x_18)=>$ovI64(acc_17+x_18),0n));
+  const self_21=$host_HostStdout_println(ctx_1[1],text_20);
   let $t9;
-  if(self_19[0]===0){
+  if(self_21[0]===0){
     $t9=0;
-  }else if(self_19[0]===1){
+  }else if(self_21[0]===1){
     $t9=0;
   }else{
     $abort('no arm matched');

@@ -8,11 +8,11 @@ function $bind(m){
 }
 function __cmd_x_main_buri$report$rvjhys(ctx_0,n_1){
   const ctx_2=0;
-  const text_5=$str_format(ctx_2,'row '+$str_format(ctx_2,'['+String(n_1)+']'));
-  const self_6=$host_HostStdout_println(ctx_0[1],text_5);
-  if(self_6[0]===0){
+  const text_7=$str_format(ctx_2,'row '+$str_format(ctx_2,'['+String(n_1)+']'));
+  const self_8=$host_HostStdout_println(ctx_0[1],text_7);
+  if(self_8[0]===0){
     return 0;
-  }else if(self_6[0]===1){
+  }else if(self_8[0]===1){
     return 0;
   }else{
     $abort('no arm matched');
