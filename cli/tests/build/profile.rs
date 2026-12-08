@@ -678,6 +678,49 @@ fn a_debug_builds_emission_is_linear_in_a_functions_length() {
     );
 }
 
+/// **Native emission searches a function for loops only when it has one.** A
+/// match's join is laid out ahead of its arms, so the edges into it run back
+/// in the layout, and each function with a match was searched with a
+/// dominator tree. Each function here has a match and no loop, and calls
+/// itself, so it is not inlined. Counted in functions searched for loops.
+#[test]
+fn native_emission_searches_no_loop_free_function_for_loops() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let searched = |n| {
+        let (items, body) = loop_free_matches(n);
+        counted_work("native", &items, &body, "functions searched for loops")
+    };
+    let (few, more) = (searched(10), searched(20));
+    assert!(few.is_some(), "no count of functions searched for loops");
+    assert_eq!(
+        few, more,
+        "10 functions with a match and 20 were searched differently"
+    );
+}
+
+/// `n` functions with a match and no loop, each calling itself.
+fn loop_free_matches(n: usize) -> (String, String) {
+    let fns: String = (0..n)
+        .map(|i| {
+            format!(
+                "fn weigh{i}(e: E, k: Int): Int {{\n    \
+                 let r = match (e) {{ .A => k + {i}, .B => k * 2, .C => k + 3 }};\n    \
+                 if (r > 1000) {{ r }} else {{ weigh{i}(e, r + 5) % 1000003 + 1 }}\n}}\n\n"
+            )
+        })
+        .collect();
+    let items = format!("enum E {{ A, B, C }}\n\n{fns}");
+    let sum: Vec<String> = (0..n).map(|i| format!("weigh{i}(.B, {i})")).collect();
+    let body = format!(
+        "    let _ = io.println(ctx, \"${{{}}}\").ignore();\n",
+        sum.join(" + ")
+    );
+    (items, body)
+}
+
 /// **JavaScript emission is linear in a match's arms.** A match is a chain of
 /// tests, and the folder that turns each `if`/`else` of returns into a
 /// conditional copied the rest of the chain at every arm.
