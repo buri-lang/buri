@@ -1,8 +1,8 @@
 //! An abort in the program's own source names where it was raised, on the
 //! line after the reason: `  at <file>:<line>:<column>`. The same line on
-//! JavaScript and LLVM, for each check a backend makes itself: overflow,
-//! division by zero, and negation; `llvm.rs` asks LLVM. The copy-and-patch
-//! backend and a web page don't name the place yet.
+//! JavaScript, LLVM and the copy-and-patch backend, for each check a backend
+//! makes itself: overflow, division by zero, and negation; `llvm.rs` asks
+//! LLVM. A web page doesn't name the place yet.
 
 use std::process::Command;
 
@@ -94,6 +94,16 @@ fn a_javascript_abort_names_its_place() {
 fn a_minified_javascript_abort_names_its_place() {
     let dir = repo("js-release", "node", "node", "NodeHost");
     aborts_name_their_place(&dir, &["--release"], "javascript --release");
+}
+
+/// **A native debug build names the same place.**
+#[test]
+fn a_stencil_abort_names_its_place() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("stencil", "native", "native", "NativeHost");
+    aborts_name_their_place(&dir, &[], "stencil");
 }
 
 /// Two functions in two files that differ only in where they were written,

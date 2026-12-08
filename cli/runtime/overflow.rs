@@ -597,7 +597,7 @@ extern "C" fn on_fault(sig: i32, info: *mut u8, context: *mut u8) {
 /// instruction is [`OVERFLOW_TRAP`] ([the module docs](self)).
 ///
 /// The trap is where a stencil would have called the runtime's abort, so the
-/// handler calls it. Valgrind may report the AArch64 trap's address as the
+/// handler calls it, with the trap's address to name the place by. Valgrind may report the AArch64 trap's address as the
 /// instruction after it, so that one is asked too.
 extern "C" fn on_trap(sig: i32, _info: *mut u8, context: *mut u8) {
     // SAFETY: the kernel hands this handler, installed with `SA_SIGINFO`, it.
@@ -607,8 +607,11 @@ extern "C" fn on_trap(sig: i32, _info: *mut u8, context: *mut u8) {
         // before it, is mapped code.
         unsafe { (a as *const [u8; 4]).read_unaligned() == OVERFLOW_TRAP }
     };
-    if at(addr) || (cfg!(target_arch = "aarch64") && at(addr.wrapping_sub(4))) {
-        crate::abort::buri_rt_abort_overflow();
+    if at(addr) {
+        crate::abort::overflow_at(addr);
+    }
+    if cfg!(target_arch = "aarch64") && at(addr.wrapping_sub(4)) {
+        crate::abort::overflow_at(addr.wrapping_sub(4));
     }
     // SAFETY: as in `on_fault`.
     unsafe {

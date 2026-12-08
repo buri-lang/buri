@@ -1600,7 +1600,7 @@ impossible states unrepresentable.
 Division by zero, integer overflow, a shift at or beyond its type's width, and
 stack exhaustion **abort**: the program prints the reason on stderr and exits
 with status 70. When your own code divided or overflowed, the next line says
-where. Node and `--release` builds print it so far.
+where. Tests and web pages don't print it yet.
 
 ```text
 abort: division by zero

@@ -78,6 +78,10 @@ const S_ZEROFILL: u32 = 0x1;
 /// `S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS`, for a `__text`.
 pub const CODE_ATTRIBUTES: u32 = 0x8000_0000 | 0x0000_0400;
 const MH_SUBSECTIONS_VIA_SYMBOLS: u32 = 0x2000;
+/// `S_ATTR_LIVE_SUPPORT`: dead-stripping keeps a block of the section only
+/// where it names a block that is kept. `elf.rs` writes it as
+/// `SHF_LINK_ORDER` on the code section.
+pub const LIVE_SUPPORT: u32 = 0x0800_0000;
 
 // Load commands.
 const LC_SYMTAB: u32 = 0x02;

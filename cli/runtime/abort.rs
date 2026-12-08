@@ -33,8 +33,9 @@
 //! Every abort writes `abort: `, the message and a single newline, and exits
 //! [`ABORT_STATUS`], as `runtime.js`'s `$failed` does. An overflow or a
 //! division by zero in the program's own source adds `  at <file>:<line>:<col>`
-//! on the next line ([`die_at`]); LLVM code passes the place, and stencils
-//! don't yet. Both set an abort apart
+//! on the next line ([`die_at`]). LLVM code passes the place, and a stencil's
+//! is looked up by the address it stopped at (`sites.rs`). Both set an abort
+//! apart
 //! from `main` answering `.Err(msg)`, which writes the bare message and exits
 //! 1: a script can tell a bug from a failure the program handled.
 //!
@@ -150,9 +151,41 @@ impl Digits {
 }
 
 /// `division by zero` — SPEC 6.2, and `$divz` in `runtime.js`.
+///
+/// It hands its return address to [`div_zero_from`], which names the place a
+/// stencil's division was written at: a stencil calls this from inside the
+/// division's own code.
+#[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_abort_div_zero() -> ! {
-    die(&[b"division by zero"])
+    #[cfg(target_arch = "aarch64")]
+    core::arch::naked_asm!("mov x0, x30", "b {from}", from = sym div_zero_from);
+    #[cfg(target_arch = "x86_64")]
+    core::arch::naked_asm!(
+        "endbr64",
+        "mov rdi, [rsp]",
+        "jmp {from}",
+        from = sym div_zero_from,
+    );
+}
+
+/// [`buri_rt_abort_div_zero`], called from just before `ret`.
+extern "C" fn div_zero_from(ret: usize) -> ! {
+    // The call's own last byte, which is inside the division's code even
+    // where the call is the last instruction of it.
+    match crate::sites::place_of(ret.wrapping_sub(1)) {
+        Some(place) => die_at(b"division by zero", place),
+        None => die(&[b"division by zero"]),
+    }
+}
+
+/// An integer overflow a stencil trapped on at `pc`, with the place its
+/// operation was written at where the program names one.
+pub(crate) fn overflow_at(pc: usize) -> ! {
+    match crate::sites::place_of(pc) {
+        Some(place) => die_at(b"integer overflow", place),
+        None => buri_rt_abort_overflow(),
+    }
 }
 
 /// `integer overflow` — SPEC 6.2, and `$overflow` in `runtime.js`.

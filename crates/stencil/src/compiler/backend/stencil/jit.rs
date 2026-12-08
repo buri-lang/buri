@@ -449,6 +449,11 @@ pub struct Jit<'a> {
     /// The unit of the function being laid out. A callee's body is read only
     /// where it shares this unit ([`Jit::pin_call_values`]).
     unit: u32,
+    /// The function being laid out, and where its entry is.
+    here: Option<(FuncIdx, u64)>,
+    /// Each operation that names its place when it aborts, in layout order
+    /// ([`Placed`]).
+    pub placed: Vec<Placed>,
     fixups: Vec<Fix>,
     /// Whether the region may be appended to right now. A conditional branch
     /// out of range needs a veneer, and a veneer may only be planted between
@@ -927,6 +932,8 @@ impl<'a> Jit<'a> {
             frames,
             entries: Dense::new(),
             unit: 0,
+            here: None,
+            placed: Vec::new(),
             fixups: Vec::new(),
             veneer_ok: false,
             helpers: Vec::new(),
@@ -1895,6 +1902,7 @@ impl<'a> Jit<'a> {
         let f = prog.funcs.get(fi);
         let entry = self.region.code_addr();
         *self.entries.get_mut(fi) = entry;
+        self.here = Some((fi, entry));
         self.unit = f.unit;
         let frame = self.frame_sig_of(fi);
 
@@ -2622,6 +2630,19 @@ impl<'a> Jit<'a> {
         }
     }
 
+    /// `site`'s code, laid out from `at` up to here, when it names a place.
+    pub(crate) fn place(&mut self, site: ir::Site, at: u64) {
+        if let Some((func, entry)) = self.here.filter(|_| site != ir::Site::NONE) {
+            let from = |a: u64| u32::try_from(a.saturating_sub(entry)).unwrap_or(u32::MAX);
+            self.placed.push(Placed {
+                func,
+                start: from(at),
+                end: from(self.region.code_addr()),
+                site,
+            });
+        }
+    }
+
     /// Where `f` was emitted inside this **part's** region. `plan` gives every
     /// function of the program an entry — zero for one this part does not own,
     /// which is also what a `FuncIdx` from outside the program would read.
@@ -2629,6 +2650,16 @@ impl<'a> Jit<'a> {
     pub fn entry_of(&self, f: FuncIdx) -> u64 {
         *self.entries.get(f)
     }
+}
+
+/// The code of one operation that names its place when it aborts: an
+/// overflow's trap or a division's call is inside it. `start` and `end` are
+/// from `func`'s entry, so they don't move when a part is appended.
+pub struct Placed {
+    pub func: FuncIdx,
+    pub start: u32,
+    pub end: u32,
+    pub site: ir::Site,
 }
 
 // ---------------------------------------------------------------------------

@@ -47,6 +47,7 @@
 //!   region.rs   the buffer a unit is copied into, and what leaves it
 //!   rtcall.rs   one call into `libburi_rt.a`
 //!   runtime.rs  which intrinsic keys have a `buri_rt_*` symbol, and its shape
+//!   sites.rs    the places a unit's aborts name, as a section of their own
 //!   library.rs  a stencil, a hole, and the library's serialized form
 //!
 //!   sources.rs  the stencil generators — compiled by `cli/build.rs` only
@@ -154,6 +155,7 @@ pub mod region;
 pub mod route;
 pub mod rtcall;
 pub mod runtime;
+mod sites;
 
 use crate::build::buildfile::{Arch, Platform};
 use crate::compiler::backend::task_thread;
@@ -745,6 +747,8 @@ struct Part {
     entries: Vec<u64>,
     /// The helpers this part generated.
     helpers: Vec<jit::HelperSymbol>,
+    /// Its operations that name their place when they abort.
+    placed: Vec<jit::Placed>,
 }
 
 /// One part of one codegen unit, from IR to a movable region.
@@ -773,12 +777,14 @@ fn emit_part<'a>(
     j.compile_part(program, members);
     let entries: Vec<u64> = members.iter().map(|i| j.entry_of(*i)).collect();
     let helpers = j.helper_symbols();
+    let placed = std::mem::take(&mut j.placed);
     let emitted = std::mem::take(&mut j.region).finish();
     (
         Part {
             emitted,
             entries,
             helpers,
+            placed,
         },
         j.into_scratch(),
     )
@@ -807,8 +813,8 @@ fn assemble_unit(
     // than a copy: most units are one part, and copying it was a second
     // unit-sized buffer written for nothing.
     let mut parts = parts.into_iter();
-    let (mut emitted, mut entries, mut helper_symbols) = match parts.next() {
-        Some(first) => (first.emitted, first.entries, first.helpers),
+    let (mut emitted, mut entries, mut helper_symbols, mut placed) = match parts.next() {
+        Some(first) => (first.emitted, first.entries, first.helpers, first.placed),
         None => Default::default(),
     };
     let rest = parts.as_slice();
@@ -820,6 +826,7 @@ fn assemble_unit(
             p.emitted.code.len(),
         );
         let base = emitted.append(p.emitted);
+        placed.extend(p.placed);
         entries.extend(p.entries.iter().map(|e| e.saturating_add(base)));
         helper_symbols.extend(p.helpers.into_iter().map(|h| jit::HelperSymbol {
             at: h.at.saturating_add(base),
@@ -1078,6 +1085,19 @@ fn assemble_unit(
         data: emitted.pool,
     }];
 
+    if !placed.is_empty() {
+        let at = sections.len().saturating_add(1);
+        sections.push(sites::section(
+            program,
+            target,
+            &placed,
+            at,
+            |name| want(&mut symbols, &mut index, name),
+            &mut defs,
+            &mut out,
+        ));
+    }
+
     if !shims.is_empty() {
         // The shims go after the bodies rather than before them, so that the
         // offsets `resolve` already patched stay where they are.
@@ -1117,7 +1137,7 @@ fn assemble_unit(
         });
         let stack = want(&mut symbols, &mut index, asm::STACK_SYMBOL);
         let def = object::Definition {
-            section: STACK,
+            section: sections.len(),
             offset: 0,
         };
         defs.insert(stack, (def, true, false));
@@ -1248,11 +1268,11 @@ fn pool_anchor(k: usize) -> std::borrow::Cow<'static, str> {
 }
 
 /// The sections a unit's object has, in the order `object::write` takes them:
-/// the code, the constant pool, and — in the unit that owns `main` — the Buri
-/// stack, which has to be last because it is the zero-filled one.
+/// the code, the constant pool, the places its aborts name ([`sites`]) where
+/// it has any, and — in the unit that owns `main` — the Buri stack, which has
+/// to be last because it is the zero-filled one.
 const CODE: usize = 0;
 const POOL: usize = 1;
-const STACK: usize = 2;
 
 /// Where a `main` returning `Result<(), Str>` keeps its answer.
 ///

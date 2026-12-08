@@ -450,8 +450,8 @@ pub type Checked<'a> = (
 );
 
 /// [`monomorphized_entry`] over the entry's program, loaded and checked
-/// already. `sited` is whether its aborts name their places, which only the
-/// JavaScript backend outside a page, and LLVM, print.
+/// already. `sited` is whether its aborts name their places, which a native
+/// binary and JavaScript outside a page print, and a test binary doesn't.
 fn monomorphized(
     session: &Session,
     (analysis, share): Checked<'_>,
@@ -3231,9 +3231,8 @@ pub fn compile_objects(
     flags: &Flags,
     diagnostics: &mut Diagnostics,
 ) -> Result<Objects, Diagnostics> {
-    let sited = profile_of(flags) == Profile::Release;
     let (analysis, mut program) =
-        monomorphized_entry(session, target, output, false, sited, diagnostics)?;
+        monomorphized_entry(session, target, output, false, true, diagnostics)?;
     objects_of(
         session,
         target,
@@ -3691,7 +3690,7 @@ fn finish_native(
         target,
         output,
         false,
-        profile_of(flags) == Profile::Release,
+        true,
         &mut diagnostics,
     )?;
     let reads = encode_reads(session, &share_reads(session, target, (analysis, share)));

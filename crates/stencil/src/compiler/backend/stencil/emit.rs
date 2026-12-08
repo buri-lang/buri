@@ -416,16 +416,24 @@ impl<'a> Jit<'a> {
                 op,
                 prim,
                 arg,
-                ..
-            } => self.unary(prog, code, st, *dest, *op, *prim, *arg),
+                site,
+            } => {
+                let at = self.region.code_addr();
+                self.unary(prog, code, st, *dest, *op, *prim, *arg);
+                self.place(*site, at);
+            }
             Inst::Binary {
                 dest,
                 op,
                 prim,
                 lhs,
                 rhs,
-                ..
-            } => self.binary(st, *dest, *op, *prim, *lhs, *rhs),
+                site,
+            } => {
+                let at = self.region.code_addr();
+                self.binary(st, *dest, *op, *prim, *lhs, *rhs);
+                self.place(*site, at);
+            }
             Inst::Call { dest, func, args } => self.call(prog, code, st, *dest, *func, args),
             Inst::CallIndirect { dest, callee, args } => {
                 self.call_indirect(prog, code, st, *dest, *callee, args)

@@ -104,6 +104,7 @@ const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
 const SHF_EXECINSTR: u64 = 0x4;
 const SHF_INFO_LINK: u64 = 0x40;
+const SHF_LINK_ORDER: u64 = 0x80;
 const SHF_GROUP: u64 = 0x200;
 
 const STB_LOCAL: u8 = 0;
@@ -496,16 +497,24 @@ pub fn write(
         // than a hardening detail. `PT_GNU_RELRO` is what gives the pool its
         // read-onlyness back, and the linker builds that from the section
         // *name*.
+        // A live-support section (`sites.rs`) is kept only with the code
+        // section, which is always the first.
+        let follows = s.attributes & super::object::LIVE_SUPPORT != 0;
         let flags = SHF_ALLOC
             | if exec { SHF_EXECINSTR } else { SHF_WRITE }
-            | if s.group.is_some() { SHF_GROUP } else { 0 };
+            | if s.group.is_some() { SHF_GROUP } else { 0 }
+            | if follows { SHF_LINK_ORDER } else { 0 };
         shdrs.push(Shdr {
             name: sec_name.get(i).copied().unwrap_or(0),
             kind,
             flags,
             offset,
             size,
-            link: 0,
+            link: if follows {
+                u32::from(out_section(0))
+            } else {
+                0
+            },
             info: 0,
             align,
             entsize: 0,

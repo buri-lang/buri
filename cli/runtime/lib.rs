@@ -673,6 +673,8 @@ mod ryu;
 /// Scalar indices into a long non-ASCII `Str`: the kept tables that make
 /// `slice`, `charAt` and `indexOf` a lookup rather than a walk.
 mod scalars;
+/// The places a stencil's aborts name, read from the program's own image.
+mod sites;
 /// `platform/effect/testing`'s `snapshot`: paint the scene `ui/node`'s `describe` wrote,
 /// then compare it against the golden or record it. Four `Str`s in — the last
 /// is the flattened theme document, which says what each token is worth — and
