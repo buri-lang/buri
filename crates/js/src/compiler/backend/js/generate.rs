@@ -2853,13 +2853,11 @@ impl<'a> Gen<'a> {
                 let mut first = [self.expr(a, out)];
                 let b = self.after(&mut first, b, out);
                 let [a] = first;
-                let at = self.program.sites.place(e.span);
-                self.prim_op(*op, *prim, [a, b], at.as_deref())
+                self.prim_op(*op, *prim, [a, b], Some(e.span))
             }
             ExprKind::Unary { op, prim, arg } => {
                 let a = self.expr(arg, out);
-                let at = self.program.sites.place(e.span);
-                self.prim_unary(*op, prim.prim(), a, at.as_deref())
+                self.prim_unary(*op, prim.prim(), a, Some(e.span))
             }
             ExprKind::Template { parts } => {
                 // Every part is rendered to a string from its static type, so
@@ -3106,9 +3104,20 @@ impl<'a> Gen<'a> {
     // Primitive operations
     // -----------------------------------------------------------------------
 
-    ///
+    /// Where an operation written at `at` aborts, for its abort to name: asked
+    /// only by an operation that may abort, since the place is formatted.
+    fn place(&self, at: Option<crate::diagnostics::Span>) -> Option<String> {
+        at.and_then(|at| self.program.sites.place(at))
+    }
+
     /// `at` is where the operation was written, for an abort to name.
-    fn prim_op(&mut self, op: PrimOp, p: Prim, [a, b]: [Expr; 2], at: Option<&str>) -> Expr {
+    fn prim_op(
+        &mut self,
+        op: PrimOp,
+        p: Prim,
+        [a, b]: [Expr; 2],
+        at: Option<crate::diagnostics::Span>,
+    ) -> Expr {
         let big = p.is_bigint();
         let float = p.is_float();
         // The bitwise operators, where the answer is already in hand.
@@ -3200,7 +3209,7 @@ impl<'a> Gen<'a> {
                 // that wants another answer at the boundary says so:
                 // `checkedAdd`, `wrappingAdd`, `saturatingAdd`.
                 if p.is_integer() {
-                    Expr::in_range(v, p, at)
+                    Expr::in_range(v, p, self.place(at).as_deref())
                 } else {
                     self.rounded(v, p)
                 }
@@ -3227,12 +3236,12 @@ impl<'a> Gen<'a> {
                         Expr::call(Expr::member(Expr::ident("Math"), "trunc"), vec![v])
                     }
                 } else if big {
-                    Expr::call(Expr::ident("$divb"), placed(vec![a, b], at))
+                    Expr::call(Expr::ident("$divb"), placed(vec![a, b], self.place(at)))
                 } else {
-                    Expr::call(Expr::ident("$divi"), placed(vec![a, b], at))
+                    Expr::call(Expr::ident("$divi"), placed(vec![a, b], self.place(at)))
                 };
                 if check {
-                    Expr::in_range(v, p, at)
+                    Expr::in_range(v, p, self.place(at).as_deref())
                 } else {
                     v
                 }
@@ -3244,16 +3253,22 @@ impl<'a> Gen<'a> {
                 } else if nonzero_literal(&b) {
                     Expr::bin(BinOp::Rem, a, b)
                 } else if big {
-                    Expr::call(Expr::ident("$remb"), placed(vec![a, b], at))
+                    Expr::call(Expr::ident("$remb"), placed(vec![a, b], self.place(at)))
                 } else {
-                    Expr::call(Expr::ident("$remi"), placed(vec![a, b], at))
+                    Expr::call(Expr::ident("$remi"), placed(vec![a, b], self.place(at)))
                 }
             }
         }
     }
 
     /// [`Gen::prim_op`]'s one-operand operations.
-    fn prim_unary(&mut self, op: UnaryOp, p: Prim, a: Expr, at: Option<&str>) -> Expr {
+    fn prim_unary(
+        &mut self,
+        op: UnaryOp,
+        p: Prim,
+        a: Expr,
+        at: Option<crate::diagnostics::Span>,
+    ) -> Expr {
         match op {
             UnaryOp::Not => Expr::un(UnOp::Not, a),
             // A `BigInt` complement of an unsigned value is negative and
@@ -3278,7 +3293,7 @@ impl<'a> Gen<'a> {
                 if plain {
                     v
                 } else {
-                    Expr::in_range(v, p, at)
+                    Expr::in_range(v, p, self.place(at).as_deref())
                 }
             }
             UnaryOp::Neg => {
@@ -3816,7 +3831,7 @@ mod tests {
 
 /// A runtime call's arguments, then `at`, the place an abort in it names,
 /// where there is one.
-fn placed(mut args: Vec<Expr>, at: Option<&str>) -> Vec<Expr> {
-    args.extend(at.map(|at| Expr::Str(at.to_string())));
+fn placed(mut args: Vec<Expr>, at: Option<String>) -> Vec<Expr> {
+    args.extend(at.map(Expr::Str));
     args
 }
