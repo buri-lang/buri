@@ -594,3 +594,7 @@ mod list_steps;
 // some: what each holds, and what mapping to a wide record costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod filled_lists;
+// Arithmetic a bound makes safe, and arithmetic that can still overflow,
+// through `buri run` on every backend.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod narrowed_steps;
