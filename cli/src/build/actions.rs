@@ -533,7 +533,14 @@ pub fn abort_sites(
     monomorphize::AbortSites::new(
         (analysis.loaded.modules.iter())
             .filter(|m| matches!(m.role, Role::Source | Role::Entry) && m.disk.is_some())
-            .map(|m| (m.file, map.get(m.file).clone())),
+            .map(|m| {
+                // Each program gets its own copy, so the line table is found
+                // on the map's file first: every copy then shares the one
+                // scan, rather than scanning the file again per program.
+                let file = map.get(m.file);
+                file.line_starts();
+                (m.file, file.clone())
+            }),
     )
 }
 
