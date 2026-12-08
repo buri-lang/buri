@@ -226,6 +226,48 @@
         # does not say so.
         llvm = pkgs.llvmPackages_21.llvm;
 
+        # The linker the shells put on `PATH`: `ld64.lld` on macOS and
+        # `ld.lld` on Linux. It follows the default `llvmPackages` rather than
+        # the pinned 21, which is fine: a linker's version need not match the
+        # compiler's.
+        #
+        # On macOS, beside `ld64.lld`, its resident form
+        # (`cli/linker/resident.cpp`, `cli/src/build/resident.rs`), built from
+        # the same lld libraries. `ld64.lld` spends about 146M instructions
+        # starting, loading `libLLVM.dylib`; the resident one starts once a
+        # build and forks for each link. Linux links with mold, which starts in
+        # a fraction of that.
+        lld =
+          if pkgs.stdenv.isDarwin then
+            pkgs.stdenv.mkDerivation {
+              pname = "lld-with-resident";
+              inherit (pkgs.lld) version;
+              src = ./cli/linker;
+              dontConfigure = true;
+              buildPhase = ''
+                $CXX -std=c++17 -O2 -Wall -Werror \
+                  -I${pkgs.lld.dev}/include -I${pkgs.llvmPackages.libllvm.dev}/include \
+                  resident.cpp \
+                  ${pkgs.lld.lib}/lib/liblldMachO.a ${pkgs.lld.lib}/lib/liblldCommon.a \
+                  -L${pkgs.llvmPackages.libllvm.lib}/lib -lLLVM \
+                  -o ld64.lld-resident
+              '';
+              installPhase = ''
+                mkdir -p $out/bin
+                ln -s ${pkgs.lld}/bin/* $out/bin/
+                install -m755 ld64.lld-resident $out/bin/
+              '';
+              # It has to start and answer: a library its loader can't find
+              # fails here rather than as links that quietly fall back to
+              # `ld64.lld`.
+              doInstallCheck = true;
+              installCheckPhase = ''
+                printf '2\0/\0--version\0' |$out/bin/ld64.lld-resident | head -c 1 | od -An -tu1 | grep -qx ' *0'
+              '';
+            }
+          else
+            pkgs.lld;
+
         # ---------------------------------------------------------------------
         # Two lockfiles, one vendor directory.
         # ---------------------------------------------------------------------
@@ -754,10 +796,8 @@
               # varies.
               pkgs.libxml2
               pkgs.libffi
-              # `ld64.lld` on macOS and `ld.lld` on Linux. It follows the
-              # default `llvmPackages` rather than the pinned 21, which is
-              # fine: a linker's version need not match the compiler's.
-              pkgs.lld
+              # `ld64.lld` on macOS and `ld.lld` on Linux (`lld` above).
+              lld
           ]
           # mold is ELF-only -- it fails with "mold does not support macOS",
           # and the Mach-O fork was archived in November 2024 with its author
@@ -810,7 +850,7 @@
               pkgs.zlib
               pkgs.zstd
               pkgs.ncurses
-              pkgs.lld
+              lld
             ]
             ++ lib.optionals pkgs.stdenv.isLinux [
               pkgs.clang
@@ -853,7 +893,7 @@
             pkgs.zstd
             pkgs.ncurses
             pkgs.clang
-            pkgs.lld
+            lld
             pkgs.mold
             pkgs.valgrind
             # `taskset`, which pins a measured process to one core.

@@ -169,6 +169,7 @@ use crate::build::cache::{hash_bytes, ActionKey, Cache};
 use crate::build::libsystem;
 use crate::build::members;
 use crate::build::musl::{self, Libc};
+use crate::build::resident;
 use crate::build::runtime_cross::{self, Cross};
 use crate::build::spawn;
 use crate::compiler::backend::runtime_native;
@@ -2367,23 +2368,19 @@ impl CDriver {
             }
             let whole = replay.argv(inputs.as_deref().unwrap_or(&names));
             let system = self.cut_libsystem(replay, &whole, units);
-            let mut direct = Command::new(&replay.program);
-            self.pin(&mut direct);
-            direct.args(system.as_ref().map_or(&whole, |(argv, _)| argv));
-            let mut linked = spawn::output(&mut direct).is_ok_and(|done| done.status.success());
+            let mut argv = system.as_ref().map_or(&whole, |(argv, _)| argv);
+            let mut linked = self.run_linker(&replay.program, argv);
             // A symbol the cut `libSystem.tbd` left out fails the link, which
             // runs again with the whole one.
-            if let Some((_, symbols)) = system {
+            if let Some((_, symbols)) = &system {
                 if linked {
                     crate::build::counted::add_n(
                         crate::build::counted::Count::SystemSymbols,
-                        symbols as u64,
+                        *symbols as u64,
                     );
                 } else {
-                    direct = Command::new(&replay.program);
-                    self.pin(&mut direct);
-                    direct.args(&whole);
-                    linked = spawn::output(&mut direct).is_ok_and(|done| done.status.success());
+                    argv = &whole;
+                    linked = self.run_linker(&replay.program, argv);
                 }
             }
             // The whole archives go back, as every other link leaves them.
@@ -2395,7 +2392,7 @@ impl CDriver {
                 let _ = self.stage_whole_archives();
                 if !linked {
                     forget_member_files();
-                    linked = spawn::output(&mut direct).is_ok_and(|done| done.status.success());
+                    linked = self.run_linker(&replay.program, argv);
                 }
             }
             // Only this link reads the archive, so it isn't left in the link
@@ -2413,6 +2410,7 @@ impl CDriver {
         self.pin(&mut command);
         command.args(&args);
         let spelled = format!("cd {} && {}", self.dir.display(), command_line(&command));
+        crate::build::counted::add(crate::build::counted::Count::LinkProcesses);
         match spawn::output(&mut command) {
             Ok(status) if status.status.success() => {
                 if replay.is_some() {
@@ -2447,6 +2445,20 @@ impl CDriver {
                 Err(diagnostics)
             }
         }
+    }
+
+    /// Runs `linker` with `argv` in the link directory, and whether it linked:
+    /// through the resident linker beside it where there is one
+    /// (`build/resident.rs`), and otherwise as a process of its own.
+    fn run_linker(&self, linker: &Path, argv: &[String]) -> bool {
+        if let Some(linked) = resident::link(linker, &self.dir, argv, |c| self.pin(c)) {
+            return linked;
+        }
+        crate::build::counted::add(crate::build::counted::Count::LinkProcesses);
+        let mut direct = Command::new(linker);
+        self.pin(&mut direct);
+        direct.args(argv);
+        spawn::output(&mut direct).is_ok_and(|done| done.status.success())
     }
 
     /// The objects as one linker argument, on an ELF link: a thin archive in
@@ -2678,6 +2690,7 @@ impl CDriver {
         command.args(self.flavour.driver_flags());
         command.args(["-o", "test-host", "main.o"]);
         command.arg(format!("-Wl,-force_load,{}", runtime_native::ARCHIVE_NAME));
+        crate::build::counted::add(crate::build::counted::Count::LinkProcesses);
         match spawn::output(&mut command) {
             Ok(out) if out.status.success() => Ok(()),
             // Without the warnings, which an SDK older than the archive's

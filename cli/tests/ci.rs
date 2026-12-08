@@ -2386,6 +2386,9 @@ fn every_tool_the_workflow_assumes_is_on_path() {
     if cfg!(target_os = "linux") {
         needed.extend(["mold", "readelf"]);
     }
+    if cfg!(target_os = "macos") {
+        needed.extend(["ld64.lld", "ld64.lld-resident"]);
+    }
     let missing: Vec<&str> = needed
         .into_iter()
         .filter(|tool| {

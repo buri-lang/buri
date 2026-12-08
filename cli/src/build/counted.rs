@@ -35,6 +35,9 @@ pub enum Count {
     FunctionsCompiled,
     /// A linker run.
     Links,
+    /// A process started to link: the linker, the C driver, or a resident
+    /// linker that then answers many links (`build/resident.rs`).
+    LinkProcesses,
     /// A suite's objects linked into an image for the test host
     /// (`build/image.rs`).
     ImagesLinked,
@@ -77,6 +80,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "units restored before lowering",
     "functions compiled",
     "links",
+    "link processes",
     "images linked",
     "archive members linked",
     "toolchain archive bytes read",

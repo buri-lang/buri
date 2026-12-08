@@ -433,6 +433,26 @@ pub fn reaped(pid: u32) {
     let Some((instructions, cpu_ns)) = os::exited_child(pid) else {
         return;
     };
+    charge(phase, instructions, cpu_ns);
+}
+
+/// Charges work a child did for this thread's phase, which a process other
+/// than this one reaped: a link through a resident linker
+/// (`cli/src/build/resident.rs`), which forks the linker and reports its cost.
+///
+/// The kernel's count of this process's children leaves such a child out, so
+/// its CPU time is added to the report's `child processes` line too.
+pub fn charge_child(instructions: u64, cpu_ns: u64) {
+    if enabled() {
+        charge(current().unwrap_or(Phase::Other), instructions, cpu_ns);
+        UNREAPED_CHILD_NS.fetch_add(cpu_ns, Relaxed);
+    }
+}
+
+/// The CPU time [`charge_child`] charged.
+static UNREAPED_CHILD_NS: AtomicU64 = AtomicU64::new(0);
+
+fn charge(phase: Phase, instructions: u64, cpu_ns: u64) {
     let [.., child_instructions, child_cpu] = totals(phase);
     child_instructions.fetch_add(instructions, Relaxed);
     child_cpu.fetch_add(cpu_ns, Relaxed);
@@ -667,7 +687,7 @@ pub fn report(started: Instant) -> Option<String> {
             seconds(p.cpu_ns),
             seconds(p.runnable_ns),
             p.peak_bytes / 1_000_000,
-            seconds(p.child_cpu_ns),
+            seconds(p.child_cpu_ns + UNREAPED_CHILD_NS.load(Relaxed)),
         ));
     }
     Some(out)

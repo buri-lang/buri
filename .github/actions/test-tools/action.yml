@@ -2,8 +2,9 @@ name: Test tools
 description: >
   What the e2e suites run besides cargo, for ci.yml's test job and the nightly's
   PGO training: bun and node at the pinned versions, and on macOS the Linux
-  target's standard library and the ELF tools. A suite missing one of these
-  fails the tests that need it, and a training run then profiles less code.
+  target's standard library, the ELF tools and lld's resident linker. A suite
+  missing one of these fails the tests that need it, and a training run then
+  profiles less code.
 
 inputs:
   llvm:
@@ -47,3 +48,21 @@ runs:
         done
         ln -s "$(brew --prefix "$lld")/bin/ld.lld" "$tools/ld.lld"
         echo "$tools" >> "$GITHUB_PATH"
+    # `ld64.lld` with its resident linker beside it, as the flake's dev shell
+    # has them (cli/src/build/resident.rs), built from the same lld libraries.
+    - if: runner.os == 'macOS'
+      shell: bash
+      env:
+        LLVM_KEG: ${{ inputs.llvm }}
+      run: |
+        set -euo pipefail
+        lld="$(brew --prefix "lld@${LLVM_KEG#llvm@}")"
+        llvm="$(brew --prefix "$LLVM_KEG")"
+        linker="$RUNNER_TEMP/linker"
+        mkdir -p "$linker"
+        ln -s "$lld/bin/ld64.lld" "$linker/ld64.lld"
+        clang++ -std=c++17 -O2 -Wall -Werror -I"$lld/include" -I"$llvm/include" \
+          cli/linker/resident.cpp -L"$lld/lib" -llldMachO -llldCommon \
+          -L"$llvm/lib" -lLLVM -Wl,-rpath,"$lld/lib" -Wl,-rpath,"$llvm/lib" \
+          -o "$linker/ld64.lld-resident"
+        echo "$linker" >> "$GITHUB_PATH"

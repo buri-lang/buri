@@ -58,6 +58,8 @@ pub mod musl;
 /// Test runners kept by their bytes, so macOS checks each program once.
 pub mod programs;
 pub mod regenerate;
+/// A linker started once and asked for many links.
+pub mod resident;
 /// Building and caching the runtime archive and musl sysroot for a **cross**
 /// target, at `buri build` time, from the sources `runtime_src` embeds.
 pub mod runtime_cross;

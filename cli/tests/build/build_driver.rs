@@ -1966,3 +1966,122 @@ fn a_program_that_lost_its_execute_bit_gets_it_back() {
         0o755
     );
 }
+
+/// Three programs, each printing its own name, in a repository of their own.
+fn three_programs() -> Scratch {
+    let scratch = Scratch::repo("resident-linker");
+    for name in ["a", "b", "c"] {
+        scratch.write(
+            &format!("cmd/{name}/BUILD.buri"),
+            "binary {\n    outputs: [\n        { platform: \"native\" },\n    ]\n}\n",
+        );
+        scratch.write(
+            &format!("cmd/{name}/main.buri"),
+            &NATIVE_MAIN.replace("\"native\")", &format!("\"{name}\")")),
+        );
+    }
+    scratch
+}
+
+/// The directory of `ld64.lld` on `PATH`, failing the test without one.
+fn ld64_lld() -> std::path::PathBuf {
+    let out = std::process::Command::new("sh")
+        .args(["-c", "command -v ld64.lld"])
+        .capped_output()
+        .unwrap();
+    if !out.status.success() {
+        ci::missing("build::build_driver", "`ld64.lld` is not on PATH");
+    }
+    std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+}
+
+/// Builds the three programs on one thread with `dir` first on `PATH`, checks
+/// each prints its name, and returns the `link processes` count and the bytes
+/// of each program.
+fn build_three(scratch: &Scratch, dir: &std::path::Path) -> (String, Vec<Vec<u8>>) {
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let run = scratch.run_with_env(
+        &["build", "--force", "//cmd/a", "//cmd/b", "//cmd/c"],
+        &[
+            ("PATH", &path),
+            ("BURI_LINKER", "lld"),
+            ("BURI_THREADS", "1"),
+            ("BURI_PROFILE", "1"),
+        ],
+    );
+    let report = run.ok().all();
+    let count = |work: &str| {
+        report
+            .lines()
+            .find_map(|l| l.strip_prefix(work)?.strip_prefix(' '))
+            .unwrap_or_else(|| panic!("no `{work}` in:\n{report}"))
+            .trim()
+            .to_string()
+    };
+    assert_eq!(count("links"), "3");
+    let variant = only_entry(&scratch.path(".buri/out/native"));
+    let bytes = ["a", "b", "c"]
+        .iter()
+        .map(|name| {
+            let app = scratch.path(&format!(".buri/out/native/{variant}/cmd/{name}/{name}"));
+            let out = std::process::Command::new(&app).capped_output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{name}\n"));
+            std::fs::read(&app).unwrap()
+        })
+        .collect();
+    (count("link processes"), bytes)
+}
+
+/// **A build of several programs starts lld once.** With `ld64.lld-resident`
+/// beside `ld64.lld`, every link goes through one resident linker rather than a
+/// linker started per link, and writes the bytes `ld64.lld` alone writes.
+#[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
+#[test]
+fn a_build_of_several_programs_starts_lld_once() {
+    let linker = ld64_lld();
+    let resident = linker.with_file_name("ld64.lld-resident");
+    if !resident.is_file() {
+        ci::missing(
+            "build::build_driver",
+            &format!("no `ld64.lld-resident` beside {}", linker.display()),
+        );
+    }
+    let scratch = three_programs();
+    let both = scratch.path("both");
+    let alone = scratch.path("alone");
+    for dir in [&both, &alone] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::os::unix::fs::symlink(&linker, dir.join("ld64.lld")).unwrap();
+    }
+    std::os::unix::fs::symlink(&resident, both.join("ld64.lld-resident")).unwrap();
+
+    let (resident_processes, through_resident) = build_three(&scratch, &both);
+    let (alone_processes, by_itself) = build_three(&scratch, &alone);
+    assert_eq!(resident_processes, "1");
+    assert_eq!(alone_processes, "3");
+    assert!(
+        through_resident == by_itself,
+        "the resident linker wrote other bytes than ld64.lld"
+    );
+}
+
+/// A resident linker that can't start, or exits without answering, leaves each
+/// link to `ld64.lld` itself, and every program still links and runs.
+#[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
+#[test]
+fn a_resident_linker_that_fails_leaves_the_link_to_lld() {
+    let linker = ld64_lld();
+    let scratch = three_programs();
+    let quits = scratch.path("quits");
+    let unrunnable = scratch.path("unrunnable");
+    for dir in [&quits, &unrunnable] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::os::unix::fs::symlink(&linker, dir.join("ld64.lld")).unwrap();
+    }
+    scratch.write_executable("quits/ld64.lld-resident", "#!/bin/sh\nexit 0\n");
+    scratch.write("unrunnable/ld64.lld-resident", "not a program\n");
+
+    // Each link starts a resident linker that doesn't answer, then `ld64.lld`.
+    assert_eq!(build_three(&scratch, &quits).0, "6");
+    assert_eq!(build_three(&scratch, &unrunnable).0, "3");
+}
