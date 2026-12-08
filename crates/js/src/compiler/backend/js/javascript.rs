@@ -845,7 +845,7 @@ impl Expr {
                     .find(|c| c.0 == name)
                     .and_then(|c| c.1.int_range());
                 let value = match arg {
-                    Expr::Num(n) if n.fract() == 0.0 => Some(*n as i128),
+                    Expr::Num(n) if n.0.fract() == 0.0 => Some(n.0 as i128),
                     Expr::BigInt(d) => d.parse::<i128>().ok(),
                     _ => None,
                 };
