@@ -3701,6 +3701,13 @@ pub fn check_intrinsics(missing: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// A runtime call's arguments, then `at`, the place an abort in it names,
+/// where there is one.
+fn placed(mut args: Vec<Expr>, at: Option<String>) -> Vec<Expr> {
+    args.extend(at.map(Expr::Str));
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3827,11 +3834,4 @@ mod tests {
             3
         );
     }
-}
-
-/// A runtime call's arguments, then `at`, the place an abort in it names,
-/// where there is one.
-fn placed(mut args: Vec<Expr>, at: Option<String>) -> Vec<Expr> {
-    args.extend(at.map(Expr::Str));
-    args
 }

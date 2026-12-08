@@ -2,7 +2,7 @@
 //! line after the reason: `  at <file>:<line>:<column>`. The same line on
 //! JavaScript and LLVM, for each check a backend makes itself: overflow,
 //! division by zero, and negation; `llvm.rs` asks LLVM. The copy-and-patch
-//! backend doesn't name the place yet.
+//! backend and a web page don't name the place yet.
 
 use std::process::Command;
 
@@ -87,4 +87,11 @@ pub(crate) fn aborts_name_their_place(dir: &std::path::Path, flags: &[&str], wha
 fn a_javascript_abort_names_its_place() {
     let dir = repo("js", "node", "node", "NodeHost");
     aborts_name_their_place(&dir, &[], "javascript");
+}
+
+/// **A minified JavaScript build names the same place.**
+#[test]
+fn a_minified_javascript_abort_names_its_place() {
+    let dir = repo("js-release", "node", "node", "NodeHost");
+    aborts_name_their_place(&dir, &["--release"], "javascript --release");
 }

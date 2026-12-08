@@ -2622,14 +2622,18 @@ fn a_javascript_build_declares_nothing_for_an_inlined_helper() {
 
 /// `n` helpers with one body, each called twice by `total` so that none is
 /// inlined. Every one is its own function to the middle end, and the same
-/// JavaScript.
+/// JavaScript: wrapping arithmetic can't abort, so no operation names where
+/// it was written.
 fn twin_helpers(n: usize) -> (String, String) {
     let mut items: String = (0..n)
         .map(|i| {
             format!(
-                "fn helper{i}(x: Int): Int {{\n    let a = x * 3 + 1;\n    \
-                 let b = a * a % 1009;\n    let c = b + a * 7;\n    \
-                 let d = c % 101 + b;\n    d * 2 + c\n}}\n\n"
+                "fn helper{i}(x: Int): Int {{\n    \
+                 let a = x.wrappingMultiply(3).wrappingAdd(1);\n    \
+                 let b = a.wrappingMultiply(a) % 1009;\n    \
+                 let c = b.wrappingAdd(a.wrappingMultiply(7));\n    \
+                 let d = (c % 101).wrappingAdd(b);\n    \
+                 d.wrappingMultiply(2).wrappingAdd(c)\n}}\n\n"
             )
         })
         .collect();

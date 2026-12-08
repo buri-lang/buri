@@ -451,7 +451,7 @@ pub type Checked<'a> = (
 
 /// [`monomorphized_entry`] over the entry's program, loaded and checked
 /// already. `sited` is whether its aborts name their places, which only the
-/// JavaScript and LLVM backends print.
+/// JavaScript backend outside a page, and LLVM, print.
 fn monomorphized(
     session: &Session,
     (analysis, share): Checked<'_>,
@@ -582,13 +582,16 @@ fn compile_analyzed(
     let platform = output.platform();
     let (module, js) = entry_js(output);
     let handed = js.is_some();
+    // A page names no place: a place in each body keeps two functions that
+    // print the same apart, and the minifier merges those.
+    let sited = platform != crate::build::buildfile::Platform::Web;
     let mut program = monomorphized(
         session,
         (analysis, share),
         target,
         output,
         handed,
-        true,
+        sited,
         diagnostics,
     )?;
     let unkeyed = share_reads(session, target, (analysis, share));
