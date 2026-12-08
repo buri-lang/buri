@@ -515,7 +515,7 @@ fn one(
         consts_align: consts.align,
         const_refs,
         tail,
-        narrow: None,
+        ..Stencil::unspilled()
     })
 }
 

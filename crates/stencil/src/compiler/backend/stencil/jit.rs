@@ -2146,14 +2146,17 @@ impl<'a> Jit<'a> {
         // `key+ifold+fold`, `key+fold` and `key+ifold` once for the whole
         // library, and this is the loop that used to build those three names
         // with `format!` per emitted instruction.
+        // Only the holes with an `imm12` field are asked (`Stencil::lo12_holes`).
+        let holes = |s: &'static Stencil, at: &'static [u32]| {
+            at.iter().filter_map(move |i| s.holes.get(*i as usize))
+        };
         for f in lib.fold_twins(at) {
-            let fits = f.holes.iter().all(|h| {
-                h.lo12.is_empty()
-                    || bind_of(binds, h).and_then(Bind::literal).is_some_and(|v| {
-                        h.lo12
-                            .iter()
-                            .all(|(_, sc)| v % u64::from(*sc) == 0 && v / u64::from(*sc) < 4096)
-                    })
+            let fits = holes(f, &f.lo12_holes).all(|h| {
+                bind_of(binds, h).and_then(Bind::literal).is_some_and(|v| {
+                    h.lo12
+                        .iter()
+                        .all(|(_, sc)| v % u64::from(*sc) == 0 && v / u64::from(*sc) < 4096)
+                })
             });
             if fits {
                 s = f;
@@ -2163,13 +2166,12 @@ impl<'a> Jit<'a> {
         // Then its narrow form, when every value a pair would take fits the
         // one `movz` that form keeps (`extract::narrow`).
         if let Some(n) = s.narrow.as_deref() {
-            let fits = n.holes.iter().all(|h| {
-                h.movz.is_empty()
-                    || bind_of(binds, h).is_some_and(|b| match *b {
-                        Bind::Lit(_, x) => x as u32 >> 16 == 0,
-                        Bind::Word(_, Datum::I(x)) => x >> 16 == 0,
-                        _ => false,
-                    })
+            let fits = holes(n, &n.movz_holes).all(|h| {
+                bind_of(binds, h).is_some_and(|b| match *b {
+                    Bind::Lit(_, x) => x as u32 >> 16 == 0,
+                    Bind::Word(_, Datum::I(x)) => x >> 16 == 0,
+                    _ => false,
+                })
             });
             if fits {
                 s = n;
@@ -5022,6 +5024,36 @@ struct Reads<'t> {
     uses: &'t ir::PerValue<u32>,
 }
 
+/// Whether no block of `code` can reach itself. Blocks come off in
+/// topological order once every edge into them has, and a cycle keeps its
+/// blocks from ever coming off. `ways_in` and `ready` are storage only.
+fn acyclic(code: &ir::Code, ways_in: &mut ir::PerBlock<u32>, ready: &mut Vec<ir::BlockId>) -> bool {
+    *ways_in = code.per_block_in(ways_in, 0);
+    for (_, b) in code.iter() {
+        for t in b.term.targets() {
+            *ways_in.get_mut(t.block) += 1;
+        }
+    }
+    ready.clear();
+    ready.extend(
+        code.iter()
+            .map(|(id, _)| id)
+            .filter(|id| *ways_in.get(*id) == 0),
+    );
+    let mut done = 0;
+    while let Some(x) = ready.pop() {
+        done += 1;
+        for t in code.get(x).term.targets() {
+            let n = ways_in.get_mut(t.block);
+            *n -= 1;
+            if *n == 0 {
+                ready.push(t.block);
+            }
+        }
+    }
+    done == code.blocks().len()
+}
+
 /// [`Jit::promote`], over the buffers it keeps between functions.
 #[allow(
     clippy::too_many_arguments,
@@ -5052,11 +5084,16 @@ fn promote(
             .targets()
             .any(|t| t.block <= p && !code.get(t.block).params.is_empty())
     });
-    if !back_edge {
+    // A match's join is laid out ahead of its arms, so an edge back in the
+    // layout is not a loop by itself. Where no block reaches itself, no
+    // header dominates the source of an edge into it, and the search below
+    // finds nothing at the cost of a dominator tree.
+    if !back_edge || acyclic(code, &mut loops_buf.stamp, &mut loops_buf.stack) {
         // [`Jit::hoist`] reads the back edges this function has: none.
         loops_buf.edges.clear();
         return;
     }
+    crate::profile::work(crate::profile::Work::LoopSearches, 1);
     let mut loops = std::mem::take(loops_buf);
     loops.promotable(code, calls);
     // `region` has a row per block, every one `0` (`Jit::function`), and

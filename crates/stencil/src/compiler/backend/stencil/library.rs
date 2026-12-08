@@ -194,6 +194,13 @@ pub struct Stencil {
     /// The same stencil with each immediate pair one `movz`, for operands that
     /// all fit sixteen bits. See [`narrow`](super::extract::narrow).
     pub narrow: Option<Box<Stencil>>,
+    /// The holes with an `imm12` field ([`Hole::lo12`]) and the ones with a
+    /// `movz` ([`Hole::movz`]), by index: the ones the emitter checks before
+    /// it copies this stencil as a twin, rather than look at every hole of it.
+    /// Filled when the library is read, and empty in one the extractor builds,
+    /// which nothing copies.
+    pub lo12_holes: Vec<u32>,
+    pub movz_holes: Vec<u32>,
 }
 
 impl Stencil {
@@ -210,6 +217,8 @@ impl Stencil {
             const_refs: Vec::new(),
             tail: None,
             narrow: None,
+            lo12_holes: Vec::new(),
+            movz_holes: Vec::new(),
         }
     }
 }
@@ -743,9 +752,16 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
     }
     .take(len)?
     .to_vec();
+    let having = |field: fn(&Hole) -> bool| {
+        (0..holes.len() as u32)
+            .filter(|i| holes.get(*i as usize).is_some_and(field))
+            .collect()
+    };
     Ok(Stencil {
         name,
         code,
+        lo12_holes: having(|h| !h.lo12.is_empty()),
+        movz_holes: having(|h| !h.movz.is_empty()),
         holes,
         consts,
         consts_align,
@@ -906,6 +922,8 @@ mod tests {
                 at: 0,
             }],
             tail: Some(0),
+            lo12_holes: Vec::new(),
+            movz_holes: Vec::new(),
             narrow: Some(Box::new(Stencil {
                 name: String::from("bin/add/i64/ff/f+narrow"),
                 code: vec![1, 2, 3, 4],
@@ -996,6 +1014,9 @@ mod tests {
         assert_eq!(h.branches, vec![8]);
         assert_eq!(h.lo12, vec![(4, 8)]);
         assert_eq!(h.movz, vec![12]);
+        // Reading it finds the holes a twin's fit is asked of.
+        assert_eq!(s.lo12_holes, vec![0]);
+        assert_eq!(s.movz_holes, vec![0]);
         // The narrow twin is read with its stencil, code and all.
         let n = s.narrow.as_deref().unwrap();
         assert_eq!(n.name, "bin/add/i64/ff/f+narrow");

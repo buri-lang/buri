@@ -264,9 +264,12 @@ pub enum Work {
     /// the JavaScript minifier's local cleanup that the body goes through
     /// (`javascript.rs`).
     JsCleanupNodes,
+    /// Functions the copy-and-patch emitter searched for loops to keep in
+    /// registers, past the ones it could tell have none (`jit.rs`).
+    LoopSearches,
 }
 
-const WORKS: usize = Work::JsCleanupNodes as usize + 1;
+const WORKS: usize = Work::LoopSearches as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -312,6 +315,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "names looked up for lint",
     "type layouts keyed",
     "javascript cleanup nodes",
+    "functions searched for loops",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
