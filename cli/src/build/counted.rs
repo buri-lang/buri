@@ -30,6 +30,9 @@ pub enum Count {
     /// A restored codegen unit this program never lowered, because another
     /// program over the same `Tables` lowered the same unit first.
     UnitsRestoredUnlowered,
+    /// A function the native middle end skipped, because another program over
+    /// the same `Tables` made the same function first.
+    FunctionsReused,
     /// A function in a codegen unit emitted, so one generic function's
     /// instantiations count once each.
     FunctionsCompiled,
@@ -78,6 +81,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "objects compiled",
     "objects restored",
     "units restored before lowering",
+    "functions reused from another program",
     "functions compiled",
     "links",
     "link processes",

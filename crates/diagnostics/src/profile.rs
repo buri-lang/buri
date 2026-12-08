@@ -365,9 +365,26 @@ impl Tally for usize {
     }
 }
 
+thread_local! {
+    /// Whether this thread is in [`uncounted`].
+    static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `step` without counting its [`Work`] on this thread, for a check a
+/// debug build runs beside the build, whose work isn't the build's.
+pub fn uncounted<T>(step: impl FnOnce() -> T) -> T {
+    let was = UNCOUNTED.replace(true);
+    let out = step();
+    UNCOUNTED.set(was);
+    out
+}
+
 #[cold]
 #[inline(never)]
 fn add_work(work: Work, n: usize) {
+    if UNCOUNTED.get() {
+        return;
+    }
     // Every `Work` has a counter, so this always adds.
     let _ = WORK
         .get(work as usize)

@@ -1,32 +1,43 @@
-//! Each codegen unit's **fingerprint**: a hash of everything `rc`'s scan and
-//! `lower` read to build the unit's code, taken before either runs.
+//! Each function instance's **key**: a hash of everything the native passes
+//! after [`derive`](super::derive), `rc` and `lower` read to make its code,
+//! taken before any of them runs.
 //!
-//! Two units with the same fingerprint, over the same `Tables`, lower to the
-//! same IR, so the build can reuse the `codegen` key it computed for one and
-//! skip lowering the other. `build::actions` keeps the keys it computed, by
-//! fingerprint, with the program's `Tables`.
+//! Two programs over the same `Tables` that give a function the same key make
+//! the same code of it, and give it the same `rc` answers. So a build that
+//! has already made a codegen unit, in another program, skips the rest of the
+//! native middle end for its members as well as lowering them
+//! ([`super::native_except`]). `build::actions` keeps what it made, by key,
+//! with the program's `Tables`.
 //!
-//! A function's code is a function of:
+//! A function's code and answers are a function of:
 //!
-//! - the function itself: every field of its post-middle `monomorphize::Func`,
-//!   its body to the last literal, type and span
-//! - its `rc` answers: its ownership row, purity and whether it can abort
-//! - what lowering reads of each function it names: its symbol, its kind, its
-//!   parameter and return types, how many loop entries it has, whether it
-//!   takes an environment, and its `rc` answers ([`summary`])
+//! - the function itself: every field of its `monomorphize::Func` as
+//!   [`derive`](super::derive) leaves it, its body to the last literal, type
+//!   and span. No pass after that reads another function's body, and what one
+//!   mints goes in the unit of the function it ran on.
+//! - the key of every function it names, because `rc`'s answers are fixpoints
+//!   over the call graph, and lowering a call reads the callee's signature.
+//!   A `Continue` into another function counts both ways, because the jump
+//!   moves the target's answers too. Functions that name each other share one
+//!   hash of the whole cycle.
+//! - whether its aborts name their places, file by file, and whether the
+//!   program's values cross tasks
 //! - `Tables`, which the memo is scoped to
 //!
-//! A type is hashed by its interned identity ([`Ty::identity`]), and an id
-//! into `Tables` by its index, which is why a fingerprint means nothing
-//! against other tables.
+//! A type is hashed by its interned identity ([`Ty::identity`]), a name by
+//! the address of its interned text, and an id into `Tables` by its index,
+//! which is why a key means nothing against other tables, or in another
+//! process.
 
+use crate::compiler::middle::ir;
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
-use crate::compiler::middle::{ir, rc};
 use crate::compiler::semantics::layered::Dense;
+use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{
     ArrayRest, Expr, ExprKind, Local, NumberLit, PatKind, Pattern, Stmt, TemplatePart,
 };
 use crate::compiler::semantics::types::{FuncIdx, Ty};
+use crate::diagnostics::Span;
 use std::hash::Hash as _;
 
 /// A streaming 128-bit hash: two 64-bit lanes, each a folded multiply.
@@ -36,6 +47,11 @@ use std::hash::Hash as _;
 struct Hasher {
     a: u64,
     b: u64,
+    /// A span of each file the hashed spans are in, a file at a time.
+    files: Vec<Span>,
+    /// Every function the hashed nodes name, and every one they jump into.
+    named: Vec<FuncIdx>,
+    jumps: Vec<FuncIdx>,
 }
 
 const K0: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -51,7 +67,13 @@ fn fold(x: u64, y: u64) -> u64 {
 
 impl Hasher {
     fn new() -> Hasher {
-        Hasher { a: K0, b: K1 }
+        Hasher {
+            a: K0,
+            b: K1,
+            files: Vec::new(),
+            named: Vec::new(),
+            jumps: Vec::new(),
+        }
     }
 
     fn word(&mut self, w: u64) {
@@ -72,7 +94,8 @@ impl Hasher {
     }
 
     /// What every node starts with: which kind it is, its type and its span.
-    fn head(&mut self, tag: u64, t: Ty, s: crate::diagnostics::Span) {
+    fn head(&mut self, tag: u64, t: Ty, s: Span) {
+        self.file(s);
         self.pair(tag, t.identity() as u64);
         self.pair(
             u64::from(s.file.0),
@@ -90,13 +113,26 @@ impl Hasher {
     }
 
     /// A span in two words rather than the derived three.
-    fn span(&mut self, s: crate::diagnostics::Span) {
+    fn span(&mut self, s: Span) {
+        self.file(s);
         self.word(u64::from(s.file.0));
         self.word(u64::from(s.start) | (u64::from(s.end) << 32));
     }
 
+    /// Notes the file `s` is in.
+    fn file(&mut self, s: Span) {
+        if self.files.last().is_none_or(|last| last.file != s.file) {
+            self.files.push(s);
+        }
+    }
+
     fn str(&mut self, s: &str) {
         std::hash::Hasher::write(self, s.as_bytes());
+    }
+
+    fn u128(&mut self, k: u128) {
+        self.word(k as u64);
+        self.word((k >> 64) as u64);
     }
 
     fn finish128(&self) -> u128 {
@@ -168,113 +204,211 @@ impl std::hash::Hasher for Hasher {
     }
 }
 
-/// Each unit's fingerprint, in the order of `units`.
+/// Each function's key.
 ///
-/// `answers` is the program's `rc` analysis, before its scan. A unit's
-/// fingerprint covers its name and each member's, in order.
-pub fn units(program: &Program, answers: &rc::Answers, units: &[ir::Unit]) -> Vec<u128> {
-    let funcs: Vec<(FuncIdx, &Func)> = program.funcs.entries().collect();
-    let summaries: Dense<FuncIdx, u128> =
-        crate::parallel::map_items(&funcs, |_, &(i, f)| summary(answers, i, f))
-            .into_iter()
-            .collect();
-    crate::parallel::map_items(units, |_, unit| {
+/// Each body is hashed once, naming the functions it names by their symbols,
+/// and then each key is that hash with the keys of the functions it depends
+/// on, callees first.
+pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
+    let seed = seed(program);
+    // How a body names a function: by its symbol, which is the function's in
+    // every program that has it.
+    let names: Dense<FuncIdx, u64> = program.funcs.map(|f| {
         let mut h = Hasher::new();
-        h.str(&unit.name);
-        // Whether its aborts name their places: a test's program and a
-        // binary's can share tables, and only a binary's names them.
-        h.word(u64::from(program.sites.is_empty()));
-        for &i in &unit.funcs {
-            func(&mut h, &summaries, i, program.funcs.get(i));
-        }
-        h.finish128()
-    })
-}
-
-/// What lowering a function reads of a function it names, and the function's
-/// own `rc` answers.
-fn summary(answers: &rc::Answers, i: FuncIdx, f: &Func) -> u128 {
-    let mut h = Hasher::new();
-    h.str(&f.symbol);
-    match &f.kind {
-        FuncKind::Unbuilt => h.word(0),
-        FuncKind::Dropped => h.word(3),
-        FuncKind::Body(_) => h.word(1),
-        FuncKind::Intrinsic(key) => {
-            h.word(2);
-            h.str(key);
+        h.str(&f.symbol);
+        h.finish128() as u64
+    });
+    let entries: Vec<(FuncIdx, &Func)> = program.funcs.entries().collect();
+    let own: Vec<Own> =
+        crate::parallel::map_items(&entries, |_, &(i, f)| func(&names, seed, program, i, f));
+    let mut deps: Dense<FuncIdx, Vec<FuncIdx>> = program.funcs.map(|_| Vec::new());
+    for ((i, _), own) in entries.iter().zip(&own) {
+        deps.get_mut(*i).extend(&own.named);
+        for &target in &own.jumps {
+            deps.get_mut(target).push(*i);
         }
     }
-    h.word(f.params.len() as u64);
-    for p in &f.params {
-        h.ty(f.locals.get(*p).ty);
+    // In an order every program that has these functions agrees on.
+    for row in deps.iter_mut() {
+        row.sort_unstable_by_key(|g| (*names.get(*g), g.index()));
+        row.dedup();
     }
-    h.ty(f.ret);
-    h.word(u64::from(f.env));
-    h.word(crate::compiler::middle::lower::loop_entries(f.body()) as u64);
-    let params = answers.params(i);
-    h.word(params.len() as u64);
-    for p in params {
-        h.word(*p as u64);
+    let order = super::strongly_connected(&deps);
+    let mut keys: Dense<FuncIdx, u128> = program.funcs.map(|_| 0);
+    let mut cycle: Dense<FuncIdx, bool> = program.funcs.map(|_| false);
+    let mut partial: Vec<u128> = Vec::new();
+    for scc in order.iter() {
+        if let &[only] = scc {
+            if !deps.get(only).contains(&only) {
+                let mut h = Hasher::new();
+                h.u128(own[only.index()].hash);
+                for &g in deps.get(only) {
+                    h.u128(*keys.get(g));
+                }
+                *keys.get_mut(only) = h.finish128();
+                continue;
+            }
+        }
+        // A member names the others by symbol, which the cycle's own hash
+        // covers, so the cycle is hashed whole, against the keys of what it
+        // reaches outside itself, and each member keyed by the cycle and its
+        // own symbol.
+        scc.iter().for_each(|&i| *cycle.get_mut(i) = true);
+        partial.clear();
+        for &i in scc {
+            let mut h = Hasher::new();
+            h.u128(own[i.index()].hash);
+            for &g in deps.get(i).iter().filter(|g| !*cycle.get(**g)) {
+                h.word(*names.get(g));
+                h.u128(*keys.get(g));
+            }
+            partial.push(h.finish128());
+        }
+        partial.sort_unstable();
+        let mut h = Hasher::new();
+        h.word(partial.len() as u64);
+        partial.iter().for_each(|&k| h.u128(k));
+        let whole = h.finish128();
+        for &i in scc {
+            let mut h = Hasher::new();
+            h.u128(whole);
+            h.word(*names.get(i));
+            *keys.get_mut(i) = h.finish128();
+            *cycle.get_mut(i) = false;
+        }
     }
-    h.word(answers.purity(i) as u64);
-    h.word(u64::from(answers.can_abort(i)));
-    h.finish128()
+    keys
 }
 
-/// One member of a unit: its summary, then all of it.
-fn func(h: &mut Hasher, summaries: &Dense<FuncIdx, u128>, i: FuncIdx, f: &Func) {
+/// Each unit's key, in the order of `units`, from its members' [`functions`]
+/// keys: its name and each member's key, in order.
+pub fn units(program: &Program, keys: &Dense<FuncIdx, u128>, units: &[ir::Unit]) -> Vec<u128> {
+    let seed = seed(program);
+    units
+        .iter()
+        .map(|unit| {
+            let mut h = Hasher::new();
+            h.word(seed);
+            h.str(&unit.name);
+            h.word(unit.funcs.len() as u64);
+            unit.funcs.iter().for_each(|&i| h.u128(*keys.get(i)));
+            h.finish128()
+        })
+        .collect()
+}
+
+/// What every key in a program starts from: whether its aborts name their
+/// places at all — a test's program and a binary's can share tables, and only
+/// a binary's names them — and whether its values cross tasks, which every
+/// unit's code reads.
+fn seed(program: &Program) -> u64 {
+    let crosses = program
+        .funcs
+        .iter()
+        .any(|f| matches!(&f.kind, FuncKind::Intrinsic(key) if super::rc::crosses_tasks(key)));
+    u64::from(program.sites.is_empty()) | (u64::from(crosses) << 1)
+}
+
+/// One function's own hash, and the functions its key depends on.
+struct Own {
+    hash: u128,
+    /// Every function it names.
+    named: Vec<FuncIdx>,
+    /// Every other function it jumps into, which its jump changes too.
+    jumps: Vec<FuncIdx>,
+}
+
+/// One function, all of it, naming others by symbol.
+fn func(s: &Names, seed: u64, program: &Program, i: FuncIdx, f: &Func) -> Own {
     let Func {
-        symbol: _,
+        symbol,
         debug_name,
         params,
         locals,
         kind,
-        ret: _,
+        ret,
         desc,
-        env: _,
+        env,
         span,
     } = f;
-    // The symbol, the return type and `env` are the summary's.
-    callee(h, summaries, i);
+    let _ = symbol;
+    let mut h = Hasher::new();
+    h.word(seed);
+    h.word(*s.get(i));
     h.str(debug_name);
     h.word(params.len() as u64);
     params.iter().for_each(|p| h.word(p.index() as u64));
+    h.ty(*ret);
+    h.word(u64::from(*env));
     // `lower` drops the descriptor (its module docs say why), and its index
     // is the program's, so only whether there is one is hashed.
     h.word(u64::from(desc.is_some()));
     h.span(*span);
     match kind {
         FuncKind::Body(body) => {
+            h.word(1);
             h.word(locals.len() as u64);
-            locals.iter().for_each(|l| local(h, l));
-            expr(h, summaries, body);
+            locals.iter().for_each(|l| local(&mut h, l));
+            expr(&mut h, s, body);
         }
         // Lowered from its parameters alone. Two programs can leave a
         // function they don't build with different locals.
         FuncKind::Unbuilt | FuncKind::Dropped | FuncKind::Intrinsic(_) => {
-            params.iter().for_each(|p| local(h, locals.get(*p)));
+            h.word(match kind {
+                FuncKind::Unbuilt => 0,
+                FuncKind::Dropped => 3,
+                _ => 2,
+            });
+            if let FuncKind::Intrinsic(key) = kind {
+                h.str(key);
+            }
+            params.iter().for_each(|p| local(&mut h, locals.get(*p)));
         }
+    }
+    if !program.sites.is_empty() {
+        let mut files = std::mem::take(&mut h.files);
+        files.sort_unstable_by_key(|s| s.file.0);
+        files.dedup_by_key(|s| s.file.0);
+        for f in files {
+            h.pair(u64::from(f.file.0), u64::from(program.sites.holds(f)));
+        }
+    }
+    Own {
+        hash: h.finish128(),
+        named: std::mem::take(&mut h.named),
+        jumps: std::mem::take(&mut h.jumps),
     }
 }
 
+/// Each function's symbol, hashed.
+type Names = Dense<FuncIdx, u64>;
+
 fn local(h: &mut Hasher, l: &Local) {
-    l.name.hash(h);
-    h.head(0, l.ty, l.span);
+    h.file(l.span);
+    h.pair(name(l.name), l.ty.identity() as u64);
+    h.pair(
+        u64::from(l.span.file.0),
+        u64::from(l.span.start) | (u64::from(l.span.end) << 32),
+    );
 }
 
-fn callee(h: &mut Hasher, summaries: &Dense<FuncIdx, u128>, f: FuncIdx) {
-    let s = *summaries.get(f);
-    h.word(s as u64);
-    h.word((s >> 64) as u64);
+/// A name by its interned text's address, which is the name's identity in
+/// this process, and the memo lasts no longer.
+fn name(n: Name) -> u64 {
+    n.as_str().as_ptr() as u64
 }
 
-fn exprs(h: &mut Hasher, summaries: &Dense<FuncIdx, u128>, es: &[Expr]) {
+fn callee(h: &mut Hasher, s: &Names, f: FuncIdx) {
+    h.word(*s.get(f));
+    h.named.push(f);
+}
+
+fn exprs(h: &mut Hasher, s: &Names, es: &[Expr]) {
     h.word(es.len() as u64);
-    es.iter().for_each(|e| expr(h, summaries, e));
+    es.iter().for_each(|e| expr(h, s, e));
 }
 
-fn expr(h: &mut Hasher, s: &Dense<FuncIdx, u128>, e: &Expr) {
+fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
     h.head(tag(&e.kind), e.ty, e.span);
     match &e.kind {
         ExprKind::Int(m, negative) => {
@@ -282,7 +416,7 @@ fn expr(h: &mut Hasher, s: &Dense<FuncIdx, u128>, e: &Expr) {
             h.word(u64::from(*negative));
         }
         ExprKind::Float(x) => h.word(x.to_bits()),
-        ExprKind::Str(text) => h.str(text),
+        ExprKind::Str(text) => h.word(name(*text)),
         ExprKind::Char(c) => h.word(u64::from(*c)),
         ExprKind::Bool(b) => h.word(u64::from(*b)),
         ExprKind::Unit | ExprKind::Error => {}
@@ -419,6 +553,7 @@ fn expr(h: &mut Hasher, s: &Dense<FuncIdx, u128>, e: &Expr) {
                 Some(f) => {
                     h.word(1);
                     callee(h, s, *f);
+                    h.jumps.push(*f);
                 }
                 None => h.word(0),
             }
@@ -445,7 +580,7 @@ fn expr(h: &mut Hasher, s: &Dense<FuncIdx, u128>, e: &Expr) {
                 match part {
                     TemplatePart::Text(text) => {
                         h.word(0);
-                        h.str(text);
+                        h.word(name(*text));
                     }
                     TemplatePart::Hole(value) => {
                         h.word(1);
@@ -480,15 +615,19 @@ fn expr(h: &mut Hasher, s: &Dense<FuncIdx, u128>, e: &Expr) {
             h.word(decl.index() as u64);
             h.word(ctor.index() as u64);
         }
-        ExprKind::Intrinsic { name, targs, args } => {
-            h.str(name);
+        ExprKind::Intrinsic {
+            name: key,
+            targs,
+            args,
+        } => {
+            h.word(name(*key));
             h.tys(targs);
             exprs(h, s, args);
         }
     }
 }
 
-fn optional(h: &mut Hasher, s: &Dense<FuncIdx, u128>, e: Option<&Expr>) {
+fn optional(h: &mut Hasher, s: &Names, e: Option<&Expr>) {
     match e {
         Some(e) => {
             h.word(1);
@@ -536,7 +675,7 @@ fn pat(h: &mut Hasher, p: &Pattern) {
                 }
             }
         }
-        PatKind::Str(text) => h.str(text),
+        PatKind::Str(text) => h.word(name(*text)),
         PatKind::Char(c) => h.word(u64::from(*c)),
         PatKind::Bool(b) => h.word(u64::from(*b)),
         PatKind::Tuple(ps) | PatKind::Or(ps) => pats(h, ps),

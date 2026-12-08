@@ -896,8 +896,21 @@ pub fn analyze<C: Counted + Clone + Sync>(
     counted: &mut C,
     opts: &Options,
 ) -> Plan {
-    answers(program, counted, opts).plan(program, counted, opts, &|_| true)
+    answers(program, counted, opts, &Fixed::default()).plan(program, counted, opts, &|_| true)
 }
+
+/// What a caller of a function reads of the whole-program answers: its
+/// ownership row and its effects.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Summary {
+    pub params: Vec<ir::Ownership>,
+    pub purity: ir::Purity,
+    pub can_abort: bool,
+}
+
+/// Functions whose answers are already known, with those answers. [`answers`]
+/// takes them as they are and walks none of their bodies.
+pub type Fixed = crate::hash::Map<FuncIdx, Summary>;
 
 /// The whole-program half of [`analyze`]: each function's ownership row and
 /// effects, which are fixpoints over the call graph, and whether values cross
@@ -905,13 +918,29 @@ pub fn analyze<C: Counted + Clone + Sync>(
 ///
 /// A build that already has a function's code doesn't need the rest of its
 /// plan, the sites, which [`Answers::plan`] scans function by function.
-pub fn answers(program: &Program, counted: &mut dyn Counted, opts: &Options) -> Answers {
+///
+/// Each function in `fixed` answers as `fixed` says. Its body isn't walked,
+/// and the rest of the program converges against its answers: a fixpoint
+/// solved a part at a time, each part against the others' solutions, is the
+/// fixpoint of the whole (Bekić's lemma), so the answers are the ones the
+/// whole program would get as long as `fixed`'s are.
+pub fn answers(
+    program: &Program,
+    counted: &mut dyn Counted,
+    opts: &Options,
+    fixed: &Fixed,
+) -> Answers {
     // One call graph and one callees-first order, shared by both fixpoints
     // that close over it.
-    let (deps, effects) = call_graph(program);
+    let (deps, effects) = call_graph(program, fixed);
     let order = super::strongly_connected(&deps);
-    let ownership = infer_ownership(program, counted, opts, &deps, &order);
-    let (purity, can_abort) = infer_effects(program, &deps, &effects, &order);
+    let mut ownership = infer_ownership(program, counted, opts, &deps, &order, fixed);
+    let (purity, can_abort) = infer_effects(program, &deps, &effects, &order, fixed);
+    // A `Continue` into a fixed function promotes its row against the jumping
+    // one's; its answers are already the whole program's, so they stand.
+    for (i, s) in fixed {
+        ownership.get_mut(*i).clone_from(&s.params);
+    }
     // The whole-program escape answer. `program.funcs` is the
     // post-monomorphization set, so an intrinsic present in it is one the
     // program can *reach* — the same reachability `infer_effects`'s fixpoint
@@ -951,6 +980,15 @@ impl Answers {
 
     pub fn can_abort(&self, f: FuncIdx) -> bool {
         *self.can_abort.get(f)
+    }
+
+    /// What a caller of `f` reads of these answers.
+    pub fn summary(&self, f: FuncIdx) -> Summary {
+        Summary {
+            params: self.params(f).to_vec(),
+            purity: self.purity(f),
+            can_abort: self.can_abort(f),
+        }
     }
 
     /// The plan, with the sites of every function `scan` answers true for.
@@ -1353,6 +1391,7 @@ fn infer_ownership(
     opts: &Options,
     deps: &Deps,
     order: &super::Components<FuncIdx>,
+    fixed: &Fixed,
 ) -> Own {
     let mut own: Own = program.funcs.map(|f| {
         f.params
@@ -1392,6 +1431,9 @@ fn infer_ownership(
                 .or_ice("`TAKEN_BY` names a parameter the intrinsic has") = ir::Ownership::Own;
         }
     }
+    for (i, s) in fixed {
+        own.get_mut(*i).clone_from(&s.params);
+    }
     // The fixpoint is monotone — a parameter only ever moves `Borrow -> Own`,
     // and never back — so its answer is the same whatever order the rules are
     // applied in. The old loop applied them to the whole program on every pass,
@@ -1417,7 +1459,9 @@ fn infer_ownership(
         members.clear();
         members.extend(scc.iter().filter_map(|&index| {
             let func = program.funcs.get(index);
-            func.body().map(|body| Member { index, func, body })
+            func.body()
+                .filter(|_| !fixed.contains_key(&index))
+                .map(|body| Member { index, func, body })
         }));
         // A non-recursive singleton reads only rows that are already final, so
         // one evaluation is its fixed point: a second pass would read the same
@@ -1464,11 +1508,16 @@ fn settles_once(deps: &Deps, scc: &[FuncIdx]) -> Option<FuncIdx> {
 /// converge together rather than one being finalized before the other.
 ///
 /// The same walk reads each body's own [`Effects`].
-fn call_graph(program: &Program) -> (Deps, Effects) {
+///
+/// A function in `fixed` is walked for neither: its answers are known, so
+/// nothing it reads can change them.
+fn call_graph(program: &Program, fixed: &Fixed) -> (Deps, Effects) {
     let mut deps: Deps = program.funcs.map(|_| Vec::new());
     let mut effects: Effects = program.funcs.map(|_| None);
     for (i, f) in program.funcs.entries() {
-        let Some(body) = f.body() else { continue };
+        let Some(body) = f.body().filter(|_| !fixed.contains_key(&i)) else {
+            continue;
+        };
         crate::profile::work(crate::profile::Work::BodiesWalkedForCallsAndEffects, 1);
         let mut fx = BodyEffects {
             purity: ir::Purity::Pure,
@@ -2103,6 +2152,7 @@ fn infer_effects(
     deps: &Deps,
     effects: &Effects,
     order: &super::Components<FuncIdx>,
+    fixed: &Fixed,
 ) -> (Dense<FuncIdx, ir::Purity>, Dense<FuncIdx, bool>) {
     let mut purity: Dense<FuncIdx, ir::Purity> = program.funcs.map(|f| match &f.kind {
         // A body that has not been built aborts when reached, and an
@@ -2114,6 +2164,10 @@ fn infer_effects(
     let mut aborts: Dense<FuncIdx, bool> = program
         .funcs
         .map(|f| matches!(f.kind, FuncKind::Unbuilt | FuncKind::Intrinsic(_)));
+    for (i, s) in fixed {
+        *purity.get_mut(*i) = s.purity;
+        *aborts.get_mut(*i) = s.can_abort;
+    }
     for scc in order.iter() {
         if let Some(only) = settles_once(deps, scc) {
             effects_once(effects, only, &mut purity, &mut aborts);

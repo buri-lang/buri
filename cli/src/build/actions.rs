@@ -21,7 +21,8 @@ use crate::compiler::middle;
 use crate::compiler::middle::monomorphize;
 use crate::compiler::middle::{ir, layout, lower};
 use crate::compiler::modules::Unit;
-use crate::compiler::semantics::types::Tables;
+use crate::compiler::semantics::layered::Dense;
+use crate::compiler::semantics::types::{FuncIdx, Tables};
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 use std::path::{Path, PathBuf};
 
@@ -2109,9 +2110,17 @@ pub fn prepare_for_js(program: &mut monomorphize::Program) {
 /// The reference-counting analysis comes back out, because the native branch's
 /// last pass is the analysis [`lower::run`] would otherwise redo.
 pub fn prepare_for_native(program: &mut monomorphize::Program) -> middle::Planned {
+    derive_for_native(program);
+    let _phase = crate::profile::enter(crate::profile::Phase::Middle);
+    middle::native_except(program, &middle::rc::Fixed::default())
+}
+
+/// [`prepare_for_native`] up to [`middle::derive`], where each function's
+/// [key](middle::keys) is taken.
+fn derive_for_native(program: &mut monomorphize::Program) {
     let _phase = crate::profile::enter(crate::profile::Phase::Middle);
     middle::run(program, &middle::Options { split_lazy: false });
-    middle::native(program)
+    middle::derive(program);
 }
 
 /// The profile a set of flags names. One place, because `--release` decides
@@ -2503,27 +2512,35 @@ struct UnitHashes {
     layout: String,
 }
 
-/// The [`UnitHashes`] of every unit a native program over one `Tables` has
-/// lowered, by the unit's [`fingerprint`](middle::fingerprint).
+/// What the native programs over one `Tables` have made: the [`UnitHashes`]
+/// of every unit one has lowered, by the unit's [key](middle::keys), and the
+/// `rc` answers of every function one has analysed, by the function's key.
 ///
-/// Kept with the `Tables` ([`Tables::later`]), because a fingerprint means
-/// nothing against other tables, and dropped with them, so it lasts one
-/// process's build of one analysis. A unit another program lowered is not
-/// lowered again; its key is the one that program computed, and its object is
-/// the one that program's build stored.
+/// Kept with the `Tables` ([`Tables::later`]), because a key means nothing
+/// against other tables, and dropped with them, so it lasts one process's
+/// build of one analysis. A unit another program made is not made again: its
+/// members skip the native middle end, its codegen key is the one that program
+/// computed, and its object is the one that program's build stored.
 ///
 /// Used only where [`share_units`] said several programs will be built from
-/// the tables, because fingerprinting a program costs about 1% of its dev
-/// codegen, and a lone program has nobody to share with.
+/// the tables, because keying a program costs about 1% of its dev codegen,
+/// and a lone program has nobody to share with.
 #[derive(Default)]
 struct UnitMemo {
     shared: std::sync::atomic::AtomicBool,
-    hashes: std::sync::Mutex<crate::hash::Map<u128, UnitHashes>>,
+    made: std::sync::Mutex<Made>,
+}
+
+/// [`UnitMemo`]'s two tables.
+#[derive(Default)]
+struct Made {
+    units: crate::hash::Map<u128, UnitHashes>,
+    funcs: crate::hash::Map<u128, middle::rc::Summary>,
 }
 
 impl UnitMemo {
-    fn lock(&self) -> std::sync::MutexGuard<'_, crate::hash::Map<u128, UnitHashes>> {
-        self.hashes
+    fn lock(&self) -> std::sync::MutexGuard<'_, Made> {
+        self.made
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -2589,29 +2606,37 @@ impl UnitKeys<'_> {
 /// One native program, lowered but for the units another program lowered.
 struct Lowered<'a> {
     lowered: ir::Program,
+    planned: middle::Planned,
     keys: UnitKeys<'a>,
-    /// Each unit's fingerprint, or none where the memo isn't used.
-    prints: Vec<u128>,
+    /// Each unit's key, by name, or none where the memo isn't used.
+    prints: crate::hash::Map<String, u128>,
+    /// Each function's key, as [`middle::derive`] left the program, or none
+    /// where the memo isn't used.
+    funcs: Dense<FuncIdx, u128>,
+    /// The functions another program made, which this one skipped.
+    fixed: middle::rc::Fixed,
     /// The hashes of each unit restored before lowering, from the memo.
     known: Vec<Option<UnitHashes>>,
     /// The object of each unit restored before lowering, from the cache.
     restored: Vec<Option<Vec<u8>>>,
 }
 
-/// Lowers `program`, but for each unit with a fingerprint in the memo and its
-/// object in the cache: those keep their signatures for their callers and
-/// lose their bodies ([`lower::run_with`]), and skip `rc`'s scan too.
+/// Runs the rest of the native middle end on `program`, after
+/// [`derive_for_native`], and lowers it, but for each unit with a key in the
+/// memo and its object in the cache: its members skip the passes
+/// ([`middle::native_except`]) and `rc`'s scan, and keep their signatures for
+/// their callers and lose their bodies ([`lower::run_with`]).
 ///
-/// Whether such a unit's key is the one the memo's program composed depends on
-/// this program's test entry and whether it shares counts, which lowering
-/// decides, so the keys are composed after lowering. Every unit lowered to a
-/// stub keeps both answers: they come from the intrinsics, which are always
-/// lowered, and from the program's roots. A unit whose object turns out to be
-/// missing after all is lowered with the rest on a second pass.
+/// Whether such a unit's codegen key is the one the memo's program composed
+/// depends on this program's test entry and whether it shares counts, which
+/// lowering decides, so the keys are composed after lowering. Every unit
+/// lowered to a stub keeps both answers: they come from the intrinsics, which
+/// are always lowered, and from the program's roots. A unit whose object turns
+/// out to be missing after all goes through the passes it skipped and is
+/// lowered with the rest on a second pass.
 fn lower_unbuilt<'a>(
-    program: &monomorphize::Program,
+    program: &mut monomorphize::Program,
     tables: &Tables,
-    planned: &middle::Planned,
     cache: &Cache,
     reuse: bool,
     base: KeyBase<'a>,
@@ -2619,28 +2644,48 @@ fn lower_unbuilt<'a>(
     // Lowering is the middle end's last step, so `BURI_PROFILE` bills it there
     // rather than to `other`.
     let _phase = crate::profile::enter(crate::profile::Phase::Middle);
-    let units = lower::units(program);
     let shared = tables
         .later::<UnitMemo>()
         .shared
         .load(std::sync::atomic::Ordering::Relaxed);
-    let prints = if reuse && shared {
-        middle::fingerprint::units(program, &planned.answers, &units)
+    let (funcs, prints) = if reuse && shared {
+        let funcs = middle::keys::functions(program);
+        let units = lower::units(program);
+        let prints = middle::keys::units(program, &funcs, &units);
+        (funcs, units.into_iter().zip(prints).collect())
     } else {
-        Vec::new()
+        (Dense::default(), Vec::new())
     };
-    let mut known: Vec<Option<UnitHashes>> = {
+    let mut fixed = middle::rc::Fixed::default();
+    let mut known: crate::hash::Map<String, UnitHashes> = crate::hash::Map::default();
+    {
         let memo = tables.later::<UnitMemo>().lock();
-        (0..units.len())
-            .map(|u| prints.get(u).and_then(|print| memo.get(print)).cloned())
-            .collect()
-    };
-    loop {
-        let mut built = program.funcs.map(|_| true);
-        for unit in units.iter().zip(&known).filter(|(_, k)| k.is_some()) {
-            unit.0.funcs.iter().for_each(|&f| *built.get_mut(f) = false);
+        for (unit, print) in &prints {
+            let Some(hashes) = memo.units.get(print) else {
+                continue;
+            };
+            let summaries: Option<Vec<_>> = unit
+                .funcs
+                .iter()
+                .map(|&f| Some((f, memo.funcs.get(funcs.get(f))?.clone())))
+                .collect();
+            let Some(summaries) = summaries else { continue };
+            fixed.extend(summaries);
+            known.insert(unit.name.clone(), hashes.clone());
         }
-        let built = |f: crate::compiler::semantics::types::FuncIdx| *built.get(f);
+    }
+    let prints: crate::hash::Map<String, u128> = prints
+        .into_iter()
+        .map(|(unit, print)| (unit.name, print))
+        .collect();
+    #[cfg(debug_assertions)]
+    let derived = (!fixed.is_empty()).then(|| program.funcs.clone());
+    let mut planned = middle::native_except(program, &fixed);
+    loop {
+        let units = lower::units(program);
+        let unit_known: Vec<Option<UnitHashes>> =
+            units.iter().map(|u| known.get(&u.name).cloned()).collect();
+        let built = |f: FuncIdx| !fixed.contains_key(&f);
         let plan = planned.plan(program, &built);
         let lowered = lower::run_with(program, tables, &plan, units.clone(), &built);
         let keys = UnitKeys {
@@ -2648,60 +2693,102 @@ fn lower_unbuilt<'a>(
             entry: test_entry_signature(program, &lowered),
             shares: crate::compiler::backend::runtime_table::shares_counts(&lowered),
         };
-        let restored: Vec<Option<Vec<u8>>> = known
+        let restored: Vec<Option<Vec<u8>>> = unit_known
             .iter()
             .enumerate()
             .map(|(u, hashes)| cache.get_checked(&keys.key(u, hashes.as_ref()?)))
             .collect();
-        if known
+        let missing: Vec<&ir::Unit> = units
             .iter()
-            .zip(&restored)
-            .all(|(k, r)| k.is_some() == r.is_some())
-        {
+            .zip(unit_known.iter().zip(&restored))
+            .filter(|(_, (k, r))| k.is_some() && r.is_none())
+            .map(|(u, _)| u)
+            .collect();
+        if missing.is_empty() {
+            #[cfg(debug_assertions)]
+            if let Some(derived) = derived {
+                crate::profile::uncounted(|| {
+                    agrees_with_full_making(
+                        program,
+                        derived,
+                        tables,
+                        &fixed,
+                        &lowered,
+                        &keys,
+                        &unit_known,
+                    );
+                });
+            }
             return Lowered {
                 lowered,
+                planned,
                 keys,
                 prints,
-                known,
+                funcs,
+                fixed,
+                known: unit_known,
                 restored,
             };
         }
-        for (k, r) in known.iter_mut().zip(&restored) {
-            if r.is_none() {
-                *k = None;
-            }
+        // The missing units' members go through the passes they skipped,
+        // against every other function's answers as they stand.
+        for unit in missing {
+            known.remove(&unit.name);
+            unit.funcs.iter().for_each(|f| {
+                fixed.remove(f);
+            });
         }
+        let again: middle::rc::Fixed = program
+            .funcs
+            .ids()
+            .filter(|f| !fixed.contains_key(f))
+            .map(|f| (f, planned.answers.summary(f)))
+            .collect();
+        planned = middle::native_except(program, &again);
     }
 }
 
-/// That lowering every unit gives the hashes and the keys [`lower_unbuilt`]
-/// gave, where it lowered some units to stubs.
+/// That running the rest of the native middle end on every function, and
+/// lowering every unit, gives the answers, the hashes and the keys
+/// [`lower_unbuilt`] gave, where it skipped the functions in `fixed`.
+///
+/// `derived` is the program's functions as [`middle::derive`] left them.
 #[cfg(debug_assertions)]
-fn agrees_with_full_lowering(
-    program: &monomorphize::Program,
+fn agrees_with_full_making(
+    program: &mut monomorphize::Program,
+    mut derived: Dense<FuncIdx, monomorphize::Func>,
     tables: &Tables,
-    planned: &middle::Planned,
+    fixed: &middle::rc::Fixed,
     lowered: &ir::Program,
     keys: &UnitKeys<'_>,
     known: &[Option<UnitHashes>],
-    linkage: bool,
 ) {
-    if known.iter().all(Option::is_none) {
-        return;
-    }
+    std::mem::swap(&mut program.funcs, &mut derived);
+    let planned = middle::native_except(program, &middle::rc::Fixed::default());
     let plan = planned.plan(program, &|_| true);
-    let full = lower::run_with(program, tables, &plan, lowered.units.clone(), &|_| true);
-    let none = vec![None; known.len()];
+    let full = lower::run_with(program, tables, &plan, lower::units(program), &|_| true);
+    for (f, summary) in fixed {
+        assert_eq!(
+            planned.answers.summary(*f),
+            *summary,
+            "a function's key matched another program's, but its `rc` answers did not"
+        );
+    }
+    let named = |p: &ir::Program, hashes: Vec<UnitHashes>| -> Vec<(String, UnitHashes)> {
+        p.units.iter().map(|u| u.name.clone()).zip(hashes).collect()
+    };
+    let none = vec![None; full.units.len()];
     assert_eq!(
-        unit_hashes(lowered, tables, linkage, known),
-        unit_hashes(&full, tables, linkage, &none),
-        "a unit's fingerprint matched another program's, but its code did not"
+        named(lowered, unit_hashes(lowered, tables, false, known)),
+        named(&full, unit_hashes(&full, tables, false, &none)),
+        "a unit's key matched another program's, but its code did not"
     );
     assert_eq!(keys.entry, test_entry_signature(program, &full));
     assert_eq!(
         keys.shares,
         crate::compiler::backend::runtime_table::shares_counts(&full)
     );
+    std::mem::swap(&mut program.funcs, &mut derived);
 }
 
 /// One type's line in a unit's layout term, and the types it reaches.
@@ -3315,7 +3402,7 @@ fn objects_named(
     // Named before the middle end inlines the library into the program's own
     // calls, after which no call reads `actor.start` any more.
     let cross_calls = cross_calls(program, back_target);
-    let planned = prepare_for_native(program);
+    derive_for_native(program);
     let cache = Cache::open(root);
     // Lowered once, here: for the unit *keys*, for the backend to resolve its
     // intrinsic keys against, and for the bytes. Lowering it a second time was
@@ -3337,18 +3424,21 @@ fn objects_named(
     let reuse = !linkage && !flags.force;
     let Lowered {
         lowered,
+        planned,
         keys: unit_keys,
         prints,
+        funcs,
+        fixed,
         known,
         restored,
-    } = lower_unbuilt(program, tables, &planned, &cache, reuse, base);
+    } = lower_unbuilt(program, tables, &cache, reuse, base);
     crate::build::counted::add_n(
         crate::build::counted::Count::UnitsRestoredUnlowered,
         restored.iter().flatten().count() as u64,
     );
-    #[cfg(debug_assertions)]
-    agrees_with_full_lowering(
-        program, tables, &planned, &lowered, &unit_keys, &known, linkage,
+    crate::build::counted::add_n(
+        crate::build::counted::Count::FunctionsReused,
+        fixed.len() as u64,
     );
     // The **target's** runtime capabilities, which are the host's for a host
     // build and the cross archive's for a cross one. The host's own gaps are
@@ -3436,13 +3526,21 @@ fn objects_named(
     })?;
     // Remembered once the objects are stored, so a program that finds a unit
     // here finds its object in the cache.
-    let mut memo = tables.later::<UnitMemo>().lock();
-    for ((print, hashes), known) in prints.iter().zip(hashes).zip(&known) {
-        if known.is_none() {
-            memo.entry(*print).or_insert(hashes);
+    if !prints.is_empty() {
+        let mut memo = tables.later::<UnitMemo>().lock();
+        for ((unit, hashes), known) in lowered.units.iter().zip(hashes).zip(&known) {
+            if let (None, Some(print)) = (known, prints.get(&unit.name)) {
+                memo.units.entry(*print).or_insert(hashes);
+            }
+        }
+        for (f, key) in funcs.entries() {
+            if !fixed.contains_key(&f) {
+                memo.funcs
+                    .entry(*key)
+                    .or_insert_with(|| planned.answers.summary(f));
+            }
         }
     }
-    drop(memo);
 
     let mut units = Vec::with_capacity(emitted.len());
     let mut rows = Vec::with_capacity(emitted.len());
