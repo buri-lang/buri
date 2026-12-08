@@ -69,12 +69,14 @@ pub fn run(code: &mut Code) {
             Vec::new()
         };
         if let Term::Branch { cond, then, else_ } = &code.get(p).term {
-            match (*compare.get(*cond), then.block == b) {
-                _ if then.block == else_.block => {}
-                (Some((BinOp::Lt, prim, l, r)), true) | (Some((BinOp::Ge, prim, l, r)), false) => {
+            // Only an edge the other side does not share says how the compare went.
+            match (*compare.get(*cond), then.block == b, else_.block == b) {
+                (Some((BinOp::Lt, prim, l, r)), true, false)
+                | (Some((BinOp::Ge, prim, l, r)), false, true) => {
                     here.push((prim, l, r));
                 }
-                (Some((BinOp::Gt, prim, l, r)), true) | (Some((BinOp::Le, prim, l, r)), false) => {
+                (Some((BinOp::Gt, prim, l, r)), true, false)
+                | (Some((BinOp::Le, prim, l, r)), false, true) => {
                     here.push((prim, r, l));
                 }
                 _ => {}

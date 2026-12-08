@@ -7635,9 +7635,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 // one place rather than from two that have to agree.
                 self.binary(state, binop, from, code.ty_of(dest), x, y)
             }
-            ("negate", Some(BasicValueEnum::IntValue(x)), _, _, _) if signed => {
-                self.checked_neg(state, x)
-            }
+            // Only signed integers and floats have `negate`, so an integer
+            // here is a signed one.
+            ("negate", Some(BasicValueEnum::IntValue(x)), _, _, _) => self.checked_neg(state, x),
             ("negate", Some(x), _, _, _) => self.unary(b, ir::UnOp::Neg, x),
             ("abs", Some(BasicValueEnum::FloatValue(x)), _, _, _) => self.fabs(b, x),
             // `abs` of a signed minimum aborts, as its negation does. The
