@@ -542,6 +542,36 @@ unsafe fn interrupted_sp(context: *const u8) -> usize {
     }
 }
 
+/// The program counter the signal interrupted, from the `ucontext_t`. A trap's
+/// `si_addr` can't stand in for it: Valgrind leaves it 0 for a `brk`.
+///
+/// # Safety
+/// `context` is the `ucontext_t` a handler installed with `SA_SIGINFO` is given.
+unsafe fn interrupted_pc(context: *const u8) -> usize {
+    // SAFETY: each arm reads the field its platform's headers put there.
+    unsafe {
+        #[cfg(target_os = "macos")]
+        {
+            // `uc_mcontext` is a pointer; `__ss.__pc` follows `__sp`.
+            let machine = context
+                .wrapping_add(48)
+                .cast::<*const u8>()
+                .read_unaligned();
+            machine.wrapping_add(272).cast::<usize>().read_unaligned()
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            // `uc_mcontext.gregs[REG_RIP]`.
+            context.wrapping_add(168).cast::<usize>().read_unaligned()
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            // `uc_mcontext.pc`, after `sp`.
+            context.wrapping_add(440).cast::<usize>().read_unaligned()
+        }
+    }
+}
+
 /// Whether a fault at `addr`, with the stack pointer at `sp`, ran off a stack.
 fn ran_off_a_stack(addr: usize, sp: usize) -> bool {
     addr.abs_diff(sp) < GUARD || in_a_guard(addr) || in_zerofill(addr)
@@ -569,9 +599,9 @@ extern "C" fn on_fault(sig: i32, info: *mut u8, context: *mut u8) {
 /// The trap is where a stencil would have called the runtime's abort, so the
 /// handler calls it. Valgrind may report the AArch64 trap's address as the
 /// instruction after it, so that one is asked too.
-extern "C" fn on_trap(sig: i32, info: *mut u8, _context: *mut u8) {
+extern "C" fn on_trap(sig: i32, _info: *mut u8, context: *mut u8) {
     // SAFETY: the kernel hands this handler, installed with `SA_SIGINFO`, it.
-    let addr = unsafe { fault_address(info) };
+    let addr = unsafe { interrupted_pc(context) };
     let at = |a: usize| {
         // SAFETY: the address of an instruction that just ran, or of the one
         // before it, is mapped code.
