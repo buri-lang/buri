@@ -29,8 +29,9 @@ export fn main(host: HOSTTYPE): Result<(), Str> {
 
 const EXPECTED: &str = "11 -9223372036854775808\n5 1\n";
 
-/// Builds [`PROGRAM`] for `platform` and runs it with `flags`.
-fn runs(name: &str, platform: &str, host: &str, host_type: &str, flags: &[&str]) {
+/// Builds [`PROGRAM`] for `platform` and runs it with `flags`. The
+/// `--release` run is `llvm.rs`'s, behind that module's feature gate.
+pub(crate) fn runs(name: &str, platform: &str, host: &str, host_type: &str, flags: &[&str]) {
     let dir = crate::sweep::owned("narrowed-steps", name);
     std::fs::write(dir.join("REPO.buri"), "").unwrap();
     std::fs::create_dir_all(dir.join("cmd/steps")).unwrap();
@@ -62,10 +63,4 @@ fn javascript_answers_every_step() {
 #[test]
 fn a_native_debug_build_answers_every_step() {
     runs("native", "native", "native", "NativeHost", &[]);
-}
-
-#[cfg(feature = "backend-llvm")]
-#[test]
-fn a_native_release_build_answers_every_step() {
-    runs("release", "native", "native", "NativeHost", &["--release"]);
 }
