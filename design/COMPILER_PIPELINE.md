@@ -522,52 +522,59 @@ On the `ci` workspace, 88 of 178 units come back.
 
 ### Lowering a shared unit once
 
-A unit another program already built now skips `rc`'s per-function scan,
-`lower` and its key, not just emit.
+A unit another program already built skips the native passes after `derives`,
+`rc`'s per-function scan, `lower` and its key, not just emit.
 
-These passes still run for every program, because each one reads the whole
-program:
+These still run for every program, because each one reads the whole program
+or names things in program order:
 
 - `monomorphize`, `inline` and `dce`
-- derives, closures and known calls
-- `rc`'s ownership, purity and can-abort fixpoints
+- derives
 - `crosses_tasks`
 
-After them, `middle::fingerprint` hashes each unit into 128 bits. It covers:
+After derives, `middle::keys` gives each function a 128-bit key:
 
-- every member function's body and locals
-- each callee's symbol, kind, parameter and return types, env and loop entries
-- the `rc` answers the unit reads
+- its own body, locals, signature, kind and span, naming each callee by symbol
+- the keys of what it calls, and of the loops that `continue` into it
+- whether the program's aborts name their places, and whether it crosses tasks
 
-A function the unit names but doesn't build adds only its parameters' locals.
-Hashing all its locals left 40 of the 88 shared `ci` units unmatched.
+A cycle of functions is hashed whole, so each member's key covers all of it. A
+unit's key covers its name and its members' keys.
 
-The memo maps a fingerprint to the unit's IR and layout hashes. It lives on the
-shared `Tables`, and fills in after each program stores its objects. A unit is
-a hit when the memo has its fingerprint and the cache still holds its object.
-If an object turns out missing, that program lowers again without it.
+`fuse` names each instance it mints after the calling function
+(`caller$fused0`), so the instance lands in the caller's unit. A unit then
+holds only what its own functions say.
+
+The memo maps a unit key to the unit's IR and layout hashes, and a function
+key to its `rc` answers. It lives on the shared `Tables`, and fills in after
+each program stores its objects. A unit is a hit when the memo has its key and
+every member's answers, and the cache still holds its object. Its members keep
+their bodies out of the passes, and `rc` takes their answers as they are. If an
+object turns out missing, those members go through the passes, and the program
+lowers again.
 
 The memo has three limits:
 
 - **Stencil only.** An LLVM key depends on which functions other units name,
   and that isn't known until every unit is lowered.
 - **Off with `--force`.**
-- **Only for a multi-program `buri build`.** Fingerprinting costs about 1%, and
-  a lone program, `buri test` included, has nobody to share with.
+- **Only for a multi-program `buri build`.** Keying costs about 3% of dev
+  codegen, and a lone program, `buri test` included, has nobody to share with.
 
-Debug builds lower every hit too, and assert that the hashes, test entry and
-shared-unit counts agree. With and without `--force`, `buri build //...` writes
-the same executables on `ci` and `monorepo-ci`.
+Debug builds run the passes on every function and lower every unit too, and
+assert that the `rc` answers, hashes, test entry and shared-unit counts agree.
 
 `cli/tests/build/codegen_sharing.rs` holds it by the profile's
-`units restored before lowering` count.
+`functions reused from another program` and
+`bodies walked for calls and effects` counts, and checks that a program built
+alone writes the same bytes.
 
-Dev codegen instructions per line, Linux callgrind:
+Dev codegen instructions per line, macOS, bench workspaces, against the memo
+of units alone:
 
 | Workload | Before | After | Change |
 |---|---:|---:|---:|
-| `ci` | 66,182 | 62,050 | −6.2% |
-| `monorepo-ci` build | 25,225 | 25,011 | −0.8% |
-| `monorepo-ci` test build | 26,236 | 26,228 | flat |
+| `full` | 113.4k | 108.4k | −4.4% |
+| `monorepo` | 122.6k | 120.2k | −1.9% |
 
-Units that skip lowering: 88 of 178 on `ci`, every shared one, and 20 of 116 on `monorepo-ci`.
+On `full`, 78,790 functions skip the passes.
