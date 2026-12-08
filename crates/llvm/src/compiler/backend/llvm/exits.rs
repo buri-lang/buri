@@ -69,20 +69,24 @@ pub fn route(module: &Module<'_>) {
     }
 }
 
-/// The call that ends `block` when `block` ends in a call that never comes
-/// back and then `unreachable`.
-fn exit_call<'ctx>(block: BasicBlock<'ctx>, noreturn: u32) -> Option<CallSiteValue<'ctx>> {
+/// The call that ends `block`, and what it calls, when `block` ends in a call
+/// to a declared function and then `unreachable`. Such a call never comes
+/// back: `unreachable` after it says so whether or not it carries `noreturn`.
+fn exit_call<'ctx>(block: BasicBlock<'ctx>) -> Option<Exit<'ctx>> {
     let term = block.get_terminator()?;
     if term.get_opcode() != InstructionOpcode::Unreachable {
         return None;
     }
     let call = CallSiteValue::try_from(term.get_previous_instruction()?).ok()?;
     let callee = call.get_called_fn_value()?;
-    let never = call
-        .get_enum_attribute(AttributeLoc::Function, noreturn)
-        .or_else(|| callee.get_enum_attribute(AttributeLoc::Function, noreturn));
-    (never.is_some() && callee.get_first_basic_block().is_none()).then_some(call)
+    callee
+        .get_first_basic_block()
+        .is_none()
+        .then_some((block, call, callee))
 }
+
+/// A block that ends in a call that never comes back, the call, and its callee.
+type Exit<'ctx> = (BasicBlock<'ctx>, CallSiteValue<'ctx>, FunctionValue<'ctx>);
 
 fn route_function<'ctx>(
     f: FunctionValue<'ctx>,
@@ -92,10 +96,7 @@ fn route_function<'ctx>(
     callees: &mut Vec<FunctionValue<'ctx>>,
 ) {
     let blocks = f.get_basic_blocks();
-    let exits: Vec<(BasicBlock<'ctx>, CallSiteValue<'ctx>)> = blocks
-        .iter()
-        .filter_map(|&b| Some((b, exit_call(b, noreturn)?)))
-        .collect();
+    let exits: Vec<Exit<'ctx>> = blocks.iter().filter_map(|&b| exit_call(b)).collect();
     if exits.is_empty() {
         return;
     }
@@ -120,13 +121,12 @@ fn route_function<'ctx>(
     let cfg = Cfg::of(&blocks);
     // The nearest block that dominates every branch to an exit: a path from
     // the entry to the `ret` that does not pass through it reaches no check.
-    let Some(checks) = exits
+    // With no branch to one, the entry, which leaves no such path.
+    let checks = exits
         .iter()
-        .flat_map(|(e, _)| cfg.preds[cfg.index[e]].iter().copied())
+        .flat_map(|(e, _, _)| cfg.preds[cfg.index[e]].iter().copied())
         .reduce(|a, b| cfg.common_dominator(a, b))
-    else {
-        return;
-    };
+        .unwrap_or(0);
     // Only a function with such a path gains anything, and only one without
     // a loop: a loop's registers are saved once for all its iterations, and
     // moving its exits moves the loop's own code around.
@@ -164,12 +164,10 @@ fn route_function<'ctx>(
             build::set_successor(term, u32::try_from(i).or_ice("few successors"), own);
         }
     }
-    for &(block, call) in &exits {
+    for &(block, call, callee) in &exits {
         call.remove_enum_attribute(AttributeLoc::Function, noreturn);
-        if let Some(callee) = call.get_called_fn_value() {
-            if !callees.contains(&callee) {
-                callees.push(callee);
-            }
+        if !callees.contains(&callee) {
+            callees.push(callee);
         }
         block
             .get_terminator()
@@ -196,7 +194,7 @@ fn route_function<'ctx>(
                 new.add_incoming(&[(&v, from)]);
             }
         }
-        for &(block, _) in &exits {
+        for &(block, _, _) in &exits {
             new.add_incoming(&[(&poison, block)]);
         }
         old.replace_all_uses_with(&new.as_instruction());
@@ -248,14 +246,6 @@ impl<'ctx> Cfg<'ctx> {
                     .collect()
             })
             .collect();
-        let mut preds = vec![Vec::new(); blocks.len()];
-        for (b, ss) in succs.iter().enumerate() {
-            for &s in ss {
-                if !preds[s].contains(&b) {
-                    preds[s].push(b);
-                }
-            }
-        }
         // Reverse postorder from the entry, iteratively.
         let mut post = Vec::with_capacity(blocks.len());
         let mut seen = vec![false; blocks.len()];
@@ -277,10 +267,19 @@ impl<'ctx> Cfg<'ctx> {
         for (i, &b) in post.iter().rev().enumerate() {
             order[b] = i;
         }
-        let loops = succs
+        // Edges from the blocks the entry reaches, so every block a table
+        // names has a dominator.
+        let mut preds = vec![Vec::new(); blocks.len()];
+        for &b in &post {
+            for &s in &succs[b] {
+                if !preds[s].contains(&b) {
+                    preds[s].push(b);
+                }
+            }
+        }
+        let loops = post
             .iter()
-            .enumerate()
-            .any(|(b, ss)| order[b] != usize::MAX && ss.iter().any(|&s| order[s] <= order[b]));
+            .any(|&b| succs[b].iter().any(|&s| order[s] <= order[b]));
         // Cooper, Harvey and Kennedy's iteration.
         let mut cfg = Cfg {
             index,
@@ -309,13 +308,9 @@ impl<'ctx> Cfg<'ctx> {
         cfg
     }
 
+    /// The nearest block that dominates both `a` and `b`, two blocks the entry
+    /// reaches whose dominators are known.
     fn common_dominator(&self, mut a: usize, mut b: usize) -> usize {
-        if self.idom[a] == usize::MAX {
-            return b;
-        }
-        if self.idom[b] == usize::MAX {
-            return a;
-        }
         while a != b {
             while self.order[a] > self.order[b] {
                 a = self.idom[a];
@@ -327,10 +322,8 @@ impl<'ctx> Cfg<'ctx> {
         a
     }
 
+    /// Whether `a` dominates `b`, a block the entry reaches.
     fn dominates(&self, a: usize, mut b: usize) -> bool {
-        if self.idom[b] == usize::MAX {
-            return false;
-        }
         while b != a && b != 0 {
             b = self.idom[b];
         }
