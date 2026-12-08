@@ -1,13 +1,13 @@
 # The standard library's MC/DC conditions shown, per module: shown, total,
 # module. CI's stdlib-coverage job raises it on main; never edit a count
 # by hand. coverage/stdlib/src/main.rs has the rest.
-# total 10265 10360 (99.1%)
+# total 10268 10363 (99.1%)
 274 274 core/actor
 6 6 core/alloc
 82 84 core/bigint
 6 6 core/bool
 1117 1119 core/buri/ast
-107 107 core/bytes
+105 105 core/bytes
 21 22 core/character
 126 126 core/cli
 26 26 core/codegen
@@ -36,7 +36,7 @@
 1264 1287 core/orderedmap
 19 19 core/orderedset
 94 94 core/path
-318 318 core/proto
+317 317 core/proto
 25 25 core/proto/any
 16 16 core/proto/duration
 5 5 core/proto/empty
@@ -46,7 +46,7 @@
 81 81 core/proto/wrappers
 22 22 core/queue
 14 19 core/random
-654 654 core/result
+660 660 core/result
 0 0 core/secret
 13 13 core/set
 93 101 core/simd
