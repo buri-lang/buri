@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17726 17801 99.58%
-area cli/build 1824 1826 99.89%
+total 17762 17837 99.58%
+area cli/build 1826 1828 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -17,15 +17,15 @@ area crates/backend 68 68 100.00%
 area crates/diagnostics 297 298 99.66%
 area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
-area crates/js 1131 1150 98.35%
+area crates/js 1159 1178 98.39%
 area crates/llvm 580 580 100.00%
-area crates/middle 2823 2846 99.19%
+area crates/middle 2827 2850 99.19%
 area crates/project 1321 1322 99.92%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1564 1570 99.62%
 area crates/syntax 1268 1268 100.00%
-290 291 cli/src/build/actions.rs
+292 293 cli/src/build/actions.rs
 44 44 cli/src/build/cache.rs
 20 20 cli/src/build/counted.rs
 92 92 cli/src/build/coverage.rs
@@ -125,14 +125,14 @@ area crates/syntax 1268 1268 100.00%
 8 8 crates/hash/src/build/sha256.rs
 8 8 crates/hash/src/hash.rs
 12 12 crates/js/src/compiler/backend/js/crossing.rs
-324 326 crates/js/src/compiler/backend/js/generate.rs
+326 328 crates/js/src/compiler/backend/js/generate.rs
 106 106 crates/js/src/compiler/backend/js/intrinsics.rs
-543 560 crates/js/src/compiler/backend/js/javascript.rs
+569 586 crates/js/src/compiler/backend/js/javascript.rs
 6 6 crates/js/src/compiler/backend/js/mod.rs
 140 140 crates/js/src/compiler/backend/js/park.rs
 58 58 crates/llvm/src/compiler/backend/llvm/attrs.rs
 10 10 crates/llvm/src/compiler/backend/llvm/build.rs
-452 452 crates/llvm/src/compiler/backend/llvm/emit.rs
+454 454 crates/llvm/src/compiler/backend/llvm/emit.rs
 46 46 crates/llvm/src/compiler/backend/llvm/exits.rs
 16 16 crates/llvm/src/compiler/backend/llvm/mod.rs
 44 44 crates/llvm/src/compiler/backend/llvm/repr.rs
@@ -157,7 +157,7 @@ area crates/syntax 1268 1268 100.00%
 88 88 crates/middle/src/compiler/middle/ir.rs
 28 28 crates/middle/src/compiler/middle/known_calls.rs
 48 48 crates/middle/src/compiler/middle/layout.rs
-172 172 crates/middle/src/compiler/middle/lower.rs
+176 176 crates/middle/src/compiler/middle/lower.rs
 100 100 crates/middle/src/compiler/middle/lower/lists.rs
 16 16 crates/middle/src/compiler/middle/mod.rs
 197 204 crates/middle/src/compiler/middle/monomorphize.rs
