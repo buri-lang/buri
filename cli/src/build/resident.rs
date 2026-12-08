@@ -97,7 +97,7 @@ impl Resident {
     /// answer.
     fn ask(&mut self, dir: &Path, argv: &[String]) -> Option<bool> {
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let mut request = format!("{}\0", argv.len() + 1).into_bytes();
+        let mut request = format!("{}\0", argv.len().saturating_add(1)).into_bytes();
         std::iter::once(dir.as_os_str().as_bytes())
             .chain(argv.iter().map(|a| a.as_bytes()))
             .for_each(|field| {
@@ -112,7 +112,7 @@ impl Resident {
             .stdin
             .as_mut()
             .and_then(|input| input.write_all(&request).ok())
-            .and_then(|()| child.stdout.as_mut())
+            .and(child.stdout.as_mut())
             .and_then(|output| output.read_exact(&mut reply).ok())?;
         let [linked, cost @ ..] = reply;
         let (instructions, ns) = cost.split_at(8);

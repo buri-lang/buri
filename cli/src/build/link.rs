@@ -66,6 +66,10 @@
 //! no case in which a build fails for want of a particular linker**, and no
 //! flag that has to be set to get a working one.
 //!
+//! A replayed link goes through `<linker>-resident` when that sits beside the
+//! linker ([`resident`]): one process that starts lld once and forks a child
+//! per link, rather than a linker started per link.
+//!
 //! `BURI_LINKER` forces the choice — `mold`, `lld`, or `cc` — and is the escape
 //! hatch for a `cc` too old to understand `-fuse-ld=mold`. It is not a hole in
 //! hermeticity: the linker's name and version are in the `link` key

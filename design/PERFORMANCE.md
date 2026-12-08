@@ -11627,6 +11627,37 @@ Where the one-thread figure goes on bench full:
 `type layouts keyed` is the same on one thread and on eight. Before, eight
 threads rendered 288 types where one rendered 148.
 
+### 6.202 A build starts lld once, 2026-12-07
+
+```text
+ld64.lld, cold `buri build //...`, one thread, 3 runs    alone    resident   change
+bench full, 12 links: instructions a link                624 M      512 M    -18%
+bench monorepo, 32 links: instructions a link            404 M      271 M    -33%
+bench full: dev codegen instructions a line            120.6 k    115.6 k     -4%
+bench monorepo: dev codegen instructions a line        111.0 k    101.8 k     -8%
+```
+
+`ld64.lld` retires about 146 M instructions before it reads an argument:
+loading `libLLVM.dylib` and running its static initializers. `ld64.lld-resident`
+(`cli/linker/resident.cpp`) pays that once per build. It reads link requests
+on standard input and forks a child per link, so no link sees what another left
+behind. A fork costs about 3 M.
+
+buri uses it only when it sits beside `ld64.lld`, as the flake and CI's
+`test-tools` build it, from the same lld libraries. Elsewhere each link starts
+the linker, as before. Nothing ships: a `nix build` and the release archives
+are unchanged.
+
+Ruled out:
+
+- A statically linked lld saves the dylib loading but still runs the static
+  initializers once a link, and needs an lld built from source.
+- lld inside buri would link lld and LLVM's libraries into every shipped
+  `buri`, many megabytes for a dev-only saving.
+
+`build_driver::a_build_of_several_programs_starts_lld_once` checks that three
+links start one `link processes` and write the bytes `ld64.lld` alone writes.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
