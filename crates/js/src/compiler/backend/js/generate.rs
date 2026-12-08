@@ -3267,7 +3267,7 @@ impl<'a> Gen<'a> {
                 }
             }
             // A signed minimum has no negation and aborts.
-            UnaryOp::Neg if p.is_signed() && p.is_integer() => {
+            UnaryOp::Neg if p.is_signed() => {
                 let (lo, _) = p.int_range().unwrap_or_default();
                 let plain = int_literal(&a).is_some_and(|x| x != lo);
                 let v = Expr::un(UnOp::Neg, a);
