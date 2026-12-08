@@ -3990,7 +3990,8 @@ impl Eq for FuncKey<'_> {}
 /// the backend emits one top-level function per reachable instance, this is
 /// what removes the parts of `core/*` a program does not use.
 fn eliminate_dead(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
-    let keep = reachable(&stmts, roots);
+    let (keep, read) = reachable(&stmts, roots);
+    crate::profile::work(crate::profile::Work::JsDeadCodeNames, read);
     stmts
         .into_iter()
         .zip(keep)
@@ -3998,86 +3999,96 @@ fn eliminate_dead(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
         .collect()
 }
 
-/// What one declaration names: a run of the names [`reachable`] collected
-/// from the tree, or a runtime declaration's own list, which was scanned once
-/// for the process.
-enum Deps {
-    Tree(std::ops::Range<usize>),
-    Runtime(&'static RuntimeDecl),
-}
-
 /// Which statements [`eliminate_dead`] keeps, by position. A declaration is
 /// kept when something reachable names it, and only the last one of a name.
-fn reachable(stmts: &[Stmt], roots: &[String]) -> Vec<bool> {
-    let mut names: Vec<&str> = Vec::new();
-    let mut deps: HashMap<&str, Deps> = HashMap::default();
+///
+/// Names resolve to the position of their last declaration up front, so the
+/// walk marks positions rather than names, and only a declaration found live
+/// has its own references read: a dead body is never walked. Also says how
+/// many identifiers it read.
+fn reachable(stmts: &[Stmt], roots: &[String]) -> (Vec<bool>, usize) {
     let mut declared: HashMap<&str, usize> = HashMap::default();
-    let mut used: HashSet<&str> = HashSet::default();
     for (i, s) in stmts.iter().enumerate() {
-        let (name, dep) = match s {
-            Stmt::Func {
-                name, body, params, ..
-            } => {
-                used.clear();
-                let mut idents = Idents(&mut used);
-                body.iter().for_each(|st| idents.stmt(st));
-                for p in params {
-                    used.remove(p.as_str());
-                }
-                let start = names.len();
-                names.extend(used.iter().copied());
-                (name, Deps::Tree(start..names.len()))
-            }
-            Stmt::Var { name, init, .. } => {
-                used.clear();
-                if let Some(e) = init {
-                    Idents(&mut used).expr(e);
-                }
-                let start = names.len();
-                names.extend(used.iter().copied());
-                (name, Deps::Tree(start..names.len()))
-            }
-            Stmt::RawDecl(decl) => (&decl.name, Deps::Runtime(decl)),
-            _ => continue,
-        };
-        declared.insert(name, i);
-        deps.insert(name, dep);
+        if let Some(name) = declared_name(s) {
+            declared.insert(name, i);
+        }
     }
-
-    let mut live: HashSet<&str> = HashSet::default();
-    let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let mut refs = Refs {
+        declared: &declared,
+        found: Vec::new(),
+        read: 0,
+    };
+    for root in roots {
+        refs.name(root);
+    }
     // Anything a non-declaration statement mentions is a root too: those run
     // for their effect and are never dropped.
     for s in stmts {
         if !is_declaration(s) {
-            used.clear();
-            Idents(&mut used).stmt(s);
-            stack.extend(used.iter().copied());
+            refs.stmt(s);
         }
     }
-    while let Some(name) = stack.pop() {
-        if !live.insert(name) {
-            continue;
+    let mut keep: Vec<bool> = stmts.iter().map(|s| !is_declaration(s)).collect();
+    while let Some(i) = refs.found.pop() {
+        match keep.get_mut(i) {
+            Some(live) if !*live => *live = true,
+            _ => continue,
         }
-        match deps.get(name) {
-            Some(Deps::Tree(run)) => stack.extend(names.get(run.clone()).unwrap_or_default()),
-            Some(Deps::Runtime(decl)) => stack.extend(decl.idents()),
-            None => {}
+        match stmts.get(i) {
+            Some(Stmt::Func { body, .. }) => body.iter().for_each(|st| refs.stmt(st)),
+            Some(Stmt::Var { init: Some(e), .. }) => refs.expr(e),
+            Some(Stmt::RawDecl(decl)) => decl.idents().for_each(|n| refs.name(n)),
+            _ => {}
+        }
+    }
+    (keep, refs.read)
+}
+
+/// The name a top-level declaration binds.
+fn declared_name(s: &Stmt) -> Option<&str> {
+    match s {
+        Stmt::Func { name, .. }
+        | Stmt::Var { name, .. }
+        | Stmt::RawDecl(RuntimeDecl { name, .. }) => Some(name),
+        _ => None,
+    }
+}
+
+/// Pushes the position of the declaration each identifier names, for
+/// [`reachable`]. A parameter never shadows a top-level name: every one of
+/// those holds a `$`, and `generate::local_name` keeps no `$`.
+struct Refs<'s, 'a> {
+    declared: &'s HashMap<&'a str, usize>,
+    /// Positions found and not yet walked.
+    found: Vec<usize>,
+    /// Identifiers read, for the profile.
+    read: usize,
+}
+
+impl Refs<'_, '_> {
+    fn name(&mut self, name: &str) {
+        self.read += 1;
+        if let Some(&i) = self.declared.get(name) {
+            self.found.push(i);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Refs<'_, '_> {
+    fn expr(&mut self, e: &'a Expr) {
+        match e {
+            Expr::Ident(name) => self.name(name),
+            _ => e.visit_children(self),
         }
     }
 
-    stmts
-        .iter()
-        .enumerate()
-        .map(|(i, s)| match s {
-            Stmt::Func { name, .. }
-            | Stmt::Var { name, .. }
-            | Stmt::RawDecl(RuntimeDecl { name, .. }) => {
-                live.contains(name.as_str()) && declared.get(name.as_str()) == Some(&i)
-            }
-            _ => true,
-        })
-        .collect()
+    fn stmt(&mut self, s: &'a Stmt) {
+        match s {
+            Stmt::Raw(src) => raw_ident_runs(src).for_each(|(_, n)| self.name(n)),
+            Stmt::RawDecl(decl) => decl.idents().for_each(|n| self.name(n)),
+            _ => s.visit_children(self),
+        }
+    }
 }
 
 /// Every identifier a statement mentions.
@@ -5293,6 +5304,38 @@ const $c = 1;
             })
             .collect();
         assert_eq!(names, vec!["used", "main"]);
+    }
+
+    /// A function whose body names `n` others, all declared.
+    fn caller(name: &str, n: usize) -> Stmt {
+        Stmt::Func {
+            name: name.into(),
+            params: vec![],
+            body: (0..n)
+                .map(|i| Stmt::Expr(Expr::call(Expr::ident(format!("leaf{i}")), vec![])))
+                .collect(),
+            is_async: false,
+        }
+    }
+
+    #[test]
+    fn dead_code_elimination_reads_no_dead_body() {
+        let leaves = |n: usize| (0..n).map(|i| caller(&format!("leaf{i}"), 0));
+        let program = |dead: usize| -> Vec<Stmt> {
+            let mut stmts: Vec<Stmt> = leaves(8).collect();
+            stmts.extend((0..dead).map(|i| caller(&format!("dead{i}"), 8)));
+            stmts.push(caller("main", 8));
+            stmts
+        };
+        let read = |dead| reachable(&program(dead), &["main".to_string()]).1;
+        assert_eq!(read(0), read(100));
+    }
+
+    #[test]
+    fn dead_code_elimination_keeps_only_the_last_declaration_of_a_name() {
+        let stmts = vec![caller("leaf0", 0), caller("leaf0", 0), caller("main", 1)];
+        let (keep, _) = reachable(&stmts, &["main".to_string()]);
+        assert_eq!(keep, vec![false, true, true]);
     }
 
     #[test]

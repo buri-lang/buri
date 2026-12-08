@@ -1,0 +1,15 @@
+doc: "a program that compares some of its types and only prints others gets every comparison right"
+
+run {
+  args: ["run", "//cmd/compared"]
+  exit: 0
+  stream: OUT
+  golden: "run.txt"
+}
+
+run {
+  args: ["run", "--release", "//cmd/compared"]
+  exit: 0
+  stream: OUT
+  golden: "run.txt"
+}
