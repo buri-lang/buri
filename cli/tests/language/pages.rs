@@ -2813,6 +2813,53 @@ fn rows_that_wait_while_they_are_built_are_refused_where_they_are_written() {
     assert!(printed.contains("main.buri:38:"), "{printed}");
 }
 
+/// A page that names its rows before it hands them to `ui.each`: one that
+/// waits and one that doesn't, each used twice.
+const NAMED_ROWS_PAGE: &str = r#"from "core/time" import * as time;
+from "platform/effect" import { Allocator, Clock, Ui };
+from "ui/node" import * as ui;
+from "web" import { WebHost };
+
+export fn main(host: WebHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Clock: host.clock,
+        Ui: host.ui,
+    };
+    let slow = fn(c, s, _i) => {
+        let _ = time.sleep(c, time.milliseconds(1));
+        ui.text({ content: .Const(s) })
+    };
+    let fast = fn(_c, s, _i) => ui.text({ content: .Const(s) });
+    ui.mount(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                ui.each(.Const(["a"]), fn(s) => s, slow),
+                ui.each(.Const(["b"]), fn(s) => s, fast),
+                ui.each(.Const(["c"]), fn(s) => s, slow),
+                ui.each(.Const(["d"]), fn(s) => s, fast),
+            ],
+        }),
+        [],
+    )
+}
+"#;
+
+#[test]
+fn a_named_row_that_waits_is_refused_where_it_is_written_and_its_neighbour_is_not() {
+    let printed = refused("named-rows-page", NAMED_ROWS_PAGE);
+    assert_eq!(
+        printed
+            .matches("this function waits, and the page needs its answer at once")
+            .count(),
+        1,
+        "{printed}"
+    );
+    assert!(printed.contains("main.buri:12:"), "{printed}");
+}
+
 /// A page whose key handlers wait before they answer whether they claimed
 /// the key: one written in place, and one a helper is handed.
 const WAITING_KEYS_PAGE: &str = r#"from "core/time" import * as time;

@@ -3582,8 +3582,9 @@ impl Scan<'_> {
                 // What the condition read for the last time is dropped after
                 // the branches, not between the test and the jump — unless
                 // both branches jump, in which case "after" never runs and the
-                // drop belongs before each jump instead.
-                if every && !jumps.is_empty() {
+                // drop belongs before each jump instead. A branch only diverges
+                // by jumping, so then `jumps` holds each one.
+                if every {
                     self.flush_at(&jumps);
                     self.diverged = true;
                 } else {
@@ -3609,7 +3610,7 @@ impl Scan<'_> {
             // drops a slot it owns and does not read, so the disposal is
             // written where only that entry runs it.
             ExprKind::Loop { entries } => {
-                let (_, jumps, diverged) = self.scoped(|me| {
+                let (_, _, diverged) = self.scoped(|me| {
                     let mut union: HashSet<LocalId> = HashSet::default();
                     for (k, entry) in entries.iter().enumerate() {
                         let eid = me.child(id, k);
@@ -3621,7 +3622,7 @@ impl Scan<'_> {
                     }
                     me.overwrite(live, union);
                 });
-                if diverged && !jumps.is_empty() {
+                if diverged {
                     self.diverged = true;
                 }
             }
