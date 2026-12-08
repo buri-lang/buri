@@ -992,8 +992,12 @@ jobs:
         with:
           determinate: false
       - run: nix flake check --all-systems --no-build
-      # The workflows themselves, and the shell in their steps.
-      - run: nix shell nixpkgs#actionlint nixpkgs#shellcheck -c actionlint -ignore 'SC2012:' -ignore 'SC2016:'
+      # The workflows themselves, and the shell in their steps. nixpkgs is named
+      # by its GitHub ref, not `nixpkgs#`: that form downloads the global flake
+      # registry first, a request that timed out on a runner. With the registry
+      # off, nothing can fetch it. Unstable, since the flake's own nixos-25.11
+      # actionlint predates the YAML anchors these workflows use.
+      - run: nix shell --option flake-registry '' github:NixOS/nixpkgs/nixpkgs-unstable#actionlint github:NixOS/nixpkgs/nixpkgs-unstable#shellcheck -c actionlint -ignore 'SC2012:' -ignore 'SC2016:'
       - run: nix build .#from-source
       - run: ./result/bin/buri version
       # The shipped toolchain is built without `test-hooks`, so the variables a
