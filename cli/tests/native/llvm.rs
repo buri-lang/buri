@@ -6689,3 +6689,9 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert!(err.contains("integer overflow"), "stderr was: {err:?}");
     assert_ne!(code, Some(0));
 }
+
+/// `narrowed_steps.rs`'s program answers the same under `--release`.
+#[test]
+fn a_native_release_build_answers_every_step() {
+    crate::narrowed_steps::runs("release", "native", "native", "NativeHost", &["--release"]);
+}
