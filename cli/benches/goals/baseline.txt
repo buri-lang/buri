@@ -18,7 +18,7 @@ aarch64 monorepo-ci parse cost                               2684.1
 aarch64 monorepo-ci parse instructions                       1952.7
 aarch64 monorepo-ci test-build check cost                   12585.2
 aarch64 monorepo-ci test-build check instructions            7598.7
-aarch64 monorepo-ci test-build dev-codegen cost             24709.9
-aarch64 monorepo-ci test-build dev-codegen instructions     17662.7
+aarch64 monorepo-ci test-build dev-codegen cost             24600.9
+aarch64 monorepo-ci test-build dev-codegen instructions     17653.4
 aarch64 monorepo-ci test-build parse cost                    2687.6
 aarch64 monorepo-ci test-build parse instructions            1953.1
