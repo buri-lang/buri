@@ -1087,15 +1087,34 @@ fn assemble_unit(
 
     if !placed.is_empty() {
         let at = sections.len().saturating_add(1);
-        sections.push(sites::section(
+        let (section, starts) = sites::section(
             program,
             target,
             &placed,
             at,
             |name| want(&mut symbols, &mut index, name),
-            &mut defs,
             &mut out,
-        ));
+        );
+        sections.push(section);
+        for offset in starts {
+            defs.insert(
+                symbols.len(),
+                (
+                    object::Definition {
+                        section: at,
+                        offset,
+                    },
+                    false,
+                    false,
+                ),
+            );
+            symbols.push(object::Symbol {
+                name: String::from("buri$sites"),
+                defined: None,
+                global: false,
+                weak: false,
+            });
+        }
     }
 
     if !shims.is_empty() {

@@ -26,22 +26,23 @@
 use super::{abi, jit, object};
 use crate::compiler::middle::ir;
 
-/// Where the definitions of [`section`]'s symbols go: `assemble_unit`'s
-/// symbol index, then where, whether global and whether weak.
-type Defs = crate::hash::Map<usize, (object::Definition, bool, bool)>;
-
-/// The section holding `placed`, which is section `at` of the object. `want`
-/// answers the object's symbol by name.
+/// The section holding `placed`, which is section `at` of the object, and
+/// where each of its records starts. `want` answers the object's symbol by
+/// name.
+///
+/// The caller puts a local symbol at each record's start: that is what starts
+/// a block Mach-O's dead-stripping can drop alone. They can all have one name,
+/// so none is formatted or looked up.
 pub(super) fn section(
     program: &ir::Program,
     target: abi::StencilTarget,
     placed: &[jit::Placed],
     at: usize,
     mut want: impl FnMut(&str) -> usize,
-    defs: &mut Defs,
     relocs: &mut Vec<object::Reloc>,
-) -> object::Section {
+) -> (object::Section, Vec<u64>) {
     let mut data: Vec<u8> = Vec::new();
+    let mut starts = Vec::new();
     let mut rest = placed;
     while let Some(first) = rest.first() {
         let (run, tail) = rest.split_at(rest.iter().take_while(|p| p.func == first.func).count());
@@ -77,20 +78,14 @@ pub(super) fn section(
             symbol: want(jit::symbol_of(program, first.func)),
             addend: 0,
         });
-        // A symbol starts a block Mach-O's dead-stripping can drop alone.
-        let sym = want(&format!("buri$sites${start}"));
-        let def = object::Definition {
-            section: at,
-            offset,
-        };
-        defs.insert(sym, (def, false, false));
+        starts.push(offset);
     }
     let (name, segment) = if target.is_elf() {
         ("buri_sites", "")
     } else {
         ("__buri_sites", "__DATA_CONST")
     };
-    object::Section {
+    let section = object::Section {
         name,
         segment,
         align: 3,
@@ -98,5 +93,6 @@ pub(super) fn section(
         zerofill: 0,
         group: None,
         data,
-    }
+    };
+    (section, starts)
 }
