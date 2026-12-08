@@ -367,13 +367,12 @@ fn func(s: &Names, seed: u64, program: &Program, i: FuncIdx, f: &Func) -> Own {
             params.iter().for_each(|p| local(&mut h, locals.get(*p)));
         }
     }
-    if !program.sites.is_empty() {
-        let mut files = std::mem::take(&mut h.files);
-        files.sort_unstable_by_key(|s| s.file.0);
-        files.dedup_by_key(|s| s.file.0);
-        for f in files {
-            h.pair(u64::from(f.file.0), u64::from(program.sites.holds(f)));
-        }
+    // Which of the files it reads from name their places.
+    let mut files = std::mem::take(&mut h.files);
+    files.sort_unstable_by_key(|s| s.file.0);
+    files.dedup_by_key(|s| s.file.0);
+    for f in files {
+        h.pair(u64::from(f.file.0), u64::from(program.sites.holds(f)));
     }
     Own {
         hash: h.finish128(),

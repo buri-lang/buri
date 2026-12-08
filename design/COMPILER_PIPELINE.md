@@ -545,13 +545,12 @@ unit's key covers its name and its members' keys.
 (`caller$fused0`), so the instance lands in the caller's unit. A unit then
 holds only what its own functions say.
 
-The memo maps a unit key to the unit's IR and layout hashes, and a function
-key to its `rc` answers. It lives on the shared `Tables`, and fills in after
-each program stores its objects. A unit is a hit when the memo has its key and
-every member's answers, and the cache still holds its object. Its members keep
-their bodies out of the passes, and `rc` takes their answers as they are. If an
-object turns out missing, those members go through the passes, and the program
-lowers again.
+The memo maps a unit key to the unit's IR and layout hashes and its members'
+`rc` answers. It lives on the shared `Tables`, and fills in after each program
+stores its objects. A unit is a hit when the memo has its key and the cache
+still holds its object. Its members keep their bodies out of the passes, and
+`rc` takes their answers as they are. If an object turns out missing, those
+members go through the passes, and the program lowers again.
 
 The memo has three limits:
 

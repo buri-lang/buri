@@ -2513,8 +2513,8 @@ struct UnitHashes {
 }
 
 /// What the native programs over one `Tables` have made: the [`UnitHashes`]
-/// of every unit one has lowered, by the unit's [key](middle::keys), and the
-/// `rc` answers of every function one has analysed, by the function's key.
+/// of every unit one has lowered, and its members' `rc` answers, by the
+/// unit's [key](middle::keys).
 ///
 /// Kept with the `Tables` ([`Tables::later`]), because a key means nothing
 /// against other tables, and dropped with them, so it lasts one process's
@@ -2523,7 +2523,7 @@ struct UnitHashes {
 /// computed, and its object is the one that program's build stored.
 ///
 /// Used only where [`share_units`] said several programs will be built from
-/// the tables, because keying a program costs about 1% of its dev codegen,
+/// the tables, because keying a program costs about 3% of its dev codegen,
 /// and a lone program has nobody to share with.
 #[derive(Default)]
 struct UnitMemo {
@@ -2531,11 +2531,17 @@ struct UnitMemo {
     made: std::sync::Mutex<Made>,
 }
 
-/// [`UnitMemo`]'s two tables.
+/// What [`UnitMemo`] keeps of each unit, by its key.
 #[derive(Default)]
 struct Made {
-    units: crate::hash::Map<u128, UnitHashes>,
-    funcs: crate::hash::Map<u128, middle::rc::Summary>,
+    units: crate::hash::Map<u128, MadeUnit>,
+}
+
+/// One unit a program made: its hashes, and its members' `rc` answers in
+/// order.
+struct MadeUnit {
+    hashes: UnitHashes,
+    summaries: Vec<middle::rc::Summary>,
 }
 
 impl UnitMemo {
@@ -2608,11 +2614,9 @@ struct Lowered<'a> {
     lowered: ir::Program,
     planned: middle::Planned,
     keys: UnitKeys<'a>,
-    /// Each unit's key, by name, or none where the memo isn't used.
-    prints: crate::hash::Map<String, u128>,
-    /// Each function's key, as [`middle::derive`] left the program, or none
-    /// where the memo isn't used.
-    funcs: Dense<FuncIdx, u128>,
+    /// Each unit's key and its members as [`middle::derive`] left the
+    /// program, by name, or none where the memo isn't used.
+    prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)>,
     /// The functions another program made, which this one skipped.
     fixed: middle::rc::Fixed,
     /// The hashes of each unit restored before lowering, from the memo.
@@ -2648,36 +2652,31 @@ fn lower_unbuilt<'a>(
         .later::<UnitMemo>()
         .shared
         .load(std::sync::atomic::Ordering::Relaxed);
-    let (funcs, prints) = if reuse && shared {
+    let prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)> = if reuse && shared {
         let funcs = middle::keys::functions(program);
         let units = lower::units(program);
         let prints = middle::keys::units(program, &funcs, &units);
-        (funcs, units.into_iter().zip(prints).collect())
+        units
+            .into_iter()
+            .zip(prints)
+            .map(|(unit, print)| (unit.name, (print, unit.funcs)))
+            .collect()
     } else {
-        (Dense::default(), Vec::new())
+        crate::hash::Map::default()
     };
     let mut fixed = middle::rc::Fixed::default();
     let mut known: crate::hash::Map<String, UnitHashes> = crate::hash::Map::default();
     {
         let memo = tables.later::<UnitMemo>().lock();
-        for (unit, print) in &prints {
-            let Some(hashes) = memo.units.get(print) else {
+        for (name, (print, members)) in &prints {
+            let Some(made) = memo.units.get(print) else {
                 continue;
             };
-            let summaries: Option<Vec<_>> = unit
-                .funcs
-                .iter()
-                .map(|&f| Some((f, memo.funcs.get(funcs.get(f))?.clone())))
-                .collect();
-            let Some(summaries) = summaries else { continue };
-            fixed.extend(summaries);
-            known.insert(unit.name.clone(), hashes.clone());
+            // The key counts the members, so there are as many answers.
+            fixed.extend(members.iter().copied().zip(made.summaries.iter().cloned()));
+            known.insert(name.clone(), made.hashes.clone());
         }
     }
-    let prints: crate::hash::Map<String, u128> = prints
-        .into_iter()
-        .map(|(unit, print)| (unit.name, print))
-        .collect();
     #[cfg(debug_assertions)]
     let derived = (!fixed.is_empty()).then(|| program.funcs.clone());
     let mut planned = middle::native_except(program, &fixed);
@@ -2724,7 +2723,6 @@ fn lower_unbuilt<'a>(
                 planned,
                 keys,
                 prints,
-                funcs,
                 fixed,
                 known: unit_known,
                 restored,
@@ -3429,7 +3427,6 @@ fn objects_named(
         planned,
         keys: unit_keys,
         prints,
-        funcs,
         fixed,
         known,
         restored,
@@ -3531,15 +3528,14 @@ fn objects_named(
     if !prints.is_empty() {
         let mut memo = tables.later::<UnitMemo>().lock();
         for ((unit, hashes), known) in lowered.units.iter().zip(hashes).zip(&known) {
-            if let (None, Some(print)) = (known, prints.get(&unit.name)) {
-                memo.units.entry(*print).or_insert(hashes);
-            }
-        }
-        for (f, key) in funcs.entries() {
-            if !fixed.contains_key(&f) {
-                memo.funcs
-                    .entry(*key)
-                    .or_insert_with(|| planned.answers.summary(f));
+            if let (None, Some((print, members))) = (known, prints.get(&unit.name)) {
+                memo.units.entry(*print).or_insert_with(|| MadeUnit {
+                    hashes,
+                    summaries: members
+                        .iter()
+                        .map(|&f| planned.answers.summary(f))
+                        .collect(),
+                });
             }
         }
     }
