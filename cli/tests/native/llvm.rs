@@ -6659,3 +6659,33 @@ export fn main(host: NativeHost): Result<(), Str> {
         "the leaf returns on its own, apart from the return the abort joins:\n{total}"
     );
 }
+
+/// **A function that answers the same value on every path still aborts on
+/// the path that overflows.** `keep` answers `a` whether or not it recurses,
+/// and only the recursing path doubles `a`, so the abort joins a return whose
+/// value no path changes.
+#[test]
+fn an_abort_joins_a_return_every_path_answers_alike() {
+    skip_unless_executable!();
+    let (out, err, code) = build_and_run(
+        "samereturn",
+        &program(
+            r#"
+fn keep(n: Int, a: Int): Int { if (n == 0) { a } else { let _ = keep(n - 1, a * 2); a } }
+
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let zero = "".length();
+  let _ = io.println(ctx, "${keep(3 + zero, 5)}").ignore();
+  let _ = io.println(ctx, "${keep(3 + zero, 4611686018427387904)}").ignore();
+  .Ok(())
+}
+"#,
+        ),
+    );
+    assert_eq!(out, "5\n");
+    assert!(err.contains("integer overflow"), "stderr was: {err:?}");
+    assert_ne!(code, Some(0));
+}
