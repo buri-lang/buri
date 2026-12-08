@@ -4,12 +4,12 @@
 cargo bench -p buri --features backend-llvm --bench instructions -- --kernels --runs=9
 ```
 
-Measured 2026-12-06 on an M3 Pro, macOS 26.6, at 412f9fc8a. Counts are the lowest of 9 runs, less 11 k per preemption. Load was 9 to 17, so recount in a quiet window; two runs half an hour apart agreed within 0.5%.
+Measured 2026-12-06 on an M3 Pro, macOS 26.6, at 412f9fc8a. Counts are the lowest of 9 runs, less 11 k per preemption. Load was 9 to 17, so recount in a quiet window; two runs half an hour apart agreed within 0.5%. matmul was recounted on 2026-12-07 with a phi per struct leaf (one run, load about 18).
 
 | kernel | C | Rust | release | ×C | ×Rust | dev | dev ×C |
 |---|---|---|---|---|---|---|---|
 | concat | 34.5 M | 43.7 M | 151 M | 4.38 | 3.45 | 379 M | 11.0 |
-| matmul | 90.5 M | 103 M | 333 M | 3.68 | 3.25 | 969 M | 10.7 |
+| matmul | 90.4 M | 102 M | 210 M | 2.32 | 2.05 | 969 M | 10.7 |
 | pipeline | 64.2 M | 103 M | 93.5 M | 1.46 | 0.91 | 409 M | 6.37 |
 | primes | 728 M | 731 M | 730 M | 1.00 | 1.00 | 1.02 B | 1.40 |
 | queens | 773 M | 502 M | 621 M | 0.80 | 1.24 | 2.60 B | 3.37 |
@@ -18,7 +18,7 @@ Measured 2026-12-06 on an M3 Pro, macOS 26.6, at 412f9fc8a. Counts are the lowes
 `BURI_RT_COUNTS=1`, the same for release and dev:
 
 - concat: 20 allocations, no copies. Its 4.4× is per-append work, not memory.
-- matmul: 5 allocations, no copies. Its 3.7× is likely `list.get` in the inner loop.
+- matmul: 5 allocations, no copies. Its 2.3× is likely `list.get`'s bounds tests in the inner loop.
 - pipeline: 502 allocations, one per `map` and `filter` result.
 - queens: 428,709 allocations and 428,707 copies (26 MB), half its 856k pushes. A push onto a list only the caller holds writes in place and shares the block; the child's push then finds it shared and copies. C and Rust undo in place.
 - concat_int: 990,020 allocations, one per `fromInt`. C loses here because it formats with `snprintf`.
