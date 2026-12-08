@@ -1803,6 +1803,19 @@ fn always_exits(body: &[Stmt]) -> bool {
 struct Fold<'a>(&'a HashMap<String, Vec<Expr>>);
 
 impl Fold<'_> {
+    /// [`Rewrite::block`] over a body whose statements were folded already,
+    /// but for those `touched` marks.
+    fn touched(&mut self, body: Vec<Stmt>, touched: &[bool]) -> Vec<Stmt> {
+        let mut out = Vec::with_capacity(body.len());
+        for (s, &t) in body.into_iter().zip(touched) {
+            let s = if t { self.stmt(s) } else { s };
+            if Fold::push(&mut out, s) {
+                break;
+            }
+        }
+        out
+    }
+
     /// Appends one folded statement to a block. Answers `true` when nothing
     /// after it can run, so the caller stops.
     fn push(out: &mut Vec<Stmt>, s: Stmt) -> bool {
@@ -2347,6 +2360,9 @@ struct LocalFacts {
     /// may change what a read of an object's storage answers: the runtime
     /// writes into a list nothing else holds rather than copying it.
     barriers: Vec<u32>,
+    /// The position in the body of the statement being walked, which
+    /// [`clean_body`] sets.
+    top: u32,
 }
 
 /// What [`LocalFacts`] knows about one name. A count of zero is a name that
@@ -2379,6 +2395,10 @@ struct NameFacts {
     /// [`LocalFacts::clock`].
     bound_at: u32,
     read_at: u32,
+    /// The positions in the body of the first and the last statements that
+    /// mention the name, by [`LocalFacts::top`].
+    first_top: u32,
+    last_top: u32,
 }
 
 impl LocalFacts {
@@ -2389,9 +2409,14 @@ impl LocalFacts {
     /// here however often it occurs.
     fn note(&mut self, name: &str, f: impl FnOnce(&mut NameFacts)) {
         if let Some(n) = self.names.get_mut(name) {
+            n.last_top = self.top;
             f(n);
         } else {
-            let mut n = NameFacts::default();
+            let mut n = NameFacts {
+                first_top: self.top,
+                last_top: self.top,
+                ..NameFacts::default()
+            };
             f(&mut n);
             self.names.insert(name.to_string(), n);
         }
@@ -2622,24 +2647,27 @@ impl Subst<'_> {
     }
 }
 
+impl Subst<'_> {
+    /// One statement of a block, rewritten, or `None` when it goes.
+    fn kept(&mut self, s: Stmt) -> Option<Stmt> {
+        let Subst::CopyingAndDropping(_, drop) = *self else {
+            return Some(self.stmt(s));
+        };
+        match s {
+            Stmt::Var { name, init, .. } if drop.contains(&name) => {
+                match init.map(|e| self.expr(e)) {
+                    Some(e) if !e.is_pure() => Some(Stmt::Expr(e)),
+                    _ => None,
+                }
+            }
+            other => Some(self.stmt(other)),
+        }
+    }
+}
+
 impl Rewrite for Subst<'_> {
     fn block(&mut self, body: Vec<Stmt>) -> Vec<Stmt> {
-        let Subst::CopyingAndDropping(_, drop) = *self else {
-            return body.into_iter().map(|s| self.stmt(s)).collect();
-        };
-        let mut out = Vec::with_capacity(body.len());
-        for s in body {
-            out.push(match s {
-                Stmt::Var { name, init, .. } if drop.contains(&name) => {
-                    match init.map(|e| self.expr(e)) {
-                        Some(e) if !e.is_pure() => Stmt::Expr(e),
-                        _ => continue,
-                    }
-                }
-                other => self.stmt(other),
-            });
-        }
-        out
+        body.into_iter().filter_map(|s| self.kept(s)).collect()
     }
 
     fn expr(&mut self, e: Expr) -> Expr {
@@ -3163,27 +3191,40 @@ fn coalesce_copies(body: &mut Vec<Stmt>, facts: &LocalFacts) -> bool {
     false
 }
 
-/// One pass of local cleanup over a function body. Returns `true` when
-/// anything changed, so the caller can run it again. A function holds no
-/// verbatim source, so the facts see every name it mentions.
-fn clean_body(body: &mut Vec<Stmt>, constants: &HashMap<String, Vec<Expr>>) -> bool {
+/// What one pass of [`clean_body`] did.
+enum Cleaned {
+    Nothing,
+    Changed,
+    /// Ended in the substitution, which left every statement of the body it
+    /// did not rewrite exactly as the fold before it made it. `true` marks
+    /// each statement it rewrote.
+    Substituted(Vec<bool>),
+}
+
+/// One pass of local cleanup over a function body, which the caller runs
+/// again while anything changes. A function holds no verbatim source, so the
+/// facts see every name it mentions.
+fn clean_body(body: &mut Vec<Stmt>, constants: &HashMap<String, Vec<Expr>>) -> Cleaned {
     let mut facts = LocalFacts::default();
-    body.iter().for_each(|s| facts.stmt(s));
+    for s in body.iter() {
+        facts.stmt(s);
+        facts.top += 1;
+    }
     if merge_declarations(body, &facts) {
-        return true;
+        return Cleaned::Changed;
     }
     if coalesce_copies(body, &facts) {
-        return true;
+        return Cleaned::Changed;
     }
     if read_through_locals(body, &facts, constants) {
-        return true;
+        return Cleaned::Changed;
     }
 
     let mut map: HashMap<String, Expr> = HashMap::default();
     let mut dead: HashSet<String> = HashSet::default();
     collect_cleanup(body, &facts, constants, &mut map, &mut dead);
     if map.is_empty() && dead.is_empty() {
-        return false;
+        return Cleaned::Nothing;
     }
     // A value may name a binding this same round removes, so the map is
     // substituted into itself before it is applied to the body.
@@ -3219,9 +3260,28 @@ fn clean_body(body: &mut Vec<Stmt>, constants: &HashMap<String, Vec<Expr>>) -> b
     // Only an alias can overshoot, and the chain it follows ends at a value
     // read once, which never does and stays: the map can't empty here.
 
+    // Only the statements that mention a name going are rewritten: every
+    // other one would come out the same.
+    let mut touched = vec![false; body.len()];
+    for name in &dead {
+        let n = facts.get(name);
+        touched
+            .iter_mut()
+            .take(n.last_top as usize + 1)
+            .skip(n.first_top as usize)
+            .for_each(|t| *t = true);
+    }
+    let mut subst = Subst::CopyingAndDropping(&map, &dead);
     let taken = std::mem::take(body);
-    *body = Subst::CopyingAndDropping(&map, &dead).block(taken);
-    true
+    let mut kept = Vec::with_capacity(taken.len());
+    for (s, t) in taken.into_iter().zip(touched) {
+        let s = if t { subst.kept(s) } else { Some(s) };
+        if let Some(s) = s {
+            body.push(s);
+            kept.push(t);
+        }
+    }
+    Cleaned::Substituted(kept)
 }
 
 // -- reading a local aggregate through to its uses -----------------------------
@@ -3497,15 +3557,23 @@ fn clean_function(
     is_async: bool,
     table: &HashMap<String, Vec<Expr>>,
 ) -> Stmt {
+    // Folding what it already folded changes nothing, so after a round that
+    // ended in the substitution only the statements it touched are folded.
+    let mut touched: Option<Vec<bool>> = None;
     for _ in 0..CLEANUP_ROUNDS {
         if crate::profile::counts_work() {
             let mut nodes = CountNodes(0);
             body.iter().for_each(|s| nodes.stmt(s));
             crate::profile::work(crate::profile::Work::JsCleanupNodes, nodes.0);
         }
-        body = Fold(table).block(body);
-        if !clean_body(&mut body, table) {
-            break;
+        body = match touched.take() {
+            Some(touched) => Fold(table).touched(body, &touched),
+            None => Fold(table).block(body),
+        };
+        match clean_body(&mut body, table) {
+            Cleaned::Nothing => break,
+            Cleaned::Changed => {}
+            Cleaned::Substituted(t) => touched = Some(t),
         }
     }
     // Last, so the chains it looks for have already been folded and their
