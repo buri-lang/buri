@@ -521,6 +521,7 @@ mod tests {
             arms,
         });
         Program {
+            sites: Default::default(),
             funcs: [Func {
                 symbol: "f".to_string(),
                 debug_name: "f".to_string(),

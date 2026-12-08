@@ -727,6 +727,7 @@ mod tests {
 
     fn program(funcs: Vec<Func>) -> Program {
         Program {
+            sites: Default::default(),
             funcs: funcs.into_iter().collect(),
             roots: crate::compiler::middle::monomorphize::ProgramRoots::Main(
                 crate::compiler::middle::monomorphize::Root::assumed(func_id(0)),

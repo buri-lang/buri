@@ -32,92 +32,96 @@
 
 // The program has no way to say "this cannot happen" — every case is handled —
 // so this is only ever reached from a runtime failure the language does define.
-function $abort(m) {
+//
+// `at` is where the operation that aborted was written, `file:line:col`, when
+// that is in the program's own source; `$failed` prints it under the reason.
+function $abort(m, at) {
   const e = new Error(m);
   e.$buri = true;
+  e.$at = at;
   throw e;
 }
 
 // Division by zero aborts: there is no answer to give.
-function $divz() {
-  $abort("division by zero");
+function $divz(at) {
+  $abort("division by zero", at);
 }
 
 // An integer answer outside its type aborts too (SPEC 6.2). Each `$ov*` takes
 // the exact answer and hands it back when it is in range.
-function $overflow() {
-  $abort("integer overflow");
+function $overflow(at) {
+  $abort("integer overflow", at);
 }
 
-function $ovI8(v) {
-  if (v < -128 || v > 127) $overflow();
+function $ovI8(v, at) {
+  if (v < -128 || v > 127) $overflow(at);
   return v;
 }
 
-function $ovI16(v) {
-  if (v < -32768 || v > 32767) $overflow();
+function $ovI16(v, at) {
+  if (v < -32768 || v > 32767) $overflow(at);
   return v;
 }
 
-function $ovI32(v) {
-  if ((v | 0) !== v) $overflow();
+function $ovI32(v, at) {
+  if ((v | 0) !== v) $overflow(at);
   return v;
 }
 
-function $ovI64(v) {
-  if (v < -0x8000000000000000n || v > 0x7fffffffffffffffn) $overflow();
+function $ovI64(v, at) {
+  if (v < -0x8000000000000000n || v > 0x7fffffffffffffffn) $overflow(at);
   return v;
 }
 
-function $ovI128(v) {
-  if (v < -(1n << 127n) || v >= 1n << 127n) $overflow();
+function $ovI128(v, at) {
+  if (v < -(1n << 127n) || v >= 1n << 127n) $overflow(at);
   return v;
 }
 
-function $ovU8(v) {
-  if (v < 0 || v > 255) $overflow();
+function $ovU8(v, at) {
+  if (v < 0 || v > 255) $overflow(at);
   return v;
 }
 
-function $ovU16(v) {
-  if (v < 0 || v > 65535) $overflow();
+function $ovU16(v, at) {
+  if (v < 0 || v > 65535) $overflow(at);
   return v;
 }
 
-function $ovU32(v) {
-  if (v >>> 0 !== v) $overflow();
+function $ovU32(v, at) {
+  if (v >>> 0 !== v) $overflow(at);
   return v;
 }
 
-function $ovU64(v) {
-  if (v < 0n || v > 0xffffffffffffffffn) $overflow();
+function $ovU64(v, at) {
+  if (v < 0n || v > 0xffffffffffffffffn) $overflow(at);
   return v;
 }
 
-function $ovU128(v) {
-  if (v < 0n || v >= 1n << 128n) $overflow();
+function $ovU128(v, at) {
+  if (v < 0n || v >= 1n << 128n) $overflow(at);
   return v;
 }
 
 // Truncating toward zero, so `a == (a / b) * b + (a % b)` holds.
-function $divi(a, b) {
-  if (b === 0) $divz();
+function $divi(a, b, at) {
+  if (b === 0) $divz(at);
   return Math.trunc(a / b);
 }
 
-function $remi(a, b) {
-  if (b === 0) $divz();
+function $remi(a, b, at) {
+  if (b === 0) $divz(at);
   return a % b;
 }
 
 // The same two at a `BigInt` width, where `/` already truncates toward zero.
-function $divb(a, b) {
-  if (b === 0n) $divz();
+function $divb(a, b, at) {
+  if (b === 0n) $divz(at);
   return a / b;
 }
 
-function $remb(a, b) {
-  if (b === 0n) $divz();
+function $remb(a, b, at) {
+  if (b === 0n) $divz(at);
   return a % b;
 }
 
@@ -3136,7 +3140,7 @@ function $reason(e) {
 function $failed(e) {
   const r = $reason(e);
   if (r !== null) {
-    $host.err.push("abort: " + r + "\n");
+    $host.err.push("abort: " + r + "\n" + (e && e.$at ? "  at " + e.$at + "\n" : ""));
     $exit(70);
     return;
   }

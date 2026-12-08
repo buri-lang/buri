@@ -16,7 +16,7 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_18=m_5[2]+' '+String($ovI64($ovI64(m_5[1][0]-m_5[0][0])+$ovI64(m_5[1][1]-m_5[0][1])));
+  const text_18=m_5[2]+' '+String($ovI64($ovI64(m_5[1][0]-m_5[0][0],'cmd/x/main.buri:29:5')+$ovI64(m_5[1][1]-m_5[0][1],'cmd/x/main.buri:29:27'),'cmd/x/main.buri:29:5'));
   const self_19=$host_HostStdout_println(ctx_1[1],text_18);
   let $t4;
   if(self_19[0]===0){

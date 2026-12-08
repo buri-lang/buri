@@ -421,6 +421,7 @@ fn monomorphized_entry(
     target: TargetId,
     output: &Output,
     handed: bool,
+    sited: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<(crate::compiler::driver::Analysis, monomorphize::Program), Diagnostics> {
     let analysis = crate::compiler::driver::analyze(
@@ -436,6 +437,7 @@ fn monomorphized_entry(
         target,
         output,
         handed,
+        sited,
         diagnostics,
     )?;
     Ok((analysis, program))
@@ -448,13 +450,15 @@ pub type Checked<'a> = (
 );
 
 /// [`monomorphized_entry`] over the entry's program, loaded and checked
-/// already.
+/// already. `sited` is whether its aborts name their places, which only the
+/// JavaScript backend outside a page, and LLVM, print.
 fn monomorphized(
     session: &Session,
     (analysis, share): Checked<'_>,
     target: TargetId,
     output: &Output,
     handed: bool,
+    sited: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<monomorphize::Program, Diagnostics> {
     let name = output.entry_name();
@@ -496,7 +500,7 @@ fn monomorphized(
         .restyled
         .as_ref()
         .map_or_else(|| analysis.checked.extracted(), |r| r.extracted());
-    let program = monomorphize::run_extracted(
+    let mut program = monomorphize::run_extracted(
         &analysis.checked,
         extracted,
         module_paths,
@@ -512,7 +516,25 @@ fn monomorphized(
     if diagnostics.has_errors() {
         return Err(std::mem::take(diagnostics));
     }
+    if sited {
+        program.sites = abort_sites(analysis, &session.map);
+    }
     Ok(program)
+}
+
+/// The files of `analysis`'s own source, the ones an abort raised there names
+/// (`monomorphize::AbortSites`): ordinary source read from disk, which the
+/// standard library, the bundled platforms and generated modules never are.
+pub fn abort_sites(
+    analysis: &crate::compiler::driver::Analysis,
+    map: &crate::diagnostics::SourceMap,
+) -> monomorphize::AbortSites {
+    use crate::compiler::modules::Role;
+    monomorphize::AbortSites::new(
+        (analysis.loaded.modules.iter())
+            .filter(|m| matches!(m.role, Role::Source | Role::Entry) && m.disk.is_some())
+            .map(|m| (m.file, map.get(m.file).clone())),
+    )
 }
 
 /// `missing-main`: the binary doesn't export the function its output enters
@@ -560,12 +582,16 @@ fn compile_analyzed(
     let platform = output.platform();
     let (module, js) = entry_js(output);
     let handed = js.is_some();
+    // A page names no place: a place in each body keeps two functions that
+    // print the same apart, and the minifier merges those.
+    let sited = platform != crate::build::buildfile::Platform::Web;
     let mut program = monomorphized(
         session,
         (analysis, share),
         target,
         output,
         handed,
+        sited,
         diagnostics,
     )?;
     let unkeyed = share_reads(session, target, (analysis, share));
@@ -2426,6 +2452,11 @@ fn unit_hashes(
         let mut types: Vec<ir::TypeId> = Vec::new();
         for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
             program.render_func_into(func, text);
+            // The places its aborts print are in the object too.
+            for place in func.code().map_or(&[][..], ir::Code::sites) {
+                text.push_str(place);
+                text.push('\n');
+            }
             // The LLVM backend drops a function no other unit names
             // (`backend::linkage`), so who names it is part of the object.
             if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {
@@ -3200,7 +3231,9 @@ pub fn compile_objects(
     flags: &Flags,
     diagnostics: &mut Diagnostics,
 ) -> Result<Objects, Diagnostics> {
-    let (analysis, mut program) = monomorphized_entry(session, target, output, false, diagnostics)?;
+    let sited = profile_of(flags) == Profile::Release;
+    let (analysis, mut program) =
+        monomorphized_entry(session, target, output, false, sited, diagnostics)?;
     objects_of(
         session,
         target,
@@ -3658,6 +3691,7 @@ fn finish_native(
         target,
         output,
         false,
+        profile_of(flags) == Profile::Release,
         &mut diagnostics,
     )?;
     let reads = encode_reads(session, &share_reads(session, target, (analysis, share)));

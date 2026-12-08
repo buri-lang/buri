@@ -148,14 +148,16 @@ pub fn sink(code: &mut Code) {
                 prim,
                 lhs,
                 rhs,
-            } if *dest == v => Some((*op, *prim, *lhs, *rhs)),
+                site,
+            } if *dest == v => Some((*op, *prim, *lhs, *rhs, *site)),
             _ => None,
         };
         let op = code.get(d).insts.iter().find_map(defines);
-        let (op, prim, lhs, rhs) = op.or_ice("`d` defines `v` until every group is done");
+        let (op, prim, lhs, rhs, site) = op.or_ice("`d` defines `v` until every group is done");
         for (k, (_, b, _)) in group.iter().enumerate() {
             let copy = if k == 0 { v } else { code.value(Type::I64) };
             let inst = Inst::Binary {
+                site,
                 dest: copy,
                 op,
                 prim,

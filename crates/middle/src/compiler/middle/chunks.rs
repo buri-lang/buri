@@ -275,6 +275,7 @@ mod tests {
     /// what only it reaches, slot 4 what everybody reaches.
     fn program(main: Expr) -> Program {
         Program {
+            sites: Default::default(),
             funcs: [
                 func("main", FuncKind::Body(main)),
                 func(

@@ -4756,6 +4756,7 @@ impl Jit<'_> {
             prim: Prim::U64,
             lhs,
             rhs,
+            ..
         }) = header.insts.first()
         else {
             return None;
@@ -4768,6 +4769,7 @@ impl Jit<'_> {
             prim,
             lhs: from,
             rhs: by,
+            ..
         }) = block.insts.get(m)
         else {
             return None;
@@ -5705,6 +5707,7 @@ mod tests {
         };
         let dest = code.value(ty);
         code.get_mut(at).insts.push(ir::Inst::Binary {
+            site: ir::Site::NONE,
             dest,
             op,
             prim: Prim::I64,

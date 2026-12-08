@@ -132,13 +132,18 @@ impl Js {
 
         let release = profile == Profile::Release;
         let out = generate::generate(program, tables, profile);
+        let places = javascript::Places {
+            of: out.places,
+            sites: program.sites.clone(),
+        };
         // Debug builds stay readable: the names are what make a stack trace
         // useful, and `--release` is where size matters.
-        let render = |stmts: Vec<javascript::Stmt>, roots: &[String]| {
+        let render = |mut stmts: Vec<javascript::Stmt>, roots: &[String]| {
             if !minify {
+                javascript::lower_places(&mut stmts, &places);
                 return javascript::print(&stmts, true).into_bytes();
             }
-            let stmts = javascript::minify(stmts, roots, release);
+            let stmts = javascript::minify(stmts, roots, release, &places);
             javascript::print(&stmts, !release).into_bytes()
         };
         // Unit zero is the artifact; the rest are its `core/lazy` chunks, in

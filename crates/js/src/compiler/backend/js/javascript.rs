@@ -78,38 +78,56 @@ pub enum Stmt {
 /// One top-level declaration of the hand-written runtime.
 ///
 /// Built once per process and shared by every build. The identifiers its
-/// source mentions are scanned here, once, rather than by each minifier pass
-/// that needs them: the runtime is 340 KB of text, and four passes per build
-/// used to rescan all of it.
-#[derive(Debug, PartialEq, Eq, Hash)]
+/// source mentions are scanned once, the first time a build reaches it,
+/// rather than by each minifier pass that needs them: the runtime is 340 KB
+/// of text, and four passes per build used to rescan all of it. Most of it
+/// is never reached, and so never scanned.
+#[derive(Debug)]
 pub struct RuntimeDecl {
     pub name: String,
     pub src: String,
     /// Each distinct identifier-shaped run in `src`, as a byte range, in the
     /// order it first appears.
-    idents: Box<[(u32, u32)]>,
+    idents: std::sync::OnceLock<Box<[(u32, u32)]>>,
+}
+
+impl PartialEq for RuntimeDecl {
+    fn eq(&self, other: &RuntimeDecl) -> bool {
+        (&self.name, &self.src) == (&other.name, &other.src)
+    }
+}
+
+impl Eq for RuntimeDecl {}
+
+impl std::hash::Hash for RuntimeDecl {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        (&self.name, &self.src).hash(h);
+    }
 }
 
 impl RuntimeDecl {
     pub fn new(name: String, src: String) -> RuntimeDecl {
-        let mut seen: HashSet<&str> = HashSet::default();
-        let mut idents = Vec::new();
-        for (start, ident) in raw_ident_runs(&src) {
-            if seen.insert(ident) {
-                // The runtime is a few hundred kilobytes, far inside `u32`.
-                idents.push((start as u32, (start + ident.len()) as u32));
-            }
-        }
         RuntimeDecl {
             name,
             src,
-            idents: idents.into_boxed_slice(),
+            idents: std::sync::OnceLock::new(),
         }
     }
 
     /// Every distinct identifier the source mentions.
     fn idents(&self) -> impl Iterator<Item = &str> {
-        self.idents
+        let idents = self.idents.get_or_init(|| {
+            let mut seen: HashSet<&str> = HashSet::default();
+            let mut idents = Vec::new();
+            for (start, ident) in raw_ident_runs(&self.src) {
+                if seen.insert(ident) {
+                    // The runtime is a few hundred kilobytes, far inside `u32`.
+                    idents.push((start as u32, (start + ident.len()) as u32));
+                }
+            }
+            idents.into_boxed_slice()
+        });
+        idents
             .iter()
             .filter_map(|&(start, end)| self.src.get(start as usize..end as usize))
     }
@@ -826,21 +844,25 @@ const RANGE_CHECKS: [(&str, Prim); 10] = [
 
 impl Expr {
     /// `v` checked to be inside the integer `p`, or `v` itself when it is a
-    /// literal that is.
-    pub fn in_range(v: Expr, p: Prim) -> Expr {
+    /// literal that is. `at` is the place parameter naming where the operation
+    /// was written, for the abort to name ([`Places`]).
+    pub fn in_range(v: Expr, p: Prim, at: Option<String>) -> Expr {
         let name = RANGE_CHECKS
             .iter()
             .find(|c| c.1 == p)
             .map_or("$ovU128", |c| c.0);
-        Expr::checked(Box::new(Expr::ident(name)), vec![v])
+        let mut args = vec![v];
+        args.extend(at.map(Expr::Ident));
+        Expr::checked(Box::new(Expr::ident(name)), args)
     }
 
-    /// A call, or its one argument when the call is a range check that
+    /// A call, or its first argument when the call is a range check that
     /// argument is a literal inside of.
     fn checked(callee: Box<Expr>, mut args: Vec<Expr>) -> Expr {
         // Taken out of the `Vec` in place: turning it into an array and back
-        // allocated a new `Vec` for every one-argument call, every pass.
-        if let (Expr::Ident(name), [arg]) = (&*callee, args.as_mut_slice()) {
+        // allocated a new `Vec` for every one-argument call, every pass. A
+        // value that fits drops the place after it along with the check.
+        if let (Expr::Ident(name), [arg, ..]) = (&*callee, args.as_mut_slice()) {
             if name.starts_with("$ov") {
                 let range = RANGE_CHECKS
                     .iter()
@@ -1596,6 +1618,17 @@ pub fn number(n: f64) -> String {
 }
 
 pub fn quote(s: &str) -> String {
+    // Most strings need no escape at all: printable ASCII, with no
+    // backslash or quote.
+    if s.bytes()
+        .all(|b| (0x20..0x7f).contains(&b) && !matches!(b, b'\\' | b'\'' | b'"'))
+    {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('\'');
+        out.push_str(s);
+        out.push('\'');
+        return out;
+    }
     // Pick whichever quote needs less escaping.
     let singles = s.matches('\'').count();
     let doubles = s.matches('"').count();
@@ -1634,15 +1667,16 @@ pub fn quote(s: &str) -> String {
 /// `mangle` is the one thing a caller varies: a debug build keeps its names,
 /// because a name is what makes a stack trace useful. Folding and
 /// dead-code elimination are not optional — a program that ran them only
-/// sometimes would be two programs.
-pub fn minify(stmts: Vec<Stmt>, roots: &[String], mangle: bool) -> Vec<Stmt> {
+/// sometimes would be two programs. `places` names where each check was
+/// written; [`merge_identical`] looks past them.
+pub fn minify(stmts: Vec<Stmt>, roots: &[String], mangle: bool, places: &Places) -> Vec<Stmt> {
     // Folding is most of the work here, and most of the functions a program
     // declares never need it: about six in ten in a large web build are
     // unreachable, or the same body as one declared before them. Two bodies
     // that are the same before folding are the same after it, and folding
     // removes references rather than adding them, so dropping those first
     // leaves the same program for the passes below.
-    let mut stmts = merge_identical(eliminate_dead(stmts, roots), roots);
+    let mut stmts = merge_identical(eliminate_dead(stmts, roots), roots, places);
     crate::profile::work(
         crate::profile::Work::JsFunctionsFolded,
         stmts
@@ -1681,9 +1715,10 @@ pub fn minify(stmts: Vec<Stmt>, roots: &[String], mangle: bool) -> Vec<Stmt> {
         });
         // Last, so that two instances which only became the same through
         // folding and inlining are still seen as the same.
-        stmts = merge_identical(stmts, roots);
+        stmts = merge_identical(stmts, roots, places);
     }
     stmts = eliminate_dead(stmts, roots);
+    lower_places(&mut stmts, places);
     if mangle {
         stmts = mangle_program(stmts, roots);
     }
@@ -3615,7 +3650,11 @@ impl<'a> Visit<'a> for CountNodes {
 /// of a merge if it is safe to keep, and only ever the *source* if it is safe
 /// to lose: a root or a name mentioned in verbatim source (the entry epilogue
 /// names its function as text) is neither dropped nor rewritten.
-fn merge_identical(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
+///
+/// Twins that differ only in the places their checks name, `placed`, are
+/// still one body: it moves to a function that takes each place as a
+/// parameter, and each twin becomes a call to it that passes its own places.
+fn merge_identical(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> Vec<Stmt> {
     let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
     raw_idents(&stmts, &mut pinned);
 
@@ -3644,41 +3683,260 @@ fn merge_identical(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
     };
 
     // First by emission order wins, so the result does not depend on hash
-    // order — build output is compared byte for byte.
-    let mut first: HashMap<FuncKey<'_>, &String> = HashMap::default();
-    let mut alias: HashMap<String, String> = HashMap::default();
-    // The declarations a merge drops, by position: a name declared twice with
-    // one body is one function, so its first declaration stays.
-    let mut merged = vec![false; stmts.len()];
-    for ((s, key), merged) in stmts.iter().zip(keys).zip(&mut merged) {
-        let (Stmt::Func { name, .. }, Some(key)) = (s, key) else {
-            continue;
-        };
-        match first.get(&key) {
-            Some(winner) => {
-                alias.insert(name.clone(), (*winner).clone());
-                *merged = true;
+    // order — build output is compared byte for byte. `winner` is each
+    // function's first twin, by position.
+    let mut first: HashMap<FuncKey<'_>, usize> = HashMap::default();
+    let winner: Vec<Option<usize>> = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let key = key?;
+            match first.get(&key) {
+                Some(&w) => Some(w),
+                None => {
+                    first.insert(key, i);
+                    None
+                }
             }
-            None => {
-                first.insert(key, name);
-            }
-        }
-    }
+        })
+        .collect();
     drop(first);
-    if alias.is_empty() {
+    drop(pinned);
+
+    // Each function's places: two twins that name the same ones are one
+    // function.
+    let names: Vec<&str> = stmts
+        .iter()
+        .map(|s| match s {
+            Stmt::Func { name, .. } => name.as_str(),
+            _ => "",
+        })
+        .collect();
+    let name_of = |i: usize| names.get(i).copied().unwrap_or_default();
+    let places_of = |i: usize| places.of.get(name_of(i)).map_or(&[][..], Vec::as_slice);
+    // Which twin each function becomes: itself or an earlier one with the
+    // same places. A group whose places differ shares its body, by its first
+    // twin.
+    let mut shared: HashSet<usize> = HashSet::default();
+    let mut kept: HashMap<usize, Vec<usize>> = HashMap::default();
+    let same: Vec<Option<usize>> = winner
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let w = (*w)?;
+            let keepers = kept.entry(w).or_insert_with(|| vec![w]);
+            match keepers.iter().find(|&&j| places_of(j) == places_of(i)) {
+                Some(&t) => Some(t),
+                None => {
+                    keepers.push(i);
+                    shared.insert(w);
+                    None
+                }
+            }
+        })
+        .collect();
+    drop(kept);
+    let mut alias: HashMap<String, String> = HashMap::default();
+    for (i, t) in same.iter().enumerate() {
+        let Some(t) = *t else { continue };
+        alias.insert(name_of(i).to_string(), name_of(t).to_string());
+    }
+    drop(names);
+    if alias.is_empty() && shared.is_empty() {
         return stmts;
     }
-    let mut stmts: Vec<Stmt> = stmts
-        .into_iter()
-        .zip(merged)
-        .filter_map(|(s, merged)| (!merged).then_some(s))
-        .collect();
-    rename_idents(&mut stmts, &mut |name| {
-        if let Some(winner) = alias.get(name.as_str()) {
-            name.clone_from(winner);
+
+    // The shared body's name for each group with one, by its first twin.
+    let mut body_of: HashMap<usize, String> = HashMap::default();
+    let mut out = Vec::with_capacity(stmts.len());
+    for (i, s) in stmts.into_iter().enumerate() {
+        if same.get(i).copied().flatten().is_some() {
+            continue;
         }
-    });
-    stmts
+        let w = winner.get(i).copied().flatten().unwrap_or(i);
+        let Stmt::Func {
+            name,
+            params,
+            body,
+            is_async,
+        } = s
+        else {
+            out.push(s);
+            continue;
+        };
+        if !shared.contains(&w) {
+            out.push(Stmt::Func {
+                name,
+                params,
+                body,
+                is_async,
+            });
+            continue;
+        }
+        // Each twin passes its own places to the body they share, spelled
+        // out, so a later pass doesn't take the twins for one function again.
+        let mine = places.of.get(name.as_str()).map_or(&[][..], Vec::as_slice);
+        let callee = match body_of.get(&w) {
+            Some(callee) => callee.clone(),
+            None => {
+                let callee = format!("$at${name}");
+                let mut all = params.clone();
+                all.extend((0..mine.len()).map(place_param));
+                out.push(Stmt::Func {
+                    name: callee.clone(),
+                    params: all,
+                    body,
+                    is_async,
+                });
+                body_of.insert(w, callee.clone());
+                callee
+            }
+        };
+        let args = params
+            .iter()
+            .map(Expr::ident)
+            .chain(
+                mine.iter()
+                    .map(|&at| Expr::Str(places.sites.place(at).unwrap_or_default())),
+            )
+            .collect();
+        out.push(Stmt::Func {
+            name,
+            params,
+            body: vec![Stmt::Return(Some(Expr::Call {
+                callee: Box::new(Expr::Ident(callee)),
+                args,
+            }))],
+            is_async,
+        });
+    }
+    if !alias.is_empty() {
+        rename_idents(&mut out, &mut |name| {
+            if let Some(winner) = alias.get(name.as_str()) {
+                name.clone_from(winner);
+            }
+        });
+    }
+    out
+}
+
+/// Where each function's checks were written, for their aborts to name, by
+/// the function's name. Its `k`th check passes the place parameter `$at{k}`,
+/// which names `of[name][k]`: a function that shares its body with a twin
+/// passes its own on.
+#[derive(Default)]
+pub struct Places {
+    pub of: HashMap<String, Vec<crate::diagnostics::Span>>,
+    pub sites: crate::compiler::middle::monomorphize::AbortSites,
+}
+
+/// The `k`th place parameter.
+pub fn place_param(k: usize) -> String {
+    format!("$at{k}")
+}
+
+/// Spells out each place parameter as the place it names, in each function
+/// [`Places`] lists. A body shared between twins keeps its parameters.
+pub fn lower_places(stmts: &mut [Stmt], places: &Places) {
+    if places.of.is_empty() {
+        return;
+    }
+    for s in stmts {
+        let Stmt::Func { name, body, .. } = s else {
+            continue;
+        };
+        let Some(list) = places.of.get(name.as_str()) else {
+            continue;
+        };
+        each_expr_mut(body, &mut |e| {
+            let at = match e {
+                Expr::Ident(name) => name
+                    .strip_prefix("$at")
+                    .and_then(|k| k.parse::<usize>().ok())
+                    .and_then(|k| list.get(k))
+                    .and_then(|&at| places.sites.place(at)),
+                _ => None,
+            };
+            if let Some(at) = at {
+                *e = Expr::Str(at);
+            }
+        });
+    }
+}
+
+/// Passes every expression in these statements to `f`, each before its
+/// children, changing the tree where it stands.
+fn each_expr_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+    for s in stmts {
+        match s {
+            Stmt::Var { init: e, .. } | Stmt::Return(e) => {
+                if let Some(e) = e {
+                    each_expr_in(e, f);
+                }
+            }
+            Stmt::Func { body, .. } | Stmt::Block(body) => each_expr_mut(body, f),
+            Stmt::If { cond, then, else_ } => {
+                each_expr_in(cond, f);
+                each_expr_mut(then, f);
+                each_expr_mut(else_, f);
+            }
+            Stmt::While { cond, body } => {
+                each_expr_in(cond, f);
+                each_expr_mut(body, f);
+            }
+            Stmt::Switch { disc, cases } => {
+                each_expr_in(disc, f);
+                for (label, body) in cases {
+                    if let Some(label) = label {
+                        each_expr_in(label, f);
+                    }
+                    each_expr_mut(body, f);
+                }
+            }
+            Stmt::Expr(e) | Stmt::Throw(e) | Stmt::ExportDefault(e) => each_expr_in(e, f),
+            Stmt::Break | Stmt::Continue | Stmt::Raw(_) | Stmt::RawDecl(_) => {}
+        }
+    }
+}
+
+/// [`each_expr_mut`] for one expression.
+fn each_expr_in(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    f(e);
+    match e {
+        Expr::Array(xs) | Expr::Seq(xs) => xs.iter_mut().for_each(|x| each_expr_in(x, f)),
+        Expr::Object(fields) => fields.iter_mut().for_each(|(_, x)| each_expr_in(x, f)),
+        Expr::Member { obj: x, .. }
+        | Expr::Unary { operand: x, .. }
+        | Expr::Arrow { body: x, .. }
+        | Expr::Await(x)
+        | Expr::Spread(x) => each_expr_in(x, f),
+        Expr::Index { obj: a, index: b }
+        | Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Assign {
+            target: a,
+            value: b,
+        } => {
+            each_expr_in(a, f);
+            each_expr_in(b, f);
+        }
+        Expr::Call { callee, args } => {
+            each_expr_in(callee, f);
+            args.iter_mut().for_each(|a| each_expr_in(a, f));
+        }
+        Expr::Cond { test, cons, alt } => {
+            each_expr_in(test, f);
+            each_expr_in(cons, f);
+            each_expr_in(alt, f);
+        }
+        Expr::ArrowBlock { body, .. } => each_expr_mut(body, f),
+        Expr::Num(_)
+        | Expr::BigInt(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::Undefined
+        | Expr::Ident(_) => {}
+    }
 }
 
 /// A function, minus its name, as a table key.
@@ -5045,7 +5303,7 @@ const $c = 1;
             body: vec![Stmt::Return(Some(Expr::ident("parameterOne")))],
             is_async: false,
         }];
-        let out = print(&minify(stmts, &[], true), false);
+        let out = print(&minify(stmts, &[], true, &Places::default()), false);
         assert!(!out.contains("someLongName"), "{out}");
         assert!(!out.contains("parameterOne"), "{out}");
     }
@@ -5058,7 +5316,10 @@ const $c = 1;
             body: vec![],
             is_async: false,
         }];
-        let out = print(&minify(stmts, &["main".to_string()], true), false);
+        let out = print(
+            &minify(stmts, &["main".to_string()], true, &Places::default()),
+            false,
+        );
         assert!(out.contains("function main("), "{out}");
     }
 

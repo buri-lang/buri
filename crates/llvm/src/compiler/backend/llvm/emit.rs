@@ -559,6 +559,9 @@ struct Function<'ctx> {
     /// A tag or a field read out of a value in registers, by the value and
     /// [`Read`]: built once, where the value is defined ([`Unit::read_once`]).
     reads: Map<(usize, Read), BasicValueEnum<'ctx>>,
+    /// Where the instruction being emitted was written, while it is a check
+    /// whose abort names that place ([`ir::Code::site_place`]).
+    site: Option<Box<str>>,
 }
 
 /// One IR block's LLVM side.
@@ -684,6 +687,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             divmod: None,
             observed: Observed::clean(),
             reads: Map::default(),
+            site: None,
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -1031,10 +1035,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 op,
                 prim,
                 arg,
+                site,
             } => {
                 let a = self.get(state, *arg);
                 let v = if matches!(op, ir::UnOp::Neg) && prim.prim().is_signed() {
-                    self.checked_neg(state, int(a))
+                    state.site = code.site_place(*site).map(Box::from);
+                    let v = self.checked_neg(state, int(a));
+                    state.site = None;
+                    v
                 } else {
                     self.unary(state.b, *op, a)
                 };
@@ -1046,11 +1054,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 prim,
                 lhs,
                 rhs,
+                site,
             } => {
                 let l = self.get(state, *lhs);
                 let r = self.get(state, *rhs);
                 let operand = code.ty_of(*lhs);
+                state.site = code.site_place(*site).map(Box::from);
                 let v = self.binary(state, *op, *prim, operand, l, r);
+                state.site = None;
                 self.set(state, *dest, v);
             }
             ir::Inst::MakeStruct { dest, ty, fields } => {
@@ -1327,8 +1338,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let ok = self.ctx.append_basic_block(state.value, "ov.ok");
         b.cond_br(bad, abort, ok);
         b.to_end(abort);
-        let f = self.rt_abort_named(runtime::ABORT_OVERFLOW);
-        self.call_noreturn(b, f, &[]);
+        self.abort_placed(state, runtime::ABORT_OVERFLOW, runtime::ABORT_OVERFLOW_AT);
         b.unreachable();
         state.observed.aborts = true;
         b.to_end(ok);
@@ -1405,8 +1415,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.cond_br(is_zero, abort, ok);
 
         b.to_end(abort);
-        let f = self.rt_abort_named(runtime::ABORT_DIV_ZERO);
-        self.call_noreturn(b, f, &[]);
+        self.abort_placed(state, runtime::ABORT_DIV_ZERO, runtime::ABORT_DIV_ZERO_AT);
         b.unreachable();
 
         b.to_end(ok);
@@ -3262,6 +3271,23 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.bind_results(state, code, dest, call.try_as_basic_value().basic());
     }
 
+    /// A call to `bare`, or to `at` with the place where the instruction
+    /// being emitted was written, where it has one.
+    fn abort_placed(&mut self, state: &Function<'ctx>, bare: &str, at: &str) {
+        let Some(place) = state.site.as_deref() else {
+            let f = self.rt_abort_named(bare);
+            self.call_noreturn(state.b, f, &[]);
+            return;
+        };
+        let text = self.literal(place.as_bytes());
+        let len = self.ctx.i64_type().const_int(place.len() as u64, false);
+        let p = self.ptr_ty().into();
+        let n = self.ctx.i64_type().into();
+        let f = self.declare_rt(at, &[p, n], None);
+        attrs::mark_noreturn(self.ctx, f);
+        self.call_noreturn(state.b, f, &[text.into(), len.into()]);
+    }
+
     fn abort(&mut self, state: &mut Function<'ctx>, message: &str) {
         let text = self.literal(message.as_bytes());
         let len = self.ctx.i64_type().const_int(message.len() as u64, false);
@@ -5105,6 +5131,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             observed: Observed::clean(),
             based: ir::PerValue::default(),
             reads: Map::default(),
+            site: None,
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)

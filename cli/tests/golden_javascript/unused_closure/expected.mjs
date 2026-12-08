@@ -15,8 +15,8 @@ function __cmd_x_main_buri$main(){
 }
 function __cmd_x_main_buri$next(n_0){
   (x_1=>{
-    const y_2=$ovI64(x_1+n_0);
-    return $ovI64($ovI64(y_2*y_2)+y_2);
+    const y_2=$ovI64(x_1+n_0,'cmd/x/main.buri:11:17');
+    return $ovI64($ovI64(y_2*y_2,'cmd/x/main.buri:12:9')+y_2,'cmd/x/main.buri:12:9');
   });
-  return $ovI64(n_0+1n);
+  return $ovI64(n_0+1n,'cmd/x/main.buri:14:5');
 }

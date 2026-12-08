@@ -210,7 +210,7 @@ impl<'a> Gen<'a> {
                     Expr::call(Expr::member(Expr::ident("Math"), "abs"), vec![v])
                 };
                 Some(if from.is_integer() {
-                    Expr::in_range(abs, from)
+                    Expr::in_range(abs, from, None)
                 } else {
                     abs
                 })

@@ -2172,6 +2172,13 @@ pub const ABORT_DIV_ZERO: &str = "buri_rt_abort_div_zero";
 /// `buri_rt_abort_overflow()` — `-> !`. An integer operation whose answer is
 /// outside its type (SPEC 6.2), with one message for every backend.
 pub const ABORT_OVERFLOW: &str = "buri_rt_abort_overflow";
+/// `buri_rt_abort_div_zero_at(place, len)` — `-> !`. [`ABORT_DIV_ZERO`] with
+/// the `file:line:col` the division was written at, a static like
+/// [`ABORT`]'s message.
+pub const ABORT_DIV_ZERO_AT: &str = "buri_rt_abort_div_zero_at";
+/// `buri_rt_abort_overflow_at(place, len)` — `-> !`. [`ABORT_OVERFLOW`] with
+/// the place, as [`ABORT_DIV_ZERO_AT`].
+pub const ABORT_OVERFLOW_AT: &str = "buri_rt_abort_overflow_at";
 /// `buri_rt_abort_shift()` — `-> !`. A `core/bits` shift count outside
 /// `0 ..< bits`, with the message shared between the two backends and with
 /// `$shiftCount` (`runtime.js:925`) so one string is pinned.

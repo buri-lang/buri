@@ -64,8 +64,8 @@ use super::FnLower;
 use crate::compiler::backend::intrinsic_keys::{self, Handoff, Step, Tasks};
 use crate::compiler::backend::runtime_table;
 use crate::compiler::middle::ir::{
-    Agg, BinOp, BlockId, Code, Const, EnumTy, Handover, Inst, Kept, Ownership, Parallel, Target,
-    Term, Type, UnOp, ValueId,
+    Agg, BinOp, BlockId, Code, Const, EnumTy, Handover, Inst, Kept, Ownership, Parallel, Site,
+    Target, Term, Type, UnOp, ValueId,
 };
 use crate::compiler::middle::monomorphize::{FuncKind, Program};
 use crate::compiler::middle::{pairs, rc};
@@ -612,6 +612,7 @@ impl FnLower<'_> {
                     agg: r,
                 });
                 let held = self.emit(Type::I1, |dest| Inst::Binary {
+                    site: Site::NONE,
                     dest,
                     op: BinOp::Eq,
                     prim: Prim::I32,
@@ -682,6 +683,7 @@ impl FnLower<'_> {
                     b
                 } else {
                     self.emit(Type::I1, |dest| Inst::Binary {
+                        site: Site::NONE,
                         dest,
                         op: BinOp::Eq,
                         prim: Prim::Bool,
@@ -710,12 +712,14 @@ impl FnLower<'_> {
                 let e = element(self, w.i);
                 let b = self.step(&callee, vec![e], step_t);
                 let one = self.emit(Type::I64, |dest| Inst::Unary {
+                    site: Site::NONE,
                     dest,
                     op: UnOp::FromBool,
                     prim: Scalar::Bool,
                     arg: b,
                 });
                 let c1 = self.emit(Type::I64, |dest| Inst::Binary {
+                    site: Site::NONE,
                     dest,
                     op: BinOp::Add,
                     prim: Prim::I64,
@@ -795,6 +799,7 @@ impl FnLower<'_> {
                     agg: r,
                 });
                 let failed = self.emit(Type::I1, |dest| Inst::Binary {
+                    site: Site::NONE,
                     dest,
                     op: BinOp::Ne,
                     prim: Prim::I32,
@@ -1015,6 +1020,7 @@ impl FnLower<'_> {
             let no = self.constant(Type::I1, Const::Bool(false));
             let yes = self.constant(Type::I1, Const::Bool(true));
             let differ = self.emit(Type::I1, |dest| Inst::Binary {
+                site: Site::NONE,
                 dest,
                 op: BinOp::Ne,
                 prim: Prim::I64,
@@ -1032,6 +1038,7 @@ impl FnLower<'_> {
             let args = pair(self, w.i);
             let same = self.step(&callee, args, Type::I1);
             let unequal = self.emit(Type::I1, |dest| Inst::Binary {
+                site: Site::NONE,
                 dest,
                 op: BinOp::Eq,
                 prim: Prim::Bool,
@@ -1064,6 +1071,7 @@ impl FnLower<'_> {
                 agg: order,
             });
             let decided = self.emit(Type::I1, |dest| Inst::Binary {
+                site: Site::NONE,
                 dest,
                 op: BinOp::Ne,
                 prim: Prim::I32,
@@ -1082,6 +1090,7 @@ impl FnLower<'_> {
             // Every shared element was `Equal`, so the shorter list is `Less`.
             for (op, v) in [(BinOp::Lt, less), (BinOp::Gt, greater)] {
                 let c = self.emit(Type::I1, |dest| Inst::Binary {
+                    site: Site::NONE,
                     dest,
                     op,
                     prim: Prim::I64,
@@ -1696,6 +1705,7 @@ impl FnLower<'_> {
             Type::I64
         };
         self.emit(ty, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op,
             prim,
@@ -1707,6 +1717,7 @@ impl FnLower<'_> {
     /// The shorter of two lengths, as a join.
     fn shorter(&mut self, a: ValueId, b: ValueId) -> ValueId {
         let first = self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Lt,
             prim: Prim::I64,
@@ -1725,6 +1736,7 @@ impl FnLower<'_> {
 
     fn add(&mut self, a: ValueId, b: ValueId) -> ValueId {
         self.emit(Type::I64, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Add,
             prim: Prim::I64,
@@ -1747,6 +1759,7 @@ impl FnLower<'_> {
         let none = VariantId::NONE;
         let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
         let outside = self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Ge,
             prim: Prim::U64,
@@ -1911,6 +1924,7 @@ impl FnLower<'_> {
         // Unsigned, which is the same answer for an index and a length, and
         // is the comparison the stencil backend fuses with the increment.
         let ended = self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Ge,
             prim: Prim::U64,
@@ -1965,6 +1979,7 @@ impl FnLower<'_> {
     fn add_one(&mut self, v: ValueId) -> ValueId {
         let one = self.int(Type::I64, 1);
         self.emit(Type::I64, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Add,
             prim: Prim::I64,

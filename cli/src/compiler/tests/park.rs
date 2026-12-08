@@ -191,6 +191,7 @@ fn hand_built(funcs: Vec<Func>) -> Program {
         table.push(f);
     }
     Program {
+        sites: Default::default(),
         funcs: table,
         roots: monomorphize::ProgramRoots::Main(root),
         descriptors: Vec::new(),

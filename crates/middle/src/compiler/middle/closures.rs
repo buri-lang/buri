@@ -290,6 +290,7 @@ mod tests {
 
     fn program(locals: Vec<Local>, params: Vec<u32>, body: Expr) -> Program {
         Program {
+            sites: Default::default(),
             funcs: [Func {
                 symbol: "host".to_string(),
                 debug_name: "host".to_string(),

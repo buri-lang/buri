@@ -14,3 +14,6 @@ allow-print-in-tests = true
 # on the developer's screen, not a panic in a user's process.
 allow-unwrap-in-consts = true
 allow-expect-in-consts = true
+# A runtime declaration scans its identifiers the first time they are asked
+# for; neither its hash nor its equality reads them.
+ignore-interior-mutability = ["buri_js::compiler::backend::js::javascript::RuntimeDecl"]

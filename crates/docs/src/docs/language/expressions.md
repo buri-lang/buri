@@ -477,11 +477,14 @@ reserved (Section 3.4), `crash` is an ordinary identifier, and there is no botto
 type. Handle every case instead: `withDefault` or `match` an `Option`, and make
 impossible states unrepresentable.
 
-Division by zero, a shift at or beyond its type's width, and stack exhaustion
-**abort**: the program prints a line on stderr and exits with status 70.
+Division by zero, integer overflow, a shift at or beyond its type's width, and
+stack exhaustion **abort**: the program prints the reason on stderr and exits
+with status 70. When your own code divided or overflowed, the next line says
+where. Node and `--release` builds print it so far.
 
 ```text
 abort: division by zero
+  at cmd/app/main.buri:7:33
 abort: stack exhausted
 ```
 

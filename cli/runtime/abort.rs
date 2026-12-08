@@ -31,7 +31,10 @@
 //! that it is settled in one place when it does become observable.
 //!
 //! Every abort writes `abort: `, the message and a single newline, and exits
-//! [`ABORT_STATUS`], as `runtime.js`'s `$failed` does. Both set an abort apart
+//! [`ABORT_STATUS`], as `runtime.js`'s `$failed` does. An overflow or a
+//! division by zero in the program's own source adds `  at <file>:<line>:<col>`
+//! on the next line ([`die_at`]); LLVM code passes the place, and stencils
+//! don't yet. Both set an abort apart
 //! from `main` answering `.Err(msg)`, which writes the bare message and exits
 //! 1: a script can tell a bug from a failure the program handled.
 //!
@@ -160,6 +163,46 @@ pub extern "C" fn buri_rt_abort_div_zero() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_abort_overflow() -> ! {
     die(&[b"integer overflow"])
+}
+
+/// [`buri_rt_abort_div_zero`], with the place the division was written at.
+///
+/// # Safety
+/// `place` must point at `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_abort_div_zero_at(place: *const u8, len: u64) -> ! {
+    // SAFETY: the caller's promise.
+    die_at(b"division by zero", unsafe { bytes(place, len) })
+}
+
+/// [`buri_rt_abort_overflow`], with the place the operation was written at.
+///
+/// # Safety
+/// `place` must point at `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_abort_overflow_at(place: *const u8, len: u64) -> ! {
+    // SAFETY: the caller's promise.
+    die_at(b"integer overflow", unsafe { bytes(place, len) })
+}
+
+/// `abort: <message>`, then `  at <place>` on the next line: where in the
+/// program's own source the abort was raised, as `runtime.js`'s `$failed`
+/// writes it.
+pub fn die_at(message: &[u8], place: &[u8]) -> ! {
+    die(&[message, b"\n  at ", place])
+}
+
+/// `len` bytes at `at`, or none for a null `at`.
+///
+/// # Safety
+/// `at` must point at `len` readable bytes, or be null.
+unsafe fn bytes<'a>(at: *const u8, len: u64) -> &'a [u8] {
+    if at.is_null() {
+        &[]
+    } else {
+        // SAFETY: the caller's promise.
+        unsafe { std::slice::from_raw_parts(at, len as usize) }
+    }
 }
 
 /// `shift out of range` — `runtime.js:925`.

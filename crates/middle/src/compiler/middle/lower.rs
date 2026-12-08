@@ -81,8 +81,8 @@
 use crate::compiler::backend::runtime_table::{self, Ret};
 use crate::compiler::middle::ir::{
     self, Agg, Answer, BinOp, BlockId, Body, Code, Const, EnumTy, Facts, FnTy, Func, Inst,
-    IntrinsicId, ListTy, Ownership, Passing, RecTy, Remap, ResTy, RuntimeId, Signature, Target,
-    Term, Type, TypeList, UnOp, ValueId,
+    IntrinsicId, ListTy, Ownership, Passing, RecTy, Remap, ResTy, RuntimeId, Signature, Site,
+    Target, Term, Type, TypeList, UnOp, ValueId,
 };
 use crate::compiler::middle::layout::{self, EnumHead};
 use crate::compiler::middle::monomorphize::{FuncKind, Program, ProgramRoots};
@@ -96,6 +96,7 @@ use crate::compiler::semantics::types::{
     FieldId, FuncIdx, LocalId, Prim, Tables, Ty, TyConId, TyDef, TyKind, VariantId,
 };
 use crate::diagnostics::Invariant as _;
+use crate::diagnostics::Span;
 use crate::hash::Map as HashMap;
 
 mod lists;
@@ -1065,6 +1066,7 @@ impl FnLower<'_> {
             },
         );
         let bit = self.emit(ty, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::BitAnd,
             prim,
@@ -1073,6 +1075,7 @@ impl FnLower<'_> {
         });
         let zero = self.int(ty, 0);
         self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Ne,
             prim,
@@ -1657,7 +1660,7 @@ impl FnLower<'_> {
                 self.try_(ty, base, *kind, node)
             }
 
-            ExprKind::Prim { op, prim, args } => self.prim(ty, *op, *prim, args),
+            ExprKind::Prim { op, prim, args } => self.prim(ty, *op, *prim, args, e.span),
             ExprKind::Unary { op, prim, arg } => {
                 let arg = self.expr(arg);
                 let op = match op {
@@ -1665,11 +1668,17 @@ impl FnLower<'_> {
                     UnaryOp::Not => UnOp::Not,
                     UnaryOp::BitNot => UnOp::BitNot,
                 };
+                let site = if op == UnOp::Neg {
+                    self.site(e.span)
+                } else {
+                    Site::NONE
+                };
                 self.emit(ty, |dest| Inst::Unary {
                     dest,
                     op,
                     prim: *prim,
                     arg,
+                    site,
                 })
             }
             ExprKind::Template { parts } => self.template(ty, parts),
@@ -1755,6 +1764,7 @@ impl FnLower<'_> {
         let i = self.expr(index);
         let len = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
         let outside = self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Ge,
             prim: Prim::U64,
@@ -1885,7 +1895,23 @@ impl FnLower<'_> {
         })
     }
 
-    fn prim(&mut self, ty: Type, op: PrimOp, prim: Prim, [lhs, rhs]: &[Expr; 2]) -> ValueId {
+    /// Where an operation at `span` that may abort was written, when that is
+    /// in the program's own source.
+    fn site(&mut self, span: Span) -> Site {
+        match self.program.sites.place(span) {
+            Some(place) => self.code.site(place),
+            None => Site::NONE,
+        }
+    }
+
+    fn prim(
+        &mut self,
+        ty: Type,
+        op: PrimOp,
+        prim: Prim,
+        [lhs, rhs]: &[Expr; 2],
+        span: Span,
+    ) -> ValueId {
         let (lhs, rhs) = (self.expr(lhs), self.expr(rhs));
         let checked = prim.is_integer();
         let op = match op {
@@ -1907,12 +1933,18 @@ impl FnLower<'_> {
             PrimOp::Gt => BinOp::Gt,
             PrimOp::Ge => BinOp::Ge,
         };
+        let site = if op.may_abort() {
+            self.site(span)
+        } else {
+            Site::NONE
+        };
         self.emit(ty, |dest| Inst::Binary {
             dest,
             op,
             prim,
             lhs,
             rhs,
+            site,
         })
     }
 
@@ -2576,6 +2608,7 @@ impl FnLower<'_> {
                 let want = self.int(Type::I64, elems.len());
                 let op = if rest.is_open() { BinOp::Ge } else { BinOp::Eq };
                 let ok = self.emit(Type::I1, |dest| Inst::Binary {
+                    site: Site::NONE,
                     dest,
                     op,
                     prim: Prim::I64,
@@ -2650,6 +2683,7 @@ impl FnLower<'_> {
     /// where it does not.
     fn test_eq(&mut self, val: ValueId, c: ValueId, prim: Prim, fail: BlockId) {
         let ok = self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Eq,
             prim,
@@ -2670,6 +2704,7 @@ impl FnLower<'_> {
         let tag = self.emit(Type::I32, |dest| Inst::GetTag { dest, agg: v, ty });
         let want = self.int(Type::I32, variant.index());
         self.emit(Type::I1, |dest| Inst::Binary {
+            site: Site::NONE,
             dest,
             op: BinOp::Eq,
             prim: Prim::I32,

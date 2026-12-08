@@ -26,7 +26,7 @@ function $tc0($w,a0_0){
         if(a0_0===0n){
           return true;
         }else{
-          a0_0=$ovI64(a0_0-1n);
+          a0_0=$ovI64(a0_0-1n,'cmd/x/main.buri:9:39');
           $w=1;
           continue;
         }
@@ -34,7 +34,7 @@ function $tc0($w,a0_0){
         if(a0_0===0n){
           return false;
         }else{
-          a0_0=$ovI64(a0_0-1n);
+          a0_0=$ovI64(a0_0-1n,'cmd/x/main.buri:13:41');
           $w=0;
           continue;
         }

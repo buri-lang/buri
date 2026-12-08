@@ -43,6 +43,10 @@ pub struct Output {
     /// The chunks `core/lazy` split out, in the order `middle::chunks`
     /// numbered them. Empty for nearly every program.
     pub chunks: Vec<Output>,
+    /// Where each function's checks were written, by the function's name
+    /// ([`javascript::Places`]). Empty in every chunk, which shares the
+    /// artifact's.
+    pub places: HashMap<String, Vec<crate::diagnostics::Span>>,
 }
 
 /// The state that belongs to the *one function* being emitted.
@@ -60,6 +64,9 @@ struct FnState {
     loops: LoopSlots,
     /// Where this body's sharing marks go. See [`Marks`].
     marks: Marks,
+    /// Where each of this body's checks was written: the `k`th passes
+    /// `$at{k}`.
+    places: Vec<crate::diagnostics::Span>,
 }
 
 /// Where one function body's sharing marks go, keyed by the **address** of the
@@ -102,6 +109,7 @@ impl FnState {
             temp: 0,
             loops: LoopSlots::default(),
             marks: Marks::default(),
+            places: Vec::new(),
         }
     }
 }
@@ -150,6 +158,8 @@ pub struct Gen<'a> {
     /// Whether the body being emitted is the slot's plain twin: the one a
     /// call enters when none of its function-typed arguments park.
     sync: bool,
+    /// Where each adopted function's checks were written, by its name.
+    places: HashMap<String, Vec<crate::diagnostics::Span>>,
 }
 
 /// The runtime's exports, so a missing one is a build error rather than a
@@ -223,6 +233,7 @@ impl<'a> Gen<'a> {
                 temp: 0,
                 loops: LoopSlots::default(),
                 marks: Marks::default(),
+                places: Vec::new(),
             },
             missing: Vec::new(),
             defensive_aborts: profile.defensive_aborts(),
@@ -234,6 +245,7 @@ impl<'a> Gen<'a> {
             parking: None,
             slot: None,
             sync: false,
+            places: HashMap::default(),
         }
     }
 
@@ -599,6 +611,7 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
         missing_intrinsics: g.missing,
         waits,
         chunks,
+        places: g.places,
     }
 }
 
@@ -695,6 +708,7 @@ struct Emitted {
     decl: Stmt,
     consts: Vec<Expr>,
     missing: Vec<String>,
+    places: Vec<crate::diagnostics::Span>,
 }
 
 impl<'a> Gen<'a> {
@@ -802,6 +816,7 @@ impl<'a> Gen<'a> {
             },
             consts: std::mem::take(&mut self.consts),
             missing: std::mem::take(&mut self.missing),
+            places: std::mem::take(&mut self.func.places),
         }
     }
 
@@ -813,8 +828,12 @@ impl<'a> Gen<'a> {
             mut decl,
             consts,
             missing,
+            places,
         } = e;
         self.missing.extend(missing);
+        if let (false, Stmt::Func { name, .. }) = (places.is_empty(), &decl) {
+            self.places.insert(name.clone(), places);
+        }
         if consts.is_empty() {
             return decl;
         }
@@ -986,6 +1005,7 @@ fn split_chunks(
             missing_intrinsics: Vec::new(),
             waits: Vec::new(),
             chunks: Vec::new(),
+            places: HashMap::default(),
         });
     }
 
@@ -1154,11 +1174,11 @@ impl<'a> Gen<'a> {
     }
 
     pub(crate) fn prim_op_pub(&mut self, op: PrimOp, prim: Prim, args: [Expr; 2]) -> Expr {
-        self.prim_op(op, prim, args)
+        self.prim_op(op, prim, args, None)
     }
 
     pub(crate) fn prim_unary_pub(&mut self, op: UnaryOp, prim: Prim, arg: Expr) -> Expr {
-        self.prim_unary(op, prim, arg)
+        self.prim_unary(op, prim, arg, None)
     }
 
     /// A callee that still names a declaration rather than a concrete function
@@ -2853,11 +2873,11 @@ impl<'a> Gen<'a> {
                 let mut first = [self.expr(a, out)];
                 let b = self.after(&mut first, b, out);
                 let [a] = first;
-                self.prim_op(*op, *prim, [a, b])
+                self.prim_op(*op, *prim, [a, b], Some(e.span))
             }
             ExprKind::Unary { op, prim, arg } => {
                 let a = self.expr(arg, out);
-                self.prim_unary(*op, prim.prim(), a)
+                self.prim_unary(*op, prim.prim(), a, Some(e.span))
             }
             ExprKind::Template { parts } => {
                 // Every part is rendered to a string from its static type, so
@@ -3104,7 +3124,23 @@ impl<'a> Gen<'a> {
     // Primitive operations
     // -----------------------------------------------------------------------
 
-    fn prim_op(&mut self, op: PrimOp, p: Prim, [a, b]: [Expr; 2]) -> Expr {
+    /// The place parameter an operation written at `at` passes, for its abort
+    /// to name, when that is in the program's own source: asked only by an
+    /// operation that may abort.
+    fn place(&mut self, at: Option<crate::diagnostics::Span>) -> Option<String> {
+        let at = at.filter(|&at| self.program.sites.holds(at))?;
+        self.func.places.push(at);
+        Some(javascript::place_param(self.func.places.len() - 1))
+    }
+
+    /// `at` is where the operation was written, for an abort to name.
+    fn prim_op(
+        &mut self,
+        op: PrimOp,
+        p: Prim,
+        [a, b]: [Expr; 2],
+        at: Option<crate::diagnostics::Span>,
+    ) -> Expr {
         let big = p.is_bigint();
         let float = p.is_float();
         // The bitwise operators, where the answer is already in hand.
@@ -3196,7 +3232,7 @@ impl<'a> Gen<'a> {
                 // that wants another answer at the boundary says so:
                 // `checkedAdd`, `wrappingAdd`, `saturatingAdd`.
                 if p.is_integer() {
-                    Expr::in_range(v, p)
+                    Expr::in_range(v, p, self.place(at))
                 } else {
                     self.rounded(v, p)
                 }
@@ -3223,12 +3259,12 @@ impl<'a> Gen<'a> {
                         Expr::call(Expr::member(Expr::ident("Math"), "trunc"), vec![v])
                     }
                 } else if big {
-                    Expr::call(Expr::ident("$divb"), vec![a, b])
+                    Expr::call(Expr::ident("$divb"), placed(vec![a, b], self.place(at)))
                 } else {
-                    Expr::call(Expr::ident("$divi"), vec![a, b])
+                    Expr::call(Expr::ident("$divi"), placed(vec![a, b], self.place(at)))
                 };
                 if check {
-                    Expr::in_range(v, p)
+                    Expr::in_range(v, p, self.place(at))
                 } else {
                     v
                 }
@@ -3240,16 +3276,22 @@ impl<'a> Gen<'a> {
                 } else if nonzero_literal(&b) {
                     Expr::bin(BinOp::Rem, a, b)
                 } else if big {
-                    Expr::call(Expr::ident("$remb"), vec![a, b])
+                    Expr::call(Expr::ident("$remb"), placed(vec![a, b], self.place(at)))
                 } else {
-                    Expr::call(Expr::ident("$remi"), vec![a, b])
+                    Expr::call(Expr::ident("$remi"), placed(vec![a, b], self.place(at)))
                 }
             }
         }
     }
 
     /// [`Gen::prim_op`]'s one-operand operations.
-    fn prim_unary(&mut self, op: UnaryOp, p: Prim, a: Expr) -> Expr {
+    fn prim_unary(
+        &mut self,
+        op: UnaryOp,
+        p: Prim,
+        a: Expr,
+        at: Option<crate::diagnostics::Span>,
+    ) -> Expr {
         match op {
             UnaryOp::Not => Expr::un(UnOp::Not, a),
             // A `BigInt` complement of an unsigned value is negative and
@@ -3274,7 +3316,7 @@ impl<'a> Gen<'a> {
                 if plain {
                     v
                 } else {
-                    Expr::in_range(v, p)
+                    Expr::in_range(v, p, self.place(at))
                 }
             }
             UnaryOp::Neg => {
@@ -3680,6 +3722,13 @@ pub fn check_intrinsics(missing: &[String]) -> Vec<String> {
         .filter(|m| !known.contains(&format!("${}", m.replace('.', "_"))))
         .cloned()
         .collect()
+}
+
+/// A runtime call's arguments, then `at`, the place parameter an abort in it
+/// names, where there is one.
+fn placed(mut args: Vec<Expr>, at: Option<String>) -> Vec<Expr> {
+    args.extend(at.map(Expr::Ident));
+    args
 }
 
 #[cfg(test)]

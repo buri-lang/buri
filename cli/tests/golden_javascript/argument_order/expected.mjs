@@ -13,7 +13,7 @@ function __cmd_x_main_buri$main(){
     $abort('no arm matched');
   }
   const b_6=$t1;
-  const r_3=$ovI64($ovI64(a_5*100n)+b_6);
+  const r_3=$ovI64($ovI64(a_5*100n,'cmd/x/main.buri:21:5')+b_6,'cmd/x/main.buri:21:5');
   const text_8=String(r_3);
   const self_9=$host_HostStdout_println(ctx_1[1],text_8);
   let $t3;
@@ -35,8 +35,8 @@ function __cmd_x_main_buri$main(){
     $abort('no arm matched');
   }
   const b_13=$t5;
-  const b_15=$ovI64($ovI64(a_12*100n)+b_13);
-  const s_4=$ovI64($ovI64(a_14*100n)+b_15);
+  const b_15=$ovI64($ovI64(a_12*100n,'cmd/x/main.buri:21:5')+b_13,'cmd/x/main.buri:21:5');
+  const s_4=$ovI64($ovI64(a_14*100n,'cmd/x/main.buri:21:5')+b_15,'cmd/x/main.buri:21:5');
   const text_17=String(s_4);
   const self_18=$host_HostStdout_println(ctx_1[1],text_17);
   let $t7;
