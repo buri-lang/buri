@@ -783,6 +783,9 @@ fn copy(from: &Path, to: &Path) {
 struct Baseline {
     toolchains: BTreeMap<String, String>,
     counts: BTreeMap<(String, String), u64>,
+    /// The `#` lines just above a workload's row, which say why its count is
+    /// what it is. A re-bless keeps them.
+    notes: BTreeMap<(String, String), Vec<String>>,
 }
 
 const HEADER: &str = "\
@@ -794,21 +797,33 @@ const HEADER: &str = "\
 impl Baseline {
     fn parse(text: &str) -> Baseline {
         let mut b = Baseline::default();
-        for line in text
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        {
+        let mut note = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                note.clear();
+                continue;
+            }
+            if line.starts_with('#') {
+                note.push(line.to_string());
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("toolchain ") {
                 let (arch, tools) = rest.split_once(' ').unwrap_or((rest, ""));
                 b.toolchains.insert(arch.to_string(), tools.to_string());
+                note.clear();
                 continue;
             }
             let fields: Vec<&str> = line.split_whitespace().collect();
             if let [arch, name, count] = fields[..] {
                 if let Ok(count) = count.parse() {
-                    b.counts.insert((arch.to_string(), name.to_string()), count);
+                    let key = (arch.to_string(), name.to_string());
+                    if !note.is_empty() {
+                        b.notes.insert(key.clone(), std::mem::take(&mut note));
+                    }
+                    b.counts.insert(key, count);
                 }
             }
+            note.clear();
         }
         b
     }
@@ -825,6 +840,7 @@ impl Baseline {
         let mut next = Baseline {
             toolchains: self.toolchains.clone(),
             counts: self.counts.clone(),
+            notes: self.notes.clone(),
         };
         if whole {
             next.counts.retain(|(a, _), _| a != arch);
@@ -850,6 +866,15 @@ impl Baseline {
                 .unwrap_or(0);
             for ((a, name), count) in &self.counts {
                 if a == arch {
+                    for line in self
+                        .notes
+                        .get(&(a.clone(), name.clone()))
+                        .into_iter()
+                        .flatten()
+                    {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
                     out.push_str(&format!("{arch} {name:<width$} {count:>14}\n"));
                 }
             }

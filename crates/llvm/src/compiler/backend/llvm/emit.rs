@@ -575,9 +575,58 @@ struct Emitted<'ctx> {
     /// do not match predecessors" that the verifier catches and that nothing
     /// else would.
     end: std::cell::Cell<BasicBlock<'ctx>>,
-    /// The phi for each parameter, so incoming edges can be added last. `None`
+    /// The phis for each parameter, so incoming edges can be added last: one
+    /// per scalar leaf of its type, in field order (see [`leaves`]). `None`
     /// for a parameter held in memory, which is a buffer and no phi.
-    phis: Vec<Option<inkwell::values::PhiValue<'ctx>>>,
+    phis: Vec<Option<Vec<inkwell::values::PhiValue<'ctx>>>>,
+}
+
+/// **A block parameter of struct type is one phi per scalar leaf**, put back
+/// together with `insertvalue` after the block's phis. A phi of a first-class
+/// aggregate is opaque to most of `default<O2>`: an `Option` merged out of a
+/// `list.get`'s two arms stayed a `{ i8, i64 }` phi, so its tag was
+/// materialized and tested with a `select` on every trip of a loop, where the
+/// leaf phi of a constant tag folds into the branch that chose it.
+fn leaf_types<'ctx>(ty: BasicTypeEnum<'ctx>, out: &mut Vec<BasicTypeEnum<'ctx>>) {
+    match ty {
+        BasicTypeEnum::StructType(s) => {
+            for field in s.get_field_types() {
+                leaf_types(field, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+/// `value`'s scalar leaves, in [`leaf_types`]' order.
+fn leaves<'ctx>(b: At<'ctx>, value: BasicValueEnum<'ctx>, out: &mut Vec<BasicValueEnum<'ctx>>) {
+    match value {
+        BasicValueEnum::StructValue(s) => {
+            for i in 0..s.get_type().count_fields() {
+                leaves(b, b.extract(s, i, ""), out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+/// A value of type `ty` built back from its leaves, the inverse of [`leaves`].
+fn from_leaves<'ctx>(
+    b: At<'ctx>,
+    ty: BasicTypeEnum<'ctx>,
+    leaves: &mut impl Iterator<Item = BasicValueEnum<'ctx>>,
+) -> BasicValueEnum<'ctx> {
+    match ty {
+        BasicTypeEnum::StructType(s) => {
+            let mut agg = s.get_poison();
+            for (i, field) in s.get_field_types().into_iter().enumerate() {
+                let v = from_leaves(b, field, leaves);
+                agg = b.insert_field(agg, v, i as u32, "");
+            }
+            agg.into()
+        }
+        _ => leaves.next().or_ice("one leaf per scalar field"),
+    }
 }
 
 impl<'ctx> Function<'ctx> {
@@ -648,6 +697,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let mut phis = Vec::new();
             if id != ir::BlockId::ENTRY {
                 b.to_end(start);
+                let mut merged = Vec::new();
                 for p in &block.params {
                     // A parameter held in memory is a buffer of its own, which
                     // every edge into the block copies its argument into
@@ -662,9 +712,20 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                         continue;
                     }
                     let ty = repr::ir_type(self.ctx, &mut self.reprs, self.program, code.ty_of(*p));
-                    let phi = b.phi(ty, &format!("v{p}"));
-                    self.set(&mut state, *p, phi.as_basic_value());
-                    phis.push(Some(phi));
+                    let mut types = Vec::new();
+                    leaf_types(ty, &mut types);
+                    let leaf: Vec<_> = types
+                        .into_iter()
+                        .map(|t| b.phi(t, &format!("v{p}")))
+                        .collect();
+                    merged.push((*p, ty, leaf.clone()));
+                    phis.push(Some(leaf));
+                }
+                // Every phi first, then the aggregates built from them.
+                for (p, ty, leaf) in merged {
+                    let value =
+                        from_leaves(b, ty, &mut leaf.iter().map(|phi| phi.as_basic_value()));
+                    self.set(&mut state, p, value);
                 }
             }
             Emitted {
@@ -758,11 +819,21 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     // what keeps a `()` merged out of a diverging arm and a
                     // straight-line arm (an `if` whose one side `failWith`s and
                     // whose other is `()`) verifying.
-                    let value = match *state.values.get(*arg) {
-                        Some(value) => value,
-                        None => phi.as_basic_value().get_type().const_zero(),
-                    };
-                    phi.add_incoming(&[(&value as &dyn BasicValue<'ctx>, from)]);
+                    let mut values = Vec::with_capacity(phi.len());
+                    match *state.values.get(*arg) {
+                        Some(BasicValueEnum::StructValue(agg)) => {
+                            state.b.before_terminator(from);
+                            leaves(state.b, agg.into(), &mut values);
+                        }
+                        Some(value) => values.push(value),
+                        None => values.extend(
+                            phi.iter()
+                                .map(|p| p.as_basic_value().get_type().const_zero()),
+                        ),
+                    }
+                    for (phi, value) in phi.iter().zip(values) {
+                        phi.add_incoming(&[(&value as &dyn BasicValue<'ctx>, from)]);
+                    }
                 }
             }
         }
