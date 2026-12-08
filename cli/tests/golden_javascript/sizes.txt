@@ -35,8 +35,8 @@ tail_short_circuit: 3969 bytes artifact, 2124 generated
 traits: 2970 bytes artifact, 629 generated
 ui_animation: 48759 bytes artifact, 9068 generated
 ui_animation_dynamic: 51545 bytes artifact, 7941 generated
-ui_counter: 49681 bytes artifact, 11258 generated
-ui_signals: 11989 bytes artifact, 7235 generated
+ui_counter: 49657 bytes artifact, 11234 generated
+ui_signals: 11965 bytes artifact, 7211 generated
 ui_styles: 52762 bytes artifact, 10115 generated
 ui_styles_dynamic: 51829 bytes artifact, 8581 generated
 ui_styles_handed: 61748 bytes artifact, 44135 generated
@@ -44,5 +44,5 @@ ui_theme: 52969 bytes artifact, 13480 generated
 ui_theme_and_computed: 53382 bytes artifact, 8052 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 589154 bytes artifact, 180819 generated
+total: 589106 bytes artifact, 180771 generated
 largest function: 12140 bytes, ui_animation/$tree_render

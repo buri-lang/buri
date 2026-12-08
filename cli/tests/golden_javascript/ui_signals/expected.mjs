@@ -29,7 +29,7 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  $host_HostUi_write(ctx_1[3],count_2[0],(n_6=>$ovI64(n_6+1n,'cmd/x/main.buri:39:40'))($host_HostUi_read(ctx_1[3],count_2[0])));
+  $host_HostUi_write(ctx_1[3],count_2[0],(n_6=>$ovI64(n_6+1n))($host_HostUi_read(ctx_1[3],count_2[0])));
   const text_36='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
   const self_37=$host_HostStdout_println(ctx_1[1],text_36);
   let $t5;
