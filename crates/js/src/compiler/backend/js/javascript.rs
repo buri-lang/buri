@@ -838,8 +838,10 @@ impl Expr {
     /// A call, or its one argument when the call is a range check that
     /// argument is a literal inside of.
     fn checked(callee: Box<Expr>, mut args: Vec<Expr>) -> Expr {
-        let fits = match (&*callee, args.as_slice()) {
-            (Expr::Ident(name), [arg]) if name.starts_with("$ov") => {
+        // Taken out of the `Vec` in place: turning it into an array and back
+        // allocated a new `Vec` for every one-argument call, every pass.
+        if let (Expr::Ident(name), [arg]) = (&*callee, args.as_mut_slice()) {
+            if name.starts_with("$ov") {
                 let range = RANGE_CHECKS
                     .iter()
                     .find(|c| c.0 == name)
@@ -851,18 +853,11 @@ impl Expr {
                     Expr::BigInt(d) => d.parse::<i128>().ok(),
                     _ => None,
                 };
-                range.zip(value).is_some_and(|((lo, hi), x)| {
+                if range.zip(value).is_some_and(|((lo, hi), x)| {
                     x >= lo && u128::try_from(x).map_or(true, |u| u <= hi)
-                })
-            }
-            _ => false,
-        };
-        // `fits` matched exactly one argument. Taken out of the `Vec` only
-        // then: turning one into an array and back allocated a new `Vec` for
-        // every one-argument call, every pass.
-        if fits {
-            if let Some(v) = args.pop() {
-                return v;
+                }) {
+                    return std::mem::replace(arg, Expr::Null);
+                }
             }
         }
         Expr::Call { callee, args }
@@ -2666,8 +2661,8 @@ impl Rewrite for Subst<'_> {
     }
 }
 
-/// Removes the declarations `drop` names, keeping any value that still has
-/// work to do as a bare expression statement.
+/// Removes the declarations `drop` names. Each holds a pure value (see
+/// [`collect_aggregates`]), so nothing is left of it.
 fn drop_bindings(body: Vec<Stmt>, drop: &HashSet<String>) -> Vec<Stmt> {
     DropBindings(drop).block(body)
 }
@@ -2679,10 +2674,7 @@ impl Rewrite for DropBindings<'_> {
         let mut out = Vec::with_capacity(body.len());
         for s in body {
             out.push(match s {
-                Stmt::Var { name, init, .. } if self.0.contains(&name) => match init {
-                    Some(e) if !e.is_pure() => Stmt::Expr(self.expr(e)),
-                    _ => continue,
-                },
+                Stmt::Var { name, .. } if self.0.contains(&name) => continue,
                 other => self.stmt(other),
             });
         }
