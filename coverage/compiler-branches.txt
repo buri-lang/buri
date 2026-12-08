@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17580 17655 99.58%
-area cli/build 1820 1822 99.89%
+total 17586 17661 99.58%
+area cli/build 1824 1826 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -14,7 +14,7 @@ area cli/run 58 58 100.00%
 area cli/serve+watch 68 68 100.00%
 area cli/test 490 500 98.00%
 area crates/backend 68 68 100.00%
-area crates/diagnostics 295 296 99.66%
+area crates/diagnostics 297 298 99.66%
 area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
 area crates/js 1099 1118 98.30%
@@ -34,12 +34,13 @@ area crates/syntax 1268 1268 100.00%
 238 238 cli/src/build/hosted.rs
 30 30 cli/src/build/image.rs
 28 28 cli/src/build/libsystem.rs
-186 187 cli/src/build/link.rs
+188 189 cli/src/build/link.rs
 24 24 cli/src/build/members.rs
 0 0 cli/src/build/mod.rs
 0 0 cli/src/build/musl.rs
 35 35 cli/src/build/programs.rs
 122 122 cli/src/build/regenerate.rs
+2 2 cli/src/build/resident.rs
 35 35 cli/src/build/runtime_cross.rs
 2 2 cli/src/build/runtime_src.rs
 18 18 cli/src/build/session.rs
@@ -112,7 +113,7 @@ area crates/syntax 1268 1268 100.00%
 98 98 crates/diagnostics/src/diagnostics.rs
 44 44 crates/diagnostics/src/json.rs
 54 54 crates/diagnostics/src/parallel.rs
-45 46 crates/diagnostics/src/profile.rs
+47 48 crates/diagnostics/src/profile.rs
 54 54 crates/diagnostics/src/progress.rs
 0 0 crates/docs/src/documentation/errors.rs
 18 18 crates/docs/src/documentation/frontmatter.rs
