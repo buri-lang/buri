@@ -13,19 +13,13 @@ use crate::shared::{heap_checked, probed, ran_command, Ran};
 use std::path::Path;
 
 /// One run, with the fewest instructions of three, because a short process's
-/// count only ever gains noise (`design/PERFORMANCE.md` §8). The count leaves
-/// out what preempting the run made the kernel do ([`crate::counted`]), which
-/// a loaded machine adds most of. `None` where the kernel counts nothing, such
-/// as CI's virtual machines.
+/// count only ever gains noise (`design/PERFORMANCE.md` §8). The count is the
+/// program's own, without starting and ending the process, which a loaded
+/// machine moved most ([`crate::counted`]). `None` where the kernel counts
+/// nothing, such as CI's virtual machines.
 fn measured(binary: &Path, args: &[&str]) -> (Ran, Option<u64>) {
     let once = || {
-        let child = std::process::Command::new(binary)
-            .args(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (out, instructions) = counted_output(child);
+        let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {
             status: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),

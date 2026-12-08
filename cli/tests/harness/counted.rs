@@ -1,30 +1,128 @@
-//! A child's instructions, less the kernel's work each preemption adds.
+//! A child's instructions, counted inside it: from just before its program
+//! starts to just after it ends, laid out the same way on every run.
 //!
 //! macOS's `ri_instructions` counts the kernel's work on the process too, and
-//! there's no user-only count without root. Each involuntary context switch
-//! adds about [`PER_PREEMPTION`], and a loaded machine switches often: a 771 M
-//! run read 790 M after 1,701 switches, and 771 M once they were taken off.
+//! there's no user-only count without root. Most of that work is starting and
+//! ending the process, and it moved with the machine's load: a `loop_temps`
+//! round read 5,299.3 to 5,302.7 instructions under load, the same binary every
+//! time. `counted.c`, loaded into the child, counts from after loading to
+//! exit, and runs the child with ASLR off, whose layouts put counts of one
+//! run on two levels about 17 k apart. Under a cold parallel `cargo build`
+//! that round reads 5,300.2 to 5,300.7.
+//!
+//! What is left is the kernel's work inside the program: its page faults,
+//! interrupts and preemptions. Each involuntary context switch adds about
+//! [`PER_PREEMPTION`], and a loaded machine switches often: a 771 M run read
+//! 790 M after 1,701 switches, and 771 M once they were taken off.
 
 use super::hang::Bounds;
-use std::process::{Child, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 
 /// The instructions one involuntary context switch adds: the slope of
 /// `ri_instructions` against `ru_nivcsw`, 10.8 to 11.4 k over runs with up to
 /// 1,701 switches, on an M3 Pro under macOS 26.6.
 pub const PER_PREEMPTION: u64 = 11_000;
 
-/// What `child` wrote and how it exited, as [`Child::wait_with_output`], and
-/// the instructions it retired less [`PER_PREEMPTION`] for each time it was
-/// preempted. `None` where the kernel counts nothing: every platform but macOS,
-/// and macOS in a virtual machine, such as CI's.
+/// Spawns `command` with its output piped and answers what it wrote and how it
+/// exited, as [`Child::wait_with_output`], and the instructions its program
+/// retired less [`PER_PREEMPTION`] for each time it was preempted. `None` where
+/// the kernel counts nothing: every platform but macOS, and macOS in a virtual
+/// machine, such as CI's.
 ///
-/// The child must have been spawned with its output piped. The wait is capped
-/// as [`super::hang::CappedChild`]'s are, with a tighter ceiling on processor
-/// time: [`WORK_SHARE`].
-pub fn counted_output(child: Child) -> (Output, Option<u64>) {
+/// The wait is capped as [`super::hang::CappedChild`]'s are, with a tighter
+/// ceiling on processor time: [`WORK_SHARE`].
+pub fn counted_output(command: &mut Command) -> (Output, Option<u64>) {
     let standard = Bounds::idle(super::hang::cap());
     let work = standard.work / WORK_SHARE;
-    counted_output_within(child, Bounds { work, ..standard })
+    let record = Record::new();
+    if cfg!(target_os = "macos") {
+        command
+            .env("DYLD_INSERT_LIBRARIES", library())
+            .env("BURI_COUNTED_RECORD", &record.0);
+    }
+    let what = format!("{command:?}");
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{what} did not start: {e}"));
+    let (output, kernel) = counted_output_within(child, Bounds { work, ..standard });
+    // Where the kernel counts nothing, the program's own reading is 0 too.
+    let counted = kernel.map(|_| {
+        let read = std::fs::read_to_string(&record.0).unwrap_or_default();
+        let fields: Vec<u64> = read
+            .split_whitespace()
+            .filter_map(|f| f.parse().ok())
+            .collect();
+        let [instructions, switches] = fields[..] else {
+            panic!(
+                "{what} left no count: `counted.c` writes it at exit, so the program \
+                 ended without running its destructors, or ignored \
+                 DYLD_INSERT_LIBRARIES ({})\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )
+        };
+        instructions.saturating_sub(switches.saturating_mul(PER_PREEMPTION))
+    });
+    (output, counted)
+}
+
+/// Where one child writes its count, removed once read.
+struct Record(PathBuf);
+
+impl Record {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("counted");
+        std::fs::create_dir_all(&dir).unwrap();
+        Record(dir.join(format!("{}-{n}", std::process::id())))
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `counted.c` built once a process, at a path named by its source, so that
+/// test binaries running side by side share it and an edit builds a new one.
+fn library() -> &'static Path {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        const SOURCE: &str = include_str!("counted.c");
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        SOURCE.hash(&mut hasher);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("counted");
+        std::fs::create_dir_all(&dir).unwrap();
+        let built = dir.join(format!("counted-{:016x}.dylib", hasher.finish()));
+        if built.exists() {
+            return built;
+        }
+        let source = dir.join(format!("counted-{}.c", std::process::id()));
+        let partial = dir.join(format!("counted-{}.dylib", std::process::id()));
+        std::fs::write(&source, SOURCE).unwrap();
+        let cc = std::env::var("CC").unwrap_or_else(|_| String::from("cc"));
+        let out = Command::new(&cc)
+            .args(["-O2", "-dynamiclib", "-o"])
+            .arg(&partial)
+            .arg(&source)
+            .output()
+            .unwrap_or_else(|e| panic!("`{cc}` did not run to build counted.c: {e}"));
+        assert!(
+            out.status.success(),
+            "counted.c did not build:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::rename(&partial, &built).unwrap();
+        let _ = std::fs::remove_file(&source);
+        built
+    })
 }
 
 /// The share of the standard ceiling on processor time a counted program gets:
@@ -41,7 +139,9 @@ pub fn counted_output(child: Child) -> (Output, Option<u64>) {
 /// standard idle cap.
 const WORK_SHARE: u32 = 40;
 
-/// [`counted_output`] under `bounds`.
+/// What `child` wrote and how it exited, waited for under `bounds`, and the
+/// instructions the kernel counted for the whole process, exec and exit
+/// included. [`counted_output`] reads only whether there are any.
 #[cfg(target_os = "macos")]
 pub fn counted_output_within(mut child: Child, bounds: Bounds) -> (Output, Option<u64>) {
     use std::os::unix::process::ExitStatusExt;
@@ -49,7 +149,7 @@ pub fn counted_output_within(mut child: Child, bounds: Bounds) -> (Output, Optio
         /// `<libproc.h>`: fills the `rusage_info_v<flavor>` for `pid`.
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
         fn waitid(idtype: i32, id: u32, info: *mut u64, options: i32) -> i32;
-        fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut i64) -> i32;
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     }
     const P_PID: i32 = 1;
     const WEXITED: i32 = 4;
@@ -62,7 +162,7 @@ pub fn counted_output_within(mut child: Child, bounds: Bounds) -> (Output, Optio
     let id = i32::try_from(pid).unwrap();
     let what = super::hang::named(pid);
     // Asks whether the child has exited and leaves it a zombie, so its usage
-    // can still be read. The status is `wait4`'s below.
+    // can still be read. The status is `waitpid`'s below.
     let exited = |_: &mut Child| {
         let mut info = [0u64; 16];
         // SAFETY: `info` is larger than the 104-byte `siginfo_t`.
@@ -83,23 +183,20 @@ pub fn counted_output_within(mut child: Child, bounds: Bounds) -> (Output, Optio
     // `ri_instructions`.
     let instructions = usage.get(31).copied().filter(|&n| read && n > 0);
     let mut status = 0;
-    // `struct rusage`: two `timeval`s, then 14 `long`s, `ru_nivcsw` last.
-    let mut rusage = [0i64; 18];
-    // SAFETY: `rusage` is the 144-byte `struct rusage`. This reaps the child,
-    // so `child` is never waited on after it.
-    let reaped = unsafe { wait4(id, &mut status, 0, rusage.as_mut_ptr()) } == id;
+    // SAFETY: `status` is an `int`. This reaps the child, so `child` is
+    // never waited on after it.
+    let reaped = unsafe { waitpid(id, &mut status, 0) } == id;
     assert!(reaped, "process {pid} could not be reaped");
-    let preemptions = rusage.get(17).map_or(0, |&n| u64::try_from(n).unwrap_or(0));
     let output = Output {
         status: std::process::ExitStatus::from_raw(status),
         stdout: out.take(),
         stderr: err.take(),
     };
-    let counted =
-        instructions.map(|n| n.saturating_sub(preemptions.saturating_mul(PER_PREEMPTION)));
-    (output, counted)
+    (output, instructions)
 }
 
+/// What `child` wrote and how it exited, waited for under `bounds`. No kernel
+/// here counts instructions.
 #[cfg(not(target_os = "macos"))]
 pub fn counted_output_within(mut child: Child, bounds: Bounds) -> (Output, Option<u64>) {
     drop(child.stdin.take());

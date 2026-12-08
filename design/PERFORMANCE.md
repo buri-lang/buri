@@ -11760,10 +11760,20 @@ Instructions aren't exact, for two reasons:
   read 53–55 M, with no faults or switches counted. `buri::profile::fewest`
   keeps each step's fewest over several rounds. `cli/tests/build/loading.rs`
   runs every shape in each round, so one shape's rounds are 0.35 s apart.
-- **A child's count drops what preempting it cost.** `harness/counted.rs`
-  reaps the child with `wait4` and takes 11 k instructions off for each
-  involuntary switch. `alloc_churn`'s large literal read 771–790 M under load,
-  and 771–772 M after that.
+- **A child's count is taken inside it.** `harness/counted.rs` loads
+  `counted.c` into the child, which counts from before the program's own
+  initializers to after its destructors, so exec, loading and teardown are
+  left out. Most of the kernel's work on a short process is there, and it moved
+  with load: a `loop_temps` round, 40,000 of them against 200, read 5,299.3 to
+  5,302.7 instructions from outside, the binary byte-identical every time.
+- **A child runs with ASLR off.** `counted.c` runs the child again in place
+  with `_POSIX_SPAWN_DISABLE_ASLR`. With ASLR on, counts of one run fell on
+  two levels about 17 k apart. With both, under a cold parallel `cargo build`, that round
+  read 5,300.2 to 5,300.7 over 25 runs.
+- **A child's count drops what preempting it cost.** `counted.rs` takes 11 k
+  instructions off for each involuntary switch `counted.c` saw.
+  `alloc_churn`'s large literal read 771–790 M under load, and 771–772 M after
+  that.
 - **A short counted run still carries kernel work that more rounds don't
   add.** At load 20, single runs of one program read up to a million
   instructions apart, however little its rounds did. So a guard that takes the

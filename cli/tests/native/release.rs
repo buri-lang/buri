@@ -711,17 +711,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#;
 
 /// The instructions `binary` retires running `mode`, the fewer of two runs,
-/// less what preempting it made the kernel do ([`crate::counted`]). `None`
-/// where the kernel counts nothing, such as CI's virtual machines.
+/// each the program's own ([`crate::counted`]). `None` where the kernel
+/// counts nothing, such as CI's virtual machines.
 fn retired(binary: &Path, mode: &str, prints: &str) -> Option<u64> {
     let once = || {
-        let child = Command::new(binary)
-            .arg(mode)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (out, instructions) = counted_output(child);
+        let (out, instructions) = counted_output(Command::new(binary).arg(mode));
         assert!(
             out.status.success() && out.stdout == prints.as_bytes(),
             "{mode}: {}\n{}",

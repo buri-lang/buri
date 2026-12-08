@@ -81,6 +81,9 @@ const STEPS: (u64, u64) = (200, 40_200);
 ///
 /// Integer overflow checks (SPEC 6.2) raised it to 5,275.3 alone and 5,299.7
 /// in the full suite, one instruction for each check the loop requires.
+/// Counted from outside, the same binary read up to 5,302.7 under load;
+/// counted inside it with ASLR off (`harness/counted.rs`), 5,300.2 to 5,300.7
+/// under a cold parallel `cargo build`.
 const STEP_BOUND: f64 = 5_301.0;
 
 /// **A loop's arithmetic has every register the loops beside it leave

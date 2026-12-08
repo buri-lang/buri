@@ -168,7 +168,7 @@ mod product_link;
 #[path = "../harness/hang.rs"]
 mod hang;
 
-// A child's instructions, less what preempting it made the kernel do.
+// A child's instructions, counted inside its own process.
 #[path = "../harness/counted.rs"]
 mod counted;
 

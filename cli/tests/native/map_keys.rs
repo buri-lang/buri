@@ -101,17 +101,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#;
 
 /// The fewer instructions of two runs, since a short process's count only
-/// gains noise (`design/PERFORMANCE.md` §8), less what preempting it made the
-/// kernel do ([`crate::counted`]). `None` where the kernel counts nothing.
+/// gains noise (`design/PERFORMANCE.md` §8), each the program's own
+/// ([`crate::counted`]). `None` where the kernel counts nothing.
 fn measured(backend: &str, binary: &Path, args: &[&str], expected: &str) -> Option<u64> {
     let once = || {
-        let child = std::process::Command::new(binary)
-            .args(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (out, instructions) = counted_output(child);
+        let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {
             status: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),

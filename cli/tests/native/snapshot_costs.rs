@@ -131,7 +131,7 @@ fn counted(
     let mut fewest: Option<Option<u64>> = None;
     let mut stderr = String::new();
     for _ in 0..3 {
-        let (out, count) = counted_output(command(binary, dir, block, update).spawn().unwrap());
+        let (out, count) = counted_output(&mut command(binary, dir, block, update));
         stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert_eq!(
             out.status.code(),

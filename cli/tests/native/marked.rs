@@ -449,17 +449,11 @@ struct Measured {
 /// program the product ships. The instructions are the fewest of three runs,
 /// because a short process's count only ever gains noise
 /// (`design/PERFORMANCE.md` §8). On a loaded machine the fewer of two still
-/// read 3.1% over its twin. The count leaves out what preempting a run made
-/// the kernel do ([`crate::counted`]).
+/// read 3.1% over its twin. The count is the program's own
+/// ([`crate::counted`]).
 fn measured(binary: &std::path::Path, args: &[&str]) -> Measured {
     let once = || {
-        let child = std::process::Command::new(binary)
-            .args(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (out, instructions) = counted_output(child);
+        let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {
             status: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),

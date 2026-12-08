@@ -47,7 +47,7 @@ pub(crate) fn place_of(pc: usize) -> Option<&'static [u8]> {
 #[cfg(target_os = "macos")]
 fn bounds() -> (usize, usize) {
     unsafe extern "C" {
-        fn _dyld_get_image_header(index: u32) -> *const u8;
+        fn _NSGetMachExecuteHeader() -> *const u8;
         fn getsectiondata(
             header: *const u8,
             segment: *const std::ffi::c_char,
@@ -56,10 +56,11 @@ fn bounds() -> (usize, usize) {
         ) -> *mut u8;
     }
     let mut size: std::ffi::c_ulong = 0;
-    // SAFETY: image 0 is this executable, and both names are C strings.
+    // SAFETY: the header is this executable's (not dyld's image 0, which an
+    // inserted library takes), and both names are C strings.
     let low = unsafe {
         getsectiondata(
-            _dyld_get_image_header(0),
+            _NSGetMachExecuteHeader(),
             c"__DATA_CONST".as_ptr(),
             c"__buri_sites".as_ptr(),
             &raw mut size,

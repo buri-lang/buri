@@ -359,7 +359,7 @@ unsafe extern "C" {
     fn pthread_jit_write_protect_np(enabled: c_int);
     fn sys_icache_invalidate(start: *mut c_void, len: usize);
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-    fn _dyld_get_image_header(index: u32) -> *const u8;
+    fn _NSGetMachExecuteHeader() -> *const u8;
 }
 
 const PROT_NONE: c_int = 0;
@@ -379,8 +379,10 @@ fn failed(p: *mut c_void) -> bool {
 
 /// The host's Mach header, which every host offset is from.
 fn host_base() -> u64 {
-    // SAFETY: image 0 is the main executable, loaded for the process's life.
-    unsafe { _dyld_get_image_header(0) as u64 }
+    // SAFETY: the main executable's header, loaded for the process's life.
+    // Not dyld's image 0: a library inserted with `DYLD_INSERT_LIBRARIES`
+    // comes before the executable there.
+    unsafe { _NSGetMachExecuteHeader() as u64 }
 }
 
 /// Where the host's last segment ends, as mapped.

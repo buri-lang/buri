@@ -28,7 +28,7 @@
 //! ```
 
 use crate::harness::hang::Capped;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::harness::{js_runtime, Scratch, JS_BINARY};
 
@@ -532,8 +532,8 @@ struct Cost {
 /// What `runs` more runs of `size` cost `package`: its run with `2 × runs`
 /// less its run with `runs`, so that starting the runtime and compiling the
 /// code are on neither side. Each is the fewer instructions of two launches,
-/// since a launch only ever gains noise, less what preempting it made the
-/// kernel do (`harness/counted.rs`).
+/// since a launch only ever gains noise, each counted inside the runtime's
+/// process (`harness/counted.rs`).
 ///
 /// A count rather than a time, so a loaded machine reads what an idle one
 /// does. A clock was what made these flaky: under load one pair read 402 ms
@@ -641,16 +641,13 @@ await import(pathToFileURL(artifact).href);
         artifact.display(),
         args.join(" ")
     );
-    let child = Command::new(js_runtime())
-        .arg(&wrapper)
-        .arg(&artifact)
-        .args(args)
-        .env("BUN_JSC_useConcurrentJIT", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("`{what}` did not run: {e}"));
-    let (out, instructions) = crate::harness::counted::counted_output(child);
+    let (out, instructions) = crate::harness::counted::counted_output(
+        Command::new(js_runtime())
+            .arg(&wrapper)
+            .arg(&artifact)
+            .args(args)
+            .env("BUN_JSC_useConcurrentJIT", "0"),
+    );
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(out.status.success(), "`{what}` failed:\n{stdout}{stderr}");
