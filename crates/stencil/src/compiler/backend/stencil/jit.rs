@@ -446,6 +446,9 @@ pub struct Jit<'a> {
     /// — not what a call site reads, because every call is a relocation
     /// (see [`Jit::resolve`]).
     entries: Dense<FuncIdx, u64>,
+    /// The unit of the function being laid out. A callee's body is read only
+    /// where it shares this unit ([`Jit::pin_call_values`]).
+    unit: u32,
     fixups: Vec<Fix>,
     /// Whether the region may be appended to right now. A conditional branch
     /// out of range needs a veneer, and a veneer may only be planted between
@@ -761,6 +764,16 @@ fn round8(n: u32) -> u32 {
 // left indexed by position is per instruction of one block, or a row of
 // [`Operands`], read through `ent`.
 
+/// Whether parameter `p` of a callee whose entry block is `entry` is passed on
+/// nowhere: `coalesce` merges no other value into it, so the callee never
+/// writes its slot.
+fn passes_nowhere(entry: &ir::Block, p: usize) -> bool {
+    entry
+        .params
+        .get(p)
+        .is_some_and(|v| !entry.term.targets().any(|t| t.args.contains(v)))
+}
+
 /// Entry `i` of a table, or `d` when the table has none.
 fn ent<T: Copy>(t: &[T], i: usize, d: T) -> T {
     t.get(i).copied().unwrap_or(d)
@@ -907,6 +920,7 @@ impl<'a> Jit<'a> {
             tables,
             frames,
             entries: Dense::new(),
+            unit: 0,
             fixups: Vec::new(),
             veneer_ok: false,
             helpers: Vec::new(),
@@ -1875,6 +1889,7 @@ impl<'a> Jit<'a> {
         let f = prog.funcs.get(fi);
         let entry = self.region.code_addr();
         *self.entries.get_mut(fi) = entry;
+        self.unit = f.unit;
         let frame = self.frame_sig_of(fi);
 
         match &f.body {
@@ -3410,12 +3425,15 @@ impl<'a> Jit<'a> {
     ///  * a **result passed to a later call**, in that call's parameter slot,
     ///    with the first call's frame moved up to put its result there
     ///    ([`Fn2::callee_base`]). A read past the second call needs a
-    ///    parameter the callee never writes, as an argument's does;
+    ///    parameter the callee never writes, as an argument's does, in a
+    ///    callee of this unit: another unit's body may change, or be a stub,
+    ///    without this unit's key moving;
     ///  * an **argument**, last read by that call, and defined by an
     ///    instruction that writes nothing but its own slot, a record, an enum,
     ///    a template or a derived leaf built for the call among them. A direct
     ///    call's argument may instead be last read by a `DecRef` past the
-    ///    call, when the callee never writes that parameter's slot. Its
+    ///    call, when the callee is this unit's and never writes that
+    ///    parameter's slot. Its
     ///    definition must not land inside a pinned result's life, whose slot
     ///    it could overlap;
     ///  * a **constant** argument used once, by that call, which the call
@@ -3451,11 +3469,16 @@ impl<'a> Jit<'a> {
         let alone = |v: ir::ValueId, pin: &ir::PerValue<Option<u32>>| {
             *members.get(v) == 1 && pin.get(v).is_none()
         };
-        let code_of = |func: &FuncIdx| match &prog.funcs.get(*func).body {
-            ir::Body::Code(code) => Some(code),
-            ir::Body::Runtime(_) => None,
+        let calls_code = |func: &FuncIdx| matches!(prog.funcs.get(*func).body, ir::Body::Code(_));
+        // A callee's entry block, where the callee shares this unit. Another
+        // unit's body is no fact this unit's code may rest on: the unit's key
+        // and fingerprint cover its own members' bodies and no other unit's,
+        // and a program that restores that unit lowers it to a stub.
+        let unit = self.unit;
+        let entry_of = |func: &FuncIdx| match &prog.funcs.get(*func).body {
+            ir::Body::Code(code) if prog.funcs.get(*func).unit == unit => Some(code.entry()),
+            _ => None,
         };
-        let calls_code = |func: &FuncIdx| code_of(func).is_some();
         // Where each value is read in the block at hand — an instruction's
         // index, or `last` for the terminator — and where it is defined. One
         // entry per value, stamped with the block it describes.
@@ -3530,16 +3553,12 @@ impl<'a> Jit<'a> {
                             // callee's entry block passes on nowhere, so
                             // `coalesce` merged nothing into it.
                             let p = args.iter().position(|a| *a == d);
-                            code_of(func)
-                                .zip(p)
-                                .filter(|(callee, p)| {
-                                    let entry = callee.entry();
-                                    end == e
-                                        || entry.params.get(*p).is_some_and(|v| {
-                                            !entry.term.targets().any(|t| t.args.contains(v))
-                                        })
-                                })
-                                .and_then(|(_, p)| self.frames.get(*func).params.get(p).copied())
+                            p.filter(|p| {
+                                calls_code(func)
+                                    && (end == e
+                                        || entry_of(func).is_some_and(|e| passes_nowhere(e, *p)))
+                            })
+                            .and_then(|p| self.frames.get(*func).params.get(p).copied())
                         }
                         Some(ir::Inst::CallIndirect { dest, args, .. })
                             if end == e && once(args) =>
@@ -3596,15 +3615,16 @@ impl<'a> Jit<'a> {
             }
             for (j, i) in b.insts.iter().enumerate() {
                 // Each argument's offset in the callee's frame, and the
-                // callee's entry block where the call names its body.
+                // callee's entry block where the call names a body this unit
+                // holds.
                 offs.clear();
                 let (args, entry) = match i {
                     ir::Inst::Call { func, args, .. } => {
-                        let ir::Body::Code(callee) = &prog.funcs.get(*func).body else {
+                        if !calls_code(func) {
                             continue;
-                        };
+                        }
                         offs.extend_from_slice(&self.frames.get(*func).params);
-                        (args, Some(callee.entry()))
+                        (args, entry_of(func))
                     }
                     // `call_indirect`'s layout: the result, the environment's
                     // pointer, and then each argument.
@@ -3618,15 +3638,7 @@ impl<'a> Jit<'a> {
                     }
                     _ => continue,
                 };
-                // A parameter the callee's entry block passes on nowhere:
-                // `coalesce` merges no other value into it, so the callee
-                // never writes its slot.
-                let params: &[ir::ValueId] = entry.map_or(&[], |e| &e.params);
-                let unwritten = |p: usize| {
-                    params.get(p).is_some_and(|v| {
-                        !entry.is_some_and(|e| e.term.targets().any(|t| t.args.contains(v)))
-                    })
-                };
+                let unwritten = |p: usize| entry.is_some_and(|e| passes_nowhere(e, p));
                 let off_base = frame_size + ent(&shift, j, 0);
                 for (p, (a, off)) in args.iter().zip(offs.iter()).enumerate() {
                     let Some(k) = def_at(*a).filter(|k| *k < j) else {

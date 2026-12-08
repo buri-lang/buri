@@ -524,3 +524,229 @@ fn programs_built_together_that_drop_the_same_records_are_built_alike() {
         );
     }
 }
+
+/// A library whose `count` passes its parameters round a loop, and whose `mix`
+/// loops too, so neither is copied into its callers.
+const STEPS: &str = "export fn mix(x: Int): Int {\n    if (x > 50) {\n        x\n    } else {\n        mix(x * 3 + 1)\n    }\n}\n\n\
+     export fn count(n: Int, acc: Int): Int {\n    if (n <= 0) {\n        acc\n    } else {\n        count(n - 1, acc + mix(n) - n)\n    }\n}\n";
+
+/// `STEPS` with a `count` that reads its parameters where they arrive and
+/// passes neither on.
+const STEPS_STRAIGHT: &str = "export fn mix(x: Int): Int {\n    if (x > 50) {\n        x\n    } else {\n        mix(x * 3 + 1)\n    }\n}\n\n\
+     export fn count(n: Int, acc: Int): Int {\n    if (n < 0) {\n        1 + count(0, acc)\n    } else {\n        acc + n\n    }\n}\n";
+
+/// A library whose `depth` walks a chain of links, passing each link's rest
+/// round its loop.
+const CHAIN: &str = "export enum Chain {\n    Link(Str, Chain),\n    End,\n}\n\n\
+     export fn depth(c: Chain, n: Int): Int {\n    match (c) {\n        \
+     .Link(s, rest) => if (n <= 0) { s.length() } else { depth(rest, n - 1) },\n        \
+     .End => 0,\n    }\n}\n";
+
+/// `CHAIN` with a `depth` that reads the chain where it arrives and passes
+/// nothing on.
+const CHAIN_STRAIGHT: &str = "export enum Chain {\n    Link(Str, Chain),\n    End,\n}\n\n\
+     export fn depth(c: Chain, n: Int): Int {\n    match (c) {\n        \
+     .Link(s, rest) => if (n < 0) { 1 + depth(rest, 0) } else { s.length() + n },\n        \
+     .End => 0,\n    }\n}\n";
+
+/// A native program over `//lib/steps` that prints `body`. Its `after` hands
+/// `count` a value it reads again once `count` is done.
+fn steps_program(k: i64, body: &str) -> String {
+    format!(
+        "from \"platform/effect\" import {{ Allocator, Stdout }};\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"core/io\" import * as io;\n\
+         from \"//lib/steps\" import {{ mix, count }};\n\n\
+         fn after(seed: Int): Int {{\n    let a = mix(seed);\n    \
+         let b = count(a, {k});\n    a * 1000 + b\n}}\n\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n    \
+         let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+         let _ = io.println(ctx, \"${{{body}}}\").ignore();\n    \
+         .Ok(())\n}}\n"
+    )
+}
+
+/// A native program over `//lib/chain` that prints `body`. Its `after` builds
+/// a chain of two links, hands it to `depth`, and drops it once `depth` is
+/// done.
+fn chain_program(body: &str) -> String {
+    format!(
+        "from \"platform/effect\" import {{ Allocator, Stdout }};\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"core/io\" import * as io;\n\
+         from \"core/str\" import * as str;\n\
+         from \"//lib/chain\" import {{ Chain, depth }};\n\n\
+         fn after<C: Allocator>(ctx: C, k: Int, n: Int): Str {{\n    \
+         let t = str.format(ctx, \"<${{k}} is the string this test hands over>\");\n    \
+         let inner = str.format(ctx, \"[${{k}} is the inner string of this chain]\");\n    \
+         let r = depth(Chain.Link(t, Chain.Link(inner, Chain.End)), n);\n    \
+         str.format(ctx, \"${{r}} ${{t}};\")\n}}\n\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n    \
+         let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+         let _ = io.println(ctx, \"${{{body}}}\").ignore();\n    \
+         .Ok(())\n}}\n"
+    )
+}
+
+/// A scratch repository with the library `lib` at `//lib/{name}` and a native
+/// binary over it at each of `programs`' packages.
+fn library_repo(scratch_name: &str, name: &str, lib: &str, programs: &[(&str, String)]) -> Scratch {
+    let scratch = Scratch::repo(scratch_name);
+    let binary = format!(
+        "binary {{\n  dependencies: [\"//lib/{name}\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+        host_variant()
+    );
+    scratch.write(
+        &format!("lib/{name}/BUILD.buri"),
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write(&format!("lib/{name}/lib.buri"), lib);
+    for (package, source) in programs {
+        scratch.write(&format!("{package}/BUILD.buri"), &binary);
+        scratch.write(&format!("{package}/main.buri"), source);
+    }
+    scratch
+}
+
+/// What the program at `package` prints and how it exits, run with the
+/// runtime's heap check on.
+fn checked_run(scratch: &Scratch, package: &str) -> (String, Option<i32>, String) {
+    let name = package.rsplit('/').next().unwrap();
+    let binary = scratch.path(&format!(
+        ".buri/out/native/{}/{package}/{name}",
+        host_variant()
+    ));
+    let ran = std::process::Command::new(&binary)
+        .env("BURI_RT_HEAP_CHECK", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", binary.display()));
+    (
+        String::from_utf8_lossy(&ran.stdout).into_owned(),
+        ran.status.code(),
+        String::from_utf8_lossy(&ran.stderr).into_owned(),
+    )
+}
+
+/// **A value a program reads after handing it to a shared function keeps its
+/// value, when the function loops on what it was handed.** `count` passes its
+/// parameter round its loop. `//cmd/b` restores `//lib/steps` from `//cmd/a`'s
+/// build, and still reads `a` as it was before the call.
+#[test]
+fn a_value_handed_to_a_shared_function_that_loops_on_it_keeps_its_value() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = library_repo(
+        "codegen-sharing-steps",
+        "steps",
+        STEPS,
+        &[
+            ("cmd/a", steps_program(0, "after(2) + after(3)")),
+            ("cmd/b", steps_program(1, "after(5) - after(1)")),
+        ],
+    );
+    let together = counted_build(&scratch, &["//..."]);
+    let skipped = together.get("units restored before lowering").copied();
+    assert!(skipped.unwrap_or(0) > 0, "{together:?}");
+    assert_eq!(printed(&scratch, "cmd/a"), "168720\n", "//cmd/a");
+    assert_eq!(printed(&scratch, "cmd/b"), "27000\n", "//cmd/b");
+}
+
+/// **A value handed to a shared function that loops on it is dropped once,
+/// whole.** `depth` passes each link's rest round its loop. `//cmd/b` restores
+/// `//lib/chain` from `//cmd/a`'s build, and still frees the chain it built
+/// and nothing else: the heap check finds every block freed.
+#[test]
+fn a_value_handed_to_a_shared_function_that_loops_on_it_is_dropped_whole() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = library_repo(
+        "codegen-sharing-chain",
+        "chain",
+        CHAIN,
+        &[
+            (
+                "cmd/a",
+                chain_program("after(ctx, 12, 0)}${after(ctx, 5, 3)"),
+            ),
+            (
+                "cmd/b",
+                chain_program("after(ctx, 34, 1)}${after(ctx, 7, 2)"),
+            ),
+        ],
+    );
+    let together = counted_build(&scratch, &["//..."]);
+    let skipped = together.get("units restored before lowering").copied();
+    assert!(skipped.unwrap_or(0) > 0, "{together:?}");
+    for (package, want) in [
+        (
+            "cmd/a",
+            "39 <12 is the string this test hands over>;0 <5 is the string this test hands over>;\n",
+        ),
+        (
+            "cmd/b",
+            "38 <34 is the string this test hands over>;0 <7 is the string this test hands over>;\n",
+        ),
+    ] {
+        let (out, code, err) = checked_run(&scratch, package);
+        assert_eq!(out, want, "//{package}");
+        assert_eq!(code, Some(0), "//{package}: {err}");
+    }
+}
+
+/// **Editing a library function to loop on what it is handed rebuilds the
+/// program that reads that value after the call right.** `//cmd/b` is built
+/// over a `count` that passes nothing on, and again after `count` is edited to
+/// pass its parameter round a loop, with `//cmd/b` itself unchanged.
+#[test]
+fn a_caller_is_built_right_after_its_callee_starts_looping_on_what_it_is_handed() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = library_repo(
+        "codegen-sharing-steps-edit",
+        "steps",
+        STEPS_STRAIGHT,
+        &[("cmd/b", steps_program(1, "after(5) - after(1)"))],
+    );
+    scratch.run(&["build", "//cmd/b"]).ok();
+    assert_eq!(printed(&scratch, "cmd/b"), "27027\n");
+    scratch.write("lib/steps/lib.buri", STEPS);
+    scratch.run(&["build", "//cmd/b"]).ok();
+    assert_eq!(printed(&scratch, "cmd/b"), "27000\n");
+}
+
+/// **Editing a library function to loop on what it is handed rebuilds the
+/// program that drops that value after the call right.** `//cmd/b` is built
+/// over a `depth` that passes nothing on, and again after `depth` is edited to
+/// pass each link's rest round a loop, with `//cmd/b` itself unchanged. The
+/// heap check finds every block freed.
+#[test]
+fn a_caller_drops_what_it_handed_right_after_its_callee_starts_looping_on_it() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = library_repo(
+        "codegen-sharing-chain-edit",
+        "chain",
+        CHAIN_STRAIGHT,
+        &[(
+            "cmd/b",
+            chain_program("after(ctx, 34, 1)}${after(ctx, 7, 2)"),
+        )],
+    );
+    scratch.run(&["build", "//cmd/b"]).ok();
+    scratch.write("lib/chain/lib.buri", CHAIN);
+    scratch.run(&["build", "//cmd/b"]).ok();
+    let (out, code, err) = checked_run(&scratch, "cmd/b");
+    assert_eq!(
+        out,
+        "38 <34 is the string this test hands over>;0 <7 is the string this test hands over>;\n"
+    );
+    assert_eq!(code, Some(0), "{err}");
+}
