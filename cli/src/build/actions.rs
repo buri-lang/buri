@@ -2732,16 +2732,18 @@ fn lower_unbuilt<'a>(
         }
         // The missing units' members go through the passes they skipped,
         // against every other function's answers as they stand.
+        let mut redo = crate::hash::Set::default();
         for unit in missing {
             known.remove(&unit.name);
-            unit.funcs.iter().for_each(|f| {
+            for f in &unit.funcs {
                 fixed.remove(f);
-            });
+                redo.insert(*f);
+            }
         }
         let again: middle::rc::Fixed = program
             .funcs
             .ids()
-            .filter(|f| !fixed.contains_key(f))
+            .filter(|f| !redo.contains(f))
             .map(|f| (f, planned.answers.summary(f)))
             .collect();
         planned = middle::native_except(program, &again);
