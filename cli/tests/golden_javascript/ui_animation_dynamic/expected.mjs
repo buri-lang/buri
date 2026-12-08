@@ -1,17 +1,17 @@
-const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=[4800n,'w-20'];
+const $k0=[4800n,'w-20'];
+const $k1=[$k0];
 const $k2=[$k1];
-const $k3=[$k2];
-const $k4=[5,$k3];
-const $k5=[5000n,'h-20'];
+const $k3=[5,$k2];
+const $k4=[5000n,'h-20'];
+const $k5=[$k4];
 const $k6=[$k5];
-const $k7=[$k6];
-const $k8=[5,$k7];
-const $k9=[0,false];
+const $k7=[5,$k6];
+const $k8=[0,false];
+const $k9=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-pulse{50%{opacity:0.5}}\n@keyframes buri-spin{to{rotate:360deg}}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-var{animation:var(--buri-anim)}}\n';
 $tree_declare_hook=$tree_motion();
-function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
+function __cmd_x_main_buri$main$withHost(host_0){
+  const ctx_1=[host_0[0],host_0[1],host_0[11],host_0[10]];
   const busy_2=[$host_HostUi_signal(ctx_1[3],true)];
   const self_7=$host_HostStdout_println(ctx_1[1],'busy');
   let $t1;
@@ -22,42 +22,42 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const config_12=[[$k4,$k8,[62,$host_HostWatch_read(ctx_1[2],busy_2[0])?1:0]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
-  const events_13=ui_node$listen$npfqdy(config_12[8],config_12[9],config_12[10],config_12[11],config_12[12],config_12[13],config_12[14],config_12[15]);
-  const current_14=ui_node$orFalse(config_12[4]);
-  const focus_15=[config_12[6],config_12[7]];
+  const config_12=[[$k3,$k7,[62,$host_HostWatch_read(ctx_1[2],busy_2[0])?1:0]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+  const events_13=[config_12[8],config_12[9],config_12[10],config_12[11],config_12[12],config_12[13],config_12[14],config_12[15]];
   let $t3;
-  const $t4=config_12[2];
+  const $t4=config_12[4];
   if($t4!==void 0){
-    $t3=[[4,$t4,$share(config_12[0]),$share(config_12[1]),current_14,config_12[3],focus_15,events_13]];
+    $t3=$t4;
   }else if($t4===void 0){
-    let $t5;
-    const $t6=config_12[5];
-    if($t6!==void 0){
-      $t5=$t6;
-    }else if($t6===void 0){
-      $t5=false;
+    $t3=$k8;
+  }else{
+    $abort('no arm matched');
+  }
+  const current_14=$t3;
+  const focus_15=[config_12[6],config_12[7]];
+  let $t5;
+  const $t6=config_12[2];
+  if($t6!==void 0){
+    $t5=[[4,$t6,$share(config_12[0]),$share(config_12[1]),current_14,config_12[3],focus_15,events_13]];
+  }else if($t6===void 0){
+    let $t7;
+    const $t8=config_12[5];
+    if($t8!==void 0){
+      $t7=$t8;
+    }else if($t8===void 0){
+      $t7=false;
     }else{
       $abort('no arm matched');
     }
-    const decorative_18=$t5;
-    $t3=[[3,$share(config_12[0]),$fromShared(config_12,config_12[1]),current_14,decorative_18,focus_15,events_13]];
+    const decorative_18=$t7;
+    $t5=[[3,$share(config_12[0]),$fromShared(config_12,config_12[1]),current_14,decorative_18,focus_15,events_13]];
   }else{
     $abort('no arm matched');
   }
-  return $ui_node_mount(ctx_1,$t3,[]);
+  return $ui_node_mount(ctx_1,$t5,[]);
 }
-function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
-  return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7];
-}
-function ui_node$orFalse(flag_0){
-  if(flag_0!==void 0){
-    return flag_0;
-  }else if(flag_0===void 0){
-    return $k9;
-  }else{
-    $abort('no arm matched');
-  }
+function __cmd_x_main_buri$main(){
+  return __cmd_x_main_buri$main$withHost($k9);
 }
 const $buri$program={main:async ()=>{
   const $r=await __cmd_x_main_buri$main();

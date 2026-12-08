@@ -6,21 +6,21 @@ const $k4=[$k1,$k2,$k3];
 const $k5=[$k4];
 const $k6=[5,$k5];
 const $k7=[$k6];
-const $k8=[0,220n,38n,38n];
-const $k9=[0,24n,24n,27n];
-const $k10=[0,240n,240n,245n];
-const $k11=[0,255n,255n,255n];
-const $k12=[0,false];
-const $k13=[1200n,'lay-row'];
-const $k14=[4200n,'px-r0_5'];
-const $k15=[7400n,'r-6'];
-const $k16=[6200n,'bg-t_cardlib_surface'];
-const $k17=[6400n,'fg-t_cardlib_onSurface'];
-const $k18=[6205n,'hover_bg-t_cardlib_danger'];
-const $k19=[$k13,$k14,$k15,$k16,$k17,$k18];
-const $k20=[$k19];
-const $k21=[5,$k20];
-const $k22=[$k21];
+const $k8=[0,false];
+const $k9=[1200n,'lay-row'];
+const $k10=[4200n,'px-r0_5'];
+const $k11=[7400n,'r-6'];
+const $k12=[6200n,'bg-t_cardlib_surface'];
+const $k13=[6400n,'fg-t_cardlib_onSurface'];
+const $k14=[6205n,'hover_bg-t_cardlib_danger'];
+const $k15=[$k9,$k10,$k11,$k12,$k13,$k14];
+const $k16=[$k15];
+const $k17=[5,$k16];
+const $k18=[$k17];
+const $k19=[0,220n,38n,38n];
+const $k20=[0,24n,24n,27n];
+const $k21=[0,240n,240n,245n];
+const $k22=[0,255n,255n,255n];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n:where(button){appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:start}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.px-r0_5{padding-inline:0.5rem}\n.bg-t_app_bg{background-color:var(--app-bg)}\n.bg-t_cardlib_surface{background-color:var(--cardlib-surface)}\n.hover_bg-t_cardlib_danger:hover{background-color:var(--cardlib-danger)}\n.fg-t_app_fg{color:var(--app-fg)}\n.fg-t_cardlib_onSurface{color:var(--cardlib-onSurface)}\n.r-6{border-radius:6px}\n';
 $ui_theme_hook=$ui_theme_install;
 function __cmd_x_main_buri$main(){
@@ -35,13 +35,77 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const label_11='clicks';
-  const count_12=ui_signal$signal$pfvuzk(ctx_1,0n);
-  const $t4=ui_node$stack$npfqdy([$k7,[ui_node$button$npfqdy([[0,label_11],[],void 0,c_13=>ui_signal$Signal_update$l3shef(count_12,c_13,n_14=>$ovI64(n_14+1n)),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_11],[1,count_12])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
-  const $t3=ui_theme$themed([[__cmd_x_main_buri$Card_color(0),__cmd_x_main_buri$cardTheme(0)],[__cmd_x_main_buri$Card_color(1),__cmd_x_main_buri$cardTheme(1)],[__cmd_x_main_buri$Card_color(2),__cmd_x_main_buri$cardTheme(2)]]);
-  const whenTrue_17=__cmd_x_main_buri$appThemed(__cmd_x_main_buri$night);
-  const whenFalse_18=__cmd_x_main_buri$appThemed(__cmd_x_main_buri$day);
-  return $ui_node_mount(ctx_1,$t4,[$t3,[[1,[1,dark_2],[whenTrue_17],[whenFalse_18]]]]);
+  const $t4=__cmd_x_main_buri$counter$npfqdy(ctx_1,'clicks');
+  const bindings_11=[[__cmd_x_main_buri$Card_color(0),__cmd_x_main_buri$cardTheme(0)],[__cmd_x_main_buri$Card_color(1),__cmd_x_main_buri$cardTheme(1)],[__cmd_x_main_buri$Card_color(2),__cmd_x_main_buri$cardTheme(2)]];
+  const whenTrue_13=__cmd_x_main_buri$appThemed(__cmd_x_main_buri$night);
+  const whenFalse_14=__cmd_x_main_buri$appThemed(__cmd_x_main_buri$day);
+  return $ui_node_mount(ctx_1,$t4,[[[0,bindings_11]],[[1,[1,dark_2],[whenTrue_13],[whenFalse_14]]]]);
+}
+function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
+  const count_2=[$host_HostUi_signal(ctx_0[3],0n)];
+  const config_10=[[0,label_1],[],void 0,c_3=>$host_HostUi_write(c_3[3],count_2[0],(n_4=>$ovI64(n_4+1n))($host_HostUi_read(c_3[3],count_2[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+  const events_11=ui_node$listen$npfqdy(config_10[10],config_10[11],config_10[12],config_10[13],config_10[14],config_10[15],config_10[16],config_10[17]);
+  const focus_12=[config_10[8],config_10[9]];
+  let $t1;
+  const $t2=config_10[4];
+  if($t2!==void 0&&$t2===1){
+    $t1=[[14,config_10[0],$fromShared(config_10,config_10[1]),config_10[5],focus_12,events_11]];
+  }else{
+    const $t5=config_10[0];
+    const $t6=$share(config_10[1]);
+    const children_13=$fromShared(config_10,config_10[2]);
+    let $t3;
+    if(children_13!==void 0){
+      $t3=$share(children_13);
+    }else if(children_13===void 0){
+      $t3=[];
+    }else{
+      $abort('no arm matched');
+    }
+    let $t7;
+    const $t8=config_10[3];
+    if($t8!==void 0){
+      $t7=(c_17,_event_18)=>$t8(c_17);
+    }else if($t8===void 0){
+      $t7=(_c_19,_event_20)=>0;
+    }else{
+      $abort('no arm matched');
+    }
+    const $t11=config_10[5];
+    let $t9;
+    const $t10=config_10[6];
+    if($t10!==void 0){
+      $t9=$t10;
+    }else if($t10===void 0){
+      $t9=$k8;
+    }else{
+      $abort('no arm matched');
+    }
+    let $t12;
+    const $t13=config_10[7];
+    if($t13!==void 0){
+      $t12=$t13;
+    }else if($t13===void 0){
+      $t12=$k8;
+    }else{
+      $abort('no arm matched');
+    }
+    $t1=[[5,$t5,$t6,$t3,$t7,$t11,$t9,$t12,focus_12,events_11]];
+  }
+  const count_26=[1,count_2];
+  return ui_node$stack$npfqdy([$k7,[$t1,ui_node$stack$npfqdy([$k18,[ui_node$text$npfqdy([[0,label_1],void 0,void 0]),ui_node$text$npfqdy([[2,c_27=>{
+    let $t14;
+    if(count_26[0]===0){
+      $t14=count_26[1];
+    }else if(count_26[0]===1){
+      $t14=$effect_Scope_read(c_27,count_26[1][0]);
+    }else if(count_26[0]===2){
+      $t14=count_26[1](c_27);
+    }else{
+      $abort('no arm matched');
+    }
+    return String($t14);
+  }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
 function __cmd_x_main_buri$cardTheme(t_0){
   switch(t_0){
@@ -55,7 +119,7 @@ function __cmd_x_main_buri$cardTheme(t_0){
       }
     case 2:
       {
-        return $k8;
+        return $k19;
       }
     default:
       {
@@ -66,9 +130,9 @@ function __cmd_x_main_buri$cardTheme(t_0){
 }
 function __cmd_x_main_buri$night(t_0){
   if(t_0===0){
-    return $k9;
+    return $k20;
   }else if(t_0===1){
-    return $k10;
+    return $k21;
   }else{
     $abort('no arm matched');
   }
@@ -79,9 +143,9 @@ function __cmd_x_main_buri$appThemed(f_0){
 }
 function __cmd_x_main_buri$day(t_0){
   if(t_0===0){
-    return $k11;
+    return $k22;
   }else if(t_0===1){
-    return $k9;
+    return $k20;
   }else{
     $abort('no arm matched');
   }
@@ -94,9 +158,6 @@ function __cmd_x_main_buri$App_color(self_0){
   }else{
     $abort('no arm matched');
   }
-}
-function ui_theme$themed(bindings_0){
-  return [[0,bindings_0]];
 }
 function __cmd_x_main_buri$Card_color(self_0){
   switch(self_0){
@@ -119,76 +180,6 @@ function __cmd_x_main_buri$Card_color(self_0){
       break;
   }
 }
-function ui_signal$signal$pfvuzk(ctx_0,initial_1){
-  return [$host_HostUi_signal(ctx_0[3],initial_1)];
-}
-function ui_signal$Signal_update$l3shef(self_0,ctx_1,f_2){
-  return $host_HostUi_write(ctx_1[3],self_0[0],f_2($host_HostUi_read(ctx_1[3],self_0[0])));
-}
-function ui_node$button$npfqdy(config_0){
-  const events_1=ui_node$listen$npfqdy(config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17]);
-  const focus_2=[config_0[8],config_0[9]];
-  const $t1=config_0[4];
-  if($t1!==void 0&&$t1===1){
-    return [[14,config_0[0],$share(config_0[1]),config_0[5],focus_2,events_1]];
-  }else{
-    const $t4=config_0[0];
-    const $t5=$share(config_0[1]);
-    const children_3=$share(config_0[2]);
-    let $t2;
-    if(children_3!==void 0){
-      $t2=$share(children_3);
-    }else if(children_3===void 0){
-      $t2=[];
-    }else{
-      $abort('no arm matched');
-    }
-    let $t6;
-    const $t7=config_0[3];
-    if($t7!==void 0){
-      $t6=(c_7,_event_8)=>$t7(c_7);
-    }else if($t7===void 0){
-      $t6=(_c_9,_event_10)=>0;
-    }else{
-      $abort('no arm matched');
-    }
-    const $t10=config_0[5];
-    let $t8;
-    const $t9=config_0[6];
-    if($t9!==void 0){
-      $t8=$t9;
-    }else if($t9===void 0){
-      $t8=$k12;
-    }else{
-      $abort('no arm matched');
-    }
-    let $t11;
-    const $t12=config_0[7];
-    if($t12!==void 0){
-      $t11=$t12;
-    }else if($t12===void 0){
-      $t11=$k12;
-    }else{
-      $abort('no arm matched');
-    }
-    return [[5,$t4,$t5,$t2,$t6,$t10,$t8,$t11,focus_2,events_1]];
-  }
-}
-function __cmd_x_main_buri$badge$npfqdy(title_0,count_1){
-  return ui_node$stack$npfqdy([$k22,[ui_node$text$npfqdy([title_0,void 0,void 0]),ui_node$text$npfqdy([[2,c_2=>{
-    let $t1;
-    if(count_1[0]===0){
-      $t1=count_1[1];
-    }else if(count_1[0]===1){
-      $t1=$effect_Scope_read(c_2,count_1[1][0]);
-    }else if(count_1[0]===2){
-      $t1=count_1[1](c_2);
-    }else{
-      $abort('no arm matched');
-    }
-    return String($t1);
-  }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
-}
 function ui_node$stack$npfqdy(config_0){
   const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
   let $t1;
@@ -196,7 +187,7 @@ function ui_node$stack$npfqdy(config_0){
   if($t2!==void 0){
     $t1=$t2;
   }else if($t2===void 0){
-    $t1=$k12;
+    $t1=$k8;
   }else{
     $abort('no arm matched');
   }

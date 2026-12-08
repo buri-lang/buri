@@ -4,8 +4,8 @@ const $k2=[$k1];
 const $k3=[$k2];
 const $k4=[5,$k3];
 const $k5=[$k4];
-const $k6=[0,'doubled'];
-const $k7=[0,false];
+const $k6=[0,false];
+const $k7=[0,'doubled'];
 const $k8=[1200n,'lay-row'];
 const $k9=[4200n,'px-r0_5'];
 const $k10=[7400n,'r-6'];
@@ -29,58 +29,60 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const label_8='clicks';
-  const count_9=[$host_HostUi_signal(ctx_1[3],0n)];
-  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[ui_node$button$npfqdy([[0,label_8],[],void 0,c_10=>$host_HostUi_write(c_10[3],count_9[0],(n_11=>$ovI64(n_11+1n))($host_HostUi_read(c_10[3],count_9[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),__cmd_x_main_buri$badge$npfqdy([0,label_8],[1,count_9]),__cmd_x_main_buri$badge$npfqdy($k6,[2,c_12=>$ovI64(ui_signal$Signal_get$prr42g(count_9,c_12)*2n)])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  return $ui_node_mount(ctx_1,__cmd_x_main_buri$counter$npfqdy(ctx_1,'clicks'),[]);
 }
-function ui_node$button$npfqdy(config_0){
-  const events_1=ui_node$listen$npfqdy(config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17]);
-  const focus_2=[config_0[8],config_0[9]];
-  const $t1=config_0[4];
-  if($t1!==void 0&&$t1===1){
-    return [[14,config_0[0],$share(config_0[1]),config_0[5],focus_2,events_1]];
+function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
+  const count_2=[$host_HostUi_signal(ctx_0[3],0n)];
+  const config_11=[[0,label_1],[],void 0,c_3=>$host_HostUi_write(c_3[3],count_2[0],(n_4=>$ovI64(n_4+1n))($host_HostUi_read(c_3[3],count_2[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+  const events_12=ui_node$listen$npfqdy(config_11[10],config_11[11],config_11[12],config_11[13],config_11[14],config_11[15],config_11[16],config_11[17]);
+  const focus_13=[config_11[8],config_11[9]];
+  let $t1;
+  const $t2=config_11[4];
+  if($t2!==void 0&&$t2===1){
+    $t1=[[14,config_11[0],$fromShared(config_11,config_11[1]),config_11[5],focus_13,events_12]];
   }else{
-    const $t4=config_0[0];
-    const $t5=$share(config_0[1]);
-    const children_3=$share(config_0[2]);
-    let $t2;
-    if(children_3!==void 0){
-      $t2=$share(children_3);
-    }else if(children_3===void 0){
-      $t2=[];
+    const $t5=config_11[0];
+    const $t6=$share(config_11[1]);
+    const children_14=$fromShared(config_11,config_11[2]);
+    let $t3;
+    if(children_14!==void 0){
+      $t3=$share(children_14);
+    }else if(children_14===void 0){
+      $t3=[];
     }else{
       $abort('no arm matched');
     }
-    let $t6;
-    const $t7=config_0[3];
-    if($t7!==void 0){
-      $t6=(c_7,_event_8)=>$t7(c_7);
-    }else if($t7===void 0){
-      $t6=(_c_9,_event_10)=>0;
+    let $t7;
+    const $t8=config_11[3];
+    if($t8!==void 0){
+      $t7=(c_18,_event_19)=>$t8(c_18);
+    }else if($t8===void 0){
+      $t7=(_c_20,_event_21)=>0;
     }else{
       $abort('no arm matched');
     }
-    const $t10=config_0[5];
-    let $t8;
-    const $t9=config_0[6];
-    if($t9!==void 0){
-      $t8=$t9;
-    }else if($t9===void 0){
-      $t8=$k7;
+    const $t11=config_11[5];
+    let $t9;
+    const $t10=config_11[6];
+    if($t10!==void 0){
+      $t9=$t10;
+    }else if($t10===void 0){
+      $t9=$k6;
     }else{
       $abort('no arm matched');
     }
-    let $t11;
-    const $t12=config_0[7];
-    if($t12!==void 0){
-      $t11=$t12;
-    }else if($t12===void 0){
-      $t11=$k7;
+    let $t12;
+    const $t13=config_11[7];
+    if($t13!==void 0){
+      $t12=$t13;
+    }else if($t13===void 0){
+      $t12=$k6;
     }else{
       $abort('no arm matched');
     }
-    return [[5,$t4,$t5,$t2,$t6,$t10,$t8,$t11,focus_2,events_1]];
+    $t1=[[5,$t5,$t6,$t3,$t7,$t11,$t9,$t12,focus_13,events_12]];
   }
+  return ui_node$stack$npfqdy([$k5,[$t1,__cmd_x_main_buri$badge$npfqdy([0,label_1],[1,count_2]),__cmd_x_main_buri$badge$npfqdy($k7,[2,c_5=>$ovI64($effect_Scope_read(c_5,count_2[0])*2n)])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
 function __cmd_x_main_buri$badge$npfqdy(title_0,count_1){
   return ui_node$stack$npfqdy([$k18,[ui_node$text$npfqdy([title_0,void 0,void 0]),ui_node$text$npfqdy([[2,c_2=>{
@@ -97,9 +99,6 @@ function __cmd_x_main_buri$badge$npfqdy(title_0,count_1){
     return String($t1);
   }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
-function ui_signal$Signal_get$prr42g(self_0,ctx_1){
-  return $effect_Scope_read(ctx_1,self_0[0]);
-}
 function ui_node$stack$npfqdy(config_0){
   const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
   let $t1;
@@ -107,7 +106,7 @@ function ui_node$stack$npfqdy(config_0){
   if($t2!==void 0){
     $t1=$t2;
   }else if($t2===void 0){
-    $t1=$k7;
+    $t1=$k6;
   }else{
     $abort('no arm matched');
   }

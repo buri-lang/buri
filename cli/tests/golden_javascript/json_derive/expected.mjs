@@ -1,8 +1,8 @@
-const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=[1n,2n];
-const $k2=[1,3n,4n];
-const $k3=[0];
-const $k4=[0,0];
+const $k0=[1n,2n];
+const $k1=[1,3n,4n];
+const $k2=[0];
+const $k3=[0,0];
+const $k4=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $D0=[];
 const $D1=[];
 const $D2=[];
@@ -55,9 +55,9 @@ function $eqD3(a,b){
       return false;
   }
 }
-function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1]];
-  const text_8=core_json$stringify$htol58(0,$json_of($k1,$D1));
+function __cmd_x_main_buri$main$withHost(host_0){
+  const ctx_1=[host_0[0],host_0[1]];
+  const text_8=core_json$stringify$htol58(0,$json_of($k0,$D1));
   const self_9=$host_HostStdout_println(ctx_1[1],text_8);
   let $t1;
   if(self_9[0]===0){
@@ -67,7 +67,7 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_15=core_json$stringify$htol58(0,$json_of($k2,$D5));
+  const text_15=core_json$stringify$htol58(0,$json_of($k1,$D5));
   const self_16=$host_HostStdout_println(ctx_1[1],text_15);
   let $t3;
   if(self_16[0]===0){
@@ -77,7 +77,7 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_22=core_json$stringify$htol58(0,$json_of($k3,$D5));
+  const text_22=core_json$stringify$htol58(0,$json_of($k2,$D5));
   const self_23=$host_HostStdout_println(ctx_1[1],text_22);
   let $t5;
   if(self_23[0]===0){
@@ -87,8 +87,8 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const back_4=$json_decode($json_of($k1,$D1),$D1);
-  const text_29=$str($eqD0(back_4,[0,$k1]));
+  const back_4=$json_decode($json_of($k0,$D1),$D1);
+  const text_29=$str($eqD0(back_4,[0,$k0]));
   const self_30=$host_HostStdout_println(ctx_1[1],text_29);
   let $t7;
   if(self_30[0]===0){
@@ -98,7 +98,10 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  return $k4;
+  return $k3;
+}
+function __cmd_x_main_buri$main(){
+  return __cmd_x_main_buri$main$withHost($k4);
 }
 function core_json$stringify$htol58(ctx_0,value_1){
   switch(value_1[0]){

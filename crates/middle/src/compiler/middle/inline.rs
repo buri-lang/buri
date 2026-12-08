@@ -27,9 +27,10 @@ use crate::compiler::semantics::types::{FuncIdx, LocalId};
 
 /// How many times the pipeline may run.
 ///
-/// Inlining exposes calls that were not visible before, so one round is not
-/// enough; the loop also stops early once a round changes nothing, which is
-/// why the ceiling can be a constant rather than something a caller tunes.
+/// A body pasted into a caller is not walked again in the same round, so a
+/// call it holds that the caller could inline waits for the next one; the
+/// loop also stops early once a round changes nothing, which is why the
+/// ceiling can be a constant rather than something a caller tunes.
 const ROUNDS: usize = 3;
 
 /// What a run of the pipeline changed.
@@ -44,9 +45,9 @@ pub struct Stats {
 /// more in duplicated code than it saves in frames.
 const TRIVIAL: usize = 6;
 
-/// A body with exactly one call site and no other reference is inlined up to
-/// this size: moving it costs nothing, because the original becomes
-/// unreachable and is dropped.
+/// A body with exactly one call site and no other reference is inlined at
+/// that site up to this size: moving it costs nothing, because the original
+/// becomes unreachable and is dropped.
 const SINGLE_USE: usize = 96;
 
 /// A function stops accepting inlined bodies once it has grown past
@@ -54,72 +55,64 @@ const SINGLE_USE: usize = 96;
 /// compound.
 const GROWTH: usize = 96;
 
+/// Inlines and folds every function, callees before callers.
+///
+/// **What a function ends up as depends only on its own body and on what its
+/// callees ended up as.** Callees go first, so a caller always pastes a
+/// callee's finished body. What it decides from is either fixed before the
+/// pass, from the program as monomorphization built it (see [`Graph`]), or a
+/// callee's finished size. So copies that trivial inlining makes never change
+/// which callee counts as single-use. Neither the order of the function table nor anything a
+/// different part of the program does can change a function's result, which is
+/// what lets two programs build a function they share alike.
 pub fn run(program: &mut Program) -> Stats {
     let mut stats = Stats::default();
     let mut own: Dense<FuncIdx, Own> = program.funcs.map(Own::of);
     // Measured once, from the original bodies: the ceiling must not move as
     // inlining grows a function, or a chain of small functions compounds.
     let limits: Dense<FuncIdx, usize> = own.map(|o| o.size * 2 + GROWTH);
+    let mut live = Live::of(program, &own);
+    let graph = Graph::of(&own, &live);
 
-    // Which functions this round has to look at. The first round looks at
-    // every one; see `revisit` for the rest.
+    // Whether a walk of a function's body could act on something the last one
+    // didn't: it pasted or folded something, or it was never walked.
     let mut dirty = program.funcs.map(|_| true);
-    let mut before: Option<Facts> = None;
-    for round in 1..=ROUNDS {
-        let facts = Facts::collect(&own, &limits);
-        if let Some(before) = &before {
-            revisit(&mut dirty, &own, &facts, before);
+    // When each function's facts last changed, and when each function was last
+    // looked at, counted in looks. A function that is not dirty and whose
+    // callees' facts are older than its last look would decide everything as
+    // it did then, and change nothing, so it is skipped.
+    let mut changed = program.funcs.map(|_| 0usize);
+    let mut seen = program.funcs.map(|_| 0usize);
+    let mut step = 0;
+    for _ in 0..ROUNDS {
+        let mut round = 0;
+        for &i in &graph.order {
+            step += 1;
+            let last = std::mem::replace(seen.get_mut(i), step);
+            if !*dirty.get(i) && own.get(i).callees().all(|j| *changed.get(j) < last) {
+                continue;
+            }
+            let walked = walk(program, &own, &graph, &mut live, i, *limits.get(i));
+            for j in walked.moved {
+                *own.get_mut(j) = Own::of(program.funcs.get(j));
+            }
+            let touched = walked.inlined > 0 || walked.folded > 0;
+            if touched {
+                let before = own.get(i).facts();
+                *own.get_mut(i) = Own::of(program.funcs.get(i));
+                if own.get(i).facts() != before {
+                    *changed.get_mut(i) = step;
+                }
+            }
+            *dirty.get_mut(i) = touched;
+            round += walked.inlined;
         }
-        let (inlined, moved) = inline_round(program, &facts, &dirty, &own);
-        // Inlining a constructor into a projection is what makes most of the
-        // folding below possible, so it runs after rather than before.
-        let folded = fold_round(program, &dirty, &inlined, &own);
-        let total: usize = inlined.iter().sum();
-        stats.inlined += total;
-        // After the last round nothing reads `own` or `dirty` again.
-        if total == 0 || round == ROUNDS {
+        stats.inlined += round;
+        if round == 0 {
             break;
         }
-        // A function whose body moved names nothing now, so it is measured
-        // again too.
-        for (((d, i), f), m) in dirty.iter_mut().zip(&inlined).zip(&folded).zip(&moved) {
-            *d = *i > 0 || *f > 0 || *m;
-        }
-        for ((o, f), d) in own.iter_mut().zip(&program.funcs).zip(&dirty) {
-            if *d {
-                *o = Own::of(f);
-            }
-        }
-        before = Some(facts);
     }
     stats
-}
-
-/// Adds to `dirty` every function a round could now change.
-///
-/// `dirty` holds the functions whose body the last round changed. Everything
-/// else came out of that round with no call inlined and nothing folded, and a
-/// round decides from three things: the body, the facts of each callee, and
-/// the caller's limit, which never moves. So a function whose body is the same
-/// and whose callees' facts are the same would make every decision it made last
-/// time, and inline and fold nothing again. Skipping it is the same answer.
-fn revisit(
-    dirty: &mut Dense<FuncIdx, bool>,
-    own: &Dense<FuncIdx, Own>,
-    now: &Facts,
-    before: &Facts,
-) {
-    let moved: Dense<FuncIdx, bool> = now
-        .per_func
-        .iter()
-        .zip(&before.per_func)
-        .map(|(a, b)| a != b)
-        .collect();
-    for (d, o) in dirty.iter_mut().zip(own) {
-        if !*d {
-            *d = o.callees().any(|j| *moved.get(j));
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -239,35 +232,97 @@ fn fold_expr(e: &mut Expr) -> usize {
 // Facts
 // ---------------------------------------------------------------------------
 
-/// What the inliner knows about one function.
-#[derive(Clone, PartialEq, Eq)]
-struct FuncFacts {
-    /// Direct calls to it, across the whole program.
-    calls: usize,
-    /// Occurrences of it *as a value*. One of these keeps the declaration
-    /// alive no matter what happens to the direct calls.
-    refs: usize,
-    size: usize,
-    /// The most this function may grow by accepting inlined bodies.
-    limit: usize,
+/// The call graph as monomorphization built it, before anything is inlined.
+///
+/// Fixed for the whole pass. Inlining never makes or breaks a cycle: a caller
+/// only pastes a callee outside its own cycle, which adds edges the graph
+/// already reached through that callee. And single-use is a fact about the
+/// program as written, so a copy that trivial inlining makes of a call doesn't
+/// turn its callee from single-use into shared, and moving a body doesn't turn
+/// a shared callee into single-use.
+struct Graph {
+    /// Every function, callees before callers, a cycle's members together.
+    order: Vec<FuncIdx>,
     /// In a call-graph cycle, including a self-call.
-    recursive: bool,
-    /// Contains a `?` anywhere. See `inlinable`.
-    has_try: bool,
+    recursive: Dense<FuncIdx, bool>,
+    /// For a function with one direct call and no other reference, the
+    /// function that call is in. It is inlined there and nowhere else, unless
+    /// it is trivial.
+    single: Dense<FuncIdx, Option<FuncIdx>>,
+    /// Each function's size as monomorphization built it. A trivial function
+    /// stays trivial once it takes its callees' bodies: a wrapper that takes
+    /// its single-use callee's body is still inlined into its callers.
+    built: Dense<FuncIdx, usize>,
 }
 
-/// One row per function. These were six `Vec`s that had to stay the same
-/// length and index-aligned — five here and a `limits` vector built separately
-/// in `run` — so an index was bounds-checked against one and then used on
-/// another.
-struct Facts {
-    per_func: Dense<FuncIdx, FuncFacts>,
+impl Graph {
+    /// `live` holds the counts before anything is pasted.
+    fn of(own: &Dense<FuncIdx, Own>, live: &Live) -> Graph {
+        let mut recursive = own.map(|_| false);
+        let mut single = own.map(|_| None);
+        for (i, o) in own.entries() {
+            for &(j, call) in &o.edges {
+                if call && live.single(j) {
+                    *single.get_mut(j) = Some(i);
+                }
+                if j == i {
+                    *recursive.get_mut(i) = true;
+                }
+            }
+        }
+        // The whole call graph, not the tail-call subset `tail_calls` builds.
+        let edges: Dense<FuncIdx, Vec<FuncIdx>> =
+            own.map(|o| o.edges.iter().map(|(j, _)| *j).collect());
+        let mut order = Vec::with_capacity(own.len());
+        for group in strongly_connected(&edges).iter() {
+            if group.len() > 1 {
+                for &i in group {
+                    *recursive.get_mut(i) = true;
+                }
+            }
+            order.extend_from_slice(group);
+        }
+        Graph {
+            order,
+            recursive,
+            single,
+            built: own.map(|o| o.size),
+        }
+    }
+
+    /// Whether `caller` may replace a call to `callee` with its body, while
+    /// `caller` is still within its limit: `callee` is trivial as it ended up,
+    /// or it was trivial as built or is single-use with its call in `caller`,
+    /// and it ended up within [`SINGLE_USE`].
+    ///
+    /// The cap is on the finished body. Without it, a chain of thousands of
+    /// wrappers, each pasting the one before, grows without bound, and bodies
+    /// that grew as they took their own callees cost bench `full` 16% more dev
+    /// codegen.
+    ///
+    /// A caller never inlines itself: a self-call makes it recursive.
+    ///
+    /// The `has_try` condition is the one that is not a heuristic. `?`
+    /// compiles to a `return` in the enclosing JavaScript function
+    /// (`generate::expr`), so a body carrying one, pasted into a caller, would
+    /// return from *that* caller — skipping everything it meant to do with the
+    /// result, at a type the caller does not even return. Nothing catches that
+    /// afterwards.
+    fn inlinable(&self, own: &Dense<FuncIdx, Own>, caller: FuncIdx, callee: FuncIdx) -> bool {
+        let c = own.get(callee);
+        if *self.recursive.get(callee) || c.has_try {
+            return false;
+        }
+        let small = c.size <= SINGLE_USE;
+        let trivial = c.size <= TRIVIAL || (*self.built.get(callee) <= TRIVIAL && small);
+        trivial || (*self.single.get(callee) == Some(caller) && small)
+    }
 }
 
 /// What one function's own body says, from one walk of it.
 ///
-/// Every row of [`Facts`] is a sum over these, so a round measures again only
-/// the bodies the round before it changed, rather than every body there is.
+/// A function is measured again only when a walk changed its body, rather than
+/// every function every round.
 struct Own {
     size: usize,
     has_try: bool,
@@ -306,68 +361,11 @@ impl Own {
     fn callees(&self) -> impl Iterator<Item = FuncIdx> + '_ {
         self.edges.iter().filter(|(_, call)| *call).map(|(j, _)| *j)
     }
-}
 
-impl Facts {
-    fn collect(own: &Dense<FuncIdx, Own>, limits: &Dense<FuncIdx, usize>) -> Facts {
-        let mut f = Facts {
-            per_func: own
-                .iter()
-                .zip(limits)
-                .map(|(o, limit)| FuncFacts {
-                    calls: 0,
-                    refs: 0,
-                    size: o.size,
-                    limit: *limit,
-                    recursive: false,
-                    has_try: o.has_try,
-                })
-                .collect(),
-        };
-        // The whole call graph, not the tail-call subset `tail_calls` builds.
-        for (i, o) in own.entries() {
-            for (j, call) in &o.edges {
-                let row = f.per_func.get_mut(*j);
-                if *call {
-                    row.calls += 1;
-                } else {
-                    row.refs += 1;
-                }
-            }
-            if o.edges.iter().any(|(j, _)| *j == i) {
-                f.per_func.get_mut(i).recursive = true;
-            }
-        }
-        let edges: Dense<FuncIdx, Vec<FuncIdx>> =
-            own.map(|o| o.edges.iter().map(|(j, _)| *j).collect());
-        for group in strongly_connected(&edges).iter() {
-            if group.len() > 1 {
-                for &i in group {
-                    f.per_func.get_mut(i).recursive = true;
-                }
-            }
-        }
-        f
-    }
-
-    /// Whether a call to `callee` may be replaced by its body, in a caller
-    /// still within its limit: the half of the decision about the callee
-    /// alone, so fixed for a whole round.
-    ///
-    /// A caller never inlines itself: a self-call makes it recursive.
-    ///
-    /// The `has_try` condition is the one that is not a heuristic. `?`
-    /// compiles to a `return` in the enclosing JavaScript function
-    /// (`generate::expr`), so a body carrying one, pasted into a caller, would
-    /// return from *that* caller — skipping everything it meant to do with the
-    /// result, at a type the caller does not even return. Nothing catches that
-    /// afterwards.
-    fn inlinable(&self, callee: FuncIdx) -> bool {
-        let c = self.per_func.get(callee);
-        if c.recursive || c.has_try {
-            return false;
-        }
-        c.size <= TRIVIAL || (c.calls == 1 && c.refs == 0 && c.size <= SINGLE_USE)
+    /// What a caller decides from, besides the graph: a change here is why a
+    /// caller is walked again.
+    fn facts(&self) -> (usize, bool) {
+        (self.size, self.has_try)
     }
 }
 
@@ -375,94 +373,125 @@ impl Facts {
 // Inlining
 // ---------------------------------------------------------------------------
 
-/// One round of inlining over the functions `dirty` names, in index order,
-/// answering how many calls each one inlined and which ones it moved the body
-/// out of.
+/// What one walk of a caller did.
+struct Walked {
+    /// Calls inlined.
+    inlined: usize,
+    /// Folds made after them.
+    folded: usize,
+    /// The callees whose body was moved into the caller rather than copied.
+    moved: Vec<FuncIdx>,
+}
+
+/// Inlines into function `i` the calls [`Graph::inlinable`] allows, then folds
+/// it.
 ///
-/// Serial on purpose. The answer depends on the order — a caller pastes the
-/// body its callee has at that moment — and cutting a round into levels that
-/// respect it, one pool start per level, measured slower than this on every
+/// Serial on purpose. Callers wait for their callees, and cutting the order
+/// into levels, one pool start per level, measured slower than this on every
 /// corpus: thread start and stack teardown cost more than the work they
 /// shared. `buri test` already prepares one program per job thread.
-fn inline_round(
+fn walk(
     program: &mut Program,
-    facts: &Facts,
-    dirty: &Dense<FuncIdx, bool>,
     own: &Dense<FuncIdx, Own>,
-) -> (Dense<FuncIdx, usize>, Dense<FuncIdx, bool>) {
-    let mut done = program.funcs.map(|_| 0);
-    let mut live = Live::of(program, facts);
-    for i in program.funcs.ids() {
-        let func = program.funcs.get_mut(i);
-        // Out of the table while it is walked, so it cannot paste itself.
-        let Some(mut body) = func.take_body() else {
-            continue;
-        };
-        // A body that calls nothing inlinable would be walked to inline
-        // nothing. A function is never inlinable into itself: a self-call
-        // makes it recursive.
-        let left = own.get(i).callees().filter(|j| facts.inlinable(*j)).count();
-        if !*dirty.get(i) || left == 0 {
-            func.set_body(body);
-            continue;
-        }
+    graph: &Graph,
+    live: &mut Live,
+    i: FuncIdx,
+    limit: usize,
+) -> Walked {
+    let mut walked = Walked {
+        inlined: 0,
+        folded: 0,
+        moved: Vec::new(),
+    };
+    let func = program.funcs.get_mut(i);
+    // Out of the table while it is walked, so it cannot paste itself.
+    let Some(mut body) = func.take_body() else {
+        return walked;
+    };
+    // A body that calls nothing inlinable would be walked to inline nothing.
+    let left = own
+        .get(i)
+        .callees()
+        .filter(|j| graph.inlinable(own, i, *j))
+        .count();
+    if left > 0 {
         let mut paste = Paste {
             locals: std::mem::take(&mut func.locals),
             program,
-            facts,
-            live: &mut live,
-            limit: facts.per_func.get(i).limit,
-            size: facts.per_func.get(i).size,
+            own,
+            graph,
+            live,
+            caller: i,
+            limit,
+            size: own.get(i).size,
             done: 0,
             left,
             walked: 0,
+            moved: Vec::new(),
         };
         paste.expr(&mut body);
         crate::profile::work(crate::profile::Work::NodesWalkedForInlining, paste.walked);
-        let (locals, count) = (paste.locals, paste.done);
-        let func = program.funcs.get_mut(i);
-        func.set_body(body);
-        func.locals = locals;
-        *done.get_mut(i) = count;
+        walked.inlined = paste.done;
+        walked.moved = paste.moved;
+        program.funcs.get_mut(i).locals = paste.locals;
     }
-    (done, live.moved)
+    // Inlining a constructor into a projection is what makes most of the
+    // folding possible, so it runs after rather than before. A body nothing was
+    // pasted into is still the body `own` measured, so where that found nothing
+    // to fold the walk is skipped.
+    if walked.inlined > 0 || own.get(i).folds {
+        walked.folded = fold_expr(&mut body);
+    }
+    program.funcs.get_mut(i).set_body(body);
+    walked
 }
 
 /// How many times each function is named in the program as it stands now,
-/// part way through a round.
+/// part way through the pass.
 ///
-/// [`Facts`] counts the bodies as they were when the round started, and pasting
-/// a body names everything it names once more. These counts follow that, so
-/// [`Paste`] knows when the call it is inlining is the last thing that
-/// names its callee.
+/// Pasting a copy of a body names everything it names once more. These counts
+/// follow that, so [`Paste`] knows when the call it is inlining is the last
+/// thing that names its callee.
 struct Live {
     calls: Dense<FuncIdx, usize>,
     refs: Dense<FuncIdx, usize>,
     /// A root of the program is reached without being named in a body.
     rooted: Dense<FuncIdx, bool>,
-    /// The functions whose body this round moved into a caller.
-    moved: Dense<FuncIdx, bool>,
 }
 
 impl Live {
-    fn of(program: &Program, facts: &Facts) -> Live {
+    fn of(program: &Program, own: &Dense<FuncIdx, Own>) -> Live {
         let mut rooted = program.funcs.map(|_| false);
         for r in crate::compiler::middle::dce::program_roots(program) {
             *rooted.get_mut(r) = true;
         }
-        Live {
-            calls: facts.per_func.map(|f| f.calls),
-            refs: facts.per_func.map(|f| f.refs),
+        let mut live = Live {
+            calls: own.map(|_| 0),
+            refs: own.map(|_| 0),
             rooted,
-            moved: program.funcs.map(|_| false),
+        };
+        for o in own.iter() {
+            for &(j, call) in &o.edges {
+                if call {
+                    *live.calls.get_mut(j) += 1;
+                } else {
+                    *live.refs.get_mut(j) += 1;
+                }
+            }
         }
+        live
+    }
+
+    /// Whether `callee` is called once and named nowhere else.
+    fn single(&self, callee: FuncIdx) -> bool {
+        *self.calls.get(callee) == 1 && *self.refs.get(callee) == 0
     }
 
     /// Whether the one call left that names `callee` is the one being
     /// inlined. Its body can then be moved rather than copied: nothing else
     /// reaches the original, so `dce` would drop it straight after.
     fn last(&self, callee: FuncIdx) -> bool {
-        *self.calls.get(callee) == 1 && *self.refs.get(callee) == 0 && !*self.rooted.get(callee)
+        self.single(callee) && !*self.rooted.get(callee)
     }
 
     /// Counts what a copied body names.
@@ -475,32 +504,13 @@ impl Live {
     }
 }
 
-/// The folds, over the functions `dirty` names. Answers how many rewrites
-/// each made, which is how the next round knows whose body moved.
-///
-/// A body nothing was pasted into this round is still the body `own`
-/// measured, so where that found nothing to fold the walk is skipped.
-fn fold_round(
-    program: &mut Program,
-    dirty: &Dense<FuncIdx, bool>,
-    inlined: &Dense<FuncIdx, usize>,
-    own: &Dense<FuncIdx, Own>,
-) -> Dense<FuncIdx, usize> {
-    let mut folded = program.funcs.map(|_| 0);
-    for (i, f) in program.funcs.entries_mut() {
-        let Some(body) = f.body_mut() else { continue };
-        if *dirty.get(i) && (*inlined.get(i) > 0 || own.get(i).folds) {
-            *folded.get_mut(i) = fold_expr(body);
-        }
-    }
-    folded
-}
-
-/// One caller's walk in [`inline_round`]: what it pastes into, and how much.
+/// One caller's walk in [`walk`]: what it pastes into, and how much.
 struct Paste<'a> {
     program: &'a mut Program,
-    facts: &'a Facts,
+    own: &'a Dense<FuncIdx, Own>,
+    graph: &'a Graph,
     live: &'a mut Live,
+    caller: FuncIdx,
     locals: typed::Locals,
     limit: usize,
     /// The caller's size so far, pasted bodies included.
@@ -513,6 +523,8 @@ struct Paste<'a> {
     left: usize,
     /// Nodes walked.
     walked: usize,
+    /// The callees whose body was moved here rather than copied.
+    moved: Vec<FuncIdx>,
 }
 
 impl Paste<'_> {
@@ -530,7 +542,7 @@ impl Paste<'_> {
             return;
         };
         let callee = *func;
-        if !self.facts.inlinable(callee) {
+        if !self.graph.inlinable(self.own, self.caller, callee) {
             return;
         }
         self.left = self.left.saturating_sub(1);
@@ -551,7 +563,7 @@ impl Paste<'_> {
         };
         *self.live.calls.get_mut(callee) -= 1;
         if last {
-            *self.live.moved.get_mut(callee) = true;
+            self.moved.push(callee);
         } else {
             self.live.copied(&body);
         }
@@ -590,7 +602,7 @@ impl Paste<'_> {
             })
             .collect();
 
-        self.size += self.facts.per_func.get(callee).size;
+        self.size += self.own.get(callee).size;
         self.done += 1;
         e.kind = ExprKind::Block {
             stmts,
@@ -914,6 +926,78 @@ mod tests {
             p.funcs.as_slice()[2].body().is_some(),
             "a root lost its body"
         );
+    }
+
+    /// `heavy` has one call, in `wrap`, a trivial wrapper that `one` and
+    /// `two` both call. Every function ends up the same however the function
+    /// table is ordered: `heavy` is inlined into `wrap`, `wrap` with it into
+    /// `one` and `two`, and those into `main`.
+    #[test]
+    fn a_function_ends_up_the_same_however_the_table_is_ordered() {
+        let add = |a: Expr, b: Expr| {
+            e(ExprKind::Prim {
+                op: typed::PrimOp::Add,
+                prim: crate::compiler::semantics::types::Prim::I64,
+                args: Box::new([a, b]),
+            })
+        };
+        let heavy = || Some(add(add(local(0), local(0)), add(local(0), local(0))));
+        // Each function's adds and calls, by name.
+        let shape = |p: &Program| {
+            let mut out: Vec<(String, usize, usize)> = p
+                .funcs
+                .iter()
+                .map(|f| {
+                    let (mut adds, mut calls) = (0, 0);
+                    if let Some(b) = f.body() {
+                        typed::walk(b, &mut |e| match e.kind {
+                            ExprKind::Prim { .. } => adds += 1,
+                            ExprKind::CallFunc { .. } => calls += 1,
+                            _ => {}
+                        });
+                    }
+                    (f.symbol.clone(), adds, calls)
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let main = || {
+            let calls = vec![
+                call(2, vec![local(0)]),
+                call(2, vec![local(0)]),
+                call(3, vec![local(0)]),
+                call(3, vec![local(0)]),
+            ];
+            func("main", vec![0], 1, Some(tuple(calls)))
+        };
+        let wrap = |heavy: usize| func("wrap", vec![0], 1, Some(call(heavy, vec![local(0)])));
+        let user = |name: &str, wrap: usize| {
+            let body = add(add(call(wrap, vec![local(0)]), local(0)), local(0));
+            func(name, vec![0], 1, Some(body))
+        };
+        let mut first = program(vec![
+            main(),
+            wrap(4),
+            user("one", 1),
+            user("two", 1),
+            func("heavy", vec![0], 1, heavy()),
+        ]);
+        let mut second = program(vec![
+            main(),
+            func("heavy", vec![0], 1, heavy()),
+            user("one", 4),
+            user("two", 4),
+            wrap(1),
+        ]);
+        run(&mut first);
+        run(&mut second);
+        assert_eq!(shape(&first), shape(&second));
+        let main = shape(&first)
+            .into_iter()
+            .find(|(name, ..)| name == "main")
+            .unwrap();
+        assert_eq!(main, ("main".to_string(), 20, 0), "a call was left");
     }
 
     fn tuple(xs: Vec<Expr>) -> Expr {
