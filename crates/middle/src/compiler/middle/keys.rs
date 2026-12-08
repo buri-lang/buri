@@ -219,13 +219,15 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
         h.finish128() as u64
     });
     let entries: Vec<(FuncIdx, &Func)> = program.funcs.entries().collect();
-    let own: Vec<Own> =
-        crate::parallel::map_items(&entries, |_, &(i, f)| func(&names, seed, program, i, f));
+    let own: Dense<FuncIdx, Own> =
+        crate::parallel::map_items(&entries, |_, &(i, f)| func(&names, seed, program, i, f))
+            .into_iter()
+            .collect();
     let mut deps: Dense<FuncIdx, Vec<FuncIdx>> = program.funcs.map(|_| Vec::new());
-    for ((i, _), own) in entries.iter().zip(&own) {
-        deps.get_mut(*i).extend(&own.named);
+    for (i, own) in own.entries() {
+        deps.get_mut(i).extend(&own.named);
         for &target in &own.jumps {
-            deps.get_mut(target).push(*i);
+            deps.get_mut(target).push(i);
         }
     }
     // In an order every program that has these functions agrees on.
@@ -241,7 +243,7 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
         if let &[only] = scc {
             if !deps.get(only).contains(&only) {
                 let mut h = Hasher::new();
-                h.u128(own[only.index()].hash);
+                h.u128(own.get(only).hash);
                 for &g in deps.get(only) {
                     h.u128(*keys.get(g));
                 }
@@ -257,7 +259,7 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
         partial.clear();
         for &i in scc {
             let mut h = Hasher::new();
-            h.u128(own[i.index()].hash);
+            h.u128(own.get(i).hash);
             for &g in deps.get(i).iter().filter(|g| !*cycle.get(**g)) {
                 h.word(*names.get(g));
                 h.u128(*keys.get(g));
