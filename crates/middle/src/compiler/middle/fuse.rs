@@ -90,7 +90,10 @@ pub fn run(program: &mut Program) {
         let Some(mut body) = program.funcs.get_mut(i).take_body() else {
             continue;
         };
+        let f = program.funcs.get(i);
         Fuse {
+            caller: (f.symbol.clone(), f.debug_name.clone()),
+            minted: 0,
             funcs: &mut program.funcs,
         }
         .expr(&mut body);
@@ -157,6 +160,11 @@ impl Combinator {
 
 struct Fuse<'a> {
     funcs: &'a mut Dense<FuncIdx, Func>,
+    /// The symbol and debug name of the function being fused, which each
+    /// instance it mints is named after.
+    caller: (String, String),
+    /// How many instances it has minted so far.
+    minted: usize,
 }
 
 impl Fuse<'_> {
@@ -328,11 +336,17 @@ impl Fuse<'_> {
     /// into `Body::Runtime` and the backend open-codes the loop from the types
     /// of the arguments at the call site, which is why the instance never needs
     /// to have existed before.
+    ///
+    /// It is named after the function the call is in, and numbered within it,
+    /// so it lands in that function's codegen unit and is named the same
+    /// whichever other functions the program fuses. A unit then holds only
+    /// what its own functions say, which is what lets another program's
+    /// build of it stand in for this one's.
     fn mint(&mut self, combinator: Combinator, from: FuncIdx, params: Vec<Ty>, ret: Ty) -> FuncIdx {
-        let f = self.funcs.get(from);
-        let (symbol, debug_name, span) = (f.symbol.clone(), f.debug_name.clone(), f.span);
-        // The id the push below mints.
-        let n = self.funcs.len();
+        let span = self.funcs.get(from).span;
+        let (symbol, debug_name) = &self.caller;
+        let n = self.minted;
+        self.minted = n.saturating_add(1);
         let locals: typed::Locals = params
             .into_iter()
             .enumerate()
@@ -344,7 +358,7 @@ impl Fuse<'_> {
             .collect();
         self.funcs.push(Func {
             symbol: format!("{symbol}$fused{n}"),
-            debug_name,
+            debug_name: debug_name.clone(),
             params: locals.ids().collect(),
             locals,
             kind: FuncKind::Intrinsic(combinator.key().to_string()),

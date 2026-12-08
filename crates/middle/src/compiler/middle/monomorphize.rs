@@ -46,6 +46,7 @@ mod upsert;
 /// the other view; neither set was a function the caller could call, which the
 /// backend compiled to `return 0` — a trait method with no impl returning zero
 /// at whatever type the caller expected.
+#[derive(Clone)]
 pub enum FuncKind {
     /// Requested but never built: a trait method with no impl, or a build that
     /// stopped after a diagnostic. Reaching one at run time is a compiler bug,
@@ -61,6 +62,7 @@ pub enum FuncKind {
 }
 
 /// One concrete function in the output.
+#[derive(Clone)]
 pub struct Func {
     /// A stable, deterministic symbol, derived from the module path and name
     /// rather than from instantiation order.

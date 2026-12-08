@@ -63,12 +63,12 @@ pub mod dce;
 pub mod decision;
 pub mod derives;
 pub mod edge_values;
-pub mod fingerprint;
 pub mod flags;
 pub mod forward;
 pub mod fuse;
 pub mod inline;
 pub mod ir;
+pub mod keys;
 pub mod known_calls;
 pub mod layout;
 pub mod lower;
@@ -83,6 +83,7 @@ pub mod vacate;
 
 use crate::compiler::middle::monomorphize::Program;
 use crate::compiler::semantics::layered::{Dense, DenseId};
+use crate::compiler::semantics::typed;
 
 /// What the shared half of the middle end is allowed to do.
 #[derive(Default)]
@@ -152,10 +153,39 @@ pub fn run(program: &mut Program, opts: &Options) {
 /// Its whole-program half, the fixpoints, runs here. The per-function half
 /// runs in [`Planned::plan`], for the functions the build still has to lower.
 pub fn native(program: &mut Program) -> Planned {
+    derive(program);
+    native_except(program, &rc::Fixed::default())
+}
+
+/// The first of [`native`]'s passes, and the last whose output depends on
+/// more than the function it runs on.
+///
+/// `derives` names what it mints after the first type to reach it, so another
+/// program can name the same function differently. Every pass after it
+/// changes only the function it runs on, and what that function mints into
+/// its own codegen unit, so a function's state here is the whole of what the
+/// rest of [`native`] makes of it ([`keys`]).
+pub fn derive(program: &mut Program) {
     derives::run(program);
     // `derives` is the one pass past monomorphization that mints symbols, so
     // the one-symbol claim is asked again now that every minter has run.
     monomorphize::assert_one_symbol_per_function(program.funcs.as_slice(), "`derives::run`");
+}
+
+/// The rest of [`native`], after [`derive`], for every function but those in
+/// `fixed`.
+///
+/// A function in `fixed` keeps the body it came in with, and `rc` takes its
+/// answers from `fixed` rather than from that body. It is for a function the
+/// build already has the code of: no pass after [`derive`] reads another
+/// function's body, so the others come out as they would have.
+pub fn native_except(program: &mut Program, fixed: &rc::Fixed) -> Planned {
+    // Out of the table while the passes run, so that each pass, which skips a
+    // function with no body, skips these.
+    let mut kept: Vec<(crate::compiler::semantics::types::FuncIdx, typed::Expr)> = fixed
+        .keys()
+        .filter_map(|&i| Some((i, program.funcs.get_mut(i).take_body()?)))
+        .collect();
     // After `derives` so that a generated body's own combinator chains fuse,
     // and before `closures` because fusion composes the *lambdas* and
     // `closures` is what turns a lambda into a lifted function.
@@ -185,7 +215,16 @@ pub fn native(program: &mut Program) -> Planned {
     // classifier of its own would.
     let counted = rc::Syntactic::new(program);
     rc::name_discards(program, &mut counted.clone());
-    let answers = rc::answers(program, &mut counted.clone(), &rc::Options::default());
+    let answers = rc::answers(
+        program,
+        &mut counted.clone(),
+        &rc::Options::default(),
+        fixed,
+    );
+    // Back, because lowering a caller reads how many loop entries it has.
+    for (i, body) in kept.drain(..) {
+        program.funcs.get_mut(i).set_body(body);
+    }
     Planned { answers, counted }
 }
 

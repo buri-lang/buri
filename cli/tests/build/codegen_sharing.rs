@@ -861,3 +861,93 @@ fn programs_that_disagree_on_a_function_called_once_build_alike_alone_and_togeth
         );
     }
 }
+
+/// A library whose functions go through every pass after the middle end's
+/// shared half: a closure, a chain of list combinators that fuse, and a loop.
+const TALLIES: &str = "from \"platform/effect\" import { Allocator };\n\
+     from \"core/list\" import * as list;\n\n\
+     export fn total<C: Allocator>(ctx: C, k: Int, n: Int): Int {\n    \
+     list.range(ctx, 0, n).map(ctx, fn(x) => x * k).filter(ctx, fn(x) => x % 3 != 0).fold(fn(a, y) => a + y, 0)\n}\n\n\
+     export fn summed(n: Int, acc: Int): Int {\n    \
+     if (n == 0) { acc } else { summed(n - 1, acc + n) }\n}\n";
+
+/// A native program over `//lib/tallies` whose `main` prints `body`, an `Int`.
+fn tallies_program(body: &str) -> String {
+    format!(
+        "from \"platform/effect\" import {{ Allocator, Stdout }};\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"core/io\" import * as io;\n\
+         from \"//lib/tallies\" import {{ total, summed }};\n\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n    \
+         let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+         let _ = io.println(ctx, \"${{{body}}}\").ignore();\n    \
+         .Ok(())\n}}\n"
+    )
+}
+
+/// `//cmd/a` and `//cmd/b` over `//lib/tallies`, each calling both of its
+/// functions twice.
+fn tallies_repo(name: &str) -> Scratch {
+    library_repo(
+        name,
+        "tallies",
+        TALLIES,
+        &[
+            (
+                "cmd/a",
+                tallies_program(
+                    "total(ctx, 2, 10) + total(ctx, 1, 4) + summed(5, 0) + summed(2, 0)",
+                ),
+            ),
+            (
+                "cmd/b",
+                tallies_program(
+                    "total(ctx, 4, 7) + total(ctx, 1, 5) + summed(4, 1) + summed(1, 0)",
+                ),
+            ),
+        ],
+    )
+}
+
+/// **Programs built together make each function they share once.** `//cmd/b`
+/// reuses what `//cmd/a` made of `//lib/tallies` and the standard library, and
+/// skips the native middle end for those functions, so the build walks fewer
+/// bodies than the two programs built alone. Each executable prints the right
+/// answer, and is byte for byte the one a build of that program alone makes.
+#[test]
+fn programs_built_together_make_each_function_they_share_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = tallies_repo("codegen-sharing-made-once");
+    let walked = "bodies walked for calls and effects";
+    let reused = "functions reused from another program";
+    let together = counted_build(&scratch, &["//..."]);
+    assert!(
+        together.get(reused).copied().unwrap_or(0) > 0,
+        "{together:?}"
+    );
+    let mut built = Vec::new();
+    for (package, want) in [("cmd/a", "75\n"), ("cmd/b", "67\n")] {
+        assert_eq!(printed(&scratch, package), want, "//{package}");
+        built.push((package, want, executable(&scratch, package)));
+    }
+    let mut alone_walked = 0;
+    for (package, want, built) in built {
+        scratch.run(&["clean"]).ok();
+        let alone = counted_build(&scratch, &[&format!("//{package}")]);
+        assert_eq!(alone.get(reused), Some(&0), "//{package} alone");
+        alone_walked += alone[walked];
+        assert_eq!(printed(&scratch, package), want, "//{package} alone");
+        assert!(
+            executable(&scratch, package) == built,
+            "//{package} differs built alone"
+        );
+    }
+    assert!(
+        together[walked] < alone_walked,
+        "{} bodies walked together, {alone_walked} alone",
+        together[walked]
+    );
+}
