@@ -321,7 +321,34 @@ impl AbortSites {
     pub fn place(&self, span: Span) -> Option<String> {
         let file = self.0.get(&span.file)?;
         let (line, col) = file.line_col(span.start);
-        Some(format!("{}:{line}:{col}", file.name))
+        // By hand rather than `format!`: one exact allocation and no
+        // formatter, since a build places every checked operation it lowers.
+        let width = |n: usize| {
+            n.checked_ilog10()
+                .map_or(1, |w| (w as usize).saturating_add(1))
+        };
+        let push = |out: &mut String, n: usize| {
+            let mut unit = 10usize.pow(width(n).saturating_sub(1) as u32);
+            while unit > 0 {
+                out.push(char::from(
+                    b'0'.wrapping_add((n.checked_div(unit).unwrap_or(0) % 10) as u8),
+                ));
+                unit /= 10;
+            }
+        };
+        let mut place = String::with_capacity(
+            file.name
+                .len()
+                .saturating_add(width(line))
+                .saturating_add(width(col))
+                .saturating_add(2),
+        );
+        place.push_str(&file.name);
+        place.push(':');
+        push(&mut place, line);
+        place.push(':');
+        push(&mut place, col);
+        Some(place)
     }
 }
 
