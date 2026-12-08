@@ -174,3 +174,62 @@ test "a wide negation" {
         170141183460469231731687303715884105727,
     );
 }
+
+fn stepBelow(x: U64, y: U64, b: U64): Int {
+    let a = if (x < y) { x + 1 } else { y };
+    if (a >= b) { 1 } else { 2 }
+}
+
+fn stepBelowToLiteral(x: U64, y: U64): Int {
+    let a = if (x < y) { x + 1 } else { y };
+    if (a >= 10) { 1 } else { 2 }
+}
+
+fn stepBelowByShared(x: U64, y: U64, b: U64): Int {
+    let one: U64 = 1;
+    let a = if (x < y) { x + one } else { one };
+    if (a >= b) { 1 } else { 2 }
+}
+
+fn stepBelowTestedLater(c: Bool, x: U64, y: U64, b: U64): Int {
+    let a = if (x < y) { x + 1 } else { y };
+    let z = a >= b;
+    if (c) { 1 } else { if (z) { 3 } else { 4 } }
+}
+
+fn stepInLoop(b: U64, n: U64, x: U64, acc: Int): Int {
+    if (n == 0) {
+        acc
+    } else {
+        let a = if (x < n) { x + 1 } else { n };
+        let r = if (a >= b) { 1 } else { 2 };
+        stepInLoop(b, n - 1, x, acc * 3 + r)
+    }
+}
+
+fn stepInLoopLater(b: U64, n: U64, x: U64, acc: Int): Int {
+    if (n == 0) {
+        acc
+    } else {
+        let a = if (x >= n) { n } else { x + 1 };
+        let r = if (a >= b) { 1 } else { 2 };
+        stepInLoopLater(b, n - 1, x, acc * 3 + r)
+    }
+}
+
+test "a step below a bound inside a loop" {
+    assert.equal(stepInLoop(3, 4, 1, 0), 2 * 27 + 2 * 9 + 2 * 3 + 2);
+    assert.equal(stepInLoopLater(3, 4, 2, 0), 1 * 27 + 1 * 9 + 2 * 3 + 2);
+}
+
+test "a step below a bound, tested after a join" {
+    assert.equal(stepBelow(1, 2, 2), 1);
+    assert.equal(stepBelow(3, 1, 2), 2);
+    assert.equal(stepBelowToLiteral(9, 12), 1);
+    assert.equal(stepBelowToLiteral(5, 2), 2);
+    assert.equal(stepBelowByShared(1, 5, 2), 1);
+    assert.equal(stepBelowByShared(5, 1, 2), 2);
+    assert.equal(stepBelowTestedLater(false, 1, 5, 2), 3);
+    assert.equal(stepBelowTestedLater(false, 1, 5, 3), 4);
+    assert.equal(stepBelowTestedLater(true, 1, 5, 2), 1);
+}
