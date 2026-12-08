@@ -796,6 +796,49 @@ pub struct SourceFile {
     line_starts: std::sync::OnceLock<Vec<u32>>,
 }
 
+/// Where each line of `text` starts, the first at 0.
+///
+/// Eight bytes at a time: a build that names its aborts' places scans every
+/// file of the program's own source, and lines are short enough that a
+/// `memchr` call per line costs more in setup than in the search. The lines
+/// are counted first, so the table is allocated once and filled in place.
+fn line_starts(text: &[u8]) -> Vec<u32> {
+    // Saturating rather than `as`, so the one file that does not fit in a
+    // `u32` of offsets degrades to a wrong line number instead of wrapping to
+    // offset 0. `SourceMap::load` turns that file away before it gets here;
+    // this is the belt to that brace, for text handed to `add` directly.
+    let after = |i: usize| u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX);
+    // A newline's byte becomes 0, and then exactly the zero bytes get their
+    // high bit set.
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let newlines = |word: &[u8; 8]| {
+        let x = u64::from_le_bytes(*word) ^ 0x0a0a_0a0a_0a0a_0a0a;
+        !((x & LOW).wrapping_add(LOW) | x | LOW)
+    };
+    let (words, rest) = text.as_chunks::<8>();
+    let base = text.len().wrapping_sub(rest.len());
+    let tail = rest.iter().enumerate().filter(|(_, &b)| b == b'\n');
+    let count = words
+        .iter()
+        .map(|w| newlines(w).count_ones() as usize)
+        .sum::<usize>()
+        .saturating_add(tail.clone().count());
+    let mut starts = vec![0u32; count.saturating_add(1)];
+    // Each set bit of a word's mask is a newline, lowest first.
+    let bits = |mask: u64| {
+        std::iter::successors(Some(mask), |m| Some(m & m.wrapping_sub(1)))
+            .take_while(|&m| m != 0)
+            .map(|m| (m.trailing_zeros() / 8) as usize)
+    };
+    let found = (words.iter().enumerate())
+        .flat_map(|(n, w)| bits(newlines(w)).map(move |b| n.wrapping_mul(8).wrapping_add(b)))
+        .chain(tail.map(|(i, _)| base.wrapping_add(i)));
+    for (slot, i) in starts.iter_mut().skip(1).zip(found) {
+        *slot = after(i);
+    }
+    starts
+}
+
 impl SourceFile {
     pub(crate) fn new(name: String, abs_path: PathBuf, text: SourceText) -> SourceFile {
         SourceFile {
@@ -808,20 +851,8 @@ impl SourceFile {
 
     /// Byte offset of the start of each line, the first at 0.
     pub fn line_starts(&self) -> &[u32] {
-        self.line_starts.get_or_init(|| {
-            // A `char` pattern finds each newline with `memchr` rather than a
-            // compare per byte.
-            let mut starts = vec![0u32];
-            starts.extend(self.text.match_indices('\n').map(|(i, _)| {
-                // Saturating rather than `as`, so the one file that does not
-                // fit in a `u32` of offsets degrades to a wrong line number
-                // instead of wrapping to offset 0. `SourceMap::load` turns that
-                // file away before it gets here; this is the belt to that
-                // brace, for text handed to `add` directly.
-                u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX)
-            }));
-            starts
-        })
+        self.line_starts
+            .get_or_init(|| line_starts(self.text.as_bytes()))
     }
 
     /// The largest offset at or below `at` that starts a character.
@@ -1742,6 +1773,25 @@ impl Diagnostics {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_starts_are_every_byte_after_a_newline() {
+        let texts = [
+            "",
+            "\n",
+            "a",
+            "a\nb",
+            "\n\n\n\n\n\n\n\n\n",
+            "fn f(): Int {\n  a + b\n}\n",
+            "\u{e9}\u{0a0a}\n\u{8a0a}x\n0123456\n01234567\n012345678\n",
+        ];
+        for text in texts {
+            let want: Vec<u32> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1))
+                .collect();
+            assert_eq!(line_starts(text.as_bytes()), want, "{text:?}");
+        }
+    }
 
     fn one_file() -> (SourceMap, FileId) {
         let mut map = SourceMap::new();
