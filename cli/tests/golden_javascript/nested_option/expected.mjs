@@ -129,51 +129,51 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  const o_91=$some($some(1n));
+  const o_42=$some($some(1n));
   let $t23;
-  if(o_91===void 0){
+  if(o_42===void 0){
     $t23=0n;
-  }else if(o_91!==void 0&&$val(o_91)===void 0){
+  }else if(o_42!==void 0&&$val(o_42)===void 0){
     $t23=1n;
-  }else if(o_91!==void 0&&($val(o_91)!==void 0&&$val($val(o_91))===void 0)){
+  }else if(o_42!==void 0&&($val(o_42)!==void 0&&$val($val(o_42))===void 0)){
     $t23=2n;
-  }else if(o_91!==void 0&&($val(o_91)!==void 0&&$val($val(o_91))!==void 0)){
+  }else if(o_42!==void 0&&($val(o_42)!==void 0&&$val($val(o_42))!==void 0)){
     $t23=3n;
   }else{
     $abort('no arm matched');
   }
-  const o_92=$some($some(void 0));
+  const o_43=$some($some(void 0));
   let $t25;
-  if(o_92===void 0){
+  if(o_43===void 0){
     $t25=0n;
-  }else if(o_92!==void 0&&$val(o_92)===void 0){
+  }else if(o_43!==void 0&&$val(o_43)===void 0){
     $t25=1n;
-  }else if(o_92!==void 0&&($val(o_92)!==void 0&&$val($val(o_92))===void 0)){
+  }else if(o_43!==void 0&&($val(o_43)!==void 0&&$val($val(o_43))===void 0)){
     $t25=2n;
-  }else if(o_92!==void 0&&($val(o_92)!==void 0&&$val($val(o_92))!==void 0)){
+  }else if(o_43!==void 0&&($val(o_43)!==void 0&&$val($val(o_43))!==void 0)){
     $t25=3n;
   }else{
     $abort('no arm matched');
   }
-  const o_93=$some(void 0);
+  const o_44=$some(void 0);
   let $t27;
-  if(o_93===void 0){
+  if(o_44===void 0){
     $t27=0n;
-  }else if(o_93!==void 0&&$val(o_93)===void 0){
+  }else if(o_44!==void 0&&$val(o_44)===void 0){
     $t27=1n;
-  }else if(o_93!==void 0&&($val(o_93)!==void 0&&$val($val(o_93))===void 0)){
+  }else if(o_44!==void 0&&($val(o_44)!==void 0&&$val($val(o_44))===void 0)){
     $t27=2n;
-  }else if(o_93!==void 0&&($val(o_93)!==void 0&&$val($val(o_93))!==void 0)){
+  }else if(o_44!==void 0&&($val(o_44)!==void 0&&$val($val(o_44))!==void 0)){
     $t27=3n;
   }else{
     $abort('no arm matched');
   }
-  const text_43=String($t23)+' '+String($t25)+' '+String($t27)+' '+String(0n);
-  const self_44=$host_HostStdout_println(ctx_1[1],text_43);
+  const text_47=String($t23)+' '+String($t25)+' '+String($t27)+' '+String(0n);
+  const self_48=$host_HostStdout_println(ctx_1[1],text_47);
   let $t31;
-  if(self_44[0]===0){
+  if(self_48[0]===0){
     $t31=0;
-  }else if(self_44[0]===1){
+  }else if(self_48[0]===1){
     $t31=0;
   }else{
     $abort('no arm matched');
@@ -190,32 +190,32 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  const text_50=$t33+' '+String($list_length($k0));
-  const self_51=$host_HostStdout_println(ctx_1[1],text_50);
+  const text_54=$t33+' '+String($list_length($k0));
+  const self_55=$host_HostStdout_println(ctx_1[1],text_54);
   let $t35;
-  if(self_51[0]===0){
+  if(self_55[0]===0){
     $t35=0;
-  }else if(self_51[0]===1){
+  }else if(self_55[0]===1){
     $t35=0;
   }else{
     $abort('no arm matched');
   }
-  const text_55=$str($eqD0($k1,$k1))+' '+$str($eqD0($k1,$k2))+' '+$str($eqD0($k2,$k2));
-  const self_56=$host_HostStdout_println(ctx_1[1],text_55);
+  const text_59=$str($eqD0($k1,$k1))+' '+$str($eqD0($k1,$k2))+' '+$str($eqD0($k2,$k2));
+  const self_60=$host_HostStdout_println(ctx_1[1],text_59);
   let $t37;
-  if(self_56[0]===0){
+  if(self_60[0]===0){
     $t37=0;
-  }else if(self_56[0]===1){
+  }else if(self_60[0]===1){
     $t37=0;
   }else{
     $abort('no arm matched');
   }
-  const text_60=$show($k1,$D0)+' '+$show($k2,$D0);
-  const self_61=$host_HostStdout_println(ctx_1[1],text_60);
+  const text_64=$show($k1,$D0)+' '+$show($k2,$D0);
+  const self_65=$host_HostStdout_println(ctx_1[1],text_64);
   let $t39;
-  if(self_61[0]===0){
+  if(self_65[0]===0){
     $t39=0;
-  }else if(self_61[0]===1){
+  }else if(self_65[0]===1){
     $t39=0;
   }else{
     $abort('no arm matched');
@@ -238,33 +238,33 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  const text_69=$str($t41)+' '+$str($t43);
-  const self_70=$host_HostStdout_println(ctx_1[1],text_69);
+  const text_73=$str($t41)+' '+$str($t43);
+  const self_74=$host_HostStdout_println(ctx_1[1],text_73);
   let $t45;
-  if(self_70[0]===0){
+  if(self_74[0]===0){
     $t45=0;
-  }else if(self_70[0]===1){
+  }else if(self_74[0]===1){
     $t45=0;
   }else{
     $abort('no arm matched');
   }
-  const sorted_9=$list_sortBy([$k1,$k2,$k3],0,(a_75,b_76)=>$cmp(a_75,b_76));
-  const self_78=$list_getFlat(sorted_9,0n);
+  const sorted_9=$list_sortBy([$k1,$k2,$k3],0,(a_79,b_80)=>$cmp(a_79,b_80));
+  const self_82=$list_getFlat(sorted_9,0n);
   let $t47;
-  if(self_78!==void 0){
-    $t47=self_78;
-  }else if(self_78===void 0){
+  if(self_82!==void 0){
+    $t47=self_82;
+  }else if(self_82===void 0){
     $t47=$k1;
   }else{
     $abort('no arm matched');
   }
   const lowest_10=$t47;
-  const text_82=$show(lowest_10,$D0);
-  const self_83=$host_HostStdout_println(ctx_1[1],text_82);
+  const text_86=$show(lowest_10,$D0);
+  const self_87=$host_HostStdout_println(ctx_1[1],text_86);
   let $t49;
-  if(self_83[0]===0){
+  if(self_87[0]===0){
     $t49=0;
-  }else if(self_83[0]===1){
+  }else if(self_87[0]===1){
     $t49=0;
   }else{
     $abort('no arm matched');
@@ -278,12 +278,12 @@ function __cmd_x_main_buri$main$withHost(host_0){
   let $t55;
   const $t56=$cmp($k1,$k4);
   $t55=$t56===0;
-  const text_87=$str($t51)+' '+$str($t53)+' '+$str($t55);
-  const self_88=$host_HostStdout_println(ctx_1[1],text_87);
+  const text_91=$str($t51)+' '+$str($t53)+' '+$str($t55);
+  const self_92=$host_HostStdout_println(ctx_1[1],text_91);
   let $t57;
-  if(self_88[0]===0){
+  if(self_92[0]===0){
     $t57=0;
-  }else if(self_88[0]===1){
+  }else if(self_92[0]===1){
     $t57=0;
   }else{
     $abort('no arm matched');

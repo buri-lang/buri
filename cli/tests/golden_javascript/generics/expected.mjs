@@ -31,22 +31,22 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_17=String($t3)+' '+$t5;
-  const self_18=$host_HostStdout_println(ctx_1[1],text_17);
+  const text_19=String($t3)+' '+$t5;
+  const self_20=$host_HostStdout_println(ctx_1[1],text_19);
   let $t7;
-  if(self_18[0]===0){
+  if(self_20[0]===0){
     $t7=0;
-  }else if(self_18[0]===1){
+  }else if(self_20[0]===1){
     $t7=0;
   }else{
     $abort('no arm matched');
   }
-  const text_24=String(5n)+' '+'b';
-  const self_25=$host_HostStdout_println(ctx_1[1],text_24);
+  const text_26=String(5n)+' '+'b';
+  const self_27=$host_HostStdout_println(ctx_1[1],text_26);
   let $t9;
-  if(self_25[0]===0){
+  if(self_27[0]===0){
     $t9=0;
-  }else if(self_25[0]===1){
+  }else if(self_27[0]===1){
     $t9=0;
   }else{
     $abort('no arm matched');

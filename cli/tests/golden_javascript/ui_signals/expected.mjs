@@ -1,16 +1,16 @@
-const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=[0,0];
-function __cmd_x_main_buri$main(){
-  const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
+const $k0=[0,0];
+const $k1=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+function __cmd_x_main_buri$main$withHost(host_0){
+  const ctx_1=[host_0[0],host_0[1],host_0[11],host_0[10]];
   const count_2=[$host_HostUi_signal(ctx_1[3],0n)];
   const id_13=$host_HostUi_memo(ctx_1[3],s_3=>$ovI64($effect_Scope_read(s_3,count_2[0])*2n));
   const doubled_4=[2,scope_14=>$effect_Scope_read(scope_14,id_13)];
-  const run_22=s_5=>{
+  const run_24=s_5=>{
     let $t1;
     if(doubled_4[0]===0){
       $t1=doubled_4[1];
     }else if(doubled_4[0]===1){
-      $t1=ui_signal$Signal_get$prr42g(doubled_4[1],s_5);
+      $t1=$effect_Scope_read(s_5,doubled_4[1][0]);
     }else if(doubled_4[0]===2){
       $t1=doubled_4[1](s_5);
     }else{
@@ -18,43 +18,43 @@ function __cmd_x_main_buri$main(){
     }
     return 0;
   };
-  $host_HostUi_watch(ctx_1[3],run_22);
-  const text_26='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
-  const self_27=$host_HostStdout_println(ctx_1[1],text_26);
+  $host_HostUi_watch(ctx_1[3],run_24);
+  const text_28='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
+  const self_29=$host_HostStdout_println(ctx_1[1],text_28);
   let $t3;
-  if(self_27[0]===0){
+  if(self_29[0]===0){
     $t3=0;
-  }else if(self_27[0]===1){
+  }else if(self_29[0]===1){
     $t3=0;
   }else{
     $abort('no arm matched');
   }
   $host_HostUi_write(ctx_1[3],count_2[0],(n_6=>$ovI64(n_6+1n))($host_HostUi_read(ctx_1[3],count_2[0])));
-  const text_36='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
-  const self_37=$host_HostStdout_println(ctx_1[1],text_36);
+  const text_38='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
+  const self_39=$host_HostStdout_println(ctx_1[1],text_38);
   let $t5;
-  if(self_37[0]===0){
+  if(self_39[0]===0){
     $t5=0;
-  }else if(self_37[0]===1){
+  }else if(self_39[0]===1){
     $t5=0;
   }else{
     $abort('no arm matched');
   }
   $host_HostUi_write(ctx_1[3],count_2[0],20n);
-  const text_46='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
-  const self_47=$host_HostStdout_println(ctx_1[1],text_46);
+  const text_48='count '+String($host_HostWatch_read(ctx_1[2],count_2[0]));
+  const self_49=$host_HostStdout_println(ctx_1[1],text_48);
   let $t7;
-  if(self_47[0]===0){
+  if(self_49[0]===0){
     $t7=0;
-  }else if(self_47[0]===1){
+  }else if(self_49[0]===1){
     $t7=0;
   }else{
     $abort('no arm matched');
   }
-  return $k1;
+  return $k0;
 }
-function ui_signal$Signal_get$prr42g(self_0,ctx_1){
-  return $effect_Scope_read(ctx_1,self_0[0]);
+function __cmd_x_main_buri$main(){
+  return __cmd_x_main_buri$main$withHost($k1);
 }
 const $buri$program={main:async ()=>{
   const $r=await __cmd_x_main_buri$main();

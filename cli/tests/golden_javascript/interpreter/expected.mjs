@@ -87,12 +87,12 @@ function __cmd_x_main_buri$main(){
   }else{
     $abort('no arm matched');
   }
-  const text_9=$t1;
-  const self_10=$host_HostStdout_println($k0[1],text_9);
+  const text_15=$t1;
+  const self_16=$host_HostStdout_println($k0[1],text_15);
   let $t9;
-  if(self_10[0]===0){
+  if(self_16[0]===0){
     $t9=0;
-  }else if(self_10[0]===1){
+  }else if(self_16[0]===1){
     $t9=0;
   }else{
     $abort('no arm matched');

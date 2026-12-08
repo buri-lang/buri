@@ -750,3 +750,114 @@ fn a_caller_drops_what_it_handed_right_after_its_callee_starts_looping_on_it() {
     );
     assert_eq!(code, Some(0), "{err}");
 }
+
+/// `heavy` is called once, from `wrap`, a one-line wrapper that `one` calls
+/// and `two` names as a value. A program that calls `heavy` itself makes it
+/// shared.
+const WRAPPED: &str = "export fn heavy(x: Int): Int {\n    let a = x * 3 + 1;\n    \
+     let b = a * a - x;\n    (a + b) % 1009\n}\n\n\
+     export fn wrap(x: Int): Int {\n    heavy(x)\n}\n\n\
+     fn apply(f: fn(Int) => Int, x: Int): Int {\n    f(x)\n}\n\n\
+     export fn one(x: Int): Int {\n    wrap(x) + x * 7 - 1\n}\n\n\
+     export fn two(x: Int): Int {\n    apply(wrap, x) * 2 + 1\n}\n";
+
+/// A native program over `//lib/wrapped` that prints `body`, an `Int`.
+fn wrapped_program(body: &str) -> String {
+    format!(
+        "from \"platform/effect\" import {{ Allocator, Stdout }};\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"core/io\" import * as io;\n\
+         from \"//lib/wrapped\" import {{ heavy, wrap, one, two }};\n\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n    \
+         let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+         let _ = io.println(ctx, \"${{{body}}}\").ignore();\n    \
+         .Ok(())\n}}\n"
+    )
+}
+
+/// **A function called once is inlined at that call alone, however often a
+/// program copies the call.** `heavy` is called once in both programs, so
+/// `wrap` takes its body, even where `//cmd/b`'s `main` copies `wrap`'s call
+/// to `heavy` by inlining it. Both build
+/// `//lib/wrapped` alike, so `//cmd/b` compiles its own `main` and restores
+/// the rest, and both print the right answer.
+#[test]
+fn a_function_called_once_is_inlined_alike_however_often_its_caller_is_copied() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = library_repo(
+        "codegen-sharing-single-use",
+        "wrapped",
+        WRAPPED,
+        &[
+            (
+                "cmd/a",
+                wrapped_program("one(5) + one(2) + two(3) + two(1)"),
+            ),
+            (
+                "cmd/b",
+                wrapped_program("one(5) + one(2) + two(3) + two(1) + wrap(4)"),
+            ),
+        ],
+    );
+    let (a_compiled, a_restored) = build(&scratch, "//cmd/a", false);
+    assert!(a_compiled > 1, "//cmd/a compiled {a_compiled} objects");
+    assert_eq!(a_restored, 0);
+    let (b_compiled, b_restored) = build(&scratch, "//cmd/b", false);
+    assert_eq!(
+        (b_compiled, b_restored),
+        (1, a_compiled - 1),
+        "//cmd/b compiled its own main and restored the rest"
+    );
+    assert_eq!(printed(&scratch, "cmd/a"), "622\n");
+    assert_eq!(printed(&scratch, "cmd/b"), "800\n");
+}
+
+/// **Programs that disagree on whether a function is called once each build
+/// the same executable alone and together.** `//cmd/c` calls `heavy` itself,
+/// so only `//cmd/a` and `//cmd/b` inline it into `wrap`. Every program prints
+/// the right answer, built together or alone, and its executable is byte for
+/// byte the same both ways.
+#[test]
+fn programs_that_disagree_on_a_function_called_once_build_alike_alone_and_together() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = library_repo(
+        "codegen-sharing-single-use-mixed",
+        "wrapped",
+        WRAPPED,
+        &[
+            (
+                "cmd/a",
+                wrapped_program("one(5) + one(2) + two(3) + two(1)"),
+            ),
+            (
+                "cmd/b",
+                wrapped_program("one(5) + one(2) + two(3) + two(1) + wrap(4)"),
+            ),
+            (
+                "cmd/c",
+                wrapped_program("heavy(9) + one(5) + one(2) + two(3) + two(1)"),
+            ),
+        ],
+    );
+    counted_build(&scratch, &["//..."]);
+    let mut built = Vec::new();
+    for (package, want) in [("cmd/a", "622\n"), ("cmd/b", "800\n"), ("cmd/c", "1425\n")] {
+        assert_eq!(printed(&scratch, package), want, "//{package}");
+        built.push((package, want, executable(&scratch, package)));
+    }
+    for (package, want, built) in built {
+        scratch.run(&["clean"]).ok();
+        counted_build(&scratch, &[&format!("//{package}")]);
+        assert_eq!(printed(&scratch, package), want, "//{package} alone");
+        assert!(
+            executable(&scratch, package) == built,
+            "//{package} differs built alone"
+        );
+    }
+}
