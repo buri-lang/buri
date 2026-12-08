@@ -12,16 +12,18 @@ Step 1 of `.notes/design/lower-once.md` is done: `middle::inline` counts single-
 
 ## Measured
 
-Arm64 goals count (VM), base 05da8a444 against the step 1 commit:
+Arm64 goals count (VM), main 4cf197896 against step 1 on top of the two JS cleanup commits (47dce2731, c096979ec):
 
 | Row | Before | After |
 | --- | --- | --- |
-| full dev codegen, instructions per line | 39,525.6 | 34,678.6 (−12.3%) |
-| monorepo dev codegen | 16,531.7 | 16,474.7 (−0.3%) |
-| monorepo test-build dev codegen | 17,951.0 | 17,809.6 (−0.8%) |
-| run-dev/kvstore | 774,965,305 | 781,367,779 (+0.8%, within its gate) |
+| full dev codegen, instructions per line | 40,231.8 | 34,381.6 (−14.5%) |
+| monorepo dev codegen | 16,791.7 | 15,889.7 (−5.4%) |
+| monorepo test-build dev codegen | 17,998.9 | 17,856.7 |
+| run-dev/kvstore | 775,965,124 | 782,324,172 (+0.8%, within its gate) |
+| build/mixed-10k, arm64 cachegrind | 239.5M | 235.2M (−1.8%) |
 
-The `--kernels` release and dev counts moved by less than 0.3%, which is noise.
+The x86_64 `build/mixed-10k` row (291,193,236) was left alone when the cleanup landed, at 270.6M in CI, so step 1
+had room under it. Lower the goals and instruction rows to CI's figures once step 1 is on main.
 
 Variants tried:
 
@@ -41,16 +43,19 @@ Variants tried:
   callee's size as built (from its symbol) and its finished size (from its key).
 - The JS goldens changed once with this step: 18 files under `cli/tests/golden_javascript/`.
 
-## Blocked: x86_64 build/mixed-10k
+## JS cleanup
 
-Landing PR #448 (e620654a3) failed CI's x86_64 instruction counts: `build/mixed-10k` +12.5% over its baseline
-(291,193,236 to 327,476,862). The rest of that job was within its gates. Arm64, counted in the `buri-goals` VM with
-`valgrind --tool=cachegrind` on a `buri build //...` of the gate's mixed-10k copy (node output): 242.2M on main
-(4cf197896), 276.9M on e620654a3 (+14.4%).
+Step 1's bigger bodies made `javascript.rs`'s local cleanup the cost on mixed-10k: up to 4 rounds over each body
+(2.8 on average, by size), each a fold, a facts walk and a substitution. The two cleanup commits keep the emitted
+JavaScript byte for byte and:
 
-- The node output got smaller (bench.mjs 167,365 to 165,979 bytes), but the JS backend's local cleanup in
-  `javascript.rs` (Fold, Subst, ReadThrough, LocalFacts, DropBindings, Cleanup, concise) costs about 25M more on the
-  bigger bodies that callees-first inlining leaves.
-- Not the trivial-as-built rule: without it, mixed-10k is still 276.9M, and run-dev/kvstore is +2.7%.
-- Options: make the JS cleanup cost linear in body size, or limit how deep callees-first pasting goes. Either way it's
-  a trade-off against full dev codegen −12.3%.
+- read the shared constants through inside the fold, and drop dead bindings inside the substitution;
+- fold a function's body in its first cleanup round only, not also at the top level;
+- refold only the statements the last substitution rewrote, and substitute only the statements that mention a
+  binding that goes (`NameFacts::first_top`/`last_top`).
+
+That only holds while `Fold` is idempotent: folding its own output again must change nothing. If a new fold rule
+breaks that, the skipped statements miss it.
+
+Guards: `javascript_cleanup_is_linear_in_a_functions_length` (`cli/tests/build/profile.rs`, the
+`javascript cleanup nodes` count) and the `repositories/javascript/long_body` case.
