@@ -421,6 +421,7 @@ fn monomorphized_entry(
     target: TargetId,
     output: &Output,
     handed: bool,
+    sited: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<(crate::compiler::driver::Analysis, monomorphize::Program), Diagnostics> {
     let analysis = crate::compiler::driver::analyze(
@@ -436,6 +437,7 @@ fn monomorphized_entry(
         target,
         output,
         handed,
+        sited,
         diagnostics,
     )?;
     Ok((analysis, program))
@@ -448,13 +450,15 @@ pub type Checked<'a> = (
 );
 
 /// [`monomorphized_entry`] over the entry's program, loaded and checked
-/// already.
+/// already. `sited` is whether its aborts name their places, which only the
+/// JavaScript and LLVM backends print.
 fn monomorphized(
     session: &Session,
     (analysis, share): Checked<'_>,
     target: TargetId,
     output: &Output,
     handed: bool,
+    sited: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<monomorphize::Program, Diagnostics> {
     let name = output.entry_name();
@@ -512,7 +516,9 @@ fn monomorphized(
     if diagnostics.has_errors() {
         return Err(std::mem::take(diagnostics));
     }
-    program.sites = abort_sites(analysis, &session.map);
+    if sited {
+        program.sites = abort_sites(analysis, &session.map);
+    }
     Ok(program)
 }
 
@@ -582,6 +588,7 @@ fn compile_analyzed(
         target,
         output,
         handed,
+        true,
         diagnostics,
     )?;
     let unkeyed = share_reads(session, target, (analysis, share));
@@ -3221,7 +3228,9 @@ pub fn compile_objects(
     flags: &Flags,
     diagnostics: &mut Diagnostics,
 ) -> Result<Objects, Diagnostics> {
-    let (analysis, mut program) = monomorphized_entry(session, target, output, false, diagnostics)?;
+    let sited = profile_of(flags) == Profile::Release;
+    let (analysis, mut program) =
+        monomorphized_entry(session, target, output, false, sited, diagnostics)?;
     objects_of(
         session,
         target,
@@ -3679,6 +3688,7 @@ fn finish_native(
         target,
         output,
         false,
+        profile_of(flags) == Profile::Release,
         &mut diagnostics,
     )?;
     let reads = encode_reads(session, &share_reads(session, target, (analysis, share)));

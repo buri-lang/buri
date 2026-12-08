@@ -362,8 +362,9 @@ pub struct Program {
     /// program that is not a user interface.
     pub stylesheet: String,
     /// The files of the program's own source, for naming where an abort was
-    /// raised ([`AbortSites::place`]). Empty until the build fills it, and
-    /// then an abort raised in the standard library still names nothing.
+    /// raised ([`AbortSites::place`]). Empty until the build fills it, which
+    /// it does only for the backends that print a place, and then an abort
+    /// raised in the standard library still names nothing.
     pub sites: AbortSites,
     /// Whether any style in this program can reach the **inline tier** — one
     /// property lowered to a `style=` declaration at run time, rather than to
