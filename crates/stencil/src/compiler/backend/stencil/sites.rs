@@ -42,8 +42,10 @@ pub(super) fn section(
     relocs: &mut Vec<object::Reloc>,
 ) -> object::Section {
     let mut data: Vec<u8> = Vec::new();
-    for (k, run) in placed.chunk_by(|a, b| a.func == b.func).enumerate() {
-        let Some(first) = run.first() else { continue };
+    let mut rest = placed;
+    while let Some(first) = rest.first() {
+        let (run, tail) = rest.split_at(rest.iter().take_while(|p| p.func == first.func).count());
+        rest = tail;
         let start = data.len();
         let code = program.funcs.get(first.func).code();
         let place = |p: &jit::Placed| code.and_then(|c| c.site_place(p.site)).unwrap_or("");
@@ -76,20 +78,12 @@ pub(super) fn section(
             addend: 0,
         });
         // A symbol starts a block Mach-O's dead-stripping can drop alone.
-        if !target.is_elf() {
-            let sym = want(&format!("buri$sites${k}"));
-            defs.insert(
-                sym,
-                (
-                    object::Definition {
-                        section: at,
-                        offset,
-                    },
-                    false,
-                    false,
-                ),
-            );
-        }
+        let sym = want(&format!("buri$sites${start}"));
+        let def = object::Definition {
+            section: at,
+            offset,
+        };
+        defs.insert(sym, (def, false, false));
     }
     let (name, segment) = if target.is_elf() {
         ("buri_sites", "")
