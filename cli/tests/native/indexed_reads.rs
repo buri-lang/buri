@@ -46,14 +46,14 @@ fn dot_answer(k: u64) -> String {
 }
 
 /// The two counts of rounds [`DOT_BOUND`] is measured between.
-const DOT_ROUNDS: (u64, u64) = (100, 400);
+const DOT_ROUNDS: (u64, u64) = (100, 1600);
 
 /// What one element of [`DOT`] costs on the release backend, two reads and a
-/// multiply-add, in instructions. It measured 12.0 when each `get`'s answer
-/// was merged as one `{ i8, i64 }` phi, whose tag `default<O2>` kept and
-/// tested with a `select`, and 8.9 with a phi for each field. The bound sits
-/// between the two.
-const DOT_BOUND: f64 = 10.5;
+/// multiply-add with their overflow checks, in instructions. It measured 19.0
+/// when each `get`'s answer was merged as one `{ i8, i64 }` phi, whose tag
+/// `default<O2>` kept and tested with a `select`, and 16.0 with a phi for each
+/// field. The bound sits between the two.
+const DOT_BOUND: f64 = 17.5;
 
 /// **A read with a default costs a bounds test and a load, not a tag.** The
 /// `Option` a `get` answers is merged out of its two arms field by field, so
