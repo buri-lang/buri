@@ -4355,18 +4355,15 @@ pub fn strip(src: &str) -> String {
 /// closing quote, or at the end of the source when nothing closes it. A
 /// backslash escapes the byte after it, which is all a quote needs.
 fn string_end(b: &[u8], start: usize, quote: u8) -> usize {
-    let mut i = start + 1;
-    while let Some(&c) = b.get(i) {
-        if c == b'\\' {
-            i += 2;
-            continue;
-        }
-        i += 1;
-        if c == quote {
-            break;
-        }
-    }
-    i.min(b.len())
+    let mut escaped = false;
+    b.iter()
+        .skip(start + 1)
+        .position(|&c| {
+            let closes = !escaped && c == quote;
+            escaped = !escaped && c == b'\\';
+            closes
+        })
+        .map_or(b.len(), |k| start + 2 + k)
 }
 
 /// Copies the character at `i` to `out` and answers its width in bytes.
