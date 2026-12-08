@@ -693,6 +693,41 @@ fn javascript_emission_is_linear_in_a_matchs_arms() {
     );
 }
 
+/// **The JavaScript minifier's local cleanup is linear in a function's
+/// length.** Cleanup runs over a function's whole body round after round,
+/// until nothing changes, so the work per node must not grow with the body.
+#[test]
+fn javascript_cleanup_is_linear_in_a_functions_length() {
+    grows_linearly(
+        "cleaning up a long function's JavaScript",
+        |n| {
+            let (items, body) = long_body(n);
+            counted_work("node", &items, &body, "javascript cleanup nodes")
+        },
+        200,
+    );
+}
+
+/// A function of `n` bindings, each read twice by the next. It calls itself,
+/// so it is never inlined into `main`.
+fn long_body(n: usize) -> (String, String) {
+    let lets: String = (1..n)
+        .map(|i| {
+            format!(
+                "    let v{i} = (v{p} + v{p} / 2) % 1000 + {i};\n",
+                p = i - 1
+            )
+        })
+        .collect();
+    let items = format!(
+        "fn walk(n: Int): Int {{\n    let v0 = n * 3;\n{lets}    \
+         if (n > 1000) {{ walk(n - 1) }} else {{ v{} }}\n}}\n",
+        n - 1
+    );
+    let body = String::from("    let _ = io.println(ctx, \"${walk(7)}\").ignore();\n");
+    (items, body)
+}
+
 /// **Checking a match is linear in its arms.** Each arm of a match over a
 /// pair is asked whether the arms before it already cover it.
 #[test]

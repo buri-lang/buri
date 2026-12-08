@@ -1,0 +1,15 @@
+doc: "a function of three hundred bindings answers the same in debug and release"
+
+run {
+  args: ["run", "//cmd/long_body"]
+  exit: 0
+  stream: OUT
+  golden: "run.txt"
+}
+
+run {
+  args: ["run", "--release", "//cmd/long_body"]
+  exit: 0
+  stream: OUT
+  golden: "run.txt"
+}

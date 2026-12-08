@@ -837,7 +837,7 @@ impl Expr {
 
     /// A call, or its one argument when the call is a range check that
     /// argument is a literal inside of.
-    fn checked(callee: Box<Expr>, args: Vec<Expr>) -> Expr {
+    fn checked(callee: Box<Expr>, mut args: Vec<Expr>) -> Expr {
         let fits = match (&*callee, args.as_slice()) {
             (Expr::Ident(name), [arg]) if name.starts_with("$ov") => {
                 let range = RANGE_CHECKS
@@ -857,36 +857,33 @@ impl Expr {
             }
             _ => false,
         };
-        match <[Expr; 1]>::try_from(args) {
-            Ok([v]) if fits => v,
-            Ok(one) => Expr::Call {
-                callee,
-                args: Vec::from(one),
-            },
-            Err(args) => Expr::Call { callee, args },
+        // `fits` matched exactly one argument. Taken out of the `Vec` only
+        // then: turning one into an array and back allocated a new `Vec` for
+        // every one-argument call, every pass.
+        if fits {
+            if let Some(v) = args.pop() {
+                return v;
+            }
         }
+        Expr::Call { callee, args }
     }
 }
 
 /// An arrow whose body is a single `return e` is just `=> e`.
 fn concise(e: Expr) -> Expr {
     match e {
+        // Matched in place, so a body that stays a block keeps its `Vec`.
         Expr::ArrowBlock {
             params,
-            body,
+            mut body,
             is_async,
-        } => match <[Stmt; 1]>::try_from(body) {
-            Ok([Stmt::Return(Some(x))]) => Expr::Arrow {
+        } => match body.as_mut_slice() {
+            [Stmt::Return(Some(x))] => Expr::Arrow {
                 params,
-                body: Box::new(x),
+                body: Box::new(std::mem::replace(x, Expr::Null)),
                 is_async,
             },
-            Ok(one) => Expr::ArrowBlock {
-                params,
-                body: Vec::from(one),
-                is_async,
-            },
-            Err(body) => Expr::ArrowBlock {
+            _ => Expr::ArrowBlock {
                 params,
                 body,
                 is_async,
@@ -1676,15 +1673,16 @@ pub fn minify(stmts: Vec<Stmt>, roots: &[String], mangle: bool) -> Vec<Stmt> {
         // order.
         //
         // The top level is declarations and expressions, never a branch, so
-        // folding leaves nothing there to flatten.
-        stmts = each_statement(stmts, |s| match Fold.stmt(s) {
+        // folding leaves nothing there to flatten. A function's body is
+        // folded by its first round of cleanup, not here as well.
+        stmts = each_statement(stmts, |s| match s {
             Stmt::Func {
                 name,
                 params,
                 body,
                 is_async,
             } => clean_function(name, params, body, is_async, &table),
-            other => other,
+            other => Fold(&HashMap::default()).stmt(other),
         });
         // Last, so that two instances which only became the same through
         // folding and inlining are still seen as the same.
@@ -1803,9 +1801,13 @@ fn always_exits(body: &[Stmt]) -> bool {
     }
 }
 
-struct Fold;
+/// Constant folding, which also reads known slots of the shared constants in
+/// `.0` through (see [`constant_table`]). Reading through as part of the fold
+/// rather than as a pass before it saves rebuilding every body once more per
+/// round of [`clean_function`].
+struct Fold<'a>(&'a HashMap<String, Vec<Expr>>);
 
-impl Fold {
+impl Fold<'_> {
     /// Appends one folded statement to a block. Answers `true` when nothing
     /// after it can run, so the caller stops.
     fn push(out: &mut Vec<Stmt>, s: Stmt) -> bool {
@@ -1823,10 +1825,14 @@ impl Fold {
     }
 }
 
-impl Rewrite for Fold {
+impl Rewrite for Fold<'_> {
     fn stmt(&mut self, s: Stmt) -> Stmt {
         match s.map_children(self) {
-            Stmt::If { cond, then, else_ } => {
+            Stmt::If {
+                cond,
+                mut then,
+                mut else_,
+            } => {
                 // A branch whose condition is a known constant is not emitted.
                 match &cond {
                     Expr::Bool(true) => return Stmt::Block(then),
@@ -1839,28 +1845,23 @@ impl Rewrite for Fold {
                 // inside out: the innermost `if`/`else` becomes a ternary, which
                 // makes its parent's branch a single `return`, and so on.
                 // Moved rather than cloned: `else_` holds the rest of the chain.
-                let back = |b: Result<[Stmt; 1], Vec<Stmt>>| b.map_or_else(|v| v, Vec::from);
-                match (<[Stmt; 1]>::try_from(then), <[Stmt; 1]>::try_from(else_)) {
-                    (Ok([Stmt::Return(Some(a))]), Ok([Stmt::Return(Some(b))])) => {
-                        Stmt::Return(Some(Expr::cond(cond, a, b)))
+                // Matched in place, so branches that stay keep their `Vec`s.
+                let take = |e: &mut Expr| std::mem::replace(e, Expr::Null);
+                match (then.as_mut_slice(), else_.as_mut_slice()) {
+                    ([Stmt::Return(Some(a))], [Stmt::Return(Some(b))]) => {
+                        Stmt::Return(Some(Expr::cond(cond, take(a), take(b))))
                     }
                     (
-                        Ok([Stmt::Expr(Expr::Assign { target, value: a })]),
-                        Ok(
-                            [Stmt::Expr(Expr::Assign {
-                                target: tb,
-                                value: b,
-                            })],
-                        ),
-                    ) if target.same_as(&tb) => Stmt::Expr(Expr::Assign {
-                        target,
-                        value: Box::new(Expr::cond(cond, *a, *b)),
+                        [Stmt::Expr(Expr::Assign { target, value: a })],
+                        [Stmt::Expr(Expr::Assign {
+                            target: tb,
+                            value: b,
+                        })],
+                    ) if target.same_as(tb) => Stmt::Expr(Expr::Assign {
+                        target: Box::new(take(target)),
+                        value: Box::new(Expr::cond(cond, take(a), take(b))),
                     }),
-                    (then, else_) => Stmt::If {
-                        cond,
-                        then: back(then),
-                        else_: back(else_),
-                    },
+                    _ => Stmt::If { cond, then, else_ },
                 }
             }
             Stmt::While { cond, body } => {
@@ -1894,7 +1895,7 @@ impl Rewrite for Fold {
     }
 
     fn block(&mut self, body: Vec<Stmt>) -> Vec<Stmt> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(body.len());
         for s in body {
             let s = self.stmt(s);
             if Fold::push(&mut out, s) {
@@ -1905,6 +1906,9 @@ impl Rewrite for Fold {
     }
 
     fn expr(&mut self, e: Expr) -> Expr {
+        if let Some(item) = read_through(self.0, &e) {
+            return item;
+        }
         // The simplifications themselves live in the smart constructors, so
         // that the backend gets them at construction and this pass gets them
         // again once its operands have folded.
@@ -1947,10 +1951,6 @@ impl Rewrite for Fold {
     }
 }
 
-fn fold_block(body: Vec<Stmt>) -> Vec<Stmt> {
-    Fold.block(body)
-}
-
 fn is_declaration(s: &Stmt) -> bool {
     matches!(
         s,
@@ -1984,25 +1984,20 @@ fn constant_table(stmts: &[Stmt]) -> HashMap<String, Vec<Expr>> {
     table
 }
 
-struct ReadThrough<'a>(&'a HashMap<String, Vec<Expr>>);
-
-/// Runs over function bodies only, so it never meets the declarations.
-impl Rewrite for ReadThrough<'_> {
-    fn expr(&mut self, e: Expr) -> Expr {
-        // `$k0[2]`, where slot 2 holds something free to copy.
-        if let Expr::Index { obj, index } = &e {
-            if let (Expr::Ident(name), Expr::Num(F64(i))) = (&**obj, &**index) {
-                if let Some(items) = self.0.get(name) {
-                    // Only a literal: copying a nested aggregate out of a shared
-                    // one would undo the sharing.
-                    if let Some(item) = items.get(*i as usize).filter(|x| x.is_pure_literal()) {
-                        return item.clone();
-                    }
-                }
-            }
-        }
-        simplified(e.map_children(self))
-    }
+/// What `e` reads, when it is `$k0[2]` and slot 2 of `$k0` holds something
+/// free to copy. [`Fold`] asks this of every node before its children, and
+/// runs over function bodies only, so it never meets the declarations.
+fn read_through(table: &HashMap<String, Vec<Expr>>, e: &Expr) -> Option<Expr> {
+    let Expr::Index { obj, index } = e else {
+        return None;
+    };
+    let (Expr::Ident(name), Expr::Num(F64(i))) = (&**obj, &**index) else {
+        return None;
+    };
+    // Only a literal: copying a nested aggregate out of a shared one would
+    // undo the sharing.
+    let item = table.get(name)?.get(*i as usize)?;
+    item.is_pure_literal().then(|| item.clone())
 }
 
 // -- switch generation -------------------------------------------------------
@@ -2474,8 +2469,7 @@ impl LocalFacts {
 
     /// Whether a call, an `await` or a write into an object runs between
     /// where `name` is bound and where it is last read.
-    fn barrier_before_read(&self, name: &str) -> bool {
-        let n = self.get(name);
+    fn barrier_before_read(&self, n: NameFacts) -> bool {
         let next = self.barriers.partition_point(|&b| b <= n.bound_at);
         self.barriers.get(next).is_some_and(|&b| b < n.read_at)
     }
@@ -2608,6 +2602,10 @@ impl<'a> Visit<'a> for LocalFacts {
 /// copied.
 enum Subst<'a> {
     Copying(&'a HashMap<String, Expr>),
+    /// Copying, and removing the declarations of the names in the set as it
+    /// goes, which is a [`DropBindings`] in the same rebuild of the body. A
+    /// value that still has work to do stays as a bare expression statement.
+    CopyingAndDropping(&'a HashMap<String, Expr>, &'a HashSet<String>),
     Moving {
         values: &'a mut HashMap<String, Expr>,
         movable: &'a HashSet<String>,
@@ -2617,7 +2615,7 @@ enum Subst<'a> {
 impl Subst<'_> {
     fn value(&mut self, name: &str) -> Option<Expr> {
         match self {
-            Subst::Copying(map) => map.get(name).cloned(),
+            Subst::Copying(map) | Subst::CopyingAndDropping(map, _) => map.get(name).cloned(),
             Subst::Moving { values, movable } => {
                 if movable.contains(name) {
                     values.remove(name)
@@ -2629,11 +2627,26 @@ impl Subst<'_> {
     }
 }
 
-fn subst_stmt(s: Stmt, map: &HashMap<String, Expr>) -> Stmt {
-    Subst::Copying(map).stmt(s)
-}
-
 impl Rewrite for Subst<'_> {
+    fn block(&mut self, body: Vec<Stmt>) -> Vec<Stmt> {
+        let Subst::CopyingAndDropping(_, drop) = *self else {
+            return body.into_iter().map(|s| self.stmt(s)).collect();
+        };
+        let mut out = Vec::with_capacity(body.len());
+        for s in body {
+            out.push(match s {
+                Stmt::Var { name, init, .. } if drop.contains(&name) => {
+                    match init.map(|e| self.expr(e)) {
+                        Some(e) if !e.is_pure() => Stmt::Expr(e),
+                        _ => continue,
+                    }
+                }
+                other => self.stmt(other),
+            });
+        }
+        out
+    }
+
     fn expr(&mut self, e: Expr) -> Expr {
         match e {
             Expr::Ident(name) => match self.value(&name) {
@@ -2663,7 +2676,7 @@ struct DropBindings<'a>(&'a HashSet<String>);
 
 impl Rewrite for DropBindings<'_> {
     fn block(&mut self, body: Vec<Stmt>) -> Vec<Stmt> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(body.len());
         for s in body {
             out.push(match s {
                 Stmt::Var { name, init, .. } if self.0.contains(&name) => match init {
@@ -2732,24 +2745,27 @@ impl<'a> Visit<'a> for Cleanup<'_> {
     fn stmt(&mut self, s: &'a Stmt) {
         if let Stmt::Var { name, init, .. } = s {
             let facts = self.facts;
+            let n = facts.get(name);
             // A name declared twice, or ever assigned, is not one binding
             // and nothing here applies to it.
-            if facts.declared(name) != 1 || facts.is_assigned(name) {
+            if n.declared != 1 || n.assigns > 0 {
                 return;
             }
-            let uses = facts.uses(name);
             // A value moved to its use is computed there, so a read out of an
             // object — its own, or one a value already moved into it holds —
-            // must not have a barrier to cross on the way.
-            let storage = init
-                .as_ref()
-                .is_some_and(|e| reads_storage(e, self.constants) || reads_any(e, &self.storage));
-            match init {
-                _ if storage && facts.barrier_before_read(name) => {}
+            // must not have a barrier to cross on the way. Asked only where
+            // the answer decides something, since it walks the value.
+            let storage = |c: &Self| {
+                init.as_ref()
+                    .is_some_and(|e| reads_storage(e, c.constants) || reads_any(e, &c.storage))
+            };
+            let moved = match init {
+                _ if facts.barrier_before_read(n) && storage(self) => false,
                 // Never read: the binding goes, and the value with it when
                 // it has nothing to do.
-                _ if uses == 0 => {
+                _ if n.uses == 0 => {
                     self.dead.insert(name.clone());
+                    false
                 }
                 // An alias to a name that is never reassigned denotes the
                 // same value everywhere the alias does, however often it
@@ -2760,6 +2776,7 @@ impl<'a> Visit<'a> for Cleanup<'_> {
                 {
                     self.map.insert(name.clone(), Expr::Ident(src.clone()));
                     self.dead.insert(name.clone());
+                    true
                 }
                 // Read exactly once, so moving the value to its use
                 // duplicates nothing. Three conditions make the move
@@ -2773,19 +2790,20 @@ impl<'a> Visit<'a> for Cleanup<'_> {
                 //  * the use is no deeper than the binding, so the work
                 //    does not move inside a loop or a closure.
                 Some(e)
-                    if uses == 1
+                    if n.uses == 1
                         && e.is_pure()
-                        && facts.read_where_bound(name)
+                        && n.use_depth <= n.decl_depth
                         && !depends_on_assigned(e, facts) =>
                 {
                     self.map.insert(name.clone(), e.clone());
                     self.dead.insert(name.clone());
+                    true
                 }
-                _ => {}
-            }
+                _ => false,
+            };
             // Only a value that moves carries its reads to where it is read;
             // one that stays was read where it is bound.
-            if storage && self.map.contains_key(name) {
+            if moved && storage(self) {
                 self.storage.insert(name.clone());
             }
         }
@@ -2799,16 +2817,37 @@ impl<'a> Visit<'a> for Cleanup<'_> {
 /// `const t = n - 1; n = t;` must not become `n = n - 1` if any read of `t`
 /// sits after the assignment.
 fn depends_on_assigned(e: &Expr, facts: &LocalFacts) -> bool {
-    let mut names = HashSet::default();
-    reads_of(e, &mut names);
-    names.iter().any(|n| facts.is_assigned(n))
+    reads_one_of(e, |n| facts.is_assigned(n))
 }
 
 /// Whether this expression reads any of `names`.
 fn reads_any(e: &Expr, names: &HashSet<String>) -> bool {
-    let mut read = HashSet::default();
-    reads_of(e, &mut read);
-    read.iter().any(|n| names.contains(*n))
+    !names.is_empty() && reads_one_of(e, |n| names.contains(n))
+}
+
+/// Whether any name [`reads_of`] would collect from `e` answers `true`. Stops
+/// at the first, and collects nothing.
+fn reads_one_of(e: &Expr, wanted: impl Fn(&str) -> bool) -> bool {
+    let mut found = ReadsOneOf(wanted, false);
+    found.expr(e);
+    found.1
+}
+
+struct ReadsOneOf<F>(F, bool);
+
+impl<'a, F: Fn(&str) -> bool> Visit<'a> for ReadsOneOf<F> {
+    fn expr(&mut self, e: &'a Expr) {
+        if self.1 {
+            return;
+        }
+        match e {
+            Expr::Ident(name) => self.1 = (self.0)(name),
+            Expr::Assign { target, value } if matches!(&**target, Expr::Ident(_)) => {
+                self.expr(value);
+            }
+            _ => e.visit_children(self),
+        }
+    }
 }
 
 /// Substitutes the map into its own values, so one pass over the body
@@ -3189,8 +3228,7 @@ fn clean_body(body: &mut Vec<Stmt>, constants: &HashMap<String, Vec<Expr>>) -> b
     // read once, which never does and stays: the map can't empty here.
 
     let taken = std::mem::take(body);
-    let next: Vec<Stmt> = taken.into_iter().map(|s| subst_stmt(s, &map)).collect();
-    *body = drop_bindings(next, &dead);
+    *body = Subst::CopyingAndDropping(&map, &dead).block(taken);
     true
 }
 
@@ -3310,7 +3348,7 @@ fn read_through_locals(
             // reads may be reassigned: a tail-call loop rebinds its
             // parameters before the call that loops reads the slot. Nor may
             // a read out of an object have a barrier to cross on the way.
-            let pinned = facts.barrier_before_read(name);
+            let pinned = facts.barrier_before_read(facts.get(name));
             reads.iter().all(|(k, n)| {
                 items.get(*k).is_some_and(|e| {
                     (e.is_pure_literal() || *n == 1)
@@ -3468,10 +3506,12 @@ fn clean_function(
     table: &HashMap<String, Vec<Expr>>,
 ) -> Stmt {
     for _ in 0..CLEANUP_ROUNDS {
-        if !table.is_empty() {
-            body = ReadThrough(table).block(body);
+        if crate::profile::counts_work() {
+            let mut nodes = CountNodes(0);
+            body.iter().for_each(|s| nodes.stmt(s));
+            crate::profile::work(crate::profile::Work::JsCleanupNodes, nodes.0);
         }
-        body = fold_block(body);
+        body = Fold(table).block(body);
         if !clean_body(&mut body, table) {
             break;
         }
@@ -3483,6 +3523,20 @@ fn clean_function(
         params,
         body: switches(body),
         is_async,
+    }
+}
+
+/// Counts the statements and expressions it visits.
+struct CountNodes(usize);
+
+impl<'a> Visit<'a> for CountNodes {
+    fn expr(&mut self, e: &'a Expr) {
+        self.0 += 1;
+        e.visit_children(self);
+    }
+    fn stmt(&mut self, s: &'a Stmt) {
+        self.0 += 1;
+        s.visit_children(self);
     }
 }
 
@@ -4697,7 +4751,7 @@ const $c = 1;
             then: vec![Stmt::Return(Some(Expr::Num(F64(1.0))))],
             else_: vec![Stmt::Return(Some(Expr::Num(F64(2.0))))],
         };
-        let out = print(&fold_block(vec![s]), false);
+        let out = print(&Fold(&HashMap::default()).block(vec![s]), false);
         assert_eq!(out, "return 1;");
     }
 
@@ -4846,7 +4900,10 @@ const $c = 1;
             then: vec![Stmt::Return(Some(Expr::Num(F64(1.0))))],
             else_: vec![Stmt::Return(Some(Expr::Num(F64(2.0))))],
         };
-        assert_eq!(print(&fold_block(vec![s]), false), "return a===b?1:2;");
+        assert_eq!(
+            print(&Fold(&HashMap::default()).block(vec![s]), false),
+            "return a===b?1:2;"
+        );
     }
 
     /// A chain collapses from the inside out, because folding is bottom-up.
@@ -4863,7 +4920,7 @@ const $c = 1;
             else_: vec![inner],
         };
         assert_eq!(
-            print(&fold_block(vec![outer]), false),
+            print(&Fold(&HashMap::default()).block(vec![outer]), false),
             "return a<0?'neg':a>10?'big':'small';"
         );
     }
@@ -4881,7 +4938,10 @@ const $c = 1;
                 value: Box::new(Expr::Num(F64(2.0))),
             })],
         };
-        assert_eq!(print(&fold_block(vec![s]), false), "r=a===b?1:2;");
+        assert_eq!(
+            print(&Fold(&HashMap::default()).block(vec![s]), false),
+            "r=a===b?1:2;"
+        );
     }
 
     #[test]
@@ -4991,7 +5051,7 @@ mod shared_constant_tests {
             },
         ];
         let table = constant_table(&stmts);
-        let out = ReadThrough(&table).block(stmts);
+        let out = Fold(&table).block(stmts);
         let printed = print(&out, false);
         assert!(
             printed.contains("return 3;"),

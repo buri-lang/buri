@@ -260,9 +260,13 @@ pub enum Work {
     /// Types whose layout a native program's unit keys rendered
     /// (`build/actions.rs`).
     TypeLayoutsKeyed,
+    /// Statements and expressions in a function body, once for each round of
+    /// the JavaScript minifier's local cleanup that the body goes through
+    /// (`javascript.rs`).
+    JsCleanupNodes,
 }
 
-const WORKS: usize = Work::TypeLayoutsKeyed as usize + 1;
+const WORKS: usize = Work::JsCleanupNodes as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -307,6 +311,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "results held for a fold",
     "names looked up for lint",
     "type layouts keyed",
+    "javascript cleanup nodes",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
