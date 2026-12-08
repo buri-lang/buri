@@ -325,10 +325,12 @@ test "a fixed64 writes and reads the end values of its range" {
         255,
         255,
     ]);
-    assert.equal(
-        proto.readFixed64([0, 0, 0, 0, 0, 0, 0, 128], 0, 8, 0),
-        .Ok((lowest, 8)),
-    );
+    let read = proto.readFixed64([0, 0, 0, 0, 0, 0, 0, 128], 0, 8, 0);
+    let short = proto.readFixed64([1, 2, 3, 4], 0, 8, 0);
+    assert.equal(read, .Ok((lowest, 8)));
+    assert.equal(short, .Err(.Truncated(0)));
+    assert.notEqual(read, .Err(.Truncated(0)));
+    assert.notEqual(short, .Ok((lowest, 8)));
 }
 
 // `end` is where the reader stops, but the bytes can stop sooner. Past them is
