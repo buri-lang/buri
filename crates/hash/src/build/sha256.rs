@@ -341,10 +341,7 @@ mod arm {
         // A page's last block: the padding, then its length in bits.
         let mut pad = [0u8; 64];
         let (first, length) = pad.split_at_mut(56);
-        first.fill(0);
-        if let Some(b) = first.first_mut() {
-            *b = 0x80;
-        }
+        first.iter_mut().take(1).for_each(|b| *b = 0x80);
         length.copy_from_slice(&((super::PAGE as u64) * 8).to_be_bytes());
         let (a, rest) = pages.split_at(super::PAGE);
         let (b, rest) = rest.split_at(super::PAGE);
