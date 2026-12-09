@@ -12,6 +12,15 @@ command: Abort trap: 6`. It wasn't a race.
   `~/.buri/linker-starts/`. A shim that doesn't start gives way to the `ld.lld` on PATH, passed by its directory as
   `-B`. On the host path, a broken `ld64.lld` or `mold` gives way to the next choice. `version_of` is memoized per
   process, so `starts` and the identity probe share one spawn.
+- Linker-choice code touched, all in `cli/src/build/link.rs`:
+  - `select_cross`: `lld_dir` is `runtime_cross::rust_lld_dir()` filtered by `starts(dir/ld.lld)`, otherwise the
+    parent directory of `ld.lld` from PATH when that one starts, otherwise `None`.
+  - `choose`: in the probing loop, a candidate (mold, `ld.lld` or `ld64.lld`) must pass `starts`. A forced
+    `BURI_LINKER` isn't checked.
+  - New `starts(linker)`: the record under `~/.buri/linker-starts/` (via `record_for`), otherwise `version_of`.
+  - `version_of`: memoized per process in `ASKED` (a per-path `OnceLock`), shared with the identity `probe`.
+  - `resident::link`, `run_linker` and `CDriver::link` are unchanged. A resident linker is still looked for only
+    beside the chosen `linker`.
 - Tests: `build_driver::a_linker_that_does_not_start_is_passed_over` and
   `cross_runtime::a_cross_link_whose_rust_lld_does_not_start_uses_the_lld_on_path`. Both failed with the abort before
   the fix.
