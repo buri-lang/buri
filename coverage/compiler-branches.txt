@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17790 17863 99.59%
-area cli/build 1830 1832 99.89%
+total 17806 17879 99.59%
+area cli/build 1844 1846 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -19,13 +19,13 @@ area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
 area crates/js 1159 1178 98.39%
 area crates/llvm 580 580 100.00%
-area crates/middle 2835 2856 99.26%
+area crates/middle 2837 2858 99.27%
 area crates/project 1321 1322 99.92%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1578 1584 99.62%
 area crates/syntax 1268 1268 100.00%
-296 297 cli/src/build/actions.rs
+310 311 cli/src/build/actions.rs
 44 44 cli/src/build/cache.rs
 20 20 cli/src/build/counted.rs
 92 92 cli/src/build/coverage.rs
@@ -140,7 +140,7 @@ area crates/syntax 1268 1268 100.00%
 0 0 crates/llvm/src/compiler/backend/llvm/target.rs
 27 28 crates/middle/src/compiler/backend/intrinsic_keys.rs
 12 12 crates/middle/src/compiler/backend/runtime_symbol.rs
-10 10 crates/middle/src/compiler/backend/runtime_table.rs
+12 12 crates/middle/src/compiler/backend/runtime_table.rs
 30 30 crates/middle/src/compiler/middle/chunks.rs
 16 16 crates/middle/src/compiler/middle/closures.rs
 45 48 crates/middle/src/compiler/middle/coverage/derived.rs
