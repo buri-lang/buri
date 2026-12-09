@@ -284,6 +284,35 @@ fn an_unwritable_link_directory_is_refused_by_the_object() {
     built.exits(1).says("cannot write").says(".o:");
 }
 
+/// A cache that can't take an edited unit: the unit's object is linked from
+/// the link directory, and a forced build after it, which finds the object
+/// there from the last link, links it again.
+#[test]
+fn a_unit_the_cache_cannot_take_links_again_when_forced() {
+    let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
+    scratch.run_with_env(&["build", "//cmd/app"], A_LINKER).ok();
+    let mut dirs = vec![scratch.path(".buri/cache")];
+    for dir in std::fs::read_dir(scratch.path(".buri/cache"))
+        .unwrap()
+        .flatten()
+    {
+        if dir.path().is_dir() {
+            dirs.push(dir.path());
+        }
+    }
+    scratch.edit("cmd/app/main.buri", "ctx, \"native\"", "ctx, \"edited\"");
+    let restricted: Vec<Restricted> = dirs.iter().map(|dir| restrict(dir, 0o555)).collect();
+    let built = scratch.run_with_env(&["build", "//cmd/app"], A_LINKER);
+    let forced = scratch.run_with_env(&["build", "--force", "//cmd/app"], A_LINKER);
+    drop(restricted);
+    built.ok();
+    forced.ok();
+    scratch
+        .run_with_env(&["run", "//cmd/app"], A_LINKER)
+        .ok()
+        .says("edited");
+}
+
 /// The files under `.buri/cache`'s two-character directories, which is where
 /// its entries are.
 fn cache_entries(scratch: &Scratch) -> Vec<std::path::PathBuf> {
@@ -1176,11 +1205,15 @@ fn a_dry_run_the_link_cannot_replay_goes_through_the_driver() {
     ] {
         let home = scratch.path(&format!("home-{mode}")).display().to_string();
         let env = [
-            ("CC", driver.as_str()),
-            ("REAL_CC", real.as_str()),
-            ("FAKE_DRY", mode),
-            ("BURI_HOME", home.as_str()),
-        ];
+            &[
+                ("CC", driver.as_str()),
+                ("REAL_CC", real.as_str()),
+                ("FAKE_DRY", mode),
+                ("BURI_HOME", home.as_str()),
+            ][..],
+            A_LINKER,
+        ]
+        .concat();
         for args in [
             &["build", "//cmd/app"][..],
             &["build", "--force", "//cmd/app"],
@@ -1847,7 +1880,7 @@ fn a_stale_link_line_falls_back_to_the_driver() {
     scratch
         .run_with_env(
             &["build", "--check-reproducible", "--verbose", "//cmd/app"],
-            &[("CC", &cc)],
+            &[&[("CC", cc.as_str())][..], A_LINKER].concat(),
         )
         .ok()
         .says("//cmd/app is reproducible (");

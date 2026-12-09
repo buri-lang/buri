@@ -308,6 +308,38 @@ fn member_files_are_looked_for_once() {
     }
 }
 
+/// **A lost list of member files doesn't break a build.** With the list
+/// that says which member files are written gone from `~/.buri`, the next
+/// link looks for each member again, finds the files there, and links.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "not run here: needs a Linux host")]
+fn a_lost_list_of_member_files_is_made_again() {
+    if !mold_or_missing() {
+        return;
+    }
+    for (backend, mode) in crate::e2e::build_modes() {
+        let home = fresh_home("lost", backend);
+        let (_, first) = built("lost-first", HELLO, backend, mode, Some(&home));
+        for dir in std::fs::read_dir(home.join("archive-members")).unwrap() {
+            std::fs::remove_file(dir.unwrap().path().join("written")).unwrap();
+        }
+        let (binary, second) = built("lost-second", HELLO, backend, mode, Some(&home));
+        assert_eq!(printed(&binary), "hello\n", "{backend}");
+        assert_eq!(
+            checks(&second),
+            handed(&first),
+            "on {backend}, the link after the list was lost didn't look for each member:\n{second}"
+        );
+        let (_, third) = built("lost-third", HELLO, backend, mode, Some(&home));
+        assert_eq!(
+            checks(&third),
+            0,
+            "on {backend}, the list wasn't made again:\n{third}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 /// **Member files deleted from `~/.buri` don't break a build.** The link
 /// after the deletion still links, with the whole archives, and the one after
 /// that writes the members again and is handed them.
