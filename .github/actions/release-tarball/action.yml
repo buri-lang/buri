@@ -25,7 +25,12 @@ runs:
     # else. v0.3.68's macOS `buri` loaded Homebrew's libLLVM.dylib.
     - name: loads only system libraries
       shell: bash
-      run: sh .github/system-libraries.sh "target/${{ inputs.target }}/release/buri"
+      run: |
+        set -eu
+        dir="target/${{ inputs.target }}/release"
+        for bin in "$dir/buri" "$dir/libexec/"*.lld; do
+          sh .github/system-libraries.sh "$bin"
+        done
 
     # The binary is a static-PIE musl (Linux) or native arm64 (macOS)
     # executable, so it runs on the runner directly. Printing the release also
