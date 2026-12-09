@@ -112,6 +112,11 @@ impl HostSymbols {
         Ok(HostSymbols(map))
     }
 
+    /// Symbols the direct linker placed (`build/direct.rs`).
+    pub(crate) fn from_map(map: HashMap<String, u64>) -> HostSymbols {
+        HostSymbols(map)
+    }
+
     /// One `name offset` line each, sorted, as kept beside the host.
     pub fn to_text(&self) -> String {
         let mut lines: Vec<String> = self

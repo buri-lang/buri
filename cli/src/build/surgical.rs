@@ -49,15 +49,17 @@ pub fn wanted(target: Target, profile: Profile) -> bool {
 /// Why the first link that fell back to the linker did.
 static FELL_BACK: Mutex<Option<String>> = Mutex::new(None);
 
-/// Notes that a link fell back to the linker, and why.
-pub fn fall_back(why: &str) {
+/// Notes that a link asked to be made `how` ("surgically", "directly") fell
+/// back to the linker, and why.
+pub fn fall_back(how: &str, why: &str) {
     FELL_BACK
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(|| why.to_string());
+        .get_or_insert_with(|| format!("not linked {how}: {why}"));
 }
 
-/// Why a link fell back to the linker, if one did.
+/// What `--verbose` says about a link that fell back to the linker, if one
+/// did.
 pub fn fell_back() -> Option<String> {
     FELL_BACK
         .lock()
@@ -91,37 +93,38 @@ pub fn link(
 }
 
 // Mach-O.
-const LC_SEGMENT_64: u32 = 0x19;
-const LC_SYMTAB: u32 = 0x2;
-const LC_DYSYMTAB: u32 = 0xb;
-const LC_LOAD_DYLIB: u32 = 0xc;
-const LC_LOAD_DYLINKER: u32 = 0xe;
-const LC_UUID: u32 = 0x1b;
-const LC_CODE_SIGNATURE: u32 = 0x1d;
-const LC_FUNCTION_STARTS: u32 = 0x26;
-const LC_DATA_IN_CODE: u32 = 0x29;
+pub(super) const LC_SEGMENT_64: u32 = 0x19;
+pub(super) const LC_SYMTAB: u32 = 0x2;
+pub(super) const LC_DYSYMTAB: u32 = 0xb;
+pub(super) const LC_LOAD_DYLIB: u32 = 0xc;
+pub(super) const LC_LOAD_DYLINKER: u32 = 0xe;
+pub(super) const LC_UUID: u32 = 0x1b;
+pub(super) const LC_CODE_SIGNATURE: u32 = 0x1d;
+pub(super) const LC_FUNCTION_STARTS: u32 = 0x26;
+pub(super) const LC_DATA_IN_CODE: u32 = 0x29;
 const LC_SOURCE_VERSION: u32 = 0x2a;
-const LC_BUILD_VERSION: u32 = 0x32;
-const LC_MAIN: u32 = 0x8000_0028;
-const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
-const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
+pub(super) const LC_BUILD_VERSION: u32 = 0x32;
+pub(super) const LC_MAIN: u32 = 0x8000_0028;
+pub(super) const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
+pub(super) const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 
-const PAGE: u64 = 16 * 1024;
+pub(super) const PAGE: u64 = 16 * 1024;
 /// The signature hashes pages of this size.
-const SIGNED_PAGE: usize = 4096;
+pub(super) const SIGNED_PAGE: usize = 4096;
 /// `DYLD_CHAINED_PTR_64`: a rebase's target is a virtual address.
 const PTR_64: u16 = 2;
 /// `DYLD_CHAINED_PTR_64_OFFSET`, as Apple's `ld` writes: a rebase's target
 /// is an offset from the Mach header. Otherwise as [`PTR_64`].
-const PTR_64_OFFSET: u16 = 6;
+pub(super) const PTR_64_OFFSET: u16 = 6;
 /// `DYLD_CHAINED_IMPORT`.
-const IMPORT: u32 = 1;
-const VM_READ: u32 = 1;
-const VM_WRITE: u32 = 2;
-const VM_EXECUTE: u32 = 4;
-const N_SECT: u8 = 0x0e;
-const S_ZEROFILL: u32 = 1;
-const CODE_ATTRIBUTES: u32 = 0x8000_0400;
+pub(super) const IMPORT: u32 = 1;
+pub(super) const VM_READ: u32 = 1;
+pub(super) const VM_WRITE: u32 = 2;
+pub(super) const VM_EXECUTE: u32 = 4;
+pub(super) const N_SECT: u8 = 0x0e;
+pub(super) const S_ZEROFILL: u32 = 1;
+pub(super) const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+pub(super) const CODE_ATTRIBUTES: u32 = 0x8000_0400;
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
     let mut w = [0u8; 4];
@@ -143,7 +146,7 @@ fn u64_at(b: &[u8], at: usize) -> Result<u64, String> {
     Ok(u64::from_le_bytes(w))
 }
 
-fn put(b: &mut [u8], at: usize, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn put(b: &mut [u8], at: usize, bytes: &[u8]) -> Result<(), String> {
     at.checked_add(bytes.len())
         .and_then(|end| b.get_mut(at..end))
         .ok_or("a write past the end of what's being linked")?
@@ -158,28 +161,29 @@ fn slice(b: &[u8], at: u64, len: u64) -> Result<&[u8], String> {
         .ok_or_else(|| "a part of the app host is outside it".to_string())
 }
 
-/// What a link needs of the host, read once per process.
-struct Parsed {
+/// What a link needs of the host, read once per process, or written by
+/// the direct linker (`build/direct.rs`).
+pub(super) struct Parsed {
     /// Its first page, the Mach header and load commands in it.
-    head: Vec<u8>,
+    pub(super) head: Vec<u8>,
     /// Where its `__LINKEDIT` starts in the file, and its bytes.
-    linkedit_off: u64,
-    linkedit: Vec<u8>,
+    pub(super) linkedit_off: u64,
+    pub(super) linkedit: Vec<u8>,
     /// The load commands: kind, offset in `head`, size.
-    commands: Vec<(u32, usize, usize)>,
+    pub(super) commands: Vec<(u32, usize, usize)>,
     /// How many sections its segments have, for a new section's number.
-    sections: u8,
-    text_vm: u64,
+    pub(super) sections: u8,
+    pub(super) text_vm: u64,
     /// The first free address after its last segment but `__LINKEDIT`.
-    end_vm: u64,
+    pub(super) end_vm: u64,
     /// Where the first section begins: the room the load commands have.
-    room: usize,
-    libsystem: u32,
+    pub(super) room: usize,
+    pub(super) libsystem: u32,
     /// Its page hashes, one per 4 KiB, from its signature.
-    hashes: Vec<[u8; 32]>,
+    pub(super) hashes: Vec<[u8; 32]>,
     /// Its signature's code directory, up to the hashes.
-    directory: Vec<u8>,
-    uuid: [u8; 16],
+    pub(super) directory: Vec<u8>,
+    pub(super) uuid: [u8; 16],
 }
 
 fn parsed(host: &Host) -> Result<Arc<Parsed>, String> {
@@ -320,27 +324,29 @@ fn parse(path: &Path) -> Result<Parsed, String> {
 }
 
 /// One of the program's segments.
-struct NewSegment {
-    name: &'static [u8],
+pub(super) struct NewSegment {
+    pub(super) name: &'static [u8],
     /// From the image's first byte, in memory and in the file alike.
-    at: u64,
-    vmsize: u64,
-    filesize: u64,
-    prot: u32,
-    flags: u32,
-    sections: Vec<NewSection>,
+    pub(super) at: u64,
+    pub(super) vmsize: u64,
+    pub(super) filesize: u64,
+    pub(super) prot: u32,
+    pub(super) flags: u32,
+    pub(super) sections: Vec<NewSection>,
 }
 
-struct NewSection {
-    name: &'static [u8],
-    at: u64,
-    size: u64,
-    flags: u32,
+pub(super) struct NewSection {
+    pub(super) name: &'static [u8],
+    pub(super) at: u64,
+    pub(super) size: u64,
+    pub(super) flags: u32,
+    /// Its alignment, as a power of two's exponent.
+    pub(super) align: u32,
 }
 
 /// The host's first page with the new load commands, and everything from its
 /// `__LINKEDIT` on: the program, then the new `__LINKEDIT`.
-fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub(super) fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
     let base = host.end_vm.next_multiple_of(PAGE);
     let file_base = host.linkedit_off;
     let base_off = base - host.text_vm;
@@ -361,6 +367,7 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
             at: 0,
             size: laid.text,
             flags: CODE_ATTRIBUTES,
+            align: 4,
         }],
     }];
     // The slots alone keep it from being empty.
@@ -388,6 +395,7 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
             at: from,
             size: to - from,
             flags: 0,
+            align: 4,
         })
         .collect(),
     });
@@ -404,12 +412,14 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
                 at: laid.data_at,
                 size: laid.data,
                 flags: 0,
+                align: 4,
             },
             NewSection {
                 name: b"__bss",
                 at: laid.data_at + laid.data,
                 size: laid.total - laid.data_at - laid.data,
                 flags: S_ZEROFILL,
+                align: 4,
             },
         ],
     });
@@ -497,13 +507,7 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
             continue;
         }
         let (stub, slot) = (laid.stubs + 16 * i as u64, laid.slots + 8 * i as u64);
-        let pages = ((slot >> 12).wrapping_sub(stub >> 12)) as u32;
-        let words = [
-            0x9000_0010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_ffff) << 5),
-            0xf940_0210 | ((((slot & 0xfff) / 8) as u32) << 10),
-            0xd61f_0200,
-        ];
-        for (k, w) in words.iter().enumerate() {
+        for (k, w) in stub_words(stub, slot).iter().enumerate() {
             put(&mut app, (stub + 4 * k as u64) as usize, &w.to_le_bytes())?;
         }
     }
@@ -569,44 +573,7 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
     // The chains, a page at a time in each segment that has fixups.
     let mut starts: Vec<Option<Vec<u8>>> = Vec::new();
     for seg in &segments {
-        let mine: Vec<&(u64, u64)> = words
-            .iter()
-            .filter(|(at, _)| (seg.at..seg.at + seg.filesize).contains(at))
-            .collect();
-        if mine.is_empty() {
-            starts.push(None);
-            continue;
-        }
-        (seg.prot & VM_WRITE != 0)
-            .then_some(())
-            .ok_or("an absolute address in code")?;
-        let pages = seg.vmsize.div_ceil(PAGE) as usize;
-        let mut page_start = vec![0xffffu16; pages];
-        for (k, &&(at, word)) in mine.iter().enumerate() {
-            (at % 4 == 0)
-                .then_some(())
-                .ok_or("an absolute address isn't aligned")?;
-            let page = ((at - seg.at) / PAGE) as usize;
-            let next = mine
-                .get(k + 1)
-                .filter(|n| (n.0 - seg.at) / PAGE == page as u64)
-                .map_or(0, |n| (n.0 - at) / 4);
-            if let Some(start) = page_start.get_mut(page).filter(|s| **s == 0xffff) {
-                *start = ((at - seg.at) % PAGE) as u16;
-            }
-            put(&mut app, at as usize, &(word | (next << 51)).to_le_bytes())?;
-        }
-        let mut s = Vec::new();
-        s.extend_from_slice(&((22 + 2 * pages) as u32).to_le_bytes());
-        s.extend_from_slice(&(PAGE as u16).to_le_bytes());
-        s.extend_from_slice(&format.to_le_bytes());
-        s.extend_from_slice(&(base_off + seg.at).to_le_bytes());
-        s.extend_from_slice(&0u32.to_le_bytes());
-        s.extend_from_slice(&(pages as u16).to_le_bytes());
-        for p in page_start {
-            s.extend_from_slice(&p.to_le_bytes());
-        }
-        starts.push(Some(s));
+        starts.push(chain(&mut app, &words, seg, base_off, format)?);
     }
 
     // The new chained fixups: the host's segments, the program's, then
@@ -928,6 +895,71 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
     Ok((head, rest))
 }
 
+/// Writes the chain of every word in `words` (sorted, from `bytes`' first
+/// byte) that falls in `seg`, and answers the segment's
+/// `dyld_chained_starts_in_segment`, or `None` when it has no fixups.
+/// `offset` is where `bytes` starts from the Mach header.
+pub(super) fn chain(
+    bytes: &mut [u8],
+    words: &[(u64, u64)],
+    seg: &NewSegment,
+    offset: u64,
+    format: u16,
+) -> Result<Option<Vec<u8>>, String> {
+    let from = words.partition_point(|w| w.0 < seg.at);
+    let to = words.partition_point(|w| w.0 < seg.at + seg.filesize);
+    let mine = words.get(from..to).unwrap_or_default();
+    if mine.is_empty() {
+        return Ok(None);
+    }
+    (seg.prot & VM_WRITE != 0)
+        .then_some(())
+        .ok_or("an absolute address in code")?;
+    let pages = seg.vmsize.div_ceil(PAGE) as usize;
+    let mut page_start = vec![0xffffu16; pages];
+    for (k, &(at, word)) in mine.iter().enumerate() {
+        (at % 4 == 0)
+            .then_some(())
+            .ok_or("an absolute address isn't aligned")?;
+        let page = ((at - seg.at) / PAGE) as usize;
+        let next = mine
+            .get(k + 1)
+            .filter(|n| (n.0 - seg.at) / PAGE == page as u64)
+            .map_or(0, |n| (n.0 - at) / 4);
+        if let Some(start) = page_start.get_mut(page).filter(|s| **s == 0xffff) {
+            *start = ((at - seg.at) % PAGE) as u16;
+        }
+        put(bytes, at as usize, &(word | (next << 51)).to_le_bytes())?;
+    }
+    let mut s = Vec::with_capacity(22 + 2 * pages);
+    s.extend_from_slice(&((22 + 2 * pages) as u32).to_le_bytes());
+    s.extend_from_slice(&(PAGE as u16).to_le_bytes());
+    s.extend_from_slice(&format.to_le_bytes());
+    s.extend_from_slice(&(offset + seg.at).to_le_bytes());
+    s.extend_from_slice(&0u32.to_le_bytes());
+    s.extend_from_slice(&(pages as u16).to_le_bytes());
+    for p in page_start {
+        s.extend_from_slice(&p.to_le_bytes());
+    }
+    Ok(Some(s))
+}
+
+/// `adrp x16, slot; ldr x16, [x16, slot]; br x16`: a stub at `stub` that
+/// jumps where the eight-byte slot at `slot` says.
+pub(super) fn stub_words(stub: u64, slot: u64) -> [u32; 3] {
+    let pages = ((slot >> 12).wrapping_sub(stub >> 12)) as u32;
+    [
+        0x9000_0010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_ffff) << 5),
+        0xf940_0210 | ((((slot & 0xfff) / 8) as u32) << 10),
+        0xd61f_0200,
+    ]
+}
+
+/// Whether a section of these flags has no bytes in the file.
+pub(super) fn zero_filled(flags: u32) -> bool {
+    [S_ZEROFILL, S_THREAD_LOCAL_ZEROFILL].contains(&(flags & 0xff))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Symbols,
@@ -970,7 +1002,7 @@ fn libsystem_ordinal(host: &Parsed) -> Result<u32, String> {
 }
 
 /// Appends an `LC_SEGMENT_64` for `seg`.
-fn segment_command(
+pub(super) fn segment_command(
     out: &mut Vec<u8>,
     seg: &NewSegment,
     base: u64,
@@ -998,13 +1030,13 @@ fn segment_command(
         out.extend_from_slice(&name16(seg.name));
         out.extend_from_slice(&(base + s.at).to_le_bytes());
         out.extend_from_slice(&s.size.to_le_bytes());
-        let offset = if s.flags == S_ZEROFILL {
+        let offset = if zero_filled(s.flags) {
             0
         } else {
             u32::try_from(file_base + s.at).map_err(|_| "the program is too large")?
         };
         out.extend_from_slice(&offset.to_le_bytes());
-        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&s.align.to_le_bytes());
         out.extend_from_slice(&[0u8; 8]);
         out.extend_from_slice(&s.flags.to_le_bytes());
         out.extend_from_slice(&[0u8; 12]);

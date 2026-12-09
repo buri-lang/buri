@@ -164,6 +164,18 @@ pub fn manifest(dir: &Path) -> Option<Vec<link::Row>> {
     Some(rows.collect())
 }
 
+/// Writes the program `objects` make at `out`, as a dev build does under
+/// `BURI_DIRECT_LINK=1`, or says why it didn't.
+pub fn written(objects: &[PathBuf], out: &Path) -> Result<(), String> {
+    let bytes: Vec<Vec<u8>> = objects
+        .iter()
+        .map(std::fs::read)
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| e.to_string())?;
+    let units: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+    buri::build::direct::link(&units, out)
+}
+
 /// Splices `objects` into the app host at `out`, as a dev build does under
 /// `BURI_SURGICAL_LINK=1`, or says why it didn't.
 pub fn spliced(dir: &Path, objects: &[PathBuf], out: &Path) -> Result<(), String> {

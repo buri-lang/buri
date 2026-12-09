@@ -2251,6 +2251,9 @@ pub fn link_key_of(
     if crate::build::surgical::wanted(target, mode_profile(mode)) {
         k.input("surgical", b"1");
     }
+    if crate::build::direct::wanted(target, mode_profile(mode)) {
+        k.input("direct", b"1");
+    }
     k.finish()
 }
 
@@ -3938,6 +3941,9 @@ fn native_front_key(
     k.input("libc", identity.link.as_bytes());
     if crate::build::surgical::wanted(target_of(output), profile_of(flags)) {
         k.input("surgical", b"1");
+    }
+    if crate::build::direct::wanted(target_of(output), profile_of(flags)) {
+        k.input("direct", b"1");
     }
     k.finish()
 }

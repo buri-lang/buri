@@ -2299,17 +2299,31 @@ impl CDriver {
             return Err(diagnostics);
         }
 
-        // Spliced into the app host, with no linker process, where that's
-        // asked for and can be done; lld links what it can't.
-        if crate::build::surgical::wanted(opts.target, opts.profile) {
-            let objects: Vec<&[u8]> = units.iter().map(|u| u.bytes.as_slice()).collect();
-            match crate::build::surgical::link(&objects, self, &self.dir.join("artifact")) {
-                Ok(()) => {
-                    crate::build::create_parent(out);
-                    return self.claim(out);
-                }
-                Err(why) => crate::build::surgical::fall_back(&why),
+        // Written whole or spliced into the app host, with no linker
+        // process, where that's asked for and can be done; lld links what
+        // they can't.
+        let artifact = self.dir.join("artifact");
+        let objects = || -> Vec<&[u8]> { units.iter().map(|u| u.bytes.as_slice()).collect() };
+        let custom = if crate::build::direct::wanted(opts.target, opts.profile) {
+            Some((
+                "directly",
+                crate::build::direct::link(&objects(), &artifact),
+            ))
+        } else if crate::build::surgical::wanted(opts.target, opts.profile) {
+            Some((
+                "surgically",
+                crate::build::surgical::link(&objects(), self, &artifact),
+            ))
+        } else {
+            None
+        };
+        match custom {
+            Some((_, Ok(()))) => {
+                crate::build::create_parent(out);
+                return self.claim(out);
             }
+            Some((how, Err(why))) => crate::build::surgical::fall_back(how, &why),
+            None => {}
         }
 
         // One unit per worker. Every unit writes its own file and reads nothing
