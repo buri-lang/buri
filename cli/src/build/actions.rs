@@ -21,7 +21,6 @@ use crate::compiler::middle;
 use crate::compiler::middle::monomorphize;
 use crate::compiler::middle::{ir, layout, lower};
 use crate::compiler::modules::Unit;
-use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::{FuncIdx, Tables};
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 use std::path::{Path, PathBuf};
@@ -2798,7 +2797,7 @@ fn lower_unbuilt<'a>(
 #[cfg(debug_assertions)]
 fn agrees_with_full_making(
     program: &mut monomorphize::Program,
-    mut derived: Dense<FuncIdx, monomorphize::Func>,
+    mut derived: crate::compiler::semantics::layered::Dense<FuncIdx, monomorphize::Func>,
     tables: &Tables,
     fixed: &middle::rc::Fixed,
     lowered: &ir::Program,
