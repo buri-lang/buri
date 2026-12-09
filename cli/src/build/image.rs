@@ -515,7 +515,7 @@ pub(crate) fn lay_out<'a>(
     let mut globals: HashMap<&[u8], (usize, usize)> = HashMap::default();
     let mut replaced: Vec<Vec<u32>> = vec![Vec::new(); files.len()];
     for weak in [false, true] {
-        for (o, file) in files.iter().enumerate() {
+        for ((o, file), r) in files.iter().enumerate().zip(replaced.iter_mut()) {
             let defined = |(_, sym): &(usize, &Symbol<'_>)| {
                 sym.global() & ((sym.n_desc & N_WEAK_DEF != 0) == weak)
             };
@@ -525,9 +525,7 @@ pub(crate) fn lay_out<'a>(
                     .then_some(())
                     .ok_or_else(|| format!("{} is defined twice", name_text(sym.name)))?;
                 if first != (o, i) {
-                    if let Some(r) = replaced.get_mut(o) {
-                        r.push(i as u32);
-                    }
+                    r.push(i as u32);
                 }
             }
         }
@@ -536,39 +534,15 @@ pub(crate) fn lay_out<'a>(
     // The atoms of weak definitions another's replaced, which nothing
     // reaches, are left out as `ld` leaves them.
     for (file, replaced) in files.iter_mut().zip(&replaced) {
-        cut_replaced(file, replaced);
+        cut_replaced(file, replaced)?;
     }
 
     // What each symbol a relocation names is: here, another object's global,
     // or an import, found by name once per object and symbol rather than
     // once per relocation. The imports go in the order the relocations first
-    // name them. Should something reach an atom left out after all, its
-    // object keeps every atom and this is worked out again.
-    let (imports, kinds) = loop {
-        let (imports, kinds) = classify(&files, &globals, host)?;
-        let mut reached = false;
-        for kind in &kinds {
-            for k in kind {
-                let Kind::Global(g, i) = *k else { continue };
-                let Some(file) = files.get_mut(g as usize) else {
-                    continue;
-                };
-                let Some(sym) = file.symbols.get(i as usize) else {
-                    continue;
-                };
-                let section = usize::from(sym.n_sect)
-                    .checked_sub(1)
-                    .and_then(|n| file.sections.get(n));
-                if section.is_some_and(|s| s.moved(sym.n_value).is_none()) {
-                    file.sections.iter_mut().for_each(|s| s.holes.clear());
-                    reached = true;
-                }
-            }
-        }
-        if !reached {
-            break (imports, kinds);
-        }
-    };
+    // name them. No relocation can reach an atom left out: a symbol that
+    // wasn't replaced starts any atom it's in (`cut_replaced`).
+    let (imports, kinds) = classify(&files, &globals, host)?;
 
     // Layout: code and the stubs, then constants, then data and the stack,
     // each starting on a page.
@@ -770,10 +744,7 @@ pub(crate) fn lay_out<'a>(
                     .checked_sub(1)
                     .and_then(|i| file.sections.get(i))
                     .ok_or("a symbol in no section")?;
-                // Inside an atom left out.
-                let Some(at) = address(o, sym) else {
-                    continue;
-                };
+                let at = address(o, sym).ok_or("a symbol in an atom left out")?;
                 let area = match s.area {
                     Area::Text => IN_TEXT,
                     Area::Const => IN_CONST,
@@ -823,10 +794,13 @@ fn classify<'a>(
                 {
                     continue;
                 }
-                let (Some(k), Some(sym)) = (kind.get_mut(r.symbol), file.symbols.get(r.symbol))
-                else {
-                    return Err("a relocation names no symbol".into());
-                };
+                let k = kind
+                    .get_mut(r.symbol)
+                    .ok_or("a relocation names no symbol")?;
+                let sym = file
+                    .symbols
+                    .get(r.symbol)
+                    .ok_or("a relocation names no symbol")?;
                 if *k != Kind::Unseen {
                     continue;
                 }
@@ -862,9 +836,9 @@ fn classify<'a>(
 /// Leaves out each atom of `file` that starts at a weak definition another
 /// object's definition replaced, unless a symbol that wasn't replaced starts
 /// there too. `replaced` holds those definitions' indices, in order.
-fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) {
+fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) -> Result<(), String> {
     if replaced.is_empty() {
-        return;
+        return Ok(());
     }
     let mut starts: Vec<(u8, u64, bool)> = file
         .symbols
@@ -885,12 +859,10 @@ fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) {
         if !gone || first.is_some_and(|&(n, a, _)| (n, a) == (n_sect, at)) {
             continue;
         }
-        let Some(i) = usize::from(n_sect).checked_sub(1) else {
-            continue;
-        };
-        let Some(section) = file.sections.get(i) else {
-            continue;
-        };
+        let i = usize::from(n_sect)
+            .checked_sub(1)
+            .ok_or("a symbol in no section")?;
+        let section = file.sections.get(i).ok_or("a symbol in no section")?;
         let next = starts
             .get(k + 1..)
             .unwrap_or_default()
@@ -906,9 +878,7 @@ fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) {
         }
     }
     for (i, start, end) in ranges {
-        let Some(section) = file.sections.get_mut(i) else {
-            continue;
-        };
+        let section = file.sections.get_mut(i).ok_or("a symbol in no section")?;
         let align = (1u64 << section.align.min(15)) - 1;
         let before = section.holes.last().map_or(0, |h| h.cut);
         section.holes.push(Hole {
@@ -917,6 +887,7 @@ fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) {
             cut: before + ((end - start) & !align),
         });
     }
+    Ok(())
 }
 
 /// A symbol's name, for a message.
