@@ -113,6 +113,9 @@ const PAGE: u64 = 16 * 1024;
 const SIGNED_PAGE: usize = 4096;
 /// `DYLD_CHAINED_PTR_64`: a rebase's target is a virtual address.
 const PTR_64: u16 = 2;
+/// `DYLD_CHAINED_PTR_64_OFFSET`, as Apple's `ld` writes: a rebase's target
+/// is an offset from the Mach header. Otherwise as [`PTR_64`].
+const PTR_64_OFFSET: u16 = 6;
 /// `DYLD_CHAINED_IMPORT`.
 const IMPORT: u32 = 1;
 const VM_READ: u32 = 1;
@@ -450,6 +453,23 @@ fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
         let name = name.split(|&c| c == 0).next().unwrap_or_default();
         host_imports.entry(name).or_insert(i as u32);
     }
+    // dyld takes one pointer format for every segment, so the program's
+    // chains use the host's.
+    let host_segs = u32_at(chained, starts_off)? as usize;
+    let mut format = PTR_64;
+    for i in 0..host_segs {
+        let at = u32_at(chained, starts_off + 4 + 4 * i)? as usize;
+        if at != 0 {
+            let word = u32_at(chained, starts_off + at + 4)?;
+            format = (word >> 16) as u16;
+            break;
+        }
+    }
+    let rebase_from = match format {
+        PTR_64 => 0,
+        PTR_64_OFFSET => host.text_vm,
+        other => return Err(format!("the app host's pointers are in format {other}")),
+    };
     let mut new_imports: Vec<Vec<u8>> = Vec::new();
     let mut ordinals: Vec<Option<u32>> = Vec::with_capacity(laid.imports.len());
     for import in &laid.imports {
@@ -496,6 +516,7 @@ fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
         Ok((1 << 63) | (u64::from(addend) << 24) | u64::from(ordinal))
     };
     let rebase = |target: u64| -> Result<u64, String> {
+        let target = target.wrapping_sub(rebase_from);
         (target < 1 << 36)
             .then_some(target)
             .ok_or_else(|| "an address past what a rebase holds".to_string())
@@ -578,7 +599,7 @@ fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
         let mut s = Vec::new();
         s.extend_from_slice(&((22 + 2 * pages) as u32).to_le_bytes());
         s.extend_from_slice(&(PAGE as u16).to_le_bytes());
-        s.extend_from_slice(&PTR_64.to_le_bytes());
+        s.extend_from_slice(&format.to_le_bytes());
         s.extend_from_slice(&(base_off + seg.at).to_le_bytes());
         s.extend_from_slice(&0u32.to_le_bytes());
         s.extend_from_slice(&(pages as u16).to_le_bytes());
@@ -590,7 +611,6 @@ fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
 
     // The new chained fixups: the host's segments, the program's, then
     // `__LINKEDIT`; the host's imports and the new ones.
-    let host_segs = u32_at(chained, starts_off)? as usize;
     let mut fixups = vec![0u8; 32];
     let image_at = fixups.len();
     let segs = host_segs + segments.len();

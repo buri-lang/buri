@@ -77,15 +77,22 @@ fn repo(name: &str) -> crate::sweep::Owned {
     dir
 }
 
-/// `buri build --verbose` of `target` in `dir`, surgically or not, and what it
-/// printed. Panics unless it succeeded and, when `surgical`, without
-/// falling back to lld.
-fn build(dir: &Path, target: &str, surgical: bool, flags: &[&str]) -> String {
+/// `buri build --verbose` of `target` in `dir` with `envs`, surgically or not,
+/// and what it printed. Panics unless it succeeded and, when `surgical`,
+/// without falling back to lld.
+fn build_with(
+    dir: &Path,
+    target: &str,
+    surgical: bool,
+    flags: &[&str],
+    envs: &[(&str, &str)],
+) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
     cmd.current_dir(dir)
         .args(["build", "--verbose"])
         .args(flags)
-        .arg(target);
+        .arg(target)
+        .envs(envs.iter().copied());
     if surgical {
         cmd.envs([SWITCH]);
     } else {
@@ -101,6 +108,11 @@ fn build(dir: &Path, target: &str, surgical: bool, flags: &[&str]) -> String {
     ran.stdout + &ran.stderr
 }
 
+/// [`build_with`] in the environment the tests run in.
+fn build(dir: &Path, target: &str, surgical: bool, flags: &[&str]) -> String {
+    build_with(dir, target, surgical, flags, &[])
+}
+
 /// Runs the executable at `binary` with `args`.
 fn run(binary: &Path, args: &[&str]) -> crate::shared::Ran {
     let mut cmd = Command::new(binary);
@@ -112,21 +124,18 @@ fn executable(dir: &Path) -> std::path::PathBuf {
     dir.join(".buri/out/native/macos-arm64/cmd/app/app")
 }
 
-/// **A spliced program says what lld's link of it says**, with and without an
-/// `Err` from `main`, and its signature verifies.
-#[test]
-fn a_spliced_program_runs_as_an_lld_link_does() {
-    if !crate::stencil::supported() {
-        return;
-    }
-    let dir = repo("runs");
+/// Builds [`PROGRAM`] in a repository named `name` with `envs`, linked and
+/// then spliced, and checks the spliced one's signature verifies and that it
+/// says what the linked one said, with and without an `Err` from `main`.
+fn runs_as_a_link_does(name: &str, envs: &[(&str, &str)]) {
+    let dir = repo(name);
     let arguments: [&[&str]; 3] = [&[], &["a", "b"], &["a", "b", "c"]];
-    build(&dir, "//cmd/app", false, &[]);
+    build_with(&dir, "//cmd/app", false, &[], envs);
     let linked: Vec<_> = arguments
         .iter()
         .map(|args| run(&executable(&dir), args))
         .collect();
-    build(&dir, "//cmd/app", true, &[]);
+    build_with(&dir, "//cmd/app", true, &[], envs);
     let signed = Command::new("codesign")
         .args(["-v", "--strict"])
         .arg(executable(&dir))
@@ -149,6 +158,25 @@ fn a_spliced_program_runs_as_an_lld_link_does() {
         (linked[2].status, linked[2].stdout.as_str()),
         (1, "spliced 59 6765\n2 24\n87360\n3 a+b+c\n")
     );
+}
+
+/// **A spliced program says what lld's link of it says.**
+#[test]
+fn a_spliced_program_runs_as_an_lld_link_does() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    runs_as_a_link_does("runs", &[]);
+}
+
+/// **The same with the system linker**, whose host's pointers are in another
+/// format.
+#[test]
+fn a_spliced_program_runs_as_a_system_link_does() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    runs_as_a_link_does("system-linker", &[("BURI_LINKER", "cc")]);
 }
 
 /// **Turning the switch on links again** rather than handing back the
