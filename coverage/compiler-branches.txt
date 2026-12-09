@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17885 17957 99.60%
+total 17919 17991 99.60%
 area cli/build 1906 1908 99.90%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -133,12 +133,12 @@ area crates/syntax 1268 1268 100.00%
 140 140 crates/js/src/compiler/backend/js/park.rs
 58 58 crates/llvm/src/compiler/backend/llvm/attrs.rs
 10 10 crates/llvm/src/compiler/backend/llvm/build.rs
-454 454 crates/llvm/src/compiler/backend/llvm/emit.rs
+456 456 crates/llvm/src/compiler/backend/llvm/emit.rs
 46 46 crates/llvm/src/compiler/backend/llvm/exits.rs
 16 16 crates/llvm/src/compiler/backend/llvm/mod.rs
 44 44 crates/llvm/src/compiler/backend/llvm/repr.rs
 0 0 crates/llvm/src/compiler/backend/llvm/route.rs
-0 0 crates/llvm/src/compiler/backend/llvm/target.rs
+32 32 crates/llvm/src/compiler/backend/llvm/target.rs
 27 28 crates/middle/src/compiler/backend/intrinsic_keys.rs
 12 12 crates/middle/src/compiler/backend/runtime_symbol.rs
 12 12 crates/middle/src/compiler/backend/runtime_table.rs
