@@ -3,19 +3,19 @@
 # Branches gate, in total and per area; lines are context.
 
 area                              branches                      lines         
-cli/build                        1852/1854   99.89%       12664/12984   97.54%
+cli/build                        1906/1908   99.90%       13480/13827   97.49%
 cli/documentation                  489/490   99.80%         2831/2901   97.59%
 cli/format                         102/102  100.00%           412/414   99.52%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
 cli/lint                           632/632  100.00%         3138/3163   99.21%
-cli/other                          644/649   99.23%         3725/3846   96.85%
+cli/other                          646/651   99.23%         3728/3849   96.86%
 cli/run                              64/64  100.00%           344/354   97.18%
 cli/serve+watch                      66/66  100.00%           376/395   95.19%
 cli/test                           490/500   98.00%         3744/3816   98.11%
 crates/backend                       70/70  100.00%           421/441   95.46%
 crates/diagnostics                 299/300   99.67%         2360/2451   96.29%
 crates/docs                        296/296  100.00%           888/991   89.61%
-crates/hash                          18/18  100.00%           246/299   82.27%
+crates/hash                          18/18  100.00%           257/310   82.90%
 crates/js                        1164/1182   98.48%         6056/6292   96.25%
 crates/llvm                        628/628  100.00%         7919/8130   97.40%
 crates/middle                    2847/2868   99.27%       19632/20177   97.30%
@@ -24,13 +24,13 @@ crates/semantics                 2464/2464  100.00%       15131/15421   98.12%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1578/1584   99.62%       10123/10652   95.03%
 crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          17829/17901   99.60%     112433/115663   97.21%
+total                          17885/17957   99.60%     113263/116520   97.20%
 
 cli/src                           branches                      lines         
-build                            1852/1854   99.89%       12664/12984   97.54%
+build                            1906/1908   99.90%       13480/13827   97.49%
 commands/add                           8/8  100.00%             69/72   95.83%
 commands/arguments                   43/44   97.73%           125/129   96.90%
-commands/build                     128/128  100.00%           747/770   97.01%
+commands/build                     130/130  100.00%           750/773   97.02%
 commands/clean                       10/10  100.00%             30/33   90.91%
 commands/format                    102/102  100.00%           412/414   99.52%
 commands/generate                    32/32  100.00%           240/241   99.59%
@@ -65,8 +65,8 @@ uncovered          branches           file
         3           711/714   99.58%  crates/middle/src/compiler/middle/rc.rs
         2           748/750   99.73%  crates/stencil/src/compiler/backend/stencil/jit.rs
         2             48/50   96.00%  crates/stencil/src/compiler/backend/stencil/mod.rs
-        1           310/311   99.68%  cli/src/build/actions.rs
-        1           196/197   99.49%  cli/src/build/link.rs
+        1           314/315   99.68%  cli/src/build/actions.rs
+        1           198/199   99.50%  cli/src/build/link.rs
         1             43/44   97.73%  cli/src/commands/arguments.rs
         1               1/2   50.00%  cli/src/commands/interrupt.rs
         1               1/2   50.00%  cli/src/compiler/backend/runtime_native.rs
