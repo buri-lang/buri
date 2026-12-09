@@ -240,18 +240,24 @@
           let
             linker = if pkgs.stdenv.isDarwin then "ld64.lld" else "ld.lld";
             flavour = if pkgs.stdenv.isDarwin then "MachO" else "ELF";
+            # lldELF compresses sections with zlib and zstd itself.
+            compression = if pkgs.stdenv.isDarwin then "" else "-lz -lzstd";
           in
           pkgs.stdenv.mkDerivation {
             pname = "lld-with-resident";
             inherit (pkgs.lld) version;
             src = ./cli/linker;
+            buildInputs = pkgs.lib.optionals (!pkgs.stdenv.isDarwin) [
+              pkgs.zlib
+              pkgs.zstd
+            ];
             dontConfigure = true;
             buildPhase = ''
               $CXX -std=c++17 -O2 -Wall -Werror \
                 -I${pkgs.lld.dev}/include -I${pkgs.llvmPackages.libllvm.dev}/include \
                 resident.cpp \
                 ${pkgs.lld.lib}/lib/liblld${flavour}.a ${pkgs.lld.lib}/lib/liblldCommon.a \
-                -L${pkgs.llvmPackages.libllvm.lib}/lib -lLLVM \
+                -L${pkgs.llvmPackages.libllvm.lib}/lib -lLLVM ${compression} \
                 -o ${linker}-resident
             '';
             installPhase = ''
