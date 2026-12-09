@@ -12002,6 +12002,9 @@ These changes won most of it back. The `kernel/` rows, arm64:
   division's dividend cost `run/strings` 1M instructions on x86_64: a loop's
   bound, `capacity / 24`, stopped being one scalar evolution could read.
 
+On x86_64, `matmul` went from 427M to 250M, `queens` from 1.04B to 876M and
+`run/match` from 688M to 583M. `primes` stayed at 1.43B.
+
 What's left is the checks themselves. A checked multiply is 4 instructions on
 arm64 against 1, and `pipeline`'s checks all guard sums that can overflow.
 

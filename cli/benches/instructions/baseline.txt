@@ -69,7 +69,7 @@ x86_64 kernel/concat:copies                           0
 x86_64 kernel/concat_int                      215785228
 x86_64 kernel/concat_int:allocations             990020
 x86_64 kernel/concat_int:copies                       0
-x86_64 kernel/matmul                          427448083
+x86_64 kernel/matmul                          249998080
 x86_64 kernel/matmul:allocations                      5
 x86_64 kernel/matmul:copies                           0
 x86_64 kernel/pipeline                        110146615
@@ -78,18 +78,15 @@ x86_64 kernel/pipeline:copies                         0
 x86_64 kernel/primes                         1432718557
 x86_64 kernel/primes:allocations                      1
 x86_64 kernel/primes:copies                           0
-x86_64 kernel/queens                         1037583639
+x86_64 kernel/queens                          876189538
 x86_64 kernel/queens:allocations                 428709
 x86_64 kernel/queens:copies                      428707
 x86_64 lint/mixed-10k                         126554256
 x86_64 run/floats                             455633736
 x86_64 run/lists                              576517930
-x86_64 run/maps                               820246321
-# Rose 2.77% with a phi per struct leaf: `run` inlines into `main`, its
-# `srem`s become `urem`s, and x86 Loop Strength Reduction hoists them into
-# the loop header, so every trip computes all four (arm64 sinks them back).
-x86_64 run/match                              688033212
-x86_64 run/sort                               331913816
+x86_64 run/maps                               819929632
+x86_64 run/match                              582942306
+x86_64 run/sort                               331893921
 x86_64 run/strings                           1160037529
 x86_64 run/tree                              1176636503
 x86_64 test/one-edit                           34518251

@@ -162,7 +162,7 @@ pub fn optimize(
     module
         .run_passes(pipeline, machine, options)
         .map_err(|e| format!("the `{pipeline}` pipeline failed: {e}"))?;
-    hide_from_strength_reduction(module, pipeline != "default<O0>");
+    hide_from_strength_reduction(module);
     Ok(())
 }
 
@@ -186,12 +186,12 @@ pub fn optimize(
 /// the rewrite computes such an expression in the loop's header, on every
 /// step, rather than in the arm of a `match` that asked for it. On x86_64 that
 /// moved all five remainders of `run/match` into the header: 24% more
-/// instructions. So when the pipeline is not `default<O0>`, a division or
-/// remainder by a constant of a loop's counter ([`counter_based`]) divides
-/// `freeze (add x, 0)` instead, which scalar evolution can't see through. A
-/// `freeze` of `x` alone isn't enough: codegen's `canon-freeze` moves a freeze
-/// of a counter to the counter's start. Instruction selection folds the `add`.
-fn hide_from_strength_reduction(module: &Module<'_>, divisions: bool) {
+/// instructions. So a division or remainder by a constant of a loop's counter
+/// ([`counter_based`]) divides `freeze (add x, 0)` instead, which scalar
+/// evolution can't see through. A `freeze` of `x` alone isn't enough:
+/// codegen's `canon-freeze` moves a freeze of a counter to the counter's
+/// start. Instruction selection folds the `add`.
+fn hide_from_strength_reduction(module: &Module<'_>) {
     use inkwell::llvm_sys::core::{
         LLVMBuildAdd, LLVMBuildFreeze, LLVMConstNull, LLVMCreateBuilderInContext,
         LLVMDisposeBuilder, LLVMGetCalledValue, LLVMGetFirstUse, LLVMGetModuleContext,
@@ -210,9 +210,7 @@ fn hide_from_strength_reduction(module: &Module<'_>, divisions: bool) {
                     InstructionOpcode::UDiv
                     | InstructionOpcode::URem
                     | InstructionOpcode::SDiv
-                    | InstructionOpcode::SRem
-                        if divisions =>
-                    {
+                    | InstructionOpcode::SRem => {
                         // SAFETY: a division has two operands, and both are
                         // values LLVM owns for the module's lifetime.
                         let counted = unsafe {
