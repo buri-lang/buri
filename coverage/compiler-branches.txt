@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17987 18059 99.60%
-area cli/build 1972 1974 99.90%
+total 18005 18077 99.60%
+area cli/build 1988 1990 99.90%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -33,7 +33,7 @@ area crates/syntax 1268 1268 100.00%
 32 32 cli/src/build/exe_identity.rs
 146 146 cli/src/build/generators.rs
 238 238 cli/src/build/hosted.rs
-38 38 cli/src/build/image.rs
+56 56 cli/src/build/image.rs
 28 28 cli/src/build/libsystem.rs
 200 201 cli/src/build/link.rs
 24 24 cli/src/build/members.rs
@@ -47,7 +47,7 @@ area crates/syntax 1268 1268 100.00%
 18 18 cli/src/build/session.rs
 28 28 cli/src/build/sources.rs
 20 20 cli/src/build/spawn.rs
-40 40 cli/src/build/surgical.rs
+38 38 cli/src/build/surgical.rs
 14 14 cli/src/build/test_host.rs
 108 108 cli/src/build/tools.rs
 308 308 cli/src/build/workspace.rs
@@ -124,7 +124,7 @@ area crates/syntax 1268 1268 100.00%
 58 58 crates/docs/src/documentation/mod.rs
 0 0 crates/docs/src/documentation/topics.rs
 2 2 crates/hash/src/build/action_key.rs
-8 8 crates/hash/src/build/sha256.rs
+10 10 crates/hash/src/build/sha256.rs
 8 8 crates/hash/src/hash.rs
 14 14 crates/js/src/compiler/backend/js/crossing.rs
 323 324 crates/js/src/compiler/backend/js/generate.rs
