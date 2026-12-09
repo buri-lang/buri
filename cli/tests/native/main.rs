@@ -442,6 +442,11 @@ mod append_text;
 // backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod indexed_reads;
+// Remainders of a loop's counter, each in its own arm of a `match`: the
+// answer, and what a step costs, counted rather than timed, on every backend
+// built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod counter_remainders;
 // Lists built in a zeroed block: what `filter` keeps at every length, in
 // blocks that held other text, and what mapping a short list costs, counted
 // rather than timed, on every backend built in.
