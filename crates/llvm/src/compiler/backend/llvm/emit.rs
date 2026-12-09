@@ -810,8 +810,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             // A list's count is never negative: no list holds more elements
             // than an `Int` counts (the runtime aborts first). Saying so is
             // what lets LLVM prove that an index counting up to a length
-            // never overflows.
-            if matches!(ty, ir::Type::Agg(ir::Agg::List(_))) && slots.len() == 2 {
+            // never overflows. A list is always its two slots, the count
+            // second.
+            if matches!(ty, ir::Type::Agg(ir::Agg::List(_))) {
                 attrs::non_negative(self.ctx, state.value, at + 1);
             }
             let pieces: Vec<_> = args.by_ref().take(slots.len()).collect();
