@@ -309,3 +309,75 @@ fn a_written_program_names_its_functions() {
     let named = String::from_utf8_lossy(&named.stdout);
     assert!(named.contains("$fib"), "{named}");
 }
+
+/// What `BURI_PROFILE` counted as `work` in a build's `report`.
+fn counted(report: &str, work: &str) -> u64 {
+    report
+        .lines()
+        .find_map(|l| l.strip_prefix(work)?.strip_prefix(' '))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no `{work}` count in:\n{report}"))
+}
+
+/// How many pages the code signature of the executable at `path` holds a
+/// hash of.
+fn signed_pages(path: &Path) -> u64 {
+    let shown = Command::new("codesign")
+        .args(["-d", "-vvv"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stderr);
+    shown
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("hashes="))
+        .and_then(|h| h.split('+').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no page count in:\n{shown}"))
+}
+
+/// **A written link hashes each page of its program once**, for the
+/// signature, and the pages of the runtime it reaches no more than once
+/// either, so the link's cost follows the bytes it writes. Only the pages
+/// holding the load commands are hashed again, once the UUID is in them.
+#[test]
+fn a_written_link_hashes_each_page_once() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("hashed");
+    let report = build_with(
+        &dir,
+        "//cmd/app",
+        true,
+        &[],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    let hashed = counted(&report, "pages hashed for signatures");
+    let signed = signed_pages(&executable(&dir));
+    eprintln!("{hashed} pages hashed, {signed} signed");
+    assert!(
+        (hashed <= signed + 4) & (hashed * 2 > signed),
+        "{hashed} pages hashed for a signature of {signed}"
+    );
+}
+
+/// **A written program is about the size of lld's link of it**: no more than
+/// 1% larger, though it shares no tail of one symbol's name with another's.
+/// Each symbol name is written once, and the code of a weak definition
+/// another object's definition replaced is left out, as lld leaves it out.
+#[test]
+fn a_written_program_is_about_the_size_of_an_lld_link() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("size");
+    build(&dir, "//cmd/app", false, &[]);
+    let linked = std::fs::metadata(executable(&dir)).unwrap().len();
+    build(&dir, "//cmd/app", true, &[]);
+    let written = std::fs::metadata(executable(&dir)).unwrap().len();
+    eprintln!("{written} bytes written, {linked} linked");
+    assert!(
+        written * 100 <= linked * 101,
+        "{written} bytes written, {linked} linked"
+    );
+}

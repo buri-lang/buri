@@ -307,12 +307,36 @@ Measured on 2026-12-09, all three with the same `buri`, best of 5, load 2.3 to 2
   walk and its layout, symbols and sort are about 15%. Programs average 13 MB, so the program, not the runtime,
   dominates the hashing.
 - **`buri test` doesn't move.** Its links take 0.05 s of 150 s CPU. Running the tests takes the rest.
-- **Known differences from lld.** The string table is 44% larger, since lld merges shared suffixes, which leaves
-  programs 3% larger. With no unwind tables, a `RUST_BACKTRACE` stack walk inside the runtime stops sooner. A page
-  reference past `lay_out`'s reach (an 8 MB constant) falls back to lld.
+- **Known differences from lld.** With no unwind tables, a `RUST_BACKTRACE` stack walk inside the runtime stops
+  sooner. A page reference past `lay_out`'s reach (an 8 MB constant) falls back to lld.
 - **A bug surgical shared.** dyld maps from the file every page a segment's chained-fixup starts cover, so that count
   must follow the file size, not the memory size. Counting memory pages filled the runtime's zeroed data with
   whatever bytes followed `__DATA` in the file.
+
+
+#### Faster and smaller, still opt-in
+
+Measured on 2026-12-09, same `buri`, lld and direct run alternately, load 2.3 to 4.2, at 4.05 GHz:
+
+| | lld (own + child) | direct |
+|---|---|---|
+| link CPU, `full` | 0.66 to 0.85 s, 10 to 13 k cycles a line | 0.143 to 0.163 s, 2.2 to 2.5 k cycles a line |
+| link CPU, `monorepo` | 1.74 to 1.91 s | 0.223 to 0.235 s, 2.1 to 2.2 k cycles a line |
+| whole build CPU, `full` / `monorepo` | 3.2 to 3.4 s / 6.3 to 6.5 s | 2.6 to 2.8 s / 4.8 to 5.0 s |
+| peak RSS, `full` | 514 to 550 MB, footprint 509 to 521 | 541 to 555 MB, footprint 536 to 538 |
+| peak RSS, `monorepo` | 690 to 733 MB, footprint 702 | 704 to 706 MB, footprint 702 to 711 |
+| `full`'s `p4` | 18.29 MB | 18.46 MB, +0.9% |
+| `cli/tests/native/direct.rs`'s program | 723 KB | 690 KB |
+
+- **What made it faster.** The image's relocations look each symbol up once per object, not once per relocation.
+  Names stay bytes and are read only when a symbol is kept. Four pages hash at a time, about 4 GB/s under load.
+- **What made it smaller.** Each symbol name is written once, which halves the string table. Merging shared tails as
+  well saves nothing more here. The code of a weak definition that another object's definition replaced is left out.
+- **Why it isn't the default.** `full`'s peak footprint is 3% over lld's. `p4` is still 0.9% larger, since lld's
+  `-dead_strip` drops every atom `main` doesn't reach. Switching would also mean rewriting the tests that count lld's
+  own work.
+- **Guard.** `a_written_link_hashes_each_page_once` holds "pages hashed for signatures" to the signature's page count,
+  so the link's cost follows the bytes it writes.
 
 ## Sources
 

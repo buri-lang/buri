@@ -76,7 +76,7 @@ pub fn link(
     let host = test_host::app(linker)?;
     let parsed = parsed(&host)?;
     let laid = image::lay_out(objects, &host.symbols, Slots::Yes)?;
-    let (head, rest) = splice(&parsed, laid)?;
+    let spliced = splice(&parsed, laid)?;
     // A new file, never one an earlier link might share with the cache, and
     // a clone on APFS: only the pages written below are new blocks.
     let _ = std::fs::remove_file(out);
@@ -84,9 +84,11 @@ pub fn link(
     let write = || -> std::io::Result<()> {
         use std::os::unix::fs::FileExt as _;
         let file = std::fs::OpenOptions::new().write(true).open(out)?;
-        file.write_all_at(&head, 0)?;
+        file.write_all_at(&spliced.head, 0)?;
         file.set_len(parsed.linkedit_off)?;
-        file.write_all_at(&rest, parsed.linkedit_off)?;
+        file.write_all_at(&spliced.program, parsed.linkedit_off)?;
+        let after = parsed.linkedit_off + spliced.program.len() as u64;
+        file.write_all_at(&spliced.linkedit, after)?;
         Ok(())
     };
     write().map_err(|e| format!("cannot write {}: {e}", out.display()))
@@ -346,7 +348,7 @@ pub(super) struct NewSection {
 
 /// The host's first page with the new load commands, and everything from its
 /// `__LINKEDIT` on: the program, then the new `__LINKEDIT`.
-pub(super) fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, String> {
     let base = host.end_vm.next_multiple_of(PAGE);
     let file_base = host.linkedit_off;
     let base_off = base - host.text_vm;
@@ -660,10 +662,9 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>)
     let added = laid.symbols.len();
     let mut syms = Vec::with_capacity(host_syms.len() + 16 * added);
     syms.extend_from_slice(host_syms.get(..16 * nlocal).ok_or("cut-short symbols")?);
-    for (name, at, area) in &laid.symbols {
-        let strx = u32::try_from(strings.len()).map_err(|_| "too many symbol names")?;
-        strings.extend_from_slice(name.as_bytes());
-        strings.push(0);
+    let names: Vec<&[u8]> = laid.symbols.iter().map(|s| s.0).collect();
+    let strxs = add_names(&mut strings, &names)?;
+    for ((_, at, area), strx) in laid.symbols.iter().zip(strxs) {
         syms.extend_from_slice(&strx.to_le_bytes());
         syms.push(N_SECT);
         syms.push(section_number(*area));
@@ -811,37 +812,34 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>)
     put(&mut head, 16, &ncmds.to_le_bytes())?;
     put(&mut head, 20, &((end - 32) as u32).to_le_bytes())?;
 
-    // The signature: the host's hash of every page that is still the host's.
+    // The signature: the host's hash of every page that is still the host's,
+    // and the program's and the new `__LINKEDIT`'s own. The program is whole
+    // pages, so no page holds both.
     let header_pages = old_end.max(end).div_ceil(SIGNED_PAGE);
     let host_pages = (file_base as usize) / SIGNED_PAGE;
-    let page_hash = |bytes: &[&[u8]]| {
+    let page_hash = |bytes: &[u8]| {
+        crate::build::counted::add(crate::build::counted::Count::PagesHashed);
         let mut h = crate::build::sha256::Sha256::new();
-        for b in bytes {
-            h.update(b);
-        }
+        h.update(bytes);
         h.finish_bytes()
     };
+    (file_base as usize)
+        .is_multiple_of(SIGNED_PAGE)
+        .then_some(())
+        .ok_or("the app host's __LINKEDIT isn't on a page")?;
     let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(slots);
-    for page in 0..slots {
-        let from = page * SIGNED_PAGE;
-        hashes.push(if page < header_pages {
-            // Hashed once the UUID is in.
-            [0; 32]
-        } else if page < host_pages {
-            *host
-                .hashes
-                .get(page)
-                .ok_or("the app host's signature is short")?
-        } else {
-            let at = from - file_base as usize;
-            let to = (at + SIGNED_PAGE).min(app.len() + linkedit.len());
-            let (a, l) = (
-                app.get(at.min(app.len())..to.min(app.len())),
-                linkedit.get(at.max(app.len()) - app.len()..to.max(app.len()) - app.len()),
-            );
-            page_hash(&[a.unwrap_or_default(), l.unwrap_or_default()])
-        });
-    }
+    // Hashed once the UUID is in.
+    hashes.resize(header_pages.min(host_pages), [0; 32]);
+    hashes.extend_from_slice(
+        host.hashes
+            .get(hashes.len()..host_pages)
+            .ok_or("the app host's signature is short")?,
+    );
+    hash_pages(&app, &mut hashes);
+    hash_pages(&linkedit, &mut hashes);
+    (hashes.len() == slots)
+        .then_some(())
+        .ok_or("the signature's pages don't cover the file")?;
 
     // The UUID: a digest of the new load commands and of every new page,
     // through the pages' own hashes.
@@ -856,9 +854,10 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>)
     put(&mut head, uuid_at, sum.get(..16).unwrap_or_default())?;
     for (page, hash) in hashes.iter_mut().enumerate().take(header_pages) {
         let from = page * SIGNED_PAGE;
-        *hash = page_hash(&[head
-            .get(from..from + SIGNED_PAGE)
-            .ok_or("a page past the header")?]);
+        *hash = page_hash(
+            head.get(from..from + SIGNED_PAGE)
+                .ok_or("a page past the header")?,
+        );
     }
 
     let mut directory = host.directory.clone();
@@ -887,12 +886,24 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>)
         signature.extend_from_slice(hash);
     }
 
-    let mut rest = app;
-    rest.reserve_exact(linkedit.len() + signature.len());
-    rest.extend_from_slice(&linkedit);
-    rest.extend_from_slice(&signature);
+    linkedit.extend_from_slice(&signature);
     head.truncate(old_end.max(end));
-    Ok((head, rest))
+    Ok(Spliced {
+        head,
+        program: app,
+        linkedit,
+    })
+}
+
+/// What [`splice`] makes: the file's first page, and what follows the host's
+/// last segment, written one after the other.
+pub(super) struct Spliced {
+    /// The host's first page with the new load commands.
+    pub(super) head: Vec<u8>,
+    /// The program's segments, whole pages.
+    pub(super) program: Vec<u8>,
+    /// The new `__LINKEDIT`, its signature last.
+    pub(super) linkedit: Vec<u8>,
 }
 
 /// Writes the chain of every word in `words` (sorted, from `bytes`' first
@@ -1045,4 +1056,32 @@ pub(super) fn segment_command(
         out.extend_from_slice(&[0u8; 12]);
     }
     Ok(())
+}
+
+/// Appends each of `names` to `strings`, ended by a NUL, and returns where
+/// each starts. A name given twice is written once. Half a program's names
+/// repeat another object's, and sharing tails as well, as `ld` does, saves
+/// nothing more here.
+pub(super) fn add_names(strings: &mut Vec<u8>, names: &[&[u8]]) -> Result<Vec<u32>, String> {
+    let mut seen: crate::hash::Map<&[u8], u32> = crate::hash::Map::default();
+    seen.reserve(names.len());
+    let mut at = Vec::with_capacity(names.len());
+    for &name in names {
+        let next = u32::try_from(strings.len()).map_err(|_| "too many symbol names")?;
+        let start = *seen.entry(name).or_insert(next);
+        if start == next {
+            strings.extend_from_slice(name);
+            strings.push(0);
+        }
+        at.push(start);
+    }
+    Ok(at)
+}
+
+/// Appends the hash of each page of `data` to `out`, the last page as far as
+/// `data` goes.
+pub(super) fn hash_pages(data: &[u8], out: &mut Vec<[u8; 32]>) {
+    let pages = data.len().div_ceil(crate::build::sha256::PAGE);
+    crate::build::counted::add_n(crate::build::counted::Count::PagesHashed, pages as u64);
+    crate::build::sha256::pages(data, out);
 }

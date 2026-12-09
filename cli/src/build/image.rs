@@ -106,7 +106,10 @@ impl HostSymbols {
             let was_global =
                 unexported & (sym.n_type & (N_STAB | N_TYPE | N_PEXT) == N_SECT | N_PEXT);
             if sym.global() | was_global {
-                map.insert(sym.name.to_string(), sym.n_value.wrapping_sub(text));
+                map.insert(
+                    String::from_utf8_lossy(sym.name).into_owned(),
+                    sym.n_value.wrapping_sub(text),
+                );
             }
         }
         Ok(HostSymbols(map))
@@ -166,6 +169,41 @@ struct Section {
     area: Area,
     /// Its offset in the image, once laid out.
     placed: u64,
+    /// The atoms left out, in address order.
+    holes: Vec<Hole>,
+}
+
+/// Atoms of a section left out of the image, from `start` to `end` in the
+/// object. `cut` is how many bytes every hole up to this one takes out: each
+/// takes out a whole number of the section's alignment, so what follows
+/// keeps its own.
+struct Hole {
+    start: u64,
+    end: u64,
+    cut: u64,
+}
+
+impl Section {
+    /// Where `addr`, an address in the object, lands from where the section
+    /// is placed, or `None` when it's in an atom left out.
+    #[inline]
+    fn moved(&self, addr: u64) -> Option<u64> {
+        let off = addr.wrapping_sub(self.addr);
+        if self.holes.is_empty() {
+            return Some(off);
+        }
+        let k = self.holes.partition_point(|h| h.end <= addr);
+        if self.holes.get(k).is_some_and(|h| h.start <= addr) {
+            return None;
+        }
+        let before = k.checked_sub(1).and_then(|k| self.holes.get(k));
+        Some(off - before.map_or(0, |h| h.cut))
+    }
+
+    /// Its size in the image.
+    fn kept(&self) -> u64 {
+        self.size - self.holes.last().map_or(0, |h| h.cut)
+    }
 }
 
 struct Segment<'a> {
@@ -174,7 +212,7 @@ struct Segment<'a> {
 }
 
 struct Symbol<'a> {
-    name: &'a str,
+    name: &'a [u8],
     n_type: u8,
     n_sect: u8,
     n_desc: u16,
@@ -270,6 +308,7 @@ impl<'a> MachO<'a> {
                         nreloc: u32_at(bytes, s + 60)?,
                         area,
                         placed: 0,
+                        holes: Vec::new(),
                     });
                 }
             } else if cmd == LC_SYMTAB {
@@ -284,12 +323,9 @@ impl<'a> MachO<'a> {
                     let tail = bytes
                         .get(strx..)
                         .ok_or("a symbol's name is outside the file")?;
-                    let end = tail
-                        .iter()
-                        .position(|&c| c == 0)
-                        .ok_or("a symbol's name never ends")?;
-                    let name = std::str::from_utf8(tail.get(..end).unwrap_or_default())
-                        .map_err(|_| "a symbol's name isn't text".to_string())?;
+                    let name = std::ffi::CStr::from_bytes_until_nul(tail)
+                        .map_err(|_| "a symbol's name never ends")?
+                        .to_bytes();
                     let head = bytes
                         .get(n + 4..n + 8)
                         .ok_or("the symbol table is cut short")?;
@@ -325,6 +361,18 @@ enum Resolved {
     Import(u32),
 }
 
+/// What a symbol a relocation names is, before anything is placed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// No relocation names it.
+    Unseen,
+    /// An object's symbol, by object and index: the global's one
+    /// definition, or the symbol itself when it's defined where it's named.
+    Global(u32, u32),
+    /// An import, by index.
+    Import(u32),
+}
+
 /// One of the image's imports.
 pub(crate) struct Import {
     /// Without Mach-O's leading underscore.
@@ -350,7 +398,7 @@ impl Fixup {
 
 /// Objects laid out and patched as far as they can be without the place
 /// they'll run at. Offsets are from the image's first byte.
-pub(crate) struct Laid {
+pub(crate) struct Laid<'a> {
     /// Code, then constants from `const_at`, then data from `data_at`.
     pub bytes: Vec<u8>,
     pub text: u64,
@@ -370,7 +418,7 @@ pub(crate) struct Laid {
     pub fixups: Vec<Fixup>,
     /// With [`Slots::Yes`], every symbol the objects define: its name, offset
     /// and whether it's in code, constants, data or zero-filled data.
-    pub symbols: Vec<(String, u64, u8)>,
+    pub symbols: Vec<(&'a [u8], u64, u8)>,
 }
 
 /// Whether to lay out a slot per import, as an executable does.
@@ -446,8 +494,12 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
 
 /// Lays out `objects` against `host`'s symbols and patches everything inside
 /// them.
-pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Result<Laid, String> {
-    let mut files: Vec<MachO<'_>> = objects
+pub(crate) fn lay_out<'a>(
+    objects: &[&'a [u8]],
+    host: &HostSymbols,
+    slots: Slots,
+) -> Result<Laid<'a>, String> {
+    let mut files: Vec<MachO<'a>> = objects
         .iter()
         .map(|bytes| MachO::parse(bytes))
         .collect::<Result<_, _>>()?;
@@ -458,8 +510,10 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
         .ok_or("an object isn't one stencil writes")?;
 
     // Who defines each global: its one strong definition, else the first of
-    // its weak ones, as `ld` keeps it.
-    let mut globals: HashMap<&str, (usize, usize)> = HashMap::default();
+    // its weak ones, as `ld` keeps it. Each object's weak definitions
+    // another's replaced, by index, in order.
+    let mut globals: HashMap<&[u8], (usize, usize)> = HashMap::default();
+    let mut replaced: Vec<Vec<u32>> = vec![Vec::new(); files.len()];
     for weak in [false, true] {
         for (o, file) in files.iter().enumerate() {
             let defined = |(_, sym): &(usize, &Symbol<'_>)| {
@@ -469,38 +523,52 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
                 let first = *globals.entry(sym.name).or_insert((o, i));
                 (weak | (first == (o, i)))
                     .then_some(())
-                    .ok_or_else(|| format!("{} is defined twice", sym.name))?;
+                    .ok_or_else(|| format!("{} is defined twice", name_text(sym.name)))?;
+                if first != (o, i) {
+                    if let Some(r) = replaced.get_mut(o) {
+                        r.push(i as u32);
+                    }
+                }
             }
         }
     }
 
-    // The imports, in the order the relocations first name them.
-    let mut imports: Vec<Import> = Vec::new();
-    let mut import_of: HashMap<&str, u32> = HashMap::default();
-    for file in &files {
-        for section in &file.sections {
-            for r in relocations(file.bytes, section)? {
-                let Some(sym) = file.symbols.get(r.symbol) else {
+    // The atoms of weak definitions another's replaced, which nothing
+    // reaches, are left out as `ld` leaves them.
+    for (file, replaced) in files.iter_mut().zip(&replaced) {
+        cut_replaced(file, replaced);
+    }
+
+    // What each symbol a relocation names is: here, another object's global,
+    // or an import, found by name once per object and symbol rather than
+    // once per relocation. The imports go in the order the relocations first
+    // name them. Should something reach an atom left out after all, its
+    // object keeps every atom and this is worked out again.
+    let (imports, kinds) = loop {
+        let (imports, kinds) = classify(&files, &globals, host)?;
+        let mut reached = false;
+        for kind in &kinds {
+            for k in kind {
+                let Kind::Global(g, i) = *k else { continue };
+                let Some(file) = files.get_mut(g as usize) else {
                     continue;
                 };
-                if r.kind == ARM64_RELOC_ADDEND
-                    || sym.n_type & N_TYPE == N_SECT
-                    || globals.contains_key(sym.name)
-                {
+                let Some(sym) = file.symbols.get(i as usize) else {
                     continue;
-                }
-                if !import_of.contains_key(sym.name) {
-                    let index = u32::try_from(imports.len()).map_err(|_| "too many imports")?;
-                    import_of.insert(sym.name, index);
-                    let name = sym.name.strip_prefix('_').unwrap_or(sym.name).to_string();
-                    imports.push(Import {
-                        name,
-                        host: host.get(sym.name),
-                    });
+                };
+                let section = usize::from(sym.n_sect)
+                    .checked_sub(1)
+                    .and_then(|n| file.sections.get(n));
+                if section.is_some_and(|s| s.moved(sym.n_value).is_none()) {
+                    file.sections.iter_mut().for_each(|s| s.holes.clear());
+                    reached = true;
                 }
             }
         }
-    }
+        if !reached {
+            break (imports, kinds);
+        }
+    };
 
     // Layout: code and the stubs, then constants, then data and the stack,
     // each starting on a page.
@@ -527,8 +595,11 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
     place(&mut files, Area::Zero, &mut cursor)?;
     let total = cursor.next_multiple_of(PAGE).max(data_at + PAGE);
 
-    let mut bytes =
-        vec![0u8; usize::try_from(data_at + data).map_err(|_| "the image is too large")?];
+    // Zeroed by the allocator, with room for the whole pages an executable
+    // rounds the image up to, so nothing copies it again.
+    let len = usize::try_from(data_at + data).map_err(|_| "the image is too large")?;
+    let mut bytes = vec![0u8; len.next_multiple_of(PAGE as usize)];
+    bytes.truncate(len);
     for file in &files {
         for s in file.sections.iter().filter(|s| s.area != Area::Zero) {
             let from = s.offset as usize;
@@ -536,7 +607,21 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
                 .checked_add(s.size as usize)
                 .and_then(|end| file.bytes.get(from..end));
             let src = src.ok_or("a section's bytes are outside its object")?;
-            image_slice(&mut bytes, s.placed, src.len())?.copy_from_slice(src);
+            // Each run between holes, moved back by what the holes before it
+            // take out.
+            let (mut from, mut cut) = (0u64, 0u64);
+            for (start, end, next) in s
+                .holes
+                .iter()
+                .map(|h| (h.start - s.addr, h.end - s.addr, h.cut))
+                .chain(std::iter::once((s.size, s.size, 0)))
+            {
+                let part = src
+                    .get(from as usize..start as usize)
+                    .ok_or("a hole is outside its section")?;
+                image_slice(&mut bytes, s.placed + from - cut, part.len())?.copy_from_slice(part);
+                (from, cut) = (end, next);
+            }
         }
     }
 
@@ -545,40 +630,34 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
             .get(o)?
             .sections
             .get(usize::from(sym.n_sect).checked_sub(1)?)?;
-        Some(s.placed + sym.n_value.wrapping_sub(s.addr))
-    };
-    let resolve = |o: usize, index: usize| -> Result<Resolved, String> {
-        let sym = files
-            .get(o)
-            .and_then(|f| f.symbols.get(index))
-            .ok_or("a relocation names no symbol")?;
-        let defined_here = sym.n_type & N_TYPE == N_SECT;
-        // A file's own local symbol may share a global's name.
-        if let Some(&(g, i)) = globals
-            .get(sym.name)
-            .filter(|_| sym.n_type & (N_EXT | N_TYPE) != N_SECT)
-        {
-            let def = files
-                .get(g)
-                .and_then(|f| f.symbols.get(i))
-                .ok_or("a global names no symbol")?;
-            return address(g, def)
-                .map(Resolved::Image)
-                .ok_or_else(|| format!("{} is in no section", sym.name));
-        }
-        if defined_here {
-            return address(o, sym)
-                .map(Resolved::Image)
-                .ok_or_else(|| format!("{} is in no section", sym.name));
-        }
-        import_of
-            .get(sym.name)
-            .map(|&i| Resolved::Import(i))
-            .ok_or_else(|| format!("{} is never defined", sym.name))
+        Some(s.placed + s.moved(sym.n_value)?)
     };
 
-    let mut fixups: Vec<(u64, u32, u32, i64)> = Vec::new();
-    for (o, file) in files.iter().enumerate() {
+    // Each kind, now that every section has its place.
+    let mut targets: Vec<Vec<Resolved>> = Vec::with_capacity(files.len());
+    for kind in kinds {
+        let mut t = Vec::with_capacity(kind.len());
+        for k in kind {
+            t.push(match k {
+                Kind::Unseen => Resolved::Import(SELF),
+                Kind::Import(i) => Resolved::Import(i),
+                Kind::Global(g, i) => {
+                    let (g, i) = (g as usize, i as usize);
+                    let sym = files
+                        .get(g)
+                        .and_then(|f| f.symbols.get(i))
+                        .ok_or("a global names no symbol")?;
+                    address(g, sym)
+                        .map(Resolved::Image)
+                        .ok_or_else(|| format!("{} is in no section", name_text(sym.name)))?
+                }
+            });
+        }
+        targets.push(t);
+    }
+
+    let mut fixups: Vec<Fixup> = Vec::new();
+    for (file, targets) in files.iter().zip(&targets) {
         for s in &file.sections {
             let mut addend = 0i64;
             for r in relocations(file.bytes, s)? {
@@ -591,21 +670,41 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
                 r.external
                     .then_some(())
                     .ok_or("a relocation is against a section")?;
-                let place = s.placed + u64::from(r.address);
-                let target = resolve(o, r.symbol)?;
+                let at = if s.holes.is_empty() {
+                    u64::from(r.address)
+                } else if let Some(at) = s.moved(s.addr + u64::from(r.address)) {
+                    at
+                } else {
+                    continue;
+                };
+                let place = s.placed + at;
+                let target = *targets
+                    .get(r.symbol)
+                    .ok_or("a relocation names no symbol")?;
                 match (r.kind, target) {
                     (ARM64_RELOC_UNSIGNED, _) => {
                         (r.length == 3)
                             .then_some(())
                             .ok_or("an absolute relocation isn't eight bytes")?;
-                        let implicit = u64::from_le_bytes(word8(&bytes, place)?).cast_signed();
-                        image_slice(&mut bytes, place, 8)?.fill(0);
-                        match target {
-                            Resolved::Image(t) => {
-                                fixups.push((place, ABS64, SELF, t.cast_signed() + implicit + a))
-                            }
-                            Resolved::Import(i) => fixups.push((place, ABS64, i, implicit + a)),
-                        }
+                        let field = image_slice(&mut bytes, place, 8)?;
+                        let mut w = [0u8; 8];
+                        w.copy_from_slice(field);
+                        field.fill(0);
+                        let implicit = u64::from_le_bytes(w).cast_signed();
+                        fixups.push(match target {
+                            Resolved::Image(t) => Fixup {
+                                at: place,
+                                kind: ABS64,
+                                import: SELF,
+                                addend: t.cast_signed() + implicit + a,
+                            },
+                            Resolved::Import(i) => Fixup {
+                                at: place,
+                                kind: ABS64,
+                                import: i,
+                                addend: implicit + a,
+                            },
+                        });
                     }
                     (ARM64_RELOC_BRANCH26, Resolved::Image(t)) => {
                         let delta = t.wrapping_add_signed(a).wrapping_sub(place).cast_signed();
@@ -618,9 +717,12 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
                             Ok((insn & 0xfc00_0000) | (words as u32 & 0x03ff_ffff))
                         })?;
                     }
-                    (ARM64_RELOC_BRANCH26, Resolved::Import(i)) => {
-                        fixups.push((place, BRANCH26, i, a))
-                    }
+                    (ARM64_RELOC_BRANCH26, Resolved::Import(i)) => fixups.push(Fixup {
+                        at: place,
+                        kind: BRANCH26,
+                        import: i,
+                        addend: a,
+                    }),
                     (ARM64_RELOC_PAGE21, Resolved::Image(t)) => {
                         let pages = (t.wrapping_add_signed(a) >> 12)
                             .wrapping_sub(place >> 12)
@@ -649,7 +751,7 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
     }
 
     let entry = globals
-        .get("_main")
+        .get(b"_main".as_slice())
         .and_then(|&(g, i)| address(g, files.get(g)?.symbols.get(i)?))
         .filter(|&e| e < text)
         .ok_or("the objects define no main")?;
@@ -657,15 +759,21 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
     let mut symbols = Vec::new();
     if slots == Slots::Yes {
         for (o, file) in files.iter().enumerate() {
-            for sym in &file.symbols {
-                if sym.n_type & (N_STAB | N_TYPE) != N_SECT {
+            for (i, sym) in file.symbols.iter().enumerate() {
+                let gone = replaced
+                    .get(o)
+                    .is_some_and(|r| r.binary_search(&(i as u32)).is_ok());
+                if (sym.n_type & (N_STAB | N_TYPE) != N_SECT) | gone {
                     continue;
                 }
                 let s = usize::from(sym.n_sect)
                     .checked_sub(1)
                     .and_then(|i| file.sections.get(i))
                     .ok_or("a symbol in no section")?;
-                let at = address(o, sym).ok_or("a symbol at no address")?;
+                // Inside an atom left out.
+                let Some(at) = address(o, sym) else {
+                    continue;
+                };
                 let area = match s.area {
                     Area::Text => IN_TEXT,
                     Area::Const => IN_CONST,
@@ -673,7 +781,7 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
                     Area::Data => IN_DATA,
                     _ => IN_ZERO,
                 };
-                symbols.push((sym.name.to_string(), at, area));
+                symbols.push((sym.name, at, area));
             }
         }
     }
@@ -690,17 +798,130 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
         slots: slot_at,
         sites_at,
         imports,
-        fixups: fixups
-            .into_iter()
-            .map(|(at, kind, import, addend)| Fixup {
-                at,
-                kind,
-                import,
-                addend,
-            })
-            .collect(),
+        fixups,
         symbols,
     })
+}
+
+/// Every symbol a relocation names, classified once per object and symbol,
+/// and the imports in the order the relocations first name them.
+fn classify<'a>(
+    files: &[MachO<'a>],
+    globals: &HashMap<&'a [u8], (usize, usize)>,
+    host: &HostSymbols,
+) -> Result<(Vec<Import>, Vec<Vec<Kind>>), String> {
+    let mut imports: Vec<Import> = Vec::new();
+    let mut import_of: HashMap<&[u8], u32> = HashMap::default();
+    let mut kinds: Vec<Vec<Kind>> = Vec::with_capacity(files.len());
+    for (o, file) in files.iter().enumerate() {
+        let mut kind = vec![Kind::Unseen; file.symbols.len()];
+        for section in &file.sections {
+            let whole = section.holes.is_empty();
+            for r in relocations(file.bytes, section)? {
+                if (r.kind == ARM64_RELOC_ADDEND)
+                    || (!whole && section.moved(section.addr + u64::from(r.address)).is_none())
+                {
+                    continue;
+                }
+                let (Some(k), Some(sym)) = (kind.get_mut(r.symbol), file.symbols.get(r.symbol))
+                else {
+                    return Err("a relocation names no symbol".into());
+                };
+                if *k != Kind::Unseen {
+                    continue;
+                }
+                let defined_here = sym.n_type & N_TYPE == N_SECT;
+                // A file's own local symbol may share a global's name.
+                let global = (sym.n_type & (N_EXT | N_TYPE) != N_SECT)
+                    .then(|| globals.get(sym.name))
+                    .flatten();
+                *k = if let Some(&(g, i)) = global {
+                    Kind::Global(g as u32, i as u32)
+                } else if defined_here {
+                    Kind::Global(o as u32, r.symbol as u32)
+                } else {
+                    let next = u32::try_from(imports.len()).map_err(|_| "too many imports")?;
+                    let index = *import_of.entry(sym.name).or_insert(next);
+                    if index == next {
+                        let name = std::str::from_utf8(sym.name)
+                            .map_err(|_| "a symbol's name isn't text")?;
+                        imports.push(Import {
+                            name: name.strip_prefix('_').unwrap_or(name).to_string(),
+                            host: host.get(name),
+                        });
+                    }
+                    Kind::Import(index)
+                };
+            }
+        }
+        kinds.push(kind);
+    }
+    Ok((imports, kinds))
+}
+
+/// Leaves out each atom of `file` that starts at a weak definition another
+/// object's definition replaced, unless a symbol that wasn't replaced starts
+/// there too. `replaced` holds those definitions' indices, in order.
+fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) {
+    if replaced.is_empty() {
+        return;
+    }
+    let mut starts: Vec<(u8, u64, bool)> = file
+        .symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, sym)| sym.n_type & (N_STAB | N_TYPE) == N_SECT)
+        .map(|(i, sym)| {
+            let gone = replaced.binary_search(&(i as u32)).is_ok();
+            (sym.n_sect, sym.n_value, gone)
+        })
+        .collect();
+    // Kept before replaced at one address, so a start is left out when the
+    // first symbol there was replaced.
+    starts.sort_unstable();
+    let mut ranges: Vec<(usize, u64, u64)> = Vec::new();
+    for (k, &(n_sect, at, gone)) in starts.iter().enumerate() {
+        let first = k.checked_sub(1).and_then(|k| starts.get(k));
+        if !gone || first.is_some_and(|&(n, a, _)| (n, a) == (n_sect, at)) {
+            continue;
+        }
+        let Some(i) = usize::from(n_sect).checked_sub(1) else {
+            continue;
+        };
+        let Some(section) = file.sections.get(i) else {
+            continue;
+        };
+        let next = starts
+            .get(k + 1..)
+            .unwrap_or_default()
+            .iter()
+            .find(|&&(n, a, _)| (n, a) != (n_sect, at));
+        let end = match next {
+            Some(&(n, a, _)) if n == n_sect => a,
+            _ => section.addr + section.size,
+        };
+        match ranges.last_mut() {
+            Some(r) if (r.0, r.2) == (i, at) => r.2 = end,
+            _ => ranges.push((i, at, end)),
+        }
+    }
+    for (i, start, end) in ranges {
+        let Some(section) = file.sections.get_mut(i) else {
+            continue;
+        };
+        let align = (1u64 << section.align.min(15)) - 1;
+        let before = section.holes.last().map_or(0, |h| h.cut);
+        section.holes.push(Hole {
+            start,
+            end,
+            cut: before + ((end - start) & !align),
+        });
+    }
+}
+
+/// A symbol's name, for a message.
+fn name_text(name: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(name)
 }
 
 /// Places every section of `area`, in object order, from `cursor` on.
@@ -712,7 +933,7 @@ fn place(files: &mut [MachO<'_>], area: Area, cursor: &mut u64) -> Result<(), St
                 .ok_or("a section asks for more than a page's alignment")?;
             *cursor = cursor.next_multiple_of(1 << s.align);
             s.placed = *cursor;
-            *cursor += s.size;
+            *cursor += s.kept();
         }
     }
     Ok(())
@@ -723,17 +944,6 @@ fn image_slice(bytes: &mut [u8], at: u64, len: usize) -> Result<&mut [u8], Strin
     at.checked_add(len)
         .and_then(|end| bytes.get_mut(at..end))
         .ok_or_else(|| "an offset past the image".to_string())
-}
-
-fn word8(bytes: &[u8], at: u64) -> Result<[u8; 8], String> {
-    let at = usize::try_from(at).map_err(|_| "an offset past the image")?;
-    let mut w = [0u8; 8];
-    w.copy_from_slice(
-        at.checked_add(8)
-            .and_then(|end| bytes.get(at..end))
-            .ok_or("an offset past the image")?,
-    );
-    Ok(w)
 }
 
 /// Rewrites the instruction at `at` with `f` of what it was.
@@ -773,20 +983,30 @@ struct Relocation {
     kind: u32,
 }
 
-fn relocations(bytes: &[u8], s: &Section) -> Result<Vec<Relocation>, String> {
-    let mut out = Vec::with_capacity(s.nreloc as usize);
-    for i in 0..s.nreloc as usize {
-        let at = s.reloff as usize + 8 * i;
-        let (address, info) = (u32_at(bytes, at)?, u32_at(bytes, at + 4)?);
-        out.push(Relocation {
+fn relocations<'b>(
+    bytes: &'b [u8],
+    s: &Section,
+) -> Result<impl Iterator<Item = Relocation> + 'b, String> {
+    let from = s.reloff as usize;
+    let records = (s.nreloc as usize)
+        .checked_mul(8)
+        .and_then(|len| from.checked_add(len))
+        .and_then(|end| bytes.get(from..end))
+        .ok_or("a Mach-O file is cut short")?;
+    Ok(records.as_chunks::<8>().0.iter().map(|r| {
+        let [a0, a1, a2, a3, i0, i1, i2, i3] = *r;
+        let (address, info) = (
+            u32::from_le_bytes([a0, a1, a2, a3]),
+            u32::from_le_bytes([i0, i1, i2, i3]),
+        );
+        Relocation {
             address,
             symbol: (info & 0x00ff_ffff) as usize,
             length: (info >> 25) & 3,
             external: (info >> 27) & 1 == 1,
             kind: info >> 28,
-        });
-    }
-    Ok(out)
+        }
+    }))
 }
 
 #[cfg(test)]

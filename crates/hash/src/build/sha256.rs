@@ -157,6 +157,35 @@ impl Sha256 {
     }
 }
 
+/// How many bytes [`pages`] hashes at a time: a code signature's page.
+pub const PAGE: usize = 4096;
+
+/// The SHA-256 of each [`PAGE`] of `data` in turn, the last one as long as
+/// what's left, appended to `out`, as a code signature lists them.
+///
+/// One page's hash is a chain of rounds, each waiting on the one before, so a
+/// single stream leaves the processor's SHA-256 units mostly idle. With the
+/// SHA-2 extension, four pages go through the rounds side by side, which
+/// takes about a quarter of the time. Everywhere else each page is hashed
+/// alone.
+pub fn pages(data: &[u8], out: &mut Vec<[u8; 32]>) {
+    out.reserve(data.len().div_ceil(PAGE));
+    let mut rest = data;
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("sha2") {
+        let (fours, tail) = rest.split_at(rest.len() - rest.len() % (4 * PAGE));
+        for four in fours.as_chunks::<{ 4 * PAGE }>().0 {
+            out.extend(arm::four_pages(four));
+        }
+        rest = tail;
+    }
+    for page in rest.chunks(PAGE) {
+        let mut h = Sha256::new();
+        h.update(page);
+        out.push(h.finish_bytes());
+    }
+}
+
 pub fn hash_bytes(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
@@ -305,6 +334,104 @@ mod arm {
         }
         vst1q_u32(state.as_mut_ptr(), abcd);
         vst1q_u32(state.as_mut_ptr().add(4), efgh);
+    }
+
+    /// The hashes of four whole pages, side by side (`super::pages`).
+    pub(super) fn four_pages(pages: &[u8; 4 * super::PAGE]) -> [[u8; 32]; 4] {
+        // A page's last block: the padding, then its length in bits.
+        let mut pad = [0u8; 64];
+        let (first, length) = pad.split_at_mut(56);
+        first.fill(0);
+        if let Some(b) = first.first_mut() {
+            *b = 0x80;
+        }
+        length.copy_from_slice(&((super::PAGE as u64) * 8).to_be_bytes());
+        let (a, rest) = pages.split_at(super::PAGE);
+        let (b, rest) = rest.split_at(super::PAGE);
+        let (c, d) = rest.split_at(super::PAGE);
+        let mut states = [super::Sha256::new().state; 4];
+        // SAFETY: only reached after the processor said it has the
+        // extension (`super::pages`).
+        unsafe {
+            rounds4(&mut states, [a, b, c, d]);
+            rounds4(&mut states, [&pad; 4]);
+        }
+        states.map(|state| {
+            let mut out = [0u8; 32];
+            for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+                chunk.copy_from_slice(&word.to_be_bytes());
+            }
+            out
+        })
+    }
+
+    /// [`rounds`] over four streams of the same length at once, each lane's
+    /// instructions interleaved with the others' so their latencies overlap.
+    #[target_feature(enable = "sha2")]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every index is a lane, under the arrays' fixed length of four, or a \
+                  constant's offset as in `rounds`"
+    )]
+    unsafe fn rounds4(states: &mut [[u32; 8]; 4], blocks: [&[u8]; 4]) {
+        // SAFETY (the whole body): as `rounds`, and every lane's blocks are
+        // as long as the first's, which bounds the loop.
+        let mut abcd: [uint32x4_t; 4] = core::array::from_fn(|l| vld1q_u32(states[l].as_ptr()));
+        let mut efgh: [uint32x4_t; 4] =
+            core::array::from_fn(|l| vld1q_u32(states[l].as_ptr().add(4)));
+        let len = blocks.iter().map(|b| b.len()).min().unwrap_or(0) / 64 * 64;
+        let mut at = 0;
+        while at < len {
+            let (abcd_was, efgh_was) = (abcd, efgh);
+            let word = |l: usize, k: usize| {
+                vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blocks[l].as_ptr().add(at + k))))
+            };
+            let mut m0: [uint32x4_t; 4] = core::array::from_fn(|l| word(l, 0));
+            let mut m1: [uint32x4_t; 4] = core::array::from_fn(|l| word(l, 16));
+            let mut m2: [uint32x4_t; 4] = core::array::from_fn(|l| word(l, 32));
+            let mut m3: [uint32x4_t; 4] = core::array::from_fn(|l| word(l, 48));
+            macro_rules! quad {
+                ($m:expr, $k:expr) => {{
+                    let k = vld1q_u32(K.as_ptr().add($k));
+                    for l in 0..4 {
+                        let wk = vaddq_u32($m[l], k);
+                        let abcd_in = abcd[l];
+                        abcd[l] = vsha256hq_u32(abcd[l], efgh[l], wk);
+                        efgh[l] = vsha256h2q_u32(efgh[l], abcd_in, wk);
+                    }
+                }};
+            }
+            macro_rules! extend {
+                ($a:ident, $b:ident, $c:ident, $d:ident) => {
+                    for l in 0..4 {
+                        $a[l] = vsha256su1q_u32(vsha256su0q_u32($a[l], $b[l]), $c[l], $d[l]);
+                    }
+                };
+            }
+            quad!(m0, 0);
+            quad!(m1, 4);
+            quad!(m2, 8);
+            quad!(m3, 12);
+            for k in [16, 32, 48] {
+                extend!(m0, m1, m2, m3);
+                quad!(m0, k);
+                extend!(m1, m2, m3, m0);
+                quad!(m1, k + 4);
+                extend!(m2, m3, m0, m1);
+                quad!(m2, k + 8);
+                extend!(m3, m0, m1, m2);
+                quad!(m3, k + 12);
+            }
+            for l in 0..4 {
+                abcd[l] = vaddq_u32(abcd[l], abcd_was[l]);
+                efgh[l] = vaddq_u32(efgh[l], efgh_was[l]);
+            }
+            at += 64;
+        }
+        for l in 0..4 {
+            vst1q_u32(states[l].as_mut_ptr(), abcd[l]);
+            vst1q_u32(states[l].as_mut_ptr().add(4), efgh[l]);
+        }
     }
 }
 
@@ -499,6 +626,38 @@ mod tests {
                 rest = &rest[take..];
             }
             assert_eq!(pieces.finish(), expected, "{len} bytes in random pieces");
+        }
+    }
+
+    /// Every page's hash, four at a time or alone, is the hash of its bytes,
+    /// for every count of pages a group of four leaves over and a short last
+    /// page.
+    #[test]
+    fn pages_hash_each_page_alone() {
+        let data: Vec<u8> = (0..9 * PAGE as u32 + 100)
+            .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[3])
+            .collect();
+        for len in [
+            0,
+            100,
+            PAGE,
+            3 * PAGE + 7,
+            4 * PAGE,
+            5 * PAGE,
+            8 * PAGE,
+            data.len(),
+        ] {
+            let mut got = Vec::new();
+            pages(&data[..len], &mut got);
+            let want: Vec<[u8; 32]> = data[..len]
+                .chunks(PAGE)
+                .map(|p| {
+                    let mut h = Sha256::with(compress_portable);
+                    h.update(p);
+                    h.finish_bytes()
+                })
+                .collect();
+            assert_eq!(got, want, "{len} bytes");
         }
     }
 

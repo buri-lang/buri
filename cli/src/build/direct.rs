@@ -64,7 +64,7 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
     }
     let written = runtime.write(&names)?;
     let laid = image::lay_out(objects, &written.symbols, Slots::Yes)?;
-    let (head, rest) = surgical::splice(&written.host, laid)?;
+    let spliced = surgical::splice(&written.host, laid)?;
     let _ = std::fs::remove_file(out);
     let write = || -> std::io::Result<()> {
         use std::io::Write as _;
@@ -74,9 +74,10 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
             .create_new(true)
             .mode(0o755)
             .open(out)?;
-        file.write_all(&head)?;
-        file.write_all(written.bytes.get(head.len()..).unwrap_or_default())?;
-        file.write_all(&rest)
+        file.write_all(&spliced.head)?;
+        file.write_all(written.bytes.get(spliced.head.len()..).unwrap_or_default())?;
+        file.write_all(&spliced.program)?;
+        file.write_all(&spliced.linkedit)
     };
     write().map_err(|e| format!("cannot write {}: {e}", out.display()))
 }
@@ -237,11 +238,21 @@ impl Reloc {
 }
 
 struct Symbol {
-    name: &'static [u8],
+    /// Where its name starts in its member, read only when it's needed.
+    name_at: usize,
+    bytes: &'static [u8],
     n_type: u8,
     n_sect: u8,
     n_desc: u16,
     n_value: u64,
+}
+
+impl Symbol {
+    /// Its name, or nothing when it runs off its member.
+    fn name(&self) -> &'static [u8] {
+        let tail = self.bytes.get(self.name_at..).unwrap_or_default();
+        std::ffi::CStr::from_bytes_until_nul(tail).map_or(&[], std::ffi::CStr::to_bytes)
+    }
 }
 
 /// The runtime archive, cut into atoms.
@@ -366,7 +377,7 @@ impl Runtime {
                     let at = wanted
                         .then(|| runtime.atom_at(member, sym.n_sect, sym.n_value).ok())
                         .flatten();
-                    found.extend(at.map(|at| (sym.name, at)));
+                    found.extend(at.map(|at| (sym.name(), at)));
                 }
             }
         }
@@ -380,12 +391,10 @@ impl Runtime {
         let b = member.bytes;
         let n = member.symoff + 16 * i;
         let strx = member.stroff + u32_at(b, n)? as usize;
-        let name = b
-            .get(strx..)
-            .ok_or("a symbol's name is outside its member")?;
         let head = u32_at(b, n + 4)?;
         Ok(Symbol {
-            name: name.split(|&c| c == 0).next().unwrap_or_default(),
+            name_at: strx,
+            bytes: b,
             n_type: head as u8,
             n_sect: (head >> 8) as u8,
             n_desc: (head >> 16) as u16,
@@ -667,24 +676,25 @@ impl<'r> Link<'r> {
             let (a, off) = self.rt.atom_at(member, sym.n_sect, sym.n_value)?;
             return Ok((To::Atom(a, off.cast_signed()), held));
         }
-        if let Some(&(a, off)) = self.rt.globals.get(sym.name) {
+        let name = sym.name();
+        if let Some(&(a, off)) = self.rt.globals.get(name) {
             return Ok((To::Atom(a, off.cast_signed()), held));
         }
         // Rust's own symbols are never the C library's.
-        (!sym.name.starts_with(b"__R") & !sym.name.starts_with(b"__ZN"))
+        (!name.starts_with(b"__R") & !name.starts_with(b"__ZN"))
             .then_some(())
             .ok_or_else(|| {
                 format!(
                     "the runtime needs {}, which nothing defines",
-                    String::from_utf8_lossy(sym.name)
+                    String::from_utf8_lossy(name)
                 )
             })?;
         let next = self.imports.len() as u32;
-        let i = *self.import_of.entry(sym.name).or_insert(next);
+        let i = *self.import_of.entry(name).or_insert(next);
         let weak = sym.n_desc & N_WEAK_REF != 0;
         if i == next {
             self.imports.push(Import {
-                name: sym.name,
+                name,
                 weak,
                 stub: None,
                 slot: None,
@@ -1127,15 +1137,18 @@ impl<'r> Link<'r> {
         put32(&mut fixups, 20, IMPORT)?;
 
         // The symbol table: every runtime symbol at a live atom, as a local.
-        let mut syms: Vec<u8> = Vec::new();
-        let mut strings: Vec<u8> = vec![b' ', 0];
+        let mut kept: Vec<(&[u8], u8, u64)> = Vec::new();
         for (m, member) in self.rt.members.iter().enumerate() {
             if !self.loaded.get(m).copied().unwrap_or(false) {
                 continue;
             }
             for i in 0..member.nsyms {
                 let sym = self.rt.symbol(member, i)?;
-                let named = (sym.n_type & (N_STAB | N_TYPE) == N_SECT) & sym.name.starts_with(b"_");
+                if sym.n_type & (N_STAB | N_TYPE) != N_SECT {
+                    continue;
+                }
+                let name = sym.name();
+                let named = name.starts_with(b"_");
                 if !named {
                     continue;
                 }
@@ -1150,14 +1163,19 @@ impl<'r> Link<'r> {
                 };
                 let out = self.atom(a)?.out;
                 let number = numbers.iter().find(|n| n.0 == out).map_or(0, |n| n.1);
-                syms.extend_from_slice(&(strings.len() as u32).to_le_bytes());
-                syms.push(N_SECT);
-                syms.push(number);
-                syms.extend_from_slice(&0u16.to_le_bytes());
-                syms.extend_from_slice(&(TEXT_VM + self.address(a)? + off).to_le_bytes());
-                strings.extend_from_slice(sym.name);
-                strings.push(0);
+                kept.push((name, number, TEXT_VM + self.address(a)? + off));
             }
+        }
+        let mut strings: Vec<u8> = vec![b' ', 0];
+        let names: Vec<&[u8]> = kept.iter().map(|k| k.0).collect();
+        let strxs = surgical::add_names(&mut strings, &names)?;
+        let mut syms: Vec<u8> = Vec::with_capacity(16 * kept.len());
+        for ((_, number, value), strx) in kept.iter().zip(strxs) {
+            syms.extend_from_slice(&strx.to_le_bytes());
+            syms.push(N_SECT);
+            syms.push(*number);
+            syms.extend_from_slice(&0u16.to_le_bytes());
+            syms.extend_from_slice(&value.to_le_bytes());
         }
         strings.resize(strings.len().next_multiple_of(8), 0);
         let nsyms = (syms.len() / 16) as u32;
@@ -1263,23 +1281,19 @@ impl<'r> Link<'r> {
 
         // Each page's hash; the pages past what each segment holds are zeros.
         let zero = zero_page_hash();
+        let page = SIGNED_PAGE as u64;
         let mut hashes = Vec::with_capacity(file_base as usize / SIGNED_PAGE);
-        for page in 0..file_base as usize / SIGNED_PAGE {
-            let from = (page * SIGNED_PAGE) as u64;
-            let empty =
-                (self.text_end <= from) & (from < self.data_at) | (self.data_file_end <= from);
-            hashes.push(if empty {
-                zero
-            } else {
-                let mut h = crate::build::sha256::Sha256::new();
-                h.update(
-                    bytes
-                        .get(from as usize..from as usize + SIGNED_PAGE)
-                        .unwrap_or_default(),
-                );
-                h.finish_bytes()
-            });
+        for (from, to) in [
+            (0, self.text_end.next_multiple_of(page)),
+            (self.data_at, self.data_file_end.next_multiple_of(page)),
+        ] {
+            hashes.resize((from / page) as usize, zero);
+            surgical::hash_pages(
+                bytes.get(from as usize..to as usize).unwrap_or_default(),
+                &mut hashes,
+            );
         }
+        hashes.resize(file_base as usize / SIGNED_PAGE, zero);
         let mut digest = crate::build::sha256::Sha256::new();
         for h in &hashes {
             digest.update(h);

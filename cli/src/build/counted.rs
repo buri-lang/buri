@@ -71,10 +71,13 @@ pub enum Count {
     ToolProcesses,
     /// A byte of a source read to key an action.
     KeyedBytes,
+    /// A page whose hash a program's signature holds, hashed by `buri`
+    /// rather than by a linker (`build/surgical.rs`, `build/direct.rs`).
+    PagesHashed,
 }
 
 /// One past the last `Count`, so the tables below have a slot for each.
-const COUNTS_LEN: usize = Count::KeyedBytes as usize + 1;
+const COUNTS_LEN: usize = Count::PagesHashed as usize + 1;
 
 const NAMES: [&str; COUNTS_LEN] = [
     "suites built",
@@ -98,6 +101,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "test processes",
     "tool processes",
     "bytes keyed",
+    "pages hashed for signatures",
 ];
 
 static COUNTS: [AtomicU64; COUNTS_LEN] = [const { AtomicU64::new(0) }; COUNTS_LEN];
