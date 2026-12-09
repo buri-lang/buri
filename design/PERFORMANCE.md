@@ -11941,7 +11941,7 @@ can retire fewer instructions and still run slower.
 
 CI's `instruction counts (x86_64)` job runs fixed workloads under cachegrind
 and fails when one executes more than 2% more instructions than
-`cli/benches/instructions/baseline.txt` says:
+`cli/benches/instructions/baseline.txt` says, or when an exact count changes:
 
 ```text
 nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions
@@ -11967,6 +11967,13 @@ checks what fixed work costs, on Linux.
 | `test/one-edit` | `buri test` after adding one test to `cli/benches/instructions/tested`, whose suites already passed |
 | `run/<name>` | one program from `cli/benches/instructions/programs`, built with `--release` |
 | `run-dev/kvstore` | the runtime benchmark's soak run, built by a debug `buri build`; aarch64 only |
+| `kernel/<name>`, `kernel-dev/<name>` | one runtime kernel from `cli/benches/instructions/kernels`, built with `--release` and by a debug `buri build`; both architectures |
+| `kernel/<name>:allocations`, `:copies` | what that build prints under `BURI_RT_COUNTS=1`; any change fails, up or down |
+
+The kernel rows exist because checked arithmetic (9d31f9c0a) made release
+kernels run 42% to 2.3 times more instructions and nothing noticed. Retains and
+releases aren't rows: counting them needs `--features rc-counts`, which the
+gate doesn't build.
 
 - Every measured process runs under `taskset` on one core, so neither the
   compiler nor the runtime starts workers. Children aren't counted: the linker
@@ -12000,15 +12007,15 @@ suites spend:
 | Rust list, string and map runtime | 8% |
 | Allocation, free and zeroing | 4% |
 
-CI's `throughput goals, counted (arm64)` job counts it after the goals:
+CI's `throughput goals, counted (arm64)` job counts it, and the kernels, after
+the goals:
 
 ```text
-nix develop .#perf -c cargo bench -p buri --bench instructions -- --runs=2
+nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2
 ```
 
-On aarch64 the gate counts only this workload, so it needs no LLVM and reuses
-the `buri` the goals step built. Two counts take about 20 s, and they agree to
-within a few dozen instructions. `cargo test -p buri --test build -- kvstore`
+Two counts of kvstore take about 20 s, and they agree to within a few dozen
+instructions. `cargo test -p buri --test build -- kvstore`
 keeps the repository building, passing and lint-clean.
 
 Counted on an arm64 VM with `--levels kvstore`, where the stencil build already
@@ -12029,6 +12036,8 @@ kvstore      2001873684     2188491379     1166659324     1152700806       0.915
 - **The toolchain changed**: the baseline's `toolchain` line names rustc, LLVM,
   clang, valgrind and glibc, and counts move with any of them. Bumping
   `flake.lock` or `rust-toolchain.toml` needs a re-bless.
+- **CHANGED**: an exact count moved. A rise needs the user's OK before a
+  re-bless; a fall is re-blessed with the change that made it.
 - **moved between runs**: something the workload does isn't repeatable. Find
   it; a wider threshold only hides it.
 
@@ -12050,8 +12059,8 @@ limactl start --name=perf --vm-type=vz --cpus=8 --memory=16 template:ubuntu-24.0
 ```
 
 Install nix inside it, copy the checkout in, and run the command above. An
-arm64 VM counts only `run-dev/kvstore`, which CI checks too, so `-- --bless`
-there rewrites that line. For the x86_64 workloads, compare two commits on
+arm64 VM counts `run-dev/kvstore` and the kernels, which CI checks too, so
+`-- --bless` there rewrites those lines. For the x86_64 workloads, compare two commits on
 arm64 with `--features backend-llvm`: `-- --bless` on the base, then run on
 yours, and don't commit those lines.
 

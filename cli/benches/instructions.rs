@@ -9,12 +9,11 @@
 //! cargo bench -p buri --features backend-llvm --bench instructions -- --levels   # stencils against LLVM's levels
 //! cargo bench -p buri --features backend-llvm --bench instructions -- --kernels  # the runtime kernels against C and Rust
 //! cargo bench -p buri --features rc-counts --bench instructions -- --kernels     # and their retains and releases
-//! cargo bench -p buri --bench instructions                                       # aarch64: the runtime benchmark only
 //! ```
 //!
-//! Linux only, but for `--kernels`, which also counts on macOS. On x86_64 it counts every workload but `run-dev/kvstore`; on
-//! aarch64 it counts only that one, the stencil build of the runtime benchmark
-//! in `kvstore`, so the arm64 job needs no LLVM. Every measured process is
+//! Linux only, but for `--kernels`, which also counts on macOS. Both
+//! architectures count the runtime kernels; x86_64 adds the compiler workloads
+//! and `run/`, aarch64 the runtime benchmark in `kvstore`. Every measured process is
 //! pinned to one core, so the compiler and the runtime start no workers and the
 //! count doesn't depend on scheduling.
 
@@ -36,8 +35,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// How much a count may grow before the gate fails.
-const THRESHOLD: f64 = 0.02;
+#[path = "instructions/gate.rs"]
+mod gate;
+
+use gate::{compare, percent, Baseline};
 
 /// How far apart `--runs` may read before the gate calls a workload unsteady.
 /// A twentieth of the threshold; measured spreads are under a thousandth of it.
@@ -56,9 +57,10 @@ const PROGRAMS: [&str; 7] = [
 /// builds. `--levels` counts it beside [`PROGRAMS`].
 const BENCHMARK: (&str, &str) = ("kvstore", "apps/soak/soak");
 
-/// `--kernels`: the runtime kernels of design/PERFORMANCE.md §6.2, each a
-/// package under `instructions/kernels` with a C and a Rust version beside it.
-/// They aren't gate rows.
+/// The runtime kernels of design/PERFORMANCE.md §6.2, each a package under
+/// `instructions/kernels` with a C and a Rust version beside it. The gate
+/// counts each one's release and dev builds, and holds each build's
+/// [`EXACT`] counts as they are.
 const KERNELS: [&str; 6] = [
     "primes",
     "queens",
@@ -67,6 +69,9 @@ const KERNELS: [&str; 6] = [
     "concat",
     "concat_int",
 ];
+
+/// What `BURI_RT_COUNTS=1` prints that a kernel row holds exactly.
+const EXACT: [&str; 2] = ["allocations", "copies"];
 
 /// What the `buri test` workload adds to one test file before its measured run.
 const EDIT: &str =
@@ -107,7 +112,7 @@ fn main() {
     }
     let arch = std::env::consts::ARCH;
     let levels_asked = args.iter().any(|a| a == "--levels");
-    if !cfg!(feature = "backend-llvm") && (arch != "aarch64" || levels_asked) {
+    if !cfg!(feature = "backend-llvm") {
         eprintln!("this needs `--features backend-llvm`: it builds with `--release` (design/PERFORMANCE.md §9)");
         std::process::exit(2);
     }
@@ -162,10 +167,6 @@ fn main() {
     if verdict.failed || !unsteady.is_empty() {
         std::process::exit(1);
     }
-}
-
-fn percent(base: u64, now: u64) -> f64 {
-    (now as f64 - base as f64) / base as f64 * 100.0
 }
 
 /// The tools a count depends on besides this repository's code. A change to
@@ -244,18 +245,27 @@ impl Gate {
     }
 
     fn workloads(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
         if std::env::consts::ARCH == "aarch64" {
-            return vec![format!("run-dev/{}", BENCHMARK.0)];
+            names.push(format!("run-dev/{}", BENCHMARK.0));
+        } else {
+            names.extend(
+                [
+                    "build/mixed-10k",
+                    "lint/mixed-10k",
+                    "build/programs",
+                    "test/one-edit",
+                ]
+                .map(String::from),
+            );
+            names.extend(PROGRAMS.iter().map(|p| format!("run/{p}")));
         }
-        let mut names: Vec<String> = [
-            "build/mixed-10k",
-            "lint/mixed-10k",
-            "build/programs",
-            "test/one-edit",
-        ]
-        .map(String::from)
-        .to_vec();
-        names.extend(PROGRAMS.iter().map(|p| format!("run/{p}")));
+        for kernel in KERNELS {
+            for level in ["kernel", "kernel-dev"] {
+                names.push(format!("{level}/{kernel}"));
+                names.extend(EXACT.map(|what| format!("{level}/{kernel}:{what}")));
+            }
+        }
         names
     }
 
@@ -288,6 +298,23 @@ impl Gate {
                 self.counted(name, buri, &["test", "//..."], &repo)
             }
             "run-dev/kvstore" => self.run_program(name, &LEVELS[0], BENCHMARK.0),
+            _ if name.starts_with("kernel") => {
+                let (workload, exact) = name.split_once(':').unzip();
+                let (level, kernel) = workload.unwrap_or(name).split_once('/').unwrap();
+                let level = if level == "kernel" {
+                    &RELEASE
+                } else {
+                    &LEVELS[0]
+                };
+                let program = self
+                    .built("instructions/kernels", level)
+                    .join(kernel)
+                    .join(kernel);
+                match exact {
+                    None => self.counted(name, &program, &[], Path::new(ROOT)),
+                    Some(what) => self.exact(&program, what),
+                }
+            }
             _ => {
                 let program = name
                     .strip_prefix("run/")
@@ -305,8 +332,14 @@ impl Gate {
         } else {
             ("instructions/programs", Path::new(program).join(program))
         };
-        let built = self
-            .built
+        let built = self.built(source, level);
+        self.counted(name, &built.join(binary), &[], Path::new(ROOT))
+    }
+
+    /// The native outputs of the repository at `benches/<source>`, as
+    /// `level` builds it, built on first use.
+    fn built(&self, source: &'static str, level: &Level) -> PathBuf {
+        self.built
             .borrow_mut()
             .entry((source, level.name))
             .or_insert_with(|| {
@@ -323,8 +356,25 @@ impl Gate {
                 self.unmeasured(&self.buri, &args, &repo, level.env);
                 repo.join(".buri/out/native").join(host_variant())
             })
-            .clone();
-        self.counted(name, &built.join(binary), &[], Path::new(ROOT))
+            .clone()
+    }
+
+    /// `program`'s `what=` count from `BURI_RT_COUNTS=1`, run on one core.
+    fn exact(&self, program: &Path, what: &str) -> u64 {
+        let argv: Vec<OsString> = vec!["--cpu-list".into(), "0".into(), program.into()];
+        let ran = run(
+            &self.taskset,
+            &argv,
+            Path::new(ROOT),
+            &[("BURI_RT_COUNTS", "1")],
+        );
+        let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
+        checked(ran, &program.display().to_string());
+        rt_counts(&stderr)
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix(what)?.strip_prefix('='))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{} printed no {what}:\n{stderr}", program.display()))
     }
 
     /// Runs `program` under cachegrind, on one core, and returns the
@@ -618,12 +668,7 @@ fn kernels(filter: &str, runs: Option<usize>) {
             .into_iter()
             .map(|program| {
                 let said = run(program, &[], root, &[("BURI_RT_COUNTS", "1")]);
-                let stderr = String::from_utf8_lossy(&said.stderr).into_owned();
-                stderr
-                    .lines()
-                    .find_map(|l| l.strip_prefix("buri counts: "))
-                    .unwrap_or("none")
-                    .to_string()
+                rt_counts(&String::from_utf8_lossy(&said.stderr)).to_string()
             })
             .collect();
         let times = |of: usize, by: usize| counts[of] as f64 / counts[by] as f64;
@@ -640,6 +685,14 @@ fn kernels(filter: &str, runs: Option<usize>) {
             memory.join(" | ")
         );
     }
+}
+
+/// The fields of the `buri counts:` line `BURI_RT_COUNTS=1` prints, or `none`.
+fn rt_counts(stderr: &str) -> &str {
+    stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("buri counts: "))
+        .unwrap_or("none")
 }
 
 /// Runs `program` and returns its output and the instructions it executed:
@@ -776,181 +829,4 @@ fn copy(from: &Path, to: &Path) {
             std::fs::copy(&entry, &target).unwrap();
         }
     }
-}
-
-/// `baseline.txt`: per architecture, the toolchain line and one line per workload.
-#[derive(Default)]
-struct Baseline {
-    toolchains: BTreeMap<String, String>,
-    counts: BTreeMap<(String, String), u64>,
-    /// The `#` lines just above a workload's row, which say why its count is
-    /// what it is. A re-bless keeps them.
-    notes: BTreeMap<(String, String), Vec<String>>,
-}
-
-const HEADER: &str = "\
-# Instructions each workload executes under cachegrind, per architecture.
-# The gate fails when one grows by more than 2%. design/PERFORMANCE.md §9 says
-# how to run it and re-bless; never edit a count by hand.
-";
-
-impl Baseline {
-    fn parse(text: &str) -> Baseline {
-        let mut b = Baseline::default();
-        let mut note = Vec::new();
-        for line in text.lines() {
-            if line.trim().is_empty() {
-                note.clear();
-                continue;
-            }
-            if line.starts_with('#') {
-                note.push(line.to_string());
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("toolchain ") {
-                let (arch, tools) = rest.split_once(' ').unwrap_or((rest, ""));
-                b.toolchains.insert(arch.to_string(), tools.to_string());
-                note.clear();
-                continue;
-            }
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if let [arch, name, count] = fields[..] {
-                if let Ok(count) = count.parse() {
-                    let key = (arch.to_string(), name.to_string());
-                    if !note.is_empty() {
-                        b.notes.insert(key.clone(), std::mem::take(&mut note));
-                    }
-                    b.counts.insert(key, count);
-                }
-            }
-            note.clear();
-        }
-        b
-    }
-
-    /// This baseline with `arch`'s lines replaced: all of them when `whole`,
-    /// otherwise only the measured ones.
-    fn with(
-        &self,
-        arch: &str,
-        toolchain: &str,
-        measured: &BTreeMap<String, u64>,
-        whole: bool,
-    ) -> Baseline {
-        let mut next = Baseline {
-            toolchains: self.toolchains.clone(),
-            counts: self.counts.clone(),
-            notes: self.notes.clone(),
-        };
-        if whole {
-            next.counts.retain(|(a, _), _| a != arch);
-        }
-        next.toolchains
-            .insert(arch.to_string(), toolchain.to_string());
-        for (name, count) in measured {
-            next.counts.insert((arch.to_string(), name.clone()), *count);
-        }
-        next
-    }
-
-    fn render(&self) -> String {
-        let mut out = String::from(HEADER);
-        for (arch, tools) in &self.toolchains {
-            out.push_str(&format!("\ntoolchain {arch} {tools}\n"));
-            let width = self
-                .counts
-                .keys()
-                .filter(|(a, _)| a == arch)
-                .map(|(_, n)| n.len())
-                .max()
-                .unwrap_or(0);
-            for ((a, name), count) in &self.counts {
-                if a == arch {
-                    for line in self
-                        .notes
-                        .get(&(a.clone(), name.clone()))
-                        .into_iter()
-                        .flatten()
-                    {
-                        out.push_str(line);
-                        out.push('\n');
-                    }
-                    out.push_str(&format!("{arch} {name:<width$} {count:>14}\n"));
-                }
-            }
-        }
-        out
-    }
-}
-
-struct Verdict {
-    report: String,
-    failed: bool,
-}
-
-fn compare(
-    baseline: &Baseline,
-    arch: &str,
-    toolchain: &str,
-    measured: &BTreeMap<String, u64>,
-    whole: bool,
-) -> Verdict {
-    let mut report = String::new();
-    let mut failed = false;
-    let mut improved = false;
-    report.push_str(&format!("toolchain {arch} {toolchain}\n\n"));
-    report.push_str(&format!(
-        "{:<18} {:>15} {:>15} {:>9}\n",
-        "workload", "baseline", "now", "change"
-    ));
-    for (name, &now) in measured {
-        match baseline.counts.get(&(arch.to_string(), name.clone())) {
-            None => {
-                failed = true;
-                report.push_str(&format!("{name:<18} {:>15} {now:>15}   no baseline\n", "-"));
-            }
-            Some(&base) => {
-                let change = percent(base, now);
-                let mark = if change > THRESHOLD * 100.0 {
-                    failed = true;
-                    "  REGRESSED"
-                } else if change < -THRESHOLD * 100.0 {
-                    improved = true;
-                    "  improved"
-                } else {
-                    ""
-                };
-                report.push_str(&format!(
-                    "{name:<18} {base:>15} {now:>15} {change:>+8.3}%{mark}\n"
-                ));
-            }
-        }
-    }
-    if whole {
-        for (a, name) in baseline.counts.keys() {
-            if a == arch && !measured.contains_key(name) {
-                failed = true;
-                report.push_str(&format!(
-                    "{name:<18} is in the baseline but is no longer a workload\n"
-                ));
-            }
-        }
-    }
-    match baseline.toolchains.get(arch) {
-        Some(was) if was == toolchain => {}
-        Some(was) => {
-            failed = true;
-            report.push_str(&format!(
-                "\nThe toolchain changed, and counts move with it, so re-bless:\n  was {was}\n  now {toolchain}\n"
-            ));
-        }
-        None => {
-            failed = true;
-            report.push_str(&format!("\nNo baseline for {arch} yet.\n"));
-        }
-    }
-    if improved && !failed {
-        report.push_str("\nSome counts fell by more than 2%. Re-bless to hold the gain.\n");
-    }
-    Verdict { report, failed }
 }

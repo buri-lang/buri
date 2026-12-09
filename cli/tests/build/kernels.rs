@@ -3,7 +3,12 @@
 //! a C and a Rust version of the same algorithm, so all three must keep
 //! answering the same number.
 use crate::harness::*;
+use std::collections::BTreeMap;
 use std::process::Command;
+
+#[path = "../../benches/instructions/gate.rs"]
+#[allow(dead_code)]
+mod gate;
 
 /// Each kernel, and what it prints.
 const KERNELS: [(&str, &str); 6] = [
@@ -92,5 +97,71 @@ fn the_c_and_rust_versions_print_the_same_answers() {
             &dir.join("rust.out"),
         );
         assert_eq!(rust, answer, "{kernel}.rs");
+    }
+}
+
+/// The instruction-count gate's verdict on one run of `measured` against
+/// `baseline`.
+fn verdict(baseline: &str, measured: &[(&str, u64)]) -> gate::Verdict {
+    let measured: BTreeMap<String, u64> = measured
+        .iter()
+        .map(|&(name, count)| (name.to_string(), count))
+        .collect();
+    gate::compare(
+        &gate::Baseline::parse(baseline),
+        "aarch64",
+        "rustc 1",
+        &measured,
+        true,
+    )
+}
+
+const BASELINE: &str = "toolchain aarch64 rustc 1\n\
+                        aarch64 kernel/primes                1000000\n\
+                        aarch64 kernel-dev/primes:allocations     12\n";
+
+/// **A kernel that runs more than 2% over its row fails the gate**, and one
+/// within 2% passes.
+#[test]
+fn a_kernel_over_its_row_fails_the_gate() {
+    let within = verdict(
+        BASELINE,
+        &[
+            ("kernel/primes", 1_019_000),
+            ("kernel-dev/primes:allocations", 12),
+        ],
+    );
+    assert!(!within.failed, "{}", within.report);
+    let over = verdict(
+        BASELINE,
+        &[
+            ("kernel/primes", 1_021_000),
+            ("kernel-dev/primes:allocations", 12),
+        ],
+    );
+    assert!(
+        over.failed && over.report.contains("REGRESSED"),
+        "{}",
+        over.report
+    );
+}
+
+/// **A kernel's exact count fails the gate when it changes at all**, up or
+/// down.
+#[test]
+fn a_changed_exact_count_fails_the_gate() {
+    for allocations in [11, 13] {
+        let changed = verdict(
+            BASELINE,
+            &[
+                ("kernel/primes", 1_000_000),
+                ("kernel-dev/primes:allocations", allocations),
+            ],
+        );
+        assert!(
+            changed.failed && changed.report.contains("CHANGED"),
+            "{}",
+            changed.report
+        );
     }
 }
