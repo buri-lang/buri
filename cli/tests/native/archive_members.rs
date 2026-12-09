@@ -101,7 +101,9 @@ fn built(
         .current_dir(&root)
         .args(["build", "//cmd/app"])
         .args(mode)
-        .env("BURI_PROFILE", "1");
+        .env("BURI_PROFILE", "1")
+        // a dev build is written without a linker (`build/direct_elf.rs`)
+        .env("BURI_LINKER", "mold");
     if let Some(home) = home {
         command.env("BURI_HOME", home);
     }

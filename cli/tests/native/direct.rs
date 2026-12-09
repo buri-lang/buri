@@ -1,15 +1,19 @@
-//! **The direct link**: a dev build on macOS arm64 that `buri` writes whole,
-//! with only the parts of the runtime the program reaches, rather than
-//! running lld, unless `BURI_LINKER` names a linker. Whatever it writes must
-//! behave as lld's link of the same program does: the same output and status,
-//! aborts that name their place, a signature the kernel accepts, and the same
-//! bytes from two builds.
+//! **The direct link**: a dev build on macOS arm64 or Linux that `buri` writes
+//! whole, with only the parts of the runtime the program reaches, rather than
+//! running a linker, unless `BURI_LINKER` names one. Whatever it writes must
+//! behave as the linker's link of the same program does (lld on macOS, mold
+//! on Linux): the same output and status, aborts that name their place, a
+//! signature the kernel accepts on macOS, and the same bytes from two builds.
 
 use std::path::Path;
 use std::process::Command;
 
-/// Links with lld instead.
-const LLD: (&str, &str) = ("BURI_LINKER", "lld");
+/// Links with the platform's linker instead.
+const LLD: (&str, &str) = if cfg!(target_os = "macos") {
+    ("BURI_LINKER", "lld")
+} else {
+    ("BURI_LINKER", "mold")
+};
 
 /// Globals, a struct and an enum, a closure that captures, the standard
 /// library's lists and text, arguments, a fan-out over the runtime's threads,
@@ -81,7 +85,7 @@ fn repo(name: &str) -> crate::sweep::Owned {
 
 /// `buri build --verbose` of `target` in `dir` with `envs`, directly or not,
 /// and what it printed. Panics unless it succeeded and, when `direct`,
-/// without falling back to lld.
+/// without falling back to the linker.
 fn build_with(
     dir: &Path,
     target: &str,
@@ -104,7 +108,7 @@ fn build_with(
     assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
     assert!(
         !ran.stderr.contains("not linked directly"),
-        "the build fell back to lld: {}",
+        "the build fell back to the linker: {}",
         ran.stderr
     );
     ran.stdout + &ran.stderr
@@ -123,7 +127,12 @@ fn run(binary: &Path, args: &[&str]) -> crate::shared::Ran {
 }
 
 fn executable(dir: &Path) -> std::path::PathBuf {
-    dir.join(".buri/out/native/macos-arm64/cmd/app/app")
+    let platform = match (cfg!(target_os = "macos"), cfg!(target_arch = "x86_64")) {
+        (true, _) => "macos-arm64",
+        (false, true) => "linux-x86_64",
+        (false, false) => "linux-arm64",
+    };
+    dir.join(format!(".buri/out/native/{platform}/cmd/app/app"))
 }
 
 /// Builds [`PROGRAM`] in a repository named `name` with `envs`, linked and
@@ -138,16 +147,18 @@ fn runs_as_a_link_does(name: &str, envs: &[(&str, &str)]) {
         .map(|args| run(&executable(&dir), args))
         .collect();
     build_with(&dir, "//cmd/app", true, &[], envs);
-    let signed = Command::new("codesign")
-        .args(["-v", "--strict"])
-        .arg(executable(&dir))
-        .output()
-        .unwrap();
-    assert!(
-        signed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&signed.stderr)
-    );
+    if cfg!(target_os = "macos") {
+        let signed = Command::new("codesign")
+            .args(["-v", "--strict"])
+            .arg(executable(&dir))
+            .output()
+            .unwrap();
+        assert!(
+            signed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&signed.stderr)
+        );
+    }
     for (args, linked) in arguments.iter().zip(&linked) {
         let written = run(&executable(&dir), args);
         assert_eq!(
@@ -162,20 +173,20 @@ fn runs_as_a_link_does(name: &str, envs: &[(&str, &str)]) {
     );
 }
 
-/// **A written program says what lld's link of it says.**
+/// **A written program says what the linker's link of it says.**
 #[test]
-fn a_written_program_runs_as_an_lld_link_does() {
+fn a_written_program_runs_as_a_link_does() {
     if !crate::stencil::supported() {
         return;
     }
     runs_as_a_link_does("runs", &[]);
 }
 
-/// **A program larger than the runtime's zero-filled data runs as lld's link
-/// does**: the runtime's statics past its file pages start as zeros, not as
+/// **A program larger than the runtime's zero-filled data runs as the
+/// linker's link does**: the runtime's statics past its file pages start as zeros, not as
 /// the bytes the file holds at their offsets.
 #[test]
-fn a_large_program_runs_as_an_lld_link_does() {
+fn a_large_program_runs_as_a_link_does() {
     if !crate::stencil::supported() {
         return;
     }
@@ -214,6 +225,7 @@ export fn main(host: NativeHost): Result<(), Str> {{
 /// home directory to keep the test host in, a suite's runner is a program of
 /// its own, which `buri` writes directly, and `--verbose` says why the suite
 /// wasn't loaded into the host and nothing about the link.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_program_written_some_other_way_says_why_under_verbose() {
     if !crate::stencil::supported() {
@@ -259,6 +271,7 @@ fn a_program_written_some_other_way_says_why_under_verbose() {
 
 /// **Apple's `strip` takes a written program**: it refuses one whose
 /// `__LINKEDIT` parts aren't in the order `ld` writes them.
+#[cfg(target_os = "macos")]
 #[test]
 fn apples_strip_takes_a_written_program() {
     if !crate::stencil::supported() {
@@ -283,6 +296,7 @@ fn apples_strip_takes_a_written_program() {
 }
 
 /// How many pointers dyld fixes up when it starts the executable at `path`.
+#[cfg(target_os = "macos")]
 fn fixups(path: &Path) -> usize {
     let listed = Command::new("dyld_info")
         .arg("-fixups")
@@ -298,8 +312,9 @@ fn fixups(path: &Path) -> usize {
 
 /// **A written program starts with no more work for dyld than lld's link**:
 /// no more pointers to fix up, though it carries the runtime it reaches.
+#[cfg(target_os = "macos")]
 #[test]
-fn a_written_program_has_no_more_fixups_than_an_lld_link() {
+fn a_written_program_has_no_more_fixups_than_a_link() {
     if !crate::stencil::supported() {
         return;
     }
@@ -314,11 +329,11 @@ fn a_written_program_has_no_more_fixups_than_an_lld_link() {
     );
 }
 
-/// **Asking for lld links again** rather than handing back the executable
+/// **Asking for the linker links again** rather than handing back the executable
 /// written for the same program, and asking for nothing again finds the
 /// written one in the cache.
 #[test]
-fn asking_for_lld_does_not_share_a_cached_executable() {
+fn asking_for_the_linker_does_not_share_a_cached_executable() {
     if !crate::stencil::supported() {
         return;
     }
@@ -342,7 +357,7 @@ fn a_written_build_is_reproducible() {
 }
 
 /// **A written program's aborts name their place**, from the same tables an
-/// lld link carries.
+/// linker's link carries.
 #[test]
 fn a_written_abort_names_its_place() {
     if !crate::stencil::supported() {
@@ -355,6 +370,7 @@ fn a_written_abort_names_its_place() {
 
 /// **Profilers name a written program's functions**: `atos`, which `sample`
 /// uses, turns an address inside `fib` back into its name.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_written_program_names_its_functions() {
     if !crate::stencil::supported() {
@@ -384,6 +400,7 @@ fn a_written_program_names_its_functions() {
 }
 
 /// What `BURI_PROFILE` counted as `work` in a build's `report`.
+#[cfg(target_os = "macos")]
 fn counted(report: &str, work: &str) -> u64 {
     report
         .lines()
@@ -394,6 +411,7 @@ fn counted(report: &str, work: &str) -> u64 {
 
 /// How many pages the code signature of the executable at `path` holds a
 /// hash of.
+#[cfg(target_os = "macos")]
 fn signed_pages(path: &Path) -> u64 {
     let shown = Command::new("codesign")
         .args(["-d", "-vvv"])
@@ -412,6 +430,7 @@ fn signed_pages(path: &Path) -> u64 {
 /// signature, and the pages of the runtime it reaches no more than once
 /// either, so the link's cost follows the bytes it writes. Only the pages
 /// holding the load commands are hashed again, once the UUID is in them.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_written_link_hashes_each_page_once() {
     if !crate::stencil::supported() {
@@ -434,12 +453,12 @@ fn a_written_link_hashes_each_page_once() {
     );
 }
 
-/// **A written program is about the size of lld's link of it**: no more than
+/// **A written program is about the size of the linker's link of it**: no more than
 /// 1% larger, though it shares no tail of one symbol's name with another's.
 /// Each symbol name is written once, and the code of a weak definition
-/// another object's definition replaced is left out, as lld leaves it out.
+/// another object's definition replaced is left out, as linkers leave it out.
 #[test]
-fn a_written_program_is_about_the_size_of_an_lld_link() {
+fn a_written_program_is_about_the_size_of_a_link() {
     if !crate::stencil::supported() {
         return;
     }
@@ -486,7 +505,7 @@ fn many_instances() -> String {
     source
 }
 
-/// **A written program leaves out the code nothing reaches**, as lld's link
+/// **A written program leaves out the code nothing reaches**, as a link
 /// does, so a program of many list functions nothing calls is no larger
 /// written than linked, and runs as the link does.
 #[test]
@@ -510,11 +529,13 @@ fn a_written_program_leaves_out_what_nothing_reaches() {
     );
 }
 
-/// **`BURI_LINKER=lld` links through the C driver, and the default doesn't**:
+/// **`BURI_LINKER` links through the C driver, and the default doesn't**:
 /// with `CC` naming a driver whose links fail, the default build runs, and the
-/// same build asking for lld reports the driver's failure.
+/// same build asking for the linker reports the driver's failure. On Linux
+/// the driver is probed before the link, written or not.
+#[cfg(target_os = "macos")]
 #[test]
-fn asking_for_lld_links_through_the_c_driver() {
+fn asking_for_the_linker_links_through_the_c_driver() {
     use std::os::unix::fs::PermissionsExt as _;
     if !crate::stencil::supported() {
         return;
@@ -546,4 +567,123 @@ fn asking_for_lld_links_through_the_c_driver() {
         "{}",
         ran.stderr
     );
+}
+
+/// The number of relocations the static PIE at `path` asks its start-up code
+/// to apply: its `DT_RELASZ` over `DT_RELAENT`, read from `PT_DYNAMIC`.
+#[cfg(target_os = "linux")]
+fn relative_entries(path: &Path) -> u64 {
+    let elf = std::fs::read(path).unwrap();
+    let word = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap());
+    let half = |at: usize| u16::from_le_bytes(elf[at..at + 2].try_into().unwrap());
+    let (phoff, phnum) = (word(32) as usize, half(56) as usize);
+    let dynamic = (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .find(|&h| u32::from_le_bytes(elf[h..h + 4].try_into().unwrap()) == 2)
+        .map(|h| word(h + 8) as usize)
+        .expect("no PT_DYNAMIC");
+    let entries: Vec<(u64, u64)> = (0..)
+        .map(|i| (word(dynamic + 16 * i), word(dynamic + 16 * i + 8)))
+        .take_while(|&(tag, _)| tag != 0)
+        .collect();
+    let tag = |t: u64| entries.iter().find(|e| e.0 == t).map_or(0, |e| e.1);
+    tag(8) / tag(9).max(1)
+}
+
+/// **A written program starts with no more work than mold's link**: no more
+/// addresses for its start-up code to relocate.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_written_program_has_no_more_relocations_than_a_link() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("relocations");
+    build(&dir, "//cmd/app", false, &[]);
+    let linked = relative_entries(&executable(&dir));
+    build(&dir, "//cmd/app", true, &[]);
+    let written = relative_entries(&executable(&dir));
+    assert!(
+        (written <= linked) & (written > 0),
+        "{written} relocations written, {linked} linked"
+    );
+}
+
+/// **Profilers name a written program's functions**: its symbol table gives
+/// `fib` an address in its code, which is what `perf` reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_written_program_names_its_functions() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("names");
+    build(&dir, "//cmd/app", true, &[]);
+    let listed = Command::new("nm")
+        .args(["-n", "--defined-only"])
+        .arg(executable(&dir))
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let fib = listed
+        .lines()
+        .find(|line| line.ends_with("$fib"))
+        .unwrap_or_else(|| panic!("no fib in:\n{listed}"));
+    let fields: Vec<&str> = fib.split(' ').collect();
+    let at = u64::from_str_radix(fields[0], 16).unwrap();
+    assert!(
+        (at > 0) & matches!(fields[fields.len() - 2], "t" | "T"),
+        "{fib}"
+    );
+}
+
+/// **`strip` takes a written program**, and the stripped one still runs: its
+/// section headers are as the tools expect them.
+#[cfg(target_os = "linux")]
+#[test]
+fn strip_takes_a_written_program() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("strip");
+    build(&dir, "//cmd/app", true, &[]);
+    let stripped = dir.join("stripped");
+    let ran = crate::shared::ran_command(
+        Command::new("strip")
+            .arg(executable(&dir))
+            .arg("-o")
+            .arg(&stripped),
+    );
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        run(&stripped, &["a", "b"]).stdout,
+        "direct 59 6765\n2 24\n87360\n2 a+b\n"
+    );
+}
+
+/// **A written build starts no linker**, and a build asking for the linker
+/// does: what makes the direct link cheaper is the process it doesn't run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_written_build_starts_no_linker() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let processes = |direct: bool| {
+        let dir = repo(if direct { "no-linker" } else { "a-linker" });
+        let report = build_with(&dir, "//cmd/app", direct, &[], &[("BURI_PROFILE", "1")]);
+        report
+            .lines()
+            .find_map(|l| {
+                l.trim_start()
+                    .strip_prefix("link processes")?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .unwrap_or(0)
+    };
+    assert_eq!(processes(true), 0);
+    assert!(processes(false) > 0);
 }

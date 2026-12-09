@@ -1,5 +1,5 @@
-//! Why a run took the slower of two ways to a program: a dev build on macOS
-//! arm64 that lld linked rather than `buri` writing it (`build/direct.rs`), or
+//! Why a run took the slower of two ways to a program: a dev build that a
+//! linker linked rather than `buri` writing it (`build/direct.rs`), or
 //! debug suites that linked runners rather than loading into the test host
 //! (`build/test_host.rs`). `buri build --verbose`, and `buri test --verbose`
 //! or `--explain`, print it.
@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 /// The slower way a run took.
 pub enum Way {
-    /// A link to be written directly that went to lld.
+    /// A link to be written directly that went to a linker.
     Linked,
     /// Debug suites that linked runners.
     Runners,
