@@ -217,3 +217,33 @@ fn a_spliced_abort_names_its_place() {
     build(&dir, "//cmd/sites", true, &[]);
     crate::abort_sites::aborts_name_their_place_with(&dir, &[], &[SWITCH], "surgical");
 }
+
+/// **Profilers name a spliced program's functions**: `atos`, which `sample`
+/// uses, turns an address inside `fib` back into its name.
+#[test]
+fn a_spliced_program_names_its_functions() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("names");
+    build(&dir, "//cmd/app", true, &[]);
+    let listed = Command::new("nm")
+        .arg("-n")
+        .arg(executable(&dir))
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let fib = listed
+        .lines()
+        .find(|line| line.ends_with("$fib"))
+        .unwrap_or_else(|| panic!("no fib in:\n{listed}"));
+    let at = u64::from_str_radix(fib.split(' ').next().unwrap(), 16).unwrap();
+    let named = Command::new("atos")
+        .arg("-o")
+        .arg(executable(&dir))
+        .arg(format!("{:#x}", at + 4))
+        .output()
+        .unwrap();
+    let named = String::from_utf8_lossy(&named.stdout);
+    assert!(named.contains("$fib"), "{named}");
+}
