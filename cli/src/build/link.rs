@@ -982,6 +982,11 @@ fn shipped_dir() -> Option<&'static Path> {
 /// One that is there but doesn't start, such as one built for a newer system
 /// than this one, is passed over for the linker on `PATH` or the system's, and
 /// says so once a process: the build still links, more slowly.
+#[expect(
+    clippy::print_stderr,
+    reason = "the linker is chosen where no session is at hand, and this warning is about the \
+              toolchain, not a source file a diagnostic could point at"
+)]
 fn shipped(program: &str) -> Option<PathBuf> {
     let linker = shipped_dir()?.join(program);
     if !linker.is_file() {
