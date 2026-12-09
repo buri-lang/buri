@@ -337,8 +337,11 @@ fn is_relocatable_object(bytes: &[u8]) -> bool {
 }
 
 /// `CC` names the C driver a linker's link runs through, by name on `PATH` or
-/// by path, and one that isn't there is refused by the name it was given. On
-/// Ubuntu `cc` is a gcc, so the link goes through the machine's `musl-gcc`.
+/// by path, and one that isn't there is refused by the name it was given.
+///
+/// The driver is the `CC` this suite was given, else `cc`. A dev shell's `cc`
+/// can be a gcc with no musl driver beside it, which can't link for musl; on
+/// Ubuntu, with no `CC`, the link goes through the machine's `musl-gcc`.
 #[test]
 fn the_link_runs_through_the_c_driver_cc_names() {
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
@@ -353,12 +356,13 @@ fn the_link_runs_through_the_c_driver_cc_names() {
                 "error: no C compiler on PATH to drive the link (looked for `{missing}`)"
             ));
     }
+    let given = std::env::var("CC").unwrap_or_else(|_| String::from("cc"));
     let cc = std::process::Command::new("sh")
-        .args(["-c", "command -v cc"])
+        .args(["-c", &format!("command -v '{given}'")])
         .capped_output()
         .unwrap();
     let cc = String::from_utf8_lossy(&cc.stdout).trim().to_string();
-    assert!(cc.starts_with('/'), "no `cc` on PATH: {cc:?}");
+    assert!(cc.starts_with('/'), "no `{given}` on PATH: {cc:?}");
     scratch
         .run_with_env(&["build", "--force", "//cmd/app"], &with_cc(&cc))
         .ok()
