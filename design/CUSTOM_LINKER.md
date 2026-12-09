@@ -266,6 +266,54 @@ Measured on 2026-12-09 against resident lld, same `buri`, best of 5, load 2.5 to
   staging, libSystem symbol counts, `--version` probes of the C driver, the one extra link for the app host in a fresh
   home, and the native tests' "no new executable" counts, since the harness splices rather than loads.
 
+### Direct-write
+
+```text
+BURI_DIRECT_LINK=1 buri build //...   # dev, macOS arm64; wins over BURI_SURGICAL_LINK
+```
+
+buri writes a small host itself from only the runtime atoms the program reaches, then splices the program in with
+surgical's code. Walking starts at the program's undefined symbols and cuts `libburi_rt.a`'s members at their symbols.
+Unwind, exception and debug sections are dropped, since the runtime is built with `panic = "abort"`. Calls into
+libSystem go through stubs and chained-fixup binds. `cli/src/build/direct.rs` holds it, and it shares the fallback
+and its `--verbose` reason with surgical.
+
+Measured on 2026-12-09, all three with the same `buri`, best of 5, load 2.3 to 2.9 (7.7 to 12.1 for `buri test`), at
+4.05 GHz:
+
+| | lld | surgical | direct |
+|---|---|---|---|
+| link, `full`, a line | 29.3 k instructions, 10.0 k cycles | 8.8 k, 3.09 k cycles | 9.4 k, 3.26 k cycles |
+| link, `monorepo`, a line | 31.5 k, 11.7 k cycles | 7.5 k, 2.85 k cycles | 8.2 k, 2.97 k cycles |
+| whole build, `full` | 3.09 s CPU, 138.2 k instructions a line | 2.63 s, 117.8 k | 2.68 s, 118.4 k |
+| whole build, `monorepo` | 5.85 s, 166.5 k | 4.90 s, 142.5 k | 4.93 s, 143.2 k |
+| peak RSS, median, `full` / `monorepo` | 576 / 730 MB | 573 / 756 MB | 596 / 767 MB |
+| logical size a program, `full` | 12.96 MB | 22.51 MB | 13.39 MB |
+| new disk blocks, `full` / `monorepo` | 372 / 592 MB | +5.6% over lld (above) | 363 / 591 MB |
+| dyld fixups, `full`'s `p0` | 33,040 | | 33,225 |
+| `kernel-dev/*` rows | | within 0.03% | within 0.015% |
+| first launch of a new hello, median of 10 | 128 ms | 233 ms | 128 ms |
+| later launches, median of 40 | 6.9 ms | 7.7 ms | 7.1 ms |
+| cold `buri test //...`, `monorepo` | 150.3 s CPU, 24.3 s wall | 150.4 s, 23.9 s | 151.2 s, 24.1 s |
+
+- **Correctness.** Output and exit status match lld's on all 12 `full` and 30 `monorepo` programs (`monorepo` prints
+  timings, so digits are masked). With the switch on, the native suite passes every conformance file with every heap
+  empty. Its 13 failures are the kinds surgical's list above names, plus surgical's own fallback test, since direct
+  wins. `cli/tests/native/direct.rs` checks output, a 6 MB program, fixup count, codesign, `--check-reproducible`,
+  abort places and `atos`.
+- **What it fixes.** Disk, fixups and first launch return to lld's, at surgical's link cost. Direct's link is 6% to 10%
+  dearer than surgical's because it walks and lays out the runtime each time. RSS is 3.4% over lld, inside the 5% bar.
+- **Where the link time goes.** `image::lay_out` is about 39%, the SHA-256 of program pages 30%, writing 9%. The runtime
+  walk and its layout, symbols and sort are about 15%. Programs average 13 MB, so the program, not the runtime,
+  dominates the hashing.
+- **`buri test` doesn't move.** Its links take 0.05 s of 150 s CPU. Running the tests takes the rest.
+- **Known differences from lld.** The string table is 44% larger, since lld merges shared suffixes, which leaves
+  programs 3% larger. With no unwind tables, a `RUST_BACKTRACE` stack walk inside the runtime stops sooner. A page
+  reference past `lay_out`'s reach (an 8 MB constant) falls back to lld.
+- **A bug surgical shared.** dyld maps from the file every page a segment's chained-fixup starts cover, so that count
+  must follow the file size, not the memory size. Counting memory pages filled the runtime's zeroed data with
+  whatever bytes followed `__DATA` in the file.
+
 ## Sources
 
 - Roc's surgical linker, `crates/linker` at tag `0.0.0-alpha2-rolling`: ELF and PE were full, Mach-O arm64 was
