@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17824 17897 99.59%
+total 17823 17895 99.60%
 area cli/build 1852 1854 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -17,7 +17,7 @@ area crates/backend 68 68 100.00%
 area crates/diagnostics 299 300 99.67%
 area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
-area crates/js 1159 1178 98.39%
+area crates/js 1158 1176 98.47%
 area crates/llvm 580 580 100.00%
 area crates/middle 2847 2868 99.27%
 area crates/project 1321 1322 99.92%
@@ -124,8 +124,8 @@ area crates/syntax 1268 1268 100.00%
 2 2 crates/hash/src/build/action_key.rs
 8 8 crates/hash/src/build/sha256.rs
 8 8 crates/hash/src/hash.rs
-12 12 crates/js/src/compiler/backend/js/crossing.rs
-326 328 crates/js/src/compiler/backend/js/generate.rs
+14 14 crates/js/src/compiler/backend/js/crossing.rs
+323 324 crates/js/src/compiler/backend/js/generate.rs
 106 106 crates/js/src/compiler/backend/js/intrinsics.rs
 569 586 crates/js/src/compiler/backend/js/javascript.rs
 6 6 crates/js/src/compiler/backend/js/mod.rs
