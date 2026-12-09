@@ -431,19 +431,23 @@ fn zerofill_of_this_executable() {
             size: *mut std::ffi::c_ulong,
         ) -> *mut u8;
     }
-    let mut size: std::ffi::c_ulong = 0;
-    // SAFETY: the header is this executable's (not dyld's image 0, which an
-    // inserted library takes), and both names are C strings.
-    let low = unsafe {
-        getsectiondata(
-            _NSGetMachExecuteHeader(),
-            c"__DATA".as_ptr(),
-            c"__bss".as_ptr(),
-            &raw mut size,
-        )
-    } as usize;
-    if low != 0 {
-        zerofill(low, low.wrapping_add(size as usize));
+    // `__BURI_DATA` holds a program spliced into a prebuilt host
+    // (`cli/src/build/surgical.rs`).
+    for segment in [c"__DATA", c"__BURI_DATA"] {
+        let mut size: std::ffi::c_ulong = 0;
+        // SAFETY: the header is this executable's (not dyld's image 0, which
+        // an inserted library takes), and both names are C strings.
+        let low = unsafe {
+            getsectiondata(
+                _NSGetMachExecuteHeader(),
+                segment.as_ptr(),
+                c"__bss".as_ptr(),
+                &raw mut size,
+            )
+        } as usize;
+        if low != 0 {
+            zerofill(low, low.wrapping_add(size as usize));
+        }
     }
 }
 

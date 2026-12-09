@@ -230,8 +230,15 @@ fn build(kind: Kind, dir: &Path, key: &str, linker: &CDriver) -> Result<PathBuf,
         let _ = std::fs::remove_file(work.join("main.o"));
         let _ =
             std::fs::remove_file(work.join(crate::compiler::backend::runtime_native::ARCHIVE_NAME));
-        crate::build::counted::placed(&host);
-        std::fs::write(work.join("probe"), probe(&host)).map_err(io)?;
+        // The app host never runs as itself: each program is a copy of it.
+        let probed = match kind {
+            Kind::Test => {
+                crate::build::counted::placed(&host);
+                probe(&host)
+            }
+            Kind::App => String::from("ok"),
+        };
+        std::fs::write(work.join("probe"), probed).map_err(io)?;
         Ok(())
     })();
     match made {

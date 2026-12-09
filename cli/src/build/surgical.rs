@@ -74,11 +74,9 @@ pub fn link(
     let host = test_host::app(linker)?;
     let parsed = parsed(&host)?;
     let laid = image::lay_out(objects, &host.symbols, Slots::Yes)?;
-    let (head, rest) = splice(&parsed, &laid)?;
-    let _ = std::fs::remove_file(out);
-    // A clone on APFS: the host's blocks are shared, and only the pages
-    // written below are new.
-    // A new file, never one an earlier link might share with the cache.
+    let (head, rest) = splice(&parsed, laid)?;
+    // A new file, never one an earlier link might share with the cache, and
+    // a clone on APFS: only the pages written below are new blocks.
     let _ = std::fs::remove_file(out);
     std::fs::copy(&host.path, out).map_err(|e| format!("cannot copy the app host: {e}"))?;
     let write = || -> std::io::Result<()> {
@@ -340,12 +338,12 @@ struct NewSection {
 
 /// The host's first page with the new load commands, and everything from its
 /// `__LINKEDIT` on: the program, then the new `__LINKEDIT`.
-fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
     let base = host.end_vm.next_multiple_of(PAGE);
     let file_base = host.linkedit_off;
     let base_off = base - host.text_vm;
     let file_len = (laid.data_at + laid.data).next_multiple_of(PAGE);
-    let mut app = laid.bytes.clone();
+    let mut app = std::mem::take(&mut laid.bytes);
     app.resize(file_len as usize, 0);
 
     // The program's segments, each a whole number of pages.
@@ -844,18 +842,56 @@ fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
     put(&mut head, 16, &ncmds.to_le_bytes())?;
     put(&mut head, 20, &((end - 32) as u32).to_le_bytes())?;
 
-    // A digest of what was added, as the UUID.
-    let mut digest = crate::build::sha256::Sha256::new();
-    digest.update(&host.uuid);
-    digest.update(&app);
-    digest.update(&linkedit);
-    let sum = digest.finish_bytes();
-    let uuid_at = uuid_at.ok_or("the app host has no LC_UUID")?;
-    put(&mut head, uuid_at, sum.get(..16).unwrap_or_default())?;
-
     // The signature: the host's hash of every page that is still the host's.
     let header_pages = old_end.max(end).div_ceil(SIGNED_PAGE);
     let host_pages = (file_base as usize) / SIGNED_PAGE;
+    let page_hash = |bytes: &[&[u8]]| {
+        let mut h = crate::build::sha256::Sha256::new();
+        for b in bytes {
+            h.update(b);
+        }
+        h.finish_bytes()
+    };
+    let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(slots);
+    for page in 0..slots {
+        let from = page * SIGNED_PAGE;
+        hashes.push(if page < header_pages {
+            // Hashed once the UUID is in.
+            [0; 32]
+        } else if page < host_pages {
+            *host
+                .hashes
+                .get(page)
+                .ok_or("the app host's signature is short")?
+        } else {
+            let at = from - file_base as usize;
+            let to = (at + SIGNED_PAGE).min(app.len() + linkedit.len());
+            let (a, l) = (
+                app.get(at.min(app.len())..to.min(app.len())),
+                linkedit.get(at.max(app.len()) - app.len()..to.max(app.len()) - app.len()),
+            );
+            page_hash(&[a.unwrap_or_default(), l.unwrap_or_default()])
+        });
+    }
+
+    // The UUID: a digest of the new load commands and of every new page,
+    // through the pages' own hashes.
+    let mut digest = crate::build::sha256::Sha256::new();
+    digest.update(&host.uuid);
+    digest.update(head.get(..end).unwrap_or_default());
+    for h in hashes.get(host_pages..).unwrap_or_default() {
+        digest.update(h);
+    }
+    let sum = digest.finish_bytes();
+    let uuid_at = uuid_at.ok_or("the app host has no LC_UUID")?;
+    put(&mut head, uuid_at, sum.get(..16).unwrap_or_default())?;
+    for (page, hash) in hashes.iter_mut().enumerate().take(header_pages) {
+        let from = page * SIGNED_PAGE;
+        *hash = page_hash(&[head
+            .get(from..from + SIGNED_PAGE)
+            .ok_or("a page past the header")?]);
+    }
+
     let mut directory = host.directory.clone();
     let cd_len = (hash_offset + 32 * slots) as u32;
     directory
@@ -878,45 +914,12 @@ fn splice(host: &Parsed, laid: &Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
     signature.extend_from_slice(&24u32.to_be_bytes());
     signature.extend_from_slice(&0u32.to_be_bytes());
     signature.extend_from_slice(&directory);
-    let page_hash = |bytes: &[u8]| {
-        let mut h = crate::build::sha256::Sha256::new();
-        h.update(bytes);
-        h.finish_bytes()
-    };
-    for page in 0..slots {
-        let from = page * SIGNED_PAGE;
-        let hash = if page < header_pages {
-            page_hash(
-                head.get(from..from + SIGNED_PAGE)
-                    .ok_or("a page past the header")?,
-            )
-        } else if page < host_pages {
-            *host
-                .hashes
-                .get(page)
-                .ok_or("the app host's signature is short")?
-        } else {
-            let at = from - file_base as usize;
-            let to = (at + SIGNED_PAGE).min(app.len() + linkedit.len());
-            if to <= app.len() {
-                page_hash(app.get(at..to).unwrap_or_default())
-            } else if at >= app.len() {
-                page_hash(
-                    linkedit
-                        .get(at - app.len()..to - app.len())
-                        .unwrap_or_default(),
-                )
-            } else {
-                let mut h = crate::build::sha256::Sha256::new();
-                h.update(app.get(at..).unwrap_or_default());
-                h.update(linkedit.get(..to - app.len()).unwrap_or_default());
-                h.finish_bytes()
-            }
-        };
-        signature.extend_from_slice(&hash);
+    for hash in &hashes {
+        signature.extend_from_slice(hash);
     }
 
     let mut rest = app;
+    rest.reserve_exact(linkedit.len() + signature.len());
     rest.extend_from_slice(&linkedit);
     rest.extend_from_slice(&signature);
     head.truncate(old_end.max(end));
