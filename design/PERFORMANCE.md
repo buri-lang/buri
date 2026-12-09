@@ -11658,6 +11658,39 @@ Ruled out:
 `build_driver::a_build_of_several_programs_starts_lld_once` checks that three
 links start one `link processes` and write the bytes `ld64.lld` alone writes.
 
+### 6.203 Release archives ship a static lld and its resident, 2026-12-08
+
+```text
+cold `buri build //...`, BURI_THREADS=1, best of 5    alone    shipped   change
+bench full, 12 links: instructions a link              618 M      462 M    -25%
+bench monorepo, 31 links: instructions a link          405 M      263 M    -35%
+private copy, 37 links: instructions a link            332 M      228 M    -31%
+bench full: dev codegen instructions a line          109.1 k    102.2 k     -6%
+bench monorepo: dev codegen instructions a line      102.4 k     91.9 k    -10%
+private copy: dev codegen instructions a line        127.6 k    117.8 k     -8%
+peak RSS, median of 5: full / monorepo / private     576 / 768 / 828 MB    577 / 767 / 830 MB
+```
+
+Each figure comes from `buri clean`, then
+`BURI_THREADS=1 BURI_PROFILE=1 /usr/bin/time -l buri build //...` on a plain
+release `buri`, at load 4–6. Instructions a link are the link row's child
+instructions over `links`. Alone: nix's dynamic `ld64.lld` on `PATH`, one
+process a link. Shipped: the release archive's layout, `bin/buri` with
+`libexec/buri/ld64.lld` and `ld64.lld-resident`.
+
+A release archive now holds `bin/buri` and `libexec/buri/`, which holds an lld
+built by `.github/linker.sh` and its resident symlink. One binary
+(`cli/linker/resident.cpp`) plays both roles. It's linked statically against
+LLVM, so it loads only system libraries. buri looks in
+`<real path of buri>/../libexec/buri/` before `PATH`. A static `ld64.lld`
+starts in about 75 M instructions against 143 M for the dynamic one, and the
+resident pays that once a build.
+
+No package ships lld's static libraries for LLVM 21, so `linker.sh` builds
+lldMachO or lldELF and lldCommon from LLVM's release source, cached in the
+nightly on its inputs' hashes. The macOS `ld64.lld` is about 86 MB and Linux's
+`ld.lld` about 139 MB, stripped.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
