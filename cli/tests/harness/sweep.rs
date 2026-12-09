@@ -31,6 +31,9 @@ use std::time::Duration;
 #[path = "kept.rs"]
 pub mod kept;
 
+#[path = "js_syntax.rs"]
+pub mod js_syntax;
+
 /// How long a scratch tree must have been untouched to be nobody's.
 ///
 /// A full `cargo test -p buri --features backend-llvm` is minutes, and the

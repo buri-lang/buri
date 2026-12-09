@@ -63,6 +63,29 @@ fn an_entry_reads_its_arguments_across_the_boundary() {
     );
 }
 
+/// A module in `.buri/out` that doesn't parse fails the test that left it,
+/// though the test never runs it. Files outside `.buri/out` are the test's own.
+#[test]
+#[should_panic(expected = "does not parse")]
+fn emitted_javascript_that_does_not_parse_fails_the_test() {
+    let scratch = Scratch::repo("unparsed-module");
+    scratch.write("platform/broken.mjs", "function f() { await 1 }\n");
+    scratch.write(
+        ".buri/out/node/cmd/app/app.mjs",
+        "function f() { await 1 }\n",
+    );
+}
+
+#[test]
+fn javascript_outside_the_output_is_not_checked() {
+    let scratch = Scratch::repo("unparsed-source");
+    scratch.write("platform/broken.mjs", "function f() { await 1 }\n");
+    scratch.write(
+        ".buri/out/node/cmd/app/app.mjs",
+        "export const x = await 1;\n",
+    );
+}
+
 /// A sum of 2,000 terms is 2,000 nested overflow checks, deeper than V8's
 /// parser goes. The module still loads under node and adds them up.
 #[test]

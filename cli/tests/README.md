@@ -1130,3 +1130,10 @@ rot alone. It skips with a printed reason where `native_ready` is false or no
 JavaScript engine is on the path. A backend with no seat on this *host* is left
 out of the row by name and by reason, from `stencil_host::unavailable_reason`, so the
 rows light up the day the seat lands.
+
+Every `.js` and `.mjs` file `buri` writes to a scratch repository's
+`.buri/out` must parse. `Scratch` checks this when it drops
+(`harness/js_syntax.rs`), so a test that builds a module and never runs it
+still fails on a syntax error. A release worker's `fetch.mjs` didn't parse for
+a month before this check existed. One `node` process parses every file of a
+test, and a missing `node` fails the test.

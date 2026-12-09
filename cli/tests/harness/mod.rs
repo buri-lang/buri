@@ -982,6 +982,10 @@ impl Drop for Scratch {
             eprintln!("scratch `{}` kept at {}", self.name, self.root.display());
             return;
         }
+        // Checked here because every test's output passes through here. A
+        // file that fails keeps the directory: the panic unwinds through this
+        // drop before the removal below.
+        sweep::js_syntax::assert_parses(&self.root);
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }

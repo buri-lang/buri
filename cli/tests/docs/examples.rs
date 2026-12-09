@@ -187,6 +187,9 @@ pub fn docs_test(root: &Path, documents: &[String]) {
         "\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    for repository in &repositories {
+        crate::sweep::js_syntax::assert_parses(&copy.join(repository));
+    }
     let _ = std::fs::remove_dir_all(&copy);
 }
 
