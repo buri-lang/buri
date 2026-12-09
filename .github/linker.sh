@@ -56,20 +56,6 @@ ${CXX:-c++} -std=c++17 -O2 -Wall -Werror -isystem "$src/lld/include" -isystem "$
 strip "$out/$linker"
 ln -sf "$linker" "$out/$linker-resident"
 
-# The binary must run on hosts without LLVM: on macOS only system libraries,
-# on Linux no dynamic libraries at all.
-case $(uname -s) in
-  Darwin)
-    if otool -L "$out/$linker" | tail -n +2 | grep -Ev '^\s+/(usr/lib|System)/'; then
-      echo "$out/$linker loads libraries outside the system" >&2
-      exit 1
-    fi
-    ;;
-  *)
-    if ! file "$out/$linker" | grep -Eq 'static-pie|statically linked'; then
-      file "$out/$linker" >&2
-      exit 1
-    fi
-    ;;
-esac
+# The binary must run on hosts without LLVM.
+sh .github/system-libraries.sh "$out/$linker"
 "$out/$linker" --version
