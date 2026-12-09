@@ -83,7 +83,9 @@ const STEPS: (u64, u64) = (200, 40_200);
 /// in the full suite, one instruction for each check the loop requires.
 /// Counted from outside, the same binary read up to 5,302.7 under load;
 /// counted inside it with ASLR off (`harness/counted.rs`), 5,300.2 to 5,300.7
-/// under a cold parallel `cargo build`.
+/// under a cold parallel `cargo build`, but over 5,301 in 1.9% of
+/// measurements at load 15. Waiting for a performance core and taking the
+/// fewest of [`crate::counted::RUNS`] runs brought that under 0.01%.
 const STEP_BOUND: f64 = 5_301.0;
 
 /// **A loop's arithmetic has every register the loops beside it leave

@@ -4,28 +4,50 @@
  * out memory the same way. The count starts after the second load, before the
  * program's own initializers, and ends at exit, after its destructors. Exec,
  * loading and teardown are left out: the kernel's share of them moves with
- * the machine's load. The record is "instructions involuntary-switches". */
+ * the machine's load. Before the count starts, the child waits until it runs
+ * on a performance core: the kernel's share is larger on an efficiency core,
+ * and a run moved between the two pays for the move. The record is
+ * "instructions involuntary-switches". */
 #include <crt_externs.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <pthread/qos.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 /* `_POSIX_SPAWN_DISABLE_ASLR`, from xnu's spawn_private.h. */
 #define DISABLE_ASLR 0x0100
 
 static char record[1024];
-static unsigned long long start;
+static struct rusage_info_v6 start;
 static long start_switches;
 
-static unsigned long long instructions(void) {
-  struct rusage_info_v4 info;
-  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&info) != 0) return 0;
-  return info.ri_instructions;
+static struct rusage_info_v6 usage(void) {
+  struct rusage_info_v6 info = {0};
+  proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&info);
+  return info;
+}
+
+/* Asks for a performance core and spins, for at most a second, until a stretch
+ * of the spin ran on performance cores alone. A new process starts on an
+ * efficiency core and moves once the scheduler sees its load. */
+static void await_performance_core(void) {
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+  uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 1000000000ull;
+  while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline) {
+    struct rusage_info_v6 before = usage();
+    for (volatile int i = 0; i < 20000; i++) {
+    }
+    struct rusage_info_v6 after = usage();
+    if (after.ri_instructions - before.ri_instructions ==
+        after.ri_pinstructions - before.ri_pinstructions)
+      return;
+  }
 }
 
 static long switches(void) {
@@ -53,16 +75,17 @@ __attribute__((constructor)) static void counted_begin(void) {
   unsetenv("BURI_COUNTED_RECORD");
   unsetenv("BURI_COUNTED_FIXED");
   unsetenv("DYLD_INSERT_LIBRARIES");
+  await_performance_core();
   start_switches = switches();
-  start = instructions();
+  start = usage();
 }
 
 __attribute__((destructor)) static void counted_end(void) {
   if (!record[0]) return;
-  unsigned long long n = instructions();
+  struct rusage_info_v6 end = usage();
   long s = switches();
   FILE *f = fopen(record, "w");
   if (!f) return;
-  fprintf(f, "%llu %ld\n", n - start, s - start_switches);
+  fprintf(f, "%llu %ld\n", end.ri_instructions - start.ri_instructions, s - start_switches);
   fclose(f);
 }

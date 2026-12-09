@@ -12,7 +12,7 @@
 //! `agreement::wide_integers_hash_every_bit` and
 //! `agreement::floats_hash_every_bit` pin.
 
-use crate::counted::counted_output;
+use crate::counted::{self, counted_output};
 use crate::shared::{heap_checked, ran_command, Ran};
 use std::path::Path;
 
@@ -100,11 +100,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// The fewer instructions of two runs, since a short process's count only
-/// gains noise (`design/PERFORMANCE.md` §8), each the program's own
+/// The fewest instructions of [`counted::RUNS`] runs, since a process's count
+/// only gains noise (`design/PERFORMANCE.md` §8), each the program's own
 /// ([`crate::counted`]). `None` where the kernel counts nothing.
 fn measured(backend: &str, binary: &Path, args: &[&str], expected: &str) -> Option<u64> {
-    let once = || {
+    let (ran, fewest) = counted::fewest(|| {
         let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {
             status: out.status.code().unwrap_or(-1),
@@ -112,15 +112,13 @@ fn measured(backend: &str, binary: &Path, args: &[&str], expected: &str) -> Opti
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         };
         (ran, instructions)
-    };
-    let (ran, first) = once();
-    let (_, second) = once();
+    });
     let checked = ran_command(heap_checked(std::process::Command::new(binary).args(args)));
     for r in [&ran, &checked] {
         assert_eq!(r.status, 0, "{backend} {args:?}: {}", r.stderr);
         assert_eq!(r.stdout, expected, "{backend} {args:?}: {}", r.stderr);
     }
-    first.zip(second).map(|(a, b)| a.min(b))
+    fewest
 }
 
 /// Instructions per insert and per lookup, with `keys` the arguments after the

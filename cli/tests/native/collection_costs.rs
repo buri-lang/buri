@@ -8,17 +8,17 @@
 //! blocks through the allocation probe everywhere. The counted runs are the
 //! program as it ships, and one more of each runs under the heap check.
 
-use crate::counted::counted_output;
+use crate::counted::{self, counted_output};
 use crate::shared::{heap_checked, probed, ran_command, Ran};
 use std::path::Path;
 
-/// One run, with the fewest instructions of three, because a short process's
-/// count only ever gains noise (`design/PERFORMANCE.md` §8). The count is the
-/// program's own, without starting and ending the process, which a loaded
-/// machine moved most ([`crate::counted`]). `None` where the kernel counts
-/// nothing, such as CI's virtual machines.
+/// One run, with the fewest instructions of [`counted::RUNS`], because a
+/// process's count only ever gains noise (`design/PERFORMANCE.md` §8). The
+/// count is the program's own, without starting and ending the process, which
+/// a loaded machine moved most ([`crate::counted`]). `None` where the kernel
+/// counts nothing, such as CI's virtual machines.
 fn measured(binary: &Path, args: &[&str]) -> (Ran, Option<u64>) {
-    let once = || {
+    counted::fewest(|| {
         let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {
             status: out.status.code().unwrap_or(-1),
@@ -26,12 +26,7 @@ fn measured(binary: &Path, args: &[&str]) -> (Ran, Option<u64>) {
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         };
         (ran, instructions)
-    };
-    let (ran, first) = once();
-    let (_, second) = once();
-    let (_, third) = once();
-    let fewest = first.zip(second).zip(third);
-    (ran, fewest.map(|((a, b), c)| a.min(b).min(c)))
+    })
 }
 
 /// The instructions one operation costs, from `ops` of them against none, and

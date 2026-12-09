@@ -19,7 +19,7 @@
 //! of them at once. Each task's answer must be the old list and its own
 //! element, and the old list must read as it did.
 
-use crate::counted::counted_output;
+use crate::counted::{self, counted_output};
 use crate::shared::{probed, ran_checked, Ran};
 
 /// One program on every backend, under the heap check.
@@ -446,13 +446,13 @@ struct Measured {
 }
 
 /// Runs `binary` with `args`, without the heap check: this measures the
-/// program the product ships. The instructions are the fewest of three runs,
-/// because a short process's count only ever gains noise
+/// program the product ships. The instructions are the fewest of
+/// [`counted::RUNS`] runs, because a process's count only ever gains noise
 /// (`design/PERFORMANCE.md` §8). On a loaded machine the fewer of two still
 /// read 3.1% over its twin. The count is the program's own
 /// ([`crate::counted`]).
 fn measured(binary: &std::path::Path, args: &[&str]) -> Measured {
-    let once = || {
+    let (ran, counted) = counted::fewest(|| {
         let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {
             status: out.status.code().unwrap_or(-1),
@@ -460,15 +460,8 @@ fn measured(binary: &std::path::Path, args: &[&str]) -> Measured {
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         };
         (ran, instructions)
-    };
-    let (ran, first) = once();
-    let (_, second) = once();
-    let (_, third) = once();
+    });
     let blocks = probed(&ran.stderr).0;
-    let counted = first
-        .zip(second)
-        .zip(third)
-        .map(|((a, b), c)| a.min(b).min(c));
     Measured {
         ran,
         blocks,

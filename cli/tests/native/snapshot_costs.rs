@@ -12,7 +12,7 @@
 //! from another picture, so comparing it fails and draws a diff.
 
 use crate::conformance::{linked, Built};
-use crate::counted::counted_output;
+use crate::counted::{self, counted_output};
 use crate::shared::{heap_checked, ran_command};
 use std::path::{Path, PathBuf};
 
@@ -117,9 +117,9 @@ fn command(binary: &Path, dir: &Path, block: usize, update: bool) -> std::proces
     cmd
 }
 
-/// Block `block` run three times, each ending with exit code `code`, and its
-/// instructions: the fewest of the three, as `collection_costs.rs` counts.
-/// `None` where the kernel counts nothing. The last run's standard error
+/// Block `block` run [`counted::RUNS`] times, each ending with exit code
+/// `code`, and its instructions: the fewest of them ([`counted::fewest`]).
+/// `None` where the kernel counts nothing. The first run's standard error
 /// comes back too.
 fn counted(
     binary: &Path,
@@ -128,22 +128,17 @@ fn counted(
     update: bool,
     code: i32,
 ) -> (Option<u64>, String) {
-    let mut fewest: Option<Option<u64>> = None;
-    let mut stderr = String::new();
-    for _ in 0..3 {
+    let (stderr, fewest) = counted::fewest(|| {
         let (out, count) = counted_output(&mut command(binary, dir, block, update));
-        stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert_eq!(
             out.status.code(),
             Some(code),
             "block {block}, update {update}: {stderr}"
         );
-        fewest = Some(match fewest {
-            None => count,
-            Some(seen) => seen.zip(count).map(|(a, b)| a.min(b)),
-        });
-    }
-    (fewest.flatten(), stderr)
+        (stderr, count)
+    });
+    (fewest, stderr)
 }
 
 /// [`counted`] for a block that passes, then the same block under the heap

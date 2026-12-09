@@ -1,17 +1,24 @@
 //! A child's instructions, counted inside it: from just before its program
-//! starts to just after it ends, laid out the same way on every run.
+//! starts to just after it ends, laid out the same way on every run, on a
+//! performance core.
 //!
 //! macOS's `ri_instructions` counts the kernel's work on the process too, and
-//! there's no user-only count without root. Most of that work is starting and
-//! ending the process, and it moved with the machine's load: a `loop_temps`
-//! round read 5,299.3 to 5,302.7 instructions under load, the same binary every
-//! time. `counted.c`, loaded into the child, counts from after loading to
-//! exit, and runs the child with ASLR off, whose layouts put counts of one
-//! run on two levels about 17 k apart. Under a cold parallel `cargo build`
-//! that round reads 5,300.2 to 5,300.7.
+//! there's no user-only count without root: the kernel splits only time
+//! between user and kernel, not instructions. Most of that work is starting
+//! and ending the process, and it moved with the machine's load: a
+//! `loop_temps` round read 5,299.3 to 5,302.7 instructions under load, the
+//! same binary every time. `counted.c`, loaded into the child, counts from
+//! after loading to exit, and runs the child with ASLR off, whose layouts put
+//! counts of one run on two levels about 17 k apart.
 //!
 //! What is left is the kernel's work inside the program: its page faults,
-//! interrupts and preemptions. Each involuntary context switch adds about
+//! system calls, interrupts and preemptions. It only ever adds, and how much
+//! it adds varies from run to run, so a measurement is the fewest
+//! instructions of [`RUNS`] runs ([`fewest`]). It is larger on an efficiency
+//! core: a `loop_temps` round read 5,301.8 there against 5,300.3 on a
+//! performance core, and a run moved from one to the other mid-count paid
+//! about 14 k for the move. So `counted.c` waits for a performance core
+//! before it starts counting. Each involuntary context switch adds about
 //! [`PER_PREEMPTION`], and a loaded machine switches often: a 771 M run read
 //! 790 M after 1,701 switches, and 771 M once they were taken off.
 
@@ -23,6 +30,26 @@ use std::process::{Child, Command, Output, Stdio};
 /// `ri_instructions` against `ru_nivcsw`, 10.8 to 11.4 k over runs with up to
 /// 1,701 switches, on an M3 Pro under macOS 26.6.
 pub const PER_PREEMPTION: u64 = 11_000;
+
+/// How many runs a measurement takes the fewest instructions of.
+///
+/// Drawn from runs under a parallel `cargo build -j 12` at load 15 to 16 on
+/// an M3 Pro, a `loop_temps` round read over 5,301 in 1.9% of fewest-of-3
+/// measurements before the wait for a performance core, and in 1.0% after
+/// it. The fewest of 7 read over it in up to 0.1%, and the fewest of 10 in
+/// up to 0.01%, at most 5,301.05.
+pub const RUNS: usize = 10;
+
+/// Runs `run` [`RUNS`] times, and answers what the first run gave and the
+/// fewest instructions any run retired: `None` where nothing counts them.
+pub fn fewest<T>(mut run: impl FnMut() -> (T, Option<u64>)) -> (T, Option<u64>) {
+    let (first, mut fewest) = run();
+    for _ in 1..RUNS {
+        let (_, count) = run();
+        fewest = fewest.zip(count).map(|(a, b)| a.min(b));
+    }
+    (first, fewest)
+}
 
 /// Spawns `command` with its output piped and answers what it wrote and how it
 /// exited, as [`Child::wait_with_output`], and the instructions its program
