@@ -493,24 +493,7 @@ fn a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once() {
         ci::missing("build::codegen_sharing", &why);
         return;
     }
-    let scratch = Scratch::repo("codegen-sharing-unlike");
-    let binary = format!(
-        "binary {{\n  dependencies: [\"//lib/shared\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
-        host_variant()
-    );
-    scratch.write(
-        "lib/shared/BUILD.buri",
-        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
-    );
-    scratch.write("lib/shared/lib.buri", SHARED);
-    let body = "scaled(3, scaled(1, shifted(2, 5)))";
-    for (package, main) in [
-        ("cmd/a", fanning_program("", body, true)),
-        ("cmd/b", actor_program(body)),
-    ] {
-        scratch.write(&format!("{package}/BUILD.buri"), &binary);
-        scratch.write(&format!("{package}/main.buri"), &main);
-    }
+    let scratch = unlike_programs("codegen-sharing-unlike");
 
     let lowered = "function bodies lowered";
     let together = counted_build(&scratch, &["//..."]);
@@ -532,6 +515,85 @@ fn a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once() {
     }
     assert!(alone > 0, "{together:?}");
     assert_eq!(together.get(lowered).copied(), Some(alone), "{together:?}");
+}
+
+/// A repository whose `//cmd/a` fans out and whose `//cmd/b` starts an actor,
+/// each over `//lib/shared`, printing 33 and 21.
+fn unlike_programs(name: &str) -> Scratch {
+    let scratch = Scratch::repo(name);
+    let binary = format!(
+        "binary {{\n  dependencies: [\"//lib/shared\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+        host_variant()
+    );
+    scratch.write(
+        "lib/shared/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/shared/lib.buri", SHARED);
+    let body = "scaled(3, scaled(1, shifted(2, 5)))";
+    for (package, main) in [
+        ("cmd/a", fanning_program("", body, true)),
+        ("cmd/b", actor_program(body)),
+    ] {
+        scratch.write(&format!("{package}/BUILD.buri"), &binary);
+        scratch.write(&format!("{package}/main.buri"), &main);
+    }
+    scratch
+}
+
+/// **A unit an earlier build stored, damaged since, is compiled again.** The
+/// unlike programs give a shared unit different keys, so each finds the
+/// other's object only from the earlier build. Every object in the cache is
+/// overwritten with zeros, its length kept, and a comment makes both
+/// programs build again: each runs right and is the binary it would be alone.
+#[test]
+fn a_damaged_object_an_unlike_program_stored_is_compiled_again() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = unlike_programs("codegen-sharing-damaged");
+    counted_build(&scratch, &["//..."]);
+    let mut zeroed = 0;
+    for dir in std::fs::read_dir(scratch.path(".buri/cache"))
+        .unwrap()
+        .flatten()
+    {
+        let Ok(entries) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for entry in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+            let bytes = std::fs::read(&entry).unwrap();
+            let at = |range: std::ops::Range<usize>| bytes.get(range).unwrap_or_default();
+            let object = (at(0..4) == [0xcf, 0xfa, 0xed, 0xfe] && at(12..16) == [1, 0, 0, 0])
+                || (at(0..4) == *b"\x7fELF" && at(16..18) == [1, 0]);
+            if object {
+                std::fs::write(&entry, vec![0; bytes.len()]).unwrap();
+                zeroed += 1;
+            }
+        }
+    }
+    assert!(zeroed > 0, "the cache holds no object files");
+    for package in ["cmd/a", "cmd/b"] {
+        let main = format!("{package}/main.buri");
+        let source = std::fs::read_to_string(scratch.path(&main)).unwrap();
+        scratch.write(&main, &format!("// edited\n{source}"));
+    }
+    counted_build(&scratch, &["//..."]);
+    assert_eq!(printed(&scratch, "cmd/a"), "33\n");
+    assert_eq!(printed(&scratch, "cmd/b"), "21\n");
+    let built = [
+        ("cmd/a", executable(&scratch, "cmd/a")),
+        ("cmd/b", executable(&scratch, "cmd/b")),
+    ];
+    for (package, built) in built {
+        scratch.run(&["clean"]).ok();
+        counted_build(&scratch, &[&format!("//{package}")]);
+        assert!(
+            executable(&scratch, package) == built,
+            "//{package} differs built alone"
+        );
+    }
 }
 
 /// A native program over `//lib/rows` that prints `body`, an `Int`, over the

@@ -78,18 +78,21 @@ everything again.
 - `lower_unbuilt` now guesses each unit's codegen key before lowering. It uses `runtime_table::fans_out` and
   `rc::reaches_a_crossing`, asked of the monomorphized program. It restores a unit only if the memo lists that key
   among those stored this build, or the cache has it.
-- A unit lowered as guessed keeps the guessed key, so no key is composed twice. The emit-phase keys reuse it too.
+- Keys are composed again after lowering, and emit reuses those. Keeping the guessed key when lowering agreed saved
+  about 40M on the monorepo, but left two branches no test reaches, so it went.
 - New profile count: `function bodies lowered`.
-- e2e: `a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once`.
+- e2e: `a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once`, and
+  `a_damaged_object_an_unlike_program_stored_is_compiled_again` for the restore from an earlier build and the
+  second lowering it falls back to.
 
 Cold dev `buri build //...`, best of 3, `BURI_THREADS=1 BURI_PROFILE=1 /usr/bin/time -l`, release `buri`.
 Codegen is all phases + child − parse − check − other.
 
 | Bench | Before (48d69d419) | After | Peak RSS before → after (median) |
 | --- | --- | --- | --- |
-| full | 28.76B, 109.6k/line | 28.75B, 109.6k/line | 550 → 539 MB |
-| monorepo | 50.70B, 119.1k/line | 50.77B, 119.2k/line (noise; middle and emit flat or down) | 700 → 732 MB (spread 688–741 both) |
-| private copy | 79.01B, 197.5k/line | 77.90B, 194.7k/line (−1.4%) | 731 → 743 MB |
+| full | 28.76B, 109.6k/line | 28.75B, 109.6k/line | 550 → 536 MB |
+| monorepo | 50.70B, 119.1k/line | 50.82B, 119.4k/line (+0.25%: middle +44M, emit −37M, rest noise) | 700 → 734 MB (spread 688–741 both) |
+| private copy | 79.01B, 197.5k/line | 77.94B, 194.8k/line (−1.35%) | 731 → 740 MB |
 
 Outputs are byte-identical on all three (private copy with `BURI_THREADS=1`). With default threads, the private
 copy's links abort in lld (`Abort trap: 6`) on both binaries, so its outputs vary run to run. That's not from this

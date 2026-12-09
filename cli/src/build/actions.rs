@@ -2637,8 +2637,8 @@ struct Lowered<'a> {
 ///
 /// Whether such a unit's codegen key is the one the memo's program composed
 /// depends on this program's test entry and whether it shares counts, which
-/// lowering decides, so they're guessed before lowering and checked after it,
-/// and a unit lowered as guessed keeps its guessed key. Every unit
+/// lowering decides, so they're guessed before lowering and composed again
+/// after it. Every unit
 /// lowered to a stub keeps both answers: they come from the intrinsics, which
 /// are always lowered, and from the program's roots. A unit whose object turns
 /// out to be missing after all goes through the passes it skipped and is
@@ -2668,17 +2668,17 @@ fn lower_unbuilt<'a>(
         middle::keys::units(program, &middle::keys::functions(program), &units)
     };
     let mut fixed = middle::rc::Fixed::default();
-    let mut known: crate::hash::Map<String, (UnitHashes, ActionKey)> = crate::hash::Map::default();
+    let mut known: crate::hash::Map<String, UnitHashes> = crate::hash::Map::default();
     // A unit is restored only where its object is stored under the key this
     // program will give it. Another program may have stored it for another
     // output, or for a program that shares counts where this one doesn't, and
     // finding that out after lowering means lowering again.
-    let guess = (!units.is_empty()).then(|| UnitKeys {
-        base,
-        entry: test_entry_signature(program, &units, middle::rc::reaches_a_crossing(program)),
-        shares: crate::compiler::backend::runtime_table::fans_out(program),
-    });
-    if let Some(guess) = &guess {
+    if !units.is_empty() {
+        let guess = UnitKeys {
+            base,
+            entry: test_entry_signature(program, &units, middle::rc::reaches_a_crossing(program)),
+            shares: crate::compiler::backend::runtime_table::fans_out(program),
+        };
         let memo = tables.later::<UnitMemo>().lock();
         for (u, (unit, print)) in units.iter().zip(&unit_prints).enumerate() {
             let Some(made) = memo.units.get(print) else {
@@ -2697,7 +2697,7 @@ fn lower_unbuilt<'a>(
                     .copied()
                     .zip(made.summaries.iter().cloned()),
             );
-            known.insert(unit.name.clone(), (made.hashes.clone(), key));
+            known.insert(unit.name.clone(), made.hashes.clone());
         }
     }
     let prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)> = units
@@ -2710,10 +2710,8 @@ fn lower_unbuilt<'a>(
     let mut planned = middle::native_except(program, &fixed);
     loop {
         let units = lower::units(program);
-        let unit_known: Vec<Option<UnitHashes>> = units
-            .iter()
-            .map(|u| known.get(&u.name).map(|(hashes, _)| hashes.clone()))
-            .collect();
+        let unit_known: Vec<Option<UnitHashes>> =
+            units.iter().map(|u| known.get(&u.name).cloned()).collect();
         let built = |f: FuncIdx| !fixed.contains_key(&f);
         if crate::profile::enabled() {
             let bodies = program.funcs.entries();
@@ -2731,21 +2729,10 @@ fn lower_unbuilt<'a>(
             entry: test_entry_signature(program, &lowered.units, lowered.crosses_tasks),
             shares: crate::compiler::backend::runtime_table::shares_counts(&lowered),
         };
-        // Where lowering answered as guessed, each key is the one guessed.
-        let as_guessed = guess
-            .as_ref()
-            .is_some_and(|g| g.entry == keys.entry && g.shares == keys.shares);
-        let known_keys: Vec<Option<ActionKey>> = units
+        let known_keys: Vec<Option<ActionKey>> = unit_known
             .iter()
             .enumerate()
-            .map(|(u, unit)| {
-                let (hashes, key) = known.get(&unit.name)?;
-                Some(if as_guessed {
-                    key.clone()
-                } else {
-                    keys.key(u, hashes)
-                })
-            })
+            .map(|(u, hashes)| Some(keys.key(u, hashes.as_ref()?)))
             .collect();
         let restored: Vec<Option<Vec<u8>>> = known_keys
             .iter()
