@@ -29,7 +29,12 @@ if [ ! -d "$src/lld" ]; then
     | tar -xJ -C "$work" "llvm-project-$version.src/lld" "llvm-project-$version.src/cmake" \
       "llvm-project-$version.src/libunwind/include"
 fi
-cmake -S "$src/lld" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+# Homebrew's LLVM config asks CMake for zstd's static library, from Homebrew.
+prefix=
+if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null; then
+  prefix=$(brew --prefix zstd)
+fi
+cmake -S "$src/lld" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" \
   -DLLVM_DIR="$("$config" --cmakedir)" -DBUILD_SHARED_LIBS=OFF -DLLVM_INCLUDE_TESTS=OFF >/dev/null
 cmake --build "$work/build" --target "lld$flavour" lldCommon --parallel "$(getconf _NPROCESSORS_ONLN)"
 
@@ -38,7 +43,7 @@ cmake --build "$work/build" --target "lld$flavour" lldCommon --parallel "$(getco
 system=$("$config" --link-static --system-libs)
 case $(uname -s) in
   Darwin)
-    zstd=$(brew --prefix zstd 2>/dev/null)/lib/libzstd.a
+    zstd=$prefix/lib/libzstd.a
     if [ -f "$zstd" ]; then system=$(echo "$system" | sed "s|-lzstd|$zstd|"); fi
     flags="-Wl,-dead_strip"
     ;;
