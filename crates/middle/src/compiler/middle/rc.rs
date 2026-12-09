@@ -546,6 +546,11 @@ pub struct Syntactic {
     /// Each answer the depth bound didn't cut short, with the depth its walk
     /// needed. See [`Syntactic::answer`].
     memo: HashMap<Ty, (Answer, usize)>,
+    /// Each answer [`Counted::counted`] gave. A question from outside always
+    /// starts at the same depth with nothing being visited, so its answer is
+    /// the same whenever it is asked, even one the depth bound cut short,
+    /// which [`Syntactic::memo`] can't keep.
+    asked: HashMap<Ty, Answer>,
     /// Which leaves answer `Yes`. See [`Leaves`].
     leaves: Leaves,
     /// The types the walk is inside.
@@ -583,6 +588,7 @@ impl Syntactic {
         Syntactic {
             shapes: program.shapes.clone(),
             memo: HashMap::default(),
+            asked: HashMap::default(),
             leaves: Leaves::Counted,
             visiting: HashSet::default(),
             cut: false,
@@ -661,6 +667,7 @@ impl Syntactic {
     /// One level of the type, with the components asked through
     /// [`Syntactic::answer`].
     fn walk(&mut self, ty: &Ty, depth: usize) -> Answer {
+        crate::profile::work(crate::profile::Work::TypesWalkedForCounts, 1);
         if depth == 0 {
             return match self.leaves {
                 Leaves::Counted => Answer::Yes,
@@ -749,6 +756,9 @@ impl Counted for Syntactic {
     }
 
     fn counted(&mut self, ty: &Ty) -> Answer {
+        if let Some(&a) = self.asked.get(ty) {
+            return a;
+        }
         // Eight is past the nesting any concrete type in the standard library
         // has, and a type deeper than that is one behind a pointer anyway.
         let a = self.answer(ty, 8);
@@ -756,10 +766,12 @@ impl Counted for Syntactic {
         // native branch is unsure about is a leak; a mark this branch is
         // unsure about is an aliased list nobody copied, so an unanswerable
         // type is marked rather than skipped.
-        match (self.leaves, a) {
+        let a = match (self.leaves, a) {
             (Leaves::Lists, Answer::Unknown) => Answer::Yes,
             _ => a,
-        }
+        };
+        self.asked.insert(*ty, a);
+        a
     }
 }
 

@@ -270,9 +270,12 @@ pub enum Work {
     /// Identifiers the JavaScript minifier's dead-code pass read to find what
     /// a program reaches (`javascript.rs`).
     JsDeadCodeNames,
+    /// Types reference counting's classifier walked to tell whether a value
+    /// of one carries a count (`rc.rs`).
+    TypesWalkedForCounts,
 }
 
-const WORKS: usize = Work::JsDeadCodeNames as usize + 1;
+const WORKS: usize = Work::TypesWalkedForCounts as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -320,6 +323,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "javascript cleanup nodes",
     "functions searched for loops",
     "javascript names read for dead code",
+    "types walked for counts",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

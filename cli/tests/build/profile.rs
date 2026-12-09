@@ -856,6 +856,50 @@ fn reference_counting_is_linear_in_a_long_branching_expression() {
     );
 }
 
+/// `n` functions that pass on a value of a type nested deeper than reference
+/// counting's classifier walks, chained in `main`.
+fn deep_type_passed_on(n: usize) -> (String, String) {
+    let depth = 12;
+    let ty = format!("{}Int{}", "N<".repeat(depth), ">".repeat(depth));
+    let items: String = std::iter::once(String::from(
+        "struct N<T>(T);\n\nfn open<T>(x: N<T>): T {\n    let N(v) = x;\n    v\n}\n\n",
+    ))
+    .chain((0..n).map(|i| format!("fn g{i}(x: {ty}): {ty} {{\n    x\n}}\n\n")))
+    .collect();
+    let made = format!("{}k{}", "N(".repeat(depth), ")".repeat(depth));
+    let passed = (0..n).fold(String::from("d"), |inner, i| format!("g{i}({inner})"));
+    let opened = format!("{}{passed}{}", "open(".repeat(depth), ")".repeat(depth));
+    let body = format!(
+        "    let k = 3;\n    let d = {made};\n    let _ = io.println(ctx, \"${{{opened}}}\").ignore();\n"
+    );
+    (items, body)
+}
+
+/// **Reference counting walks a type once, however often it's asked about.**
+/// The classifier keeps no answer that its depth bound cut short, so it walked
+/// a type nested past the bound again at each value of it. 9 types in every
+/// such walk, at each of a program's uses: middle and emission grew by 3.5%
+/// and 1.3% on a large workspace. Its answers to the questions a pass asks are
+/// kept whatever the depth.
+///
+/// Counted in the types walked: twice the functions add no walks.
+#[test]
+fn reference_counting_walks_a_deep_type_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let walks = |n| {
+        let (items, body) = deep_type_passed_on(n);
+        counted_work("native", &items, &body, "types walked for counts").unwrap()
+    };
+    let (small, large) = (walks(50), walks(100));
+    assert!(
+        large - small < 50.0,
+        "100 functions passing on a deep type walked {large:.0} types, 50 walked {small:.0}"
+    );
+}
+
 /// A struct of `n` fields, alternately `Int` and `Str`, that derives `Hash`
 /// and is hashed.
 fn wide_hashed_struct(n: usize) -> (String, String) {
