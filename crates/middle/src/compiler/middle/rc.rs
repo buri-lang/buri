@@ -543,16 +543,17 @@ pub trait Counted {
 #[derive(Clone)]
 pub struct Syntactic {
     shapes: monomorphize::Shapes,
-    /// Each answer by the type and the depth it was asked at. A walk that
-    /// reaches the depth bound answers `Yes` where a deeper walk may not. Keyed
-    /// by the type alone, the memo kept whichever depth asked first, so two
-    /// clones asked in different orders answered differently.
-    memo: HashMap<(Ty, usize), Answer>,
+    /// Each answer the depth bound didn't cut short, with the depth its walk
+    /// needed. See [`Syntactic::answer`].
+    memo: HashMap<Ty, (Answer, usize)>,
     /// Which leaves answer `Yes`. See [`Leaves`].
     leaves: Leaves,
-    /// The types the walk is inside, under [`Leaves::Lists`]. See
-    /// [`Syntactic::answer`] for why only that question keeps one.
+    /// The types the walk is inside.
     visiting: HashSet<Ty>,
+    /// Whether the current walk reached the depth bound, and the depth it
+    /// needed so far.
+    cut: bool,
+    need: usize,
     /// `middle::layout`'s recursion analysis over [`Syntactic::shapes`], for
     /// [`Counted::boxes`]. Built on the first question.
     cycles: Option<std::sync::Arc<crate::compiler::middle::layout::Cycles>>,
@@ -584,6 +585,8 @@ impl Syntactic {
             memo: HashMap::default(),
             leaves: Leaves::Counted,
             visiting: HashSet::default(),
+            cut: false,
+            need: 0,
             cycles: None,
         }
     }
@@ -608,10 +611,10 @@ impl Syntactic {
     /// The answer for one type, with the recursion handled the way each
     /// question needs it.
     ///
-    /// **Counted** stops at a depth bound and says `Yes`: a type that reaches
-    /// itself is behind a pointer (VALUE-MODEL.md §4), so it carries a count
-    /// whatever else it holds, and the bound is what makes that terminate
-    /// without a visited set threaded through every arm.
+    /// **Counted** says `Yes` for a type that reaches itself: it is behind a
+    /// pointer (VALUE-MODEL.md §4), so it carries a count whatever else it
+    /// holds. A depth bound also says `Yes`, for type arguments that grow
+    /// without repeating.
     ///
     /// **Lists** cannot borrow that shortcut. "Reaches a list" is a least
     /// fixed point, and an expression tree that reaches only itself and an
@@ -619,31 +622,39 @@ impl Syntactic {
     /// of every interpreter in the language for nothing. So the cycle is cut
     /// with a visited set and contributes nothing, which is the fixed point;
     /// an answer computed inside one is not memoised, because it is only true
-    /// under the assumption the outer walk is still testing.
+    /// under the assumption the outer walk is still testing. The bound says
+    /// `Unknown`.
     ///
-    /// Either way, what the memo keeps depends only on the type and the depth,
-    /// and the memo is keyed by both. So the order of the questions changes no
-    /// answer.
+    /// Either way, an answer is the one a walk with an empty memo would give,
+    /// whatever was asked before. So the memo keeps no answer the bound cut
+    /// short, and each kept answer records the depth its walk needed. Asked
+    /// with less, a counted `No` is `Yes`, as the bound would make it, and a
+    /// lists answer is walked again.
     fn answer(&mut self, ty: &Ty, depth: usize) -> Answer {
-        if let Some(a) = self.memo.get(&(*ty, depth)) {
-            return *a;
-        }
-        if self.leaves == Leaves::Lists {
-            if !self.visiting.insert(*ty) {
-                return Answer::No;
+        let counted = self.leaves == Leaves::Counted;
+        if let Some(&(a, need)) = self.memo.get(ty) {
+            if depth >= need || (counted && a == Answer::Yes) {
+                self.need = self.need.max(need);
+                return a;
             }
-            let a = self.walk(ty, depth);
-            self.visiting.remove(ty);
-            if self.visiting.is_empty() {
-                self.memo.insert((*ty, depth), a);
+            if counted {
+                self.cut = true;
+                return Answer::Yes;
             }
-            return a;
         }
-        if depth == 0 {
-            return Answer::Yes;
+        if !self.visiting.insert(*ty) {
+            return if counted { Answer::Yes } else { Answer::No };
         }
+        let cut = std::mem::replace(&mut self.cut, depth == 0);
+        let need = std::mem::replace(&mut self.need, 0);
         let a = self.walk(ty, depth);
-        self.memo.insert((*ty, depth), a);
+        self.visiting.remove(ty);
+        let mine = self.need + 1;
+        if !self.cut && (counted || self.visiting.is_empty()) {
+            self.memo.insert(*ty, (a, mine));
+        }
+        self.cut |= cut;
+        self.need = need.max(mine);
         a
     }
 
