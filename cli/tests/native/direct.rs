@@ -210,6 +210,50 @@ export fn main(host: NativeHost): Result<(), Str> {{
     assert_eq!((linked.status, linked.stdout.as_str()), (0, "6291456\n"));
 }
 
+/// **A program the direct link can't write is linked by lld, and `--verbose`
+/// says why**: a constant past 8 MB is out of reach of the page references
+/// stencil code writes. lld's link of it doesn't run either, which is a bug
+/// of its own; this test only needs the build.
+#[test]
+fn a_program_written_some_other_way_says_why_under_verbose() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("falls-back");
+    std::fs::write(
+        dir.join("cmd/app/main.buri"),
+        format!(
+            r#"from "platform/effect" import {{ Allocator, Stdout }};
+from "native" import {{ NativeHost }};
+from "core/io" import * as io;
+
+let BIG: Str = "{}";
+
+export fn main(host: NativeHost): Result<(), Str> {{
+    let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};
+    let _ = io.println(ctx, "${{BIG.length()}}").ignore();
+    .Ok(())
+}}
+"#,
+            "abcdefgh".repeat(9 << 17)
+        ),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(&dir)
+        .args(["build", "--verbose", "//cmd/app"])
+        .env_remove(LLD.0);
+    let ran = crate::shared::ran_command(&mut cmd);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("not linked directly: a page reference inside the image is out of reach"),
+        "{}",
+        ran.stderr
+    );
+    assert!(executable(&dir).exists());
+}
+
 /// How many pointers dyld fixes up when it starts the executable at `path`.
 fn fixups(path: &Path) -> usize {
     let listed = Command::new("dyld_info")

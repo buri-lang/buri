@@ -40,7 +40,8 @@ The binary has no runtime dependencies. Linking a native binary, a generator's
 tool included, uses the system C toolchain: `cc`, or whatever `CC` names. The
 release archives also ship lld in `libexec/buri/`, which `cc` links with; keep
 it beside `bin/` when you move `buri`. Where it can't run, `buri` prints a
-warning and links with the system linker. The
+warning and links with the system linker. On macOS arm64, `buri` writes dev
+builds itself; set `BURI_LINKER=lld` to link them with lld instead. The
 JavaScript path looks for `bun` or `node` on your `PATH`, or the one `BURI_JS`
 names.
 

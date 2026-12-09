@@ -1,7 +1,7 @@
 # A linker of our own
 
 **Which linker to build in place of lld for dev builds, what each kind costs, and the order to prototype them in.**
-Nothing here is built yet.
+Since 2026-12-09 `buri` writes macOS arm64 dev builds itself, by direct-write (below). `BURI_LINKER=lld` asks for lld.
 
 Measured 2026-12-09 at `bfca16dee` on an M3 Pro, load 4–5. The input is the `full` goals workspace: 262,352 lines, 12
 native programs. Every build is a cold `buri build //...` with `BURI_THREADS=1 BURI_PROFILE=1` on a plain release
@@ -237,7 +237,7 @@ BURI_SURGICAL_LINK=1 buri build //...   # dev, macOS arm64; anything else ignore
 The switch splices each dev program into a copy of an app host: all of `libburi_rt.a`, linked once per toolchain. The
 program's code and data go into `__BURI_TEXT`, `__BURI_CONST` and `__BURI_DATA` before `__LINKEDIT`, its pointers join
 the host's chained fixups in the host's pointer format, and an ad-hoc signature is written from the host's page hashes
-plus the new pages. `cli/src/build/surgical.rs` holds it. Any refusal falls back to lld and `--verbose` says why.
+plus the new pages. It lived in `cli/src/build/surgical.rs` until direct replaced it. Any refusal fell back to lld and `--verbose` said why.
 
 Measured on 2026-12-09 against resident lld, same `buri`, best of 5, load 2.5 to 3.1, at 4.05 GHz:
 
@@ -332,11 +332,37 @@ Measured on 2026-12-09, same `buri`, lld and direct run alternately, load 2.3 to
   Names stay bytes and are read only when a symbol is kept. Four pages hash at a time, about 4 GB/s under load.
 - **What made it smaller.** Each symbol name is written once, which halves the string table. Merging shared tails as
   well saves nothing more here. The code of a weak definition that another object's definition replaced is left out.
-- **Why it isn't the default.** `full`'s peak footprint is 3% over lld's. `p4` is still 0.9% larger, since lld's
+- **Why it wasn't the default yet.** `full`'s peak footprint was 3% over lld's. `p4` is still 0.9% larger, since lld's
   `-dead_strip` drops every atom `main` doesn't reach. Switching would also mean rewriting the tests that count lld's
   own work.
 - **Guard.** `a_written_link_hashes_each_page_once` holds "pages hashed for signatures" to the signature's page count,
   so the link's cost follows the bytes it writes.
+
+#### The default
+
+Measured on 2026-12-09 on `full`, same `buri`, lld (`BURI_LINKER=lld`) and direct run alternately, five each, load 8.0
+to 10.6, at 4.05 GHz:
+
+| | lld (own + child) | direct |
+|---|---|---|
+| link CPU, a line | 0.75 to 0.88 s, 11.6 to 13.6 k cycles | 0.167 to 0.191 s, 2.6 to 3.0 k cycles |
+| whole build CPU | 3.47 to 3.82 s | 2.90 to 3.11 s |
+| peak footprint | 521 to 524 MB | 507 to 513 MB |
+| `p4` | 18,286,896 B | 18,193,188 B |
+| all 12 programs, logical / on disk | 155.5 MB / 159.0 MB | 154.4 MB / 158.0 MB |
+| first launch of a new hello, median of 10 | 132 ms | 125 ms |
+
+- **Smaller.** The program's atoms are stripped from `main`, as `-dead_strip` does, in the same pass that reads its
+  relocations. `a_written_program_leaves_out_what_nothing_reaches` holds a program of 200 struct instances under
+  lld's size.
+- **Less memory.** The program is laid out straight into the output file through a shared mapping. Its dirty pages
+  belong to the file, so macOS doesn't count them in `buri`'s footprint.
+- **Surgical is gone.** Direct does everything it did without linking an app host per toolchain, and its programs are
+  9 MB smaller. `cli/src/build/splice.rs` keeps the half both used: the segments, fixups and signature.
+- **Escape hatch.** Any `BURI_LINKER` value links with a linker. The tests that count a linker's own work (fake C
+  drivers, archive staging, libSystem symbol counts, driver probes) set `BURI_LINKER=lld`.
+- **Fall-back.** Anything the direct link can't write goes to lld, and `--verbose` says why. A constant past 8 MB is
+  the one known case. lld's link of it doesn't run either: the stencil object's page addend wraps at 24 bits.
 
 ## Sources
 
