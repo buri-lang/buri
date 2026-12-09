@@ -2334,6 +2334,17 @@ pub fn shares_counts(program: &ir::Program) -> bool {
             || parallel())
 }
 
+/// [`shares_counts`], asked of the program before it's lowered: whether it
+/// reaches a [`FANS_OUT`] key. Each of them crosses tasks, and the program
+/// lowers each to the runtime row or the [`ir::Parallel`] that
+/// [`shares_counts`] looks for.
+pub fn fans_out(program: &crate::compiler::middle::monomorphize::Program) -> bool {
+    program.funcs.iter().any(|f| {
+        matches!(&f.kind, crate::compiler::middle::monomorphize::FuncKind::Intrinsic(key)
+            if FANS_OUT.contains(&&**key))
+    })
+}
+
 /// `void *buri_rt_copy_block(void *p, void (*glue)(void *))` — a fresh block
 /// holding the same bytes, with `rc == 1` and nothing shared with the original.
 ///

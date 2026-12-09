@@ -310,6 +310,11 @@ impl Cache {
         std::fs::read(self.path(key)).ok()
     }
 
+    /// Whether an entry is stored under `key`, without reading it.
+    pub fn has(&self, key: &ActionKey) -> bool {
+        self.path(key).exists()
+    }
+
     /// [`Cache::get`] for an entry [`Cache::put_checked`] stored, or `None`
     /// when its bytes are no longer the ones stored, as a crash or a full disk
     /// can leave them. The caller then rebuilds it, as for a miss.

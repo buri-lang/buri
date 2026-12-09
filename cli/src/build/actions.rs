@@ -2537,11 +2537,12 @@ struct Made {
     units: crate::hash::Map<u128, MadeUnit>,
 }
 
-/// One unit a program made: its hashes, and its members' `rc` answers in
-/// order.
+/// One unit a program made: its hashes, its members' `rc` answers in order,
+/// and each codegen key its object was stored under in this build.
 struct MadeUnit {
     hashes: UnitHashes,
     summaries: Vec<middle::rc::Summary>,
+    keys: Vec<ActionKey>,
 }
 
 impl UnitMemo {
@@ -2621,19 +2622,23 @@ struct Lowered<'a> {
     fixed: middle::rc::Fixed,
     /// The hashes of each unit restored before lowering, from the memo.
     known: Vec<Option<UnitHashes>>,
+    /// The codegen key of each unit restored before lowering.
+    known_keys: Vec<Option<ActionKey>>,
     /// The object of each unit restored before lowering, from the cache.
     restored: Vec<Option<Vec<u8>>>,
 }
 
 /// Runs the rest of the native middle end on `program`, after
 /// [`derive_for_native`], and lowers it, but for each unit with a key in the
-/// memo and its object in the cache: its members skip the passes
+/// memo whose object another program stored under the codegen key this
+/// program will give it: its members skip the passes
 /// ([`middle::native_except`]) and `rc`'s scan, and keep their signatures for
 /// their callers and lose their bodies ([`lower::run_with`]).
 ///
 /// Whether such a unit's codegen key is the one the memo's program composed
 /// depends on this program's test entry and whether it shares counts, which
-/// lowering decides, so the keys are composed after lowering. Every unit
+/// lowering decides, so they're guessed before lowering and checked after it,
+/// and a unit lowered as guessed keeps its guessed key. Every unit
 /// lowered to a stub keeps both answers: they come from the intrinsics, which
 /// are always lowered, and from the program's roots. A unit whose object turns
 /// out to be missing after all goes through the passes it skipped and is
@@ -2652,50 +2657,99 @@ fn lower_unbuilt<'a>(
         .later::<UnitMemo>()
         .shared
         .load(std::sync::atomic::Ordering::Relaxed);
-    let prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)> = if reuse && shared {
-        let funcs = middle::keys::functions(program);
-        let units = lower::units(program);
-        let prints = middle::keys::units(program, &funcs, &units);
-        units
-            .into_iter()
-            .zip(prints)
-            .map(|(unit, print)| (unit.name, (print, unit.funcs)))
-            .collect()
+    let units = if reuse && shared {
+        lower::units(program)
     } else {
-        crate::hash::Map::default()
+        Vec::new()
+    };
+    let unit_prints = if units.is_empty() {
+        Vec::new()
+    } else {
+        middle::keys::units(program, &middle::keys::functions(program), &units)
     };
     let mut fixed = middle::rc::Fixed::default();
-    let mut known: crate::hash::Map<String, UnitHashes> = crate::hash::Map::default();
-    {
+    let mut known: crate::hash::Map<String, (UnitHashes, ActionKey)> = crate::hash::Map::default();
+    // A unit is restored only where its object is stored under the key this
+    // program will give it. Another program may have stored it for another
+    // output, or for a program that shares counts where this one doesn't, and
+    // finding that out after lowering means lowering again.
+    let guess = (!units.is_empty()).then(|| UnitKeys {
+        base,
+        entry: test_entry_signature(program, &units, middle::rc::reaches_a_crossing(program)),
+        shares: crate::compiler::backend::runtime_table::fans_out(program),
+    });
+    if let Some(guess) = &guess {
         let memo = tables.later::<UnitMemo>().lock();
-        for (name, (print, members)) in &prints {
+        for (u, (unit, print)) in units.iter().zip(&unit_prints).enumerate() {
             let Some(made) = memo.units.get(print) else {
                 continue;
             };
+            let key = guess.key(u, &made.hashes);
+            // The memo lists the keys this build stored; an earlier build may
+            // have stored the object under another.
+            if !made.keys.contains(&key) && !cache.has(&key) {
+                continue;
+            }
             // The key counts the members, so there are as many answers.
-            fixed.extend(members.iter().copied().zip(made.summaries.iter().cloned()));
-            known.insert(name.clone(), made.hashes.clone());
+            fixed.extend(
+                unit.funcs
+                    .iter()
+                    .copied()
+                    .zip(made.summaries.iter().cloned()),
+            );
+            known.insert(unit.name.clone(), (made.hashes.clone(), key));
         }
     }
+    let prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)> = units
+        .into_iter()
+        .zip(unit_prints)
+        .map(|(unit, print)| (unit.name, (print, unit.funcs)))
+        .collect();
     #[cfg(debug_assertions)]
     let derived = (!fixed.is_empty()).then(|| program.funcs.clone());
     let mut planned = middle::native_except(program, &fixed);
     loop {
         let units = lower::units(program);
-        let unit_known: Vec<Option<UnitHashes>> =
-            units.iter().map(|u| known.get(&u.name).cloned()).collect();
+        let unit_known: Vec<Option<UnitHashes>> = units
+            .iter()
+            .map(|u| known.get(&u.name).map(|(hashes, _)| hashes.clone()))
+            .collect();
         let built = |f: FuncIdx| !fixed.contains_key(&f);
+        if crate::profile::enabled() {
+            let bodies = program.funcs.entries();
+            crate::build::counted::add_n(
+                crate::build::counted::Count::FunctionsLowered,
+                bodies
+                    .filter(|(f, func)| func.body().is_some() && built(*f))
+                    .count() as u64,
+            );
+        }
         let plan = planned.plan(program, &built);
         let lowered = lower::run_with(program, tables, &plan, units.clone(), &built);
         let keys = UnitKeys {
             base,
-            entry: test_entry_signature(program, &lowered),
+            entry: test_entry_signature(program, &lowered.units, lowered.crosses_tasks),
             shares: crate::compiler::backend::runtime_table::shares_counts(&lowered),
         };
-        let restored: Vec<Option<Vec<u8>>> = unit_known
+        // Where lowering answered as guessed, each key is the one guessed.
+        let as_guessed = guess
+            .as_ref()
+            .is_some_and(|g| g.entry == keys.entry && g.shares == keys.shares);
+        let known_keys: Vec<Option<ActionKey>> = units
             .iter()
             .enumerate()
-            .map(|(u, hashes)| cache.get_checked(&keys.key(u, hashes.as_ref()?)))
+            .map(|(u, unit)| {
+                let (hashes, key) = known.get(&unit.name)?;
+                Some(if as_guessed {
+                    key.clone()
+                } else {
+                    keys.key(u, hashes)
+                })
+            })
+            .collect();
+        let restored: Vec<Option<Vec<u8>>> = known_keys
+            .iter()
+            .map(|key| cache.get_checked(key.as_ref()?))
             .collect();
         let missing: Vec<&ir::Unit> = units
             .iter()
@@ -2725,6 +2779,7 @@ fn lower_unbuilt<'a>(
                 prints,
                 fixed,
                 known: unit_known,
+                known_keys,
                 restored,
             };
         }
@@ -2783,7 +2838,10 @@ fn agrees_with_full_making(
         named(&full, unit_hashes(&full, tables, false, &none)),
         "a unit's key matched another program's, but its code did not"
     );
-    assert_eq!(keys.entry, test_entry_signature(program, &full));
+    assert_eq!(
+        keys.entry,
+        test_entry_signature(program, &full.units, full.crosses_tasks)
+    );
     assert_eq!(
         keys.shares,
         crate::compiler::backend::runtime_table::shares_counts(&full)
@@ -2935,12 +2993,14 @@ impl<'a> Shapes<'a> {
 /// with it, and for a test program the middle end rooted at nothing.
 fn test_entry_signature(
     program: &monomorphize::Program,
-    lowered: &ir::Program,
+    units: &[ir::Unit],
+    crosses_tasks: bool,
 ) -> Option<(usize, String)> {
     let monomorphize::ProgramRoots::Tests(tests) = &program.roots else {
         return None;
     };
-    let unit = lowered.funcs.get(tests.first()?.func.func()).unit as usize;
+    let first = tests.first()?.func.func();
+    let unit = units.iter().position(|u| u.funcs.contains(&first))?;
     let mut sig = String::new();
     for t in tests {
         sig.push_str(&t.module);
@@ -2948,7 +3008,7 @@ fn test_entry_signature(
         sig.push_str(&t.name);
         sig.push('\n');
     }
-    if lowered.crosses_tasks {
+    if crosses_tasks {
         sig.push_str("crosses-tasks\n");
     }
     Some((unit, sig))
@@ -3429,6 +3489,7 @@ fn objects_named(
         prints,
         fixed,
         known,
+        known_keys,
         restored,
     } = lower_unbuilt(program, tables, &cache, reuse, base);
     crate::build::counted::add_n(
@@ -3486,8 +3547,12 @@ fn objects_named(
         .units
         .iter()
         .zip(&hashes)
+        .zip(known_keys.iter().chain(std::iter::repeat(&None)))
         .enumerate()
-        .map(|(u, (unit, hashes))| (unit.name.clone(), unit_keys.key(u, hashes)))
+        .map(|(u, ((unit, hashes), known))| {
+            let key = known.clone().unwrap_or_else(|| unit_keys.key(u, hashes));
+            (unit.name.clone(), key)
+        })
         .collect();
     // What the units share, such as the LLVM backend's glue, is a function of
     // all of them, so its key is every unit's key in unit order.
@@ -3527,15 +3592,21 @@ fn objects_named(
     // here finds its object in the cache.
     if !prints.is_empty() {
         let mut memo = tables.later::<UnitMemo>().lock();
-        for ((unit, hashes), known) in lowered.units.iter().zip(hashes).zip(&known) {
+        for (((unit, hashes), known), (_, key)) in
+            lowered.units.iter().zip(hashes).zip(&known).zip(&keys)
+        {
             if let (None, Some((print, members))) = (known, prints.get(&unit.name)) {
-                memo.units.entry(*print).or_insert_with(|| MadeUnit {
+                let made = memo.units.entry(*print).or_insert_with(|| MadeUnit {
                     hashes,
                     summaries: members
                         .iter()
                         .map(|&f| planned.answers.summary(f))
                         .collect(),
+                    keys: Vec::new(),
                 });
+                if !made.keys.contains(key) {
+                    made.keys.push(key.clone());
+                }
             }
         }
     }

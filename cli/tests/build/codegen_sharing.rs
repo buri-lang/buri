@@ -458,6 +458,82 @@ fn a_unit_only_a_different_program_stored_is_lowered_again() {
     }
 }
 
+/// A native program over `//lib/shared` whose `main` starts an actor and
+/// stops it, then prints `body`, an `Int`. Its values cross tasks, but it
+/// never runs two at once, so its counts aren't shared.
+fn actor_program(body: &str) -> String {
+    format!(
+        "from \"platform/effect\" import {{ Allocator, Stdout, Tasks }};\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"core/actor\" import * as actor;\n\
+         from \"core/actor\" import {{ Actor, Stepped }};\n\
+         from \"core/io\" import * as io;\n\
+         from \"//lib/shared\" import {{ scaled, shifted }};\n\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n    \
+         let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout, Tasks: host.tasks }};\n    \
+         let held = actor.start(ctx, Actor {{\n        \
+         state: 0,\n        \
+         step: fn(_c, state, message: Int) => Stepped {{ state, answer: message }},\n    \
+         }});\n    \
+         let _ = held.stop(ctx).ignore();\n    \
+         let _ = io.println(ctx, \"${{{body}}}\").ignore();\n    \
+         .Ok(())\n}}\n"
+    )
+}
+
+/// **A program lowers each function once, even when it can't restore what an
+/// unlike program stored.** In one build, `//cmd/a` fans out and `//cmd/b`
+/// starts an actor, which crosses tasks without fanning out, so `//cmd/b` restores none of the units
+/// the two share. Together they lower as many function bodies as the two built
+/// alone, and each executable is byte for byte the one a build of that program
+/// alone makes.
+#[test]
+fn a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = Scratch::repo("codegen-sharing-unlike");
+    let binary = format!(
+        "binary {{\n  dependencies: [\"//lib/shared\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+        host_variant()
+    );
+    scratch.write(
+        "lib/shared/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/shared/lib.buri", SHARED);
+    let body = "scaled(3, scaled(1, shifted(2, 5)))";
+    for (package, main) in [
+        ("cmd/a", fanning_program("", body, true)),
+        ("cmd/b", actor_program(body)),
+    ] {
+        scratch.write(&format!("{package}/BUILD.buri"), &binary);
+        scratch.write(&format!("{package}/main.buri"), &main);
+    }
+
+    let lowered = "function bodies lowered";
+    let together = counted_build(&scratch, &["//..."]);
+    assert_eq!(printed(&scratch, "cmd/a"), "33\n");
+    assert_eq!(printed(&scratch, "cmd/b"), "21\n");
+    let built = [
+        ("cmd/a", executable(&scratch, "cmd/a")),
+        ("cmd/b", executable(&scratch, "cmd/b")),
+    ];
+    let mut alone = 0;
+    for (package, built) in built {
+        scratch.run(&["clean"]).ok();
+        let counts = counted_build(&scratch, &[&format!("//{package}")]);
+        alone += counts.get(lowered).copied().unwrap_or(0);
+        assert!(
+            executable(&scratch, package) == built,
+            "//{package} differs built alone"
+        );
+    }
+    assert!(alone > 0, "{together:?}");
+    assert_eq!(together.get(lowered).copied(), Some(alone), "{together:?}");
+}
+
 /// A native program over `//lib/rows` that prints `body`, an `Int`, over the
 /// rows `first` and `second`.
 fn rows_program(body: &str) -> String {

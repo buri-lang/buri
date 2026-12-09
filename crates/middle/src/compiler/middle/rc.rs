@@ -947,10 +947,7 @@ pub fn answers(
     // computes, asked of a set of keys rather than propagated to callers,
     // because the mark it feeds is set once for the whole artifact and there
     // is no caller to attribute it to.
-    let crosses_tasks = program
-        .funcs
-        .iter()
-        .any(|f| matches!(&f.kind, FuncKind::Intrinsic(key) if crosses_tasks(key)));
+    let crosses_tasks = reaches_a_crossing(program);
     Answers {
         ownership,
         purity,
@@ -2082,6 +2079,15 @@ fn intrinsic_purity(name: &str) -> ir::Purity {
         }
         _ => ir::Purity::Effectful,
     }
+}
+
+/// Whether `program` reaches an intrinsic that [`crosses_tasks`]: the
+/// whole-program [`Answers::crosses_tasks`].
+pub fn reaches_a_crossing(program: &Program) -> bool {
+    program
+        .funcs
+        .iter()
+        .any(|f| matches!(&f.kind, FuncKind::Intrinsic(key) if crosses_tasks(key)))
 }
 
 /// Whether an intrinsic key **hands a value of this program to another

@@ -33,6 +33,8 @@ pub enum Count {
     /// A function the native middle end skipped, because another program over
     /// the same `Tables` made the same function first.
     FunctionsReused,
+    /// A function body lowered to IR, once each time a program lowers it.
+    FunctionsLowered,
     /// A function in a codegen unit emitted, so one generic function's
     /// instantiations count once each.
     FunctionsCompiled,
@@ -82,6 +84,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "objects restored",
     "units restored before lowering",
     "functions reused from another program",
+    "function bodies lowered",
     "functions compiled",
     "links",
     "link processes",

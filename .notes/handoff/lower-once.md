@@ -1,4 +1,4 @@
-# Lower once: handoff for step 3
+# Lower once: handoff after step 4's check
 
 Step 2 of `.notes/design/lower-once.md` is on main (c6535c778). A function another program in the same `buri build`
 made skips the native passes after `derives`, and `rc` takes its answers from the memo.
@@ -60,3 +60,37 @@ clone and hash each) costs most of the rest. A stub has to skip building and clo
   units against step 1's 288, which hashed callees shallowly. A shallow fallback for restoring alone would win those
   22 back.
 - Names in keys hash by the address of their interned text, so a key means nothing outside the process.
+
+## Step 4: measured, and what landed instead
+
+Step 4 (stubs for hit functions inside partly shared units) doesn't pay on the private copy as keyed today. Its hits
+are transitive-key hits, and the private copy has only 1,171 of them. Lowered IR text that is byte-identical across
+programs is far larger: up to 76% of built bodies on the private copy (an overcount, taken before the fix below).
+So a function-level win needs a shallow key: the function's own post-native body, plus what `lower_one` reads from
+elsewhere. That is callee signatures and kinds, callees' `plan.func(..).params`, `lists::Counts`, `loop_entries` of
+callees, whether a callee is in the same unit, and `program.sites`. Not tried.
+
+What landed fixes waste found while profiling. On the private copy, 24 of 74 programs lowered twice. A unit stored
+by a program that fans out has another codegen key in one that only crosses tasks (an actor program), because
+`shares-counts` is in the key but not in `middle::keys`. The program found that out after lowering, then lowered
+everything again.
+
+- `lower_unbuilt` now guesses each unit's codegen key before lowering. It uses `runtime_table::fans_out` and
+  `rc::reaches_a_crossing`, asked of the monomorphized program. It restores a unit only if the memo lists that key
+  among those stored this build, or the cache has it.
+- A unit lowered as guessed keeps the guessed key, so no key is composed twice. The emit-phase keys reuse it too.
+- New profile count: `function bodies lowered`.
+- e2e: `a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once`.
+
+Cold dev `buri build //...`, best of 3, `BURI_THREADS=1 BURI_PROFILE=1 /usr/bin/time -l`, release `buri`.
+Codegen is all phases + child − parse − check − other.
+
+| Bench | Before (48d69d419) | After | Peak RSS before → after (median) |
+| --- | --- | --- | --- |
+| full | 28.76B, 109.6k/line | 28.75B, 109.6k/line | 550 → 539 MB |
+| monorepo | 50.70B, 119.1k/line | 50.77B, 119.2k/line (noise; middle and emit flat or down) | 700 → 732 MB (spread 688–741 both) |
+| private copy | 79.01B, 197.5k/line | 77.90B, 194.7k/line (−1.4%) | 731 → 743 MB |
+
+Outputs are byte-identical on all three (private copy with `BURI_THREADS=1`). With default threads, the private
+copy's links abort in lld (`Abort trap: 6`) on both binaries, so its outputs vary run to run. That's not from this
+change; it's untriaged.
