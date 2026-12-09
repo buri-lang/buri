@@ -3912,8 +3912,9 @@ mod tests {
 
         let cc = cc.in_dir(direct.clone());
         let out = root.join("out-direct");
+        // A release link: a dev build may be written without a linker.
         let opts = LinkOptions {
-            profile: crate::compiler::backend::Profile::Debug,
+            profile: crate::compiler::backend::Profile::Release,
             target,
         };
         assert!(

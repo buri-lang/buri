@@ -52,6 +52,9 @@ fn repository(name: &str, platform: &str, main: &str) -> Scratch {
 #[test]
 fn a_native_round_with_nowhere_to_link_is_an_error() {
     let scratch = repository("build-command-native-tmp", "native", NATIVE_MAIN);
+    // Built once first, so the C driver's answers are remembered: asking them
+    // needs a temporary directory too, and only the round's write is tested.
+    scratch.run(&["build", "//cmd/app"]).ok();
     scratch.write("not-a-directory", "a file\n");
     let tmp = scratch.path("not-a-directory");
     scratch

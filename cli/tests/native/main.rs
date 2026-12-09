@@ -236,11 +236,13 @@ mod conformance;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod reproducible;
 // The direct link: a dev build written whole by `buri`, with only the runtime
-// it reaches, runs as lld's link of it does.
+// it reaches, runs as the linker's link of it does.
 #[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "backend-stencil"
+    feature = "backend-stencil",
+    any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", not(feature = "valgrind"))
+    )
 ))]
 mod direct;
 // A program whose constants run past 8 MB runs, with either linker.

@@ -35,7 +35,7 @@
 //!
 //! The archives are read once per process, and each member is parsed the
 //! first time a link pulls it. Anything it can't do is an `Err`, and the link
-//! falls back to the linker (`splice::fell_back`).
+//! falls back to the linker (`build/fell_back.rs`).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -64,7 +64,6 @@ const SHT_NOTE: u32 = 7;
 const SHT_NOBITS: u32 = 8;
 const SHT_INIT_ARRAY: u32 = 14;
 const SHT_FINI_ARRAY: u32 = 15;
-const SHT_PREINIT_ARRAY: u32 = 16;
 const SHT_GROUP: u32 = 17;
 const SHT_SYMTAB_SHNDX: u32 = 18;
 const SHT_PROGBITS: u32 = 1;
@@ -83,12 +82,10 @@ const SHN_ABS: u32 = 0xfff1;
 const SHN_COMMON: u32 = 0xfff2;
 const SHN_XINDEX: u32 = 0xffff;
 
-const STB_LOCAL: u8 = 0;
 const STB_WEAK: u8 = 2;
 const STT_SECTION: u8 = 3;
 const STT_FILE: u8 = 4;
 const STT_TLS: u8 = 6;
-const GRP_COMDAT: u32 = 1;
 
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
@@ -113,7 +110,6 @@ const R_AARCH64_PREL64: u32 = 260;
 const R_AARCH64_PREL32: u32 = 261;
 const R_AARCH64_ADR_PREL_LO21: u32 = 274;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
-const R_AARCH64_ADR_PREL_PG_HI21_NC: u32 = 276;
 const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
 const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
 const R_AARCH64_TSTBR14: u32 = 279;
@@ -158,9 +154,6 @@ enum Out {
     /// The `R_*_RELATIVE` entries `rcrt1.o` applies.
     RelaDyn,
     RoData,
-    /// A read-only section named as a C identifier, kept whole under its own
-    /// name for `__start_` and `__stop_`.
-    NamedRo,
     /// An empty `.eh_frame`, its terminator alone, for the references to the
     /// unwind tables left out (`crtbeginS.o` registers them).
     EhFrame,
@@ -181,43 +174,35 @@ enum Out {
 
 impl Out {
     /// Where a section with this name, type and flags goes, or `None` for one
-    /// that's left out.
-    fn of(name: &[u8], kind: u32, flags: u64) -> Result<Option<Out>, String> {
+    /// that's left out. musl's start-up runs `.init` and `.init_array` alone,
+    /// so `.ctors` and `.preinit_array` are only data here, as they are to it.
+    fn of(name: &[u8], kind: u32, flags: u64) -> Option<Out> {
         let left_out = (flags & SHF_ALLOC == 0)
             | (flags & SHF_EXCLUDE != 0)
             | (kind == SHT_NOTE)
             | (name == b".eh_frame")
             | name.starts_with(b".gcc_except_table");
-        let refused = (kind == SHT_PREINIT_ARRAY)
-            | name.starts_with(b".ctors")
-            | name.starts_with(b".dtors")
-            | name.starts_with(b".preinit_array");
         if left_out {
-            return Ok(None);
+            return None;
         }
-        if refused {
-            return Err(format!(
-                "a section {} isn't written directly",
-                String::from_utf8_lossy(name)
-            ));
-        }
-        let ident =
-            !name.is_empty() && name.iter().all(|&c| c == b'_' || c.is_ascii_alphanumeric());
+        let ident = !name.is_empty()
+            & name
+                .iter()
+                .all(|&c| (c == b'_') | c.is_ascii_alphanumeric());
         let (write, exec) = (flags & SHF_WRITE != 0, flags & SHF_EXECINSTR != 0);
-        Ok(Some(match () {
+        Some(match () {
             () if flags & SHF_TLS != 0 && kind == SHT_NOBITS => Out::TBss,
             () if flags & SHF_TLS != 0 => Out::TData,
-            () if kind == SHT_INIT_ARRAY || name.starts_with(b".init_array") => Out::InitArray,
-            () if kind == SHT_FINI_ARRAY || name.starts_with(b".fini_array") => Out::FiniArray,
+            () if kind == SHT_INIT_ARRAY => Out::InitArray,
+            () if kind == SHT_FINI_ARRAY => Out::FiniArray,
             () if name == b".init" => Out::Init,
             () if name == b".fini" => Out::Fini,
             () if kind == SHT_NOBITS => Out::Bss,
             () if exec => Out::Text,
-            () if ident && write => Out::Named,
-            () if ident => Out::NamedRo,
+            () if ident & write => Out::Named,
             () if write => Out::Data,
             () => Out::RoData,
-        }))
+        })
     }
 
     /// The name of its section in the executable, for one not named by its
@@ -238,14 +223,14 @@ impl Out {
             Out::Got => b".got",
             Out::Data => b".data",
             Out::Bss => b".bss",
-            Out::NamedRo | Out::Named => b"",
+            Out::Named => b"",
         }
     }
 
     /// Its segment: 0 read-only, 1 executable, 2 writable.
     fn segment(self) -> usize {
         match self {
-            Out::RelaDyn | Out::RoData | Out::NamedRo | Out::EhFrame => 0,
+            Out::RelaDyn | Out::RoData | Out::EhFrame => 0,
             Out::Init | Out::Fini | Out::Text => 1,
             _ => 2,
         }
@@ -358,9 +343,7 @@ struct Obj<'a> {
 impl<'a> Obj<'a> {
     fn parse(bytes: &'a [u8], machine: u16) -> Result<Obj<'a>, String> {
         let ident = bytes.get(..6).ok_or_else(cut)?;
-        (ident == b"\x7fELF\x02\x01"
-            && u16_at(bytes, 16)? == ET_REL
-            && u16_at(bytes, 18)? == machine)
+        ((ident, u16_at(bytes, 16)?, u16_at(bytes, 18)?) == (b"\x7fELF\x02\x01", ET_REL, machine))
             .then_some(())
             .ok_or("an input isn't a relocatable object for the target")?;
         let shoff = usize_at(bytes, 40)?;
@@ -394,11 +377,7 @@ impl<'a> Obj<'a> {
                 SHT_GROUP => group_headers.push((offset, size as usize, info)),
                 _ => {}
             }
-            let out = if i == 0 {
-                None
-            } else {
-                Out::of(name, kind, flags)?
-            };
+            let out = Out::of(name, kind, flags);
             sections.push(Sec {
                 name,
                 flags,
@@ -415,9 +394,7 @@ impl<'a> Obj<'a> {
             });
         }
         for (target, offset, n) in relas {
-            if let Some(s) = sections.get_mut(target as usize) {
-                s.rela = (offset, n);
-            }
+            sections.get_mut(target as usize).ok_or_else(cut)?.rela = (offset, n);
         }
         let (symoff, symsize, strndx, first_global) = symtab.unwrap_or((0, 0, 0, 0));
         let strtab = usize_at(header(strndx as usize)?, 24)?;
@@ -441,13 +418,12 @@ impl<'a> Obj<'a> {
         let mut groups = Vec::new();
         for (offset, size, info) in group_headers {
             let words = span(bytes, offset, size)?;
-            if u32_at(words, 0)? & GRP_COMDAT != 0 {
-                let signature = symbols.get(info as usize).ok_or_else(cut)?.name;
-                let members = (1..size / 4)
-                    .map(|i| u32_at(words, 4 * i))
-                    .collect::<Result<Vec<_>, _>>()?;
-                groups.push((signature, members));
-            }
+            // Every group is a COMDAT group: no other kind is defined.
+            let signature = symbols.get(info as usize).ok_or_else(cut)?.name;
+            let members = (1..size / 4)
+                .map(|i| u32_at(words, 4 * i))
+                .collect::<Result<Vec<_>, _>>()?;
+            groups.push((signature, members));
         }
         let linked = sections
             .iter()
@@ -509,7 +485,7 @@ fn archive(bytes: &'static [u8], first: usize) -> Result<Archive, String> {
         .ok_or("a library isn't an archive")?;
     let mut members = Vec::new();
     let mut at_member: HashMap<usize, u32> = HashMap::default();
-    let mut table: Option<(&[u8], usize)> = None;
+    let mut table: Option<&[u8]> = None;
     let mut at = 8usize;
     while at < bytes.len() {
         let header = span(bytes, at, 60)?;
@@ -520,19 +496,18 @@ fn archive(bytes: &'static [u8], first: usize) -> Result<Archive, String> {
         let body = span(bytes, at + 60, size)?;
         let name = header.get(..16).ok_or_else(cut)?;
         if name.starts_with(b"/ ") {
-            table = Some((body, 4));
-        } else if name.starts_with(b"/SYM64/ ") {
-            table = Some((body, 8));
+            table = Some(body);
         } else if !name.starts_with(b"// ") {
             at_member.insert(at, (first + members.len()) as u32);
             members.push(body);
         }
         at += 60 + size + (size & 1);
     }
-    let (table, width) = table.ok_or("an archive has no symbol table")?;
+    // The table's words are 32-bit and big-endian: an archive under 4 GB.
+    let table = table.ok_or("an archive has no symbol table")?;
+    let width = 4;
     let word = |at: usize| -> Result<usize, String> {
-        let w = span(table, at, width)?;
-        Ok(w.iter().fold(0usize, |n, &b| n << 8 | usize::from(b)))
+        bytes_at::<4>(table, at).map(|w| u32::from_be_bytes(w) as usize)
     };
     let count = word(0)?;
     let mut names = width * (count + 1);
@@ -630,28 +605,30 @@ fn library(arch: Arch, source: Source<'_>) -> Result<&'static Library, String> {
             let mut read = CROSS
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((_, library)) = read.iter().find(|(d, _)| d == dir) {
-                return Ok(library);
+            match read.iter().find(|(d, _)| d == dir) {
+                Some(&(_, library)) => Ok(library),
+                None => {
+                    let file = |name: &str| -> Result<&'static [u8], String> {
+                        let path = dir.join(name);
+                        std::fs::read(&path)
+                            .map(|b| &*Box::leak(b.into_boxed_slice()))
+                            .map_err(|e| format!("cannot read {}: {e}", path.display()))
+                    };
+                    let lib = |name: &str| file(&format!("musl/lib/{name}"));
+                    let crt = [
+                        lib("rcrt1.o")?,
+                        lib("crti.o")?,
+                        lib("crtbeginS.o")?,
+                        lib("crtendS.o")?,
+                        lib("crtn.o")?,
+                    ];
+                    let archives = [file("libburi_rt.a")?, lib("libunwind.a")?, lib("libc.a")?];
+                    let library: &'static Library =
+                        Box::leak(Box::new(Library::read(machine, crt, archives)?));
+                    read.push((dir.to_path_buf(), library));
+                    Ok(library)
+                }
             }
-            let file = |name: &str| -> Result<&'static [u8], String> {
-                let path = dir.join(name);
-                std::fs::read(&path)
-                    .map(|b| &*Box::leak(b.into_boxed_slice()))
-                    .map_err(|e| format!("cannot read {}: {e}", path.display()))
-            };
-            let lib = |name: &str| file(&format!("musl/lib/{name}"));
-            let crt = [
-                lib("rcrt1.o")?,
-                lib("crti.o")?,
-                lib("crtbeginS.o")?,
-                lib("crtendS.o")?,
-                lib("crtn.o")?,
-            ];
-            let archives = [file("libburi_rt.a")?, lib("libunwind.a")?, lib("libc.a")?];
-            let library: &'static Library =
-                Box::leak(Box::new(Library::read(machine, crt, archives)?));
-            read.push((dir.to_path_buf(), library));
-            Ok(library)
         }
     }
 }
@@ -769,24 +746,20 @@ impl<'a> Link<'a> {
             }
         }
         for (i, sec) in obj.sections.iter().enumerate() {
-            let ident = matches!(sec.out, Some(Out::Named | Out::NamedRo));
+            let ident = sec.out == Some(Out::Named);
             if ident {
                 self.named.entry(sec.name).or_default().push((id, i as u32));
             }
         }
         for (i, sym) in obj.symbols.iter().enumerate().skip(obj.first_global) {
-            let weak = sym.bind() == STB_WEAK;
-            let rank = match sym.shndx {
-                SHN_COMMON => COMMON,
-                n if n == SHN_UNDEF || self.discarded.contains(&(id, n)) => {
-                    if weak {
-                        UNDEF_WEAK
-                    } else {
-                        UNDEF
-                    }
-                }
-                _ if weak => WEAK,
-                _ => STRONG,
+            let weak = u8::from(sym.bind() == STB_WEAK);
+            // A definition in a group another object's copy replaced is a
+            // reference to that copy.
+            let undefined = (sym.shndx == SHN_UNDEF) | self.discarded.contains(&(id, sym.shndx));
+            let rank = match (sym.shndx, undefined) {
+                (SHN_COMMON, _) => COMMON,
+                (_, true) => UNDEF - weak,
+                (_, false) => STRONG - weak,
             };
             let new = Def {
                 file: id,
@@ -795,14 +768,11 @@ impl<'a> Link<'a> {
             };
             let old = self.globals.get(sym.name).copied();
             let old_rank = old.map_or(UNDEF_WEAK, |d| d.rank);
-            if (rank, old_rank) == (STRONG, STRONG) {
-                return Err(format!(
-                    "{} is defined twice",
-                    String::from_utf8_lossy(sym.name)
-                ));
-            }
-            let larger = rank == COMMON && old_rank == COMMON && sym.size > self.size_of(old)?;
-            if old.is_none() || rank > old_rank || larger {
+            ((rank, old_rank) != (STRONG, STRONG))
+                .then_some(())
+                .ok_or_else(|| format!("{} is defined twice", String::from_utf8_lossy(sym.name)))?;
+            let larger = ((rank, old_rank) == (COMMON, COMMON)) & (sym.size > self.size_of(old)?);
+            if old.is_none() | (rank > old_rank) | larger {
                 self.globals.insert(sym.name, new);
                 if rank == UNDEF {
                     self.pending.push(sym.name);
@@ -812,10 +782,12 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
+    /// The size of the symbol `def` names, or 0 for none.
     fn size_of(&self, def: Option<Def>) -> Result<u64, String> {
-        let def = def.ok_or_else(cut)?;
-        let obj = self.file(def.file)?;
-        Ok(obj.symbols.get(def.sym as usize).ok_or_else(cut)?.size)
+        def.map_or(Ok(0), |d| {
+            let obj = self.file(d.file)?;
+            Ok(obj.symbols.get(d.sym as usize).ok_or_else(cut)?.size)
+        })
     }
 
     /// Pulls the archive members that define what's undefined.
@@ -858,11 +830,10 @@ impl<'a> Link<'a> {
         let obj = self.file(file)?;
         let s = obj.symbols.get(i as usize).ok_or_else(cut)?;
         let in_section = |file: u32, s: &Sym<'_>| match s.shndx {
-            SHN_UNDEF => To::Abs(0),
             SHN_ABS => To::Abs(s.value),
             n => To::Sec(file, n, s.value),
         };
-        if (i as usize) < obj.first_global || s.bind() == STB_LOCAL {
+        if (i as usize) < obj.first_global {
             return Ok(in_section(file, s));
         }
         let def = *self.globals.get(s.name).ok_or_else(cut)?;
@@ -881,7 +852,7 @@ impl<'a> Link<'a> {
                 in_section(def.file, d)
             }
             COMMON => To::Common(*self.common_of.get(s.name).ok_or_else(cut)?),
-            _ if start_stop || linker_defined(s.name) => To::Linker(s.name),
+            _ if start_stop | linker_defined(s.name) => To::Linker(s.name),
             UNDEF_WEAK => To::Weak,
             _ => return Err(format!("{} is undefined", String::from_utf8_lossy(s.name))),
         })
@@ -894,13 +865,13 @@ impl<'a> Link<'a> {
             .sections
             .get(sec as usize)
             .is_some_and(|s| s.out.is_some())
-            && !self.discarded.contains(&(file, sec));
+            & !self.discarded.contains(&(file, sec));
         let live = self
             .live
             .get_mut(file as usize)
             .and_then(|l| l.get_mut(sec as usize))
             .ok_or_else(cut)?;
-        if wanted && !*live {
+        if wanted & !*live {
             *live = true;
             self.work.push((file, sec));
             for &(child, _) in obj.linked.iter().filter(|(_, to)| *to == sec) {
@@ -922,16 +893,14 @@ impl<'a> Link<'a> {
             .get(b"_start".as_slice())
             .ok_or("nothing defines _start")?;
         let entry = self.resolve_symbol(start.file, start.sym)?;
-        if let To::Sec(f, s, _) = entry {
-            self.mark(f, s)?;
-        }
+        self.reach(entry)?;
         for f in 0..self.files.len() as u32 {
             let obj = self.file(f)?;
             for (i, s) in obj.sections.iter().enumerate() {
                 let root = matches!(
                     s.out,
                     Some(Out::InitArray | Out::FiniArray | Out::Init | Out::Fini)
-                ) || s.flags & SHF_GNU_RETAIN != 0;
+                ) | (s.flags & SHF_GNU_RETAIN != 0);
                 if root {
                     self.mark(f, i as u32)?;
                 }
@@ -941,23 +910,28 @@ impl<'a> Link<'a> {
             let obj = self.file(f)?;
             let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
             for r in obj.relas(sec) {
-                match self.to(f, r?.sym)? {
-                    To::Sec(f2, s2, _) => self.mark(f2, s2)?,
-                    To::Linker(name) => {
-                        let section = name
-                            .strip_prefix(b"__start_")
-                            .or_else(|| name.strip_prefix(b"__stop_"))
-                            .unwrap_or_default();
-                        let all = self.named.get(section).cloned().unwrap_or_default();
-                        for (f2, s2) in all {
-                            self.mark(f2, s2)?;
-                        }
-                    }
-                    _ => {}
-                }
+                let to = self.to(f, r?.sym)?;
+                self.reach(to)?;
             }
         }
         Ok(())
+    }
+
+    /// Keeps what `to` is in: its section, or every section `__start_X` or
+    /// `__stop_X` names.
+    fn reach(&mut self, to: To<'a>) -> Result<(), String> {
+        match to {
+            To::Sec(f, s, _) => self.mark(f, s),
+            To::Linker(name) => {
+                let section = name
+                    .strip_prefix(b"__start_")
+                    .or_else(|| name.strip_prefix(b"__stop_"))
+                    .unwrap_or_default();
+                let all = self.named.get(section).cloned().unwrap_or_default();
+                all.into_iter().try_for_each(|(f, s)| self.mark(f, s))
+            }
+            To::Abs(_) | To::Common(_) | To::Weak => Ok(()),
+        }
     }
 }
 
@@ -1057,7 +1031,7 @@ impl<'a> Link<'a> {
                     .copied()
                     .unwrap_or(false);
                 if let Some(out) = sec.out.filter(|_| live) {
-                    let name = if matches!(out, Out::Named | Out::NamedRo) {
+                    let name = if out == Out::Named {
                         sec.name
                     } else {
                         out.name()
@@ -1069,13 +1043,11 @@ impl<'a> Link<'a> {
                 }
             }
         }
-        if !self.commons.is_empty() {
-            let p = at(Out::Bss, Out::Bss.name(), &mut placed);
-            let p = placed.get_mut(p).ok_or_else(cut)?;
-            for (i, &(_, _, align)) in self.commons.iter().enumerate() {
-                p.pieces.push((u32::MAX, i as u32));
-                p.align = p.align.max(align);
-            }
+        let p = at(Out::Bss, Out::Bss.name(), &mut placed);
+        let p = placed.get_mut(p).ok_or_else(cut)?;
+        for (i, &(_, _, align)) in self.commons.iter().enumerate() {
+            p.pieces.push((u32::MAX, i as u32));
+            p.align = p.align.max(align);
         }
         placed.sort_by_key(|p| p.out);
         for p in &mut placed {
@@ -1104,14 +1076,17 @@ impl<'a> Link<'a> {
                             self.got_order.push(to);
                             relative += usize::from(moves(to));
                         }
-                    } else if absolute(self.machine, r.kind) && moves(self.to(f, r.sym)?) {
-                        if sec.flags & SHF_WRITE == 0 {
-                            return Err(format!(
-                                "an absolute address in the read-only section {}",
-                                String::from_utf8_lossy(sec.name)
-                            ));
-                        }
-                        relative += 1;
+                    } else {
+                        let moving = absolute(self.machine, r.kind) & moves(self.to(f, r.sym)?);
+                        ((sec.flags & SHF_WRITE != 0) | !moving)
+                            .then_some(())
+                            .ok_or_else(|| {
+                                format!(
+                                    "an absolute address in the read-only section {}",
+                                    String::from_utf8_lossy(sec.name)
+                                )
+                            })?;
+                        relative += usize::from(moving);
                     }
                 }
             }
@@ -1316,7 +1291,7 @@ impl<'a> Link<'a> {
                 let p = self
                     .placed
                     .iter()
-                    .find(|p| p.name == section && matches!(p.out, Out::Named | Out::NamedRo));
+                    .find(|p| (p.name == section) & (p.out == Out::Named));
                 p.map_or(0, |p| p.addr + if end { p.size } else { 0 })
             }
         })
@@ -1333,7 +1308,11 @@ impl<'a> Link<'a> {
         };
         Ok(match to {
             To::Sec(f, s, v) => {
-                let name = self.file(f)?.sections.get(s as usize).map_or(&b""[..], |s| s.name);
+                let name = self
+                    .file(f)?
+                    .sections
+                    .get(s as usize)
+                    .map_or(&b""[..], |s| s.name);
                 let at = self.addr.get(f as usize).and_then(|a| a.get(s as usize));
                 match self.placed.iter().find(|p| p.out == Out::EhFrame) {
                     Some(empty) if name == b".eh_frame" => empty.addr,
@@ -1389,7 +1368,7 @@ impl<'a> Link<'a> {
                         EM_AARCH64 => self.aarch64(buf, at, r.kind, to, s_a, place, got)?,
                         _ => self.x86_64(buf, at, r.kind, s_a, r.addend, place, got)?,
                     };
-                    if absolute(self.machine, r.kind) && moves(to) {
+                    if absolute(self.machine, r.kind) & moves(to) {
                         relative.push((place, s_a));
                     }
                     if skip {
@@ -1436,6 +1415,15 @@ impl<'a> Link<'a> {
                 s_a.wrapping_sub(place) as i64
             }
         };
+        // Code reaches an undefined weak symbol through the GOT, or by a
+        // branch; anything else is left to the linker.
+        let pc = || -> Result<i64, String> {
+            (!weak)
+                .then(|| s_a.wrapping_sub(place) as i64)
+                .ok_or_else(|| {
+                    format!("a relocation of type {kind} reaches an undefined weak symbol")
+                })
+        };
         let adr = |buf: &mut [u8], v: i64| -> Result<(), String> {
             let imm = v as u32;
             patch(
@@ -1465,32 +1453,17 @@ impl<'a> Link<'a> {
                     .ok_or_else(|| far(kind))?;
                 put32(buf, at, s_a as u32)?;
             }
-            R_AARCH64_PREL64 => put64(buf, at, if weak { 0 } else { s_a.wrapping_sub(place) })?,
-            R_AARCH64_PREL32 => put_i32(
-                buf,
-                at,
-                if weak {
-                    0
-                } else {
-                    s_a.wrapping_sub(place) as i64
-                },
-                kind,
-            )?,
+            R_AARCH64_PREL64 => put64(buf, at, pc()? as u64)?,
+            R_AARCH64_PREL32 => put_i32(buf, at, pc()?, kind)?,
             R_AARCH64_ADR_PREL_LO21 => {
-                let v = if weak {
-                    0
-                } else {
-                    s_a.wrapping_sub(place) as i64
-                };
+                let v = pc()?;
                 fits(v, 21).then_some(()).ok_or_else(|| far(kind))?;
                 adr(buf, v)?;
             }
-            R_AARCH64_ADR_PREL_PG_HI21 | R_AARCH64_ADR_PREL_PG_HI21_NC => {
-                let target = if weak { place } else { s_a };
-                let v = page(target).wrapping_sub(page(place)) as i64 >> 12;
-                (kind == R_AARCH64_ADR_PREL_PG_HI21_NC || fits(v, 21))
-                    .then_some(())
-                    .ok_or_else(|| far(kind))?;
+            R_AARCH64_ADR_PREL_PG_HI21 => {
+                pc()?;
+                let v = page(s_a).wrapping_sub(page(place)) as i64 >> 12;
+                fits(v, 21).then_some(()).ok_or_else(|| far(kind))?;
                 adr(buf, v)?;
             }
             R_AARCH64_ADD_ABS_LO12_NC | R_AARCH64_LDST8_ABS_LO12_NC => lo12(buf, s_a, 0)?,
@@ -1592,8 +1565,8 @@ impl<'a> Link<'a> {
             // them: a `__tls_get_addr` call becomes a read of `%fs:0`.
             R_X86_64_TLSGD => {
                 let lea = at.checked_sub(4).ok_or_else(cut)?;
-                (span(buf, lea, 4)? == [0x66, 0x48, 0x8d, 0x3d]
-                    && span(buf, at + 4, 4)? == [0x66, 0x66, 0x48, 0xe8])
+                ((span(buf, lea, 4)? == [0x66, 0x48, 0x8d, 0x3d])
+                    & (span(buf, at + 4, 4)? == [0x66, 0x66, 0x48, 0xe8]))
                 .then_some(())
                 .ok_or("a general-dynamic thread-local access isn't the usual sequence")?;
                 put(
@@ -1606,7 +1579,7 @@ impl<'a> Link<'a> {
             }
             R_X86_64_TLSLD => {
                 let lea = at.checked_sub(3).ok_or_else(cut)?;
-                (span(buf, lea, 3)? == [0x48, 0x8d, 0x3d] && span(buf, at + 4, 1)? == [0xe8])
+                ((span(buf, lea, 3)? == [0x48, 0x8d, 0x3d]) & (span(buf, at + 4, 1)? == [0xe8]))
                     .then_some(())
                     .ok_or("a local-dynamic thread-local access isn't the usual sequence")?;
                 put(
@@ -1621,10 +1594,11 @@ impl<'a> Link<'a> {
             R_X86_64_GOTTPOFF => {
                 let op = at.checked_sub(3).ok_or_else(cut)?;
                 let [rex, mov, modrm] = bytes_at::<3>(buf, op)?;
-                (matches!(rex, 0x48 | 0x4c) && mov == 0x8b)
+                (matches!(rex, 0x48 | 0x4c) & (mov == 0x8b))
                     .then_some(())
                     .ok_or("an initial-exec thread-local access isn't a mov")?;
-                let rex = if rex == 0x4c { 0x49 } else { 0x48 };
+                // REX.R, which named the register, becomes REX.B.
+                let rex = 0x48 | ((rex & 4) >> 2);
                 put(buf, op, &[rex, 0xc7, 0xc0 | ((modrm >> 3) & 7)])?;
                 put_i32(buf, at, self.tp_offset(s_a.wrapping_add(4)), kind)?;
             }
@@ -1880,11 +1854,8 @@ pub fn link(
     link.place_commons()?;
     link.collect()?;
     link.group(units.len())?;
-    let has_tls = link
-        .placed
-        .iter()
-        .any(|p| matches!(p.out, Out::TData | Out::TBss));
-    let phnum: u16 = if has_tls { 7 } else { 6 };
+    // A program with no thread-locals gets an empty `PT_TLS`.
+    let phnum: u16 = 7;
     let headers = 64 + 56 * u64::from(phnum);
     let layout = link.lay_out(page, headers)?;
     let (symbols, first_global) = link.symbols(&layout)?;
@@ -1982,9 +1953,7 @@ pub fn link(
                 page,
             ),
         ];
-        if has_tls {
-            phdrs.push((PT_TLS, PF_R, tls_off, tls_start, tdata, tls_size, tls_align));
-        }
+        phdrs.push((PT_TLS, PF_R, tls_off, tls_start, tdata, tls_size, tls_align));
         phdrs.push((
             PT_DYNAMIC,
             PF_R | PF_W,

@@ -164,9 +164,12 @@ fn rows(units: &[Emitted], cached: &[bool]) -> Vec<Row> {
         .collect()
 }
 
+/// A release link's options. A dev build may be written without a linker
+/// (`build/direct.rs`), and what this file tests is the linker's link: the
+/// staged objects, the archive and the manifest.
 fn options(target: Target) -> LinkOptions {
     LinkOptions {
-        profile: Profile::Debug,
+        profile: Profile::Release,
         target,
     }
 }
