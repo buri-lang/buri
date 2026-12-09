@@ -101,7 +101,6 @@ const S_16BYTE_LITERALS: u32 = 0xe;
 const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
 const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
 const UNSIGNED: u32 = 0;
-const SUBTRACTOR: u32 = 1;
 const BRANCH26: u32 = 2;
 const PAGE21: u32 = 3;
 const PAGEOFF12: u32 = 4;
@@ -160,8 +159,10 @@ impl Out {
                 b"__TEXT",
                 0 | S_CSTRING_LITERALS | S_4BYTE_LITERALS | S_8BYTE_LITERALS | S_16BYTE_LITERALS,
             ) => Out::ReadOnly,
-            (b"__DATA" | b"__DATA_CONST", 0) if section == b"__const" => Out::Const,
-            (b"__DATA", 0) => Out::Data,
+            (b"__DATA", 0) => [Out::Data, Out::Const]
+                .get(usize::from(section == b"__const"))
+                .copied()
+                .unwrap_or(Out::Refused),
             _ => Out::Refused,
         })
     }
@@ -196,8 +197,6 @@ struct Member {
     symoff: usize,
     nsyms: usize,
     stroff: usize,
-    /// The atoms that stay whenever the member is linked.
-    keep: Vec<u32>,
 }
 
 /// A piece of a section that's kept or left out whole.
@@ -407,7 +406,6 @@ impl Runtime {
             symoff: 0,
             nsyms: 0,
             stroff: 0,
-            keep: Vec::new(),
         };
         // Each section's flags, relocations and where it goes.
         let mut raw: Vec<(u32, usize, usize, Option<Out>)> = Vec::new();
@@ -443,30 +441,33 @@ impl Runtime {
         }
         // Where each section splits: at every symbol, where the object says
         // its sections may be cut there.
-        let mut splits: Vec<Vec<(u64, bool)>> = vec![Vec::new(); member.sections.len()];
+        let mut splits: Vec<Vec<u64>> = vec![Vec::new(); member.sections.len()];
         for i in 0..member.nsyms {
             let sym = self.symbol(&member, i)?;
             if sym.n_type & (N_STAB | N_TYPE) == N_SECT {
                 splits
                     .get_mut(usize::from(sym.n_sect).wrapping_sub(1))
                     .ok_or("a runtime symbol is in no section")?
-                    .push((sym.n_value, sym.n_desc & N_NO_DEAD_STRIP != 0));
+                    .push(sym.n_value);
+                (sym.n_desc & N_NO_DEAD_STRIP == 0)
+                    .then_some(())
+                    .ok_or("a runtime symbol is never to be stripped")?;
             }
         }
         for ((section, (flags, reloff, nreloc, out)), mut cuts) in
             member.sections.iter_mut().zip(raw).zip(splits)
         {
             let Some(out) = out else { continue };
-            cuts.retain(|c| (section.addr..section.addr + section.size).contains(&c.0));
+            (flags & S_ATTR_NO_DEAD_STRIP == 0)
+                .then_some(())
+                .ok_or("a runtime section is never to be stripped")?;
+            cuts.retain(|c| (section.addr..section.addr + section.size).contains(c));
             if !subsections {
-                cuts.retain(|c| c.1);
+                cuts.clear();
             }
-            cuts.push((section.addr, flags & S_ATTR_NO_DEAD_STRIP != 0));
+            cuts.push(section.addr);
             cuts.sort_unstable();
-            cuts.dedup_by(|b, a| {
-                a.1 |= b.1 & (a.0 == b.0);
-                a.0 == b.0
-            });
+            cuts.dedup();
             // The relocations, in address order, a pair's two kept in order.
             let mut relocs = Vec::with_capacity(nreloc);
             for r in 0..nreloc {
@@ -483,16 +484,15 @@ impl Runtime {
             relocs.sort_by_key(|r| r.address);
             let first = self.atoms.len() as u32;
             let mut r = 0usize;
-            for (k, &(start, keep)) in cuts.iter().enumerate() {
-                let end = cuts.get(k + 1).map_or(section.addr + section.size, |c| c.0);
+            for (k, &start) in cuts.iter().enumerate() {
+                let end = cuts
+                    .get(k + 1)
+                    .copied()
+                    .unwrap_or(section.addr + section.size);
                 let from = r;
                 let limit = end - section.addr;
                 while relocs.get(r).is_some_and(|x| u64::from(x.address) < limit) {
                     r += 1;
-                }
-                let atom = self.atoms.len() as u32;
-                if keep {
-                    member.keep.push(atom);
                 }
                 self.atoms.push(Atom {
                     member: index,
@@ -656,13 +656,9 @@ impl<'r> Link<'r> {
             _ => i64::from(u32_at(member.bytes, place)?.cast_signed()),
         };
         let held = held * i64::from(r.kind() == UNSIGNED);
-        if !r.external() {
-            // Section-relative: the place holds the address itself.
-            let (a, off) = self
-                .rt
-                .atom_at(member, r.symbol() as u8, held.cast_unsigned())?;
-            return Ok((To::Atom(a, off.cast_signed()), 0));
-        }
+        r.external()
+            .then_some(())
+            .ok_or("a runtime relocation is relative to a section")?;
         let sym = self.rt.symbol(member, r.symbol())?;
         // A definition in the same member, unless a strong one elsewhere
         // may take a weak one's place.
@@ -718,14 +714,10 @@ impl<'r> Link<'r> {
                     String::from_utf8_lossy(name.unwrap_or_default())
                 )
             })?;
-            let loaded = self
+            *self
                 .loaded
                 .get_mut(atom.member as usize)
-                .ok_or("a lost member")?;
-            if !*loaded {
-                *loaded = true;
-                self.queue.extend_from_slice(&member.keep);
-            }
+                .ok_or("a lost member")? = true;
             for &r in self.relocs(atom) {
                 if r.kind() == ADDEND {
                     continue;
@@ -766,9 +758,7 @@ impl<'r> Link<'r> {
             let unit = 1u64 << section.align;
             let want = (atom.at - section.addr) % unit;
             *cursor += (want + unit - *cursor % unit) % unit;
-            if let Some(p) = self.placed.get_mut(a) {
-                *p = *cursor;
-            }
+            *self.placed.get_mut(a).ok_or("a lost atom")? = *cursor;
             *cursor += atom.size;
         }
         self.parts.push((out, start, *cursor, align));
@@ -875,7 +865,6 @@ impl<'r> Link<'r> {
             let atom = self.atom(a)?;
             let base = self.address(a)?;
             let mut addend = 0i64;
-            let mut minus: Option<u64> = None;
             for &r in self.relocs(atom) {
                 let place = base + u64::from(r.address) - (atom.at - self.section_addr(atom)?);
                 if r.kind() == ADDEND {
@@ -885,7 +874,7 @@ impl<'r> Link<'r> {
                 }
                 let (to, held) = self.resolve(atom, r)?;
                 let a = std::mem::take(&mut addend) + held;
-                self.relocate(&mut bytes, &mut words, place, r, to, a, &mut minus)?;
+                self.relocate(&mut bytes, &mut words, place, r, to, a)?;
             }
         }
         words.sort_unstable_by_key(|w| w.0);
@@ -901,11 +890,6 @@ impl<'r> Link<'r> {
     }
 
     /// Patches one relocation at `place`, or notes its fixup in `words`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one relocation's place, kind, target and addend, and the \
-                  state a pair carries from its first half to its second"
-    )]
     fn relocate(
         &self,
         bytes: &mut [u8],
@@ -914,29 +898,10 @@ impl<'r> Link<'r> {
         r: Reloc,
         to: To,
         addend: i64,
-        minus: &mut Option<u64>,
     ) -> Result<(), String> {
         let at = place as usize;
         let insn = || u32_at(bytes, at);
         match (r.kind(), to) {
-            (SUBTRACTOR, _) => {
-                *minus = Some(self.target(to)?);
-            }
-            (UNSIGNED, _) if minus.is_some() => {
-                r.external()
-                    .then_some(())
-                    .ok_or("a difference from a section's start")?;
-                let value = self
-                    .target(to)?
-                    .wrapping_add_signed(addend)
-                    .wrapping_sub(minus.take().unwrap_or(0));
-                let width = 1usize << r.length();
-                surgical::put(
-                    bytes,
-                    at,
-                    value.to_le_bytes().get(..width).unwrap_or_default(),
-                )?;
-            }
             (UNSIGNED, To::Import(i)) => {
                 (r.length() == 3)
                     .then_some(())
@@ -1253,12 +1218,11 @@ impl<'r> Link<'r> {
                 (linkedit.len() - stroff) as u32,
             ]),
         );
-        let mut dysymtab = vec![0u32; 18];
-        for (i, v) in [(1, nsyms), (2, nsyms), (4, nsyms)] {
-            if let Some(slot) = dysymtab.get_mut(i) {
-                *slot = v;
-            }
-        }
+        // Every symbol is local, so the external and undefined ranges start
+        // where the locals end, and are empty.
+        let dysymtab = [
+            0, nsyms, nsyms, 0, nsyms, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
         command(&mut head, LC_DYSYMTAB, &words32(&dysymtab));
         let mut dylinker = words32(&[12]);
         dylinker.extend_from_slice(b"/usr/lib/dyld\0\0\0\0\0\0\0");
