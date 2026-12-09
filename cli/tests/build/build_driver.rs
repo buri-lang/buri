@@ -2010,24 +2010,69 @@ fn three_programs() -> Scratch {
     scratch
 }
 
-/// The directory of `ld64.lld` on `PATH`, failing the test without one.
-fn ld64_lld() -> std::path::PathBuf {
+/// The name lld links this platform's executables under.
+const LLD: &str = if cfg!(target_os = "macos") {
+    "ld64.lld"
+} else {
+    "ld.lld"
+};
+
+/// [`LLD`] on `PATH`, failing the test without one.
+fn lld_on_path() -> std::path::PathBuf {
     let out = std::process::Command::new("sh")
-        .args(["-c", "command -v ld64.lld"])
+        .args(["-c", &format!("command -v {LLD}")])
         .capped_output()
         .unwrap();
     if !out.status.success() {
-        ci::missing("build::build_driver", "`ld64.lld` is not on PATH");
+        ci::missing("build::build_driver", &format!("`{LLD}` is not on PATH"));
     }
     std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
 }
 
-/// Builds the three programs on one thread with `dir` first on `PATH`, checks
-/// each prints its name, and returns the `link processes` count and the bytes
-/// of each program.
-fn build_three(scratch: &Scratch, dir: &std::path::Path) -> (String, Vec<Vec<u8>>) {
+/// The resident linker beside `linker`, failing the test without one.
+fn resident_beside(linker: &std::path::Path) -> std::path::PathBuf {
+    let resident = linker.with_file_name(format!("{LLD}-resident"));
+    if !resident.is_file() {
+        ci::missing(
+            "build::build_driver",
+            &format!("no `{LLD}-resident` beside {}", linker.display()),
+        );
+    }
+    resident
+}
+
+/// A directory holding only `linker`, as [`LLD`].
+fn alone(scratch: &Scratch, linker: &std::path::Path) -> std::path::PathBuf {
+    let dir = scratch.path("alone");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(linker, dir.join(LLD)).unwrap();
+    dir
+}
+
+/// `buri` as a release archive lays it out, under `<name>/`: `bin/buri`, and
+/// the empty `libexec/buri/` its linker goes in. The executable and that
+/// directory.
+fn released(scratch: &Scratch, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let exe = scratch.path(&format!("{name}/bin/buri"));
+    let libexec = scratch.path(&format!("{name}/libexec/buri"));
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&libexec).unwrap();
+    // The same file, so its profiles under the coverage gate are the pool's own.
+    std::fs::hard_link(buri(), &exe).unwrap();
+    (exe, libexec)
+}
+
+/// Builds the three programs with `exe` on one thread, with `dir` first on
+/// `PATH` and lld asked for, checks each prints its name, and returns the
+/// `link processes` count, the bytes of each program and what the build said.
+fn build_three(
+    scratch: &Scratch,
+    exe: &std::path::Path,
+    dir: &std::path::Path,
+) -> (String, Vec<Vec<u8>>, String) {
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
-    let run = scratch.run_with_env(
+    let run = scratch.run_as(
+        exe,
         &["build", "--force", "//cmd/a", "//cmd/b", "//cmd/c"],
         &[
             ("PATH", &path),
@@ -2056,59 +2101,124 @@ fn build_three(scratch: &Scratch, dir: &std::path::Path) -> (String, Vec<Vec<u8>
             std::fs::read(&app).unwrap()
         })
         .collect();
-    (count("link processes"), bytes)
+    (count("link processes"), bytes, run.stderr.clone())
 }
 
-/// **A build of several programs starts lld once.** With `ld64.lld-resident`
-/// beside `ld64.lld`, every link goes through one resident linker rather than a
-/// linker started per link, and writes the bytes `ld64.lld` alone writes.
-#[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
+/// **A build of several programs starts lld once.** With its resident form
+/// beside lld, every link goes through one resident linker rather than a
+/// linker started per link, and writes the bytes lld alone writes.
 #[test]
 fn a_build_of_several_programs_starts_lld_once() {
-    let linker = ld64_lld();
-    let resident = linker.with_file_name("ld64.lld-resident");
-    if !resident.is_file() {
-        ci::missing(
-            "build::build_driver",
-            &format!("no `ld64.lld-resident` beside {}", linker.display()),
-        );
-    }
+    let linker = lld_on_path();
+    let resident = resident_beside(&linker);
     let scratch = three_programs();
+    let alone = alone(&scratch, &linker);
     let both = scratch.path("both");
-    let alone = scratch.path("alone");
-    for dir in [&both, &alone] {
-        std::fs::create_dir_all(dir).unwrap();
-        std::os::unix::fs::symlink(&linker, dir.join("ld64.lld")).unwrap();
-    }
-    std::os::unix::fs::symlink(&resident, both.join("ld64.lld-resident")).unwrap();
+    std::fs::create_dir_all(&both).unwrap();
+    std::os::unix::fs::symlink(&linker, both.join(LLD)).unwrap();
+    std::os::unix::fs::symlink(&resident, both.join(format!("{LLD}-resident"))).unwrap();
 
-    let (resident_processes, through_resident) = build_three(&scratch, &both);
-    let (alone_processes, by_itself) = build_three(&scratch, &alone);
+    let buri = std::path::Path::new(buri());
+    let (resident_processes, through_resident, _) = build_three(&scratch, buri, &both);
+    let (alone_processes, by_itself, _) = build_three(&scratch, buri, &alone);
     assert_eq!(resident_processes, "1");
     assert_eq!(alone_processes, "3");
     assert!(
         through_resident == by_itself,
-        "the resident linker wrote other bytes than ld64.lld"
+        "the resident linker wrote other bytes than {LLD}"
     );
 }
 
 /// A resident linker that can't start, or exits without answering, leaves each
-/// link to `ld64.lld` itself, and every program still links and runs.
-#[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
+/// link to lld itself, and every program still links and runs.
 #[test]
 fn a_resident_linker_that_fails_leaves_the_link_to_lld() {
-    let linker = ld64_lld();
+    let linker = lld_on_path();
     let scratch = three_programs();
     let quits = scratch.path("quits");
     let unrunnable = scratch.path("unrunnable");
     for dir in [&quits, &unrunnable] {
         std::fs::create_dir_all(dir).unwrap();
-        std::os::unix::fs::symlink(&linker, dir.join("ld64.lld")).unwrap();
+        std::os::unix::fs::symlink(&linker, dir.join(LLD)).unwrap();
     }
-    scratch.write_executable("quits/ld64.lld-resident", "#!/bin/sh\nexit 0\n");
-    scratch.write("unrunnable/ld64.lld-resident", "not a program\n");
+    scratch.write_executable(&format!("quits/{LLD}-resident"), "#!/bin/sh\nexit 0\n");
+    scratch.write(&format!("unrunnable/{LLD}-resident"), "not a program\n");
 
-    // Each link starts a resident linker that doesn't answer, then `ld64.lld`.
-    assert_eq!(build_three(&scratch, &quits).0, "6");
-    assert_eq!(build_three(&scratch, &unrunnable).0, "3");
+    // Each link starts a resident linker that doesn't answer, then lld.
+    let buri = std::path::Path::new(buri());
+    assert_eq!(build_three(&scratch, buri, &quits).0, "6");
+    assert_eq!(build_three(&scratch, buri, &unrunnable).0, "3");
+}
+
+/// **A `buri` from a release archive links through the lld it ships**, started
+/// once for the build, ahead of the lld on `PATH`, and writes the bytes lld
+/// alone writes.
+#[test]
+fn a_released_buri_links_through_the_resident_lld_it_ships() {
+    let linker = lld_on_path();
+    let resident = resident_beside(&linker);
+    let scratch = three_programs();
+    // First on `PATH`, lld with no resident form beside it: a build that
+    // passed the shipped one over would start a linker for each link.
+    let alone = alone(&scratch, &linker);
+    let (exe, libexec) = released(&scratch, "release");
+    std::os::unix::fs::symlink(&linker, libexec.join(LLD)).unwrap();
+    std::os::unix::fs::symlink(&resident, libexec.join(format!("{LLD}-resident"))).unwrap();
+
+    let (shipped_processes, shipped, said) = build_three(&scratch, &exe, &alone);
+    let (alone_processes, by_itself, _) =
+        build_three(&scratch, std::path::Path::new(buri()), &alone);
+    assert_eq!(shipped_processes, "1");
+    assert_eq!(alone_processes, "3");
+    assert!(
+        shipped == by_itself,
+        "the shipped lld wrote other bytes than {LLD}"
+    );
+    assert!(!said.contains("warning"), "{said}");
+}
+
+/// A shipped lld that doesn't start here is passed over, with a warning, for
+/// the lld on `PATH`, and every program still links and runs.
+#[test]
+fn a_shipped_lld_that_does_not_start_leaves_the_links_to_the_next_linker() {
+    let linker = lld_on_path();
+    let scratch = three_programs();
+    let alone = alone(&scratch, &linker);
+    let (exe, libexec) = released(&scratch, "release");
+    scratch.write_executable(
+        &format!("release/libexec/buri/{LLD}"),
+        "#!/bin/sh\nexit 1\n",
+    );
+
+    let (processes, _, said) = build_three(&scratch, &exe, &alone);
+    assert_eq!(processes, "3");
+    let warning =
+        "warning: the linker shipped with buri doesn't start here, so links use another one";
+    assert_eq!(said.matches(warning).count(), 1, "{said}");
+    assert!(
+        said.contains(&libexec.join(LLD).display().to_string()),
+        "{said}"
+    );
+}
+
+/// A shipped lld whose resident form is missing, or exits without answering,
+/// links each program by itself.
+#[test]
+fn a_shipped_lld_without_a_working_resident_links_each_program_itself() {
+    let linker = lld_on_path();
+    let scratch = three_programs();
+    let alone = alone(&scratch, &linker);
+    let (missing, missing_libexec) = released(&scratch, "missing");
+    let (quits, quits_libexec) = released(&scratch, "quits");
+    for libexec in [&missing_libexec, &quits_libexec] {
+        std::os::unix::fs::symlink(&linker, libexec.join(LLD)).unwrap();
+    }
+    scratch.write_executable(
+        &format!("quits/libexec/buri/{LLD}-resident"),
+        "#!/bin/sh\nexit 0\n",
+    );
+
+    assert_eq!(build_three(&scratch, &missing, &alone).0, "3");
+    // Each link starts a resident linker that doesn't answer, then lld.
+    assert_eq!(build_three(&scratch, &quits, &alone).0, "6");
 }

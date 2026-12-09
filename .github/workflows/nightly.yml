@@ -197,6 +197,16 @@ jobs:
             target/pgo/shards/profdata-aarch64-apple-darwin-1/buri.profdata \
             target/pgo/shards/profdata-aarch64-apple-darwin-2/buri.profdata \
             target/pgo/shards/profdata-aarch64-apple-darwin-3/buri.profdata
+      # The lld the archive ships (.github/linker.sh), rebuilt only when its
+      # sources change: building lld takes several minutes.
+      - uses: actions/cache@v6
+        with:
+          path: target/aarch64-apple-darwin/release/libexec
+          key: linker-aarch64-apple-darwin-${{ hashFiles('cli/linker/resident.cpp', '.github/linker.sh') }}
+      - name: build the lld buri ships
+        run: |
+          out=target/aarch64-apple-darwin/release/libexec
+          test -x "$out/ld64.lld" || sh .github/linker.sh "$(brew --prefix llvm@21)/bin/llvm-config" "$out"
       - uses: ./.github/actions/release-tarball
         with:
           target: aarch64-apple-darwin
@@ -243,6 +253,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The lld the archive ships, as on macOS; built in Alpine below.
+      - uses: actions/cache@v6
+        with:
+          path: target/${{ matrix.target }}/release/libexec
+          key: linker-${{ matrix.target }}-${{ hashFiles('cli/linker/resident.cpp', '.github/linker.sh') }}
+
       # --- Linux build INSIDE Alpine via `docker run`. The workspace is
       # bind-mounted so the checked-out source goes in and target/ comes back out. The container installs a
       # musl-host rustup with the pinned toolchain, clang for cli/build.rs's
@@ -257,7 +273,7 @@ jobs:
       # `chmod` makes the root-owned build outputs readable by the host user that
       # packages them. libffi/ncurses are not in the static system-libs set but
       # are cheap insurance across LLVM configs. findutils gives `.github/pgo.sh`
-      # an `xargs -P`.
+      # an `xargs -P`; cmake, curl, xz and file serve `.github/linker.sh`.
       - name: build buri in Alpine (musl-native LLVM 21)
         run: |
           set -euo pipefail
@@ -270,7 +286,8 @@ jobs:
                 rustup build-base musl-dev clang21 lld \
                 llvm21-dev llvm21-static \
                 libffi-dev zlib-dev zlib-static zstd-dev zstd-static \
-                libxml2-dev libxml2-static ncurses-dev ncurses-static findutils
+                libxml2-dev libxml2-static ncurses-dev ncurses-static findutils \
+                cmake curl xz file
               ver="$(llvm21-config --version)"
               case "$ver" in
                 21.*) ;;
@@ -282,6 +299,9 @@ jobs:
               . "$HOME/.cargo/env"
               rustup toolchain install
               sh .github/pgo.sh "$TARGET"
+              out="target/$TARGET/release/libexec"
+              test -x "$out/ld.lld" || CXX="$(command -v clang++-21 || echo /usr/lib/llvm21/bin/clang++)" \
+                sh .github/linker.sh "$(command -v llvm21-config)" "$out"
               chmod -R a+rX "target/$TARGET/release"
             '
 

@@ -1,10 +1,10 @@
 name: Test tools
 description: >
   What the e2e suites run besides cargo, for ci.yml's test job and the nightly's
-  PGO training: bun and node at the pinned versions, and on macOS the Linux
-  target's standard library, the ELF tools and lld's resident linker. A suite
-  missing one of these fails the tests that need it, and a training run then
-  profiles less code.
+  PGO training: bun and node at the pinned versions, lld with its resident
+  linker beside it, and on macOS the Linux target's standard library and the
+  ELF tools. A suite missing one of these fails the tests that need it, and a
+  training run then profiles less code.
 
 inputs:
   llvm:
@@ -65,4 +65,23 @@ runs:
           cli/linker/resident.cpp -L"$lld/lib" -llldMachO -llldCommon \
           -L"$llvm/lib" -lLLVM -Wl,-rpath,"$lld/lib" -Wl,-rpath,"$llvm/lib" \
           -o "$linker/ld64.lld-resident"
+        echo "$linker" >> "$GITHUB_PATH"
+    # On Linux, `ld.lld` and its resident linker the same way, from the lld
+    # Ubuntu packages and its libraries.
+    - if: runner.os == 'Linux'
+      uses: ./.github/actions/apt-install
+      with:
+        packages: lld-18 liblld-18-dev llvm-18-dev
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        llvm=/usr/lib/llvm-18
+        linker="$RUNNER_TEMP/linker"
+        mkdir -p "$linker"
+        ln -s "$llvm/bin/ld.lld" "$linker/ld.lld"
+        clang++ -std=c++17 -O2 -Wall -Werror -isystem "$llvm/include" \
+          cli/linker/resident.cpp "$llvm/lib/liblldELF.a" "$llvm/lib/liblldCommon.a" \
+          -L"$llvm/lib" -lLLVM-18 -lz -lzstd -Wl,-rpath,"$llvm/lib" \
+          -o "$linker/ld.lld-resident"
         echo "$linker" >> "$GITHUB_PATH"

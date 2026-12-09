@@ -65,8 +65,13 @@ class Buri < Formula
       ENV["LLVM_SYS_211_PREFIX"] = Formula["llvm@21"].opt_prefix
       system "cargo", "install", "--features", "backend-llvm", *std_cargo_args(path: "cli")
     else
-      # The prebuilt tarball is a single `buri` binary; install it as-is.
-      bin.install "buri"
+      # The prebuilt tarball holds bin/buri and libexec/buri, the lld buri
+      # links with; older ones hold a single `buri`.
+      if File.exist?("bin/buri")
+        prefix.install "bin", "libexec"
+      else
+        bin.install "buri"
+      end
     end
   end
 

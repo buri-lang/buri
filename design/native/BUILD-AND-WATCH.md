@@ -495,7 +495,7 @@ devShells.default = pkgs.mkShell {          # mkShell, not mkShellNoCC: llvm-sys
   packages = [ pkgs.cargo pkgs.bun pkgs.elan
                pkgs.cmake pkgs.ninja pkgs.abseil-cpp pkgs.zlib pkgs.pkg-config
                llvm.dev llvm pkgs.libxml2 pkgs.libffi
-               lld ]                        # pkgs.lld, plus ld64.lld-resident on macOS
+               lld ]                        # pkgs.lld, plus its -resident beside it
              ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.mold;
   LLVM_SYS_211_PREFIX = "${llvm.dev}";
 };
@@ -527,11 +527,13 @@ Five notes, each of which is a mistake someone would otherwise make:
   support macOS. `lld` follows the default `llvmPackages`, so it is 19.1.7
   here — which is fine, because a linker's version need not match the
   compiler's.
-- **`ld64.lld-resident` beside `ld64.lld`** on macOS, built from
-  `cli/linker/resident.cpp` against the same lld libraries. `ld64.lld` spends
-  about 146M instructions starting, so a build links through one resident
-  linker that forks a child per link (`cli/src/build/resident.rs`). Put it
-  anywhere else and buri won't use it; each link then starts `ld64.lld`.
+- **`ld64.lld-resident` beside `ld64.lld`** (`ld.lld-resident` beside
+  `ld.lld` on Linux), built from `cli/linker/resident.cpp` against the same
+  lld libraries. `ld64.lld` spends about 146M instructions starting, so a
+  build links through one resident linker that forks a child per link
+  (`cli/src/build/resident.rs`). Put it anywhere else and buri won't use it;
+  each link then starts the linker. The release archives ship the same pair,
+  statically linked, in `libexec/buri/` (`.github/linker.sh`).
 
 ### 3.2 `packages.default`
 

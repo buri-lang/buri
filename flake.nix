@@ -231,42 +231,42 @@
         # the pinned 21, which is fine: a linker's version need not match the
         # compiler's.
         #
-        # On macOS, beside `ld64.lld`, its resident form
-        # (`cli/linker/resident.cpp`, `cli/src/build/resident.rs`), built from
-        # the same lld libraries. `ld64.lld` spends about 146M instructions
-        # starting, loading `libLLVM.dylib`; the resident one starts once a
-        # build and forks for each link. Linux links with mold, which starts in
-        # a fraction of that.
+        # Beside it, its resident form (`cli/linker/resident.cpp`,
+        # `cli/src/build/resident.rs`), built from the same lld libraries, as
+        # the release archives ship it. `ld64.lld` spends about 146M
+        # instructions starting, loading `libLLVM.dylib`; the resident one
+        # starts once a build and forks for each link.
         lld =
-          if pkgs.stdenv.isDarwin then
-            pkgs.stdenv.mkDerivation {
-              pname = "lld-with-resident";
-              inherit (pkgs.lld) version;
-              src = ./cli/linker;
-              dontConfigure = true;
-              buildPhase = ''
-                $CXX -std=c++17 -O2 -Wall -Werror \
-                  -I${pkgs.lld.dev}/include -I${pkgs.llvmPackages.libllvm.dev}/include \
-                  resident.cpp \
-                  ${pkgs.lld.lib}/lib/liblldMachO.a ${pkgs.lld.lib}/lib/liblldCommon.a \
-                  -L${pkgs.llvmPackages.libllvm.lib}/lib -lLLVM \
-                  -o ld64.lld-resident
-              '';
-              installPhase = ''
-                mkdir -p $out/bin
-                ln -s ${pkgs.lld}/bin/* $out/bin/
-                install -m755 ld64.lld-resident $out/bin/
-              '';
-              # It has to start and answer: a library its loader can't find
-              # fails here rather than as links that quietly fall back to
-              # `ld64.lld`.
-              doInstallCheck = true;
-              installCheckPhase = ''
-                printf '2\0/\0--version\0' |$out/bin/ld64.lld-resident | head -c 1 | od -An -tu1 | grep -qx ' *0'
-              '';
-            }
-          else
-            pkgs.lld;
+          let
+            linker = if pkgs.stdenv.isDarwin then "ld64.lld" else "ld.lld";
+            flavour = if pkgs.stdenv.isDarwin then "MachO" else "ELF";
+          in
+          pkgs.stdenv.mkDerivation {
+            pname = "lld-with-resident";
+            inherit (pkgs.lld) version;
+            src = ./cli/linker;
+            dontConfigure = true;
+            buildPhase = ''
+              $CXX -std=c++17 -O2 -Wall -Werror \
+                -I${pkgs.lld.dev}/include -I${pkgs.llvmPackages.libllvm.dev}/include \
+                resident.cpp \
+                ${pkgs.lld.lib}/lib/liblld${flavour}.a ${pkgs.lld.lib}/lib/liblldCommon.a \
+                -L${pkgs.llvmPackages.libllvm.lib}/lib -lLLVM \
+                -o ${linker}-resident
+            '';
+            installPhase = ''
+              mkdir -p $out/bin
+              ln -s ${pkgs.lld}/bin/* $out/bin/
+              install -m755 ${linker}-resident $out/bin/
+            '';
+            # It has to start and answer: a library its loader can't find
+            # fails here rather than as links that quietly fall back to
+            # the linker.
+            doInstallCheck = true;
+            installCheckPhase = ''
+              printf '2\0/\0--version\0' | $out/bin/${linker}-resident | head -c 1 | od -An -tu1 | grep -qx ' *0'
+            '';
+          };
 
         # ---------------------------------------------------------------------
         # Two lockfiles, one vendor directory.
@@ -415,8 +415,8 @@
             url = "${repo}/releases/download/v${nightly.version}/buri-${nightly.version}-${toString nightlyTarget}.tar.gz";
             sha256 = nightly.hashes.${toString nightlyTarget};
           };
-          # The tarball is a single `buri` at top level (nightly.yml packages it
-          # as `tar ... buri`), so there is no directory to descend into.
+          # The tarball holds bin/buri and libexec/buri, the lld buri links with,
+          # at top level; older ones hold a single `buri`.
           sourceRoot = ".";
           dontConfigure = true;
           dontBuild = true;
@@ -425,7 +425,12 @@
           dontPatchELF = true;
           installPhase = ''
             runHook preInstall
-            install -Dm755 buri "$out/bin/buri"
+            if [ -e bin/buri ]; then
+              mkdir -p "$out"
+              cp -R bin libexec "$out/"
+            else
+              install -Dm755 buri "$out/bin/buri"
+            fi
             runHook postInstall
           '';
           meta = {
