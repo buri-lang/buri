@@ -11975,6 +11975,28 @@ kernels run 42% to 2.3 times more instructions and nothing noticed. Retains and
 releases aren't rows: counting them needs `--features rc-counts`, which the
 gate doesn't build.
 
+Three changes won most of it back, arm64 release instructions:
+
+| Kernel | Before checks | With checks | Now |
+|---|---:|---:|---:|
+| `primes` | 730M | 1.087B | 999M |
+| `queens` | 621M | 932M | 756M |
+| `matmul` | 210M | 492.6M | 298M |
+| `pipeline` | 93.7M | 133.4M | 133.6M |
+
+- Every check in a function shares one abort block. A call each made `dot` in
+  `matmul` cost 335 to inline against `default<O2>`'s 225, so it stopped being
+  inlined. Shared, it costs about 100.
+- A list's count reaches a function as `range(i64 0, i64::MIN)`, so LLVM drops
+  the check on an index counting up to it. The runtime aborts with `integer
+  overflow` before a list of zero-sized elements counts past `i64::MAX`.
+- A checked sum that feeds a `phi` gets a `freeze` after optimization. Codegen's
+  loop strength reduction otherwise keeps the checked sum and a counter of its
+  own, one `add` more a step.
+
+What's left is the checks themselves. A checked multiply is 4 instructions on
+arm64 against 1, and `pipeline`'s checks all guard sums that can overflow.
+
 - Every measured process runs under `taskset` on one core, so neither the
   compiler nor the runtime starts workers. Children aren't counted: the linker
   and test binaries cost nothing here.

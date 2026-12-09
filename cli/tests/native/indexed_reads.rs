@@ -52,8 +52,11 @@ const DOT_ROUNDS: (u64, u64) = (100, 1600);
 /// multiply-add with their overflow checks, in instructions. It measured 19.0
 /// when each `get`'s answer was merged as one `{ i8, i64 }` phi, whose tag
 /// `default<O2>` kept and tested with a `select`, and 16.0 with a phi for each
-/// field. The bound sits between the two.
-const DOT_BOUND: f64 = 17.5;
+/// field. It measures 15.0 now that `i + 1` below a list's count is known not
+/// to overflow. The checked multiply costs 4 instructions on arm64 and the
+/// checked add 2, against 1 for an unchecked multiply-add, so the 8.9 an
+/// element cost before overflow checks is out of reach.
+const DOT_BOUND: f64 = 15.5;
 
 /// **A read with a default costs a bounds test and a load, not a tag.** The
 /// `Option` a `get` answers is merged out of its two arms field by field, so
