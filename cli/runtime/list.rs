@@ -245,6 +245,18 @@ pub(crate) unsafe fn copy_retaining(
     }
 }
 
+/// The element count of a list `n + add` long, or an `integer overflow`
+/// abort past what an `Int` counts: `length()` answers an `Int`, and the
+/// release backend relies on bit 63 of a count being clear. Only a list of
+/// zero-sized elements gets that long; any other runs out of memory first.
+#[inline]
+fn grown_count(n: usize, add: usize) -> usize {
+    match n.checked_add(add) {
+        Some(total) if total <= i64::MAX as usize => total,
+        _ => crate::abort::buri_rt_abort_overflow(),
+    }
+}
+
 /// [`block`], for a copy of the `copied` bytes of a list that couldn't be
 /// changed in place, which `BURI_RT_COUNTS` counts (`counts.rs`).
 #[inline]
@@ -342,7 +354,7 @@ unsafe fn append_dest(
     stride: usize,
     retain: Retain,
 ) -> BuriList {
-    let total = n.saturating_add(add);
+    let total = grown_count(n, add);
     if stride == 0 || total == 0 {
         return BuriList {
             ptr: std::ptr::null_mut(),
@@ -705,7 +717,7 @@ unsafe fn push_fresh(
     retain: Retain,
     out: *mut BuriList,
 ) {
-    let total = n.saturating_add(1);
+    let total = grown_count(n, 1);
     if stride == 0 {
         // SAFETY: the caller promises `out`.
         unsafe {

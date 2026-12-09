@@ -93,6 +93,106 @@ pub(crate) fn aborts_name_their_place_with(
     }
 }
 
+/// One function with three checked operations and a division, each on a line
+/// of its own: each argument count picks the one that aborts, and four
+/// arguments pick none.
+const CHECKS: &str = r#"from "platform/effect" import { Allocator, Environment, Stdout };
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+
+fn mix(a: Int, b: Int, c: Int): Int {
+  let p = a * b;
+  let q = p + c;
+  let r = q - b;
+  r / (c - 1)
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Environment: host.env };
+  let n = env.arguments(ctx).length();
+  let _ = io.println(ctx, "before").ignore();
+  let said = if (n == 0) {
+    "${mix(9223372036854775807 - n, 2, 5)}"
+  } else if (n == 1) {
+    "${mix(9223372036854775806 + n, 1, 1)}"
+  } else if (n == 2) {
+    "${mix(-9223372036854775807 - (n - 1), 1, 0)}"
+  } else if (n == 3) {
+    "${mix(n - 2, 1, 1)}"
+  } else {
+    "${mix(n, 3, 3)}"
+  };
+  let _ = io.println(ctx, said).ignore();
+  .Ok(())
+}
+"#;
+
+/// What [`CHECKS`] prints, by argument count: exit status, stdout, stderr.
+const CHECKED: [(usize, i32, &str, &str); 5] = [
+    (
+        0,
+        70,
+        "before\n",
+        "abort: integer overflow\n  at cmd/checks/main.buri:7:11\n",
+    ),
+    (
+        1,
+        70,
+        "before\n",
+        "abort: integer overflow\n  at cmd/checks/main.buri:8:11\n",
+    ),
+    (
+        2,
+        70,
+        "before\n",
+        "abort: integer overflow\n  at cmd/checks/main.buri:9:11\n",
+    ),
+    (
+        3,
+        70,
+        "before\n",
+        "abort: division by zero\n  at cmd/checks/main.buri:10:3\n",
+    ),
+    (4, 0, "before\n6\n", ""),
+];
+
+/// Builds [`CHECKS`] with `flags` and checks each argument count's output.
+pub(crate) fn each_check_names_its_own_place(flags: &[&str], what: &str) {
+    let dir = crate::sweep::owned("abort-sites", &format!("checks-{what}"));
+    std::fs::write(dir.join("REPO.buri"), "").unwrap();
+    std::fs::create_dir_all(dir.join("cmd/checks")).unwrap();
+    std::fs::write(
+        dir.join("cmd/checks/BUILD.buri"),
+        "binary {\n  outputs: [{ platform: \"native\" }]\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("cmd/checks/main.buri"), CHECKS).unwrap();
+    for (count, status, stdout, stderr) in CHECKED {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+        cmd.current_dir(&dir)
+            .arg("run")
+            .args(flags)
+            .args(["//cmd/checks", "--"])
+            .args(std::iter::repeat_n("x", count));
+        let ran = crate::shared::ran_command(&mut cmd);
+        assert_eq!(
+            (ran.status, ran.stdout.as_str(), ran.stderr.as_str()),
+            (status, stdout, stderr),
+            "{what} with {count} argument(s)"
+        );
+    }
+}
+
+/// **Each check in a function names its own place on a native debug build.**
+#[test]
+fn a_stencil_check_names_its_own_place_among_several() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    each_check_names_its_own_place(&[], "stencil");
+}
+
 /// **The JavaScript backend names the place.**
 #[test]
 fn a_javascript_abort_names_its_place() {

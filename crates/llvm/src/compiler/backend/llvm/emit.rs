@@ -562,6 +562,20 @@ struct Function<'ctx> {
     /// Where the instruction being emitted was written, while it is a check
     /// whose abort names that place ([`ir::Code::site_place`]).
     site: Option<Box<str>>,
+    /// The function's abort blocks, one per runtime entry ([`Unit::abort_when`]).
+    aborts: Vec<SharedAbort<'ctx>>,
+}
+
+/// A block every check of one reason in a function branches to: a call to
+/// the runtime's abort, with the place by phi where the checks name one.
+#[derive(Clone, Copy)]
+struct SharedAbort<'ctx> {
+    symbol: &'static str,
+    block: BasicBlock<'ctx>,
+    phis: Option<(
+        inkwell::values::PhiValue<'ctx>,
+        inkwell::values::PhiValue<'ctx>,
+    )>,
 }
 
 /// One IR block's LLVM side.
@@ -688,6 +702,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             observed: Observed::clean(),
             reads: Map::default(),
             site: None,
+            aborts: Vec::new(),
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -783,14 +798,24 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             state.sret = args.next().and_then(|p| p.try_into().ok());
         }
         let mut bound = Vec::with_capacity(entry_block.params.len());
+        let mut at = sig.first();
         for p in &entry_block.params {
-            let mut slots = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(*p));
+            let ty = code.ty_of(*p);
+            let mut slots = repr::ir_slots(&mut self.reprs, self.program, ty);
             // A value held in memory arrives as its address, which the caller
             // keeps alive and unchanged for the length of the call.
             if repr::in_memory(&slots) {
                 slots = vec![repr::ADDRESS];
             }
+            // A list's count is never negative: no list holds more elements
+            // than an `Int` counts (the runtime aborts first). Saying so is
+            // what lets LLVM prove that an index counting up to a length
+            // never overflows.
+            if matches!(ty, ir::Type::Agg(ir::Agg::List(_))) && slots.len() == 2 {
+                attrs::non_negative(self.ctx, state.value, at + 1);
+            }
             let pieces: Vec<_> = args.by_ref().take(slots.len()).collect();
+            at += pieces.len() as u32;
             bound.push((*p, self.assemble(state.b, &slots, &pieces)));
         }
         for (p, value) in bound {
@@ -1333,15 +1358,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A branch to `buri_rt_abort_overflow` when `bad` holds.
     fn overflow_guard(&mut self, state: &mut Function<'ctx>, bad: IntValue<'ctx>) {
-        let b = state.b;
-        let abort = self.ctx.append_basic_block(state.value, "ov.abort");
-        let ok = self.ctx.append_basic_block(state.value, "ov.ok");
-        b.cond_br(bad, abort, ok);
-        b.to_end(abort);
-        self.abort_placed(state, runtime::ABORT_OVERFLOW, runtime::ABORT_OVERFLOW_AT);
-        b.unreachable();
-        state.observed.aborts = true;
-        b.to_end(ok);
+        self.abort_when(
+            state,
+            bad,
+            runtime::ABORT_OVERFLOW,
+            runtime::ABORT_OVERFLOW_AT,
+            "ov.ok",
+        );
     }
 
     fn binary_float(
@@ -1410,15 +1433,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let b = state.b;
         let zero = r.get_type().const_zero();
         let is_zero = b.icmp(IntPredicate::EQ, r, zero, "divzero");
-        let abort = self.ctx.append_basic_block(state.value, "div.zero");
-        let ok = self.ctx.append_basic_block(state.value, "div.ok");
-        b.cond_br(is_zero, abort, ok);
-
-        b.to_end(abort);
-        self.abort_placed(state, runtime::ABORT_DIV_ZERO, runtime::ABORT_DIV_ZERO_AT);
-        b.unreachable();
-
-        b.to_end(ok);
+        self.abort_when(
+            state,
+            is_zero,
+            runtime::ABORT_DIV_ZERO,
+            runtime::ABORT_DIV_ZERO_AT,
+            "div.ok",
+        );
         let signed = prim.is_signed();
         match (op, signed) {
             (ir::BinOp::Div, true) => b.sdiv(l, r, "sdiv"),
@@ -3271,21 +3292,77 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.bind_results(state, code, dest, call.try_as_basic_value().basic());
     }
 
-    /// A call to `bare`, or to `at` with the place where the instruction
-    /// being emitted was written, where it has one.
-    fn abort_placed(&mut self, state: &Function<'ctx>, bare: &str, at: &str) {
-        let Some(place) = state.site.as_deref() else {
-            let f = self.rt_abort_named(bare);
-            self.call_noreturn(state.b, f, &[]);
-            return;
+    /// A branch, when `bad` holds, to the function's one block that calls
+    /// `bare`, or `at` with the place where the instruction being emitted was
+    /// written, where it has one. The builder continues in a new block
+    /// named `ok`.
+    ///
+    /// **One abort block per function and reason, not one per check.** Each
+    /// check's own call was an instruction the inliner charged in full: a
+    /// `dot` of five checked operations cost 335 against O2's threshold of
+    /// 225, so it stayed a call and lost the constant bound and the strength
+    /// reduction its caller would have given it. Merged, the places arrive by
+    /// phi and `dot` costs 95. A check still names its own place.
+    fn abort_when(
+        &mut self,
+        state: &mut Function<'ctx>,
+        bad: IntValue<'ctx>,
+        bare: &'static str,
+        at: &'static str,
+        ok: &str,
+    ) {
+        let b = state.b;
+        let here = b.block();
+        let place = state.site.as_deref().map(|p| {
+            let text = self.literal(p.as_bytes());
+            let len = self.ctx.i64_type().const_int(p.len() as u64, false);
+            (text, len)
+        });
+        let symbol = if place.is_some() { at } else { bare };
+        let shared = match state.aborts.iter().find(|a| a.symbol == symbol) {
+            Some(shared) => *shared,
+            None => {
+                let block = self.ctx.append_basic_block(state.value, "abort");
+                b.to_end(block);
+                let phis = place.map(|_| {
+                    (
+                        b.phi(self.ptr_ty(), "abort.at"),
+                        b.phi(self.ctx.i64_type(), "abort.len"),
+                    )
+                });
+                match phis {
+                    None => {
+                        let f = self.rt_abort_named(bare);
+                        self.call_noreturn(b, f, &[]);
+                    }
+                    Some((text, len)) => {
+                        let p = self.ptr_ty().into();
+                        let n = self.ctx.i64_type().into();
+                        let f = self.declare_rt(at, &[p, n], None);
+                        attrs::mark_noreturn(self.ctx, f);
+                        let args = [text.as_basic_value().into(), len.as_basic_value().into()];
+                        self.call_noreturn(b, f, &args);
+                    }
+                }
+                b.unreachable();
+                let shared = SharedAbort {
+                    symbol,
+                    block,
+                    phis,
+                };
+                state.aborts.push(shared);
+                shared
+            }
         };
-        let text = self.literal(place.as_bytes());
-        let len = self.ctx.i64_type().const_int(place.len() as u64, false);
-        let p = self.ptr_ty().into();
-        let n = self.ctx.i64_type().into();
-        let f = self.declare_rt(at, &[p, n], None);
-        attrs::mark_noreturn(self.ctx, f);
-        self.call_noreturn(state.b, f, &[text.into(), len.into()]);
+        if let (Some((text, len)), Some((text_phi, len_phi))) = (place, shared.phis) {
+            text_phi.add_incoming(&[(&text, here)]);
+            len_phi.add_incoming(&[(&len, here)]);
+        }
+        let next = self.ctx.append_basic_block(state.value, ok);
+        b.to_end(here);
+        b.cond_br(bad, shared.block, next);
+        b.to_end(next);
+        state.observed.aborts = true;
     }
 
     fn abort(&mut self, state: &mut Function<'ctx>, message: &str) {
@@ -5132,6 +5209,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             based: ir::PerValue::default(),
             reads: Map::default(),
             site: None,
+            aborts: Vec::new(),
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)

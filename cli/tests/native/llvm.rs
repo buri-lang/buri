@@ -6696,6 +6696,73 @@ fn a_native_release_build_answers_every_step() {
     crate::narrowed_steps::runs("release", "native", "native", "NativeHost", &["--release"]);
 }
 
+/// **Each check in a function names its own place on LLVM**, though the
+/// checks share one call to the abort.
+#[test]
+fn an_llvm_check_names_its_own_place_among_several() {
+    if let Some(why) = crate::llvm::can_execute() {
+        crate::ci::missing("llvm", why);
+        return;
+    }
+    crate::abort_sites::each_check_names_its_own_place(&["--release"], "llvm");
+}
+
+/// **A list of zero-sized elements can't grow past what an `Int` counts.**
+/// `push` and `concat` abort with `integer overflow` there rather than answer
+/// a negative `length()`.
+#[test]
+fn a_list_longer_than_an_int_counts_aborts() {
+    skip_unless_executable!();
+    let (out, err, code) = build_and_run(
+        "units-concat",
+        &program(
+            r#"
+from "core/list" import * as list;
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let units = list.repeat(ctx, (), 9223372036854775807);
+  let _ = io.println(ctx, "${units.length()}").ignore();
+  let short = list.repeat(ctx, (), 1);
+  let all = if ("".length() == 0) { short.concat(ctx, units) } else { short };
+  let _ = io.println(ctx, "${all.length()}").ignore();
+  .Ok(())
+}
+"#,
+        ),
+    );
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        (
+            "9223372036854775807\n",
+            "abort: integer overflow\n",
+            Some(70)
+        )
+    );
+    let (out, err, code) = build_and_run(
+        "units-push",
+        &program(
+            r#"
+from "core/list" import * as list;
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let units = list.repeat(ctx, (), 9223372036854775807);
+  let more = units.push(ctx, ());
+  let _ = io.println(ctx, "${more.length()}").ignore();
+  .Ok(())
+}
+"#,
+        ),
+    );
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        ("", "abort: integer overflow\n", Some(70))
+    );
+}
+
 /// **The LLVM backend names the place.**
 #[test]
 fn an_llvm_abort_names_its_place() {

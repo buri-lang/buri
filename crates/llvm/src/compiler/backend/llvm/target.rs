@@ -160,7 +160,85 @@ pub fn optimize(
     };
     module
         .run_passes(pipeline, machine, options)
-        .map_err(|e| format!("the `{pipeline}` pipeline failed: {e}"))
+        .map_err(|e| format!("the `{pipeline}` pipeline failed: {e}"))?;
+    freeze_checked_steps(module);
+    Ok(())
+}
+
+/// **A checked step the optimizer kept stays one register in its loop.**
+///
+/// The pipeline has already turned every `llvm.*.with.overflow` it could
+/// prove safe into a plain `add nsw`, so a step still checked here is one
+/// that can overflow. Codegen's loop strength reduction then sees the
+/// checked `steps + 1` as an induction variable and rewrites the loop around
+/// a fresh counter of its own. The checked sum stays alive beside it for its
+/// overflow bit and for the value after the loop, so each step costs an
+/// `adds` for the check and an `add` for the new counter: 6 instructions a
+/// step down a chain where 5 do.
+///
+/// A `freeze` of the sum hides it from that rewrite. The sum of a checked
+/// operation is never poison, since it wraps, so the `freeze` changes no value
+/// and costs no instruction. Only sums that feed a `phi` are frozen, the ones
+/// a loop can carry.
+fn freeze_checked_steps(module: &Module<'_>) {
+    use inkwell::llvm_sys::core::{
+        LLVMBuildFreeze, LLVMCreateBuilderInContext, LLVMDisposeBuilder, LLVMGetCalledValue,
+        LLVMGetFirstUse, LLVMGetModuleContext, LLVMGetNextInstruction, LLVMGetNextUse,
+        LLVMGetOperand, LLVMGetUser, LLVMGetValueName2, LLVMIsACallInst, LLVMIsAPHINode,
+        LLVMPositionBuilderBefore, LLVMReplaceAllUsesWith, LLVMSetOperand,
+    };
+    use inkwell::values::{AsValueRef, InstructionOpcode};
+    let mut sums = Vec::new();
+    for f in module.get_functions() {
+        for block in f.get_basic_blocks() {
+            for inst in block.get_instructions() {
+                if inst.get_opcode() != InstructionOpcode::ExtractValue || inst.get_indices() != [0]
+                {
+                    continue;
+                }
+                let v = inst.as_value_ref();
+                // SAFETY: `v` is a live extractvalue of this module, so it has
+                // an operand 0, and every pointer read below is one LLVM owns
+                // for the module's lifetime.
+                let (checked, carried) = unsafe {
+                    let call = LLVMIsACallInst(LLVMGetOperand(v, 0));
+                    let checked = !call.is_null() && {
+                        let mut len = 0;
+                        let name = LLVMGetValueName2(LLVMGetCalledValue(call), &mut len);
+                        let name = std::slice::from_raw_parts(name.cast::<u8>(), len);
+                        name.starts_with(b"llvm.")
+                            && name.windows(14).any(|w| w == b".with.overflow")
+                    };
+                    let mut carried = false;
+                    let mut u = LLVMGetFirstUse(v);
+                    while !u.is_null() && !carried {
+                        carried = !LLVMIsAPHINode(LLVMGetUser(u)).is_null();
+                        u = LLVMGetNextUse(u);
+                    }
+                    (checked, carried)
+                };
+                if checked && carried {
+                    sums.push(v);
+                }
+            }
+        }
+    }
+    if sums.is_empty() {
+        return;
+    }
+    // SAFETY: each `v` is an instruction of this module with a next
+    // instruction (a block ends in a terminator, never an extractvalue), and
+    // the builder is disposed of before returning.
+    unsafe {
+        let builder = LLVMCreateBuilderInContext(LLVMGetModuleContext(module.as_mut_ptr()));
+        for v in sums {
+            LLVMPositionBuilderBefore(builder, LLVMGetNextInstruction(v));
+            let frozen = LLVMBuildFreeze(builder, v, c"".as_ptr());
+            LLVMReplaceAllUsesWith(v, frozen);
+            LLVMSetOperand(frozen, 0, v);
+        }
+        LLVMDisposeBuilder(builder);
+    }
 }
 
 /// One optimized module as an object file.

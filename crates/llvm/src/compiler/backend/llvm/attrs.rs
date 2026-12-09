@@ -777,13 +777,31 @@ fn decorate_param(
             enum_attr_at(ctx, f, loc, known().align, u64::from(heap_align));
         }
         // A `Bool` is one byte with values 0 and 1 only, and a `Char` is a
-        // scalar value. `range` is a type attribute in LLVM's C API and
-        // inkwell 0.10 exposes only enum and type attributes by kind id, with
-        // no constructor for a range's two-constant payload — so these two
-        // rows of §3.2's table are the ones this backend does not emit, and
-        // saying so here is cheaper than leaving a reader to find out.
+        // scalar value. Neither gets a `range` yet: no measured loop needs
+        // one. `non_negative` below shows how to build one, since inkwell
+        // 0.10 has no constructor for a range's two constants.
         SlotTy::Scalar(_) | SlotTy::Blob(_) => {}
     }
+}
+
+/// `range(i64 0, i64::MIN)` on parameter `index` of `f`: the value is a
+/// non-negative 64-bit integer, a list's count.
+pub fn non_negative(ctx: &Context, f: FunctionValue<'_>, index: u32) {
+    use inkwell::context::AsContextRef;
+    let lower = [0u64];
+    let upper = [1u64 << 63];
+    // SAFETY: a range of 64 bits takes one word for each bound, and both
+    // arrays are one word long and live across the call.
+    let attr = unsafe {
+        Attribute::new(inkwell::llvm_sys::core::LLVMCreateConstantRangeAttribute(
+            ctx.as_ctx_ref(),
+            Attribute::get_named_enum_kind_id("range"),
+            64,
+            lower.as_ptr(),
+            upper.as_ptr(),
+        ))
+    };
+    f.add_attribute(AttributeLoc::Param(index), attr);
 }
 
 /// `cold` on a call, for CODEGEN-LLVM.md §6: every abort path, every free
