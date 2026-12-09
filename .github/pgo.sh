@@ -53,6 +53,14 @@ case $target in *-linux-musl)
   mkdir -p "$work/static"
   ln -sf "$(cc -print-file-name=libffi.a)" "$work/static/libffi.a"
   link="-Clink-arg=-lgcc -Lnative=$work/static" ;;
+*-apple-darwin)
+  # LLVM is linked statically, and Homebrew's LLVM names `-lzstd`. Homebrew's
+  # lib directory holds zstd's dylib beside its archive, and the linker would
+  # take the dylib, so `$work/static` offers only the archive and is searched
+  # first.
+  mkdir -p "$work/static"
+  ln -sf "$(brew --prefix zstd)/lib/libzstd.a" "$work/static/libzstd.a"
+  link="-Lnative=$work/static" ;;
 esac
 # cc-rs hands `-Cprofile-generate` and `-Cprofile-use` on to the C it compiles,
 # and a clang of another LLVM writes and reads profiles rustc's tools don't, so

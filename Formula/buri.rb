@@ -44,7 +44,7 @@ class Buri < Formula
 
   # The from-source escape hatch: `brew install --HEAD buri-lang/buri/buri`.
   # Building `--release` artifacts needs the optimizing backend, which needs LLVM
-  # 21 exactly — cli/Cargo.toml pins the `llvm21-1` inkwell feature, and the
+  # 21 exactly — crates/llvm/Cargo.toml pins the `llvm21-1` inkwell feature, and the
   # unversioned `llvm` is already past 21, so it would not satisfy it. `llvm@21`
   # is keg-only, which is why `install` reaches it by `opt_prefix` below rather
   # than trusting it on PATH. These deps are the HEAD build's alone: the prebuilt
@@ -53,6 +53,8 @@ class Buri < Formula
     url "#{REPO}.git", branch: "main"
     depends_on "rust" => :build
     depends_on "llvm@21" => :build
+    # LLVM is linked statically, and Homebrew's LLVM brings zstd's dylib along.
+    depends_on "zstd"
   end
 
   def install

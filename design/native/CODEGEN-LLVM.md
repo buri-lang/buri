@@ -544,8 +544,7 @@ happening anyway brings a newer LLVM along.
 
 Four edits and a test, in this order:
 
-1. `cli/Cargo.toml` — the inkwell feature, `llvm21-1` → `llvm<N>-1`, and the
-   `prefer-dynamic` variant beside it.
+1. `crates/llvm/Cargo.toml` — the inkwell feature, `llvm21-1` → `llvm<N>-1`.
 2. The `LLVM_SYS_211_PREFIX` environment variable name — it carries the major and
    minor, so `LLVM_SYS_<N>1_PREFIX`.
 3. `flake.nix` — `pkgs.llvmPackages_21` → `pkgs.llvmPackages_<N>`, which is what
@@ -586,16 +585,18 @@ so reaching the flag would mean a second direct dependency on `llvm-sys` for one
 setting. Standing in for it: `Backend::identity()` puts the LLVM version into
 every release `codegen` key, so two toolchains built against different LLVMs never
 share a cached object, and `llvm-config --version` is what a contributor checks.
-`cli/Cargo.toml` and BUILD-AND-WATCH.md §3.4 both say so.
+`crates/llvm/Cargo.toml` and BUILD-AND-WATCH.md §3.4 both say so.
 
-**Linking mode.** `llvm-sys` defaults to `prefer-static` since 191. On macOS
-there is an open bug (`llvm-sys` GitLab #80): `llvm-config --system-libs
---link-static` emits Homebrew static archives mixed with shared libraries and
-`build.rs` panics with "Shared library should be a .so file". The macOS build
-therefore uses `inkwell/llvm21-1-prefer-dynamic`, selected by a target-gated
-feature, and Linux keeps the static default. The linking-mode features must be
-selected through inkwell rather than through `llvm-sys` directly — a bare
-`llvm-sys` feature makes Cargo try to resolve every LLVM version.
+**Linking mode.** LLVM is linked statically on every target, `llvm-sys`'s
+default (`prefer-static`). The macOS build once linked it dynamically, to dodge
+a build-script panic on Homebrew's mix of archives and dylibs (`llvm-sys`
+GitLab #80) that `llvm-sys` 211 no longer has. The released `buri` then loaded
+Homebrew's `libLLVM.dylib` and failed to start on a Mac without `llvm@21`.
+Homebrew's LLVM still names
+`-lzstd`, and Homebrew's lib directory offers zstd's dylib first, so
+`.github/pgo.sh` puts a directory holding only `libzstd.a` ahead of it.
+`.github/system-libraries.sh` fails the release job when the binary loads
+anything outside `/usr/lib` and `/System` (macOS) or is not static (Linux).
 
 **The nix devShell** gains, on top of what it has:
 

@@ -511,7 +511,7 @@ Five notes, each of which is a mistake someone would otherwise make:
 
   **The policy is stated in full at CODEGEN-LLVM.md §8.1:** exactly one
   supported LLVM at any moment, the latest that inkwell and this flake both
-  carry — which is why this line and `cli/Cargo.toml`'s `llvm21-1` are one
+  carry — which is why this line and `crates/llvm/Cargo.toml`'s `llvm21-1` are one
   decision written twice and may never disagree. Bumping is a routine chore:
   bump this `llvmPackages_N`, the inkwell feature, `LLVM_SYS_<N>1_PREFIX`, and
   `backend/llvm/attrs.rs`'s location list, then let

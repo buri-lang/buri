@@ -26,12 +26,9 @@ buri-semantics = { path = "../semantics", version = "0.3.19" }
 # flake's pinned `nixos-25.05` has no LLVM 22, and pinning one would mean
 # bumping the whole toolchain's nixpkgs in service of a codegen decision.
 #
-# The linking mode is target-gated, which is why this is two entries rather than
-# one. `llvm-sys` defaults to `prefer-static` since 191, and on macOS
-# `llvm-config --system-libs --link-static` mixes Homebrew static archives with
-# shared libraries and its `build.rs` panics ("Shared library should be a .so
-# file", llvm-sys GitLab #80). The mode must be selected *through inkwell* — a
-# bare `llvm-sys` feature makes Cargo try to resolve every LLVM version at once.
+# LLVM is linked statically on every target, `llvm-sys`'s default
+# (`prefer-static`). A dynamic link on macOS made the released `buri` load
+# Homebrew's `libLLVM.dylib`, so it failed to start on a Mac without `llvm@21`.
 #
 # CODEGEN-LLVM.md §8 also asks for `llvm-sys`'s `strict-versioning`, and it is
 # not here: inkwell's `llvm21-1` expands to `llvm-sys-211` and nothing else, so
@@ -42,10 +39,6 @@ buri-semantics = { path = "../semantics", version = "0.3.19" }
 # LLVM version in every release `codegen` key, so two toolchains built against
 # different LLVMs do not share cached objects. BUILD-AND-WATCH.md §3.4 says so
 # where a contributor will read it.
-[target.'cfg(target_os = "macos")'.dependencies]
-inkwell = { version = "0.10", features = ["llvm21-1-prefer-dynamic"] }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
 inkwell = { version = "0.10", features = ["llvm21-1"] }
 
 [features]
