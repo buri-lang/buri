@@ -850,25 +850,20 @@ fn cut_replaced(file: &mut MachO<'_>, replaced: &[u32]) -> Result<(), String> {
             (sym.n_sect, sym.n_value, gone)
         })
         .collect();
-    // Kept before replaced at one address, so a start is left out when the
-    // first symbol there was replaced.
+    // Kept before replaced at one address, and only the first kept, so an
+    // address is cut only when every symbol there was replaced.
     starts.sort_unstable();
+    starts.dedup_by_key(|&mut (n, a, _)| (n, a));
     let mut ranges: Vec<(usize, u64, u64)> = Vec::new();
     for (k, &(n_sect, at, gone)) in starts.iter().enumerate() {
-        let first = k.checked_sub(1).and_then(|k| starts.get(k));
-        if !gone || first.is_some_and(|&(n, a, _)| (n, a) == (n_sect, at)) {
+        if !gone {
             continue;
         }
         let i = usize::from(n_sect)
             .checked_sub(1)
             .ok_or("a symbol in no section")?;
         let section = file.sections.get(i).ok_or("a symbol in no section")?;
-        let next = starts
-            .get(k + 1..)
-            .unwrap_or_default()
-            .iter()
-            .find(|&&(n, a, _)| (n, a) != (n_sect, at));
-        let end = match next {
+        let end = match starts.get(k + 1) {
             Some(&(n, a, _)) if n == n_sect => a,
             _ => section.addr + section.size,
         };
