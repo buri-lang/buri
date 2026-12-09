@@ -4771,8 +4771,10 @@ pub fn awaits_outside_async(stmts: &[Stmt], is_async: bool) -> bool {
     impl<'a> Visit<'a> for Stray {
         fn expr(&mut self, e: &'a Expr) {
             match e {
-                _ if self.found => {}
-                Expr::Await(_) if !self.is_async => self.found = true,
+                Expr::Await(_) => {
+                    self.found |= !self.is_async;
+                    e.visit_children(self)
+                }
                 Expr::Arrow { body, is_async, .. } => self.nested(*is_async, |v| v.expr(body)),
                 Expr::ArrowBlock { body, is_async, .. } => {
                     self.nested(*is_async, |v| body.iter().for_each(|s| v.stmt(s)))
@@ -4782,7 +4784,6 @@ pub fn awaits_outside_async(stmts: &[Stmt], is_async: bool) -> bool {
         }
         fn stmt(&mut self, s: &'a Stmt) {
             match s {
-                _ if self.found => {}
                 Stmt::Func { body, is_async, .. } => {
                     self.nested(*is_async, |v| body.iter().for_each(|s| v.stmt(s)))
                 }
