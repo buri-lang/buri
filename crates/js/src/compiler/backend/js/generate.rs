@@ -674,7 +674,7 @@ fn analyses(program: &Program, tables: &Tables) -> (rc::Plan, Parking) {
     // in.
     let tree = program.shapes.node.map(|node| tables.tycon(node).module);
     let parkability = || {
-        park::parkability(program, |con| {
+        park::parkability(program, tables, |con| {
             tree.is_some_and(|tree| tables.tycon(con).module == tree)
         })
     };
@@ -788,18 +788,18 @@ impl<'a> Gen<'a> {
         // The emitted text against the column, which is the one claim this
         // backend can check *independently* of the analysis: an `await` in a
         // function that is not `async` is not a slow artifact, it is a syntax
-        // error. `has_await` does not descend into a nested arrow, so a lambda
-        // that awaits inside this body is the lambda's own business.
+        // error. That holds of every arrow nested in the body as well, each
+        // under its own `async`, so the check descends into them.
         //
         // This is deliberately not a second copy of the analysis. The audit's
         // F-2 finding was that a second copy existed at all; a cross-check that
         // has to be kept in step with the column is the same duplication under
         // another name. This one reads the printed statements.
         debug_assert!(
-            is_async || !javascript::has_await(&body),
+            !javascript::awaits_outside_async(&body, is_async),
             "{} is not printed `async`, but an `await` landed in its emitted \
-             body — `park`'s column decides both, and the two answers \
-             have drifted",
+             body, or in an arrow in it that is not `async` — `park`'s column \
+             decides both, and the two answers have drifted",
             f.debug_name
         );
 

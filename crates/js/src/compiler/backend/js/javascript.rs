@@ -4752,6 +4752,52 @@ pub fn has_await(stmts: &[Stmt]) -> bool {
     finds.0
 }
 
+/// Whether an `await` sits anywhere it is a syntax error: in `stmts`, the body
+/// of a function printed `async` exactly when `is_async`, or in a function or
+/// arrow nested in it that is not printed `async`. Unlike [`has_await`] it
+/// descends into nested ones, each under its own `async`.
+pub fn awaits_outside_async(stmts: &[Stmt], is_async: bool) -> bool {
+    struct Stray {
+        is_async: bool,
+        found: bool,
+    }
+    impl Stray {
+        fn nested(&mut self, is_async: bool, visit: impl FnOnce(&mut Self)) {
+            let outer = std::mem::replace(&mut self.is_async, is_async);
+            visit(self);
+            self.is_async = outer;
+        }
+    }
+    impl<'a> Visit<'a> for Stray {
+        fn expr(&mut self, e: &'a Expr) {
+            match e {
+                _ if self.found => {}
+                Expr::Await(_) if !self.is_async => self.found = true,
+                Expr::Arrow { body, is_async, .. } => self.nested(*is_async, |v| v.expr(body)),
+                Expr::ArrowBlock { body, is_async, .. } => {
+                    self.nested(*is_async, |v| body.iter().for_each(|s| v.stmt(s)))
+                }
+                _ => e.visit_children(self),
+            }
+        }
+        fn stmt(&mut self, s: &'a Stmt) {
+            match s {
+                _ if self.found => {}
+                Stmt::Func { body, is_async, .. } => {
+                    self.nested(*is_async, |v| body.iter().for_each(|s| v.stmt(s)))
+                }
+                _ => s.visit_children(self),
+            }
+        }
+    }
+    let mut stray = Stray {
+        is_async,
+        found: false,
+    };
+    stmts.iter().for_each(|s| stray.stmt(s));
+    stray.found
+}
+
 /// Removes comments and unnecessary whitespace from JavaScript source, with a
 /// tokenizer that understands strings, template literals and `//` comments.
 /// This is what compacts the runtime, which writes no `/* */` comment; generated
