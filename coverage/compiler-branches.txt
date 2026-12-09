@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 17806 17879 99.59%
-area cli/build 1844 1846 99.89%
+total 17810 17883 99.59%
+area cli/build 1848 1850 99.89%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -34,7 +34,7 @@ area crates/syntax 1268 1268 100.00%
 238 238 cli/src/build/hosted.rs
 30 30 cli/src/build/image.rs
 28 28 cli/src/build/libsystem.rs
-188 189 cli/src/build/link.rs
+192 193 cli/src/build/link.rs
 24 24 cli/src/build/members.rs
 0 0 cli/src/build/mod.rs
 0 0 cli/src/build/musl.rs
