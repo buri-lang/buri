@@ -228,6 +228,44 @@ cargo bench -p buri --features backend-llvm --bench instructions -- --kernels   
 
 Plan dev builds first. Release stays on lld unless a later measurement shows otherwise.
 
+## Prototype results
+
+```text
+BURI_SURGICAL_LINK=1 buri build //...   # dev, macOS arm64; anything else ignores it
+```
+
+The switch splices each dev program into a copy of an app host: all of `libburi_rt.a`, linked once per toolchain. The
+program's code and data go into `__BURI_TEXT`, `__BURI_CONST` and `__BURI_DATA` before `__LINKEDIT`, its pointers join
+the host's chained fixups in the host's pointer format, and an ad-hoc signature is written from the host's page hashes
+plus the new pages. `cli/src/build/surgical.rs` holds it. Any refusal falls back to lld and `--verbose` says why.
+
+Measured on 2026-12-09 against resident lld, same `buri`, best of 5, load 2.5 to 3.1, at 4.05 GHz:
+
+| | lld | surgical | bar |
+|---|---|---|---|
+| link, `full` (12 programs) | 24.7 k instructions, 8.85 k cycles a line | 9.1 k instructions, 3.27 k cycles a line | 2.0 k cycles: missed |
+| link, `monorepo` (31 programs) | 22.3 k instructions, 8.53 k cycles a line | 7.8 k instructions, 2.91 k cycles a line | |
+| whole build CPU, `full` | 3.10 s, 134.5 k instructions a line | 2.72 s, 118.6 k a line | |
+| whole build CPU, `monorepo` | 5.99 s, 174.0 k a line | 5.45 s, 159.5 k a line | |
+| peak RSS, median, `full` / `monorepo` | 576 / 767 MB | 573 / 764 MB | +5%: met |
+| logical size a program | | +9.56 MB on `full`, +9.09 MB on `monorepo` | 9.6 MB: met |
+| new disk blocks, `full` | 162.8 MB | 171.9 MB | no more than lld: missed by 5.6% |
+| `kernel-dev/*` rows | | within 0.02%, `:allocations` and `:copies` unchanged | met |
+| first launch of a new program, median of 10 | 123 ms | 235 ms | |
+| later launches, median of 40 | 2.1 ms | 2.6 ms | |
+
+- **Correctness.** Program output and exit status match lld's on all 12 `full` programs and on every conformance file,
+  every heap comes back empty, `codesign -v --strict` passes, `--check-reproducible` holds, and `atos` names Buri
+  functions. `cli/tests/native/surgical.rs` checks these against both lld and the system linker's host.
+- **Where the link time goes.** About a third is SHA-256 for the signature, already at the hardware's rate. Most of the
+  rest is relocation in `image::lay_out`, writing the file, cloning the host, and sorting the fixups.
+- **Why disk and launch lose.** Every program carries the whole runtime. The host's 1.4 MB `__LINKEDIT` is rewritten per
+  program, and dyld applies 12,850 fixups rather than lld's 561. The first-launch check reads the whole 9.6 MB file
+  rather than lld's 0.6 MB.
+- **Tests that fail with the switch on** all count lld's own work, so they're expected: fake or failing linkers, archive
+  staging, libSystem symbol counts, `--version` probes of the C driver, the one extra link for the app host in a fresh
+  home, and the native tests' "no new executable" counts, since the harness splices rather than loads.
+
 ## Sources
 
 - Roc's surgical linker, `crates/linker` at tag `0.0.0-alpha2-rolling`: ELF and PE were full, Mach-O arm64 was
