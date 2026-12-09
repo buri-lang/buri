@@ -1089,3 +1089,83 @@ fn programs_built_together_make_each_function_they_share_once() {
         together[walked]
     );
 }
+
+/// A library over a record of two numbers, which holds no count.
+const PAIRS: &str = "from \"platform/effect\" import { Allocator };\n\n\
+     export struct Pair {\n    export a: Int,\n    export b: Int,\n}\n\n\
+     export fn total(ps: [Pair], k: Int): Int {\n    \
+     ps.fold(fn(acc: Int, p: Pair) => acc + p.a * k + p.b, 0)\n}\n\n\
+     export fn pick(p: Pair, q: Pair, k: Int): Int {\n    \
+     if (k > 3) {\n        p.a + k\n    } else {\n        q.b - k\n    }\n}\n\n\
+     export fn keep<C: Allocator>(ctx: C, ps: [Pair], k: Int): [Pair] {\n    \
+     ps.filter(ctx, fn(p: Pair) => p.a > k)\n}\n";
+
+/// A native program over `//lib/pairs`. With `tree`, `main` first builds a
+/// recursive type that holds a `Pair`, and walks it.
+fn pairs_program(tree: bool) -> String {
+    let (items, n) = if tree {
+        (
+            "enum Tree {\n    Node(Tree, Pair),\n    Leaf,\n}\n\n\
+             fn size(t: Tree): Int {\n    match (t) {\n        \
+             .Node(rest, p) => p.a + size(rest),\n        .Leaf => 0,\n    }\n}\n\n",
+            "size(Tree.Node(Tree.Node(Tree.Leaf, Pair { a: 5, b: 6 }), Pair { a: 7, b: 8 }))",
+        )
+    } else {
+        ("", "7")
+    };
+    format!(
+        "from \"platform/effect\" import {{ Allocator, Stdout }};\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"core/io\" import * as io;\n\
+         from \"//lib/pairs\" import {{ Pair, total, pick, keep }};\n\n{items}\
+         export fn main(host: NativeHost): Result<(), Str> {{\n    \
+         let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+         let n = {n};\n    \
+         let ps = [Pair {{ a: 1, b: 2 }}, Pair {{ a: n, b: 4 }}];\n    \
+         let x = pick(Pair {{ a: 1, b: 2 }}, Pair {{ a: 3, b: 4 }}, n) + pick(Pair {{ a: 6, b: 2 }}, Pair {{ a: 3, b: 9 }}, 1);\n    \
+         let _ = io.println(ctx, \"${{total(keep(ctx, ps, 2), 2) + total(ps, 5) + x}}\").ignore();\n    \
+         .Ok(())\n}}\n"
+    )
+}
+
+/// **A program builds the same executable alone and together, whichever
+/// program first asks about a recursive type.** One program walks a tree that
+/// holds a `Pair` and the other doesn't. Both share `//lib/pairs`. Each
+/// executable is byte for byte the one a build of that program alone makes, and
+/// runs right with the heap check on, whichever of the two builds first.
+#[test]
+fn programs_built_together_build_alike_whichever_asks_about_a_recursive_type_first() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    for (name, tree) in [
+        ("codegen-sharing-pairs-a", "cmd/a"),
+        ("codegen-sharing-pairs-b", "cmd/b"),
+    ] {
+        let programs: Vec<(&str, String)> = ["cmd/a", "cmd/b"]
+            .into_iter()
+            .map(|package| (package, pairs_program(package == tree)))
+            .collect();
+        let scratch = library_repo(name, "pairs", PAIRS, &programs);
+        counted_build(&scratch, &["//..."]);
+        let mut built = Vec::new();
+        for (package, _) in &programs {
+            let want = if *package == tree { "120\n" } else { "80\n" };
+            assert_eq!(
+                checked_run(&scratch, package),
+                (want.to_string(), Some(0), String::new()),
+                "//{package}"
+            );
+            built.push((*package, executable(&scratch, package)));
+        }
+        for (package, built) in built {
+            scratch.run(&["clean"]).ok();
+            counted_build(&scratch, &[&format!("//{package}")]);
+            assert!(
+                executable(&scratch, package) == built,
+                "//{package} differs built alone, with the tree in //{tree}"
+            );
+        }
+    }
+}

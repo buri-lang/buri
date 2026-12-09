@@ -543,7 +543,11 @@ pub trait Counted {
 #[derive(Clone)]
 pub struct Syntactic {
     shapes: monomorphize::Shapes,
-    memo: HashMap<Ty, Answer>,
+    /// Each answer by the type and the depth it was asked at. A walk that
+    /// reaches the depth bound answers `Yes` where a deeper walk may not. Keyed
+    /// by the type alone, the memo kept whichever depth asked first, so two
+    /// clones asked in different orders answered differently.
+    memo: HashMap<(Ty, usize), Answer>,
     /// Which leaves answer `Yes`. See [`Leaves`].
     leaves: Leaves,
     /// The types the walk is inside, under [`Leaves::Lists`]. See
@@ -616,8 +620,12 @@ impl Syntactic {
     /// with a visited set and contributes nothing, which is the fixed point;
     /// an answer computed inside one is not memoised, because it is only true
     /// under the assumption the outer walk is still testing.
+    ///
+    /// Either way, what the memo keeps depends only on the type and the depth,
+    /// and the memo is keyed by both. So the order of the questions changes no
+    /// answer.
     fn answer(&mut self, ty: &Ty, depth: usize) -> Answer {
-        if let Some(a) = self.memo.get(ty) {
+        if let Some(a) = self.memo.get(&(*ty, depth)) {
             return *a;
         }
         if self.leaves == Leaves::Lists {
@@ -627,7 +635,7 @@ impl Syntactic {
             let a = self.walk(ty, depth);
             self.visiting.remove(ty);
             if self.visiting.is_empty() {
-                self.memo.insert(*ty, a);
+                self.memo.insert((*ty, depth), a);
             }
             return a;
         }
@@ -635,7 +643,7 @@ impl Syntactic {
             return Answer::Yes;
         }
         let a = self.walk(ty, depth);
-        self.memo.insert(*ty, a);
+        self.memo.insert((*ty, depth), a);
         a
     }
 
