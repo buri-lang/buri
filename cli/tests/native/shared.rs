@@ -339,6 +339,18 @@ pub fn new_executables() -> u64 {
 /// it's [`link_program`], kept by its bytes (`harness/kept.rs`).
 pub fn place_program(objects: &[PathBuf], binary: &Path) -> std::process::Output {
     use std::os::unix::process::ExitStatusExt as _;
+    if LOADED && std::env::var_os(buri::build::surgical::SWITCH).is_some_and(|v| v == "1") {
+        linked_one();
+        let _ = std::fs::remove_file(binary);
+        crate::product_link::spliced(&staged().0, objects, binary)
+            .unwrap_or_else(|why| panic!("cannot splice {}: {why}", binary.display()));
+        crate::sweep::kept::settle(binary);
+        return std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+    }
     if LOADED {
         let host = test_host();
         let bytes: Vec<Vec<u8>> = objects.iter().map(|o| std::fs::read(o).unwrap()).collect();

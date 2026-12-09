@@ -6,7 +6,9 @@
 //! (`stencil/sites.rs` has the layout), and an abort looks up the address it
 //! stopped at there. Nothing reads the section before an abort.
 //!
-//! On macOS the section is `__DATA_CONST,__buri_sites` of the executable. On
+//! On macOS the section is `__DATA_CONST,__buri_sites` of the executable, or
+//! `__BURI_CONST,__buri_sites` where the program was spliced into a prebuilt
+//! host (`cli/src/build/surgical.rs`). On
 //! Linux it is `buri_sites`, between the linker's `__start_buri_sites` and
 //! `__stop_buri_sites`. A program with no places, and any program LLVM built,
 //! has no section, and every lookup answers `None`.
@@ -55,18 +57,23 @@ fn bounds() -> (usize, usize) {
             size: *mut std::ffi::c_ulong,
         ) -> *mut u8;
     }
-    let mut size: std::ffi::c_ulong = 0;
-    // SAFETY: the header is this executable's (not dyld's image 0, which an
-    // inserted library takes), and both names are C strings.
-    let low = unsafe {
-        getsectiondata(
-            _NSGetMachExecuteHeader(),
-            c"__DATA_CONST".as_ptr(),
-            c"__buri_sites".as_ptr(),
-            &raw mut size,
-        )
-    } as usize;
-    (low, low.wrapping_add(size as usize))
+    for segment in [c"__DATA_CONST", c"__BURI_CONST"] {
+        let mut size: std::ffi::c_ulong = 0;
+        // SAFETY: the header is this executable's (not dyld's image 0, which
+        // an inserted library takes), and both names are C strings.
+        let low = unsafe {
+            getsectiondata(
+                _NSGetMachExecuteHeader(),
+                segment.as_ptr(),
+                c"__buri_sites".as_ptr(),
+                &raw mut size,
+            )
+        } as usize;
+        if low != 0 {
+            return (low, low.wrapping_add(size as usize));
+        }
+    }
+    (0, 0)
 }
 
 /// The section's start and end, or zeros where the program has none: both

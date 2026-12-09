@@ -57,6 +57,7 @@ const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
 const N_SECT: u8 = 0x0e;
 const N_EXT: u8 = 0x01;
+const N_PEXT: u8 = 0x10;
 const N_WEAK_DEF: u16 = 0x0080;
 const S_ZEROFILL: u32 = 0x1;
 const ARM64_RELOC_UNSIGNED: u32 = 0;
@@ -83,6 +84,16 @@ pub struct HostSymbols(HashMap<String, u64>);
 impl HostSymbols {
     /// The external symbols an executable defines.
     pub fn of_executable(bytes: &[u8]) -> Result<HostSymbols, String> {
+        HostSymbols::of(bytes, false)
+    }
+
+    /// The symbols an executable linked with `-no_exported_symbols` defines,
+    /// which were external before the link made them private.
+    pub fn of_unexported(bytes: &[u8]) -> Result<HostSymbols, String> {
+        HostSymbols::of(bytes, true)
+    }
+
+    fn of(bytes: &[u8], unexported: bool) -> Result<HostSymbols, String> {
         let file = MachO::parse(bytes)?;
         let text = file
             .segments
@@ -92,7 +103,9 @@ impl HostSymbols {
         let text = text.ok_or("the host has no __TEXT segment")?;
         let mut map = HashMap::default();
         for sym in &file.symbols {
-            if sym.global() {
+            let was_global =
+                unexported & (sym.n_type & (N_STAB | N_TYPE | N_PEXT) == N_SECT | N_PEXT);
+            if sym.global() | was_global {
                 map.insert(sym.name.to_string(), sym.n_value.wrapping_sub(text));
             }
         }
@@ -119,7 +132,7 @@ impl HostSymbols {
         (!map.is_empty()).then_some(HostSymbols(map))
     }
 
-    fn get(&self, name: &str) -> Option<u64> {
+    pub(crate) fn get(&self, name: &str) -> Option<u64> {
         self.0.get(name).copied()
     }
 }
@@ -129,6 +142,9 @@ impl HostSymbols {
 enum Area {
     Text,
     Const,
+    /// `__DATA_CONST,__buri_sites`: the places aborts name, after the other
+    /// constants and the slots, so an executable can give them a section.
+    Sites,
     Data,
     Zero,
     /// In a segment an object never has, as an executable's `__LINKEDIT`.
@@ -226,6 +242,7 @@ impl<'a> MachO<'a> {
                 });
                 for i in 0..u32_at(bytes, at + 64)? as usize {
                     let s = at + 72 + 80 * i;
+                    let sectname = name16(bytes, s)?;
                     let segname = name16(bytes, s + 16)?;
                     let flags = u32_at(bytes, s + 64)?;
                     let area = if flags & 0xff == S_ZEROFILL {
@@ -233,6 +250,7 @@ impl<'a> MachO<'a> {
                     } else {
                         match segname {
                             "__TEXT" => Area::Text,
+                            "__DATA_CONST" if sectname == "__buri_sites" => Area::Sites,
                             "__DATA_CONST" => Area::Const,
                             "__DATA" => Area::Data,
                             _ => Area::Other,
@@ -303,10 +321,66 @@ enum Resolved {
 }
 
 /// One of the image's imports.
-struct Import {
-    name: String,
-    host: Option<u64>,
+pub(crate) struct Import {
+    /// Without Mach-O's leading underscore.
+    pub name: String,
+    /// Its offset from the host's Mach header, when the host defines it.
+    pub host: Option<u64>,
 }
+
+/// What can't be patched until the image's place is known.
+pub(crate) struct Fixup {
+    pub at: u64,
+    /// [`Fixup::WORD`], or else a `b`/`bl`.
+    pub kind: u32,
+    /// An index into the imports, or [`Fixup::SELF`].
+    pub import: u32,
+    pub addend: i64,
+}
+
+impl Fixup {
+    pub const WORD: u32 = ABS64;
+    pub const SELF: u32 = SELF;
+}
+
+/// Objects laid out and patched as far as they can be without the place
+/// they'll run at. Offsets are from the image's first byte.
+pub(crate) struct Laid {
+    /// Code, then constants from `const_at`, then data from `data_at`.
+    pub bytes: Vec<u8>,
+    pub text: u64,
+    pub const_at: u64,
+    pub consts: u64,
+    pub data_at: u64,
+    pub data: u64,
+    pub total: u64,
+    pub entry: u64,
+    pub stubs: u64,
+    /// With [`Slots::Yes`], each import's eight-byte slot, after the
+    /// objects' constants.
+    pub slots: u64,
+    /// Where the places aborts name start: they run to the constants' end.
+    pub sites_at: u64,
+    pub imports: Vec<Import>,
+    pub fixups: Vec<Fixup>,
+    /// With [`Slots::Yes`], every symbol the objects define: its name, offset
+    /// and whether it's in code, constants, data or zero-filled data.
+    pub symbols: Vec<(String, u64, u8)>,
+}
+
+/// Whether to lay out a slot per import, as an executable does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slots {
+    No,
+    Yes,
+}
+
+/// A symbol's place in [`Laid::symbols`].
+pub(crate) const IN_TEXT: u8 = 0;
+pub(crate) const IN_CONST: u8 = 1;
+pub(crate) const IN_DATA: u8 = 2;
+pub(crate) const IN_ZERO: u8 = 3;
+pub(crate) const IN_SITES: u8 = 4;
 
 /// The image `objects` link into, against the symbols of the host whose key
 /// is `host_key`.
@@ -315,6 +389,59 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         .as_bytes()
         .try_into()
         .map_err(|_| "a test host's key isn't a digest")?;
+    let Laid {
+        bytes,
+        text,
+        const_at,
+        consts,
+        data_at,
+        data,
+        total,
+        entry,
+        stubs,
+        imports,
+        fixups,
+        ..
+    } = lay_out(objects, host, Slots::No)?;
+    let mut out = Vec::with_capacity(bytes.len() + 64 * fixups.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(host_key);
+    for v in [text, const_at, consts, data_at, data, total, entry, stubs] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&(imports.len() as u32).to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(fixups.len())
+            .map_err(|_| "too many fixups")?
+            .to_le_bytes(),
+    );
+    for import in &imports {
+        out.extend_from_slice(&(if import.host.is_some() { HOST } else { NAMED }).to_le_bytes());
+        out.extend_from_slice(&(import.name.len() as u32).to_le_bytes());
+        out.extend_from_slice(&import.host.unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(import.name.as_bytes());
+    }
+    for f in &fixups {
+        out.extend_from_slice(&f.at.to_le_bytes());
+        out.extend_from_slice(&f.kind.to_le_bytes());
+        out.extend_from_slice(&f.import.to_le_bytes());
+        out.extend_from_slice(&f.addend.to_le_bytes());
+    }
+    let (code, rest) = bytes.split_at(usize::try_from(text).map_err(|_| "the image is too large")?);
+    out.extend_from_slice(code);
+    out.extend_from_slice(
+        rest.get((const_at - text) as usize..(const_at - text + consts) as usize)
+            .unwrap_or_default(),
+    );
+    out.extend_from_slice(rest.get((data_at - text) as usize..).unwrap_or_default());
+    Ok(out)
+}
+
+/// Lays out `objects` against `host`'s symbols and patches everything inside
+/// them.
+pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Result<Laid, String> {
     let mut files: Vec<MachO<'_>> = objects
         .iter()
         .map(|bytes| MachO::parse(bytes))
@@ -379,6 +506,14 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
     let const_at = text.next_multiple_of(PAGE);
     cursor = const_at;
     place(&mut files, Area::Const, &mut cursor)?;
+    let slot_at = cursor.next_multiple_of(8);
+    if slots == Slots::Yes {
+        cursor = slot_at + 8 * imports.len() as u64;
+    }
+    // Eight-aligned, as each object's records are, so they run on unbroken.
+    let sites_at = cursor.next_multiple_of(8);
+    cursor = sites_at;
+    place(&mut files, Area::Sites, &mut cursor)?;
     let consts = cursor - const_at;
     let data_at = cursor.next_multiple_of(PAGE);
     cursor = data_at;
@@ -514,40 +649,55 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         .filter(|&e| e < text)
         .ok_or("the objects define no main")?;
 
-    let mut out = Vec::with_capacity(bytes.len() + 64 * fixups.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(host_key);
-    for v in [text, const_at, consts, data_at, data, total, entry, stubs] {
-        out.extend_from_slice(&v.to_le_bytes());
+    let mut symbols = Vec::new();
+    if slots == Slots::Yes {
+        for (o, file) in files.iter().enumerate() {
+            for sym in &file.symbols {
+                if sym.n_type & (N_STAB | N_TYPE) != N_SECT {
+                    continue;
+                }
+                let Some(s) = usize::from(sym.n_sect)
+                    .checked_sub(1)
+                    .and_then(|i| file.sections.get(i))
+                else {
+                    continue;
+                };
+                let Some(at) = address(o, sym) else { continue };
+                let area = match s.area {
+                    Area::Text => IN_TEXT,
+                    Area::Const => IN_CONST,
+                    Area::Sites => IN_SITES,
+                    Area::Data => IN_DATA,
+                    _ => IN_ZERO,
+                };
+                symbols.push((sym.name.to_string(), at, area));
+            }
+        }
     }
-    out.extend_from_slice(&(imports.len() as u32).to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(fixups.len())
-            .map_err(|_| "too many fixups")?
-            .to_le_bytes(),
-    );
-    for import in &imports {
-        out.extend_from_slice(&(if import.host.is_some() { HOST } else { NAMED }).to_le_bytes());
-        out.extend_from_slice(&(import.name.len() as u32).to_le_bytes());
-        out.extend_from_slice(&import.host.unwrap_or(0).to_le_bytes());
-        out.extend_from_slice(import.name.as_bytes());
-    }
-    for (at, kind, import, addend) in &fixups {
-        out.extend_from_slice(&at.to_le_bytes());
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&import.to_le_bytes());
-        out.extend_from_slice(&addend.to_le_bytes());
-    }
-    let (code, rest) = bytes.split_at(usize::try_from(text).map_err(|_| "the image is too large")?);
-    out.extend_from_slice(code);
-    out.extend_from_slice(
-        rest.get((const_at - text) as usize..(const_at - text + consts) as usize)
-            .unwrap_or_default(),
-    );
-    out.extend_from_slice(rest.get((data_at - text) as usize..).unwrap_or_default());
-    Ok(out)
+    Ok(Laid {
+        bytes,
+        text,
+        const_at,
+        consts,
+        data_at,
+        data,
+        total,
+        entry,
+        stubs,
+        slots: slot_at,
+        sites_at,
+        imports,
+        fixups: fixups
+            .into_iter()
+            .map(|(at, kind, import, addend)| Fixup {
+                at,
+                kind,
+                import,
+                addend,
+            })
+            .collect(),
+        symbols,
+    })
 }
 
 /// Places every section of `area`, in object order, from `cursor` on.

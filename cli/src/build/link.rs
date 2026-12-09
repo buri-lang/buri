@@ -2283,7 +2283,7 @@ impl CDriver {
         &self,
         units: &[Emitted],
         out: &Path,
-        _opts: &LinkOptions,
+        opts: &LinkOptions,
     ) -> Result<(), Diagnostics> {
         let _phase = crate::profile::enter(crate::profile::Phase::Link);
         crate::build::counted::add(crate::build::counted::Count::Links);
@@ -2297,6 +2297,19 @@ impl CDriver {
                 .with_fix("check the directory exists and is writable"),
             );
             return Err(diagnostics);
+        }
+
+        // Spliced into the app host, with no linker process, where that's
+        // asked for and can be done; lld links what it can't.
+        if crate::build::surgical::wanted(opts.target, opts.profile) {
+            let objects: Vec<&[u8]> = units.iter().map(|u| u.bytes.as_slice()).collect();
+            match crate::build::surgical::link(&objects, self, &self.dir.join("artifact")) {
+                Ok(()) => {
+                    crate::build::create_parent(out);
+                    return self.claim(out);
+                }
+                Err(why) => crate::build::surgical::fall_back(&why),
+            }
         }
 
         // One unit per worker. Every unit writes its own file and reads nothing
@@ -2787,17 +2800,18 @@ impl CDriver {
         args
     }
 
-    /// Links the test host in `dir` from `main.o` and all of
-    /// `libburi_rt.a`, both already there, into `dir/test-host`
+    /// Links a host in `dir` from `main.o` and all of `libburi_rt.a`, both
+    /// already there, into `dir/<name>` with `flags` added
     /// (`build/test_host.rs`). The error is the linker's own words.
-    pub fn link_test_host(&self, dir: &Path) -> Result<(), String> {
+    pub fn link_test_host(&self, dir: &Path, name: &str, flags: &[&str]) -> Result<(), String> {
         let _phase = crate::profile::enter(crate::profile::Phase::Link);
         crate::build::counted::add(crate::build::counted::Count::Links);
         let mut command = Command::new(&self.driver);
         self.clone().in_dir(dir.to_path_buf()).pin(&mut command);
         command.args(self.flavour.driver_flags());
-        command.args(["-o", "test-host", "main.o"]);
+        command.args(["-o", name, "main.o"]);
         command.arg(format!("-Wl,-force_load,{}", runtime_native::ARCHIVE_NAME));
+        command.args(flags);
         crate::build::counted::add(crate::build::counted::Count::LinkProcesses);
         match spawn::output(&mut command) {
             Ok(out) if out.status.success() => Ok(()),

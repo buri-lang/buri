@@ -341,6 +341,10 @@ pub fn command_build(args: &arguments::Args) -> i32 {
             println!("{note}");
         }
     }
+    // Why a link asked to be surgical went to lld (`build/surgical.rs`).
+    if let Some(why) = crate::build::surgical::fell_back().filter(|_| args.flags.verbose) {
+        eprintln!("linked with lld rather than surgically: {why}");
+    }
     if failed {
         return 1;
     }

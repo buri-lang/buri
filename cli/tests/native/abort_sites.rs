@@ -66,9 +66,20 @@ pub(crate) fn repo(name: &str, platform: &str, host: &str, host_type: &str) -> c
 /// Runs `//cmd/sites` in `dir` with `flags` once for each abort, and checks
 /// each prints `before` and then its reason and place.
 pub(crate) fn aborts_name_their_place(dir: &std::path::Path, flags: &[&str], what: &str) {
+    aborts_name_their_place_with(dir, flags, &[], what);
+}
+
+/// [`aborts_name_their_place`] with `envs` set for each `buri run`.
+pub(crate) fn aborts_name_their_place_with(
+    dir: &std::path::Path,
+    flags: &[&str],
+    envs: &[(&str, &str)],
+    what: &str,
+) {
     for (count, expected) in ABORTS {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
         cmd.current_dir(dir)
+            .envs(envs.iter().copied())
             .arg("run")
             .args(flags)
             .args(["//cmd/sites", "--"])

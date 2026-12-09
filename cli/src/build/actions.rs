@@ -2126,11 +2126,7 @@ fn derive_for_native(program: &mut monomorphize::Program) {
 /// three things — inlining budget, defensive aborts, and name mangling — and
 /// they must not be able to disagree about which build this is.
 pub fn profile_of(flags: &Flags) -> Profile {
-    if flags.mode.is_release() {
-        Profile::Release
-    } else {
-        Profile::Debug
-    }
+    mode_profile(flags.mode)
 }
 
 /// What an `Output` names, in the form a backend wants it.
@@ -2251,7 +2247,19 @@ pub fn link_key_of(
         k.dependency(key);
     }
     k.input("runtime", runtime_archive_hash().as_bytes());
+    // A spliced program is another file than lld's link of the same units.
+    if crate::build::surgical::wanted(target, mode_profile(mode)) {
+        k.input("surgical", b"1");
+    }
     k.finish()
+}
+
+fn mode_profile(mode: crate::commands::arguments::BuildMode) -> Profile {
+    if mode.is_release() {
+        Profile::Release
+    } else {
+        Profile::Debug
+    }
 }
 
 /// The runtime archive's hash, computed once for this process.
@@ -3928,6 +3936,9 @@ fn native_front_key(
     let identity = linker.identity();
     k.linker(&identity.name, &identity.version);
     k.input("libc", identity.link.as_bytes());
+    if crate::build::surgical::wanted(target_of(output), profile_of(flags)) {
+        k.input("surgical", b"1");
+    }
     k.finish()
 }
 

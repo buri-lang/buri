@@ -129,17 +129,31 @@ impl Sha256 {
     }
 
     pub fn finish(mut self) -> String {
+        self.pad();
+        let mut out = String::with_capacity(64);
+        for word in self.state {
+            out.push_str(&format!("{word:08x}"));
+        }
+        out
+    }
+
+    /// The digest as its 32 bytes.
+    pub fn finish_bytes(mut self) -> [u8; 32] {
+        self.pad();
+        let mut out = [0u8; 32];
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    fn pad(&mut self) {
         let bits = self.length.wrapping_mul(8);
         self.update(&[0x80]);
         while self.buffered != 56 {
             self.update(&[0]);
         }
         self.update(&bits.to_be_bytes());
-        let mut out = String::with_capacity(64);
-        for word in self.state {
-            out.push_str(&format!("{word:08x}"));
-        }
-        out
     }
 }
 

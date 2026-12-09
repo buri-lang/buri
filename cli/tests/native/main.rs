@@ -235,6 +235,14 @@ mod cross;
 mod conformance;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod reproducible;
+// The surgical link: a dev build spliced into a prebuilt host runs as lld's
+// link of it does.
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "backend-stencil"
+))]
+mod surgical;
 // A native build whose cache is read-only still builds the changed program.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod read_only_cache;
