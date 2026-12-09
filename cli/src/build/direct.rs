@@ -47,9 +47,14 @@ use crate::build::splice::{
 use crate::compiler::backend::{Profile, Target};
 
 /// Whether a link for `target` under `profile` is written directly: a debug
-/// program on macOS arm64, unless `BURI_LINKER` names the linker to use.
+/// program on macOS arm64, or on Linux (`build/direct_elf.rs`), unless
+/// `BURI_LINKER` names the linker to use. A `valgrind` toolchain keeps debug
+/// information the direct linkers leave out, so its links use a linker.
 pub fn wanted(target: Target, profile: Profile) -> bool {
-    crate::build::test_host::wanted(target, profile)
+    let linux = cfg!(all(feature = "backend-stencil", not(feature = "valgrind")))
+        & (profile == Profile::Debug)
+        & (target.platform == crate::build::buildfile::Platform::Linux);
+    (crate::build::test_host::wanted(target, profile) || linux)
         && std::env::var_os("BURI_LINKER").is_none_or(|l| l.is_empty())
 }
 
@@ -94,7 +99,7 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
 }
 
 /// A shared, writable mapping of part of a file, unmapped when dropped.
-struct Mapped {
+pub(super) struct Mapped {
     at: *mut std::ffi::c_void,
     len: usize,
 }
@@ -114,7 +119,7 @@ unsafe extern "C" {
 impl Mapped {
     /// `len` bytes of `file` from `offset`, a whole number of pages in, which
     /// the file already holds.
-    fn new(file: &std::fs::File, offset: u64, len: usize) -> std::io::Result<Mapped> {
+    pub(super) fn new(file: &std::fs::File, offset: u64, len: usize) -> std::io::Result<Mapped> {
         use std::os::fd::AsRawFd as _;
         const PROT_READ_WRITE: i32 = 1 | 2;
         const MAP_SHARED: i32 = 1;

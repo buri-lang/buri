@@ -2302,8 +2302,20 @@ impl CDriver {
         // Written whole, with no linker process, where it can be; lld links
         // what it can't.
         if crate::build::direct::wanted(opts.target, opts.profile) {
+            use crate::build::direct_elf::{self, Source};
             let objects: Vec<&[u8]> = units.iter().map(|u| u.bytes.as_slice()).collect();
-            match crate::build::direct::link(&objects, &self.dir.join("artifact")) {
+            let artifact = self.dir.join("artifact");
+            let written = match (self.libc, &self.cross) {
+                (LibcMode::NotLinux, _) => crate::build::direct::link(&objects, &artifact),
+                (LibcMode::MuslBaked, _) => {
+                    direct_elf::link(opts.target, Source::Baked, &objects, &artifact)
+                }
+                (LibcMode::MuslCross, Some(cross)) => {
+                    direct_elf::link(opts.target, Source::Cross(cross.dir()), &objects, &artifact)
+                }
+                _ => Err("only a musl link this toolchain carries is written directly".into()),
+            };
+            match written {
                 Ok(()) => {
                     crate::build::create_parent(out);
                     return self.claim(out);
