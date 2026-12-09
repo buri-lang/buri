@@ -111,6 +111,7 @@ fn a_test_binary_a_signal_kills_fails_with_the_signal() {
         .env_remove("HOME")
         .env_remove("BURI_HOME")
         .env("CC", &driver)
+        .envs(A_LINKER.iter().copied())
         .capped_output()
         .unwrap();
     let said = format!(

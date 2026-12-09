@@ -10,19 +10,20 @@
 //! ```text
 //! __TEXT       header | runtime code | stubs | read-only constants
 //! __DATA       slots | constants | data | thread-local descriptors, data | zeros
-//! __BURI_TEXT, __BURI_CONST, __BURI_DATA, __LINKEDIT    as `build/surgical.rs` writes them
+//! __BURI_TEXT, __BURI_CONST, __BURI_DATA, __LINKEDIT    as `build/splice.rs` writes them
 //! ```
 //!
 //! The runtime half is a host of its own, made in memory: its first page,
-//! its `__LINKEDIT` and the hash of each of its pages. `surgical::splice` adds
-//! the program to it exactly as it adds one to the app host.
+//! its `__LINKEDIT` and the hash of each of its pages. `splice::splice` adds
+//! the program to it.
 //!
 //! The runtime is built with `panic = "abort"`, so nothing unwinds through
 //! it: its unwind tables, exception tables and debug sections are left out,
 //! as are the atoms that only they name.
 //!
-//! Opt-in while it's a prototype: [`SWITCH`] turns it on. Anything it can't
-//! do is an `Err`, and the link falls back to lld (`surgical::fell_back`).
+//! It's how a debug program on macOS arm64 is linked unless `BURI_LINKER`
+//! names a linker. Anything it can't do is an `Err`, and the link falls back
+//! to lld (`splice::fell_back`).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -36,47 +37,127 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::build::image::{self, HostSymbols, Slots};
-use crate::build::surgical::{
+use crate::build::splice::{
     self, NewSection, NewSegment, Parsed, CODE_ATTRIBUTES, IMPORT, LC_BUILD_VERSION,
     LC_CODE_SIGNATURE, LC_DATA_IN_CODE, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_DYSYMTAB,
     LC_FUNCTION_STARTS, LC_LOAD_DYLIB, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT_64, LC_SYMTAB,
-    LC_UUID, N_SECT, PAGE, PTR_64_OFFSET, SIGNED_PAGE, S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL,
-    VM_EXECUTE, VM_READ, VM_WRITE,
+    LC_UUID, N_SECT, PAGE, SIGNED_PAGE, S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL, VM_EXECUTE, VM_READ,
+    VM_WRITE,
 };
 use crate::compiler::backend::{Profile, Target};
 
-/// Writes debug programs directly when set to `1`.
-pub const SWITCH: &str = "BURI_DIRECT_LINK";
-
-/// Whether a link for `target` under `profile` is written directly.
+/// Whether a link for `target` under `profile` is written directly: a debug
+/// program on macOS arm64, unless `BURI_LINKER` names the linker to use.
 pub fn wanted(target: Target, profile: Profile) -> bool {
     crate::build::test_host::wanted(target, profile)
-        && std::env::var_os(SWITCH).is_some_and(|v| v == "1")
+        && std::env::var_os("BURI_LINKER").is_none_or(|l| l.is_empty())
 }
 
 /// Links `objects` and the runtime they reach into `out`.
+///
+/// The program is laid out straight into the file, through a shared mapping
+/// of it, as lld writes its output: its pages belong to the file, not to
+/// `buri`'s memory, so a large program costs `buri` no more memory than lld's
+/// link of it would.
 pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
     let runtime = runtime()?;
     let program = image::read(objects)?;
     let names: Vec<String> = program.imported().collect();
     let written = runtime.write(&names)?;
-    let laid = program.lay_out(&written.symbols, Slots::Yes)?;
-    let spliced = surgical::splice(&written.host, laid)?;
+    let io = |e: std::io::Error| format!("cannot write {}: {e}", out.display());
     let _ = std::fs::remove_file(out);
-    let write = || -> std::io::Result<()> {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(out)?;
-        file.write_all(&spliced.head)?;
-        file.write_all(written.bytes.get(spliced.head.len()..).unwrap_or_default())?;
-        file.write_all(&spliced.program)?;
-        file.write_all(&spliced.linkedit)
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(out)
+        .map_err(io)?;
+    let file_base = written.host.linkedit_off;
+    let write = || -> Result<(), String> {
+        let laid = program.lay_out(&written.symbols, Slots::Yes, |len| {
+            file.set_len(file_base + len as u64).map_err(io)?;
+            Mapped::new(&file, file_base, len).map_err(io)
+        })?;
+        let spliced = splice::splice(&written.host, laid)?;
+        let head = spliced.head.len();
+        file.write_all_at(&spliced.head, 0).map_err(io)?;
+        file.write_all_at(written.bytes.get(head..).unwrap_or_default(), head as u64)
+            .map_err(io)?;
+        let after = file_base + spliced.program.len() as u64;
+        file.write_all_at(&spliced.linkedit, after).map_err(io)
     };
-    write().map_err(|e| format!("cannot write {}: {e}", out.display()))
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(out);
+    })
+}
+
+/// A shared, writable mapping of part of a file, unmapped when dropped.
+struct Mapped {
+    at: *mut std::ffi::c_void,
+    len: usize,
+}
+
+unsafe extern "C" {
+    fn mmap(
+        addr: *mut std::ffi::c_void,
+        len: usize,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        offset: i64,
+    ) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+}
+
+impl Mapped {
+    /// `len` bytes of `file` from `offset`, a whole number of pages in, which
+    /// the file already holds.
+    fn new(file: &std::fs::File, offset: u64, len: usize) -> std::io::Result<Mapped> {
+        use std::os::fd::AsRawFd as _;
+        const PROT_READ_WRITE: i32 = 1 | 2;
+        const MAP_SHARED: i32 = 1;
+        let offset = i64::try_from(offset).map_err(std::io::Error::other)?;
+        // SAFETY: a new mapping the kernel places, of an open descriptor; it
+        // aliases nothing in this process.
+        let at = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ_WRITE,
+                MAP_SHARED,
+                file.as_raw_fd(),
+                offset,
+            )
+        };
+        (at as isize != -1)
+            .then_some(Mapped { at, len })
+            .ok_or_else(std::io::Error::last_os_error)
+    }
+}
+
+impl std::ops::Deref for Mapped {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY: `len` readable bytes from `at`, mapped until `drop`.
+        unsafe { std::slice::from_raw_parts(self.at.cast(), self.len) }
+    }
+}
+
+impl std::ops::DerefMut for Mapped {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `len` writable bytes from `at`, mapped until `drop`, and
+        // only reached through `self`.
+        unsafe { std::slice::from_raw_parts_mut(self.at.cast(), self.len) }
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        // SAFETY: the mapping `new` made, unmapped once.
+        unsafe { munmap(self.at, self.len) };
+    }
 }
 
 // Mach-O objects.
@@ -825,7 +906,7 @@ impl<'r> Link<'r> {
         }
     }
 
-    /// The runtime half's bytes, and the host `surgical::splice` adds the
+    /// The runtime half's bytes, and the host `splice::splice` adds the
     /// program to.
     fn write(&mut self) -> Result<(Vec<u8>, Parsed), String> {
         let data_file = (self.data_file_end - self.data_at).next_multiple_of(PAGE);
@@ -858,8 +939,8 @@ impl<'r> Link<'r> {
         }
         for import in &self.imports {
             if let (Some(stub), Some(slot)) = (import.stub, import.slot) {
-                for (k, w) in surgical::stub_words(stub, slot).iter().enumerate() {
-                    surgical::put(&mut bytes, stub as usize + 4 * k, &w.to_le_bytes())?;
+                for (k, w) in splice::stub_words(stub, slot).iter().enumerate() {
+                    splice::put(&mut bytes, stub as usize + 4 * k, &w.to_le_bytes())?;
                 }
             }
         }
@@ -923,7 +1004,7 @@ impl<'r> Link<'r> {
                 if self.atom(t)?.out.thread_local() {
                     // A descriptor's offset into each thread's copy.
                     let offset = target.wrapping_sub(self.thread_start);
-                    surgical::put(bytes, at, &offset.to_le_bytes())?;
+                    splice::put(bytes, at, &offset.to_le_bytes())?;
                 } else {
                     (target < 1 << 36)
                         .then_some(())
@@ -945,7 +1026,7 @@ impl<'r> Link<'r> {
                     .then_some(())
                     .ok_or("a call in the runtime is out of reach")?;
                 let word = (insn()? & 0xfc00_0000) | ((delta >> 2) as u32 & 0x03ff_ffff);
-                surgical::put(bytes, at, &word.to_le_bytes())?;
+                splice::put(bytes, at, &word.to_le_bytes())?;
             }
             (PAGE21 | GOT_LOAD_PAGE21 | TLVP_LOAD_PAGE21, _) => {
                 // A load from the GOT or of a thread-local descriptor of
@@ -961,17 +1042,17 @@ impl<'r> Link<'r> {
                     .ok_or("a page reference in the runtime is out of reach")?;
                 let p = pages.cast_unsigned() as u32;
                 let word = (insn()? & 0x9f00_001f) | ((p & 3) << 29) | (((p >> 2) & 0x7_ffff) << 5);
-                surgical::put(bytes, at, &word.to_le_bytes())?;
+                splice::put(bytes, at, &word.to_le_bytes())?;
             }
             (PAGEOFF12, To::Atom(..)) => {
                 let low = (self.target(to)?.wrapping_add_signed(addend) & 0xfff) as u32;
                 let word = page_offset(insn()?, low)?;
-                surgical::put(bytes, at, &word.to_le_bytes())?;
+                splice::put(bytes, at, &word.to_le_bytes())?;
             }
             (GOT_LOAD_PAGEOFF12, To::Import(i)) => {
                 let low = (self.slot(i)? & 0xfff) as u32;
                 let word = page_offset(insn()?, low)?;
-                surgical::put(bytes, at, &word.to_le_bytes())?;
+                splice::put(bytes, at, &word.to_le_bytes())?;
             }
             (GOT_LOAD_PAGEOFF12 | TLVP_LOAD_PAGEOFF12, To::Atom(..)) => {
                 // `ldr xd, [xn, slot]` becomes `add xd, xn, target`.
@@ -981,7 +1062,7 @@ impl<'r> Link<'r> {
                     .ok_or("a load through the GOT isn't an ldr")?;
                 let low = (self.target(to)?.wrapping_add_signed(addend) & 0xfff) as u32;
                 let word = 0x9100_0000 | (low << 10) | (word & 0x3ff);
-                surgical::put(bytes, at, &word.to_le_bytes())?;
+                splice::put(bytes, at, &word.to_le_bytes())?;
             }
             (kind, _) => return Err(format!("the runtime has a relocation of type {kind}")),
         }
@@ -1098,12 +1179,11 @@ impl<'r> Link<'r> {
 
         // The chained fixups: `__DATA`'s chains, the imports and their names.
         // The slots alone give `__DATA` fixups.
-        let data_starts = surgical::chain(
+        let data_starts = splice::chain(
             &mut bytes,
             words,
             segments.get(2).ok_or("a lost segment")?,
             0,
-            PTR_64_OFFSET,
         )?
         .ok_or("a runtime with no pointers")?;
         let mut fixups = vec![0u8; 32];
@@ -1165,7 +1245,7 @@ impl<'r> Link<'r> {
         }
         let mut strings: Vec<u8> = vec![b' ', 0];
         let names: Vec<&[u8]> = kept.iter().map(|k| k.0).collect();
-        let strxs = surgical::add_names(&mut strings, &names)?;
+        let strxs = splice::add_names(&mut strings, &names)?;
         let mut syms: Vec<u8> = Vec::with_capacity(16 * kept.len());
         for ((_, number, value), strx) in kept.iter().zip(strxs) {
             syms.extend_from_slice(&strx.to_le_bytes());
@@ -1190,11 +1270,11 @@ impl<'r> Link<'r> {
         for (k, seg) in segments.iter().enumerate() {
             let at = head.len();
             let base = [0, TEXT_VM, TEXT_VM].get(k).copied().unwrap_or(TEXT_VM);
-            surgical::segment_command(&mut head, seg, base, 0)?;
+            splice::segment_command(&mut head, seg, base, 0)?;
             commands.push((LC_SEGMENT_64, at, head.len() - at));
         }
         let at = head.len();
-        surgical::segment_command(
+        splice::segment_command(
             &mut head,
             &NewSegment {
                 name: b"__LINKEDIT",
@@ -1285,7 +1365,7 @@ impl<'r> Link<'r> {
             (self.data_at, self.data_file_end.next_multiple_of(page)),
         ] {
             hashes.resize((from / page) as usize, zero);
-            surgical::hash_pages(
+            splice::hash_pages(
                 bytes.get(from as usize..to as usize).unwrap_or_default(),
                 &mut hashes,
             );
@@ -1344,11 +1424,11 @@ fn page_offset(insn: u32, low: u32) -> Result<u32, String> {
 }
 
 fn put32(b: &mut [u8], at: usize, v: u32) -> Result<(), String> {
-    surgical::put(b, at, &v.to_le_bytes())
+    splice::put(b, at, &v.to_le_bytes())
 }
 
 fn put_bytes(b: &mut [u8], at: usize, v: &[u8]) -> Result<(), String> {
-    surgical::put(b, at, v)
+    splice::put(b, at, v)
 }
 
 /// The SHA-256 of a page of zeros.
@@ -1362,7 +1442,7 @@ fn zero_page_hash() -> [u8; 32] {
 }
 
 /// An ad-hoc, linker-signed code directory up to its hashes, as
-/// `surgical::splice` completes it.
+/// `splice::splice` completes it.
 fn directory(text_size: u64) -> Vec<u8> {
     let ident = b"app\0";
     let hash_offset = 88 + ident.len() as u32;

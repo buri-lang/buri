@@ -3464,10 +3464,14 @@ export fn main(host: NativeHost): Result<(), Str> {
             panic!("the product's link failed for {name}: {:?}", messages(&d));
         }
 
-        // The decision reached the command line, both halves of it.
-        assert!(
+        // The decision reached the command line, both halves of it, when a
+        // linker links. A link `buri` writes itself reads the archive in place.
+        let a_linker_links = !buri::build::direct::wanted(target, Profile::Debug);
+        assert_eq!(
             dir.join("link").join(ARCHIVE_NAME).exists(),
-            "`{name}` linked the archive and the archive was not staged"
+            a_linker_links,
+            "`{name}` staged the archive for a linker that did not run, or a linker ran \
+             without it"
         );
         let size = std::fs::metadata(&out).unwrap().len();
         let archive = ARCHIVE.len() as u64;

@@ -2769,7 +2769,11 @@ echo \"dyld[1]: Library not loaded: /usr/lib/libSystem.B.dylib\" >&2\\nkill -ABR
 
     let run = scratch.run_with_env(
         &["test", "//lib/a"],
-        &[("CC", &driver.display().to_string()), LINKED],
+        &[
+            &[("CC", driver.display().to_string().as_str()), LINKED][..],
+            A_LINKER,
+        ]
+        .concat(),
     );
     if run.stderr.contains("native-run-not-available") {
         run.exits(1);

@@ -228,19 +228,23 @@ fn a_cached_object_overwritten_in_place_is_compiled_again() {
     }
     assert!(zeroed > 0, "the cache holds no object files");
     scratch.edit("cmd/app/main.buri", "ctx, \"native\"", "ctx, \"edited\"");
-    scratch.run(&["build", "//cmd/app"]).ok();
-    scratch.run(&["run", "//cmd/app"]).ok().says("edited");
+    scratch.run_with_env(&["build", "//cmd/app"], A_LINKER).ok();
+    scratch
+        .run_with_env(&["run", "//cmd/app"], A_LINKER)
+        .ok()
+        .says("edited");
 }
 
 /// Every archive in the cache overwritten with zeros, its length kept: the
 /// runtime archive everywhere, and on Linux the musl sysroot's `libc.a` and
 /// `libunwind.a`. Each is hard-linked into every link directory, so a tool
 /// that edits one there in place, or a disk that damages it, reaches the
-/// cache. A build after an edit links the archives' real bytes again.
+/// cache. A build after an edit links the archives' real bytes again, with
+/// a linker, which is what reads them.
 #[test]
 fn a_cached_archive_overwritten_in_place_is_staged_again() {
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
-    scratch.run(&["build", "//cmd/app"]).ok();
+    scratch.run_with_env(&["build", "//cmd/app"], A_LINKER).ok();
     let mut zeroed = 0;
     for entry in cache_entries(&scratch) {
         let bytes = std::fs::read(&entry).unwrap();
@@ -251,8 +255,11 @@ fn a_cached_archive_overwritten_in_place_is_staged_again() {
     }
     assert!(zeroed > 0, "the cache holds no archives");
     scratch.edit("cmd/app/main.buri", "ctx, \"native\"", "ctx, \"edited\"");
-    scratch.run(&["build", "//cmd/app"]).ok();
-    scratch.run(&["run", "//cmd/app"]).ok().says("edited");
+    scratch.run_with_env(&["build", "//cmd/app"], A_LINKER).ok();
+    scratch
+        .run_with_env(&["run", "//cmd/app"], A_LINKER)
+        .ok()
+        .says("edited");
 }
 
 /// A link directory that can't be written, beside a cache that can't take the
@@ -300,15 +307,18 @@ fn is_relocatable_object(bytes: &[u8]) -> bool {
         || (at(0..4) == *b"\x7fELF" && at(16..18) == [1, 0])
 }
 
-/// `CC` names the C driver the link runs through, by name on `PATH` or by
-/// path, and one that isn't there is refused by the name it was given. On
+/// `CC` names the C driver a linker's link runs through, by name on `PATH` or
+/// by path, and one that isn't there is refused by the name it was given. On
 /// Ubuntu `cc` is a gcc, so the link goes through the machine's `musl-gcc`.
 #[test]
 fn the_link_runs_through_the_c_driver_cc_names() {
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
+    fn with_cc(cc: &str) -> Vec<(&str, &str)> {
+        [&[("CC", cc)][..], A_LINKER].concat()
+    }
     for missing in ["no-such-cc", "/nowhere/cc"] {
         scratch
-            .run_with_env(&["build", "--force", "//cmd/app"], &[("CC", missing)])
+            .run_with_env(&["build", "--force", "//cmd/app"], &with_cc(missing))
             .exits(1)
             .says(&format!(
                 "error: no C compiler on PATH to drive the link (looked for `{missing}`)"
@@ -321,13 +331,13 @@ fn the_link_runs_through_the_c_driver_cc_names() {
     let cc = String::from_utf8_lossy(&cc.stdout).trim().to_string();
     assert!(cc.starts_with('/'), "no `cc` on PATH: {cc:?}");
     scratch
-        .run_with_env(&["build", "--force", "//cmd/app"], &[("CC", &cc)])
+        .run_with_env(&["build", "--force", "//cmd/app"], &with_cc(&cc))
         .ok()
         .says("/cmd/app/app (");
     // A relative path is from where `buri` runs.
     scratch.write_executable("tools/cc", &format!("#!/bin/sh\nexec {cc} \"$@\"\n"));
     scratch
-        .run_with_env(&["build", "--force", "//cmd/app"], &[("CC", "tools/cc")])
+        .run_with_env(&["build", "--force", "//cmd/app"], &with_cc("tools/cc"))
         .ok()
         .says("/cmd/app/app (");
     // A file that isn't a program is there, and can't be run.
@@ -336,18 +346,15 @@ fn the_link_runs_through_the_c_driver_cc_names() {
         .display()
         .to_string();
     scratch
-        .run_with_env(
-            &["build", "--force", "//cmd/app"],
-            &[("CC", &not_a_program)],
-        )
+        .run_with_env(&["build", "--force", "//cmd/app"], &with_cc(&not_a_program))
         .exits(1)
         .says(&format!("error: cannot run {not_a_program}: "))
         .says("fix: install a C toolchain, or set `CC` to one");
 }
 
-/// A C driver whose link fails: the build and `--check-reproducible` both
-/// say the link failed, with the linker's own words and the command to rerun.
-/// The driver compiles, so on Linux it passes for a clang that can target musl
+/// A C driver whose link fails, where a linker links: the build and
+/// `--check-reproducible` both say the link failed, with the linker's own
+/// words and the command to rerun. The driver compiles, so on Linux it passes for a clang that can target musl
 /// rather than giving way to the machine's `musl-gcc`.
 #[test]
 fn a_failing_link_reports_the_linker_s_output() {
@@ -359,12 +366,13 @@ fn a_failing_link_reports_the_linker_s_output() {
          echo \"fake-ld: error: this linker links nothing\" >&2\nexit 1\n",
     );
     let cc = cc.display().to_string();
+    let env = [&[("CC", cc.as_str())][..], A_LINKER].concat();
     for args in [
         &["build", "//cmd/app"][..],
         &["build", "--check-reproducible", "//cmd/app"],
     ] {
         scratch
-            .run_with_env(args, &[("CC", &cc)])
+            .run_with_env(args, &env)
             .exits(1)
             .says("error: the link failed (")
             .says("fake-ld: error: this linker links nothing")
@@ -1895,8 +1903,8 @@ fn a_read_only_link_directory_is_an_error() {
     scratch.run(&["run", "//cmd/app"]).ok().says("native");
 }
 
-/// A C driver that says it linked but wrote no program is an error naming the
-/// file it should have written.
+/// A C driver that says it linked but wrote no program, where a linker
+/// links, is an error naming the file it should have written.
 #[test]
 fn a_link_that_writes_no_program_is_an_error() {
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
@@ -1908,7 +1916,10 @@ fn a_link_that_writes_no_program_is_an_error() {
         .display()
         .to_string();
     scratch
-        .run_with_env(&["build", "//cmd/app"], &[("CC", &cc)])
+        .run_with_env(
+            &["build", "//cmd/app"],
+            &[&[("CC", cc.as_str())][..], A_LINKER].concat(),
+        )
         .exits(1)
         .says("error: the link produced no ")
         .says("/artifact: ");

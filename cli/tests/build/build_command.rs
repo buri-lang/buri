@@ -123,8 +123,17 @@ echo $n > "$FAKE_COUNT"
 exit 0
 "#;
 
+/// How a message names [`A_LINKER`], after the C driver.
+fn and_a_linker() -> String {
+    A_LINKER
+        .iter()
+        .map(|(k, v)| format!(" with `{k}={v}`"))
+        .collect()
+}
+
 /// Two links that write different executables from the same objects are
-/// reported, naming the executable and pointing at the objects above it.
+/// reported, naming the executable and pointing at the objects above it, and
+/// the linker as it was chosen.
 ///
 /// macOS only: a Linux link of a musl runtime goes through a musl driver, not
 /// the `CC` given.
@@ -150,13 +159,14 @@ fn an_executable_that_differs_between_two_links_is_not_reproducible() {
         ("FAKE_COUNT", count.as_str()),
         ("BURI_HOME", home.as_str()),
     ];
+    let linked = [env.as_slice(), A_LINKER].concat();
     scratch
-        .run_with_env(&["build", "--check-reproducible", "//cmd/app"], &env)
+        .run_with_env(&["build", "--check-reproducible", "//cmd/app"], &linked)
         .exits(1)
         .says("error: //cmd/app is not reproducible")
         .says("/cmd/app/app differs between two builds of the same tree, first at byte ")
         .says("the objects above say whether this is a codegen difference or a link one")
-        .says(&format!("= the objects are the same in both builds, so the difference may come from the linker, `CC={driver}`"))
+        .says(&format!("= the objects are the same in both builds, so the difference may come from the linker, `CC={driver}`{}", and_a_linker()))
         .silent_about("toolchain bug");
     let forced = [env.as_slice(), &[("BURI_LINKER", "cc")]].concat();
     scratch
@@ -169,7 +179,7 @@ fn an_executable_that_differs_between_two_links_is_not_reproducible() {
 }
 
 /// A `cc` found on `PATH` is the machine's, not this toolchain's, so a link
-/// that differs is put down to it by path.
+/// it made that differs is put down to it by path.
 #[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
 #[test]
 fn an_executable_the_machine_s_linker_made_differ_names_that_linker() {
@@ -200,6 +210,7 @@ fn an_executable_the_machine_s_linker_made_differ_names_that_linker() {
     .current_dir(&scratch.root)
     .env_remove("CC")
     .env_remove("BURI_LINKER")
+    .envs(A_LINKER.iter().copied())
     .envs([
         ("PATH", path.as_str()),
         ("REAL_CC", real.as_str()),
@@ -216,6 +227,6 @@ fn an_executable_the_machine_s_linker_made_differ_names_that_linker() {
     };
     run.heap_ok()
         .exits(1)
-        .says(&format!("= the objects are the same in both builds, so the difference may come from the linker, `{driver}`"))
+        .says(&format!("= the objects are the same in both builds, so the difference may come from the linker, `{driver}`{}", and_a_linker()))
         .silent_about("toolchain bug");
 }

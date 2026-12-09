@@ -1,10 +1,6 @@
-//! The surgical linker: a debug program on macOS arm64, spliced into a copy of
-//! a host linked once per toolchain, with no linker process
-//! (`design/CUSTOM_LINKER.md`).
-//!
-//! The host is the test host's link of all of `libburi_rt.a` and libSystem,
-//! with room for more load commands (`build/test_host.rs`, [`Kind::App`]).
-//! Each link clones it and adds the program before its `__LINKEDIT`:
+//! The program half of a direct link (`build/direct.rs`,
+//! `design/CUSTOM_LINKER.md`): the program added after the runtime host
+//! direct writes, before its `__LINKEDIT`:
 //!
 //! ```text
 //! host's __TEXT __DATA_CONST __DATA | __BURI_TEXT __BURI_CONST __BURI_DATA | __LINKEDIT
@@ -20,8 +16,8 @@
 //! program's `main`, `LC_UUID` is a digest of what was added, and the ad-hoc
 //! signature reuses the host's hash of every page that didn't change.
 //!
-//! Opt-in while it's a prototype: [`SWITCH`] turns it on. Anything it can't
-//! do is an `Err`, and the link falls back to lld ([`fell_back`]).
+//! Anything it can't do is an `Err`, and the link falls back to lld
+//! ([`fell_back`]).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -31,31 +27,20 @@
               the range check that follows catches the result"
 )]
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
-use crate::build::image::{self, Fixup, Laid, Slots};
-use crate::build::test_host::{self, Host};
-use crate::compiler::backend::{Profile, Target};
-
-/// Links debug programs surgically when set to `1`.
-pub const SWITCH: &str = "BURI_SURGICAL_LINK";
-
-/// Whether a link for `target` under `profile` is spliced into the app host.
-pub fn wanted(target: Target, profile: Profile) -> bool {
-    test_host::wanted(target, profile) && std::env::var_os(SWITCH).is_some_and(|v| v == "1")
-}
+use crate::build::image::{self, Fixup, Laid};
 
 /// Why the first link that fell back to the linker did.
 static FELL_BACK: Mutex<Option<String>> = Mutex::new(None);
 
-/// Notes that a link asked to be made `how` ("surgically", "directly") fell
-/// back to the linker, and why.
-pub fn fall_back(how: &str, why: &str) {
+/// Notes that a link that was to be written directly fell back to the
+/// linker, and why.
+pub fn fall_back(why: &str) {
     FELL_BACK
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(|| format!("not linked {how}: {why}"));
+        .get_or_insert_with(|| format!("not linked directly: {why}"));
 }
 
 /// What `--verbose` says about a link that fell back to the linker, if one
@@ -65,33 +50,6 @@ pub fn fell_back() -> Option<String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
-}
-
-/// Links `objects` into `out`, against the app host `linker` links.
-pub fn link(
-    objects: &[&[u8]],
-    linker: &crate::build::link::CDriver,
-    out: &Path,
-) -> Result<(), String> {
-    let host = test_host::app(linker)?;
-    let parsed = parsed(&host)?;
-    let laid = image::lay_out(objects, &host.symbols, Slots::Yes)?;
-    let spliced = splice(&parsed, laid)?;
-    // A new file, never one an earlier link might share with the cache, and
-    // a clone on APFS: only the pages written below are new blocks.
-    let _ = std::fs::remove_file(out);
-    std::fs::copy(&host.path, out).map_err(|e| format!("cannot copy the app host: {e}"))?;
-    let write = || -> std::io::Result<()> {
-        use std::os::unix::fs::FileExt as _;
-        let file = std::fs::OpenOptions::new().write(true).open(out)?;
-        file.write_all_at(&spliced.head, 0)?;
-        file.set_len(parsed.linkedit_off)?;
-        file.write_all_at(&spliced.program, parsed.linkedit_off)?;
-        let after = parsed.linkedit_off + spliced.program.len() as u64;
-        file.write_all_at(&spliced.linkedit, after)?;
-        Ok(())
-    };
-    write().map_err(|e| format!("cannot write {}: {e}", out.display()))
 }
 
 // Mach-O.
@@ -104,7 +62,6 @@ pub(super) const LC_UUID: u32 = 0x1b;
 pub(super) const LC_CODE_SIGNATURE: u32 = 0x1d;
 pub(super) const LC_FUNCTION_STARTS: u32 = 0x26;
 pub(super) const LC_DATA_IN_CODE: u32 = 0x29;
-const LC_SOURCE_VERSION: u32 = 0x2a;
 pub(super) const LC_BUILD_VERSION: u32 = 0x32;
 pub(super) const LC_MAIN: u32 = 0x8000_0028;
 pub(super) const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
@@ -113,11 +70,9 @@ pub(super) const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 pub(super) const PAGE: u64 = 16 * 1024;
 /// The signature hashes pages of this size.
 pub(super) const SIGNED_PAGE: usize = 4096;
-/// `DYLD_CHAINED_PTR_64`: a rebase's target is a virtual address.
-const PTR_64: u16 = 2;
 /// `DYLD_CHAINED_PTR_64_OFFSET`, as Apple's `ld` writes: a rebase's target
-/// is an offset from the Mach header. Otherwise as [`PTR_64`].
-pub(super) const PTR_64_OFFSET: u16 = 6;
+/// is an offset from the Mach header.
+const PTR_64_OFFSET: u16 = 6;
 /// `DYLD_CHAINED_IMPORT`.
 pub(super) const IMPORT: u32 = 1;
 pub(super) const VM_READ: u32 = 1;
@@ -133,19 +88,9 @@ fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
     w.copy_from_slice(
         at.checked_add(4)
             .and_then(|end| b.get(at..end))
-            .ok_or("the app host is cut short")?,
+            .ok_or("the host is cut short")?,
     );
     Ok(u32::from_le_bytes(w))
-}
-
-fn u64_at(b: &[u8], at: usize) -> Result<u64, String> {
-    let mut w = [0u8; 8];
-    w.copy_from_slice(
-        at.checked_add(8)
-            .and_then(|end| b.get(at..end))
-            .ok_or("the app host is cut short")?,
-    );
-    Ok(u64::from_le_bytes(w))
 }
 
 pub(super) fn put(b: &mut [u8], at: usize, bytes: &[u8]) -> Result<(), String> {
@@ -160,7 +105,7 @@ fn slice(b: &[u8], at: u64, len: u64) -> Result<&[u8], String> {
     let (at, len) = (at as usize, len as usize);
     at.checked_add(len)
         .and_then(|end| b.get(at..end))
-        .ok_or_else(|| "a part of the app host is outside it".to_string())
+        .ok_or_else(|| "a part of the host is outside it".to_string())
 }
 
 /// What a link needs of the host, read once per process, or written by
@@ -188,143 +133,6 @@ pub(super) struct Parsed {
     pub(super) uuid: [u8; 16],
 }
 
-fn parsed(host: &Host) -> Result<Arc<Parsed>, String> {
-    static PARSED: OnceLock<Result<Arc<Parsed>, String>> = OnceLock::new();
-    PARSED
-        .get_or_init(|| parse(&host.path).map(Arc::new))
-        .clone()
-}
-
-fn parse(path: &Path) -> Result<Parsed, String> {
-    use std::os::unix::fs::FileExt as _;
-    let io = |e: std::io::Error| format!("cannot read the app host: {e}");
-    let file = std::fs::File::open(path).map_err(io)?;
-    let mut head = vec![0u8; PAGE as usize];
-    file.read_exact_at(&mut head, 0).map_err(io)?;
-    (u32_at(&head, 0)? == 0xfeed_facf)
-        .then_some(())
-        .ok_or("the app host isn't a 64-bit Mach-O file")?;
-    let (ncmds, sizeofcmds) = (u32_at(&head, 16)? as usize, u32_at(&head, 20)? as usize);
-    (32 + sizeofcmds <= head.len())
-        .then_some(())
-        .ok_or("the app host's load commands don't fit in a page")?;
-    let mut commands = Vec::with_capacity(ncmds);
-    let (mut at, mut sections, mut dylibs) = (32usize, 0u32, Vec::new());
-    let mut text_vm = None;
-    let (mut end_vm, mut room) = (0u64, usize::MAX);
-    let mut linkedit = None;
-    let mut signature = None;
-    let mut uuid = [0u8; 16];
-    for _ in 0..ncmds {
-        let (cmd, size) = (u32_at(&head, at)?, u32_at(&head, at + 4)? as usize);
-        match cmd {
-            LC_SEGMENT_64 => {
-                let name = head.get(at + 8..at + 24).unwrap_or_default();
-                let (vm, vmsize, fileoff) = (
-                    u64_at(&head, at + 24)?,
-                    u64_at(&head, at + 32)?,
-                    u64_at(&head, at + 40)?,
-                );
-                let nsects = u32_at(&head, at + 64)?;
-                if name.starts_with(b"__LINKEDIT\0") {
-                    linkedit = Some((vm, fileoff, u64_at(&head, at + 48)?));
-                } else {
-                    end_vm = end_vm.max(vm + vmsize);
-                }
-                if name.starts_with(b"__TEXT\0") {
-                    text_vm = Some(vm);
-                }
-                for i in 0..nsects as usize {
-                    let s = at + 72 + 80 * i;
-                    let offset = u32_at(&head, s + 48)?;
-                    // A zero-fill section's offset is 0.
-                    if offset != 0 {
-                        room = room.min(offset as usize);
-                    }
-                }
-                sections += nsects;
-            }
-            LC_LOAD_DYLIB => {
-                dylibs.push(head.get(at + u32_at(&head, at + 8)? as usize..at + size));
-            }
-            LC_UUID => {
-                uuid.copy_from_slice(head.get(at + 8..at + 24).ok_or("a cut-short LC_UUID")?);
-            }
-            LC_CODE_SIGNATURE => {
-                signature = Some((u32_at(&head, at + 8)?, u32_at(&head, at + 12)?));
-            }
-            LC_SYMTAB
-            | LC_DYSYMTAB
-            | LC_LOAD_DYLINKER
-            | LC_FUNCTION_STARTS
-            | LC_DATA_IN_CODE
-            | LC_SOURCE_VERSION
-            | LC_BUILD_VERSION
-            | LC_MAIN
-            | LC_DYLD_EXPORTS_TRIE
-            | LC_DYLD_CHAINED_FIXUPS => {}
-            other => return Err(format!("the app host has a load command {other:#x}")),
-        }
-        commands.push((cmd, at, size));
-        at += size;
-    }
-    let (_, linkedit_off, linkedit_size) = linkedit.ok_or("the app host has no __LINKEDIT")?;
-    let mut linkedit = vec![0u8; linkedit_size as usize];
-    file.read_exact_at(&mut linkedit, linkedit_off)
-        .map_err(io)?;
-    let (sig_off, sig_size) = signature.ok_or("the app host isn't signed")?;
-    let sig = slice(
-        &linkedit,
-        u64::from(sig_off) - linkedit_off,
-        u64::from(sig_size),
-    )?;
-    let be = |at: usize| -> Result<u32, String> {
-        let b = sig.get(at..at + 4).ok_or("a cut-short signature")?;
-        Ok(u32::from_be_bytes([
-            b.first().copied().unwrap_or(0),
-            b.get(1).copied().unwrap_or(0),
-            b.get(2).copied().unwrap_or(0),
-            b.get(3).copied().unwrap_or(0),
-        ]))
-    };
-    ([be(0)?, be(8)?, be(12)?] == [0xfade_0cc0, 1, 0])
-        .then_some(())
-        .ok_or("the app host's signature isn't one code directory")?;
-    let cd = be(16)? as usize;
-    let directory = sig.get(cd..).ok_or("a cut-short signature")?;
-    let bed = |at: usize| be(cd + at);
-    let (hash_offset, slots) = (bed(16)? as usize, bed(28)? as usize);
-    let shape = directory.get(36..40).unwrap_or_default();
-    ((bed(0)?, bed(24)?, shape) == (0xfade_0c02, 0, [32, 2, 0, 12].as_slice()))
-        .then_some(())
-        .ok_or("the app host's code directory isn't SHA-256 over 4 KiB pages")?;
-    let hashes = directory
-        .get(hash_offset..hash_offset + 32 * slots)
-        .ok_or("a cut-short code directory")?
-        .as_chunks::<32>()
-        .0
-        .to_vec();
-    let libsystem = dylibs
-        .iter()
-        .position(|n| n.is_some_and(|n| n.starts_with(b"/usr/lib/libSystem.B.dylib\0")))
-        .ok_or("the app host doesn't load libSystem")? as u32
-        + 1;
-    Ok(Parsed {
-        directory: directory.get(..hash_offset).unwrap_or_default().to_vec(),
-        head,
-        linkedit_off,
-        linkedit,
-        commands,
-        sections: u8::try_from(sections).map_err(|_| "the app host has too many sections")?,
-        text_vm: text_vm.ok_or("the app host has no __TEXT")?,
-        end_vm,
-        room,
-        libsystem,
-        hashes,
-        uuid,
-    })
-}
-
 /// One of the program's segments.
 pub(super) struct NewSegment {
     pub(super) name: &'static [u8],
@@ -348,13 +156,15 @@ pub(super) struct NewSection {
 
 /// The host's first page with the new load commands, and everything from its
 /// `__LINKEDIT` on: the program, then the new `__LINKEDIT`.
-pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, String> {
+pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
+    host: &Parsed,
+    laid: Laid<'_, B>,
+) -> Result<Spliced<B>, String> {
     let base = host.end_vm.next_multiple_of(PAGE);
     let file_base = host.linkedit_off;
     let base_off = base - host.text_vm;
     let file_len = (laid.data_at + laid.data).next_multiple_of(PAGE);
-    let mut app = std::mem::take(&mut laid.bytes);
-    app.resize(file_len as usize, 0);
+    let mut app = laid.bytes;
 
     // The program's segments, each a whole number of pages.
     let mut segments = vec![NewSegment {
@@ -458,7 +268,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
     );
     ([u32_at(chained, 0)?, imports_format, u32_at(chained, 24)?] == [0, IMPORT, 0])
         .then_some(())
-        .ok_or("the app host's chained fixups aren't in the plain format")?;
+        .ok_or("the host's chained fixups aren't in the plain format")?;
     let mut host_imports: crate::hash::Map<&[u8], u32> = crate::hash::Map::default();
     let pool = chained.get(symbols_off..).unwrap_or_default();
     for i in 0..imports_count {
@@ -467,23 +277,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
         let name = name.split(|&c| c == 0).next().unwrap_or_default();
         host_imports.entry(name).or_insert(i as u32);
     }
-    // dyld takes one pointer format for every segment, so the program's
-    // chains use the host's.
     let host_segs = u32_at(chained, starts_off)? as usize;
-    let mut format = PTR_64;
-    for i in 0..host_segs {
-        let at = u32_at(chained, starts_off + 4 + 4 * i)? as usize;
-        if at != 0 {
-            let word = u32_at(chained, starts_off + at + 4)?;
-            format = (word >> 16) as u16;
-            break;
-        }
-    }
-    let rebase_from = match format {
-        PTR_64 => 0,
-        PTR_64_OFFSET => host.text_vm,
-        other => return Err(format!("the app host's pointers are in format {other}")),
-    };
     let mut new_imports: Vec<Vec<u8>> = Vec::new();
     let mut ordinals: Vec<Option<u32>> = Vec::with_capacity(laid.imports.len());
     for import in &laid.imports {
@@ -524,7 +318,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
         Ok((1 << 63) | (u64::from(addend) << 24) | u64::from(ordinal))
     };
     let rebase = |target: u64| -> Result<u64, String> {
-        let target = target.wrapping_sub(rebase_from);
+        let target = target.wrapping_sub(host.text_vm);
         (target < 1 << 36)
             .then_some(target)
             .ok_or_else(|| "an address past what a rebase holds".to_string())
@@ -575,7 +369,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
     // The chains, a page at a time in each segment that has fixups.
     let mut starts: Vec<Option<Vec<u8>>> = Vec::new();
     for seg in &segments {
-        starts.push(chain(&mut app, &words, seg, base_off, format)?);
+        starts.push(chain(&mut app, &words, seg, base_off)?);
     }
 
     // The new chained fixups: the host's segments, the program's, then
@@ -599,9 +393,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
             )
         });
     }
-    let linkedit_starts = per_seg
-        .pop()
-        .ok_or("the app host's fixups have no segments")?;
+    let linkedit_starts = per_seg.pop().ok_or("the host's fixups have no segments")?;
     per_seg.extend(starts.iter().map(Option::as_deref));
     per_seg.push(linkedit_starts);
     for (i, s) in per_seg.iter().enumerate() {
@@ -694,7 +486,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
     for off in [32, 40, 48, 64, 72] {
         (u32_at(&host.head, dysymtab + off)? == 0)
             .then_some(())
-            .ok_or("the app host has old-style dynamic tables")?;
+            .ok_or("the host has old-style dynamic tables")?;
     }
 
     // The new `__LINKEDIT`, its parts in the host's order.
@@ -802,7 +594,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
     let end = 32 + commands.len();
     (end <= host.room)
         .then_some(())
-        .ok_or("the app host has no room for the program's load commands")?;
+        .ok_or("the host has no room for the program's load commands")?;
     let old_end = 32 + u32_at(&host.head, 20)? as usize;
     put(&mut head, 32, &commands)?;
     head.get_mut(end..old_end.max(end))
@@ -826,14 +618,14 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
     (file_base as usize)
         .is_multiple_of(SIGNED_PAGE)
         .then_some(())
-        .ok_or("the app host's __LINKEDIT isn't on a page")?;
+        .ok_or("the host's __LINKEDIT isn't on a page")?;
     let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(slots);
     // Hashed once the UUID is in.
     hashes.resize(header_pages.min(host_pages), [0; 32]);
     hashes.extend_from_slice(
         host.hashes
             .get(hashes.len()..host_pages)
-            .ok_or("the app host's signature is short")?,
+            .ok_or("the host's signature is short")?,
     );
     hash_pages(&app, &mut hashes);
     hash_pages(&linkedit, &mut hashes);
@@ -850,7 +642,7 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
         digest.update(h);
     }
     let sum = digest.finish_bytes();
-    let uuid_at = uuid_at.ok_or("the app host has no LC_UUID")?;
+    let uuid_at = uuid_at.ok_or("the host has no LC_UUID")?;
     put(&mut head, uuid_at, sum.get(..16).unwrap_or_default())?;
     for (page, hash) in hashes.iter_mut().enumerate().take(header_pages) {
         let from = page * SIGNED_PAGE;
@@ -897,11 +689,11 @@ pub(super) fn splice(host: &Parsed, mut laid: Laid<'_>) -> Result<Spliced, Strin
 
 /// What [`splice`] makes: the file's first page, and what follows the host's
 /// last segment, written one after the other.
-pub(super) struct Spliced {
+pub(super) struct Spliced<B> {
     /// The host's first page with the new load commands.
     pub(super) head: Vec<u8>,
     /// The program's segments, whole pages.
-    pub(super) program: Vec<u8>,
+    pub(super) program: B,
     /// The new `__LINKEDIT`, its signature last.
     pub(super) linkedit: Vec<u8>,
 }
@@ -915,7 +707,6 @@ pub(super) fn chain(
     words: &[(u64, u64)],
     seg: &NewSegment,
     offset: u64,
-    format: u16,
 ) -> Result<Option<Vec<u8>>, String> {
     let from = words.partition_point(|w| w.0 < seg.at);
     let to = words.partition_point(|w| w.0 < seg.at + seg.filesize);
@@ -948,7 +739,7 @@ pub(super) fn chain(
     let mut s = Vec::with_capacity(22 + 2 * pages);
     s.extend_from_slice(&((22 + 2 * pages) as u32).to_le_bytes());
     s.extend_from_slice(&(PAGE as u16).to_le_bytes());
-    s.extend_from_slice(&format.to_le_bytes());
+    s.extend_from_slice(&PTR_64_OFFSET.to_le_bytes());
     s.extend_from_slice(&(offset + seg.at).to_le_bytes());
     s.extend_from_slice(&0u32.to_le_bytes());
     s.extend_from_slice(&(pages as u16).to_le_bytes());
@@ -988,7 +779,7 @@ fn command(host: &Parsed, kind: u32) -> Result<usize, String> {
         .iter()
         .find(|c| c.0 == kind)
         .map(|c| c.1)
-        .ok_or_else(|| format!("the app host has no load command {kind:#x}"))
+        .ok_or_else(|| format!("the host has no load command {kind:#x}"))
 }
 
 /// The bytes a `linkedit_data_command` at `at` names, `field` bytes in.

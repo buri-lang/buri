@@ -341,9 +341,8 @@ pub fn command_build(args: &arguments::Args) -> i32 {
             println!("{note}");
         }
     }
-    // Why a link asked to be surgical or direct went to lld
-    // (`build/surgical.rs`, `build/direct.rs`).
-    if let Some(said) = crate::build::surgical::fell_back().filter(|_| args.flags.verbose) {
+    // Why a link to be written directly went to lld (`build/direct.rs`).
+    if let Some(said) = crate::build::splice::fell_back().filter(|_| args.flags.verbose) {
         eprintln!("{said}");
     }
     if failed {

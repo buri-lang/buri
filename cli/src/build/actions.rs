@@ -2247,10 +2247,7 @@ pub fn link_key_of(
         k.dependency(key);
     }
     k.input("runtime", runtime_archive_hash().as_bytes());
-    // A spliced program is another file than lld's link of the same units.
-    if crate::build::surgical::wanted(target, mode_profile(mode)) {
-        k.input("surgical", b"1");
-    }
+    // A written program is another file than lld's link of the same units.
     if crate::build::direct::wanted(target, mode_profile(mode)) {
         k.input("direct", b"1");
     }
@@ -3939,9 +3936,6 @@ fn native_front_key(
     let identity = linker.identity();
     k.linker(&identity.name, &identity.version);
     k.input("libc", identity.link.as_bytes());
-    if crate::build::surgical::wanted(target_of(output), profile_of(flags)) {
-        k.input("surgical", b"1");
-    }
     if crate::build::direct::wanted(target_of(output), profile_of(flags)) {
         k.input("direct", b"1");
     }

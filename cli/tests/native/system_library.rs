@@ -5,7 +5,8 @@
 //! the libraries it re-exports, on every link. Each program here is built on
 //! every native backend, run, and its `BURI_PROFILE=1` count of the symbols
 //! handed over is held to a bound. The count is of what the linker was
-//! handed, not a timing.
+//! handed, not a timing. A dev build `buri` writes itself reads no
+//! `libSystem.tbd`, so these builds ask for lld.
 
 use crate::hang::Capped;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,7 @@ fn built(name: &str, source: &str, backend: &str, mode: &[&str]) -> (String, u64
         .args(["build", "//cmd/app"])
         .args(mode)
         .env("BURI_PROFILE", "1")
+        .env("BURI_LINKER", "lld")
         .capped_output()
         .unwrap();
     let all = format!(

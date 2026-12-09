@@ -31,32 +31,8 @@ use crate::compiler::backend::{Profile, Target};
 #[cfg(feature = "test-hooks")]
 pub const LINKED: &str = "BURI_TEST_LINKED";
 
-/// Which host: the test host, or the one the surgical linker splices a
-/// program into (`build/surgical.rs`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Test,
-    App,
-}
-
-impl Kind {
-    /// Its directory under `$BURI_HOME`, and its file's name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Test => "test-host",
-            Kind::App => "app-host",
-        }
-    }
-
-    /// What its link adds to the test host's. The app host leaves room for
-    /// the program's load commands, and exports nothing, as a program doesn't.
-    fn link_flags(self) -> &'static [&'static str] {
-        match self {
-            Kind::Test => &[],
-            Kind::App => &["-Wl,-headerpad,0x1000", "-Wl,-no_exported_symbols"],
-        }
-    }
-}
+/// Its directory under `$BURI_HOME`, and its file's name.
+const NAME: &str = "test-host";
 
 pub struct Host {
     pub path: PathBuf,
@@ -105,17 +81,6 @@ pub fn get(linker: &CDriver) -> Result<Arc<Host>, String> {
     HOST.get_or_init(|| find(linker).map(Arc::new)).clone()
 }
 
-/// The app host `linker` links, once per process.
-pub fn app(linker: &CDriver) -> Result<Arc<Host>, String> {
-    static HOST: OnceLock<Result<Arc<Host>, String>> = OnceLock::new();
-    HOST.get_or_init(|| {
-        let home = crate::build::runtime_cross::buri_home()
-            .map_err(|_| "there is no home directory to keep it in")?;
-        of_kind(Kind::App, &home, linker).map(Arc::new)
-    })
-    .clone()
-}
-
 fn find(linker: &CDriver) -> Result<Host, String> {
     #[cfg(feature = "test-hooks")]
     if std::env::var_os(LINKED).is_some() {
@@ -130,30 +95,20 @@ fn find(linker: &CDriver) -> Result<Host, String> {
 /// probed if `home` has none yet. For a test harness that keeps a home of its
 /// own; `buri` itself asks [`get`].
 pub fn in_home(home: &Path, linker: &CDriver) -> Result<Host, String> {
-    of_kind(Kind::Test, home, linker)
-}
-
-/// The host of `kind` that `linker` links, in `home`.
-pub fn of_kind(kind: Kind, home: &Path, linker: &CDriver) -> Result<Host, String> {
-    let key = key(kind, linker);
-    let dir = home.join(kind.name()).join(&key);
-    if let Some(host) = ready(kind, &dir, &key) {
+    let key = key(linker);
+    let dir = home.join(NAME).join(&key);
+    if let Some(host) = ready(&dir, &key) {
         return host;
     }
-    let work = build(kind, &dir, &key, linker)?;
+    let work = build(&dir, &key, linker)?;
     #[cfg(feature = "test-hooks")]
     PLACING.held();
     // Another process may have put its own there first, which is as good.
     if std::fs::rename(&work, &dir).is_err() {
         let _ = std::fs::remove_dir_all(&work);
     }
-    ready(kind, &dir, &key).unwrap_or_else(|| {
-        Err(format!(
-            "cannot keep the {} in {}",
-            kind.name().replace('-', " "),
-            dir.display()
-        ))
-    })
+    ready(&dir, &key)
+        .unwrap_or_else(|| Err(format!("cannot keep the test host in {}", dir.display())))
 }
 
 /// Where a test holds `buri` with a host linked and not yet in place
@@ -162,7 +117,7 @@ pub fn of_kind(kind: Kind, home: &Path, linker: &CDriver) -> Result<Host, String
 static PLACING: crate::hold::Point = crate::hold::Point::new("test-host");
 
 /// The host in `dir`, or why it can't be used, or `None` when there isn't one.
-fn ready(kind: Kind, dir: &Path, key: &str) -> Option<Result<Host, String>> {
+fn ready(dir: &Path, key: &str) -> Option<Result<Host, String>> {
     let probe = std::fs::read_to_string(dir.join("probe")).ok()?;
     if probe.trim() != "ok" {
         return Some(Err(probe.trim().to_string()));
@@ -170,40 +125,36 @@ fn ready(kind: Kind, dir: &Path, key: &str) -> Option<Result<Host, String>> {
     let symbols = std::fs::read_to_string(dir.join("symbols"))
         .ok()
         .and_then(|t| HostSymbols::from_text(&t));
-    let path = dir.join(kind.name());
+    let path = dir.join(NAME);
     Some(match symbols {
         Some(symbols) if path.is_file() => Ok(Host {
             path,
             key: key.to_string(),
             symbols,
         }),
-        _ => Err(format!(
-            "the {} in {} is incomplete",
-            kind.name().replace('-', " "),
-            dir.display()
-        )),
+        _ => Err(format!("the test host in {} is incomplete", dir.display())),
     })
 }
 
 /// The host's key: what its bytes and symbols are a function of.
-fn key(kind: Kind, linker: &CDriver) -> String {
+fn key(linker: &CDriver) -> String {
     let id = linker.identity();
     let text = format!(
         "{}\0{}\0{}\0{}\0{}\0{}{}",
-        kind.name(),
+        NAME,
         image::VERSION,
         crate::build::actions::runtime_archive_hash(),
         id.name,
         id.version,
         id.link,
-        kind.link_flags().concat()
+        ""
     );
     crate::build::cache::hash_bytes(text.as_bytes())
 }
 
 /// Links and probes a host in a directory of its own beside `dir`, and answers
 /// that directory.
-fn build(kind: Kind, dir: &Path, key: &str, linker: &CDriver) -> Result<PathBuf, String> {
+fn build(dir: &Path, key: &str, linker: &CDriver) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let parent = dir.parent().ok_or("the host has no directory")?;
@@ -218,27 +169,17 @@ fn build(kind: Kind, dir: &Path, key: &str, linker: &CDriver) -> Result<PathBuf,
         )
         .map_err(io)?;
         linker
-            .link_test_host(&work, kind.name(), kind.link_flags())
-            .map_err(|e| format!("the {} didn't link: {e}", kind.name().replace('-', " ")))?;
-        let host = work.join(kind.name());
+            .link_test_host(&work, NAME)
+            .map_err(|e| format!("the test host didn't link: {e}"))?;
+        let host = work.join(NAME);
         let bytes = std::fs::read(&host).map_err(io)?;
-        let symbols = match kind {
-            Kind::Test => HostSymbols::of_executable(&bytes)?,
-            Kind::App => HostSymbols::of_unexported(&bytes)?,
-        };
+        let symbols = HostSymbols::of_executable(&bytes)?;
         std::fs::write(work.join("symbols"), symbols.to_text()).map_err(io)?;
         let _ = std::fs::remove_file(work.join("main.o"));
         let _ =
             std::fs::remove_file(work.join(crate::compiler::backend::runtime_native::ARCHIVE_NAME));
-        // The app host never runs as itself: each program is a copy of it.
-        let probed = match kind {
-            Kind::Test => {
-                crate::build::counted::placed(&host);
-                probe(&host)
-            }
-            Kind::App => String::from("ok"),
-        };
-        std::fs::write(work.join("probe"), probed).map_err(io)?;
+        crate::build::counted::placed(&host);
+        std::fs::write(work.join("probe"), probe(&host)).map_err(io)?;
         Ok(())
     })();
     match made {

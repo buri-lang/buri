@@ -431,8 +431,8 @@ fn zerofill_of_this_executable() {
             size: *mut std::ffi::c_ulong,
         ) -> *mut u8;
     }
-    // `__BURI_DATA` holds a program spliced into a prebuilt host
-    // (`cli/src/build/surgical.rs`).
+    // `__BURI_DATA` holds a program `buri` wrote itself
+    // (`cli/src/build/splice.rs`).
     for segment in [c"__DATA", c"__BURI_DATA"] {
         let mut size: std::ffi::c_ulong = 0;
         // SAFETY: the header is this executable's (not dyld's image 0, which

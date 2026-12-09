@@ -57,7 +57,6 @@ const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
 const N_SECT: u8 = 0x0e;
 const N_EXT: u8 = 0x01;
-const N_PEXT: u8 = 0x10;
 const N_WEAK_DEF: u16 = 0x0080;
 const S_ZEROFILL: u32 = 0x1;
 const S_ATTR_LIVE_SUPPORT: u32 = 0x0800_0000;
@@ -85,16 +84,6 @@ pub struct HostSymbols(HashMap<String, u64>);
 impl HostSymbols {
     /// The external symbols an executable defines.
     pub fn of_executable(bytes: &[u8]) -> Result<HostSymbols, String> {
-        HostSymbols::of(bytes, false)
-    }
-
-    /// The symbols an executable linked with `-no_exported_symbols` defines,
-    /// which were external before the link made them private.
-    pub fn of_unexported(bytes: &[u8]) -> Result<HostSymbols, String> {
-        HostSymbols::of(bytes, true)
-    }
-
-    fn of(bytes: &[u8], unexported: bool) -> Result<HostSymbols, String> {
         let file = MachO::parse(bytes)?;
         let text = file
             .segments
@@ -104,9 +93,7 @@ impl HostSymbols {
         let text = text.ok_or("the host has no __TEXT segment")?;
         let mut map = HashMap::default();
         for sym in &file.symbols {
-            let was_global =
-                unexported & (sym.n_type & (N_STAB | N_TYPE | N_PEXT) == N_SECT | N_PEXT);
-            if sym.global() | was_global {
+            if sym.global() {
                 map.insert(
                     String::from_utf8_lossy(sym.name).into_owned(),
                     sym.n_value.wrapping_sub(text),
@@ -419,9 +406,10 @@ impl Fixup {
 
 /// Objects laid out and patched as far as they can be without the place
 /// they'll run at. Offsets are from the image's first byte.
-pub(crate) struct Laid<'a> {
-    /// Code, then constants from `const_at`, then data from `data_at`.
-    pub bytes: Vec<u8>,
+pub(crate) struct Laid<'a, B> {
+    /// Code, then constants from `const_at`, then data from `data_at`, then
+    /// zeros to the end of the page.
+    pub bytes: B,
     pub text: u64,
     pub const_at: u64,
     pub consts: u64,
@@ -476,7 +464,7 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         imports,
         fixups,
         ..
-    } = lay_out(objects, host, Slots::No)?;
+    } = read(objects)?.lay_out(host, Slots::No, |len| Ok(vec![0u8; len]))?;
     let mut out = Vec::with_capacity(bytes.len() + 64 * fixups.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -509,18 +497,11 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         rest.get((const_at - text) as usize..(const_at - text + consts) as usize)
             .unwrap_or_default(),
     );
-    out.extend_from_slice(rest.get((data_at - text) as usize..).unwrap_or_default());
+    out.extend_from_slice(
+        rest.get((data_at - text) as usize..(data_at + data - text) as usize)
+            .unwrap_or_default(),
+    );
     Ok(out)
-}
-
-/// Lays out `objects` against `host`'s symbols and patches everything inside
-/// them.
-pub(crate) fn lay_out<'a>(
-    objects: &[&'a [u8]],
-    host: &HostSymbols,
-    slots: Slots,
-) -> Result<Laid<'a>, String> {
-    read(objects)?.lay_out(host, slots)
 }
 
 /// Objects read, each symbol a relocation names resolved, and every atom
@@ -591,8 +572,14 @@ impl<'a> Program<'a> {
     }
 
     /// Lays the kept atoms out against `host`'s symbols and patches
-    /// everything inside them.
-    pub(crate) fn lay_out(self, host: &HostSymbols, slots: Slots) -> Result<Laid<'a>, String> {
+    /// everything inside them, in the zeroed bytes `buffer` gives for the
+    /// image's length in whole pages.
+    pub(crate) fn lay_out<B: std::ops::DerefMut<Target = [u8]>>(
+        self,
+        host: &HostSymbols,
+        slots: Slots,
+        buffer: impl FnOnce(usize) -> Result<B, String>,
+    ) -> Result<Laid<'a, B>, String> {
         let Program {
             mut files,
             globals,
@@ -628,11 +615,10 @@ impl<'a> Program<'a> {
         place(&mut files, Area::Zero, &mut cursor)?;
         let total = cursor.next_multiple_of(PAGE).max(data_at + PAGE);
 
-        // Zeroed by the allocator, with room for the whole pages an executable
-        // rounds the image up to, so nothing copies it again.
+        // The whole pages an executable rounds the image up to, so nothing
+        // copies it again.
         let len = usize::try_from(data_at + data).map_err(|_| "the image is too large")?;
-        let mut bytes = vec![0u8; len.next_multiple_of(PAGE as usize)];
-        bytes.truncate(len);
+        let mut bytes = buffer(len.next_multiple_of(PAGE as usize))?;
         for file in &files {
             for s in file.sections.iter().filter(|s| s.area != Area::Zero) {
                 let from = s.offset as usize;

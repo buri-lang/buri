@@ -7,9 +7,8 @@
 //! stopped at there. Nothing reads the section before an abort.
 //!
 //! On macOS the section is `__DATA_CONST,__buri_sites` of the executable, or
-//! `__BURI_CONST,__buri_sites` where the program was spliced into a prebuilt
-//! host (`cli/src/build/surgical.rs`). On
-//! Linux it is `buri_sites`, between the linker's `__start_buri_sites` and
+//! `__BURI_CONST,__buri_sites` where `buri` wrote the program itself
+//! (`cli/src/build/splice.rs`). On Linux it is `buri_sites`, between the linker's `__start_buri_sites` and
 //! `__stop_buri_sites`. A program with no places, and any program LLVM built,
 //! has no section, and every lookup answers `None`.
 

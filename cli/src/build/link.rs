@@ -2299,31 +2299,17 @@ impl CDriver {
             return Err(diagnostics);
         }
 
-        // Written whole or spliced into the app host, with no linker
-        // process, where that's asked for and can be done; lld links what
-        // they can't.
-        let artifact = self.dir.join("artifact");
-        let objects = || -> Vec<&[u8]> { units.iter().map(|u| u.bytes.as_slice()).collect() };
-        let custom = if crate::build::direct::wanted(opts.target, opts.profile) {
-            Some((
-                "directly",
-                crate::build::direct::link(&objects(), &artifact),
-            ))
-        } else if crate::build::surgical::wanted(opts.target, opts.profile) {
-            Some((
-                "surgically",
-                crate::build::surgical::link(&objects(), self, &artifact),
-            ))
-        } else {
-            None
-        };
-        match custom {
-            Some((_, Ok(()))) => {
-                crate::build::create_parent(out);
-                return self.claim(out);
+        // Written whole, with no linker process, where it can be; lld links
+        // what it can't.
+        if crate::build::direct::wanted(opts.target, opts.profile) {
+            let objects: Vec<&[u8]> = units.iter().map(|u| u.bytes.as_slice()).collect();
+            match crate::build::direct::link(&objects, &self.dir.join("artifact")) {
+                Ok(()) => {
+                    crate::build::create_parent(out);
+                    return self.claim(out);
+                }
+                Err(why) => crate::build::splice::fall_back(&why),
             }
-            Some((how, Err(why))) => crate::build::surgical::fall_back(how, &why),
-            None => {}
         }
 
         // One unit per worker. Every unit writes its own file and reads nothing
@@ -2815,9 +2801,9 @@ impl CDriver {
     }
 
     /// Links a host in `dir` from `main.o` and all of `libburi_rt.a`, both
-    /// already there, into `dir/<name>` with `flags` added
-    /// (`build/test_host.rs`). The error is the linker's own words.
-    pub fn link_test_host(&self, dir: &Path, name: &str, flags: &[&str]) -> Result<(), String> {
+    /// already there, into `dir/<name>` (`build/test_host.rs`). The error is
+    /// the linker's own words.
+    pub fn link_test_host(&self, dir: &Path, name: &str) -> Result<(), String> {
         let _phase = crate::profile::enter(crate::profile::Phase::Link);
         crate::build::counted::add(crate::build::counted::Count::Links);
         let mut command = Command::new(&self.driver);
@@ -2825,7 +2811,6 @@ impl CDriver {
         command.args(self.flavour.driver_flags());
         command.args(["-o", name, "main.o"]);
         command.arg(format!("-Wl,-force_load,{}", runtime_native::ARCHIVE_NAME));
-        command.args(flags);
         crate::build::counted::add(crate::build::counted::Count::LinkProcesses);
         match spawn::output(&mut command) {
             Ok(out) if out.status.success() => Ok(()),

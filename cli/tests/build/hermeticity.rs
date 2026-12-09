@@ -905,6 +905,7 @@ fn a_second_repository_links_without_starting_the_c_driver() {
     counting_driver(&first, &log, "");
     let mut env = driver_env(&first);
     env.push((LINKED.0.into(), LINKED.1.into()));
+    env.extend(A_LINKER.iter().map(|&(k, v)| (k.into(), v.into())));
     one_suite(&first, 1);
     if test_with_driver(&first, &env).is_none() {
         crate::harness::ci::missing("build", "this toolchain cannot run a suite on its own host");

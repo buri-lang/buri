@@ -1,14 +1,15 @@
-//! **The direct link** (`BURI_DIRECT_LINK=1`): a dev build on macOS arm64
-//! that `buri` writes whole, with only the parts of the runtime the program
-//! reaches, rather than running lld. Whatever it writes must behave as lld's
-//! link of the same program does: the same output and status, aborts that
-//! name their place, a signature the kernel accepts, and the same bytes from
-//! two builds.
+//! **The direct link**: a dev build on macOS arm64 that `buri` writes whole,
+//! with only the parts of the runtime the program reaches, rather than
+//! running lld, unless `BURI_LINKER` names a linker. Whatever it writes must
+//! behave as lld's link of the same program does: the same output and status,
+//! aborts that name their place, a signature the kernel accepts, and the same
+//! bytes from two builds.
 
 use std::path::Path;
 use std::process::Command;
 
-const SWITCH: (&str, &str) = ("BURI_DIRECT_LINK", "1");
+/// Links with lld instead.
+const LLD: (&str, &str) = ("BURI_LINKER", "lld");
 
 /// Globals, a struct and an enum, a closure that captures, the standard
 /// library's lists and text, arguments, a fan-out over the runtime's threads,
@@ -95,9 +96,9 @@ fn build_with(
         .arg(target)
         .envs(envs.iter().copied());
     if direct {
-        cmd.envs([SWITCH]);
+        cmd.env_remove(LLD.0);
     } else {
-        cmd.env_remove(SWITCH.0);
+        cmd.envs([LLD]);
     }
     let ran = crate::shared::ran_command(&mut cmd);
     assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
@@ -241,19 +242,19 @@ fn a_written_program_has_no_more_fixups_than_an_lld_link() {
     );
 }
 
-/// **Turning the switch on links again** rather than handing back the
-/// executable lld wrote for the same program, and turning it off again finds
-/// lld's in the cache.
+/// **Asking for lld links again** rather than handing back the executable
+/// written for the same program, and asking for nothing again finds the
+/// written one in the cache.
 #[test]
-fn the_switch_does_not_share_a_cached_executable() {
+fn asking_for_lld_does_not_share_a_cached_executable() {
     if !crate::stencil::supported() {
         return;
     }
     let dir = repo("cache");
-    assert!(!build(&dir, "//cmd/app", false, &[]).contains("cached"));
-    let written = build(&dir, "//cmd/app", true, &[]);
-    assert!(!written.contains("cached"), "{written}");
-    let again = build(&dir, "//cmd/app", false, &[]);
+    assert!(!build(&dir, "//cmd/app", true, &[]).contains("cached"));
+    let linked = build(&dir, "//cmd/app", false, &[]);
+    assert!(!linked.contains("cached"), "{linked}");
+    let again = build(&dir, "//cmd/app", true, &[]);
     assert!(again.contains("cached"), "{again}");
 }
 
@@ -277,7 +278,7 @@ fn a_written_abort_names_its_place() {
     }
     let dir = crate::abort_sites::repo("direct", "native", "native", "NativeHost");
     build(&dir, "//cmd/sites", true, &[]);
-    crate::abort_sites::aborts_name_their_place_with(&dir, &[], &[SWITCH], "direct");
+    crate::abort_sites::aborts_name_their_place_with(&dir, &[], &[], "direct");
 }
 
 /// **Profilers name a written program's functions**: `atos`, which `sample`
@@ -434,5 +435,43 @@ fn a_written_program_leaves_out_what_nothing_reaches() {
     assert!(
         written <= linked,
         "{written} bytes written, {linked} linked"
+    );
+}
+
+/// **`BURI_LINKER=lld` links through the C driver, and the default doesn't**:
+/// with `CC` naming a driver whose links fail, the default build runs, and the
+/// same build asking for lld reports the driver's failure.
+#[test]
+fn asking_for_lld_links_through_the_c_driver() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("escape");
+    let cc = dir.join("cc");
+    std::fs::write(
+        &cc,
+        "#!/bin/sh\ncase \"$*\" in *--version*) echo \"fake cc 1.0\"; exit 0 ;; esac\n\
+         echo \"fake-ld: this linker links nothing\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cc = cc.display().to_string();
+    let failing = ("CC", cc.as_str());
+    build_with(&dir, "//cmd/app", true, &[], &[failing]);
+    assert_eq!(
+        run(&executable(&dir), &[]).stdout,
+        "direct 59 6765\n2 24\n87360\n0 \n"
+    );
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(&dir)
+        .args(["build", "//cmd/app"])
+        .envs([failing, LLD]);
+    let ran = crate::shared::ran_command(&mut cmd);
+    assert_eq!(ran.status, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr.contains("fake-ld: this linker links nothing"),
+        "{}",
+        ran.stderr
     );
 }

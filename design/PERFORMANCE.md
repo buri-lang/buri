@@ -7495,8 +7495,8 @@ test processes 1
   index a Linux link's archive members, once per toolchain (§6.147), and to
   write a member file no earlier link wrote.
 - **pages hashed for signatures**: 4 KiB pages `buri` hashed for the code
-  signature of a program it wrote or spliced itself, rather than lld
-  (`BURI_DIRECT_LINK`, `BURI_SURGICAL_LINK`). Each page is hashed once, apart
+  signature of a program it wrote itself, rather than lld: a macOS arm64 dev
+  build unless `BURI_LINKER` names a linker. Each page is hashed once, apart
   from the few holding the load commands.
 
 Load and thread scheduling can't move any of them. `build::work_counts` pins

@@ -72,7 +72,7 @@ pub enum Count {
     /// A byte of a source read to key an action.
     KeyedBytes,
     /// A page whose hash a program's signature holds, hashed by `buri`
-    /// rather than by a linker (`build/surgical.rs`, `build/direct.rs`).
+    /// rather than by a linker (`build/splice.rs`).
     PagesHashed,
 }
 
