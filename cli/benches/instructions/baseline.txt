@@ -45,6 +45,7 @@ aarch64 run-dev/kvstore                        776316604
 toolchain x86_64 rustc 1.99.0 (b940084d7 2026-09-28); LLVM 21.1.7; clang version 21.1.7; valgrind-3.26.0; glibc 2.40
 x86_64 build/mixed-10k                        290409657
 x86_64 build/programs                          82686693
+x86_64 build/programs-written                 191403446
 x86_64 kernel-dev/concat                      481171072
 x86_64 kernel-dev/concat:allocations                 20
 x86_64 kernel-dev/concat:copies                       0

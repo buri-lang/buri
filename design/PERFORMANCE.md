@@ -11967,8 +11967,9 @@ checks what fixed work costs, on Linux.
 |---|---|
 | `build/mixed-10k` | a cold `buri build` of `cli/benches/corpora/mixed-10k` |
 | `lint/mixed-10k` | a cold `buri lint` of the same |
-| `build/programs` | a cold debug `buri build` of `cli/benches/instructions/programs`: stencils and link orchestration |
-| `test/one-edit` | `buri test` after adding one test to `cli/benches/instructions/tested`, whose suites already passed |
+| `build/programs` | a cold debug `buri build` of `cli/benches/instructions/programs` with `BURI_LINKER=mold`: stencils and link orchestration |
+| `build/programs-written` | the same, written by `buri` with no linker, so the link is counted too |
+| `test/one-edit` | `buri test` with `BURI_LINKER=mold` after adding one test to `cli/benches/instructions/tested`, whose suites already passed |
 | `run/<name>` | one program from `cli/benches/instructions/programs`, built with `--release` |
 | `run-dev/kvstore` | the runtime benchmark's soak run, built by a debug `buri build`; aarch64 only |
 | `kernel/<name>`, `kernel-dev/<name>` | one runtime kernel from `cli/benches/instructions/kernels`, built with `--release` and by a debug `buri build`; both architectures |

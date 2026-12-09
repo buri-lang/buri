@@ -40,6 +40,13 @@ mod gate;
 
 use gate::{compare, percent, Baseline};
 
+/// What `build/programs` and `test/one-edit` link with. A dev build on Linux
+/// is written by `buri` itself (`build/direct_elf.rs`), with no linker, so
+/// its count includes the link; these rows count the compiler's own work and
+/// leave the link to a child, which cachegrind doesn't count.
+/// `build/programs-written` counts the written link.
+const A_LINKER: (&str, &str) = ("BURI_LINKER", "mold");
+
 /// How far apart `--runs` may read before the gate calls a workload unsteady.
 /// A twentieth of the threshold; measured spreads are under a thousandth of it.
 const STEADY: f64 = 0.001;
@@ -241,6 +248,7 @@ impl Gate {
             &prime,
         );
         gate.unmeasured(&gate.buri, &["build", "//..."], &prime, &[]);
+        gate.unmeasured(&gate.buri, &["build", "//..."], &prime, &[A_LINKER]);
         gate
     }
 
@@ -254,6 +262,7 @@ impl Gate {
                     "build/mixed-10k",
                     "lint/mixed-10k",
                     "build/programs",
+                    "build/programs-written",
                     "test/one-edit",
                 ]
                 .map(String::from),
@@ -280,22 +289,29 @@ impl Gate {
         let benches = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches");
         match name {
             "build/mixed-10k" => {
-                self.counted(name, buri, &["build", "//..."], &fresh(&mixed_10k()))
+                self.counted(name, buri, &["build", "//..."], &fresh(&mixed_10k()), &[])
             }
-            "lint/mixed-10k" => self.counted(name, buri, &["lint", "//..."], &fresh(&mixed_10k())),
-            "build/programs" => self.counted(
+            "lint/mixed-10k" => {
+                self.counted(name, buri, &["lint", "//..."], &fresh(&mixed_10k()), &[])
+            }
+            "build/programs" | "build/programs-written" => self.counted(
                 name,
                 buri,
                 &["build", "//..."],
                 &fresh(&benches.join("instructions/programs")),
+                if name == "build/programs" {
+                    &[A_LINKER]
+                } else {
+                    &[]
+                },
             ),
             "test/one-edit" => {
                 let repo = fresh(&benches.join("instructions/tested"));
-                self.unmeasured(buri, &["test", "//..."], &repo, &[]);
+                self.unmeasured(buri, &["test", "//..."], &repo, &[A_LINKER]);
                 let file = repo.join("lib/money/test/cents.buri");
                 let text = std::fs::read_to_string(&file).unwrap();
                 std::fs::write(&file, text + EDIT).unwrap();
-                self.counted(name, buri, &["test", "//..."], &repo)
+                self.counted(name, buri, &["test", "//..."], &repo, &[A_LINKER])
             }
             "run-dev/kvstore" => self.run_program(name, &LEVELS[0], BENCHMARK.0),
             _ if name.starts_with("kernel") => {
@@ -311,7 +327,7 @@ impl Gate {
                     .join(kernel)
                     .join(kernel);
                 match exact {
-                    None => self.counted(name, &program, &[], Path::new(ROOT)),
+                    None => self.counted(name, &program, &[], Path::new(ROOT), &[]),
                     Some(what) => self.exact(&program, what),
                 }
             }
@@ -333,7 +349,7 @@ impl Gate {
             ("instructions/programs", Path::new(program).join(program))
         };
         let built = self.built(source, level);
-        self.counted(name, &built.join(binary), &[], Path::new(ROOT))
+        self.counted(name, &built.join(binary), &[], Path::new(ROOT), &[])
     }
 
     /// The native outputs of the repository at `benches/<source>`, as
@@ -379,7 +395,14 @@ impl Gate {
 
     /// Runs `program` under cachegrind, on one core, and returns the
     /// instructions it executed. Its children aren't counted.
-    fn counted(&self, name: &str, program: &Path, args: &[&str], cwd: &Path) -> u64 {
+    fn counted(
+        &self,
+        name: &str,
+        program: &Path,
+        args: &[&str],
+        cwd: &Path,
+        env: &[(&str, &str)],
+    ) -> u64 {
         let out = Path::new(ROOT)
             .join("out")
             .join(format!("{}.cachegrind", name.replace('/', "-")));
@@ -393,7 +416,7 @@ impl Gate {
         argv.push(format!("--cachegrind-out-file={}", out.display()).into());
         argv.push(program.into());
         argv.extend(args.iter().map(OsString::from));
-        let ran = run(&self.taskset, &argv, cwd, &[]);
+        let ran = run(&self.taskset, &argv, cwd, env);
         // `buri lint` exits 1 when it has findings, and the generated corpus has some.
         if !(name.starts_with("lint/") && ran.status.code() == Some(1)) {
             checked(ran, name);
