@@ -33,6 +33,7 @@ pub mod counted;
 /// report (`design/COVERAGE.md`).
 pub mod coverage;
 pub mod direct;
+pub mod direct_elf;
 /// Which build of `buri` is running: the id the linker wrote into the
 /// executable's header, which the cache key folds in.
 pub mod exe_identity;

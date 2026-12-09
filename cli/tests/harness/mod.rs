@@ -199,11 +199,14 @@ pub const HEAP_CHECK_LINE: &str = "buri heap check:";
 /// about what a linked runner does. Linux and release suites link anyway.
 pub const LINKED: (&str, &str) = ("BURI_TEST_LINKED", "1");
 
-/// Asks for lld where a dev build would be written without a linker (macOS
-/// arm64, `build/direct.rs`), for a test about what a linker does. Elsewhere
-/// it asks for nothing, and the platform's own linker links.
+/// Asks for a linker where a dev build would be written without one, for a
+/// test about what a linker does: lld on macOS arm64 (`build/direct.rs`),
+/// mold on Linux (`build/direct_elf.rs`). Elsewhere it asks for nothing, and
+/// the platform's own linker links.
 pub const A_LINKER: &[(&str, &str)] = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     &[("BURI_LINKER", "lld")]
+} else if cfg!(target_os = "linux") {
+    &[("BURI_LINKER", "mold")]
 } else {
     &[]
 };
