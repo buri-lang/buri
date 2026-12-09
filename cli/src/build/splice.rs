@@ -16,8 +16,8 @@
 //! program's `main`, `LC_UUID` is a digest of what was added, and the ad-hoc
 //! signature reuses the host's hash of every page that didn't change.
 //!
-//! Anything it can't do is an `Err`, and the link falls back to lld
-//! ([`fell_back`]).
+//! Anything it can't do is an `Err`, and lld links the program instead
+//! (`build/fell_back.rs` says why).
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -27,30 +27,7 @@
               the range check that follows catches the result"
 )]
 
-use std::sync::{Mutex, PoisonError};
-
 use crate::build::image::{self, Fixup, Laid};
-
-/// Why the first link that fell back to the linker did.
-static FELL_BACK: Mutex<Option<String>> = Mutex::new(None);
-
-/// Notes that a link that was to be written directly fell back to the
-/// linker, and why.
-pub fn fall_back(why: &str) {
-    FELL_BACK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(|| format!("not linked directly: {why}"));
-}
-
-/// What `--verbose` says about a link that fell back to the linker, if one
-/// did.
-pub fn fell_back() -> Option<String> {
-    FELL_BACK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
 
 // Mach-O.
 pub(super) const LC_SEGMENT_64: u32 = 0x19;

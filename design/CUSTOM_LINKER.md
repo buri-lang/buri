@@ -308,7 +308,7 @@ Measured on 2026-12-09, all three with the same `buri`, best of 5, load 2.3 to 2
   dominates the hashing.
 - **`buri test` doesn't move.** Its links take 0.05 s of 150 s CPU. Running the tests takes the rest.
 - **Known differences from lld.** With no unwind tables, a `RUST_BACKTRACE` stack walk inside the runtime stops
-  sooner. A page reference past `lay_out`'s reach (an 8 MB constant) falls back to lld.
+  sooner.
 - **A bug surgical shared.** dyld maps from the file every page a segment's chained-fixup starts cover, so that count
   must follow the file size, not the memory size. Counting memory pages filled the runtime's zeroed data with
   whatever bytes followed `__DATA` in the file.
@@ -361,8 +361,12 @@ to 10.6, at 4.05 GHz:
   9 MB smaller. `cli/src/build/splice.rs` keeps the half both used: the segments, fixups and signature.
 - **Escape hatch.** Any `BURI_LINKER` value links with a linker. The tests that count a linker's own work (fake C
   drivers, archive staging, libSystem symbol counts, driver probes) set `BURI_LINKER=lld`.
-- **Fall-back.** Anything the direct link can't write goes to lld, and `--verbose` says why. A constant past 8 MB is
-  the one known case. lld's link of it doesn't run either: the stencil object's page addend wraps at 24 bits.
+- **Fall-back.** Anything the direct link can't write goes to lld, and `--verbose` says why. No program a test can
+  build reaches it: only one past 128 MB of code, out of a `bl`'s reach. `build/fell_back.rs` keeps that reason and the
+  test host's, so one tested path prints both.
+- **Constants past 8 MB.** `ARM64_RELOC_ADDEND` holds 24 bits and every reader sign-extends them, so stencil starts a
+  new pool anchor every 8 MB, not every 16. Before that, a reference past 8 MB wrapped negative and crashed under any
+  linker. ELF's `r_addend` is 64 bits and has no such limit.
 
 ## Sources
 

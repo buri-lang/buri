@@ -23,7 +23,7 @@
 //!
 //! It's how a debug program on macOS arm64 is linked unless `BURI_LINKER`
 //! names a linker. Anything it can't do is an `Err`, and the link falls back
-//! to lld (`splice::fell_back`).
+//! to lld (`build/fell_back.rs`).
 
 #![allow(
     clippy::arithmetic_side_effects,

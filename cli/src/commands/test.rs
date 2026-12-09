@@ -620,12 +620,10 @@ fn one_pass(
     }
     // Why debug suites linked runners where they'd load into the test host
     // (`build/test_host.rs`): the one way they differ, for someone asking.
-    if let Some(why) =
-        crate::build::test_host::fell_back().filter(|_| args.flags.verbose || args.flags.explain)
-    {
-        out.line(&format!(
-            "test runners were linked rather than loaded into the test host: {why}"
-        ));
+    if args.flags.verbose || args.flags.explain {
+        crate::build::fell_back::said()
+            .iter()
+            .for_each(|said| out.line(said));
     }
     // The diagnostics went to stderr and this line goes to stdout. Flushing
     // here is what fixes their order when both descriptors are one terminal.

@@ -243,6 +243,9 @@ mod reproducible;
     feature = "backend-stencil"
 ))]
 mod direct;
+// A program whose constants run past 8 MB runs, with either linker.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod big_constants;
 // A native build whose cache is read-only still builds the changed program.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod read_only_cache;

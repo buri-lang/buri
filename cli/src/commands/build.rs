@@ -342,8 +342,10 @@ pub fn command_build(args: &arguments::Args) -> i32 {
         }
     }
     // Why a link to be written directly went to lld (`build/direct.rs`).
-    if let Some(said) = crate::build::splice::fell_back().filter(|_| args.flags.verbose) {
-        eprintln!("{said}");
+    if args.flags.verbose {
+        crate::build::fell_back::said()
+            .iter()
+            .for_each(|said| eprintln!("{said}"));
     }
     if failed {
         return 1;

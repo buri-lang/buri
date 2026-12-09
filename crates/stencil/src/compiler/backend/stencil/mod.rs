@@ -962,9 +962,9 @@ fn assemble_unit(
             }
         }
     }
-    // Mach-O carries an instruction's addend in 24 bits (`object.rs`), so a
-    // pool slot further than that from the last anchor gets an anchor of its
-    // own, defined at the slot. Every reference into the pool, a pool word's
+    // Mach-O carries an instruction's addend in a signed 24-bit field
+    // (`object.rs`), so a pool slot further than that from the last anchor
+    // gets an anchor of its own, defined at the slot. Every reference into the pool, a pool word's
     // included, names the last anchor at or before the byte it reaches, so a
     // linker that splits the pool at its symbols keeps each piece whole.
     let mut slots: Vec<i64> = emitted

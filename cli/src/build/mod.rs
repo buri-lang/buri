@@ -36,6 +36,8 @@ pub mod direct;
 /// Which build of `buri` is running: the id the linker wrote into the
 /// executable's header, which the cache key folds in.
 pub mod exe_identity;
+/// Why a run linked a program or its suites the slower way, for `--verbose`.
+pub mod fell_back;
 /// `generators`: a program the build runs, whose output becomes a module. The
 /// wire it speaks, the action that runs it, and the store the compiler reads
 /// what it produced through.

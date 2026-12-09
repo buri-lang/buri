@@ -210,48 +210,51 @@ export fn main(host: NativeHost): Result<(), Str> {{
     assert_eq!((linked.status, linked.stdout.as_str()), (0, "6291456\n"));
 }
 
-/// **A program the direct link can't write is linked by lld, and `--verbose`
-/// says why**: a constant past 8 MB is out of reach of the page references
-/// stencil code writes. lld's link of it doesn't run either, which is a bug
-/// of its own; this test only needs the build.
+/// **A program written some other way says why under `--verbose`**: with no
+/// home directory to keep the test host in, a suite's runner is a program of
+/// its own, which `buri` writes directly, and `--verbose` says why the suite
+/// wasn't loaded into the host and nothing about the link.
 #[test]
 fn a_program_written_some_other_way_says_why_under_verbose() {
     if !crate::stencil::supported() {
         return;
     }
     let dir = repo("falls-back");
+    std::fs::create_dir_all(dir.join("lib/a/test")).unwrap();
     std::fs::write(
-        dir.join("cmd/app/main.buri"),
-        format!(
-            r#"from "platform/effect" import {{ Allocator, Stdout }};
-from "native" import {{ NativeHost }};
-from "core/io" import * as io;
-
-let BIG: Str = "{}";
-
-export fn main(host: NativeHost): Result<(), Str> {{
-    let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};
-    let _ = io.println(ctx, "${{BIG.length()}}").ignore();
-    .Ok(())
-}}
-"#,
-            "abcdefgh".repeat(9 << 17)
-        ),
+        dir.join("lib/a/BUILD.buri"),
+        "library {\n  test { sources: [\"test/a.buri\"] }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/a/lib.buri"), "export fn one(): Int { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("lib/a/test/a.buri"),
+        "from \"//lib/a\" import { one };\n\
+         from \"core/testing/assert\" import * as assert;\n\n\
+         test \"sums\" { assert.equal(one() + one(), 2); }\n",
     )
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
     cmd.current_dir(&dir)
-        .args(["build", "--verbose", "//cmd/app"])
-        .env_remove(LLD.0);
+        .args(["test", "--color=never", "--verbose", "//lib/a"])
+        .env_remove(LLD.0)
+        .env_remove("HOME")
+        .env_remove("BURI_HOME");
     let ran = crate::shared::ran_command(&mut cmd);
     assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("1 passed"), "{}", ran.stdout);
     assert!(
-        ran.stderr
-            .contains("not linked directly: a page reference inside the image is out of reach"),
+        ran.stdout.contains(
+            "test runners were linked rather than loaded into the test host: \
+             there is no home directory to keep it in"
+        ),
         "{}",
-        ran.stderr
+        ran.stdout
     );
-    assert!(executable(&dir).exists());
+    assert!(
+        !(ran.stdout + &ran.stderr).contains("not linked directly"),
+        "the runner went to lld"
+    );
 }
 
 /// **Apple's `strip` takes a written program**: it refuses one whose

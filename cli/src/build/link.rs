@@ -2308,7 +2308,9 @@ impl CDriver {
                     crate::build::create_parent(out);
                     return self.claim(out);
                 }
-                Err(why) => crate::build::splice::fall_back(&why),
+                Err(why) => {
+                    crate::build::fell_back::note(crate::build::fell_back::Way::Linked, &why)
+                }
             }
         }
 

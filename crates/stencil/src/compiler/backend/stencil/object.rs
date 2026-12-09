@@ -43,8 +43,9 @@
 //! a `bl`'s 26 bits are the whole displacement — so Apple's assembler emits a
 //! separate `ARM64_RELOC_ADDEND` record immediately *before* the relocation it
 //! modifies, carrying the value in `r_symbolnum` with `r_extern = 0`. That is a
-//! 24-bit unsigned field, which is why a negative or oversized addend on those
-//! kinds is refused rather than truncated.
+//! 24-bit field every reader (`ld64`, lld, `build/image.rs`) sign-extends, so
+//! the addend this file writes is 0 to 8 MB less a byte, and a negative or
+//! larger one on those kinds is refused rather than truncated.
 //!
 //! # Determinism
 //!
@@ -118,7 +119,9 @@ const ARM64_RELOC_PAGEOFF12: u32 = 4;
 const ARM64_RELOC_ADDEND: u32 = 10;
 
 /// `r_symbolnum` is 24 bits, and an `ARM64_RELOC_ADDEND` puts the addend there.
-pub(crate) const MAX_ADDEND: i64 = 0x00ff_ffff;
+/// Linkers read it signed, so the top bit is the sign: past this, an addend
+/// reads back as a negative one.
+pub(crate) const MAX_ADDEND: i64 = 0x007f_ffff;
 
 /// One section of the object.
 pub struct Section {
@@ -621,7 +624,7 @@ fn group_relocs(
             if !(0..=MAX_ADDEND).contains(&r.addend) {
                 return Err(format!(
                     "a relocation in {} has addend {}; ARM64_RELOC_ADDEND \
-                     carries an unsigned 24-bit value and nothing wider",
+                     carries 0 to {MAX_ADDEND} and nothing wider",
                     section.name, r.addend
                 ));
             }

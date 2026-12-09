@@ -15,11 +15,11 @@
 //!
 //! The key is the runtime archive, the linker and the image format, so a new
 //! toolchain gets a new host and an unchanged one never relinks it. Where the
-//! host can't be had, a suite links a runner as before, and [`fell_back`] says
-//! why for `--verbose` and `--explain`.
+//! host can't be had, a suite links a runner as before, and `build/fell_back.rs`
+//! says why for `--verbose` and `--explain`.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use crate::build::buildfile::{Arch, Platform};
 use crate::build::image::{self, HostSymbols};
@@ -40,9 +40,6 @@ pub struct Host {
     pub symbols: HostSymbols,
 }
 
-/// Why the first suite that linked a runner instead did.
-static FELL_BACK: Mutex<Option<String>> = Mutex::new(None);
-
 /// Whether a suite built for `target` under `profile` would load into the host.
 pub fn wanted(target: Target, profile: Profile) -> bool {
     cfg!(all(
@@ -51,22 +48,6 @@ pub fn wanted(target: Target, profile: Profile) -> bool {
         feature = "backend-stencil"
     )) & ((profile, target.platform, target.arch.unwrap_or(Arch::Arm64))
         == (Profile::Debug, Platform::Macos, Arch::Arm64))
-}
-
-/// Notes that a suite linked a runner, and why.
-pub fn fall_back(why: &str) {
-    FELL_BACK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(|| why.to_string());
-}
-
-/// Why suites linked runners rather than loading into the host, if any did.
-pub fn fell_back() -> Option<String> {
-    FELL_BACK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
 }
 
 /// The host for `target`, linked and probed if this toolchain has none yet.

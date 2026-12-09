@@ -4335,7 +4335,7 @@ pub fn link_test_binary(
                 };
                 return Ok((binary, key));
             }
-            Err(why) => super::test_host::fall_back(&why),
+            Err(why) => super::fell_back::note(super::fell_back::Way::Runners, &why),
         }
     }
     // Each link names itself by its package, so a test can decide which one
