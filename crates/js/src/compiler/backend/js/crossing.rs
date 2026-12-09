@@ -9,9 +9,30 @@
 
 use crate::compiler::backend::js::generate::Gen;
 use crate::compiler::backend::js::javascript::{BinOp, Expr, Stmt, UnOp, VarKind, F64};
-use crate::compiler::middle::monomorphize::Func;
+use crate::compiler::middle::monomorphize::{Func, Program};
 use crate::compiler::semantics::crossing::{classify, Crossing, Known};
-use crate::compiler::semantics::types::Ty;
+use crate::compiler::semantics::types::{Tables, Ty};
+
+/// Whether a call to `f`, the method a platform's `js` file implements under
+/// `key`, answers at once: the file writes it without `async`, and its answer
+/// converts without waiting. A `Request` or a `Response` anywhere in the
+/// answer is read as a stream, which waits however the method was written,
+/// so such a method is awaited like an `async` one, and so is the promise it
+/// may hand back.
+///
+/// `park`'s column and the method's body both read this, so the body is
+/// printed `async` exactly when it awaits.
+pub fn answers_at_once(program: &Program, tables: &Tables, key: &str, f: &Func) -> bool {
+    program.hosted.synchronous.contains(key)
+        && !classify(tables, known(program), &f.ret, true).is_ok_and(|c| c.waits())
+}
+
+fn known(program: &Program) -> Known {
+    Known {
+        request: program.hosted.request,
+        response: program.hosted.response,
+    }
+}
 
 /// The name of the arrow parameter a conversion at this depth binds. Each
 /// nested conversion binds its own, so an inner one never shadows the outer
@@ -244,18 +265,11 @@ pub const HOSTED_UI_DEFINITION: &str = "const $buri$ui={signal:(v)=>$host_HostUi
      write:(id,v)=>{$host_HostUi_write(null,id,v)}};";
 
 impl Gen<'_> {
-    fn known(&self) -> Known {
-        Known {
-            request: self.program.hosted.request,
-            response: self.program.hosted.response,
-        }
-    }
-
     /// How a value of this type crosses. The checker refused every type that
     /// cannot, so a refusal here is a value that is already the same on both
     /// sides.
     fn crossing(&self, ty: &Ty, answer: bool) -> Crossing {
-        classify(self.tables, self.known(), ty, answer).unwrap_or(Crossing::Same)
+        classify(self.tables, known(self.program), ty, answer).unwrap_or(Crossing::Same)
     }
 
     /// The body of a method a platform's `js` file implements: the export
@@ -278,7 +292,7 @@ impl Gen<'_> {
         let implementation = Expr::member(Expr::call(Expr::ident(HOST_LOOKUP), Vec::new()), strukt);
         let call = Expr::call(Expr::member(implementation, method), crossed);
         let answer = self.crossing(&f.ret, true);
-        if self.program.hosted.synchronous.contains(key) {
+        if answers_at_once(self.program, self.tables, key, f) {
             return Some(answer_from_sync_js(
                 &answer,
                 call,

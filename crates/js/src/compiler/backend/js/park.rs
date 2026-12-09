@@ -10,10 +10,11 @@
 //! program, where one source function at two contexts is two `Func` slots.
 
 use crate::compiler::backend::intrinsic_keys;
+use crate::compiler::backend::js::crossing;
 use crate::compiler::middle::monomorphize::{self, FuncKind, Program};
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, Stmt};
-use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty, TyConId, TyKind};
+use crate::compiler::semantics::types::{FuncIdx, LocalId, Tables, Ty, TyConId, TyKind};
 use crate::diagnostics::Span;
 use crate::hash::Set as HashSet;
 
@@ -474,7 +475,7 @@ fn sync(slot: FuncIdx) -> In {
 
 /// [`Parking`], computed. `tree` names the type constructors of the
 /// user interface tree the page reads, for [`Parking::waits`].
-pub fn parkability(program: &Program, tree: impl Fn(TyConId) -> bool) -> Parking {
+pub fn parkability(program: &Program, tables: &Tables, tree: impl Fn(TyConId) -> bool) -> Parking {
     let mut w = Parking {
         // An unbuilt body is lowered to an abort, which is the one thing that
         // certainly does not wait, so only a suspending intrinsic seeds `true`.
@@ -483,11 +484,13 @@ pub fn parkability(program: &Program, tree: impl Fn(TyConId) -> bool) -> Parking
             // file writes it `async`, which is the one thing a file can say
             // about it. One written without answers at once, and a caller the
             // runtime calls without waiting, such as a `ui.each` row, has to
-            // stay a function that answers a value (buri-lang/buri#330).
+            // stay a function that answers a value (buri-lang/buri#330) —
+            // unless its answer holds a `Request` or a `Response`, whose
+            // reading waits however the method was written.
             FuncKind::Intrinsic(key) => {
-                let hosted = &program.hosted;
                 suspends(key)
-                    || (hosted.js_implemented.contains(key) && !hosted.synchronous.contains(key))
+                    || (program.hosted.js_implemented.contains(key)
+                        && !crossing::answers_at_once(program, tables, key, f))
             }
             FuncKind::Unbuilt | FuncKind::Dropped | FuncKind::Body(_) => false,
         }),

@@ -112,7 +112,8 @@ export const HostKv = {
   method that returns a promise `async`, and leave `async` off one that
   doesn't: a caller of an `async` method waits too, and a `ui.each` row can't.
   A method without `async` that returns a promise throws at the call, naming
-  itself.
+  itself. One whose answer holds a `Request` or a `Response` is awaited either
+  way, since reading one waits.
 - **`buri:ui` hands the file the reactive graph**, for a method that answers a
   signal: `signal(value)` makes one and answers its id, and `write(id, value)`
   replaces its value. A `Str` is a string.

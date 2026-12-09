@@ -483,3 +483,171 @@ import worker from "./.buri/out/platform/server/cmd/site/fetch.mjs";
 const answer = await worker.fetch(new Request("https://example.com/hello"));
 console.log(`${answer.status} ${await answer.text()}`);
 "#;
+
+/// A platform method answering a `Response`, a `Result` of one, or a list of
+/// them, which the `js` file writes without `async`. Reading a `Response`
+/// waits however the method was written, so each call is awaited, and so is
+/// the promise a method written without `async` hands back, as `fetch`'s
+/// does here. The worker serves each one's body.
+#[test]
+fn a_method_written_without_async_that_answers_a_response_is_awaited() {
+    let scratch = Scratch::repo("synchronous-response");
+    scratch.write("platform/server/BUILD.buri", SYNC_RESPONSE_PLATFORM);
+    scratch.write("platform/server/platform.buri", SYNC_RESPONSE_SURFACE);
+    scratch.write("platform/server/fetch.mjs", SYNC_RESPONSE_JS);
+    scratch.write(
+        "platform/effect/files/BUILD.buri",
+        SYNC_RESPONSE_EFFECT_BUILD,
+    );
+    scratch.write("platform/effect/files/lib.buri", SYNC_RESPONSE_EFFECT);
+    scratch.write(
+        "platform/effect/files/testing/lib.buri",
+        SYNC_RESPONSE_DOUBLE,
+    );
+    scratch.write("cmd/site/BUILD.buri", SYNC_RESPONSE_BINARY);
+    scratch.write("cmd/site/main.buri", SYNC_RESPONSE_MAIN);
+    let said = drive(&scratch, "//cmd/site", SYNC_RESPONSE_DRIVER);
+    assert_eq!(
+        said, "200 promised /a\n200 found /b\n404 refused /gone\n200 second /d\n",
+        "a platform's response was not awaited"
+    );
+}
+
+const SYNC_RESPONSE_PLATFORM: &str = r#"platform {
+    dependencies: ["//platform/effect/files"]
+
+    entry {
+        name: "fetch"
+        backend: JS
+        js: "fetch.mjs"
+    }
+}
+"#;
+
+const SYNC_RESPONSE_SURFACE: &str = r#"from "platform/effect" import { Request, Response };
+from "platform/host" import { HostAllocator };
+from "//platform/effect/files" import { Files };
+
+export struct ServerHost {
+    export alloc: HostAllocator,
+    export files: HostFiles,
+}
+
+export fn fetch(host: ServerHost, request: Request): Response;
+
+struct HostFiles {}
+
+impl Files for HostFiles {
+    fn open(self, path: Str): Response;
+
+    fn find(self, path: Str): Result<Response, Str>;
+
+    fn both(self, path: Str): [Response];
+}
+"#;
+
+const SYNC_RESPONSE_JS: &str = r#"import { fetch } from "buri:program";
+export default { fetch(request) { return fetch(request); } };
+export const HostFiles = {
+  open: (self, path) => Promise.resolve(new Response(`promised ${path}`)),
+  find: (self, path) => {
+    if (path === "/gone") throw new Error("refused /gone");
+    return new Response(`found ${path}`);
+  },
+  both: (self, path) => [new Response(`first ${path}`), new Response(`second ${path}`)],
+};
+"#;
+
+const SYNC_RESPONSE_EFFECT_BUILD: &str = r#"library {
+    visibility: ["//visibility:public"]
+
+    testing {}
+}
+"#;
+
+const SYNC_RESPONSE_DOUBLE: &str = r#"from "core/net/http" import * as http;
+from "platform/effect" import { Response };
+from "//platform/effect/files" import { Files };
+
+export struct TestFiles {}
+
+impl Files for TestFiles {
+    fn open(self, path: Str): Response {
+        http.status(200)
+    }
+
+    fn find(self, path: Str): Result<Response, Str> {
+        .Ok(http.status(200))
+    }
+
+    fn both(self, path: Str): [Response] {
+        []
+    }
+}
+
+export fn files(): TestFiles {
+    TestFiles {}
+}
+"#;
+
+const SYNC_RESPONSE_EFFECT: &str = r#"from "platform/effect" import { Response };
+
+export effect Files {
+    fn open(self, path: Str): Response;
+    fn find(self, path: Str): Result<Response, Str>;
+    fn both(self, path: Str): [Response];
+}
+
+export fn open<C: Files>(ctx: C, path: Str): Response {
+    ctx.open(path)
+}
+
+export fn find<C: Files>(ctx: C, path: Str): Result<Response, Str> {
+    ctx.find(path)
+}
+
+export fn both<C: Files>(ctx: C, path: Str): [Response] {
+    ctx.both(path)
+}
+"#;
+
+const SYNC_RESPONSE_BINARY: &str = r#"binary {
+    dependencies: ["//platform/effect/files", "//platform/server"]
+    outputs: [
+        { platform: "//platform/server" },
+    ]
+}
+"#;
+
+const SYNC_RESPONSE_MAIN: &str = r#"from "core/net/http" import * as http;
+from "platform/effect" import { Allocator, Request, Response };
+from "//platform/effect/files" import * as files;
+from "//platform/effect/files" import { Files };
+from "//platform/server" import { ServerHost };
+
+export fn fetch(host: ServerHost, request: Request): Response {
+    serve(context { Allocator: host.alloc, Files: host.files }, request.path())
+}
+
+fn serve<C: Allocator + Files>(ctx: C, path: Str): Response {
+    match (path) {
+        "/a" => files.open(ctx, path),
+        "/d" => match (files.both(ctx, path).get(1)) {
+            .Some(second) => second,
+            .None => http.status(500),
+        },
+        _ => match (files.find(ctx, path)) {
+            .Ok(found) => found,
+            .Err(why) => http.text(ctx, why).withStatus(404),
+        },
+    }
+}
+"#;
+
+const SYNC_RESPONSE_DRIVER: &str = r#"
+import worker from "./.buri/out/platform/server/cmd/site/fetch.mjs";
+for (const path of ["/a", "/b", "/gone", "/d"]) {
+  const answer = await worker.fetch(new Request(`https://example.com${path}`));
+  console.log(`${answer.status} ${await answer.text()}`);
+}
+"#;
