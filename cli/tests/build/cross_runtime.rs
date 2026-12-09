@@ -6,6 +6,7 @@
 //! macOS only: on Linux x86_64 the cross output is the host's own.
 #![cfg(target_os = "macos")]
 use crate::build_driver::STAND_IN_CARGO;
+use crate::harness::hang::Capped;
 use crate::harness::*;
 use crate::programs_at_once::files;
 
@@ -271,4 +272,52 @@ fn a_cross_program_its_policy_refuses_builds_no_runtime() {
         .says("[visibility-violation]");
     assert_eq!(cargo_builds(&scratch), 0);
     assert!(!scratch.path("home/cross").exists());
+}
+
+/// When rustc's own `ld.lld` can't start, as on a toolchain without the
+/// `llvm-tools` its `rust-lld` loads, a cross program links with the `ld.lld`
+/// on `PATH`, and a second link writes the same bytes.
+#[test]
+fn a_cross_link_whose_rust_lld_does_not_start_uses_the_lld_on_path() {
+    let on_path = std::process::Command::new("sh")
+        .args(["-c", "command -v ld.lld"])
+        .capped_output()
+        .unwrap()
+        .status
+        .success();
+    if !on_path {
+        ci::missing("build::cross_runtime", "`ld.lld` is not on PATH");
+    }
+    let scratch = repository(
+        "cross-broken-rust-lld",
+        "        { platform: \"native\", variant: \"linux-x86_64\" },\n",
+        NATIVE_MAIN,
+    );
+    let sysroot = scratch.path("sysroot");
+    for host in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        scratch.write_executable(
+            &format!("sysroot/lib/rustlib/{host}/bin/gcc-ld/ld.lld"),
+            "#!/bin/sh\nkill -ABRT $$\n",
+        );
+    }
+    let real = std::env::var("RUSTC").unwrap_or_else(|_| String::from("rustc"));
+    let rustc = scratch.write_executable(
+        "fake/rustc",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --print ] && [ \"$2\" = sysroot ]; then\n  \
+             echo '{}'\n  exit 0\nfi\nexec '{real}' \"$@\"\n",
+            sysroot.display()
+        ),
+    );
+    let rustc = rustc.display().to_string();
+    let cold = Cold::new(&scratch);
+    let program = scratch.path(".buri/out/native/linux-x86_64/cmd/app/app");
+    let mut builds = Vec::new();
+    for args in [&["build", "//..."][..], &["build", "--force", "//..."]] {
+        cold.run(&scratch, args, &[("RUSTC", &rustc)])
+            .ok()
+            .silent_about("Abort trap");
+        builds.push(std::fs::read(&program).unwrap());
+    }
+    assert!(builds[0] == builds[1], "the two links wrote other bytes");
 }

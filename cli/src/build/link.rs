@@ -875,9 +875,19 @@ fn select_cross(target: Target, driver: PathBuf) -> Result<CDriver, Refusal> {
     // exactly the CI leg #194 was first reverted for. Every Rust toolchain
     // carries an `ld.lld` shim under `gcc-ld/`, and passing that directory as
     // `-B` (below, in [`CDriver::link`]) makes clang accept `-fuse-ld=lld` and
-    // find it there rather than on `PATH`. `None` only when the shim is somehow
-    // absent, and then the flag falls back to whatever `PATH` offers.
-    let lld_dir = runtime_cross::rust_lld_dir();
+    // find it there rather than on `PATH`. A shim that doesn't start
+    // ([`starts`]) gives way to the `ld.lld` on `PATH`, by its directory for the
+    // same `-B`. `None` when neither starts, and then the flag falls back to
+    // whatever the driver finds.
+    let lld_dir = runtime_cross::rust_lld_dir()
+        .filter(|dir| starts(&dir.join("ld.lld")))
+        .or_else(|| {
+            flavour
+                .program(Some(target.platform))
+                .and_then(spawn::resolve)
+                .filter(|lld| starts(lld))
+                .and_then(|lld| lld.parent().map(Path::to_path_buf))
+        });
     let mut programs = vec![driver.clone()];
     // The linker whose `--version` enters the `link` key is the one that will
     // actually run: rustc's `ld.lld` when it was found, and only otherwise the
@@ -926,7 +936,7 @@ fn choose(platform: Platform) -> (Flavour, Option<PathBuf>) {
         "lld" => Flavour::Lld,
         _ => {
             for &flavour in candidates {
-                if let Some(linker) = found(flavour) {
+                if let Some(linker) = found(flavour).filter(|l| starts(l)) {
                     return (flavour, Some(linker));
                 }
             }
@@ -943,11 +953,43 @@ fn choose(platform: Platform) -> (Flavour, Option<PathBuf>) {
 /// already does that without this having to know the shape of anyone's.
 /// `None` for a driver that does not answer `--version`; [`probe`] puts the
 /// program's own path in its place, so the field is never silently empty.
+///
+/// Asked once per process for each program, so [`starts`] and the identity
+/// probe share the one spawn.
 fn version_of(program: &Path) -> Option<String> {
-    let out = spawn::output(Command::new(program).arg("--version")).ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    type Banner = std::sync::Arc<std::sync::OnceLock<Option<String>>>;
+    static ASKED: std::sync::Mutex<Vec<(String, Banner)>> = std::sync::Mutex::new(Vec::new());
+    let banner = remembered(&ASKED, program.display().to_string(), Banner::default);
+    banner
+        .get_or_init(|| {
+            let out = spawn::output(Command::new(program).arg("--version")).ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+        .clone()
+}
+
+/// Whether `linker` starts: whether it answers `--version`.
+///
+/// A linker found where one is looked for can still be unable to run. rustc's
+/// `rust-lld` loads the `libLLVM.dylib` that only its `llvm-tools` component
+/// installs, so on a toolchain without it every link through rustc's `ld.lld`
+/// died in dyld (`Abort trap: 6`). A linker that doesn't start is passed over
+/// for the next choice, as one that isn't there is.
+///
+/// Once it has answered, the answer is kept under `~/.buri/linker-starts/`,
+/// as [`probe`]'s is, so a later process asks nothing.
+fn starts(linker: &Path) -> bool {
+    let record = record_for("linker-starts", "linker starts v1", &[linker.to_path_buf()]);
+    if record.as_ref().is_some_and(|r| r.is_file()) {
+        return true;
+    }
+    let started = version_of(linker).is_some();
+    if let Some(record) = record.filter(|_| started) {
+        remember(&record, "starts");
+    }
+    started
 }
 
 // ---------------------------------------------------------------------------

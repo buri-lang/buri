@@ -1950,6 +1950,33 @@ fn a_mac_without_lld_links_with_the_system_linker() {
         .says("native");
 }
 
+/// A linker on `PATH` that can't start is passed over for the next choice,
+/// and the program links and runs.
+#[test]
+fn a_linker_that_does_not_start_is_passed_over() {
+    let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
+    let first = if cfg!(target_os = "macos") {
+        "ld64.lld"
+    } else {
+        "mold"
+    };
+    scratch.write_executable(&format!("broken/{first}"), "#!/bin/sh\nkill -ABRT $$\n");
+    let path = format!(
+        "{}:{}",
+        scratch.path("broken").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let env = [("PATH", path.as_str())];
+    scratch
+        .run_with_env(&["build", "//cmd/app"], &env)
+        .ok()
+        .silent_about("Abort trap");
+    scratch
+        .run_with_env(&["run", "//cmd/app"], &env)
+        .ok()
+        .says("native");
+}
+
 /// A built program someone made unexecutable is made executable again by the
 /// next build, which has nothing else to do.
 #[test]
