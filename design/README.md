@@ -20,6 +20,7 @@ drifts. Say it once, under `crates/docs/src/docs/`, and leave the argument here.
 | [`resolved-questions.md`](./resolved-questions.md) | The arguments behind decisions [`non-goals.md`](./non-goals.md) now states in one line. Each one constrains the next proposal that asks for the same thing. |
 | [`PERFORMANCE.md`](./PERFORMANCE.md) | What "fast" means for this toolchain, what the benchmarks measure, and what the numbers say. The benchmark harness's own READMEs treat it as normative. |
 | [`COMPILER_PIPELINE.md`](./COMPILER_PIPELINE.md) | Every representation and pass from source text to a linked binary, in dev and release, with each pass's measured CPU share and the ranked list of passes worth merging or removing. |
+| [`CUSTOM_LINKER.md`](./CUSTOM_LINKER.md) | Which linker to build in place of lld for dev builds: surgical, direct-write, a faster general-purpose one or incremental, each costed against resident lld, and the order to prototype them in. |
 | [`CRATES.md`](./CRATES.md) | How the toolchain is split into crates, what had to move to keep the layers acyclic, and what stayed in `buri`. |
 | [`native/`](./native/) | The native backend's design: architecture, value model, memory, the two native code generators, build and watch, and the decisions taken. |
 

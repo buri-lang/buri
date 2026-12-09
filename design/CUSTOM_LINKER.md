@@ -1,0 +1,239 @@
+# A linker of our own
+
+**Which linker to build in place of lld for dev builds, what each kind costs, and the order to prototype them in.**
+Nothing here is built yet.
+
+Measured 2026-12-09 at `bfca16dee` on an M3 Pro, load 4–5. The input is the `full` goals workspace: 262,352 lines, 12
+native programs. Every build is a cold `buri build //...` with `BURI_THREADS=1 BURI_PROFILE=1` on a plain release
+`buri`, with the flake's resident `ld64.lld` on `PATH`. Cycles assume 4.05 GHz, as the 2026-12-07 gap report did.
+
+## What a link is today
+
+```text
+buri ──▶ ld64.lld-resident ──fork──▶ child: ld64.lld -dynamic -arch arm64 -platform_version macos 14.0 …
+                                        -o artifact  <315 cached unit objects>  libburi_rt.a
+                                        -dead_strip -no_exported_symbols -oso_prefix . -lSystem libclang_rt.osx.a
+```
+
+- **The inputs.** Each program's codegen units, read in place from `.buri/cache` (172–381 of them on `full`), the
+  embedded 19.5 MB runtime archive, and the SDK's `libSystem.tbd`. On Linux the same objects go to mold or `ld.lld`
+  with the baked musl `libc.a`, `libunwind.a` and crt objects, as a static PIE.
+- **The unit objects are simple.** `stencil/object.rs` and `stencil/elf.rs` write four relocation kinds: a call, a page
+  and page-offset pair into the unit's own constant pool, and an absolute word. Stencil code uses no machine stack, so
+  it has no unwind info, no TLS and no GOT.
+- **The runtime is not.** It's a Rust staticlib, LTO'd into one unit, with thread-locals, unwind tables, an exception
+  table and libSystem imports. Only the runtime needs a real linker.
+- **buri already links stencil code itself.** `build/image.rs` lays out a test suite's objects, patches the four kinds
+  and leaves fixups for the test host, which holds all of `libburi_rt.a` (`design/PERFORMANCE.md` §6.85). That's
+  half of a surgical linker, on macOS arm64.
+
+## What it costs now
+
+```text
+bench full, cold, best of 3 runs (6,063–6,220 M child instructions)
+links                                          12
+lld children, instructions                     6,063 M     505 M a link    23.1 k a line
+lld children, CPU                              0.588 s                     9.1 k cycles a line
+link work inside buri, instructions            377 M                       1.4 k a line
+dev codegen, instructions a line               104.6 k     link is 23% of it
+executables written                            155.5 MB                    593 B a line
+peak RSS: build / biggest lld child            576 MB / 118 MB
+```
+
+The biggest link, `p4`, has 381 units, 22.9 MB of objects, 13.9 MB of `__text` and an 18.3 MB output. Linked alone with
+one thread, it retires 949 M instructions, 146 M of them lld's start. Its `--time-trace`:
+
+```text
+load input files       56%    objects, the archive's members, libSystem.tbd
+write output sections  20%
+code signature          5%    38 M instructions for 18 MB
+__LINKEDIT              2%
+everything else        17%    relocation scan, markLive, addresses
+```
+
+- **`libSystem.tbd` alone costs 178 M instructions a link.** A `main` linked with `-lSystem` retires 330 M, and without
+  it 152 M. That's 35% of an average resident link. The resident pays it again in every child.
+- **Dead stripping removes almost nothing from Buri code.** `p4`'s objects hold 13.97 MB of `__text` and its output
+  13.90 MB, of which about 0.3 MB is the runtime. The units hold only reachable functions already. `-dead_strip` earns
+  its keep on the runtime: all of it is 5.6 MB of `__text` and a 9.6 MB executable (the test host).
+- **Apple's `ld` (ld-27037.1) is no cheaper.** On `p4` it retires 1.43 B instructions on several threads, against
+  lld's 0.95 B, for 0.05 s wall against 0.07 s.
+
+## The candidates
+
+| | Link cost, cycles a line | Build | Applies to |
+|---|---:|---|---|
+| Resident lld, today | 9.6 k | done | everything |
+| Resident lld, libSystem parsed once | ~6.4 k | an lld patch, ~200 lines | everything lld links |
+| Surgical, Roc-style | ~1.7 k macOS, ~0.8 k Linux | ~2.5 k lines | dev, then Linux tests |
+| Direct-write, Go/Zig-style | ~1.8 k macOS, ~0.9 k Linux | ~10 k lines | dev; release only with much more |
+| mold, wild, Apple `ld` | no gain on macOS; mold is already Linux's | none | Linux |
+| Incremental, in place | cold as its base; an edit in proportion to it | +~1.5 k lines on top of surgical | dev edit loops |
+
+The 9.6 k is the 9.1 k of lld children plus the 0.5 k buri spends around them, and matches the gap report's figure. The
+gap report's floor for the link was 1,500 cycles a line.
+
+### Surgical, Roc-style
+
+Link the runtime once per toolchain into a host executable. At each build, copy the host and splice the program's code
+into it.
+
+```text
+once per toolchain   $BURI_HOME/host/<key>/host    libburi_rt.a + libSystem + a main that jumps to the app,
+                                    /host.meta     its symbols, segment layout, fixup chains, page hashes
+each link            clone host ──▶ append __BURI_TEXT, __BURI_CONST, __BURI_DATA before __LINKEDIT
+                                ──▶ patch calls into the runtime by the host's symbol offsets
+                                ──▶ add the program's pointers to the fixup chains, its symbols to the table
+                                ──▶ point LC_MAIN at the app's main, rewrite LC_UUID, sign again
+```
+
+- **macOS.** The host is the test host's link with `-headerpad` for the new load commands. `image.rs` already lays out
+  and patches the app half. New code:
+  - the segment and load-command writer;
+  - rebase entries for the app's absolute words, added to the host's `LC_DYLD_CHAINED_FIXUPS`;
+  - merging the symbol table;
+  - a content-hash `LC_UUID`, which macOS 26's dyld requires;
+  - the ad-hoc signer.
+
+  Go's signer (`cmd/internal/codesign`) is about 270 lines: one SHA-256 per 4 KiB page in a CodeDirectory, and
+  `buri-hash` already has the accelerated SHA-256.
+- **Linux.** The host is a static PIE linked by lld once per target, including cross targets. Surgery appends `PT_LOAD`
+  segments, moves the program header table into one of them, and appends the app's `R_*_RELATIVE` entries to a new
+  `.rela.dyn`, so that `rcrt1.o` relocates them at start. Two architectures, each with four or five relocation kinds
+  that `elf.rs` already names.
+- **Cost a line.** The work is writing and signing about 580 B a line of app bytes. An APFS `clonefile` of the host is
+  free, and its page hashes are cached in `host.meta`.
+  - SHA-256 with ARMv8 instructions: ~1,000 cycles.
+  - Copy and page faults: ~180.
+  - Relocations, about 16 a line (`p4`'s objects carry 504,692) at ~20 cycles each: ~330.
+  - Symbol names: ~150.
+  - A per-link fixed cost of about 2 M cycles: ~90.
+
+  That's ~1.7 k on macOS. Linux has no signature but copies the host, unless the filesystem reflinks it, so ~0.8 k.
+- **Runtime effects.**
+  - Every program carries the whole runtime, 5.6 MB of `__text` where it carries 0.3 MB now, so `p4` goes from
+    18.3 MB to about 25 MB. A clone shares those blocks on disk.
+  - macOS checks a new executable at about 0.2 s plus 10 ms per MB (§6.39), so a first launch waits about 70 ms more.
+  - dyld applies about 10 k more fixups at start, well under 1% of the smallest `kernel-dev/*` row (301 M).
+  - Code layout puts the runtime first and the app after it. Kernel instruction counts don't move, since every call
+    into the runtime is still a direct `bl` and no veneer is needed below 128 MB of code.
+  - Risk: a force-loaded member's initializer that dead stripping used to drop would run at start, and could change
+    a `:allocations` row, which must stay exact.
+  - No ICF today, so nothing is lost there.
+- **Debug info, signing, risks.**
+  - Buri code carries no DWARF, so only the symbol table matters, and surgery keeps it. `sample`, `lldb` and crash
+    reports still name Buri functions, unlike the test host's images.
+  - The runtime's `N_OSO` stabs are the host's, so they name the host's own archive.
+  - Apple tightening what dyld accepts is the standing risk. The LC_UUID episode is the example. The defence is the
+    image's: start each new host once, and fall back to lld with a `--verbose` reason when anything fails.
+  - Programs above 128 MB of code need branch islands. Refuse them and fall back to lld.
+- **Build modes.** Dev `buri build` and `buri run` on all three stencil targets. Linux debug `buri test` runners, which
+  still link per suite at 40–100 ms each. Release stays on lld: LLVM objects use GOT, TLV and more relocation kinds,
+  and size matters there.
+
+### Direct-write, Go/Zig-style
+
+buri writes the whole executable from the unit objects, the runtime archive's members and libSystem's export list, with
+no host and no lld.
+
+- **macOS and Linux.** It needs everything surgical needs, plus a linker for Rust's LTO output:
+  - GOT and TLV relocations;
+  - `__compact_unwind` turned into `__unwind_info`, and `__eh_frame` with its subtractor pairs;
+  - `__gcc_except_tab`, the dyld stub and binding machinery, and libSystem's `.tbd` parsed once per toolchain;
+  - on Linux, `.eh_frame_hdr`, TLS and musl's crt order, which `link.rs` deliberately leaves to the C driver today.
+
+  The repository's dependency bar rules out the `object` crate, so all of it is ours. Zig's Mach-O linker alone is over
+  10 k lines.
+- **Cost a line.** It writes the same bytes as surgical, less the dead runtime, and adds a member walk and relocation of
+  the 0.3 MB of runtime each program reaches. That's ~1.8 k on macOS and ~0.9 k on Linux, about surgical's.
+- **Runtime effects.** It strips the runtime like lld does today, so binaries keep today's size and the launch check its
+  time. Layout is ours to choose, so we could order hot functions, but nothing measures that today.
+- **Signing and risks.** It needs the same signer and UUID as surgical, and it carries all of the Mach-O format, not just
+  the parts surgery touches. Go shipped binaries without `LC_UUID` until 1.24, and Zig's output wasn't reproducible
+  because it wrote mtimes into `N_OSO`. Both are cautionary for `--check-reproducible`.
+- **Build modes.** Dev, the same targets as surgical. It could reach release only by handling everything LLVM emits,
+  which turns it into a general linker.
+
+### A fast general-purpose linker
+
+- **macOS has no candidate.** mold is ELF only, and its Mach-O fork `sold` was archived in 2024. wild's Mach-O port is
+  under way (0.9.0, May 2026) but unlisted as supported. Apple's `ld` costs more CPU than lld, as measured above.
+- **Linux already prefers mold.** wild ties mold on small links and parses 4–8× faster than lld (MaskRay, April 2026).
+  On Linux the gap to surgical is smaller anyway, since lld's start was most of the per-link overhead the resident
+  removed.
+- **The cheap step: parse `libSystem.tbd` in the resident before it forks.** That saves 178 M of a 505 M link, about
+  35%, bringing the link to ~6.4 k cycles a line. lld resets its globals at the start of each link, so it needs a patch
+  to keep the parsed dylib. Release links and every fallback benefit too, which no custom linker does. The release
+  archives build lld from source already (`.github/linker.sh`); the flake would need the same patch.
+- **Runtime effects.** None. The output is byte for byte what lld writes now.
+
+### Incremental, in place
+
+Keep the last executable, leave slack after each unit, and on an edit rewrite only the units that changed, re-signing
+only their pages.
+
+- **It sits on top of surgical or direct-write**, which supply the writer and the signer.
+- **Cold builds gain nothing**, and cold builds are what the goals measure. An edit costs in proportion to the changed
+  bytes plus the hashes of the pages they touch.
+- **The output depends on history**: slack, and where a grown unit moved. That breaks `--check-reproducible`, which is
+  mold's own reason for refusing incremental linking (`design/native/CODEGEN-STENCIL.md` §12.1). It also adds a thunk
+  or a reserved gap for every unit that outgrows its slack. MSVC's `/INCREMENTAL` gives up whenever an object is added,
+  and monomorphization adds them constantly. Zig's in-place Mach-O linker still isn't done.
+- **Build modes.** Dev edit loops only (`buri run --watch`), and only if reproducibility can be kept, for example by
+  writing a canonical layout when the loop ends.
+
+## Prototype plan
+
+1. **Surgical, dev, macOS arm64 first.** It has the lowest cost a line within reach, reuses `image.rs` and the test
+   host, and touches only the format parts Roc's planned macOS version names: header padding, chained fixups and
+   re-signing. Then Linux arm64 and x86-64 in the `buri-goals` VM, where it also covers Linux test runners.
+2. **Resident lld with libSystem parsed once.** A small lld patch that also speeds release links and the surgical
+   linker's fallback. Prototype it beside (1), since the two don't overlap.
+3. **Direct-write**, only if (1) misses the bar on binary size, the launch check or an exact kernel row. Its one
+   advantage is the stripped runtime, and that is what it would be measured on.
+4. **Incremental**, after (1) lands, for edit loops, and only with a way to keep `--check-reproducible`.
+5. **mold, wild and Apple `ld`** take no build work, just a benchmark on the relink harness below, on Linux and macOS.
+   Revisit wild once its Mach-O port is listed as supported.
+
+### Benchmark protocol
+
+Use the same `buri` for both sides, with one switch between linkers, so that nothing else moves.
+
+```text
+BURI_GOALS_DIR=<dir> cargo bench -p buri --bench compiler -- --goals=time --size=full   # writes and warms the workspace
+cd <dir>/full && buri clean && BURI_HOME=$PWD/.home BURI_THREADS=1 BURI_PROFILE=1 /usr/bin/time -l buri build //...
+cargo bench -p buri --features backend-llvm --bench instructions -- --kernels           # kernel-dev/* and kernel/*
+```
+
+- **Link time.** The `link` row's own and child instructions over lines, and over links. Best of 5, with the load
+  recorded. Then the same for `p4`'s link alone, relinked from its `.buri/link/<key>/manifest` and the replay record.
+- **Build CPU.** Dev codegen instructions a line from the goals harness, for `full` and `monorepo`, which has 32 links.
+- **Runtime.** Every `kernel-dev/*` row within the 2% gate, and every `:allocations` and `:copies` row exact. The
+  `kernel/*` release rows must not move at all, since release keeps lld.
+- **Binary size.** Logical bytes, blocks newly allocated on disk (`du` after the build), and `__TEXT` and `__DATA` per
+  program. On macOS also the first-launch wall of a new executable, median of 10.
+- **Peak memory.** `/usr/bin/time -l` maximum RSS of the build, against today's 576 MB.
+- **Correctness.** The native conformance suite and `cli/tests/native` through the new linker, `--check-reproducible`,
+  `codesign -v`, and `sample` naming a Buri function.
+
+### Success bar
+
+- Link cost at most 2,000 cycles a line on `full`, a 4.8× cut. At lld's IPC that takes dev codegen from 104.6 k to
+  about 86 k instructions a line.
+- No `kernel-dev/*` row up by more than 2%, and every exact row unchanged.
+- Peak RSS up by no more than 5%.
+- New disk blocks no more than today's, and logical size up by no more than the whole runtime, 9.6 MB a program.
+- Every program the conformance suite builds runs as it does linked by lld, with output, exit status and signal
+  compared.
+
+Plan dev builds first. Release stays on lld unless a later measurement shows otherwise.
+
+## Sources
+
+- Roc's surgical linker, `crates/linker` at tag `0.0.0-alpha2-rolling`: ELF and PE were full, Mach-O arm64 was
+  unfinished. The Zig rewrite links with an embedded LLD and plans a macOS host prelink with re-signing
+  (roc-lang/roc#12577, #12822).
+- Go's `cmd/internal/codesign`, and Go's missing `LC_UUID` before 1.24 (ebitengine/purego#482).
+- Zig 0.16 and 0.17 release notes. Incremental linking on Mach-O is not done.
+- mold's README, wild's 0.9.0 post, MaskRay's 2026-04-12 post on lld, and int3/macho-linker-bench for Apple `ld`
+  against `ld64.lld`.
