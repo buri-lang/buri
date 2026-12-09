@@ -1,8 +1,8 @@
-# custom-linker handoff (2026-12-09, phase 3)
+# custom-linker handoff (2026-12-09, phase 4)
 
-Design and figures: `design/CUSTOM_LINKER.md`, "Prototype results" through "The default". `buri` now writes macOS arm64
-dev builds itself. Any `BURI_LINKER` value (`lld`, `cc`, `system`, `mold`) links with a linker instead. Surgical is
-removed.
+Design and figures: `design/CUSTOM_LINKER.md`, "Prototype results" through "Linux". `buri` now writes macOS arm64 and
+Linux (musl, aarch64 and x86_64) dev builds itself. Any `BURI_LINKER` value (`lld`, `cc`, `system`, `mold`) links
+with a linker instead. Surgical is removed.
 
 - Code: `cli/src/build/direct.rs` (runtime walk, host writer, the mapped output file), `splice.rs` (segments, fixups,
   symbols, signature, fall-back reason), `image.rs` (dead strip from `main`, layout, relocation),
@@ -13,7 +13,13 @@ removed.
 - Known gaps:
   - No unwind tables in the runtime part.
   - The test host is still linked by lld once per toolchain.
-- Next: Linux (ELF), the same design: walk `libburi_rt.a` from the program's undefined symbols, write a static PIE
-  with `R_*_RELATIVE` entries for `rcrt1.o`, no signature. Measure in the `buri-goals` VM.
-- Goals and instruction rows are Linux callgrind, so nothing on macOS moves them. The link-cost guard is the
+- Linux: `cli/src/build/direct_elf.rs`, the default for baked and cross musl. In a Lima VM on `full`: link 0.21 s
+  against mold's 0.74 s, build CPU 0.6 s lower, RSS, programs and `.buri` all smaller.
+- Linux left:
+  - glibc (`BURI_MUSL=off`) and a system musl still link with mold.
+  - x86_64 is checked by CI and the Mac's cross build only, not run locally.
+  - In the VM's `nix develop .#coverage` shell, `build_driver::the_link_runs_through_the_c_driver_cc_names` fails:
+    `cc` there is gcc with no musl `--target`. It passes in the default shell and on CI.
+- Goals and instruction rows are Linux callgrind, so the Linux direct link's work is in them; macOS changes don't
+  move them. The link-cost guard is the
   "pages hashed for signatures" count.
