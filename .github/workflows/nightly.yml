@@ -273,7 +273,10 @@ jobs:
       # `chmod` makes the root-owned build outputs readable by the host user that
       # packages them. libffi/ncurses are not in the static system-libs set but
       # are cheap insurance across LLVM configs. findutils gives `.github/pgo.sh`
-      # an `xargs -P`; cmake, curl, xz and file serve `.github/linker.sh`.
+      # an `xargs -P`. cmake, curl, xz and file serve `.github/linker.sh`.
+      # Alpine's LLVM CMake config names archives no package ships
+      # (libLLVMTestingAnnotations.a), and CMake refuses a config with a missing
+      # file, so empty archives stand in for them; lld links none of them.
       - name: build buri in Alpine (musl-native LLVM 21)
         run: |
           set -euo pipefail
@@ -299,6 +302,9 @@ jobs:
               . "$HOME/.cargo/env"
               rustup toolchain install
               sh .github/pgo.sh "$TARGET"
+              for a in $(grep -ho "/lib/lib[A-Za-z0-9_]*\.a" "$(llvm21-config --cmakedir)"/LLVMExports-*.cmake); do
+                test -e "$LLVM_SYS_211_PREFIX$a" || ar rc "$LLVM_SYS_211_PREFIX$a"
+              done
               out="target/$TARGET/release/libexec"
               test -x "$out/ld.lld" || CXX="$(command -v clang++-21 || echo /usr/lib/llvm21/bin/clang++)" \
                 sh .github/linker.sh "$(command -v llvm21-config)" "$out"
