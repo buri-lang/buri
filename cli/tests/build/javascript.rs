@@ -62,3 +62,41 @@ fn an_entry_reads_its_arguments_across_the_boundary() {
         "200 /a,/b /c 6 true\n200  none 0 true\n200 /only none 40 true\n"
     );
 }
+
+/// A sum of 2,000 terms is 2,000 nested overflow checks, deeper than V8's
+/// parser goes. The module still loads under node and adds them up.
+#[test]
+fn a_sum_of_two_thousand_terms_runs() {
+    let scratch = Scratch::repo("long-sum");
+    scratch.binary_package(
+        "cmd/sum",
+        &format!(
+            "from \"platform/effect\" import {{ Allocator, Stdout }};\n\
+             from \"node\" import {{ NodeHost }};\n\
+             from \"core/io\" import * as io;\n\n\
+             fn sum(k: Int): Int {{\n    {}\n}}\n\n\
+             export fn main(host: NodeHost): Result<(), Str> {{\n    \
+             let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n    \
+             let k = \"u\".repeat(ctx, 2).length();\n    \
+             let _ = io.println(ctx, \"${{sum(k)}}\").ignore();\n    \
+             .Ok(())\n}}\n",
+            vec!["k"; 2000].join(" + ")
+        ),
+    );
+    for args in [
+        &["build", "//cmd/sum"][..],
+        &["build", "--release", "//cmd/sum"],
+    ] {
+        scratch.run(args).ok();
+        let out = std::process::Command::new("node")
+            .arg(scratch.artifact("cmd/sum"))
+            .capped_output()
+            .expect("node runs");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "4000\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

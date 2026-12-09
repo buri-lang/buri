@@ -1220,16 +1220,124 @@ pub struct Printer {
     /// wants to be readable and `--release` wants to be small.
     pretty: bool,
     depth: usize,
+    /// How many expressions enclose the one being printed, and the most so far.
+    nesting: usize,
+    deepest: usize,
 }
 
 pub fn print(stmts: &[Stmt], pretty: bool) -> String {
+    print_measured(stmts, pretty).0
+}
+
+/// The printed text, and how deep its expressions nest.
+fn print_measured(stmts: &[Stmt], pretty: bool) -> (String, usize) {
     let mut p = Printer {
         out: String::new(),
         pretty,
         depth: 0,
+        nesting: 0,
+        deepest: 0,
     };
     p.stmts(stmts);
-    p.out
+    (p.out, p.deepest)
+}
+
+/// How deep a module's expressions may nest. V8's parser runs out of stack
+/// between 1,500 and 2,000 nested calls, and a sum of 2,000 terms is 2,000
+/// nested overflow checks.
+const DEEPEST: usize = 500;
+
+/// [`print`], for a module an engine loads. Where an expression nests deeper
+/// than [`DEEPEST`], its statement's first-evaluated chain is cut into
+/// `const`s declared before it, which an engine parses one at a time.
+pub fn print_module(stmts: Vec<Stmt>, pretty: bool) -> String {
+    let (out, deepest) = print_measured(&stmts, pretty);
+    if deepest <= DEEPEST {
+        return out;
+    }
+    // A name longer than every identifier the text holds is one nothing in
+    // the program is called.
+    let longest = raw_ident_runs(&out).map(|(_, i)| i.len()).max();
+    let mut fresh = Fresh {
+        prefix: "$".repeat(longest.unwrap_or_default() + 1),
+        next: 0,
+    };
+    print(&Unnest(&mut fresh).block(stmts), pretty)
+}
+
+/// Names no part of the program uses: each starts with a run of `$` longer
+/// than any name the program has.
+struct Fresh {
+    prefix: String,
+    next: usize,
+}
+
+impl Fresh {
+    fn name(&mut self) -> String {
+        self.next += 1;
+        format!("{}{}", self.prefix, self.next)
+    }
+}
+
+/// Cuts each statement's first-evaluated chain, in every body, into `const`s
+/// of at most [`DEEPEST`] links.
+struct Unnest<'f>(&'f mut Fresh);
+
+impl Rewrite for Unnest<'_> {
+    fn block(&mut self, body: Vec<Stmt>) -> Vec<Stmt> {
+        let mut out = Vec::with_capacity(body.len());
+        for s in body {
+            let mut s = self.stmt(s);
+            // `while`'s condition runs again each time round, so it stays whole.
+            if let Stmt::Var { init: Some(e), .. }
+            | Stmt::Return(Some(e))
+            | Stmt::Expr(e)
+            | Stmt::Throw(e)
+            | Stmt::ExportDefault(e)
+            | Stmt::If { cond: e, .. }
+            | Stmt::Switch { disc: e, .. } = &mut s
+            {
+                cut(e, &mut out, self.0);
+            }
+            out.push(s);
+        }
+        out
+    }
+}
+
+/// Moves what `e`'s first-evaluated chain holds [`DEEPEST`] links down into
+/// `const`s pushed to `out`, innermost first. Nothing in `e` runs before that
+/// part does, so running it a statement earlier changes nothing.
+fn cut(e: &mut Expr, out: &mut Vec<Stmt>, fresh: &mut Fresh) {
+    let mut at = e;
+    for _ in 0..DEEPEST {
+        let Some(next) = first_evaluated(at) else {
+            return;
+        };
+        at = next;
+    }
+    let name = fresh.name();
+    let mut inner = std::mem::replace(at, Expr::Ident(name.clone()));
+    cut(&mut inner, out, fresh);
+    out.push(Stmt::Var {
+        kind: VarKind::Const,
+        name,
+        init: Some(inner),
+    });
+}
+
+/// The child `e` evaluates before anything else it does, if it always does.
+fn first_evaluated(e: &mut Expr) -> Option<&mut Expr> {
+    match e {
+        Expr::Call { callee, args } if matches!(**callee, Expr::Ident(_)) => args.first_mut(),
+        Expr::Binary { lhs: x, .. }
+        | Expr::Unary { operand: x, .. }
+        | Expr::Member { obj: x, .. }
+        | Expr::Index { obj: x, .. }
+        | Expr::Cond { test: x, .. }
+        | Expr::Await(x) => Some(x),
+        _ => None,
+    }
 }
 
 impl Printer {
@@ -1414,6 +1522,13 @@ impl Printer {
     }
 
     fn expr(&mut self, e: &Expr, parent_prec: u8) {
+        self.nesting += 1;
+        self.deepest = self.deepest.max(self.nesting);
+        self.expr_unmeasured(e, parent_prec);
+        self.nesting -= 1;
+    }
+
+    fn expr_unmeasured(&mut self, e: &Expr, parent_prec: u8) {
         let prec = e.prec();
         let paren = prec < parent_prec;
         if paren {

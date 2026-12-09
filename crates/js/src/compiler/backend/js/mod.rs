@@ -141,10 +141,10 @@ impl Js {
         let render = |mut stmts: Vec<javascript::Stmt>, roots: &[String]| {
             if !minify {
                 javascript::lower_places(&mut stmts, &places);
-                return javascript::print(&stmts, true).into_bytes();
+                return javascript::print_module(stmts, true).into_bytes();
             }
             let stmts = javascript::minify(stmts, roots, release, &places);
-            javascript::print(&stmts, !release).into_bytes()
+            javascript::print_module(stmts, !release).into_bytes()
         };
         // Unit zero is the artifact; the rest are its `core/lazy` chunks, in
         // the order `middle::chunks` numbered them — which is the order
