@@ -149,6 +149,7 @@ pub fn optimize(
     // No `verify_each`. `mod.rs` verifies our IR once, before this, in a
     // developer build. Verifying after every pass checks LLVM's passes rather
     // than our IR, and it made `opt` seven times the work on `mixed-10k`.
+    squares_by_magnitude(module, machine);
     let pipeline = match (profile, release_level()) {
         (Profile::Release, 0) => "default<O0>",
         (Profile::Release, 1) => "default<O1>",
@@ -164,6 +165,109 @@ pub fn optimize(
         .map_err(|e| format!("the `{pipeline}` pipeline failed: {e}"))?;
     hide_from_strength_reduction(module);
     Ok(())
+}
+
+/// On aarch64, a checked square `x * x` asks whether `|x|` is above the
+/// largest square root in the type, not what the multiply's high half is.
+///
+/// The two answer alike: `|x| <= 3037000499` exactly when `x * x` fits an
+/// `i64`, and `abs` of the minimum stays the minimum, which is above the bound
+/// read unsigned. The high half is an `smulh` and a compare there, beside the
+/// `mul`. The bound is one compare, and it tells the pipeline the range of
+/// `x`: a loop that steps `x` by a constant after it loses that step's check
+/// too. In `kernel/primes`, `d * d > n` with `d + 2` after it, the inner loop
+/// went from 11 instructions a step to 9.
+///
+/// Not on x86_64, where `imul` sets the overflow flag itself, so the check is
+/// one `jo`, and a compare against a 64-bit constant costs a shift or a
+/// `movabs` more.
+fn squares_by_magnitude(module: &Module<'_>, machine: &TargetMachine) {
+    use inkwell::llvm_sys::core::{
+        LLVMBuildCall2, LLVMBuildICmp, LLVMBuildInsertValue, LLVMBuildNSWMul, LLVMConstInt,
+        LLVMCreateBuilderInContext, LLVMDisposeBuilder, LLVMGetCalledValue, LLVMGetIntTypeWidth,
+        LLVMGetIntrinsicDeclaration, LLVMGetModuleContext, LLVMGetOperand, LLVMGetPoison,
+        LLVMGetValueName2, LLVMInstructionEraseFromParent, LLVMInt1TypeInContext,
+        LLVMIntrinsicGetType, LLVMIsACallInst, LLVMLookupIntrinsicID, LLVMPositionBuilderBefore,
+        LLVMReplaceAllUsesWith, LLVMTypeOf,
+    };
+    use inkwell::llvm_sys::LLVMIntPredicate;
+    use inkwell::values::AsValueRef;
+    if !machine
+        .get_triple()
+        .as_str()
+        .to_bytes()
+        .starts_with(b"aarch64")
+    {
+        return;
+    }
+    let mut squares = Vec::new();
+    for f in module.get_functions() {
+        for block in f.get_basic_blocks() {
+            for inst in block.get_instructions() {
+                let v = inst.as_value_ref();
+                // SAFETY: `v` is a live instruction of this module. A call to
+                // `llvm.smul.with.overflow` has two arguments, operands 0
+                // and 1; every pointer read is LLVM's for the module's
+                // lifetime.
+                let square = unsafe {
+                    !LLVMIsACallInst(v).is_null()
+                        && {
+                            let mut len = 0;
+                            let name = LLVMGetValueName2(LLVMGetCalledValue(v), &mut len);
+                            std::slice::from_raw_parts(name.cast::<u8>(), len)
+                                .starts_with(b"llvm.smul.with.overflow.")
+                        }
+                        && LLVMGetOperand(v, 0) == LLVMGetOperand(v, 1)
+                };
+                if square {
+                    squares.push(v);
+                }
+            }
+        }
+    }
+    // SAFETY: each `v` is a call to `llvm.smul.with.overflow.iN` of this
+    // module, whose operand 0 is an integer and whose type is `{iN, i1}`. The
+    // builder is disposed of before returning.
+    unsafe {
+        let ctx = LLVMGetModuleContext(module.as_mut_ptr());
+        let builder = LLVMCreateBuilderInContext(ctx);
+        let abs = LLVMLookupIntrinsicID(c"llvm.abs".as_ptr(), 8);
+        for v in squares {
+            LLVMPositionBuilderBefore(builder, v);
+            let x = LLVMGetOperand(v, 0);
+            let mut ty = LLVMTypeOf(x);
+            let width = LLVMGetIntTypeWidth(ty);
+            // The largest `iN` is `i128::MAX` shifted right by `128 - N`, and
+            // its root fits 64 bits for every `N` up to 128.
+            let largest = i128::MAX.wrapping_shr(128u32.wrapping_sub(width));
+            let root = u64::try_from(largest.isqrt()).unwrap_or(u64::MAX);
+            let product = LLVMBuildNSWMul(builder, x, x, c"sq.v".as_ptr());
+            let declared = LLVMGetIntrinsicDeclaration(module.as_mut_ptr(), abs, &mut ty, 1);
+            let fn_ty = LLVMIntrinsicGetType(ctx, abs, &mut ty, 1);
+            let mut args = [x, LLVMConstInt(LLVMInt1TypeInContext(ctx), 0, 0)];
+            let magnitude = LLVMBuildCall2(
+                builder,
+                fn_ty,
+                declared,
+                args.as_mut_ptr(),
+                2,
+                c"sq.abs".as_ptr(),
+            );
+            let over = LLVMBuildICmp(
+                builder,
+                LLVMIntPredicate::LLVMIntUGT,
+                magnitude,
+                LLVMConstInt(ty, root, 0),
+                c"sq.f".as_ptr(),
+            );
+            let pair = LLVMGetPoison(LLVMTypeOf(v));
+            let pair = LLVMBuildInsertValue(builder, pair, product, 0, c"sq".as_ptr());
+            let pair = LLVMBuildInsertValue(builder, pair, over, 1, c"sq".as_ptr());
+            LLVMReplaceAllUsesWith(v, pair);
+            LLVMInstructionEraseFromParent(v);
+        }
+        LLVMDisposeBuilder(builder);
+    }
 }
 
 /// What codegen's loop strength reduction is not to see, after the pipeline.
@@ -191,17 +295,26 @@ pub fn optimize(
 /// evolution can't see through. A `freeze` of `x` alone isn't enough:
 /// codegen's `canon-freeze` moves a freeze of a counter to the counter's
 /// start. Instruction selection folds the `add`.
+///
+/// **A check's compare stays on the counter.** A compare of a counter against
+/// a constant that branches to an abort, a block ending `unreachable`, gets
+/// the same `freeze (add x, 0)`. The rewrite
+/// otherwise compares a counter of its own, one `add` more a step: the
+/// magnitude test of `d` in `kernel/primes` ([`squares_by_magnitude`]) cost
+/// 10 instructions a step against 9.
 fn hide_from_strength_reduction(module: &Module<'_>) {
     use inkwell::llvm_sys::core::{
         LLVMBuildAdd, LLVMBuildFreeze, LLVMConstNull, LLVMCreateBuilderInContext,
-        LLVMDisposeBuilder, LLVMGetCalledValue, LLVMGetFirstUse, LLVMGetModuleContext,
-        LLVMGetNextInstruction, LLVMGetNextUse, LLVMGetOperand, LLVMGetUser, LLVMGetValueName2,
-        LLVMIsACallInst, LLVMIsAConstantInt, LLVMIsAPHINode, LLVMPositionBuilderBefore,
-        LLVMReplaceAllUsesWith, LLVMSetOperand, LLVMTypeOf,
+        LLVMDisposeBuilder, LLVMGetBasicBlockTerminator, LLVMGetCalledValue, LLVMGetCondition,
+        LLVMGetFirstUse, LLVMGetModuleContext, LLVMGetNextInstruction, LLVMGetNextUse,
+        LLVMGetOperand, LLVMGetSuccessor, LLVMGetUser, LLVMGetValueName2, LLVMIsACallInst,
+        LLVMIsAConstantInt, LLVMIsAICmpInst, LLVMIsAPHINode, LLVMIsAUnreachableInst,
+        LLVMIsConditional, LLVMPositionBuilderBefore, LLVMReplaceAllUsesWith, LLVMSetOperand,
+        LLVMTypeOf,
     };
     use inkwell::values::{AsValueRef, InstructionOpcode};
     let mut sums = Vec::new();
-    let mut quotients = Vec::new();
+    let mut hidden = Vec::new();
     for f in module.get_functions() {
         for block in f.get_basic_blocks() {
             for inst in block.get_instructions() {
@@ -218,7 +331,31 @@ fn hide_from_strength_reduction(module: &Module<'_>) {
                                 && counter_based(LLVMGetOperand(v, 0))
                         };
                         if counted {
-                            quotients.push(v);
+                            hidden.push(v);
+                        }
+                    }
+                    InstructionOpcode::Br => {
+                        // SAFETY: `v` is a live branch of this module. A
+                        // conditional one has a condition, a compare has two
+                        // operands, and every block has a terminator once the
+                        // pipeline has run; all are LLVM's for the module's
+                        // lifetime.
+                        let guard = unsafe {
+                            LLVMIsConditional(v) != 0 && {
+                                let cmp = LLVMGetCondition(v);
+                                !LLVMIsAICmpInst(cmp).is_null()
+                                    && !LLVMIsAConstantInt(LLVMGetOperand(cmp, 1)).is_null()
+                                    && counter_based(LLVMGetOperand(cmp, 0))
+                                    && (0..2).any(|i| {
+                                        let end =
+                                            LLVMGetBasicBlockTerminator(LLVMGetSuccessor(v, i));
+                                        !LLVMIsAUnreachableInst(end).is_null()
+                                    })
+                            }
+                        };
+                        if guard {
+                            // SAFETY: as above.
+                            hidden.push(unsafe { LLVMGetCondition(v) });
                         }
                     }
                     InstructionOpcode::ExtractValue if inst.get_indices() == [0] => {
@@ -251,13 +388,15 @@ fn hide_from_strength_reduction(module: &Module<'_>) {
             }
         }
     }
-    if sums.is_empty() && quotients.is_empty() {
+    if sums.is_empty() && hidden.is_empty() {
         return;
     }
+    hidden.sort_unstable();
+    hidden.dedup();
     // SAFETY: each `v` is an instruction of this module. A sum has a next
     // instruction (a block ends in a terminator, never an extractvalue), a
-    // division has an integer operand 0, and the builder is disposed of
-    // before returning.
+    // division or a compare of a counter has an integer operand 0, and the
+    // builder is disposed of before returning.
     unsafe {
         let builder = LLVMCreateBuilderInContext(LLVMGetModuleContext(module.as_mut_ptr()));
         for v in sums {
@@ -266,7 +405,7 @@ fn hide_from_strength_reduction(module: &Module<'_>) {
             LLVMReplaceAllUsesWith(v, frozen);
             LLVMSetOperand(frozen, 0, v);
         }
-        for v in quotients {
+        for v in hidden {
             LLVMPositionBuilderBefore(builder, v);
             let x = LLVMGetOperand(v, 0);
             let copy = LLVMBuildAdd(builder, x, LLVMConstNull(LLVMTypeOf(x)), c"".as_ptr());

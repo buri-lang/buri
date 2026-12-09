@@ -453,6 +453,11 @@ mod append_text;
 // backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod indexed_reads;
+// Checked squares: where they abort, and what a step of trial division by
+// `d` while `d * d <= n` costs, counted rather than timed, on every backend
+// built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod checked_squares;
 // Remainders of a loop's counter, each in its own arm of a `match`: the
 // answer, and what a step costs, counted rather than timed, on every backend
 // built in.
