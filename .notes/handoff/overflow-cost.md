@@ -1,31 +1,29 @@
 # Overflow-check cost
 
-Wins back release instructions lost to checked arithmetic (9d31f9c0a). Arm64 release, before checks → with checks → now:
+Wins back release instructions lost to checked arithmetic (9d31f9c0a). `kernel/` rows, arm64 (buri-goals VM):
 
-| Kernel | Before | Checked | Now |
-|---|---:|---:|---:|
-| primes | 730M | 1.087B | 999M |
-| queens | 621M | 932M | 756M |
-| matmul | 210M | 492.6M | 298M |
-| pipeline | 93.7M | 133.4M | 133.6M |
+| Kernel | With checks | Now |
+|---|---:|---:|
+| primes | 1.074B | 986M |
+| queens | 916M | 739M |
+| matmul | 479M | 284M |
+| pipeline | 120M | 120M |
 
 - `emit.rs` `abort_when`: one abort block per function per runtime symbol, with phis for the place.
 - `attrs::non_negative`: `range(i64 0, i64::MIN)` on list-count params. `cli/runtime/list.rs` `grown_count` keeps it true for zero-sized elements.
-- `target.rs` `freeze_checked_steps`: freezes checked sums feeding a phi, so codegen LSR keeps one counter.
+- `target.rs` `hide_from_strength_reduction`: after the pipeline, freezes checked sums feeding a phi, and makes each division by a constant divide `freeze (add x, 0)`.
 
-Not landed. Branch `overflow-cost`, worktree `/private/tmp/buri-overflow-cost`.
+The x86_64 `run/match` regression (688M → 856M in PR #481):
 
-- PR #480 failed coverage: an always-true `slots.len() == 2` test in `bind_entry_params`. Fixed in 58c83ec49.
-- PR #481 failed `instruction counts (x86_64)`: `run/match` 688M → 856M (+24%). Every kernel row fell (matmul −42%, queens −16%) and arm64 passed.
+- Merged aborts let `run` inline into `main`, so `i % 13` and the others became `urem` of the loop counter.
+- SCEVExpander puts any expression computable in a loop in that loop's header. LSR expanded the `urem`s there, so all five ran every step.
+- `freeze (add x, 0)` on the dividend hides it from SCEV. A bare `freeze x` doesn't: `canon-freeze` moves a freeze of a counter to the counter's start. ISel folds the `add`.
+- Guard: `cli/tests/native/counter_remainders.rs`, arm64 instructions a step (23.6 → 22.8, bound 23.2). The x86_64 `run/match` row guards x86.
 
-Why `run/match` rose on x86_64:
-- Merged aborts make `run` small enough to inline into `main`. There `i` starts at 0, so InstCombine turns `i % 13` and the others into `urem`.
-- Codegen's LSR (x86 only) then rewrites those `urem`s as IV users and moves all five, with their `mulq`, into the loop header. They now run on every iteration, not just in their `match` arm.
-- Check it with `llc -O2 -mtriple=x86_64-unknown-linux-gnu` on the program's post-O2 IR, then again with `-disable-lsr`. The header goes from 6 `mulq` to 2.
-- A `freeze` on the `urem` operand doesn't help. `canon-freeze` runs just before LSR and moves the freeze to the IV's start.
-- Next to try: hide div/rem-by-constant operands from LSR with an op SCEV can't see through and codegen's IR passes don't fold. Or find what makes x86's LSR cost model accept this.
+Pre-existing on main, not this branch: `run-dev/kvstore` 776.3M row vs 782.3M measured, x86_64 `run/tree` 1176.6M row vs 1192.4M.
 
-Left for a next phase:
-- Tighten `kernel/*` and `kernel-dev/*` rows in `cli/benches/instructions/baseline.txt` from the land PR's `instructions-baseline` artifact (x86_64) and the buri-goals VM (arm64). Never raise.
-- `DOT_BOUND` sits at 15.5, not 10.5: the checked multiply (4 instructions on arm64) and checked add are required. Two more instructions an element are block layout (`b` over the default arm) and an IV copy.
+Left:
+
+- Tighten the x86_64 `kernel/*` and `run/*` rows from the land PR's `instructions-baseline` artifact. Never raise.
+- `DOT_BOUND` sits at 15.5: the checked multiply (4 instructions on arm64) and checked add are required.
 - Dev (stencil) kernels are untouched.
