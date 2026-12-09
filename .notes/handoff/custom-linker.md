@@ -11,9 +11,6 @@ removed.
   10 to 15 MB lower, `p4` 0.5% smaller, first launch level.
 - Tests that count a linker's own work set `BURI_LINKER=lld` (`harness::A_LINKER` in the build suite).
 - Known gaps:
-  - A constant past 8 MB falls back to lld, and lld's link of it crashes too: stencil's Mach-O page addend wraps at
-    24 bits (`ARM64_RELOC_ADDEND`). Fixing it removes the only fall-back
-    `a_program_written_some_other_way_says_why_under_verbose` can trigger, so that test needs a new trigger then.
   - No unwind tables in the runtime part.
   - The test host is still linked by lld once per toolchain.
 - Next: Linux (ELF), the same design: walk `libburi_rt.a` from the program's undefined symbols, write a static PIE
