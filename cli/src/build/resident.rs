@@ -7,10 +7,12 @@
 //! forks a child for each link and reports what the link cost.
 //!
 //! It is used only where it sits beside the linker it stands in for, as
-//! `<linker>-resident` in the same directory. The flake builds it that way from
-//! the same lld libraries, so a link through it writes the bytes the linker
-//! would, and the link key, which names the linker's version, still holds.
-//! Anywhere else nothing changes: each link starts the linker.
+//! `<linker>-resident` in the same directory. The flake, CI and the release
+//! archives build it that way from the same lld libraries, so a link through
+//! it writes the bytes the linker would, and the link key, which names the
+//! linker's version, still holds. The archives ship `ld.lld-resident` on
+//! Linux too, since a static lld still runs its static initializers at each
+//! start. Anywhere else nothing changes: each link starts the linker.
 //!
 //! A resident linker answers one link at a time, so links on several threads
 //! start one each. Each is kept for the rest of the process and ends when this

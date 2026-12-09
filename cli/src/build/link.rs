@@ -70,6 +70,12 @@
 //! linker ([`resident`]): one process that starts lld once and forks a child
 //! per link, rather than a linker started per link.
 //!
+//! **The release archives ship lld**, as `libexec/buri/ld64.lld` on macOS and
+//! `libexec/buri/ld.lld` on Linux, with its resident form beside it
+//! (`.github/linker.sh`). That one comes before the one on `PATH`. One that
+//! doesn't start on this machine is passed over with a warning, and the links
+//! use the next choice ([`shipped`]).
+//!
 //! `BURI_LINKER` forces the choice — `mold`, `lld`, or `cc` — and is the escape
 //! hatch for a `cc` too old to understand `-fuse-ld=mold`. It is not a hole in
 //! hermeticity: the linker's name and version are in the `link` key
@@ -431,11 +437,12 @@ pub struct CDriver {
     /// ones. Present for a cross link, and it carries the cached archive, the
     /// staged sysroot and the two digests the `link` key is built from.
     cross: Option<Cross>,
-    /// The `gcc-ld` directory holding rustc's bundled `ld.lld`, passed as `-B`
-    /// so a cross link drives that lld instead of a system one. `Some` on a
-    /// cross link where the shim was found ([`runtime_cross::rust_lld_dir`]),
-    /// and `None` on every host link — which is what keeps the host command
-    /// line byte-identical, since nothing is added to it.
+    /// The directory holding the lld this link drives, passed as `-B` so the
+    /// driver finds it there rather than on `PATH`: on a cross link the
+    /// `gcc-ld` directory of rustc's bundled `ld.lld`
+    /// ([`runtime_cross::rust_lld_dir`]), and on a host link the linker
+    /// shipped with `buri` ([`shipped_dir`]). `None` on any other host link,
+    /// whose command line then has nothing added to it.
     lld_dir: Option<PathBuf>,
     /// Shared with every other `CDriver` this process selected for the same
     /// driver and flavour, so the two `--version` spawns happen once (see
@@ -800,6 +807,13 @@ pub fn select(target: Target) -> Result<CDriver, Refusal> {
     // be the version of the program that will actually run.
     let (driver, libc) = libc_for(target, driver)?;
     let (flavour, linker) = choose(target.platform);
+    // A shipped linker is found by the driver through `-B`, as a cross link
+    // finds rustc's.
+    let lld_dir = linker
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|dir| Some(*dir) == shipped_dir())
+        .map(Path::to_path_buf);
     let mut programs = vec![driver.clone()];
     programs.extend(linker);
     let version = identity_of(flavour, programs);
@@ -810,7 +824,7 @@ pub fn select(target: Target) -> Result<CDriver, Refusal> {
         target,
         libc,
         cross: None,
-        lld_dir: None,
+        lld_dir,
         version,
         store: None,
     })
@@ -929,7 +943,11 @@ fn choose(platform: Platform) -> (Flavour, Option<PathBuf>) {
         // linked; nothing reaches this with one, and now nothing can.
         Platform::Js | Platform::Web => &[],
     };
-    let found = |flavour: Flavour| flavour.program(Some(platform)).and_then(spawn::resolve);
+    // The linker shipped with this `buri` first, then the one on `PATH`.
+    let found = |flavour: Flavour| {
+        let program = flavour.program(Some(platform))?;
+        shipped(program).or_else(|| spawn::resolve(program))
+    };
     let flavour = match forced.as_str() {
         "cc" | "system" => Flavour::System,
         "mold" => Flavour::Mold,
@@ -944,6 +962,43 @@ fn choose(platform: Platform) -> (Flavour, Option<PathBuf>) {
         }
     };
     (flavour, found(flavour))
+}
+
+/// `libexec/buri/` beside the `bin/` that holds this executable, where the
+/// release archives put the linker they ship (`.github/linker.sh`). Found
+/// through the executable's real path, so a `bin/buri` that is a link to it, as
+/// Homebrew and Nix install it, finds it too.
+fn shipped_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+        Some(exe.parent()?.parent()?.join("libexec").join("buri"))
+    })
+    .as_deref()
+}
+
+/// The linker `program` shipped with this `buri`, when it is there and starts.
+///
+/// One that is there but doesn't start, such as one built for a newer system
+/// than this one, is passed over for the linker on `PATH` or the system's, and
+/// says so once a process: the build still links, more slowly.
+fn shipped(program: &str) -> Option<PathBuf> {
+    let linker = shipped_dir()?.join(program);
+    if !linker.is_file() {
+        return None;
+    }
+    if starts(&linker) {
+        return Some(linker);
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        let _above = crate::progress::hold();
+        eprintln!(
+            "warning: the linker shipped with buri doesn't start here, so links use another one"
+        );
+        eprintln!("  = {}", linker.display());
+    });
+    None
 }
 
 /// A program's `--version`, hashed into the linker's identity.

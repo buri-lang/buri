@@ -9,7 +9,9 @@ description: >
 
 inputs:
   target:
-    description: The release triple, built at target/<target>/release/buri.
+    description: >
+      The release triple, built at target/<target>/release/buri, with the lld
+      it links with (.github/linker.sh) at target/<target>/release/libexec.
     required: true
   version:
     description: The release's version, which `buri version` must print.
@@ -37,6 +39,9 @@ runs:
         got="$("$bin" version)"
         echo "$got"
         test "$got" = "buri ${{ inputs.version }}"
+        for lld in "target/${{ inputs.target }}/release/libexec/"*.lld; do
+          "$lld" --version
+        done
 
     - name: package
       id: package
@@ -46,7 +51,14 @@ runs:
         v="${{ inputs.version }}"
         t="${{ inputs.target }}"
         tarball="buri-$v-$t.tar.gz"
-        tar -C "target/$t/release" -czf "$tarball" buri
+        # bin/buri, and libexec/buri/ with lld and its resident symlink, which
+        # buri finds beside its own real path.
+        stage="target/$t/stage"
+        rm -rf "$stage"
+        mkdir -p "$stage/bin" "$stage/libexec"
+        cp "target/$t/release/buri" "$stage/bin/"
+        cp -R "target/$t/release/libexec" "$stage/libexec/buri"
+        tar -C "$stage" -czf "$tarball" bin libexec
         if command -v sha256sum >/dev/null; then
           sha256sum "$tarball" > "$tarball.sha256"
         else

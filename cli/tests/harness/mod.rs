@@ -213,7 +213,12 @@ pub const LINKED: (&str, &str) = ("BURI_TEST_LINKED", "1");
 /// wrapper, the compile is `buri`'s own child and the cap sees it working.
 /// Corpora build the runtime up front anyway (`kept::warm_cross_runtime`).
 pub fn buri_command() -> Command {
-    let mut cmd = Command::new(buri());
+    buri_command_at(Path::new(buri()))
+}
+
+/// [`buri_command`], for a copy of `buri` at `exe`.
+pub fn buri_command_at(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
     cmd.env(HEAP_CHECK.0, HEAP_CHECK.1);
     cmd.env("BURI_HOME", sweep::kept::shared_cross_home());
     cmd.env_remove("RUSTC_WRAPPER")
@@ -567,7 +572,7 @@ pub fn run_in(dir: &Path, args: &[&str]) -> Run {
 /// `--color=never` placement, the ANSI stripping and the `what` string, which
 /// is three ways for a perturbed run to stop being comparable with a clean one.
 pub fn run_in_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
-    run_in_full(dir, args, None, env, None)
+    run_in_full(Path::new(buri()), dir, args, None, env, None)
 }
 
 /// The same, with bytes on standard input.
@@ -576,7 +581,7 @@ pub fn run_in_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
 /// stream closes — so the input has to be handed over whole and the pipe shut,
 /// which `Command::output` does not do on its own.
 pub fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Run {
-    run_in_full(dir, args, stdin, &[], None)
+    run_in_full(Path::new(buri()), dir, args, stdin, &[], None)
 }
 
 /// The same, with both descriptors on *one* file rather than two pipes.
@@ -597,7 +602,14 @@ pub fn run_in_merged(dir: &Path, args: &[&str]) -> Run {
         // The raw form: what the child said went into a file rather than down a
         // pipe, so there is nothing for the heap assertion to read until the
         // file has been read back. It is asked below instead.
-        run_in_raw(dir, args, None, &[], Some((file, second)))
+        run_in_raw(
+            Path::new(buri()),
+            dir,
+            args,
+            None,
+            &[],
+            Some((file, second)),
+        )
     };
     let text = std::fs::read_to_string(&path).expect("the capture file reads back");
     let _ = std::fs::remove_file(&path);
@@ -616,25 +628,27 @@ pub fn run_in_merged(dir: &Path, args: &[&str]) -> Run {
 /// There is no exception and no way to ask for one: every run is checked, and
 /// a leak is a failing test.
 fn run_in_full(
+    exe: &Path,
     dir: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,
     env: &[(&str, &str)],
     capture: Option<(std::fs::File, std::fs::File)>,
 ) -> Run {
-    let run = run_in_raw(dir, args, stdin, env, capture);
+    let run = run_in_raw(exe, dir, args, stdin, env, capture);
     run.heap_ok();
     run
 }
 
 fn run_in_raw(
+    exe: &Path,
     dir: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,
     env: &[(&str, &str)],
     capture: Option<(std::fs::File, std::fs::File)>,
 ) -> Run {
-    let mut cmd = buri_command();
+    let mut cmd = buri_command_at(exe);
     // `--color=never` belongs to `buri`, so it goes *before* any `--`.
     // Appended, it would land in the argument list `buri run` hands to the
     // program, and a golden would record the harness rather than the product.
@@ -885,7 +899,12 @@ impl Scratch {
 
     /// Both: bytes on standard input and variables in the environment.
     pub fn run_with_stdin_and_env(&self, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> Run {
-        run_in_full(&self.root, args, Some(stdin), env, None)
+        run_in_full(Path::new(buri()), &self.root, args, Some(stdin), env, None)
+    }
+
+    /// [`run_with_env`](Self::run_with_env), with the copy of `buri` at `exe`.
+    pub fn run_as(&self, exe: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+        run_in_full(exe, &self.root, args, None, env, None)
     }
 
     /// The artifact `//<package_path>` builds to, under the JS runtime.
