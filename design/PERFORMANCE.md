@@ -11993,12 +11993,14 @@ These changes won most of it back. The `kernel/` rows, arm64:
 - A checked sum that feeds a `phi` gets a `freeze` after optimization. Codegen's
   loop strength reduction otherwise keeps the checked sum and a counter of its
   own, one `add` more a step.
-- A division by a constant divides `freeze (add x, 0)`, which scalar evolution
-  can't see through. Otherwise loop strength reduction computes `i % 13` of a
-  loop's counter in the loop's header, every step, not in the `match` arm that
-  asked for it. On x86_64 that put all five remainders of `run/match` in the
+- A division by a constant of a loop's counter divides `freeze (add i, 0)`,
+  which scalar evolution can't see through. Otherwise loop strength reduction
+  computes `i % 13` in the loop's header, every step, not in the `match` arm
+  that asked for it. On x86_64 that put all five remainders of `run/match` in the
   header: 24% more instructions. A plain `freeze x` isn't enough, since
-  codegen's `canon-freeze` moves a counter's freeze to its start.
+  codegen's `canon-freeze` moves a counter's freeze to its start. Hiding every
+  division's dividend cost `run/strings` 1M instructions on x86_64: a loop's
+  bound, `capacity / 24`, stopped being one scalar evolution could read.
 
 What's left is the checks themselves. A checked multiply is 4 instructions on
 arm64 against 1, and `pipeline`'s checks all guard sums that can overflow.

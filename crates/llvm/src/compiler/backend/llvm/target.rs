@@ -4,6 +4,7 @@
 //! selected by `Target::from_triple` from the `Options::target` the build
 //! system already carries as a `(Platform, Option<Arch>)` pair.
 
+use inkwell::llvm_sys::prelude::LLVMValueRef;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{
@@ -185,18 +186,18 @@ pub fn optimize(
 /// the rewrite computes such an expression in the loop's header, on every
 /// step, rather than in the arm of a `match` that asked for it. On x86_64 that
 /// moved all five remainders of `run/match` into the header: 24% more
-/// instructions. So when the pipeline is not `default<O0>`, the dividend of
-/// every division and remainder by a constant is `freeze (add x, 0)`, which
-/// scalar evolution can't see through. A `freeze` of `x` alone isn't enough:
-/// codegen's `canon-freeze` moves a freeze of a counter to the counter's
-/// start. Instruction selection folds the `add`.
+/// instructions. So when the pipeline is not `default<O0>`, a division or
+/// remainder by a constant of a loop's counter ([`counter_based`]) divides
+/// `freeze (add x, 0)` instead, which scalar evolution can't see through. A
+/// `freeze` of `x` alone isn't enough: codegen's `canon-freeze` moves a freeze
+/// of a counter to the counter's start. Instruction selection folds the `add`.
 fn hide_from_strength_reduction(module: &Module<'_>, divisions: bool) {
     use inkwell::llvm_sys::core::{
         LLVMBuildAdd, LLVMBuildFreeze, LLVMConstNull, LLVMCreateBuilderInContext,
         LLVMDisposeBuilder, LLVMGetCalledValue, LLVMGetFirstUse, LLVMGetModuleContext,
         LLVMGetNextInstruction, LLVMGetNextUse, LLVMGetOperand, LLVMGetUser, LLVMGetValueName2,
-        LLVMIsACallInst, LLVMIsAConstantInt, LLVMIsAInstruction, LLVMIsAPHINode,
-        LLVMPositionBuilderBefore, LLVMReplaceAllUsesWith, LLVMSetOperand, LLVMTypeOf,
+        LLVMIsACallInst, LLVMIsAConstantInt, LLVMIsAPHINode, LLVMPositionBuilderBefore,
+        LLVMReplaceAllUsesWith, LLVMSetOperand, LLVMTypeOf,
     };
     use inkwell::values::{AsValueRef, InstructionOpcode};
     let mut sums = Vec::new();
@@ -215,8 +216,8 @@ fn hide_from_strength_reduction(module: &Module<'_>, divisions: bool) {
                         // SAFETY: a division has two operands, and both are
                         // values LLVM owns for the module's lifetime.
                         let counted = unsafe {
-                            !LLVMIsAInstruction(LLVMGetOperand(v, 0)).is_null()
-                                && !LLVMIsAConstantInt(LLVMGetOperand(v, 1)).is_null()
+                            !LLVMIsAConstantInt(LLVMGetOperand(v, 1)).is_null()
+                                && counter_based(LLVMGetOperand(v, 0))
                         };
                         if counted {
                             quotients.push(v);
@@ -275,6 +276,37 @@ fn hide_from_strength_reduction(module: &Module<'_>, divisions: bool) {
             LLVMSetOperand(v, 0, frozen);
         }
         LLVMDisposeBuilder(builder);
+    }
+}
+
+/// Whether `x` is a loop's counter, or the counter with a constant applied:
+/// a `phi` one of its own incoming values steps, `i = phi [0, i + 1]`, which
+/// scalar evolution reads as a recurrence. The pipeline has put the counter
+/// first and the constant second. A quotient of anything else, such as a
+/// loop's bound, keeps what scalar evolution knows of it.
+///
+/// # Safety
+///
+/// `x` is a live value of a module.
+unsafe fn counter_based(x: LLVMValueRef) -> bool {
+    use inkwell::llvm_sys::core::{
+        LLVMCountIncoming, LLVMGetIncomingValue, LLVMGetOperand, LLVMIsABinaryOperator,
+        LLVMIsAConstantInt, LLVMIsAPHINode,
+    };
+    // SAFETY: the caller promises `x`; each operand and incoming value read
+    // is one LLVM owns for the module's lifetime.
+    unsafe {
+        let counter = |phi: LLVMValueRef| {
+            !LLVMIsAPHINode(phi).is_null()
+                && (0..LLVMCountIncoming(phi)).any(|i| {
+                    let step = LLVMGetIncomingValue(phi, i);
+                    !LLVMIsABinaryOperator(step).is_null() && LLVMGetOperand(step, 0) == phi
+                })
+        };
+        counter(x)
+            || (!LLVMIsABinaryOperator(x).is_null()
+                && counter(LLVMGetOperand(x, 0))
+                && !LLVMIsAConstantInt(LLVMGetOperand(x, 1)).is_null())
     }
 }
 

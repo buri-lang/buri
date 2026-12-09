@@ -27,7 +27,7 @@ struct St {
 
 fn op(i: Int): Op {
   match (i % 5) {
-    0 => .Add(i % 13),
+    0 => .Add((i + 1) % 13),
     1 => .Mul(i % 3 + 1),
     2 => .Neg,
     3 => .Skip,
@@ -67,7 +67,7 @@ fn answer(k: u64) -> String {
     let (mut acc, mut steps, mut last) = (1i64, 0i64, 0i64);
     for i in (0..k).flat_map(|_| 0..1000i64) {
         match i % 5 {
-            0 => (acc, steps) = ((acc + i % 13) % 1000003, steps + 1),
+            0 => (acc, steps) = ((acc + (i + 1) % 13) % 1000003, steps + 1),
             1 => (acc, steps) = (acc * (i % 3 + 1) % 1000003, steps + 1),
             2 => (acc, last) = (1000003 - acc, acc),
             3 => {}
@@ -89,10 +89,10 @@ const ROUNDS: (u64, u64) = (100, 1100);
 
 /// What a step of [`STEPS`] may cost on LLVM, in instructions. On arm64 it
 /// measured 23.6 while codegen's loop strength reduction kept `i % 3 + 1` as
-/// a counter of its own, an `add` every step, and 22.8 once a division's
-/// dividend was hidden from it. On x86_64 the same rewrite computed all five
+/// a counter of its own, an `add` every step, and 23.0 once a counter's
+/// division was hidden from it. On x86_64 the same rewrite computed all five
 /// remainders on every step. The bound sits between the two.
-const STEP_BOUND: f64 = 23.2;
+const STEP_BOUND: f64 = 23.35;
 
 /// **A remainder of a loop's counter costs only in the arm that takes it.**
 #[test]
