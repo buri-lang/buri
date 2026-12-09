@@ -637,10 +637,10 @@ jobs:
           step: restore
       - run: nix develop .#perf -c cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci
       # The instruction-count gate's aarch64 half (design/PERFORMANCE.md §9):
-      # the runtime benchmark's stencil build, counted twice. It reuses the
-      # `buri` the step above built, so it costs the count and little else.
+      # the runtime benchmark's stencil build and the runtime kernels' release
+      # and dev builds, counted twice.
       - if: always()
-        run: nix develop .#perf -c cargo bench -p buri --bench instructions -- --runs=2
+        run: nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2
       - *prune
       - uses: ./.github/actions/build-cache
         with:

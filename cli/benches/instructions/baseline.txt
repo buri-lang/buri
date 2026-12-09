@@ -1,9 +1,46 @@
 # Instructions each workload executes under cachegrind, per architecture.
-# The gate fails when one grows by more than 2%. design/PERFORMANCE.md §9 says
-# how to run it and re-bless; never edit a count by hand.
+# The gate fails when one grows by more than 2%, or when an exact count (a row
+# named `<workload>:<count>`) changes at all. design/PERFORMANCE.md §9 says how
+# to run it and re-bless; never edit a count by hand.
 
 toolchain aarch64 rustc 1.99.0 (b940084d7 2026-09-28); LLVM 21.1.7; clang version 21.1.7; valgrind-3.26.0; glibc 2.40
-aarch64 run-dev/kvstore      776316604
+aarch64 kernel-dev/concat                      301447298
+aarch64 kernel-dev/concat:allocations                 20
+aarch64 kernel-dev/concat:copies                       0
+aarch64 kernel-dev/concat_int                  230281990
+aarch64 kernel-dev/concat_int:allocations         990020
+aarch64 kernel-dev/concat_int:copies                   0
+aarch64 kernel-dev/matmul                     1184634031
+aarch64 kernel-dev/matmul:allocations                  5
+aarch64 kernel-dev/matmul:copies                       0
+aarch64 kernel-dev/pipeline                    290162915
+aarch64 kernel-dev/pipeline:allocations              502
+aarch64 kernel-dev/pipeline:copies                     0
+aarch64 kernel-dev/primes                     1365804237
+aarch64 kernel-dev/primes:allocations                  1
+aarch64 kernel-dev/primes:copies                       0
+aarch64 kernel-dev/queens                     2763903924
+aarch64 kernel-dev/queens:allocations             428709
+aarch64 kernel-dev/queens:copies                  428707
+aarch64 kernel/concat                           82446193
+aarch64 kernel/concat:allocations                     20
+aarch64 kernel/concat:copies                           0
+aarch64 kernel/concat_int                      191317778
+aarch64 kernel/concat_int:allocations             990020
+aarch64 kernel/concat_int:copies                       0
+aarch64 kernel/matmul                          478721126
+aarch64 kernel/matmul:allocations                      5
+aarch64 kernel/matmul:copies                           0
+aarch64 kernel/pipeline                        120126626
+aarch64 kernel/pipeline:allocations                  502
+aarch64 kernel/pipeline:copies                         0
+aarch64 kernel/primes                         1074177312
+aarch64 kernel/primes:allocations                      1
+aarch64 kernel/primes:copies                           0
+aarch64 kernel/queens                          915640547
+aarch64 kernel/queens:allocations                 428709
+aarch64 kernel/queens:copies                      428707
+aarch64 run-dev/kvstore                        776316604
 
 toolchain x86_64 rustc 1.99.0 (b940084d7 2026-09-28); LLVM 21.1.7; clang version 21.1.7; valgrind-3.26.0; glibc 2.40
 x86_64 build/mixed-10k      290409657
