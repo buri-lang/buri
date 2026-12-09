@@ -101,7 +101,7 @@ fn build_with(
     let ran = crate::shared::ran_command(&mut cmd);
     assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
     assert!(
-        !ran.stderr.contains("rather than surgically"),
+        !ran.stderr.contains("not linked surgically"),
         "the build fell back to lld: {}",
         ran.stderr
     );
@@ -246,4 +246,42 @@ fn a_spliced_program_names_its_functions() {
         .unwrap();
     let named = String::from_utf8_lossy(&named.stdout);
     assert!(named.contains("$fib"), "{named}");
+}
+
+/// **A host the splice can't read leaves the link to the linker**: one built
+/// without chained fixups still gives a program that runs, and `--verbose`
+/// says why it wasn't spliced.
+#[test]
+fn a_host_without_chained_fixups_is_linked_rather_than_spliced() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("no-chained-fixups");
+    let real_cc = std::env::var("CC").unwrap_or_else(|_| String::from("cc"));
+    let cc = dir.join("old-cc");
+    std::fs::write(
+        &cc,
+        format!("#!/bin/sh\nexec '{real_cc}' \"$@\" -Wl,-no_fixup_chains\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(&dir)
+        .args(["build", "--verbose", "//cmd/app"])
+        .envs([SWITCH, ("BURI_LINKER", "cc")])
+        .env("CC", &cc)
+        // A home of its own: the driver says the same version as `cc` does.
+        .env("BURI_HOME", dir.join("home"));
+    let ran = crate::shared::ran_command(&mut cmd);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr.contains("not linked surgically: "),
+        "{}",
+        ran.stderr
+    );
+    let said = run(&executable(&dir), &["a", "b"]);
+    assert_eq!(
+        (said.status, said.stdout.as_str()),
+        (0, "spliced 59 6765\n2 24\n87360\n2 a+b\n")
+    );
 }

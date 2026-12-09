@@ -656,13 +656,11 @@ pub(crate) fn lay_out(objects: &[&[u8]], host: &HostSymbols, slots: Slots) -> Re
                 if sym.n_type & (N_STAB | N_TYPE) != N_SECT {
                     continue;
                 }
-                let Some(s) = usize::from(sym.n_sect)
+                let s = usize::from(sym.n_sect)
                     .checked_sub(1)
                     .and_then(|i| file.sections.get(i))
-                else {
-                    continue;
-                };
-                let Some(at) = address(o, sym) else { continue };
+                    .ok_or("a symbol in no section")?;
+                let at = address(o, sym).ok_or("a symbol at no address")?;
                 let area = match s.area {
                     Area::Text => IN_TEXT,
                     Area::Const => IN_CONST,

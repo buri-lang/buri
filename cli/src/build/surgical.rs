@@ -46,10 +46,10 @@ pub fn wanted(target: Target, profile: Profile) -> bool {
     test_host::wanted(target, profile) && std::env::var_os(SWITCH).is_some_and(|v| v == "1")
 }
 
-/// Why the first link that fell back to lld did.
+/// Why the first link that fell back to the linker did.
 static FELL_BACK: Mutex<Option<String>> = Mutex::new(None);
 
-/// Notes that a link fell back to lld, and why.
+/// Notes that a link fell back to the linker, and why.
 pub fn fall_back(why: &str) {
     FELL_BACK
         .lock()
@@ -57,7 +57,7 @@ pub fn fall_back(why: &str) {
         .get_or_insert_with(|| why.to_string());
 }
 
-/// Why a link fell back to lld, if one did.
+/// Why a link fell back to the linker, if one did.
 pub fn fell_back() -> Option<String> {
     FELL_BACK
         .lock()
@@ -203,9 +203,9 @@ fn parse(path: &Path) -> Result<Parsed, String> {
         .then_some(())
         .ok_or("the app host's load commands don't fit in a page")?;
     let mut commands = Vec::with_capacity(ncmds);
-    let (mut at, mut sections, mut dylibs) = (32usize, 0u32, 0u32);
+    let (mut at, mut sections, mut dylibs) = (32usize, 0u32, Vec::new());
     let mut text_vm = None;
-    let (mut end_vm, mut room, mut libsystem) = (0u64, usize::MAX, None);
+    let (mut end_vm, mut room) = (0u64, usize::MAX);
     let mut linkedit = None;
     let mut signature = None;
     let mut uuid = [0u8; 16];
@@ -230,19 +230,16 @@ fn parse(path: &Path) -> Result<Parsed, String> {
                 }
                 for i in 0..nsects as usize {
                     let s = at + 72 + 80 * i;
-                    let (offset, flags) = (u32_at(&head, s + 48)?, u32_at(&head, s + 64)?);
-                    if offset != 0 && flags & 0xff != S_ZEROFILL {
+                    let offset = u32_at(&head, s + 48)?;
+                    // A zero-fill section's offset is 0.
+                    if offset != 0 {
                         room = room.min(offset as usize);
                     }
                 }
                 sections += nsects;
             }
             LC_LOAD_DYLIB => {
-                dylibs += 1;
-                let name = head.get(at + u32_at(&head, at + 8)? as usize..at + size);
-                if name.is_some_and(|n| n.starts_with(b"/usr/lib/libSystem.B.dylib\0")) {
-                    libsystem = Some(dylibs);
-                }
+                dylibs.push(head.get(at + u32_at(&head, at + 8)? as usize..at + size));
             }
             LC_UUID => {
                 uuid.copy_from_slice(head.get(at + 8..at + 24).ok_or("a cut-short LC_UUID")?);
@@ -284,7 +281,7 @@ fn parse(path: &Path) -> Result<Parsed, String> {
             b.get(3).copied().unwrap_or(0),
         ]))
     };
-    (be(0)? == 0xfade_0cc0 && be(8)? == 1 && be(12)? == 0)
+    ([be(0)?, be(8)?, be(12)?] == [0xfade_0cc0, 1, 0])
         .then_some(())
         .ok_or("the app host's signature isn't one code directory")?;
     let cd = be(16)? as usize;
@@ -292,7 +289,7 @@ fn parse(path: &Path) -> Result<Parsed, String> {
     let bed = |at: usize| be(cd + at);
     let (hash_offset, slots) = (bed(16)? as usize, bed(28)? as usize);
     let shape = directory.get(36..40).unwrap_or_default();
-    (bed(0)? == 0xfade_0c02 && bed(24)? == 0 && shape == [32, 2, 0, 12])
+    ((bed(0)?, bed(24)?, shape) == (0xfade_0c02, 0, [32, 2, 0, 12].as_slice()))
         .then_some(())
         .ok_or("the app host's code directory isn't SHA-256 over 4 KiB pages")?;
     let hashes = directory
@@ -301,6 +298,11 @@ fn parse(path: &Path) -> Result<Parsed, String> {
         .as_chunks::<32>()
         .0
         .to_vec();
+    let libsystem = dylibs
+        .iter()
+        .position(|n| n.is_some_and(|n| n.starts_with(b"/usr/lib/libSystem.B.dylib\0")))
+        .ok_or("the app host doesn't load libSystem")? as u32
+        + 1;
     Ok(Parsed {
         directory: directory.get(..hash_offset).unwrap_or_default().to_vec(),
         head,
@@ -311,7 +313,7 @@ fn parse(path: &Path) -> Result<Parsed, String> {
         text_vm: text_vm.ok_or("the app host has no __TEXT")?,
         end_vm,
         room,
-        libsystem: libsystem.ok_or("the app host doesn't load libSystem")?,
+        libsystem,
         hashes,
         uuid,
     })
@@ -361,32 +363,34 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
             flags: CODE_ATTRIBUTES,
         }],
     }];
-    if laid.data_at > laid.const_at {
-        segments.push(NewSegment {
-            name: b"__BURI_CONST",
-            at: laid.const_at,
-            vmsize: laid.data_at - laid.const_at,
-            filesize: laid.data_at - laid.const_at,
-            prot: VM_READ | VM_WRITE,
-            // Not `SG_READ_ONLY`, as the host's `__DATA_CONST` is: the kernel
-            // refuses to start a program with a second such segment.
+    // The slots alone keep it from being empty.
+    (laid.data_at > laid.const_at)
+        .then_some(())
+        .ok_or("a program with no constants")?;
+    segments.push(NewSegment {
+        name: b"__BURI_CONST",
+        at: laid.const_at,
+        vmsize: laid.data_at - laid.const_at,
+        filesize: laid.data_at - laid.const_at,
+        prot: VM_READ | VM_WRITE,
+        // Not `SG_READ_ONLY`, as the host's `__DATA_CONST` is: the kernel
+        // refuses to start a program with a second such segment.
+        flags: 0,
+        sections: [
+            (b"__const".as_slice(), laid.const_at, laid.sites_at),
+            // Where the runtime looks for the places aborts name.
+            (b"__buri_sites", laid.sites_at, laid.const_at + laid.consts),
+        ]
+        .into_iter()
+        .filter(|&(_, from, to)| to > from)
+        .map(|(name, from, to)| NewSection {
+            name,
+            at: from,
+            size: to - from,
             flags: 0,
-            sections: [
-                (b"__const".as_slice(), laid.const_at, laid.sites_at),
-                // Where the runtime looks for the places aborts name.
-                (b"__buri_sites", laid.sites_at, laid.const_at + laid.consts),
-            ]
-            .into_iter()
-            .filter(|&(_, from, to)| to > from)
-            .map(|(name, from, to)| NewSection {
-                name,
-                at: from,
-                size: to - from,
-                flags: 0,
-            })
-            .collect(),
-        });
-    }
+        })
+        .collect(),
+    });
     segments.push(NewSegment {
         name: b"__BURI_DATA",
         at: laid.data_at,
@@ -440,7 +444,7 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
         u32_at(chained, 16)? as usize,
         u32_at(chained, 20)?,
     );
-    (u32_at(chained, 0)? == 0 && imports_format == IMPORT && u32_at(chained, 24)? == 0)
+    ([u32_at(chained, 0)?, imports_format, u32_at(chained, 24)?] == [0, IMPORT, 0])
         .then_some(())
         .ok_or("the app host's chained fixups aren't in the plain format")?;
     let mut host_imports: crate::hash::Map<&[u8], u32> = crate::hash::Map::default();
@@ -530,15 +534,11 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
             Fixup::WORD => {
                 let word = if f.import == Fixup::SELF {
                     rebase(base.wrapping_add_signed(f.addend))?
-                } else if let Some(offset) = import.and_then(|i| i.host) {
-                    rebase((host.text_vm + offset).wrapping_add_signed(f.addend))?
                 } else {
-                    let ordinal = ordinals
-                        .get(f.import as usize)
-                        .copied()
-                        .flatten()
-                        .ok_or("a fixup names no import")?;
-                    bind(ordinal, f.addend)?
+                    let offset = import
+                        .and_then(|i| i.host)
+                        .ok_or("a pointer to a system symbol")?;
+                    rebase((host.text_vm + offset).wrapping_add_signed(f.addend))?
                 };
                 words.push((f.at, word));
             }
@@ -552,7 +552,9 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
                     .wrapping_add_signed(f.addend)
                     .wrapping_sub(place)
                     .cast_signed();
-                ((-(1i64 << 27)..(1i64 << 27)).contains(&delta) && delta & 3 == 0)
+                // Both ends are instructions, so the distance is in whole words.
+                (-(1i64 << 27)..(1i64 << 27))
+                    .contains(&delta)
                     .then_some(())
                     .ok_or("a call into the host is out of reach")?;
                 let at = f.at as usize;
@@ -713,7 +715,8 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
             &host.linkedit,
             (indirect_off - host.linkedit_off) as usize + 4 * i,
         )?;
-        let e = if e & 0xc000_0000 == 0 && e as usize >= nlocal {
+        // Past the locals, as every entry that names a symbol is.
+        let e = if e & 0xc000_0000 == 0 {
             e + added as u32
         } else {
             e
@@ -738,13 +741,12 @@ fn splice(host: &Parsed, mut laid: Laid) -> Result<(Vec<u8>, Vec<u8>), String> {
         ),
     ];
     for kind in [LC_DYLD_EXPORTS_TRIE, LC_FUNCTION_STARTS, LC_DATA_IN_CODE] {
-        if let Ok(at) = command(host, kind) {
-            parts.push((
-                u64::from(u32_at(&host.head, at + 8)?),
-                linkedit_part(host, at, 8)?.to_vec(),
-                Part::Data(kind),
-            ));
-        }
+        let at = command(host, kind)?;
+        parts.push((
+            u64::from(u32_at(&host.head, at + 8)?),
+            linkedit_part(host, at, 8)?.to_vec(),
+            Part::Data(kind),
+        ));
     }
     parts.sort_by_key(|p| p.0);
     let linkedit_off = file_base + file_len;
