@@ -3,8 +3,8 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18005 18077 99.60%
-area cli/build 1988 1990 99.90%
+total 17997 18068 99.61%
+area cli/build 1980 1981 99.95%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
@@ -25,7 +25,7 @@ area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1578 1584 99.62%
 area crates/syntax 1268 1268 100.00%
-318 319 cli/src/build/actions.rs
+312 312 cli/src/build/actions.rs
 44 44 cli/src/build/cache.rs
 20 20 cli/src/build/counted.rs
 92 92 cli/src/build/coverage.rs
@@ -33,9 +33,9 @@ area crates/syntax 1268 1268 100.00%
 32 32 cli/src/build/exe_identity.rs
 146 146 cli/src/build/generators.rs
 238 238 cli/src/build/hosted.rs
-56 56 cli/src/build/image.rs
-28 28 cli/src/build/libsystem.rs
-200 201 cli/src/build/link.rs
+70 70 cli/src/build/image.rs
+26 26 cli/src/build/libsystem.rs
+198 199 cli/src/build/link.rs
 24 24 cli/src/build/members.rs
 0 0 cli/src/build/mod.rs
 0 0 cli/src/build/musl.rs
@@ -47,7 +47,7 @@ area crates/syntax 1268 1268 100.00%
 18 18 cli/src/build/session.rs
 28 28 cli/src/build/sources.rs
 20 20 cli/src/build/spawn.rs
-38 38 cli/src/build/surgical.rs
+26 26 cli/src/build/splice.rs
 14 14 cli/src/build/test_host.rs
 108 108 cli/src/build/tools.rs
 308 308 cli/src/build/workspace.rs
