@@ -440,9 +440,10 @@ pub struct CDriver {
     /// The directory holding the lld this link drives, passed as `-B` so the
     /// driver finds it there rather than on `PATH`: on a cross link the
     /// `gcc-ld` directory of rustc's bundled `ld.lld`
-    /// ([`runtime_cross::rust_lld_dir`]), and on a host link the linker
-    /// shipped with `buri` ([`shipped_dir`]). `None` on any other host link,
-    /// whose command line then has nothing added to it.
+    /// ([`runtime_cross::rust_lld_dir`]), and on a host lld link that of the
+    /// lld chosen, shipped with `buri` ([`shipped_dir`]) or on `PATH`. `None`
+    /// on any other host link, whose command line then has nothing added to
+    /// it.
     lld_dir: Option<PathBuf>,
     /// Shared with every other `CDriver` this process selected for the same
     /// driver and flavour, so the two `--version` spawns happen once (see
@@ -807,12 +808,13 @@ pub fn select(target: Target) -> Result<CDriver, Refusal> {
     // be the version of the program that will actually run.
     let (driver, libc) = libc_for(target, driver)?;
     let (flavour, linker) = choose(target.platform);
-    // A shipped linker is found by the driver through `-B`, as a cross link
-    // finds rustc's.
+    // The driver finds the lld chosen here through `-B`, as a cross link
+    // finds rustc's. Without it clang runs the `ld.lld` installed beside
+    // itself ahead of the one on `PATH`, whose version the key names.
     let lld_dir = linker
         .as_deref()
+        .filter(|_| flavour == Flavour::Lld)
         .and_then(Path::parent)
-        .filter(|dir| Some(*dir) == shipped_dir())
         .map(Path::to_path_buf);
     let mut programs = vec![driver.clone()];
     programs.extend(linker);

@@ -16,3 +16,7 @@ Release archives ship lld: `bin/buri` plus `libexec/buri/` with a static `ld64.l
   unchanged (medians within 0.3%).
 - Not done: lld's size. `linker.sh` links every LLVM component `llvm-config --libs` names; naming only what lld needs
   might shrink it.
+- The flake's Linux resident links zlib and zstd; without them the goals VM's dev shell failed to build.
+- An lld found on `PATH` is passed to the driver as `-B <dir>` too. Ubuntu's clang otherwise runs the `ld.lld` beside
+  itself, so the resident beside the `PATH` one was never used. ci.yml's test-tools step now runs after the step that
+  puts `/usr/lib/llvm-*/bin` on `PATH`, so its `ld.lld` and resident come first.

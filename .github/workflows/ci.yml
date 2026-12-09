@@ -240,7 +240,6 @@ jobs:
       - if: matrix.arch == 'x86_64'
         name: buri builds with no default features
         run: env -u CC cargo build -p buri --no-default-features
-      - uses: ./.github/actions/test-tools
       # **protobuf's own conformance suite** against the codecs the proto
       # generator writes, on x86_64. The runner is a C++ test binary nixpkgs
       # doesn't package, so the flake builds it from the pinned release
@@ -308,6 +307,9 @@ jobs:
           # x86_64 too, for the arm64 leg's cross tests. A second call, because
           # one naming the same target twice downloads it twice at once.
           rustup target add x86_64-unknown-linux-musl
+      # After the step above, so the lld it builds a resident linker beside
+      # comes first on `PATH`.
+      - uses: ./.github/actions/test-tools
       # The runtime archives `cli/build.rs` keeps by stamp, each a fat-LTO
       # build of `cli/runtime`, and sccache's compiled workspace crates: one
       # cache per architecture, which the `cache` job saves when main moves
