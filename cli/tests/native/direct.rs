@@ -381,3 +381,58 @@ fn a_written_program_is_about_the_size_of_an_lld_link() {
         "{written} bytes written, {linked} linked"
     );
 }
+
+/// A program that maps and folds lists of 200 struct types: each type's copy
+/// of the list functions is emitted, though most are inlined where they're
+/// called and nothing calls them.
+fn many_instances() -> String {
+    let mut source = String::from(
+        "from \"platform/effect\" import { Allocator, Stdout };\n\
+         from \"native\" import { NativeHost };\n\
+         from \"core/io\" import * as io;\n\n",
+    );
+    let mut body = String::new();
+    let mut sum = Vec::new();
+    for i in 0..200 {
+        source.push_str(&format!("struct S{i} {{ a: Int, b: Int }}\n"));
+        body.push_str(&format!(
+            "    let l{i} = [S{i} {{ a: {i}, b: 1 }}, S{i} {{ a: 2, b: {i} }}]\
+             .map(ctx, fn(s) => S{i} {{ a: s.b, b: s.a + 1 }});\n\
+             \x20   let t{i} = l{i}.fold(fn(acc, s) => acc + s.a * s.b, l{i}.length());\n"
+        ));
+        sum.push(format!("t{i}"));
+    }
+    source.push_str(&format!(
+        "\nexport fn main(host: NativeHost): Result<(), Str> {{\n\
+         \x20   let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};\n\
+         {body}\
+         \x20   let _ = io.println(ctx, \"${{{}}}\").ignore();\n\
+         \x20   .Ok(())\n}}\n",
+        sum.join(" + ")
+    ));
+    source
+}
+
+/// **A written program leaves out the code nothing reaches**, as lld's link
+/// does, so a program of many list functions nothing calls is no larger
+/// written than linked, and runs as the link does.
+#[test]
+fn a_written_program_leaves_out_what_nothing_reaches() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("stripped");
+    std::fs::write(dir.join("cmd/app/main.buri"), many_instances()).unwrap();
+    build(&dir, "//cmd/app", false, &[]);
+    let linked = std::fs::metadata(executable(&dir)).unwrap().len();
+    let ran = run(&executable(&dir), &[]);
+    assert_eq!((ran.status, ran.stdout.as_str()), (0, "80200\n"));
+    build(&dir, "//cmd/app", true, &[]);
+    let written = std::fs::metadata(executable(&dir)).unwrap().len();
+    let again = run(&executable(&dir), &[]);
+    assert_eq!((again.status, &again.stdout), (ran.status, &ran.stdout));
+    assert!(
+        written <= linked,
+        "{written} bytes written, {linked} linked"
+    );
+}

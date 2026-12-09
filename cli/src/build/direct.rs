@@ -57,13 +57,10 @@ pub fn wanted(target: Target, profile: Profile) -> bool {
 /// Links `objects` and the runtime they reach into `out`.
 pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
     let runtime = runtime()?;
-    let mut names: Vec<&[u8]> = Vec::new();
-    for object in objects {
-        crate::build::libsystem::undefined(object, |name| names.push(name))
-            .ok_or("an object isn't a 64-bit Mach-O file")?;
-    }
+    let program = image::read(objects)?;
+    let names: Vec<String> = program.imported().collect();
     let written = runtime.write(&names)?;
-    let laid = image::lay_out(objects, &written.symbols, Slots::Yes)?;
+    let laid = program.lay_out(&written.symbols, Slots::Yes)?;
     let spliced = surgical::splice(&written.host, laid)?;
     let _ = std::fs::remove_file(out);
     let write = || -> std::io::Result<()> {
@@ -555,13 +552,13 @@ impl Runtime {
     }
 
     /// Lays out and writes the runtime atoms `names` reach.
-    fn write(&self, names: &[&[u8]]) -> Result<Written, String> {
+    fn write(&self, names: &[String]) -> Result<Written, String> {
         let mut link = Link::new(self);
         let mut roots = Vec::new();
         let mut symbols = crate::hash::Map::default();
         for name in names {
-            if let Some(&(atom, offset)) = self.globals.get(name) {
-                roots.push((atom, offset, *name));
+            if let Some(&(atom, offset)) = self.globals.get(name.as_bytes()) {
+                roots.push((atom, offset, name));
                 link.queue.push(atom);
             }
         }
@@ -569,7 +566,7 @@ impl Runtime {
         link.lay_out()?;
         for (atom, offset, name) in roots {
             let at = link.address(atom)? + offset;
-            symbols.insert(String::from_utf8_lossy(name).into_owned(), at);
+            symbols.insert(name.clone(), at);
         }
         let (bytes, host) = link.write()?;
         Ok(Written {
