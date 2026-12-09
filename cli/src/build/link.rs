@@ -2299,8 +2299,8 @@ impl CDriver {
             return Err(diagnostics);
         }
 
-        // Written whole, with no linker process, where it can be; lld links
-        // what it can't.
+        // Written whole, with no linker process, where it can be; the linker
+        // links what it can't.
         if crate::build::direct::wanted(opts.target, opts.profile) {
             use crate::build::direct_elf::{self, Source};
             let objects: Vec<&[u8]> = units.iter().map(|u| u.bytes.as_slice()).collect();

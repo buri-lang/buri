@@ -368,6 +368,35 @@ to 10.6, at 4.05 GHz:
   new pool anchor every 8 MB, not every 16. Before that, a reference past 8 MB wrapped negative and crashed under any
   linker. ELF's `r_addend` is 64 bits and has no such limit.
 
+#### Linux
+
+`buri` writes Linux dev builds too, as static PIEs, in `cli/src/build/direct_elf.rs`. It walks the baked or
+cross musl toolchain's archives (`libburi_rt.a`, `libunwind.a`, `libc.a`) from the program's undefined symbols, as on macOS. The
+output has `R_*_RELATIVE` entries for `rcrt1.o` to apply, a `PT_TLS` segment, and no signature. aarch64 and x86_64
+both work, including x86_64's TLS relaxations.
+
+Measured on 2026-12-09 in a native aarch64 Lima VM (6 CPUs), mold (`BURI_LINKER=mold`) and direct run alternately,
+five each after a warm-up, load 1.2 to 1.4. mold's link CPU is the link phase's own plus the build's child CPU:
+
+| | mold (own + child) | direct |
+|---|---|---|
+| link CPU, `full` | 0.74 to 1.32 s | 0.21 to 0.39 s |
+| whole build CPU, `full`, best | 3.32 s | 2.73 s |
+| whole build CPU, `monorepo`, best | 7.05 s | 5.78 s |
+| peak RSS, `full` / `monorepo` | 514 / 681 MB | 501 / 667 MB |
+| all programs, `full` (12) / `monorepo` (31) | 165.5 / 255.1 MB | 162.7 / 249.7 MB |
+| `.buri` on disk, `full` / `monorepo` | 412 / 653 MB | 373 / 608 MB |
+
+- **It's the default.** It is better on CPU and no worse on memory, size or disk. The full suite passes in the VM
+  with every conformance file's heap empty. `cli/tests/native/direct.rs` checks output, `--check-reproducible`, abort
+  places, `nm` names, `strip`, the relocation count against mold's link, and that a build starts no linker.
+- **Fall-backs to the linker.** glibc (`BURI_MUSL=off`) and a system musl, since only the baked and cross runtimes
+  are walked. A relocation type it doesn't handle, a PC-relative reference to an undefined weak symbol, or
+  `__start_` of a read-only section. `--verbose` says why.
+- **Known differences from mold.** Unwind tables are left out, so a `RUST_BACKTRACE` stack walk inside the runtime stops
+  sooner, as on macOS.
+- **Escape hatch.** Any `BURI_LINKER` value. The Linux tests that count a linker's own work set it.
+
 ## Sources
 
 - Roc's surgical linker, `crates/linker` at tag `0.0.0-alpha2-rolling`: ELF and PE were full, Mach-O arm64 was
