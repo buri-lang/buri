@@ -34,7 +34,7 @@ aarch64 kernel/matmul:copies                           0
 aarch64 kernel/pipeline                        120126626
 aarch64 kernel/pipeline:allocations                  502
 aarch64 kernel/pipeline:copies                         0
-aarch64 kernel/primes                          985819327
+aarch64 kernel/primes                          805954410
 aarch64 kernel/primes:allocations                      1
 aarch64 kernel/primes:copies                           0
 aarch64 kernel/queens                          739209867

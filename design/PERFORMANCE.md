@@ -11983,7 +11983,7 @@ These changes won most of it back. The `kernel/` rows, arm64:
 
 | Kernel | With checks | Now |
 |---|---:|---:|
-| `primes` | 1.074B | 986M |
+| `primes` | 1.074B | 806M |
 | `queens` | 916M | 739M |
 | `matmul` | 479M | 284M |
 | `pipeline` | 120M | 120M |
@@ -12006,8 +12006,28 @@ These changes won most of it back. The `kernel/` rows, arm64:
   division's dividend cost `run/strings` 1M instructions on x86_64: a loop's
   bound, `capacity / 24`, stopped being one scalar evolution could read.
 
+- On aarch64, a checked square `x * x` tests `abs(x) > 3037000499`, the
+  largest root that fits, instead of `mul`, `smulh` and a compare. It answers
+  alike, `abs` of the minimum included, and it tells LLVM the range of `x`, so
+  `d + 2` after `d * d > n` loses its check too. `primes` went from 11
+  instructions a step to 9. A compare of a counter that branches to an abort
+  divides nothing but gets the same `freeze (add d, 0)`: loop strength
+  reduction otherwise compares a counter of its own, 10 a step.
+
 On x86_64, `matmul` went from 427M to 250M, `queens` from 1.04B to 876M and
-`run/match` from 688M to 583M. `primes` stayed at 1.43B.
+`run/match` from 688M to 583M. `primes` stayed at 1.43B: `imul` sets the
+overflow flag itself, so its check is one `jo` a step, and the magnitude test
+costs x86_64 a shift more.
+
+Two rows crept up while this happened, neither from a bug:
+
+- x86_64 `run/tree`, 1176.6M to 1192.4M, is 9d31f9c0a: six checks a node
+  across `build`, `sum` and `depth`, 2.6M nodes. Each guards a value that can
+  overflow.
+- `run-dev/kvstore`, 776M to 782.5M, is mostly ab1d08913, which inlines a
+  single-use function only at its call, callees first. That cut dev codegen
+  12%, but `step` and `start` in `libs/replica/cluster` now stay calls:
+  +6.4M. Checked arithmetic added about 1.2M.
 
 What's left is the checks themselves. A checked multiply is 4 instructions on
 arm64 against 1, and `pipeline`'s checks all guard sums that can overflow.
