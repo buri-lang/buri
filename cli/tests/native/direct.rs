@@ -170,6 +170,45 @@ fn a_written_program_runs_as_an_lld_link_does() {
     runs_as_a_link_does("runs", &[]);
 }
 
+/// **A program larger than the runtime's zero-filled data runs as lld's link
+/// does**: the runtime's statics past its file pages start as zeros, not as
+/// the bytes the file holds at their offsets.
+#[test]
+fn a_large_program_runs_as_an_lld_link_does() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("large");
+    std::fs::write(
+        dir.join("cmd/app/main.buri"),
+        format!(
+            r#"from "platform/effect" import {{ Allocator, Stdout }};
+from "native" import {{ NativeHost }};
+from "core/io" import * as io;
+
+let BIG: Str = "{}";
+
+export fn main(host: NativeHost): Result<(), Str> {{
+    let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};
+    let _ = io.println(ctx, "${{BIG.length()}}").ignore();
+    .Ok(())
+}}
+"#,
+            "abcdefgh".repeat(6 << 17)
+        ),
+    )
+    .unwrap();
+    build(&dir, "//cmd/app", false, &[]);
+    let linked = run(&executable(&dir), &[]);
+    build(&dir, "//cmd/app", true, &[]);
+    let written = run(&executable(&dir), &[]);
+    assert_eq!(
+        (written.status, &written.stdout, &written.stderr),
+        (linked.status, &linked.stdout, &linked.stderr)
+    );
+    assert_eq!((linked.status, linked.stdout.as_str()), (0, "6291456\n"));
+}
+
 /// How many pointers dyld fixes up when it starts the executable at `path`.
 fn fixups(path: &Path) -> usize {
     let listed = Command::new("dyld_info")

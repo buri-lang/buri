@@ -915,7 +915,10 @@ pub(super) fn chain(
     (seg.prot & VM_WRITE != 0)
         .then_some(())
         .ok_or("an absolute address in code")?;
-    let pages = seg.vmsize.div_ceil(PAGE) as usize;
+    // The file's pages only: dyld maps every page a segment's starts count
+    // from the file, so counting its zero-fill would fill it with the bytes
+    // that follow it in the file.
+    let pages = seg.filesize.div_ceil(PAGE) as usize;
     let mut page_start = vec![0xffffu16; pages];
     for (k, &(at, word)) in mine.iter().enumerate() {
         (at % 4 == 0)
