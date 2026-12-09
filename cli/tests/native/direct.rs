@@ -254,6 +254,31 @@ export fn main(host: NativeHost): Result<(), Str> {{
     assert!(executable(&dir).exists());
 }
 
+/// **Apple's `strip` takes a written program**: it refuses one whose
+/// `__LINKEDIT` parts aren't in the order `ld` writes them.
+#[test]
+fn apples_strip_takes_a_written_program() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("strip");
+    build(&dir, "//cmd/app", true, &[]);
+    let stripped = dir.join("stripped");
+    let ran = crate::shared::ran_command(
+        Command::new("/usr/bin/strip")
+            .env_remove("DEVELOPER_DIR")
+            .arg("-S")
+            .arg(executable(&dir))
+            .arg("-o")
+            .arg(&stripped),
+    );
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        run(&stripped, &["a", "b"]).stdout,
+        "direct 59 6765\n2 24\n87360\n2 a+b\n"
+    );
+}
+
 /// How many pointers dyld fixes up when it starts the executable at `path`.
 fn fixups(path: &Path) -> usize {
     let listed = Command::new("dyld_info")

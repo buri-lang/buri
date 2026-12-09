@@ -982,9 +982,7 @@ impl Atoms {
         // Each atom's references: `first[a]..first[a + 1]` of `refs`.
         let mut first = vec![0u32; self.starts.len() + 1];
         for &(a, _) in &refs {
-            if let Some(n) = first.get_mut(a as usize + 1) {
-                *n += 1;
-            }
+            *first.get_mut(a as usize + 1).ok_or("a lost atom")? += 1;
         }
         let mut sum = 0;
         for n in &mut first {
@@ -1001,9 +999,7 @@ impl Atoms {
         let mut queue = vec![main];
         while !queue.is_empty() {
             while let Some(a) = queue.pop() {
-                let Some(seen) = live.get_mut(a as usize) else {
-                    continue;
-                };
+                let seen = live.get_mut(a as usize).ok_or("a lost atom")?;
                 if !std::mem::replace(seen, true) {
                     queue.extend(refs_of(a));
                 }
@@ -1043,13 +1039,12 @@ impl Atoms {
         for (a, o, i) in externs {
             let kind = kinds
                 .get_mut(o as usize)
-                .and_then(|k| k.get_mut(i as usize));
+                .and_then(|k| k.get_mut(i as usize))
+                .ok_or("a relocation names no symbol")?;
             let sym = files
                 .get(o as usize)
-                .and_then(|f| f.symbols.get(i as usize));
-            let (Some(kind), Some(sym)) = (kind, sym) else {
-                return Err("a relocation names no symbol".into());
-            };
+                .and_then(|f| f.symbols.get(i as usize))
+                .ok_or("a relocation names no symbol")?;
             if (*kind != Kind::Extern) | (live.get(a as usize) != Some(&true)) {
                 continue;
             }

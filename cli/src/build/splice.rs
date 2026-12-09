@@ -465,54 +465,30 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     }
     syms.extend_from_slice(host_syms.get(16 * nlocal..).unwrap_or_default());
     strings.resize(strings.len().next_multiple_of(8), 0);
-    let (indirect_off, indirect_n) = (
-        u64::from(u32_at(&host.head, dysymtab + 56)?),
-        u64::from(u32_at(&host.head, dysymtab + 60)?),
-    );
-    let mut indirect = Vec::with_capacity(4 * indirect_n as usize);
-    for i in 0..indirect_n as usize {
-        let e = u32_at(
-            &host.linkedit,
-            (indirect_off - host.linkedit_off) as usize + 4 * i,
-        )?;
-        // Past the locals, as every entry that names a symbol is.
-        let e = if e & 0xc000_0000 == 0 {
-            e + added as u32
-        } else {
-            e
-        };
-        indirect.extend_from_slice(&e.to_le_bytes());
-    }
-    for off in [32, 40, 48, 64, 72] {
+    // The host calls the system through its own stubs, which bind by chained
+    // fixups and so need no indirect symbols.
+    for off in [32, 40, 48, 60, 64, 72] {
         (u32_at(&host.head, dysymtab + off)? == 0)
             .then_some(())
             .ok_or("the host has old-style dynamic tables")?;
     }
 
-    // The new `__LINKEDIT`, its parts in the host's order.
-    let mut parts: Vec<(u64, Vec<u8>, Part)> = vec![
-        (symoff, syms, Part::Symbols),
-        (stroff, strings, Part::Strings),
-        (indirect_off, indirect, Part::Indirect),
-        (
-            u64::from(u32_at(&host.head, fixups_cmd + 8)?),
-            fixups,
-            Part::Data(LC_DYLD_CHAINED_FIXUPS),
-        ),
-    ];
+    // The new `__LINKEDIT`, its parts in the order Apple's `strip` checks:
+    // fixups, exports, function starts, data in code, then the symbol table.
+    let mut parts: Vec<(Vec<u8>, Part)> = vec![(fixups, Part::Data(LC_DYLD_CHAINED_FIXUPS))];
     for kind in [LC_DYLD_EXPORTS_TRIE, LC_FUNCTION_STARTS, LC_DATA_IN_CODE] {
         let at = command(host, kind)?;
-        parts.push((
-            u64::from(u32_at(&host.head, at + 8)?),
-            linkedit_part(host, at, 8)?.to_vec(),
-            Part::Data(kind),
-        ));
+        parts.push((linkedit_part(host, at, 8)?.to_vec(), Part::Data(kind)));
     }
-    parts.sort_by_key(|p| p.0);
+    parts.extend([
+        (syms, Part::Symbols),
+        (Vec::new(), Part::Indirect),
+        (strings, Part::Strings),
+    ]);
     let linkedit_off = file_base + file_len;
     let mut linkedit = Vec::new();
     let mut placed: Vec<(Part, u64, u64)> = Vec::new();
-    for (_, bytes, part) in &parts {
+    for (bytes, part) in &parts {
         linkedit.resize(linkedit.len().next_multiple_of(8), 0);
         placed.push((
             *part,

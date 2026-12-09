@@ -2378,26 +2378,25 @@ pub fn native_gap(target: Target, profile: Profile) -> Option<NativeGap> {
             output,
         });
     }
-    if !runtime_native::AVAILABLE {
-        return Some(NativeGap {
-            reason: "this toolchain carries no native runtime archive: `cli/build.rs` builds \
-                     one for a macOS or Linux host, and writes nothing on any other"
-                .to_string(),
-            fix: format!("{js}, or install a toolchain built on macOS or Linux"),
-            output,
-        });
-    }
     // The backend last, because it is the only one of the three whose answer
     // depends on the profile and the only one a different invocation can change.
-    if let Err(reason) = backend::select(target, profile) {
-        let fix = backend::refusal_fix(target, profile, &output, js);
-        return Some(NativeGap {
-            output,
-            reason,
-            fix,
-        });
-    }
-    None
+    let no_runtime = (!runtime_native::AVAILABLE).then(|| {
+        (
+            "this toolchain carries no native runtime archive: `cli/build.rs` builds one for \
+             a macOS or Linux host, and writes nothing on any other"
+                .to_string(),
+            format!("{js}, or install a toolchain built on macOS or Linux"),
+        )
+    });
+    let (reason, fix) = no_runtime.or_else(|| {
+        let reason = backend::select(target, profile).err()?;
+        Some((reason, backend::refusal_fix(target, profile, &output, js)))
+    })?;
+    Some(NativeGap {
+        output,
+        reason,
+        fix,
+    })
 }
 
 /// [`NativeGap`] as the diagnostic every refusal site prints.

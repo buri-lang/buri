@@ -183,15 +183,14 @@ pub fn archive_undefined<'a>(archive: &'a [u8], mut f: impl FnMut(&'a [u8])) -> 
         usize::try_from(u32::from_be_bytes(word)).ok()
     };
     // `FAT_MAGIC`, then `fat_arch` entries of five big-endian words.
-    if be(0)? == 0xcafe_babe {
-        for n in 0..be(4)? {
-            let entry = n.checked_mul(20)?.checked_add(8)?;
-            let (offset, size) = (be(entry.checked_add(8)?)?, be(entry.checked_add(12)?)?);
-            members_undefined(archive.get(offset..offset.checked_add(size)?)?, &mut f)?;
-        }
-        return Some(());
+    let fat = be(0)? == 0xcafe_babe;
+    for n in 0..be(4).filter(|_| fat).unwrap_or(0) {
+        let entry = n.checked_mul(20)?.checked_add(8)?;
+        let (offset, size) = (be(entry.checked_add(8)?)?, be(entry.checked_add(12)?)?);
+        members_undefined(archive.get(offset..offset.checked_add(size)?)?, &mut f)?;
     }
-    members_undefined(archive, &mut f)
+    // A universal archive isn't an `ar` one, so only a thin one reads here.
+    members_undefined(archive, &mut f).or(fat.then_some(()))
 }
 
 /// [`undefined`] for every object member of a thin archive.
