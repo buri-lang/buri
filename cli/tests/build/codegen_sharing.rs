@@ -395,6 +395,48 @@ fn programs_built_together_open_each_stored_object_once() {
     assert_eq!(printed(&scratch, "cmd/b"), "29\n");
 }
 
+/// **Under a low open-file limit, a build holds fewer objects open and builds
+/// the same.** With `ulimit -n 8`, a cold build of `//...` opens again some
+/// of the objects it stored, and each executable is byte for byte the one an
+/// unlimited build makes.
+#[test]
+fn a_build_under_a_low_open_file_limit_opens_objects_again() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = repo("codegen-sharing-low-limit");
+    counted_build(&scratch, &["//..."]);
+    let unlimited = [executable(&scratch, "cmd/a"), executable(&scratch, "cmd/b")];
+    scratch.run(&["clean"]).ok();
+    let limited = scratch.path(".buri-limited");
+    std::fs::write(
+        &limited,
+        format!("#!/bin/sh\nulimit -n 8\nexec '{}' \"$@\"\n", buri()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &limited,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let run = scratch.run_as(
+        &limited,
+        &["build", "//..."],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    let opened = run
+        .all()
+        .lines()
+        .find_map(|l| l.strip_prefix("cache entries opened ")?.parse::<u64>().ok());
+    assert!(opened.is_some_and(|n| n > 0), "{}", run.all());
+    assert_eq!(printed(&scratch, "cmd/a"), "20\n");
+    assert_eq!(printed(&scratch, "cmd/b"), "29\n");
+    assert!(executable(&scratch, "cmd/a") == unlimited[0]);
+    assert!(executable(&scratch, "cmd/b") == unlimited[1]);
+}
+
 /// A native program over `//lib/shared` and the libraries in `imports` whose
 /// `main` prints `body`, an `Int`. With `fan_out`, `main` adds a parallel sum
 /// of four steps first, so the program shares counts across threads.
