@@ -77,6 +77,7 @@
 //!   second changes length.
 
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
+use crate::compiler::middle::Minting;
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern, Stmt};
@@ -84,12 +85,17 @@ use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty, TyKind};
 use crate::diagnostics::Span;
 
 /// Fuses every combinator chain in the program.
-pub fn run(program: &mut Program) {
+///
+/// `mint` notes what each function minted, and mints a function's replay in
+/// its place.
+pub fn run(program: &mut Program, mint: &mut Minting) {
     for i in program.funcs.ids() {
+        mint.replay(i, &mut program.funcs);
         // Out of the table while it is fused, so the walk can mint into it.
         let Some(mut body) = program.funcs.get_mut(i).take_body() else {
             continue;
         };
+        let start = program.funcs.len();
         let f = program.funcs.get(i);
         Fuse {
             caller: (f.symbol.clone(), f.debug_name.clone()),
@@ -97,6 +103,7 @@ pub fn run(program: &mut Program) {
             funcs: &mut program.funcs,
         }
         .expr(&mut body);
+        mint.minted_from(i, start, &program.funcs);
         program.funcs.get_mut(i).set_body(body);
     }
 }
@@ -490,7 +497,7 @@ fn readonly(e: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{run, Minting};
     use crate::compiler::middle::func_id;
     use crate::compiler::middle::local_id;
     use crate::compiler::middle::monomorphize::{Func, FuncKind, Program, ProgramRoots, Root};
@@ -611,7 +618,7 @@ mod tests {
             Ty::UNIT,
         );
         let mut p = program(&["list.map", "list.fold"], fold);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
 
         let body = p.funcs.as_slice()[0].body().unwrap();
         let ExprKind::CallFunc { func, args } = &body.kind else {
@@ -663,7 +670,7 @@ mod tests {
             Ty::UNIT,
         );
         let mut p = program(&["list.filter", "list.fold"], fold);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
 
         let ExprKind::CallFunc { args, .. } = &p.funcs.as_slice()[0].body().unwrap().kind else {
             panic!("still a call")
@@ -704,7 +711,7 @@ mod tests {
             Ty::UNIT,
         );
         let mut p = program(&["list.mapCtx", "list.foldCtx"], fold);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
         let ExprKind::CallFunc { args, .. } = &p.funcs.as_slice()[0].body().unwrap().kind else {
             panic!("still a call")
         };
@@ -737,7 +744,7 @@ mod tests {
             Ty::UNIT,
         );
         let mut p = program(&["list.map", "list.fold"], fold);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
         let ExprKind::CallFunc { args, .. } = &p.funcs.as_slice()[0].body().unwrap().kind else {
             panic!("still a call")
         };
@@ -760,7 +767,7 @@ mod tests {
         let len = call(2, vec![filter], Ty::UNIT);
         let mut p = program(&["list.filter", "list.length"], len);
         let before = p.funcs.len();
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
 
         let ExprKind::CallFunc { func, args } = &p.funcs.as_slice()[0].body().unwrap().kind else {
             panic!("still a call")
@@ -807,7 +814,7 @@ mod tests {
             Ty::UNIT,
         );
         let mut p = program(&["list.map", "list.filter", "list.fold"], fold);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
 
         let mut calls = 0;
         crate::compiler::semantics::typed::walk(p.funcs.as_slice()[0].body().unwrap(), &mut |x| {

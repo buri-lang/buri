@@ -116,6 +116,25 @@ impl Func {
 
     /// Takes the body out, leaving the function unbuilt. Only the inliner does
     /// this, and it puts one back.
+    /// The function, with no body in place of the one it has: what a pass
+    /// that skips it sees.
+    pub fn without_body(&self) -> Func {
+        Func {
+            symbol: self.symbol.clone(),
+            debug_name: self.debug_name.clone(),
+            params: self.params.clone(),
+            locals: self.locals.clone(),
+            kind: match &self.kind {
+                FuncKind::Body(_) => FuncKind::Unbuilt,
+                kind => kind.clone(),
+            },
+            ret: self.ret,
+            desc: self.desc,
+            env: self.env,
+            span: self.span,
+        }
+    }
+
     pub fn take_body(&mut self) -> Option<typed::Expr> {
         match std::mem::replace(&mut self.kind, FuncKind::Unbuilt) {
             FuncKind::Body(e) => Some(e),
@@ -1484,7 +1503,7 @@ impl<'a> Monomorphizer<'a> {
             }
             Key::Test(i, case) => {
                 // Qualified with the declaring module, because a debug name is
-                // what `lower::unit_name` reads a codegen unit out of and a
+                // what `lower::unit_module` reads a codegen unit out of and a
                 // test's title is arbitrary prose: `test "parses a: b"` put its
                 // body in a unit called `a`. The module prefix is the first
                 // colon, so a title's own punctuation is past the split.

@@ -81,6 +81,8 @@ use crate::compiler::semantics::types::{
 use crate::diagnostics::{invariant_with, Span};
 use crate::hash::Map as HashMap;
 
+pub mod packed;
+
 // ---------------------------------------------------------------------------
 // Identifiers
 // ---------------------------------------------------------------------------
@@ -317,6 +319,7 @@ impl Type {
 
 /// One interned source type: what a backend asks the layout table about, and
 /// what the printer names.
+#[derive(Clone)]
 pub struct TypeInfo {
     /// The type as a program would write it — `Point`, `[Int]`, `Option<Str>`.
     /// For reading the IR, and for nothing else.
@@ -331,7 +334,7 @@ pub struct TypeInfo {
 /// list's element) is kept in a row of its own, read off the source type once, when the type is
 /// interned. The kind's id carries its row, so a backend holding an
 /// [`EnumTy`] reads its head without asking the source type again what it is.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TypeList {
     infos: Vec<TypeInfo>,
     records: Vec<Dense<FieldId, Ty>>,
@@ -449,6 +452,16 @@ impl TypeList {
             .map(|(i, t)| (TypeId::at(i), t))
     }
 
+    /// Each entry, in id order, by what interning it again reads.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry> + '_ {
+        self.infos.iter().map(|info| match info.kind {
+            Kind::Record(_) => Entry::Record(info.ty),
+            Kind::Enum(row) => Entry::Enum(self.enums[row as usize]),
+            Kind::List(row) => Entry::List(self.lists[row as usize]),
+            Kind::Fn => Entry::Fn(info.ty),
+        })
+    }
+
     /// Each entry interned again in `to`, by kind, in id order, so the entry
     /// keeps its kind.
     pub(super) fn remap(self, to: &mut Types, tables: &Tables) -> Remap {
@@ -458,6 +471,8 @@ impl TypeList {
             enums: Vec::with_capacity(self.enums.len()),
             lists: Vec::with_capacity(self.lists.len()),
         };
+        // Not through `entries` and `Remap::adopt`: this runs for every
+        // function lowered, and the direct match is cheaper.
         for info in self.infos {
             let agg = match info.kind {
                 Kind::Record(_) => {
@@ -483,6 +498,16 @@ impl TypeList {
     }
 }
 
+/// One entry of a [`TypeList`], by what interning it again reads: the source
+/// type of a record or a closure, an enum's head, a list's element.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entry {
+    Record(Ty),
+    Enum(EnumHead),
+    List(Ty),
+    Fn(Ty),
+}
+
 /// The aggregates one [`TypeList`] minted, mapped to another's: by id, and
 /// for the kinds with rows, by row.
 pub struct Remap {
@@ -497,6 +522,39 @@ pub struct Remap {
     reason = "a function's ids and rows come from the list the remap was made from, one entry each"
 )]
 impl Remap {
+    /// `entries`, a list's entries in id order, each interned again in `to`
+    /// as its own kind.
+    pub(super) fn adopting(entries: Vec<Entry>, to: &mut Types, tables: &Tables) -> Remap {
+        let mut remap = Remap {
+            aggs: Vec::with_capacity(entries.len()),
+            records: Vec::new(),
+            enums: Vec::new(),
+            lists: Vec::new(),
+        };
+        for entry in entries {
+            let agg = match entry {
+                Entry::Record(ty) => {
+                    let r = to.record(tables, ty);
+                    remap.records.push(r);
+                    Agg::Record(r)
+                }
+                Entry::Enum(head) => {
+                    let e = to.enum_head(tables, head);
+                    remap.enums.push(e);
+                    Agg::Enum(e)
+                }
+                Entry::List(elem) => {
+                    let l = to.list_of(tables, elem);
+                    remap.lists.push(l);
+                    Agg::List(l)
+                }
+                Entry::Fn(ty) => Agg::Fn(to.closure(tables, ty)),
+            };
+            remap.aggs.push(agg);
+        }
+        remap
+    }
+
     pub fn id(&self, id: TypeId) -> TypeId {
         self.aggs[id.index()].id()
     }
@@ -554,7 +612,7 @@ impl Remap {
 /// A compile-time constant. The front end's spelling, not the target's: an
 /// integer is a magnitude and a sign rather than a two's-complement bit
 /// pattern, because choosing the width is the layout table's job.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Const {
     Unit,
     Bool(bool),
@@ -1352,7 +1410,7 @@ impl Term {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Block {
     /// The parameters, which are this block's phis in the other notation.
     /// Their types are in [`Code`], because a value's type is written down
@@ -1369,7 +1427,7 @@ pub struct Block {
 /// The flattened signature. Aggregates are one entry each here and are
 /// flattened into scalar leaves by the backend, from the layout table — see
 /// the module header.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Signature {
     pub params: Vec<Type>,
     /// `()` included — a zero-sized result is dropped where the machine
@@ -1419,6 +1477,7 @@ pub enum Purity {
 /// `nounwind` is not a field. It is true of every function in the language —
 /// there is no unwinding at all (SPEC 6.9) — and a constant stored per
 /// function is a constant somebody eventually sets to `false`.
+#[derive(Clone, Debug)]
 pub struct Facts {
     /// One per [`Signature::params`] entry.
     pub params: Vec<Passing>,
@@ -1433,6 +1492,7 @@ pub struct Facts {
 /// Lowering turns one into a body that aborts, because reaching one at run
 /// time is a compiler bug and an abort is what says so at the site rather than
 /// at the far end of a `return 0`.
+#[derive(Clone, Debug)]
 pub enum Body {
     Code(Code),
     /// An intrinsic key, by its id in [`Program::runtimes`]. The backend
@@ -1448,6 +1508,7 @@ pub struct Runtime {
 }
 
 /// The blocks of one function, and the type of every value in it.
+#[derive(Clone, Debug)]
 pub struct Code {
     /// `blocks[0]` is the entry, which [`Code::new`] makes, and nothing
     /// branches to it: the entry's parameters are the function's parameters,
@@ -1613,6 +1674,17 @@ impl Code {
         for inst in self.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
             if let Inst::CallIntrinsic { key, .. } = inst {
                 *key = *remap.get(*key);
+            }
+        }
+    }
+
+    /// Rewrites every [`FuncIdx`] this code names through `remap`, as
+    /// [`Code::remap_types`] does for its types: for code another program
+    /// lowered, whose callees have other ids here.
+    pub fn remap_funcs(&mut self, mut remap: impl FnMut(FuncIdx) -> FuncIdx) {
+        for inst in self.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
+            if let Inst::Call { func, .. } | Inst::MakeClosure { func, .. } = inst {
+                *func = remap(*func);
             }
         }
     }
@@ -1862,6 +1934,7 @@ impl Code {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Func {
     /// The symbol the linker sees, from `monomorphize::Func::symbol`.
     pub symbol: String,

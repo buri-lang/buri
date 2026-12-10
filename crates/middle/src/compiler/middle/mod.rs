@@ -84,6 +84,7 @@ pub mod vacate;
 use crate::compiler::middle::monomorphize::Program;
 use crate::compiler::semantics::layered::{Dense, DenseId};
 use crate::compiler::semantics::typed;
+use crate::compiler::semantics::types::FuncIdx;
 
 /// What the shared half of the middle end is allowed to do.
 #[derive(Default)]
@@ -154,7 +155,7 @@ pub fn run(program: &mut Program, opts: &Options) {
 /// runs in [`Planned::plan`], for the functions the build still has to lower.
 pub fn native(program: &mut Program) -> Planned {
     derive(program);
-    native_except(program, &rc::Fixed::default())
+    native_except(program, &mut rc::Fixed::default(), Replays::default())
 }
 
 /// The first of [`native`]'s passes, and the last whose output depends on
@@ -172,6 +173,18 @@ pub fn derive(program: &mut Program) {
     monomorphize::assert_one_symbol_per_function(program.funcs.as_slice(), "`derives::run`");
 }
 
+/// What fusing and lifting lambdas minted from one function's body, in a
+/// program that made the function: each minted function without its body,
+/// with its `rc` answers, in the order it was minted.
+#[derive(Default)]
+pub struct Replay {
+    pub fused: Vec<(monomorphize::Func, rc::Summary)>,
+    pub lifted: Vec<(monomorphize::Func, rc::Summary)>,
+}
+
+/// A [`Replay`] for each function in `fixed` that minted anything.
+pub type Replays = crate::hash::Map<FuncIdx, Replay>;
+
 /// The rest of [`native`], after [`derive`], for every function but those in
 /// `fixed`.
 ///
@@ -179,18 +192,30 @@ pub fn derive(program: &mut Program) {
 /// answers from `fixed` rather than from that body. It is for a function the
 /// build already has the code of: no pass after [`derive`] reads another
 /// function's body, so the others come out as they would have.
-pub fn native_except(program: &mut Program, fixed: &rc::Fixed) -> Planned {
+///
+/// What such a function minted where another program made it is minted from
+/// `replay` instead, in the place in the table the passes would have minted
+/// it, and goes in `fixed` with its answers.
+pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Replays) -> Planned {
     // Out of the table while the passes run, so that each pass, which skips a
     // function with no body, skips these.
-    let mut kept: Vec<(crate::compiler::semantics::types::FuncIdx, typed::Expr)> = fixed
+    let mut kept: Vec<(FuncIdx, typed::Expr)> = fixed
         .keys()
         .filter_map(|&i| Some((i, program.funcs.get_mut(i).take_body()?)))
         .collect();
+    let (mut fused, mut lifted) = (Minting::new(false), Minting::new(true));
+    for (i, r) in replay {
+        fused.replay.insert(i, r.fused);
+        lifted.replay.insert(i, r.lifted);
+    }
     // After `derives` so that a generated body's own combinator chains fuse,
     // and before `closures` because fusion composes the *lambdas* and
     // `closures` is what turns a lambda into a lifted function.
-    fuse::run(program);
-    closures::run(program);
+    fuse::run(program, &mut fused);
+    closures::run(program, &mut lifted);
+    let mut minted = fused.minted;
+    minted.append(&mut lifted.minted);
+    fixed.extend(fused.replayed.into_iter().chain(lifted.replayed));
     // Right after `closures`, which is what makes a lambda a function a call
     // can name, and before `rc`, which then infers a known lambda's captures
     // like any other parameters.
@@ -225,23 +250,75 @@ pub fn native_except(program: &mut Program, fixed: &rc::Fixed) -> Planned {
     for (i, body) in kept.drain(..) {
         program.funcs.get_mut(i).set_body(body);
     }
-    Planned { answers, counted }
+    Planned {
+        answers,
+        counted,
+        minted,
+    }
+}
+
+/// What one of the two passes that mint, `fuse` and `closures`, minted from
+/// each function, and what it mints from [`Replays`] in a function's place.
+#[derive(Default)]
+pub struct Minting {
+    /// Whether the pass is `closures`.
+    lifted: bool,
+    replay: crate::hash::Map<FuncIdx, Vec<(monomorphize::Func, rc::Summary)>>,
+    /// Each function minted, after the one it was minted from, in order.
+    minted: Vec<(FuncIdx, FuncIdx, bool)>,
+    /// Each function minted from `replay`, with its answers.
+    replayed: Vec<(FuncIdx, rc::Summary)>,
+}
+
+impl Minting {
+    fn new(lifted: bool) -> Minting {
+        Minting {
+            lifted,
+            ..Minting::default()
+        }
+    }
+
+    /// Mints what `replay` has for function `i`, before the pass reaches it.
+    pub fn replay(&mut self, i: FuncIdx, funcs: &mut Dense<FuncIdx, monomorphize::Func>) {
+        if self.replay.is_empty() {
+            return;
+        }
+        if let Some(children) = self.replay.remove(&i) {
+            let start = funcs.len();
+            for (func, summary) in children {
+                self.replayed.push((funcs.push(func), summary));
+            }
+            self.minted_from(i, start, funcs);
+        }
+    }
+
+    /// Notes each function in `funcs` from `start` on as minted from `i`.
+    pub fn minted_from(
+        &mut self,
+        i: FuncIdx,
+        start: usize,
+        funcs: &Dense<FuncIdx, monomorphize::Func>,
+    ) {
+        let lifted = self.lifted;
+        self.minted
+            .extend(funcs.ids_from(start).map(|f| (i, f, lifted)));
+    }
 }
 
 /// [`native`]'s `rc` analysis, before its per-function half.
 pub struct Planned {
     pub answers: rc::Answers,
     counted: rc::Syntactic,
+    /// Each function `fuse` and `closures` minted, after the function it was
+    /// minted from and with whether `closures` minted it, in the order they
+    /// minted them.
+    pub minted: Vec<(FuncIdx, FuncIdx, bool)>,
 }
 
 impl Planned {
     /// The plan, with the sites of every function `scan` answers true for, as
     /// [`rc::Answers::plan`] has it.
-    pub fn plan(
-        &self,
-        program: &Program,
-        scan: &(dyn Fn(crate::compiler::semantics::types::FuncIdx) -> bool + Sync),
-    ) -> rc::Plan {
+    pub fn plan(&self, program: &Program, scan: &(dyn Fn(FuncIdx) -> bool + Sync)) -> rc::Plan {
         self.answers
             .plan(program, &self.counted, &rc::Options::default(), scan)
     }

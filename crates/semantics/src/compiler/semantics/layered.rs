@@ -383,6 +383,11 @@ impl<I: DenseId, T> Dense<I, T> {
         (0..self.rows.len()).map(mint)
     }
 
+    /// The ids from `start` on, in id order.
+    pub fn ids_from(&self, start: usize) -> impl Iterator<Item = I> + use<I, T> {
+        (start..self.rows.len()).map(mint)
+    }
+
     /// Every entry with its id, in id order, to change in place.
     pub fn entries_mut(&mut self) -> impl DoubleEndedIterator<Item = (I, &mut T)> {
         self.rows

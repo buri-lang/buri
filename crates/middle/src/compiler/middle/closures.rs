@@ -44,6 +44,7 @@
 //! Design: `design/native/ARCHITECTURE.md` §2.2, §2.3, `VALUE-MODEL.md` §7.
 
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
+use crate::compiler::middle::Minting;
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern, Stmt};
@@ -51,11 +52,14 @@ use crate::compiler::semantics::types::{FieldId, FuncIdx, LocalId, Ty};
 use crate::hash::Map as HashMap;
 
 /// Lifts every lambda to a top-level function over an explicit environment.
-pub fn run(program: &mut Program) {
+///
+/// `mint` notes what each function minted, as in `fuse::run`.
+pub fn run(program: &mut Program, mint: &mut Minting) {
     // Only the functions the program came in with: what this pass appends is
     // already converted, because a lambda nested inside another is lifted
     // while it is still part of the outer lambda's body.
     for i in program.funcs.ids() {
+        mint.replay(i, &mut program.funcs);
         let func = program.funcs.get_mut(i);
         let Some(mut body) = func.take_body() else {
             continue;
@@ -66,7 +70,9 @@ pub fn run(program: &mut Program) {
             debug_name: func.debug_name.clone(),
             first: program.funcs.len(),
         };
+        let start = parent.first;
         convert(&mut body, &parent, &mut program.funcs);
+        mint.minted_from(i, start, &program.funcs);
         program.funcs.get_mut(i).set_body(body);
     }
     if crate::profile::enabled() {
@@ -266,7 +272,7 @@ fn pattern_locals(p: &mut Pattern, f: &mut impl FnMut(&mut LocalId)) {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{run, Minting};
     use crate::compiler::middle::func_id;
     use crate::compiler::middle::local_id;
     use crate::compiler::middle::monomorphize::{Func, FuncKind, Program, ProgramRoots, Root};
@@ -334,7 +340,7 @@ mod tests {
             captures: vec![local_id(0)],
         });
         let mut p = program(vec![local("n"), local("x")], vec![0], lambda);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
 
         let ExprKind::Closure { func, env } = &p.funcs.as_slice()[0].body().unwrap().kind else {
             panic!("a capturing lambda is a closure");
@@ -363,7 +369,7 @@ mod tests {
         });
         let names = ["a", "n", "b", "x", "c"];
         let mut p = program(names.iter().map(|n| local(n)).collect(), vec![0], lambda);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
 
         let lifted = &p.funcs.as_slice()[1];
         let table: Vec<&str> = lifted.locals.iter().map(|l| l.name.as_str()).collect();
@@ -389,7 +395,7 @@ mod tests {
             captures: Vec::new(),
         });
         let mut p = program(vec![local("x")], Vec::new(), lambda);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
         assert!(matches!(
             p.funcs.as_slice()[0].body().unwrap().kind,
             ExprKind::FuncRef(_)
@@ -414,7 +420,7 @@ mod tests {
             captures: Vec::new(),
         });
         let mut p = program(vec![local("f"), local("a"), local("b")], Vec::new(), outer);
-        run(&mut p);
+        run(&mut p, &mut Minting::default());
         assert_eq!(p.funcs.len(), 3);
         let mut lambdas = 0;
         for f in &p.funcs {

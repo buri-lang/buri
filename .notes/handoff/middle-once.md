@@ -1,5 +1,13 @@
 # Middle once: handoff for phase 1
 
+**Status:** phase 1 is built: second-sight keep, packed IR, restore by symbol. See the design's Plan item 1 for the
+measured table. Phase 2 (keys from the instance graph) is next. Notes for it:
+
+- A restored parent re-mints its `$fusedN`/`$fnN` children in place through `middle::Minting`'s replay. A function
+  inside a unit restored whole mints nothing, so its children's `FuncIdx` differ from a full making's.
+  `agrees_with_full_making` matches functions by symbol for that reason.
+- `cache_get` costs ~1.2B of `middle` on `full` and is untouched.
+
 Read `design/MIDDLE_ONCE.md` first. Phase 1 is **function-level restore after `derive`**: a function whose
 `middle::keys::functions` key another program over the same `Tables` already made skips `native_except`, the `rc` plan
 and `lower`, and takes its `rc` summary and lowered IR from the memo.
