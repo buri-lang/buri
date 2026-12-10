@@ -11,7 +11,7 @@ with a linker instead. Surgical is removed.
   10 to 15 MB lower, `p4` 0.5% smaller, first launch level.
 - Tests that count a linker's own work set `BURI_LINKER=lld` (`harness::A_LINKER` in the build suite).
 - Known gaps:
-  - No unwind tables in the runtime part.
+  - No unwind tables in the runtime part. Nothing visible misses them: `design/CUSTOM_LINKER.md`, "No unwind tables".
   - The test host is still linked by lld once per toolchain.
 - Linux: `cli/src/build/direct_elf.rs`, the default for baked and cross musl. In a Lima VM on `full`: link 0.21 s
   against mold's 0.74 s, build CPU 0.6 s lower, RSS, programs and `.buri` all smaller.

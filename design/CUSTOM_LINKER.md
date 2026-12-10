@@ -307,8 +307,15 @@ Measured on 2026-12-09, all three with the same `buri`, best of 5, load 2.3 to 2
   walk and its layout, symbols and sort are about 15%. Programs average 13 MB, so the program, not the runtime,
   dominates the hashing.
 - **`buri test` doesn't move.** Its links take 0.05 s of 150 s CPU. Running the tests takes the rest.
-- **Known differences from lld.** With no unwind tables, a `RUST_BACKTRACE` stack walk inside the runtime stops
-  sooner.
+- **No unwind tables, and nothing misses them.** Nothing in a program walks its own stack: the runtime's panic hook
+  prints one line and no backtrace, and aborts exit. Checked on 2026-12-10 against lld's link of the same programs:
+  - Output, exit status and `RUST_BACKTRACE=1` runs match.
+  - `lldb` reads code to find a caller only in a binary that has unwind tables or lists its functions in
+    `LC_FUNCTION_STARTS`. With neither, a backtrace from a crash in the program showed one frame and then `start`.
+    `splice.rs` now writes the list, and backtraces match lld's. That costs about 1% of the link and 0.2% of size.
+  - Crash reports show the same frames.
+- **Known difference from lld.** Crash reports put the program's frames under `???`, not the executable's name: the
+  report counts only `__TEXT` as the executable, and the program's code is in `__BURI_TEXT`.
 - **A bug surgical shared.** dyld maps from the file every page a segment's chained-fixup starts cover, so that count
   must follow the file size, not the memory size. Counting memory pages filled the runtime's zeroed data with
   whatever bytes followed `__DATA` in the file.
@@ -393,8 +400,10 @@ five each after a warm-up, load 1.2 to 1.4. mold's link CPU is the link phase's 
 - **Fall-backs to the linker.** glibc (`BURI_MUSL=off`) and a system musl, since only the baked and cross runtimes
   are walked. A relocation type it doesn't handle, a PC-relative reference to an undefined weak symbol, or
   `__start_` of a read-only section. `--verbose` says why.
-- **Known differences from mold.** Unwind tables are left out, so a `RUST_BACKTRACE` stack walk inside the runtime stops
-  sooner, as on macOS.
+- **No unwind tables, as on macOS.** `gdb` backtraces match mold's link, at a crash, a breakpoint or on every thread.
+  `eu-stack`, which `systemd-coredump` uses, walks the runtime by frame pointers instead, so a core's stacks can repeat
+  a frame or stop before musl's thread entry. With mold's tables they repeat a program frame instead. Neither loses a
+  frame of the program.
 - **Escape hatch.** Any `BURI_LINKER` value. The Linux tests that count a linker's own work set it.
 
 ## Sources

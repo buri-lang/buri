@@ -399,6 +399,52 @@ fn a_written_program_names_its_functions() {
     assert!(named.contains("$fib"), "{named}");
 }
 
+/// **A debugger walks back through a written program's calls**: stopped by
+/// a stack overflow deep in a recursion, `lldb`'s backtrace shows the
+/// recursive calls under the one that faulted, as it does for the linker's
+/// link.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_debugger_walks_a_written_programs_calls() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("debugged");
+    std::fs::write(
+        dir.join("cmd/app/main.buri"),
+        r#"from "platform/effect" import { Allocator, Environment, Stdout };
+from "native" import { NativeHost };
+from "core/env" import * as env;
+from "core/io" import * as io;
+
+fn down(n: Int): Int {
+    if (n == 0) { 0 } else { down(n - 1) + 1 }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Environment: host.env };
+    let depth = env.arguments(ctx).length() * 100000000;
+    let _ = io.println(ctx, "${down(depth)}").ignore();
+    .Ok(())
+}
+"#,
+    )
+    .unwrap();
+    build(&dir, "//cmd/app", true, &[]);
+    let shown = Command::new("lldb")
+        .args(["--batch", "--no-lldbinit", "-o", "run deep"])
+        .args(["-k", "thread backtrace -c 4", "-k", "process kill"])
+        .arg(executable(&dir))
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    let frames = shown
+        .lines()
+        .filter(|line| line.contains("frame #") && line.contains("$down"))
+        .count();
+    assert!(frames >= 4, "{shown}");
+}
+
 /// What `BURI_PROFILE` counted as `work` in a build's `report`.
 #[cfg(target_os = "macos")]
 fn counted(report: &str, work: &str) -> u64 {

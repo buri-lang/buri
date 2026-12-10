@@ -131,6 +131,37 @@ pub(super) struct NewSection {
     pub(super) align: u32,
 }
 
+/// The host's `__text` section number: `direct.rs` numbers it first.
+const HOST_TEXT: u8 = 1;
+
+/// `LC_FUNCTION_STARTS`: code symbols' addresses as sorted ULEB128 steps from `text_vm`.
+/// Without it or unwind tables, `lldb` can't find a caller from the program's code.
+fn function_starts(syms: &[u8], code: [u8; 2], text_vm: u64) -> Vec<u8> {
+    let mut starts: Vec<u64> = syms
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .filter(|s| code.contains(&s[5]))
+        .map(|s| s.last_chunk::<8>().map_or(0, |v| u64::from_le_bytes(*v)))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut table = Vec::with_capacity(starts.len().saturating_mul(2));
+    let mut last = text_vm;
+    for start in starts {
+        let mut delta = start.wrapping_sub(last);
+        last = start;
+        while delta >= 0x80 {
+            table.push((delta as u8) | 0x80);
+            delta = delta.wrapping_shr(7);
+        }
+        table.push(delta as u8);
+    }
+    table.push(0);
+    table.resize(table.len().next_multiple_of(8), 0);
+    table
+}
+
 /// The host's first page with the new load commands, and everything from its
 /// `__LINKEDIT` on: the program, then the new `__LINKEDIT`.
 pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
@@ -455,7 +486,15 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     let mut parts: Vec<(Vec<u8>, Part)> = vec![(fixups, Part::Data(LC_DYLD_CHAINED_FIXUPS))];
     for kind in [LC_DYLD_EXPORTS_TRIE, LC_FUNCTION_STARTS, LC_DATA_IN_CODE] {
         let at = command(host, kind)?;
-        parts.push((linkedit_part(host, at, 8)?.to_vec(), Part::Data(kind)));
+        let part = match kind {
+            LC_FUNCTION_STARTS => function_starts(
+                &syms,
+                [HOST_TEXT, section_number(image::IN_TEXT)],
+                host.text_vm,
+            ),
+            _ => linkedit_part(host, at, 8)?.to_vec(),
+        };
+        parts.push((part, Part::Data(kind)));
     }
     parts.extend([
         (syms, Part::Symbols),
