@@ -6773,3 +6773,18 @@ fn an_llvm_abort_names_its_place() {
     let dir = crate::abort_sites::repo("llvm", "native", "native", "NativeHost");
     crate::abort_sites::aborts_name_their_place(&dir, &["--release"], "llvm");
 }
+
+/// **A release build is still refused** with a gcc and no musl driver, and
+/// says how to get one: only a C driver links what LLVM wrote.
+#[cfg(all(
+    target_os = "linux",
+    feature = "backend-stencil",
+    not(feature = "valgrind")
+))]
+#[test]
+fn a_gcc_with_no_musl_driver_refuses_a_release_build() {
+    let dir = crate::direct::repo("gcc-alone-release");
+    let envs = crate::direct::gcc_alone(&dir);
+    let args = ["build", "--color=never", "--release", "//cmd/app"];
+    crate::direct::assert_refused("release", crate::direct::buri(&dir, &args, &envs));
+}

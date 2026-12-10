@@ -70,7 +70,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#;
 
 /// A repository named `name` whose `//cmd/app` is [`PROGRAM`].
-fn repo(name: &str) -> crate::sweep::Owned {
+pub(crate) fn repo(name: &str) -> crate::sweep::Owned {
     let dir = crate::sweep::owned("direct", name);
     std::fs::write(dir.join("REPO.buri"), "").unwrap();
     std::fs::create_dir_all(dir.join("cmd/app")).unwrap();
@@ -915,7 +915,7 @@ fn a_program_a_musl_driver_would_link_is_written() {
 /// `cc`, which can't be pointed at musl, and no `musl-gcc` or `musl-clang` on
 /// `PATH`. `dir` gets the `cc`.
 #[cfg(target_os = "linux")]
-fn gcc_alone(dir: &Path) -> Vec<(&'static str, String)> {
+pub(crate) fn gcc_alone(dir: &Path) -> Vec<(&'static str, String)> {
     let tools = dir.join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     let cc = tools.join("cc");
@@ -936,7 +936,7 @@ fn gcc_alone(dir: &Path) -> Vec<(&'static str, String)> {
 
 /// `buri <args>` in `dir` with `envs` and no `BURI_LINKER`.
 #[cfg(target_os = "linux")]
-fn buri(dir: &Path, args: &[&str], envs: &[(&str, String)]) -> crate::shared::Ran {
+pub(crate) fn buri(dir: &Path, args: &[&str], envs: &[(&str, String)]) -> crate::shared::Ran {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
     cmd.current_dir(dir)
         .args(args)
@@ -998,7 +998,8 @@ fn a_gcc_with_no_musl_driver_builds_runs_and_tests_a_written_program() {
 
 /// **A build a C driver would have to link is still refused** with a gcc and
 /// no musl driver, and says how to get one: asking for a linker, asking for
-/// the machine's musl, a release build, and a program `buri` couldn't write.
+/// the machine's musl, and a program `buri` couldn't write. A release build
+/// is in `llvm.rs`.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_gcc_with_no_musl_driver_refuses_a_link_it_would_have_to_drive() {
@@ -1007,32 +1008,31 @@ fn a_gcc_with_no_musl_driver_refuses_a_link_it_would_have_to_drive() {
     }
     let dir = repo("gcc-alone-refused");
     let envs = gcc_alone(&dir);
-    let mut cases: Vec<(&str, Vec<&str>, Option<(&str, &str)>)> = vec![
-        ("a linker", vec![], Some(("BURI_LINKER", "lld"))),
-        ("the machine's musl", vec![], Some(("BURI_MUSL", "system"))),
-        ("a fall-back", vec![], Some(("BURI_TEST_FALL_BACK", "1"))),
+    let cases = [
+        ("a linker", ("BURI_LINKER", "lld")),
+        ("the machine's musl", ("BURI_MUSL", "system")),
+        ("a fall-back", ("BURI_TEST_FALL_BACK", "1")),
     ];
-    if cfg!(feature = "backend-llvm") {
-        cases.push(("release", vec!["--release"], None));
-    }
-    for (name, flags, extra) in cases {
+    for (name, (key, value)) in cases {
         let mut envs = envs.clone();
-        envs.extend(extra.map(|(k, v)| (k, v.to_string())));
-        let args: Vec<&str> = ["build", "--color=never"]
-            .into_iter()
-            .chain(flags)
-            .chain(["//cmd/app"])
-            .collect();
-        let ran = buri(&dir, &args, &envs);
-        let said = ran.stdout + &ran.stderr;
-        assert_ne!(ran.status, 0, "{name}: {said}");
-        assert!(
-            said.contains("this toolchain cannot produce a hermetic Linux executable"),
-            "{name}: {said}"
-        );
-        assert!(
-            said.contains("install `musl-tools` (Debian/Ubuntu) for a system musl driver"),
-            "{name}: {said}"
+        envs.push((key, value.to_string()));
+        assert_refused(
+            name,
+            buri(&dir, &["build", "--color=never", "//cmd/app"], &envs),
         );
     }
+}
+
+/// Panics unless `ran` failed for want of a musl driver and said how to get one.
+pub(crate) fn assert_refused(name: &str, ran: crate::shared::Ran) {
+    let said = ran.stdout + &ran.stderr;
+    assert_ne!(ran.status, 0, "{name}: {said}");
+    assert!(
+        said.contains("this toolchain cannot produce a hermetic Linux executable"),
+        "{name}: {said}"
+    );
+    assert!(
+        said.contains("install `musl-tools` (Debian/Ubuntu) for a system musl driver"),
+        "{name}: {said}"
+    );
 }
