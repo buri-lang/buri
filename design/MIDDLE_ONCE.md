@@ -222,6 +222,8 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
 
      The first build under a new `HOME` lowers 791 more bodies and emits about 1.2% more, before and after alike, so
      compare builds whose `HOME` has built once.
+     The goals rows, counted by callgrind on Linux, fell under 1%. Callgrind counts no kernel work, and most of what
+     an entry held open saves is the kernel's.
 3. **Stubs from monomorphize.** Hits skip instantiation, `middle::run` and `derive`. Expect `full` −17%, monorepo
    −9%, private −6%. The earlier body-copying attempt (−4% of monomorphize, +31% memory) shows the stub has to skip
    both building and cloning.
