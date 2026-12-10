@@ -3,7 +3,7 @@
 # Branches gate, in total and per area; lines are context.
 
 area                              branches                      lines         
-cli/build                        2161/2161  100.00%       16036/16500   97.19%
+cli/build                        2163/2163  100.00%       16066/16530   97.19%
 cli/documentation                  489/490   99.80%         2831/2901   97.59%
 cli/format                         102/102  100.00%           412/414   99.52%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
@@ -24,10 +24,10 @@ crates/semantics                 2464/2464  100.00%       15134/15424   98.12%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1578/1584   99.62%       10123/10652   95.03%
 crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          18230/18300   99.62%     117339/120728   97.19%
+total                          18232/18302   99.62%     117369/120758   97.19%
 
 cli/src                           branches                      lines         
-build                            2161/2161  100.00%       16036/16500   97.19%
+build                            2163/2163  100.00%       16066/16530   97.19%
 commands/add                           8/8  100.00%             69/72   95.83%
 commands/arguments                   43/44   97.73%           125/129   96.90%
 commands/build                     130/130  100.00%           752/775   97.03%
