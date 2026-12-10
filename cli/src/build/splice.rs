@@ -3,11 +3,16 @@
 //! direct writes, before its `__LINKEDIT`:
 //!
 //! ```text
-//! host's __TEXT __DATA_CONST __DATA | __BURI_TEXT __BURI_CONST __BURI_DATA | __LINKEDIT
-//!                                     code, stubs  constants, a     data,    fixups + the program's,
-//!                                                  slot per import  zeros    symbols + the program's,
-//!                                                                            a new signature
+//! __TEXT                  __DATA  | __BURI_CONST     __BURI_DATA | __LINKEDIT
+//! host's | code, stubs    host's  | constants, a     data,       | fixups + the program's,
+//!                                 | slot per import  zeros       | symbols + the program's,
+//!                                                                  a new signature
 //! ```
+//!
+//! The host leaves room in `__TEXT` for the program's code, so crash reports,
+//! which count only `__TEXT` as the executable's code, name its frames. The
+//! program is laid out in one piece of the file from its code on, the host's
+//! `__DATA` included, which the program leaves alone.
 //!
 //! `build/image.rs` lays the objects out and patches what's inside them. Here
 //! the rest is patched: calls into the runtime by the host's symbol offsets,
@@ -97,9 +102,10 @@ pub(super) struct Parsed {
     pub(super) commands: Vec<(u32, usize, usize)>,
     /// How many sections its segments have, for a new section's number.
     pub(super) sections: u8,
+    /// Where the program's code goes in `__TEXT`, from the Mach header, a
+    /// whole number of pages in, and its section's number.
+    pub(super) code: (u64, u8),
     pub(super) text_vm: u64,
-    /// The first free address after its last segment but `__LINKEDIT`.
-    pub(super) end_vm: u64,
     /// Where the first section begins: the room the load commands have.
     pub(super) room: usize,
     pub(super) libsystem: u32,
@@ -168,33 +174,23 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     host: &Parsed,
     laid: Laid<'_, B>,
 ) -> Result<Spliced<B>, String> {
-    let base = host.end_vm.next_multiple_of(PAGE);
-    let file_base = host.linkedit_off;
-    let base_off = base - host.text_vm;
+    let base_off = host.code.0;
+    let base = host.text_vm + base_off;
+    // From the constants on, the program is `hole` bytes nearer its code in
+    // the file than in memory: the host's `__DATA` is between them, and its
+    // zeros take no room in the file.
+    let hole = laid.hole;
+    let file_base = base_off.wrapping_sub(hole);
     let file_len = (laid.data_at + laid.data).next_multiple_of(PAGE);
+    let code_len = laid.text.next_multiple_of(PAGE);
     let mut app = laid.bytes;
 
     // The program's segments, each a whole number of pages.
-    let mut segments = vec![NewSegment {
-        name: b"__BURI_TEXT",
-        at: 0,
-        vmsize: laid.const_at,
-        filesize: laid.const_at,
-        prot: VM_READ | VM_EXECUTE,
-        flags: 0,
-        sections: vec![NewSection {
-            name: b"__text",
-            at: 0,
-            size: laid.text,
-            flags: CODE_ATTRIBUTES,
-            align: 4,
-        }],
-    }];
     // The slots alone keep it from being empty.
     (laid.data_at > laid.const_at)
         .then_some(())
         .ok_or("a program with no constants")?;
-    segments.push(NewSegment {
+    let mut segments = vec![NewSegment {
         name: b"__BURI_CONST",
         at: laid.const_at,
         vmsize: laid.data_at - laid.const_at,
@@ -218,7 +214,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
             align: 4,
         })
         .collect(),
-    });
+    }];
     segments.push(NewSegment {
         name: b"__BURI_DATA",
         at: laid.data_at,
@@ -244,12 +240,14 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
         ],
     });
     let section_number = |area: u8| -> u8 {
+        if area == image::IN_TEXT {
+            return host.code.1;
+        }
         let mut n = host.sections;
         for seg in &segments {
             for s in &seg.sections {
                 n += 1;
                 let of = match (seg.name, s.name) {
-                    (b"__BURI_TEXT", _) => image::IN_TEXT,
                     (b"__BURI_CONST", b"__buri_sites") => image::IN_SITES,
                     (b"__BURI_CONST", _) => image::IN_CONST,
                     (_, b"__data") => image::IN_DATA,
@@ -377,7 +375,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     // The chains, a page at a time in each segment that has fixups.
     let mut starts: Vec<Option<Vec<u8>>> = Vec::new();
     for seg in &segments {
-        starts.push(chain(&mut app, &words, seg, base_off)?);
+        starts.push(chain(&mut app, &words, seg, base_off, hole)?);
     }
 
     // The new chained fixups: the host's segments, the program's, then
@@ -501,7 +499,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
         (Vec::new(), Part::Indirect),
         (strings, Part::Strings),
     ]);
-    let linkedit_off = file_base + file_len;
+    let linkedit_off = file_base.wrapping_add(file_len);
     let mut linkedit = Vec::new();
     let mut placed: Vec<(Part, u64, u64)> = Vec::new();
     for (bytes, part) in &parts {
@@ -600,26 +598,35 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     // and the program's and the new `__LINKEDIT`'s own. The program is whole
     // pages, so no page holds both.
     let header_pages = old_end.max(end).div_ceil(SIGNED_PAGE);
-    let host_pages = (file_base as usize) / SIGNED_PAGE;
+    let code_page = (base_off as usize) / SIGNED_PAGE;
+    let data_page = ((base_off + code_len) as usize) / SIGNED_PAGE;
+    let host_pages = (host.linkedit_off as usize) / SIGNED_PAGE;
     let page_hash = |bytes: &[u8]| {
         crate::build::counted::add(crate::build::counted::Count::PagesHashed);
         let mut h = crate::build::sha256::Sha256::new();
         h.update(bytes);
         h.finish_bytes()
     };
-    (file_base as usize)
+    (host.linkedit_off as usize)
         .is_multiple_of(SIGNED_PAGE)
         .then_some(())
         .ok_or("the host's __LINKEDIT isn't on a page")?;
     let mut hashes: Vec<[u8; 32]> = Vec::with_capacity(slots);
     // Hashed once the UUID is in.
-    hashes.resize(header_pages.min(host_pages), [0; 32]);
-    hashes.extend_from_slice(
+    hashes.resize(header_pages.min(code_page), [0; 32]);
+    let host_hashes = |from: usize, to: usize| {
         host.hashes
-            .get(hashes.len()..host_pages)
-            .ok_or("the host's signature is short")?,
+            .get(from..to)
+            .ok_or("the host's signature is short")
+    };
+    hashes.extend_from_slice(host_hashes(hashes.len(), code_page)?);
+    let (code, rest) = (
+        app.get(..code_len as usize),
+        app.get((laid.const_at - hole) as usize..),
     );
-    hash_pages(&app, &mut hashes);
+    hash_pages(code.unwrap_or_default(), &mut hashes);
+    hashes.extend_from_slice(host_hashes(data_page, host_pages)?);
+    hash_pages(rest.unwrap_or_default(), &mut hashes);
     hash_pages(&linkedit, &mut hashes);
     (hashes.len() == slots)
         .then_some(())
@@ -630,7 +637,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     let mut digest = crate::build::sha256::Sha256::new();
     digest.update(&host.uuid);
     digest.update(head.get(..end).unwrap_or_default());
-    for h in hashes.get(host_pages..).unwrap_or_default() {
+    for h in hashes.get(code_page..).unwrap_or_default() {
         digest.update(h);
     }
     let sum = digest.finish_bytes();
@@ -693,12 +700,14 @@ pub(super) struct Spliced<B> {
 /// Writes the chain of every word in `words` (sorted, from `bytes`' first
 /// byte) that falls in `seg`, and answers the segment's
 /// `dyld_chained_starts_in_segment`, or `None` when it has no fixups.
-/// `offset` is where `bytes` starts from the Mach header.
+/// `offset` is where `bytes` starts from the Mach header, and `seg` is
+/// `hole` bytes nearer that start in `bytes` than in memory.
 pub(super) fn chain(
     bytes: &mut [u8],
     words: &[(u64, u64)],
     seg: &NewSegment,
     offset: u64,
+    hole: u64,
 ) -> Result<Option<Vec<u8>>, String> {
     let from = words.partition_point(|w| w.0 < seg.at);
     let to = words.partition_point(|w| w.0 < seg.at + seg.filesize);
@@ -726,7 +735,11 @@ pub(super) fn chain(
         if let Some(start) = page_start.get_mut(page).filter(|s| **s == 0xffff) {
             *start = ((at - seg.at) % PAGE) as u16;
         }
-        put(bytes, at as usize, &(word | (next << 51)).to_le_bytes())?;
+        put(
+            bytes,
+            (at - hole) as usize,
+            &(word | (next << 51)).to_le_bytes(),
+        )?;
     }
     let mut s = Vec::with_capacity(22 + 2 * pages);
     s.extend_from_slice(&((22 + 2 * pages) as u32).to_le_bytes());
@@ -798,7 +811,10 @@ fn libsystem_ordinal(host: &Parsed) -> Result<u32, String> {
         .ok_or_else(|| "libSystem's ordinal is too big".to_string())
 }
 
-/// Appends an `LC_SEGMENT_64` for `seg`.
+/// Appends an `LC_SEGMENT_64` for `seg`, whose offsets are from `base` in
+/// memory and from `file_base` in the file. `file_base` may wrap: it's
+/// where the program's code would start were its constants as far from it
+/// in the file as in memory.
 pub(super) fn segment_command(
     out: &mut Vec<u8>,
     seg: &NewSegment,
@@ -815,7 +831,7 @@ pub(super) fn segment_command(
     out.extend_from_slice(&name16(seg.name));
     out.extend_from_slice(&(base + seg.at).to_le_bytes());
     out.extend_from_slice(&seg.vmsize.to_le_bytes());
-    let fileoff = file_base + seg.at;
+    let fileoff = file_base.wrapping_add(seg.at);
     out.extend_from_slice(&fileoff.to_le_bytes());
     out.extend_from_slice(&seg.filesize.to_le_bytes());
     out.extend_from_slice(&seg.prot.to_le_bytes());
@@ -830,7 +846,7 @@ pub(super) fn segment_command(
         let offset = if zero_filled(s.flags) {
             0
         } else {
-            u32::try_from(file_base + s.at).map_err(|_| "the program is too large")?
+            u32::try_from(file_base.wrapping_add(s.at)).map_err(|_| "the program is too large")?
         };
         out.extend_from_slice(&offset.to_le_bytes());
         out.extend_from_slice(&s.align.to_le_bytes());

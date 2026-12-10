@@ -445,6 +445,103 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert!(frames >= 4, "{shown}");
 }
 
+/// **Crash reports and samples place a written program's frames in it**:
+/// both list each image's address range under "Binary Images" and put a
+/// frame under the image whose range holds it. `sample`, run on the program
+/// while it computes, lists every address it saw in `fib` inside the
+/// executable's range. Outside it, a crash report puts the frame under `???`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sample_places_a_written_programs_frames_in_it() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("sampled");
+    std::fs::write(
+        dir.join("cmd/app/main.buri"),
+        r#"from "platform/effect" import { Allocator, Environment, Stdout };
+from "native" import { NativeHost };
+from "core/env" import * as env;
+from "core/io" import * as io;
+
+fn fib(n: Int): Int {
+    if (n < 2) { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Environment: host.env };
+    let _ = io.println(ctx, "${fib(env.arguments(ctx).length() * 90)}").ignore();
+    .Ok(())
+}
+"#,
+    )
+    .unwrap();
+    build(&dir, "//cmd/app", true, &[]);
+    let mut spinning = Command::new(executable(&dir))
+        .arg("forever")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Past starting up: a fifth of a second of CPU is all `fib`'s.
+    let pid = spinning.id().to_string();
+    while cpu_seconds(&pid) < 0.2 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let report = dir.join("sample.txt");
+    let sampled = Command::new("sample")
+        .arg(&pid)
+        .args(["1", "-mayDie", "-file"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    let _ = spinning.kill();
+    let _ = spinning.wait();
+    let shown = std::fs::read_to_string(&report).unwrap_or_else(|_| {
+        panic!("{}", String::from_utf8_lossy(&sampled.stderr));
+    });
+    let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+    let images = shown.split("Binary Images:").nth(1).unwrap_or_default();
+    let (from, to) = images
+        .lines()
+        .find(|line| line.contains(" +app "))
+        .and_then(|line| {
+            let (from, rest) = line.split_once(" - ")?;
+            Some((hex(from)?, hex(rest.split_whitespace().next()?)?))
+        })
+        .unwrap_or_else(|| panic!("no image for the program in:\n{shown}"));
+    let seen: Vec<u64> = shown
+        .lines()
+        .filter(|line| line.contains("$fib"))
+        .filter_map(|line| line.rsplit_once('[')?.1.split_once(']'))
+        .flat_map(|(addresses, _)| addresses.split(',').filter_map(hex).collect::<Vec<_>>())
+        .collect();
+    assert!(!seen.is_empty(), "no fib frames in:\n{shown}");
+    let outside: Vec<String> = seen
+        .iter()
+        .filter(|&&at| !(from..=to).contains(&at))
+        .map(|at| format!("{at:#x}"))
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "fib at {outside:?}, outside the program's {from:#x} - {to:#x}:\n{shown}"
+    );
+}
+
+/// The CPU time process `pid` has used, as `ps` reports it.
+#[cfg(target_os = "macos")]
+fn cpu_seconds(pid: &str) -> f64 {
+    let ps = Command::new("ps")
+        .args(["-o", "time=", "-p", pid])
+        .output()
+        .unwrap();
+    let time = String::from_utf8_lossy(&ps.stdout);
+    let (minutes, seconds) = time
+        .trim()
+        .split_once(':')
+        .unwrap_or_else(|| panic!("process {pid} is gone: {time}"));
+    minutes.parse::<f64>().unwrap() * 60.0 + seconds.parse::<f64>().unwrap()
+}
+
 /// What `BURI_PROFILE` counted as `work` in a build's `report`.
 #[cfg(target_os = "macos")]
 fn counted(report: &str, work: &str) -> u64 {

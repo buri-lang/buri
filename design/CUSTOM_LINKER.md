@@ -314,8 +314,10 @@ Measured on 2026-12-09, all three with the same `buri`, best of 5, load 2.3 to 2
     `LC_FUNCTION_STARTS`. With neither, a backtrace from a crash in the program showed one frame and then `start`.
     `splice.rs` now writes the list, and backtraces match lld's. That costs about 1% of the link and 0.2% of size.
   - Crash reports show the same frames.
-- **Known difference from lld.** Crash reports put the program's frames under `???`, not the executable's name: the
-  report counts only `__TEXT` as the executable, and the program's code is in `__BURI_TEXT`.
+- **The program's code is in `__TEXT`.** Crash reports and `sample` count only `__TEXT` as the executable, so they put
+  any frame past it under `???`. Programs used to keep their code in a `__BURI_TEXT` segment after the runtime's
+  `__DATA`. Now the host leaves room for it at the end of `__TEXT` and moves `__DATA` up, and the program's constants
+  and data follow `__DATA`. `a_sample_places_a_written_programs_frames_in_it` checks it.
 - **A bug surgical shared.** dyld maps from the file every page a segment's chained-fixup starts cover, so that count
   must follow the file size, not the memory size. Counting memory pages filled the runtime's zeroed data with
   whatever bytes followed `__DATA` in the file.

@@ -10,6 +10,9 @@ with a linker instead. Surgical is removed.
 - On `full` against lld: link 2.6 to 3.0 k cycles a line against 11.6 to 13.6 k, build CPU 0.6 s lower, footprint
   10 to 15 MB lower, `p4` 0.5% smaller, first launch level.
 - Tests that count a linker's own work set `BURI_LINKER=lld` (`harness::A_LINKER` in the build suite).
+- The program's code sits at the end of the host's `__TEXT`, so crash reports and `sample` name its frames.
+  `direct::link` lays out the runtime, then the program with the host's `__DATA` as a gap between its code and
+  constants (`image::Gap`, `Laid::hole`), then moves `__DATA` up past the code and writes the host.
 - Known gaps:
   - No unwind tables in the runtime part. Nothing visible misses them: `design/CUSTOM_LINKER.md`, "No unwind tables".
   - The test host is still linked by lld once per toolchain.

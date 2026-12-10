@@ -8,14 +8,17 @@
 //! objects name, and every atom their relocations reach, and writes those:
 //!
 //! ```text
-//! __TEXT       header | runtime code | stubs | read-only constants
+//! __TEXT       header | runtime code | stubs | read-only constants | the program's code
 //! __DATA       slots | constants | data | thread-local descriptors, data | zeros
-//! __BURI_TEXT, __BURI_CONST, __BURI_DATA, __LINKEDIT    as `build/splice.rs` writes them
+//! __BURI_CONST, __BURI_DATA, __LINKEDIT    as `build/splice.rs` writes them
 //! ```
 //!
 //! The runtime half is a host of its own, made in memory: its first page,
 //! its `__LINKEDIT` and the hash of each of its pages. `splice::splice` adds
-//! the program to it.
+//! the program to it. The program's code is in `__TEXT`, because crash
+//! reports count only `__TEXT` as the executable's code: a frame past it is
+//! put under `???`. So `__DATA` moves up by the program's code, which is laid
+//! out after the runtime's and before `__DATA` is written.
 //!
 //! The runtime is built with `panic = "abort"`, so nothing unwinds through
 //! it: its unwind tables, exception tables and debug sections are left out,
@@ -69,7 +72,14 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
     let runtime = runtime()?;
     let program = image::read(objects)?;
     let names: Vec<String> = program.imported().collect();
-    let written = runtime.write(&names)?;
+    let mut link = runtime.reach(&names)?;
+    // The program's code goes where `__DATA` starts now, and its constants
+    // and data after `__DATA`.
+    let code_at = link.data_at;
+    let gap = image::Gap {
+        vm: link.data_vm(),
+        file: link.data_file(),
+    };
     let io = |e: std::io::Error| format!("cannot write {}: {e}", out.display());
     let _ = std::fs::remove_file(out);
     let file = std::fs::OpenOptions::new()
@@ -79,18 +89,24 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
         .mode(0o755)
         .open(out)
         .map_err(io)?;
-    let file_base = written.host.linkedit_off;
     let write = || -> Result<(), String> {
-        let laid = program.lay_out(&written.symbols, Slots::Yes, |len| {
-            file.set_len(file_base + len as u64).map_err(io)?;
-            Mapped::new(&file, file_base, len).map_err(io)
+        let mut laid = program.lay_out(Slots::Yes, gap, |len| {
+            file.set_len(code_at + len as u64).map_err(io)?;
+            Mapped::new(&file, code_at, len).map_err(io)
         })?;
+        let written = link.write(laid.text)?;
+        laid.resolve(&written.symbols);
         let spliced = splice::splice(&written.host, laid)?;
         let head = spliced.head.len();
         file.write_all_at(&spliced.head, 0).map_err(io)?;
-        file.write_all_at(written.bytes.get(head..).unwrap_or_default(), head as u64)
-            .map_err(io)?;
-        let after = file_base + spliced.program.len() as u64;
+        // Around the program's code, which is already in the file.
+        let data_at = written.host.linkedit_off - gap.file;
+        for (from, to) in [(head as u64, code_at), (data_at, written.host.linkedit_off)] {
+            let part = written.bytes.get(from as usize..to as usize);
+            file.write_all_at(part.unwrap_or_default(), from)
+                .map_err(io)?;
+        }
+        let after = code_at + spliced.program.len() as u64;
         file.write_all_at(&spliced.linkedit, after).map_err(io)
     };
     write().inspect_err(|_| {
@@ -197,7 +213,7 @@ const ADDEND: u32 = 10;
 // The executable.
 const TEXT_VM: u64 = 0x1_0000_0000;
 /// Where the first section starts: room for the load commands, the
-/// program's three segments' included.
+/// program's two segments' included.
 const ROOM: u64 = 0x1000;
 const STUB: u64 = 12;
 const MH_EXECUTE: u32 = 2;
@@ -637,29 +653,19 @@ impl Runtime {
         Ok((from + k as u32, addr.wrapping_sub(atom.at)))
     }
 
-    /// Lays out and writes the runtime atoms `names` reach.
-    fn write(&self, names: &[String]) -> Result<Written, String> {
+    /// Walks and lays out the runtime atoms `names` reach, `__DATA` right
+    /// after `__TEXT`.
+    fn reach(&self, names: &[String]) -> Result<Link<'_>, String> {
         let mut link = Link::new(self);
-        let mut roots = Vec::new();
-        let mut symbols = crate::hash::Map::default();
         for name in names {
             if let Some(&(atom, offset)) = self.globals.get(name.as_bytes()) {
-                roots.push((atom, offset, name));
+                link.roots.push((atom, offset, name.clone()));
                 link.queue.push(atom);
             }
         }
         link.walk()?;
         link.lay_out()?;
-        for (atom, offset, name) in roots {
-            let at = link.address(atom)? + offset;
-            symbols.insert(name.clone(), at);
-        }
-        let (bytes, host) = link.write()?;
-        Ok(Written {
-            bytes,
-            host,
-            symbols: HostSymbols::from_map(symbols),
-        })
+        Ok(link)
     }
 }
 
@@ -691,6 +697,11 @@ struct Link<'r> {
     data_file_end: u64,
     data_end: u64,
     thread_start: u64,
+    /// Each of the program's names the runtime defines: its atom, its offset
+    /// in it and the name.
+    roots: Vec<(u32, u64, String)>,
+    /// Where the program's code starts, and its size.
+    code: (u64, u64),
 }
 
 impl<'r> Link<'r> {
@@ -711,6 +722,8 @@ impl<'r> Link<'r> {
             data_file_end: 0,
             data_end: 0,
             thread_start: 0,
+            roots: Vec::new(),
+            code: (0, 0),
         }
     }
 
@@ -896,6 +909,55 @@ impl<'r> Link<'r> {
         Ok(())
     }
 
+    /// `__DATA`'s size in memory, in whole pages.
+    fn data_vm(&self) -> u64 {
+        (self.data_end - self.data_at)
+            .next_multiple_of(PAGE)
+            .max(PAGE)
+    }
+
+    /// `__DATA`'s size in the file, in whole pages.
+    fn data_file(&self) -> u64 {
+        (self.data_file_end - self.data_at).next_multiple_of(PAGE)
+    }
+
+    /// Moves `__DATA` and everything in it up `by` bytes, a whole number of
+    /// pages, so no alignment changes.
+    fn move_data(&mut self, by: u64) {
+        for (atom, placed) in self.rt.atoms.iter().zip(&mut self.placed) {
+            *placed += by * u64::from(atom.out >= Out::Const);
+        }
+        for part in &mut self.parts {
+            let by = by * u64::from(part.0 >= Out::Const);
+            (part.1, part.2) = (part.1 + by, part.2 + by);
+        }
+        for import in &mut self.imports {
+            import.slot = import.slot.map(|s| s + by);
+        }
+        self.slots = (self.slots.0 + by, self.slots.1 + by);
+        self.data_at += by;
+        self.data_file_end += by;
+        self.data_end += by;
+        self.thread_start += by * u64::from(self.thread_start != 0);
+    }
+
+    /// Makes room for `code` bytes of the program's code after the runtime's,
+    /// and writes the runtime half.
+    fn write(&mut self, code: u64) -> Result<Written, String> {
+        self.code = (self.data_at, code);
+        self.move_data(code.next_multiple_of(PAGE));
+        let mut symbols = crate::hash::Map::default();
+        for (atom, offset, name) in std::mem::take(&mut self.roots) {
+            symbols.insert(name, self.address(atom)? + offset);
+        }
+        let (bytes, host) = self.write_host()?;
+        Ok(Written {
+            bytes,
+            host,
+            symbols: HostSymbols::from_map(symbols),
+        })
+    }
+
     fn address(&self, atom: u32) -> Result<u64, String> {
         self.placed
             .get(atom as usize)
@@ -913,8 +975,8 @@ impl<'r> Link<'r> {
 
     /// The runtime half's bytes, and the host `splice::splice` adds the
     /// program to.
-    fn write(&mut self) -> Result<(Vec<u8>, Parsed), String> {
-        let data_file = (self.data_file_end - self.data_at).next_multiple_of(PAGE);
+    fn write_host(&mut self) -> Result<(Vec<u8>, Parsed), String> {
+        let data_file = self.data_file();
         let file_base = self.data_at + data_file;
         let mut bytes = vec![0u8; file_base as usize];
         let mut words: Vec<(u64, u64)> = Vec::new();
@@ -1123,6 +1185,15 @@ impl<'r> Link<'r> {
             ),
             (None, plain(b"__stubs", self.stubs, CODE_ATTRIBUTES, 2)),
             (Some(Out::ReadOnly), section(Out::ReadOnly, b"__const", 0)),
+            (
+                None,
+                plain(
+                    b"__buri_text",
+                    (self.code.0, self.code.0 + self.code.1),
+                    CODE_ATTRIBUTES,
+                    4,
+                ),
+            ),
         ];
         let data: Vec<(Option<Out>, Option<NewSection>)> = vec![
             (None, plain(b"__got", self.slots, 0, 3)),
@@ -1149,6 +1220,8 @@ impl<'r> Link<'r> {
             n += 1;
             numbers.extend(out.map(|o| (o, n)));
         }
+        // The program's code is `__TEXT`'s last section.
+        let code_section = text.iter().filter(|s| s.1.is_some()).count() as u8;
         let segments = [
             NewSegment {
                 name: b"__PAGEZERO",
@@ -1171,16 +1244,13 @@ impl<'r> Link<'r> {
             NewSegment {
                 name: b"__DATA",
                 at: self.data_at,
-                vmsize: (self.data_end - self.data_at)
-                    .next_multiple_of(PAGE)
-                    .max(PAGE),
+                vmsize: self.data_vm(),
                 filesize: data_file,
                 prot: VM_READ | VM_WRITE,
                 flags: 0,
                 sections: data.into_iter().filter_map(|s| s.1).collect(),
             },
         ];
-        let end_vm = TEXT_VM + self.data_at + segments.get(2).map_or(0, |s| s.vmsize);
 
         // The chained fixups: `__DATA`'s chains, the imports and their names.
         // The slots alone give `__DATA` fixups.
@@ -1188,6 +1258,7 @@ impl<'r> Link<'r> {
             &mut bytes,
             words,
             segments.get(2).ok_or("a lost segment")?,
+            0,
             0,
         )?
         .ok_or("a runtime with no pointers")?;
@@ -1389,8 +1460,8 @@ impl<'r> Link<'r> {
             linkedit,
             commands,
             sections: n,
+            code: (self.code.0, code_section),
             text_vm: TEXT_VM,
-            end_vm,
             room: ROOM as usize,
             libsystem: 1,
             hashes,

@@ -405,11 +405,15 @@ impl Fixup {
 }
 
 /// Objects laid out and patched as far as they can be without the place
-/// they'll run at. Offsets are from the image's first byte.
+/// they'll run at. Offsets are from the image's first byte, in memory.
 pub(crate) struct Laid<'a, B> {
     /// Code, then constants from `const_at`, then data from `data_at`, then
     /// zeros to the end of the page.
     pub bytes: B,
+    /// How much nearer the start of `bytes` everything from `const_at` on
+    /// is than its offset: what [`Gap`] leaves between code and constants is
+    /// shorter in the file than in memory.
+    pub hole: u64,
     pub text: u64,
     pub const_at: u64,
     pub consts: u64,
@@ -428,6 +432,23 @@ pub(crate) struct Laid<'a, B> {
     /// With [`Slots::Yes`], every symbol the objects define: its name, offset
     /// and whether it's in code, constants, data or zero-filled data.
     pub symbols: Vec<(&'a [u8], u64, u8)>,
+}
+
+/// What goes between the code and the constants, in whole pages: another
+/// image's data, as long in memory as `vm` and in the file as `file`.
+#[derive(Clone, Copy)]
+pub(crate) struct Gap {
+    pub vm: u64,
+    pub file: u64,
+}
+
+impl<B> Laid<'_, B> {
+    /// Says which imports `host` answers, and where.
+    pub(crate) fn resolve(&mut self, host: &HostSymbols) {
+        for import in &mut self.imports {
+            import.host = host.get(&format!("_{}", import.name));
+        }
+    }
 }
 
 /// Whether to lay out a slot per import, as an executable does.
@@ -451,6 +472,9 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         .as_bytes()
         .try_into()
         .map_err(|_| "a test host's key isn't a digest")?;
+    let mut laid =
+        read(objects)?.lay_out(Slots::No, Gap { vm: 0, file: 0 }, |len| Ok(vec![0u8; len]))?;
+    laid.resolve(host);
     let Laid {
         bytes,
         text,
@@ -464,7 +488,7 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         imports,
         fixups,
         ..
-    } = read(objects)?.lay_out(host, Slots::No, |len| Ok(vec![0u8; len]))?;
+    } = laid;
     let mut out = Vec::with_capacity(bytes.len() + 64 * fixups.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -571,13 +595,14 @@ impl<'a> Program<'a> {
         self.imports.iter().map(|i| format!("_{}", i.name))
     }
 
-    /// Lays the kept atoms out against `host`'s symbols and patches
-    /// everything inside them, in the zeroed bytes `buffer` gives for the
-    /// image's length in whole pages.
+    /// Lays the kept atoms out, `gap` between the code and the constants, and
+    /// patches everything inside them, in the zeroed bytes `buffer` gives for
+    /// the image's length in the file in whole pages. [`Laid::resolve`] says
+    /// which imports a host answers.
     pub(crate) fn lay_out<B: std::ops::DerefMut<Target = [u8]>>(
         self,
-        host: &HostSymbols,
         slots: Slots,
+        gap: Gap,
         buffer: impl FnOnce(usize) -> Result<B, String>,
     ) -> Result<Laid<'a, B>, String> {
         let Program {
@@ -585,18 +610,15 @@ impl<'a> Program<'a> {
             globals,
             replaced,
             kinds,
-            mut imports,
+            imports,
         } = self;
-        for import in &mut imports {
-            import.host = host.get(&format!("_{}", import.name));
-        }
         // Layout: code and the stubs, then constants, then data and the stack,
         // each starting on a page.
         let mut cursor = 0u64;
         place(&mut files, Area::Text, &mut cursor)?;
         let stubs = cursor.next_multiple_of(STUB_BYTES);
         let text = stubs + STUB_BYTES * imports.len() as u64;
-        let const_at = text.next_multiple_of(PAGE);
+        let const_at = text.next_multiple_of(PAGE) + gap.vm;
         cursor = const_at;
         place(&mut files, Area::Const, &mut cursor)?;
         let slot_at = cursor.next_multiple_of(8);
@@ -617,7 +639,9 @@ impl<'a> Program<'a> {
 
         // The whole pages an executable rounds the image up to, so nothing
         // copies it again.
-        let len = usize::try_from(data_at + data).map_err(|_| "the image is too large")?;
+        let hole = gap.vm - gap.file;
+        let in_file = |at: u64| at - hole * u64::from(at >= const_at);
+        let len = usize::try_from(in_file(data_at + data)).map_err(|_| "the image is too large")?;
         let mut bytes = buffer(len.next_multiple_of(PAGE as usize))?;
         for file in &files {
             for s in file.sections.iter().filter(|s| s.area != Area::Zero) {
@@ -638,7 +662,7 @@ impl<'a> Program<'a> {
                     let part = src
                         .get(from as usize..start as usize)
                         .ok_or("a hole is outside its section")?;
-                    image_slice(&mut bytes, s.placed + from - cut, part.len())?
+                    image_slice(&mut bytes, in_file(s.placed + from - cut), part.len())?
                         .copy_from_slice(part);
                     (from, cut) = (end, next);
                 }
@@ -703,7 +727,7 @@ impl<'a> Program<'a> {
                             (r.length == 3)
                                 .then_some(())
                                 .ok_or("an absolute relocation isn't eight bytes")?;
-                            let field = image_slice(&mut bytes, place, 8)?;
+                            let field = image_slice(&mut bytes, in_file(place), 8)?;
                             let mut w = [0u8; 8];
                             w.copy_from_slice(field);
                             field.fill(0);
@@ -730,7 +754,7 @@ impl<'a> Program<'a> {
                                 .then_some(delta >> 2)
                                 .ok_or("a branch inside the image is out of reach")?;
                             let words = words.cast_unsigned();
-                            patch(&mut bytes, place, |insn| {
+                            patch(&mut bytes, in_file(place), |insn| {
                                 Ok((insn & 0xfc00_0000) | (words as u32 & 0x03ff_ffff))
                             })?;
                         }
@@ -749,7 +773,7 @@ impl<'a> Program<'a> {
                                 .then_some(pages)
                                 .ok_or("a page reference inside the image is out of reach")?;
                             let p = pages.cast_unsigned() as u32;
-                            patch(&mut bytes, place, |insn| {
+                            patch(&mut bytes, in_file(place), |insn| {
                                 Ok((insn & 0x9f00_001f)
                                     | ((p & 3) << 29)
                                     | (((p >> 2) & 0x7_ffff) << 5))
@@ -757,7 +781,7 @@ impl<'a> Program<'a> {
                         }
                         (ARM64_RELOC_PAGEOFF12, Resolved::Image(t)) => {
                             let low = (t.wrapping_add_signed(a) & 0xfff) as u32;
-                            patch(&mut bytes, place, |insn| pageoff12(insn, low))?;
+                            patch(&mut bytes, in_file(place), |insn| pageoff12(insn, low))?;
                         }
                         (kind, _) => {
                             return Err(format!("a relocation of type {kind} against {target:?}"))
@@ -803,6 +827,7 @@ impl<'a> Program<'a> {
         }
         Ok(Laid {
             bytes,
+            hole,
             text,
             const_at,
             consts,
