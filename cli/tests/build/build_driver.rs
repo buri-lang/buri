@@ -1532,8 +1532,8 @@ fn a_c_driver_with_no_gcc_for_musl_links_the_program() {
         .says("native");
 }
 
-/// A C driver some process is still writing can't be started. The build tries
-/// for about half a second, then says why.
+/// A C driver some process is still writing can't be started. A build that
+/// needs it tries for about half a second, then says why.
 #[cfg_attr(not(target_os = "linux"), ignore = "not run here: needs a Linux host")]
 #[test]
 fn a_c_driver_still_being_written_is_reported() {
@@ -1544,15 +1544,19 @@ fn a_c_driver_still_being_written_is_reported() {
     scratch
         .run_with_env(
             &["build", "//cmd/app"],
-            &[("CC", &cc.display().to_string())],
+            &[
+                [("CC", cc.display().to_string().as_str())].as_slice(),
+                A_LINKER,
+            ]
+            .concat(),
         )
         .exits(1)
         .says("Text file busy");
 }
 
 /// A glibc C driver that can't be pointed at musl, with no musl driver on
-/// `PATH`, links nothing. Unforced, the build says no musl driver was found
-/// either; `BURI_MUSL=baked` says it didn't look for one.
+/// `PATH`, links nothing. Unforced, a build that needs it says no musl driver
+/// was found either; `BURI_MUSL=baked` says it didn't look for one.
 #[cfg_attr(not(target_os = "linux"), ignore = "not run here: needs a Linux host")]
 #[test]
 fn a_c_driver_that_cant_target_musl_links_nothing() {
@@ -1572,7 +1576,11 @@ fn a_c_driver_that_cant_target_musl_links_nothing() {
         scratch
             .run_with_env(
                 &["build", "//cmd/app"],
-                &[("CC", &cc), ("PATH", &path), ("BURI_MUSL", musl)],
+                &[
+                    [("CC", cc.as_str()), ("PATH", &path), ("BURI_MUSL", musl)].as_slice(),
+                    A_LINKER,
+                ]
+                .concat(),
             )
             .exits(1)
             .says(says);
@@ -1580,7 +1588,8 @@ fn a_c_driver_that_cant_target_musl_links_nothing() {
 }
 
 /// A C driver that fails even to say what it targets is not musl's own, so
-/// with no musl driver on `PATH` the build links nothing and says so.
+/// with no musl driver on `PATH` a build that needs it links nothing and says
+/// so.
 #[cfg_attr(not(target_os = "linux"), ignore = "not run here: needs a Linux host")]
 #[test]
 fn a_c_driver_that_cant_say_what_it_targets_links_nothing() {
@@ -1593,7 +1602,11 @@ fn a_c_driver_that_cant_say_what_it_targets_links_nothing() {
     scratch
         .run_with_env(
             &["build", "//cmd/app"],
-            &[("CC", &cc), ("PATH", &path), ("BURI_MUSL", "")],
+            &[
+                [("CC", cc.as_str()), ("PATH", &path), ("BURI_MUSL", "")].as_slice(),
+                A_LINKER,
+            ]
+            .concat(),
         )
         .exits(1)
         .says("no musl driver is on PATH either");
