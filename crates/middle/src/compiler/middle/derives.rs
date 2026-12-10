@@ -925,7 +925,7 @@ impl Generator {
         // finds itself rather than recursing forever.
         let name = self.symbol(op, desc, &shape);
         // Qualified with the module that declares the type, so that
-        // `lower::unit_name` puts the function in that module's codegen unit.
+        // `lower::unit_module` puts the function in that module's codegen unit.
         // Unqualified, every derived function in the program is in `root`,
         // which at 118k lines was 65x the median unit and was invalidated by
         // any new derive anywhere.

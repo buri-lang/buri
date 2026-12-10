@@ -2111,7 +2111,11 @@ pub fn prepare_for_js(program: &mut monomorphize::Program) {
 pub fn prepare_for_native(program: &mut monomorphize::Program) -> middle::Planned {
     derive_for_native(program);
     let _phase = crate::profile::enter(crate::profile::Phase::Middle);
-    middle::native_except(program, &middle::rc::Fixed::default())
+    middle::native_except(
+        program,
+        &mut middle::rc::Fixed::default(),
+        middle::Replays::default(),
+    )
 }
 
 /// [`prepare_for_native`] up to [`middle::derive`], where each function's
@@ -2537,10 +2541,37 @@ struct UnitMemo {
     made: std::sync::Mutex<Made>,
 }
 
-/// What [`UnitMemo`] keeps of each unit, by its key.
+/// What [`UnitMemo`] keeps of each unit and each function, by its key.
+///
+/// A function is kept only once a second program makes it, so a key one
+/// program alone has costs its 16 bytes in `seen`, not its code.
 #[derive(Default)]
 struct Made {
     units: crate::hash::Map<u128, MadeUnit>,
+    funcs: crate::hash::Map<u128, MadeFunc>,
+    /// The code of each function in `funcs`, and of each it minted.
+    store: lower::packed::Store,
+    /// The key of each function a program has made.
+    seen: crate::hash::Set<u128>,
+}
+
+/// One function a program made: its `rc` answers, its lowered code, and what
+/// fusing and lifting its lambdas minted from it. A program that gives a
+/// function the same key takes all of it ([`lower_unbuilt`]).
+struct MadeFunc {
+    summary: middle::rc::Summary,
+    made: lower::packed::At,
+    minted: Vec<MadeChild>,
+}
+
+/// A function minted from a [`MadeFunc`]'s body: the function as it was
+/// minted, less its body, its answers, its code, and whether `closures`
+/// minted it rather than `fuse`.
+struct MadeChild {
+    func: monomorphize::Func,
+    summary: middle::rc::Summary,
+    made: lower::packed::At,
+    lifted: bool,
 }
 
 /// One unit a program made: its hashes, its members' `rc` answers in order,
@@ -2649,6 +2680,11 @@ struct Lowered<'a> {
 /// are always lowered, and from the program's roots. A unit whose object turns
 /// out to be missing after all goes through the passes it skipped and is
 /// lowered with the rest on a second pass.
+///
+/// Each other function with a key in the memo skips the passes and `rc`'s
+/// scan too, and takes its code from the memo rather than being lowered,
+/// along with what its body minted. Each function this program lowers that
+/// the memo doesn't have yet goes in it, for the programs after.
 fn lower_unbuilt<'a>(
     program: &mut monomorphize::Program,
     tables: &Tables,
@@ -2668,24 +2704,33 @@ fn lower_unbuilt<'a>(
     } else {
         Vec::new()
     };
-    let unit_prints = if units.is_empty() {
-        Vec::new()
-    } else {
-        middle::keys::units(program, &middle::keys::functions(program), &units)
+    let func_keys = (!units.is_empty()).then(|| middle::keys::functions(program));
+    let unit_prints = match &func_keys {
+        Some(keys) => middle::keys::units(program, keys, &units),
+        None => Vec::new(),
     };
     let mut fixed = middle::rc::Fixed::default();
     let mut known: crate::hash::Map<String, UnitHashes> = crate::hash::Map::default();
+    // The code of each function taken from the memo, and of each it minted.
+    let mut taken: crate::hash::Map<FuncIdx, (lower::Restorable, Vec<lower::Restorable>)> =
+        crate::hash::Map::default();
+    let mut replay = middle::Replays::default();
+    // The functions to keep for the memo: each this program makes, with a
+    // key the memo doesn't have but another program made, and what each
+    // minted.
+    let mut keep: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
     // A unit is restored only where its object is stored under the key this
     // program will give it. Another program may have stored it for another
     // output, or for a program that shares counts where this one doesn't, and
     // finding that out after lowering means lowering again.
-    if !units.is_empty() {
+    if let Some(func_keys) = &func_keys {
         let guess = UnitKeys {
             base,
             entry: test_entry_signature(program, &units, middle::rc::reaches_a_crossing(program)),
             shares: crate::compiler::backend::runtime_table::fans_out(program),
         };
-        let memo = tables.later::<UnitMemo>().lock();
+        let mut memo = tables.later::<UnitMemo>().lock();
+        let memo = &mut *memo;
         for (u, (unit, print)) in units.iter().zip(&unit_prints).enumerate() {
             let Some(made) = memo.units.get(print) else {
                 continue;
@@ -2705,6 +2750,33 @@ fn lower_unbuilt<'a>(
             );
             known.insert(unit.name.clone(), made.hashes.clone());
         }
+        let is_fixed = fixed_table(program, &fixed);
+        for (f, key) in func_keys.entries() {
+            if *is_fixed.get(f) || program.funcs.get(f).body().is_none() {
+                continue;
+            }
+            let Some(made) = memo.funcs.get(key) else {
+                if !memo.seen.insert(*key) {
+                    keep.insert(f);
+                }
+                continue;
+            };
+            fixed.insert(f, made.summary.clone());
+            if !made.minted.is_empty() {
+                let mut minted = middle::Replay::default();
+                for child in &made.minted {
+                    let to = if child.lifted {
+                        &mut minted.lifted
+                    } else {
+                        &mut minted.fused
+                    };
+                    to.push((child.func.clone(), child.summary.clone()));
+                }
+                replay.insert(f, minted);
+            }
+            let children = made.minted.iter().map(|c| memo.store.get(c.made));
+            taken.insert(f, (memo.store.get(made.made), children.collect()));
+        }
     }
     let prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)> = units
         .into_iter()
@@ -2713,12 +2785,49 @@ fn lower_unbuilt<'a>(
         .collect();
     #[cfg(debug_assertions)]
     let derived = (!fixed.is_empty()).then(|| program.funcs.clone());
-    let mut planned = middle::native_except(program, &fixed);
+    let mut planned = middle::native_except(program, &mut fixed, replay);
+    // What the passes minted, which a second pass below doesn't mint again.
+    let minted = std::mem::take(&mut planned.minted);
+    // Each function taken from the memo, and each it minted, with the code
+    // the memo has for it.
+    let mut restore: crate::hash::Map<FuncIdx, &lower::Restorable> = crate::hash::Map::default();
+    let mut children: crate::hash::Map<FuncIdx, usize> = crate::hash::Map::default();
+    for (f, (made, _)) in &taken {
+        restore.insert(*f, made);
+    }
+    for &(from, f, _) in &minted {
+        if let Some((_, minted)) = taken.get(&from) {
+            use crate::diagnostics::Invariant as _;
+            let n = children.entry(from).or_insert(0);
+            let child = minted
+                .get(*n)
+                .or_ice("a function mints what it minted before");
+            restore.insert(f, child);
+            *n = n.wrapping_add(1);
+        }
+    }
+    // Counted as `FunctionsLowered` counts: each with a body, which a fused
+    // child hasn't.
+    crate::build::counted::add_n(
+        crate::build::counted::Count::FunctionsRestored,
+        taken.len().wrapping_add(
+            minted
+                .iter()
+                .filter(|(from, _, lifted)| *lifted && taken.contains_key(from))
+                .count(),
+        ) as u64,
+    );
+    for &(from, f, _) in &minted {
+        if keep.contains(&from) {
+            keep.insert(f);
+        }
+    }
     loop {
         let units = lower::units(program);
         let unit_known: Vec<Option<UnitHashes>> =
             units.iter().map(|u| known.get(&u.name).cloned()).collect();
-        let built = |f: FuncIdx| !fixed.contains_key(&f);
+        let is_fixed = fixed_table(program, &fixed);
+        let built = |f: FuncIdx| !*is_fixed.get(f);
         if crate::profile::enabled() {
             let bodies = program.funcs.entries();
             crate::build::counted::add_n(
@@ -2729,7 +2838,19 @@ fn lower_unbuilt<'a>(
             );
         }
         let plan = planned.plan(program, &built);
-        let lowered = lower::run_with(program, tables, &plan, units.clone(), &built);
+        // Each function restored is one `fixed` has.
+        let make = |f: FuncIdx| {
+            if !built(f) {
+                restore
+                    .get(&f)
+                    .map_or(lower::Make::Stub, |made| lower::Make::Restore(made))
+            } else if keep.contains(&f) {
+                lower::Make::Keep
+            } else {
+                lower::Make::Build
+            }
+        };
+        let (lowered, kept) = lower::run_making(program, tables, &plan, units.clone(), &make);
         let keys = UnitKeys {
             base,
             entry: test_entry_signature(program, &lowered.units, lowered.crosses_tasks),
@@ -2765,6 +2886,9 @@ fn lower_unbuilt<'a>(
                     );
                 });
             }
+            if let Some(func_keys) = &func_keys {
+                remember_funcs(program, tables, func_keys, &planned, &minted, kept);
+            }
             return Lowered {
                 lowered,
                 planned,
@@ -2786,13 +2910,70 @@ fn lower_unbuilt<'a>(
                 redo.insert(*f);
             }
         }
-        let again: middle::rc::Fixed = program
+        let mut again: middle::rc::Fixed = program
             .funcs
             .ids()
             .filter(|f| !redo.contains(f))
             .map(|f| (f, planned.answers.summary(f)))
             .collect();
-        planned = middle::native_except(program, &again);
+        planned = middle::native_except(program, &mut again, middle::Replays::default());
+    }
+}
+
+/// Whether each function is in `fixed`: a table, because it is asked of every
+/// function, and reading one is cheaper than a lookup in `fixed`.
+fn fixed_table(
+    program: &monomorphize::Program,
+    fixed: &middle::rc::Fixed,
+) -> crate::compiler::semantics::layered::Dense<FuncIdx, bool> {
+    let mut table = program.funcs.map(|_| false);
+    for &f in fixed.keys() {
+        *table.get_mut(f) = true;
+    }
+    table
+}
+
+/// Puts each function `kept` holds with a key in the memo, with its answers
+/// and what it minted (`minted`, as [`middle::Planned::minted`] has it),
+/// unless another program put it there first.
+fn remember_funcs(
+    program: &monomorphize::Program,
+    tables: &Tables,
+    func_keys: &crate::compiler::semantics::layered::Dense<FuncIdx, u128>,
+    planned: &middle::Planned,
+    minted: &[(FuncIdx, FuncIdx, bool)],
+    kept: Vec<(FuncIdx, lower::Packed)>,
+) {
+    let mut kept: crate::hash::Map<FuncIdx, lower::Packed> = kept.into_iter().collect();
+    let mut children: crate::hash::Map<FuncIdx, Vec<(FuncIdx, lower::Packed, bool)>> =
+        crate::hash::Map::default();
+    for &(from, f, lifted) in minted {
+        if let Some(made) = kept.remove(&f) {
+            children.entry(from).or_default().push((f, made, lifted));
+        }
+    }
+    let mut kept: Vec<(FuncIdx, lower::Packed)> = kept.into_iter().collect();
+    kept.sort_unstable_by_key(|(f, _)| *f);
+    let mut memo = tables.later::<UnitMemo>().lock();
+    let memo = &mut *memo;
+    for (f, made) in kept {
+        memo.funcs.entry(*func_keys.get(f)).or_insert_with(|| {
+            crate::build::counted::add_n(crate::build::counted::Count::FunctionsKept, 1);
+            let minted = children.remove(&f).unwrap_or_default();
+            MadeFunc {
+                summary: planned.answers.summary(f),
+                made: memo.store.put(made),
+                minted: minted
+                    .into_iter()
+                    .map(|(child, made, lifted)| MadeChild {
+                        func: program.funcs.get(child).without_body(),
+                        summary: planned.answers.summary(child),
+                        made: memo.store.put(made),
+                        lifted,
+                    })
+                    .collect(),
+            }
+        });
     }
 }
 
@@ -2812,12 +2993,29 @@ fn agrees_with_full_making(
     known: &[Option<UnitHashes>],
 ) {
     std::mem::swap(&mut program.funcs, &mut derived);
-    let planned = middle::native_except(program, &middle::rc::Fixed::default());
+    let planned = middle::native_except(
+        program,
+        &mut middle::rc::Fixed::default(),
+        middle::Replays::default(),
+    );
     let plan = planned.plan(program, &|_| true);
     let full = lower::run_with(program, tables, &plan, lower::units(program), &|_| true);
+    // By symbol: a function minted here can sit elsewhere in the table than
+    // where the program put it, behind what the program's skipped functions
+    // didn't mint.
+    let full_funcs: crate::hash::Map<&str, FuncIdx> = program
+        .funcs
+        .entries()
+        .map(|(i, f)| (f.symbol.as_str(), i))
+        .collect();
     for (f, summary) in fixed {
+        use crate::diagnostics::Invariant as _;
+        let symbol = derived.get(*f).symbol.as_str();
+        let full_f = *full_funcs
+            .get(symbol)
+            .or_ice("a function a program took is one the full making made");
         assert_eq!(
-            planned.answers.summary(*f),
+            planned.answers.summary(full_f),
             *summary,
             "a function's key matched another program's, but its `rc` answers did not"
         );

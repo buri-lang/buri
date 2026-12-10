@@ -483,10 +483,10 @@ fn actor_program(body: &str) -> String {
 
 /// **A program lowers each function once, even when it can't restore what an
 /// unlike program stored.** In one build, `//cmd/a` fans out and `//cmd/b`
-/// starts an actor, which crosses tasks without fanning out, so `//cmd/b` restores none of the units
-/// the two share. Together they lower as many function bodies as the two built
-/// alone, and each executable is byte for byte the one a build of that program
-/// alone makes.
+/// starts an actor, which crosses tasks without fanning out, so `//cmd/b`
+/// restores none of the units the two share. Together they lower or restore as
+/// many function bodies as the two built alone, and each executable is byte for
+/// byte the one a build of that program alone makes.
 #[test]
 fn a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once() {
     if let Some(why) = ci::native_host_gap() {
@@ -514,7 +514,12 @@ fn a_program_that_cant_restore_what_an_unlike_program_stored_lowers_once() {
         );
     }
     assert!(alone > 0, "{together:?}");
-    assert_eq!(together.get(lowered).copied(), Some(alone), "{together:?}");
+    let made = together.get(lowered).copied().unwrap_or(0)
+        + together
+            .get("functions restored from another program")
+            .copied()
+            .unwrap_or(0);
+    assert_eq!(made, alone, "{together:?}");
 }
 
 /// A repository whose `//cmd/a` fans out and whose `//cmd/b` starts an actor,
@@ -1088,6 +1093,204 @@ fn programs_built_together_make_each_function_they_share_once() {
         "{} bodies walked together, {alone_walked} alone",
         together[walked]
     );
+}
+
+/// `//lib/tallies` with a third function, `doubled`, so a program can reach a
+/// different part of it.
+fn tallies_plus() -> String {
+    format!(
+        "{TALLIES}\nexport fn doubled(n: Int): Int {{\n    if (n <= 0) {{ 0 }} else {{ 2 + doubled(n - 1) }}\n}}\n"
+    )
+}
+
+/// A native program over the three-function `//lib/tallies` whose `main`
+/// imports `names` and prints `body`, an `Int`.
+fn tallies_plus_program(names: &str, body: &str) -> String {
+    tallies_program(body).replace("{ total, summed }", &format!("{{ {names} }}"))
+}
+
+/// `//cmd/a`, `//cmd/b` and, where `third` says, `//cmd/c`, over the
+/// three-function `//lib/tallies`, each reaching a different part of it, with
+/// what each prints.
+fn tallies_parts_repo(name: &str, third: bool) -> (Scratch, Vec<(&'static str, &'static str)>) {
+    let mut programs = vec![
+        (
+            "cmd/a",
+            "72\n",
+            tallies_plus_program(
+                "total, summed",
+                "total(ctx, 2, 10) + total(ctx, 1, 4) + summed(5, 0)",
+            ),
+        ),
+        (
+            "cmd/b",
+            "61\n",
+            tallies_plus_program(
+                "total, doubled",
+                "total(ctx, 4, 7) + total(ctx, 1, 5) + doubled(3)",
+            ),
+        ),
+    ];
+    if third {
+        programs.push((
+            "cmd/c",
+            "63\n",
+            tallies_plus_program(
+                "total, summed, doubled",
+                "total(ctx, 4, 6) + total(ctx, 1, 2) + summed(4, 0) + doubled(2)",
+            ),
+        ));
+    }
+    let sources: Vec<(&str, String)> = programs.iter().map(|(p, _, s)| (*p, s.clone())).collect();
+    let scratch = library_repo(name, "tallies", &tallies_plus(), &sources);
+    (
+        scratch,
+        programs.iter().map(|(p, want, _)| (*p, *want)).collect(),
+    )
+}
+
+/// **Programs that reach different parts of a library take what two of them
+/// made before.** `//cmd/a` calls `total` and `summed`, `//cmd/b` calls
+/// `total` and `doubled`, and `//cmd/c` calls all three, so none can take
+/// another's whole library unit. `//cmd/b` makes `total` a second time and
+/// keeps it, and `//cmd/c` takes it, with its closures and its fused chain,
+/// so the build lowers fewer bodies than the three programs built alone. A
+/// program built alone keeps nothing. Each executable prints the right
+/// answer, and is byte for byte the one a build of that program alone makes.
+#[test]
+fn programs_reaching_different_parts_of_a_library_take_what_two_made_before() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let (scratch, programs) = tallies_parts_repo("codegen-sharing-functions-restored", true);
+    let lowered = "function bodies lowered";
+    let restored = "functions restored from another program";
+    let kept = "functions kept for other programs";
+    let together = counted_build(&scratch, &["//..."]);
+    assert!(
+        together.get(restored).copied().unwrap_or(0) > 0,
+        "{together:?}"
+    );
+    assert!(together.get(kept).copied().unwrap_or(0) > 0, "{together:?}");
+    let mut built = Vec::new();
+    for (package, want) in programs {
+        assert_eq!(printed(&scratch, package), want, "//{package}");
+        built.push((package, want, executable(&scratch, package)));
+    }
+    let mut alone_lowered = 0;
+    for (package, want, built) in built {
+        scratch.run(&["clean"]).ok();
+        let alone = counted_build(&scratch, &[&format!("//{package}")]);
+        assert_eq!(alone.get(restored), Some(&0), "//{package} alone");
+        assert_eq!(alone.get(kept), Some(&0), "//{package} alone");
+        alone_lowered += alone[lowered];
+        assert_eq!(printed(&scratch, package), want, "//{package} alone");
+        assert!(
+            executable(&scratch, package) == built,
+            "//{package} differs built alone"
+        );
+    }
+    assert!(
+        together[lowered] < alone_lowered,
+        "{} bodies lowered together, {alone_lowered} alone",
+        together[lowered]
+    );
+}
+
+/// **A function only two programs make is made by both.** `//cmd/b` keeps
+/// `total` when it makes it a second time, for a third program, and takes
+/// nothing, since `//cmd/a` kept nothing. Each executable prints the right
+/// answer.
+#[test]
+fn a_function_two_programs_make_is_kept_by_the_second_and_taken_by_neither() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let (scratch, programs) = tallies_parts_repo("codegen-sharing-functions-kept", false);
+    let together = counted_build(&scratch, &["//..."]);
+    assert_eq!(
+        together.get("functions restored from another program"),
+        Some(&0),
+        "{together:?}"
+    );
+    assert!(
+        together
+            .get("functions kept for other programs")
+            .copied()
+            .unwrap_or(0)
+            > 0,
+        "{together:?}"
+    );
+    for (package, want) in programs {
+        assert_eq!(printed(&scratch, package), want, "//{package}");
+    }
+}
+
+/// **A function taken from the memo comes out right behind a unit taken
+/// whole that mints functions.** Each program first calls `//lib/first`'s
+/// `first`, whose chain fuses and whose lambdas lift, and whose unit `//cmd/b`
+/// and `//cmd/c` take whole. `//cmd/c` then takes `total`, with what it
+/// minted, as in the three-program test above. Each executable prints the
+/// right answer.
+#[test]
+fn a_function_taken_behind_a_unit_taken_whole_that_mints_comes_out_right() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let (scratch, programs) = tallies_parts_repo("codegen-sharing-behind-a-unit", true);
+    scratch.write(
+        "lib/first/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write(
+        "lib/first/lib.buri",
+        "from \"platform/effect\" import { Allocator };\n\n\
+         export fn first<C: Allocator>(ctx: C, xs: [Int]): Int {\n    \
+         let kept = xs.filter(ctx, fn(a) => a > 0);\n    \
+         kept.fold(fn(s, a) => s + a, 0) + kept.length()\n}\n",
+    );
+    for (package, _) in &programs {
+        let build = scratch.read(&format!("{package}/BUILD.buri"));
+        scratch.write(
+            &format!("{package}/BUILD.buri"),
+            &build.replace(
+                "[\"//lib/tallies\"]",
+                "[\"//lib/first\", \"//lib/tallies\"]",
+            ),
+        );
+        let main = scratch.read(&format!("{package}/main.buri"));
+        let main = main
+            .replace(
+                "from \"//lib/tallies\"",
+                "from \"//lib/first\" import { first };\nfrom \"//lib/tallies\"",
+            )
+            .replace("\"${", "\"${first(ctx, [1, 2, -3]) + first(ctx, [4]) + ");
+        scratch.write(&format!("{package}/main.buri"), &main);
+    }
+    let together = counted_build(&scratch, &["//..."]);
+    assert!(
+        together
+            .get("functions restored from another program")
+            .copied()
+            .unwrap_or(0)
+            > 0,
+        "{together:?}"
+    );
+    assert!(
+        together
+            .get("units restored before lowering")
+            .copied()
+            .unwrap_or(0)
+            > 0,
+        "{together:?}"
+    );
+    for (package, want) in programs {
+        let want = format!("{}\n", want.trim().parse::<i64>().unwrap() + 10);
+        assert_eq!(printed(&scratch, package), want, "//{package}");
+    }
 }
 
 /// A library over a record of two numbers, which holds no count.

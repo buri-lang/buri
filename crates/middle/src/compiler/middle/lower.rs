@@ -79,6 +79,7 @@
 //!   every structural operation.
 
 use crate::compiler::backend::runtime_table::{self, Ret};
+pub use crate::compiler::middle::ir::packed::{self, Packed, Restorable};
 use crate::compiler::middle::ir::{
     self, Agg, Answer, BinOp, BlockId, Body, Code, Const, EnumTy, Facts, FnTy, Func, Inst,
     IntrinsicId, ListTy, Ownership, Passing, RecTy, Remap, ResTy, RuntimeId, Signature, Site,
@@ -163,6 +164,37 @@ pub fn run_with(
     units: Vec<ir::Unit>,
     built: &(dyn Fn(FuncIdx) -> bool + Sync),
 ) -> ir::Program {
+    let make = |i| if built(i) { Make::Build } else { Make::Stub };
+    run_making(program, tables, plan, units, &make).0
+}
+
+/// What [`run_making`] does with one function.
+pub enum Make<'m> {
+    /// Lowers its body.
+    Build,
+    /// Lowers its body, and hands back what it made of it ([`Made`]).
+    Keep,
+    /// Gives it the abort body an unbuilt function gets ([`run_with`]).
+    Stub,
+    /// Takes what another program made of it.
+    Restore(&'m Restorable),
+}
+
+/// [`run_with`], with each function lowered, stubbed, kept or restored as
+/// `make` says. Returns the program and, in function order, what it made of
+/// each function `make` asked to keep.
+///
+/// A restored function's code is exactly what lowering it would make, as
+/// long as the function is the one another program kept, to every input
+/// `middle::keys` hashes. It folds into the program where a lowered one
+/// would, so the program's tables come out as they would have.
+pub fn run_making<'m>(
+    program: &Program,
+    tables: &Tables,
+    plan: &rc::Plan,
+    units: Vec<ir::Unit>,
+    make: &(dyn Fn(FuncIdx) -> Make<'m> + Sync),
+) -> (ir::Program, Vec<(FuncIdx, Packed)>) {
     let mut unit_of = program.funcs.map(|_| 0);
     for (n, unit) in units.iter().enumerate() {
         unit.funcs
@@ -192,24 +224,43 @@ pub fn run_with(
     let mut keys = Keys::default();
     let mut sites: Dense<FuncIdx, Vec<ValueId>> = Dense::with_capacity(items.len());
     let mut funcs: Dense<FuncIdx, Func> = Dense::with_capacity(items.len());
+    let mut kept = Vec::new();
+    // A restored function names its callees by symbol.
+    let symbols = std::sync::OnceLock::<HashMap<&str, FuncIdx>>::new();
     crate::parallel::fold_items(
         &items,
         |_, &(i, f)| {
+            let how = make(i);
+            if let Make::Restore(made) = how {
+                return restored(made, &items, &symbols, *unit_of.get(i));
+            }
             let mut types = Types::default();
             let mut keys = Keys::default();
-            let body = f.body().filter(|_| built(i));
+            let body = f.body().filter(|_| !matches!(how, Make::Stub));
             let (func, steps) = lower_one(
                 program, tables, plan, &counts, &cycles, &entries, &unit_of, &mut types, &mut keys,
                 i, f, body,
             );
-            (func, types.list, keys, steps)
+            // Debug builds pack every function, to check that it unpacks as
+            // it was.
+            let keep = matches!(how, Make::Keep);
+            let made = (keep | cfg!(debug_assertions))
+                .then(|| Box::new(pack(program, &func, &types.list, &keys, &steps)))
+                .filter(|_| keep);
+            (func, Local::List(types.list), keys, steps, made)
         },
-        |(mut func, local, local_keys, steps): (Func, TypeList, Keys, Vec<ValueId>)| {
-            let remap = types.adopt(tables, local);
+        |(mut func, local, local_keys, steps, made): Lowered1| {
+            let remap = match local {
+                Local::List(list) => types.adopt(tables, list),
+                Local::Entries(entries) => Remap::adopting(entries, &mut types, tables),
+            };
             remap_func_types(&mut func, &remap);
             keys.adopt(&mut func, &local_keys, &remap);
             sites.push(steps);
-            funcs.push(func);
+            let i = funcs.push(func);
+            if let Some(made) = made {
+                kept.push((i, *made));
+            }
         },
     );
     steps::inline(&mut funcs, &sites);
@@ -225,7 +276,7 @@ pub fn run_with(
         ProgramRoots::Tests(tests) => ir::Roots::Tests(tests.iter().map(|t| t.func).collect()),
     };
 
-    ir::Program {
+    let lowered = ir::Program {
         funcs,
         units,
         types: types.list,
@@ -234,7 +285,8 @@ pub fn run_with(
         intrinsics: keys.calls.keys,
         runtimes: keys.runtimes.keys,
         roots,
-    }
+    };
+    (lowered, kept)
 }
 
 /// Lowers function `i`, `f`, interning its types into `types`.
@@ -340,6 +392,58 @@ fn lower_one(
     (func, steps)
 }
 
+/// What [`run_making`] makes of a function, restored from `made` into unit
+/// `unit`. Out of line, like [`pack`], so the loop that lowers every function
+/// stays as small as it was.
+#[inline(never)]
+fn restored<'p>(
+    made: &Restorable,
+    items: &[(FuncIdx, &'p crate::compiler::middle::monomorphize::Func)],
+    symbols: &std::sync::OnceLock<HashMap<&'p str, FuncIdx>>,
+    unit: u32,
+) -> Lowered1 {
+    let symbols =
+        symbols.get_or_init(|| items.iter().map(|&(i, f)| (f.symbol.as_str(), i)).collect());
+    let back = made.unpack(&|symbol| {
+        *symbols
+            .get(symbol)
+            .or_ice("a restored function's callees are in the program")
+    });
+    let mut func = back.func;
+    func.unit = unit;
+    let keys = Keys::of(back.calls, back.runtimes);
+    (func, Local::Entries(back.types), keys, back.steps, None)
+}
+
+/// [`packed::pack`] of a function as lowering made it.
+#[inline(never)]
+fn pack(
+    program: &Program,
+    func: &Func,
+    types: &TypeList,
+    keys: &Keys,
+    steps: &[ValueId],
+) -> Packed {
+    packed::pack(
+        func,
+        types,
+        keys.calls.keys.as_slice(),
+        keys.runtimes.keys.as_slice(),
+        steps,
+        &|f| program.funcs.get(f).symbol.as_str(),
+    )
+}
+
+/// A function's own type list, as lowering made it or as it was unpacked.
+enum Local {
+    List(TypeList),
+    Entries(Vec<ir::Entry>),
+}
+
+/// One function's lowering, before the fold: its code, its tables, its
+/// steps, and where it is kept, what [`packed::pack`] made of it.
+type Lowered1 = (Func, Local, Keys, Vec<ValueId>, Option<Box<Packed>>);
+
 /// Rewrites a function's local `TypeId`s to the whole-program ones. Covers every
 /// place a `TypeId` reaches the IR: a value's or a signature slot's [`Type`].
 fn remap_func_types(func: &mut Func, remap: &Remap) {
@@ -414,23 +518,28 @@ pub(crate) fn loop_entries(body: Option<&Expr>) -> usize {
 /// The units [`run_with`] puts `program`'s functions in, as its
 /// `ir::Program::units` has them.
 pub fn units(program: &Program) -> Vec<ir::Unit> {
-    Units::assign(program).into_units()
+    Units::assign(program).units
 }
 
 /// The codegen-unit partition: one unit per source module (ARCHITECTURE.md §5).
 #[derive(Default)]
-struct Units {
-    /// Each unit by name: its number, by first appearance, and its functions.
-    by_name: HashMap<String, (u32, Vec<FuncIdx>)>,
+struct Units<'p> {
+    /// Each unit, numbered by first appearance, with its functions.
+    units: Vec<ir::Unit>,
+    /// The unit each module's functions go in. Looked up by the debug name's
+    /// own text, so a function costs no new string.
+    by_module: HashMap<&'p str, usize>,
+    /// The unit with each name, which two modules can share.
+    by_name: HashMap<String, usize>,
 }
 
-impl Units {
+impl<'p> Units<'p> {
     /// Assigns a number to every unit the program names, in function order —
     /// which is source order (`monomorphize.rs:247-248`), so the partition is
     /// the same on two builds of one commit.
     ///
     /// A dropped function is in no unit, so no backend compiles it.
-    fn assign(program: &Program) -> Units {
+    fn assign(program: &'p Program) -> Units<'p> {
         let mut units = Units::default();
         for (i, f) in program.funcs.entries() {
             if !matches!(f.kind, FuncKind::Dropped) {
@@ -441,27 +550,29 @@ impl Units {
     }
 
     /// Puts function `func` in the unit its debug name names.
-    fn add(&mut self, func: FuncIdx, debug_name: &str) {
-        let next = self.by_name.len() as u32;
-        let (_, funcs) = self
-            .by_name
-            .entry(unit_name(debug_name))
-            .or_insert((next, Vec::new()));
-        funcs.push(func);
-    }
-
-    /// The units, by number.
-    fn into_units(self) -> Vec<ir::Unit> {
-        let mut units: Vec<_> = self.by_name.into_iter().collect();
-        units.sort_unstable_by_key(|(_, (i, _))| *i);
+    fn add(&mut self, func: FuncIdx, debug_name: &'p str) {
+        let (units, by_name) = (&mut self.units, &mut self.by_name);
+        let module = unit_module(debug_name);
+        let unit = *self.by_module.entry(module).or_insert_with(|| {
+            let name = module.replace(['/', '.'], "_");
+            *by_name.entry(name.clone()).or_insert_with(|| {
+                units.push(ir::Unit {
+                    name,
+                    funcs: Vec::new(),
+                });
+                units.len().wrapping_sub(1)
+            })
+        });
         units
-            .into_iter()
-            .map(|(name, (_, funcs))| ir::Unit { name, funcs })
-            .collect()
+            .get_mut(unit)
+            .or_ice("a module's unit is in the partition")
+            .funcs
+            .push(func);
     }
 }
 
-/// The unit a `module:owner.name` debug name belongs to, as a filename stem.
+/// The module a `module:owner.name` debug name belongs to, whose unit is
+/// named after it with `/` and `.` as `_`.
 ///
 /// A merged tail-call group is named `tail group core/list:a, core/list:b`, so
 /// the module is the last word before the first colon rather than everything
@@ -469,12 +580,11 @@ impl Units {
 /// `root` — which is where a generated function with no source of its own
 /// goes, and nothing else: a test body and a context constructor are both
 /// qualified with the module that declares them (`monomorphize::name_of`).
-fn unit_name(debug_name: &str) -> String {
+fn unit_module(debug_name: &str) -> &str {
     let Some((head, _)) = debug_name.split_once(':') else {
-        return "root".into();
+        return "root";
     };
-    let module = head.split_whitespace().last().unwrap_or("root");
-    module.replace(['/', '.'], "_")
+    head.split_whitespace().last().unwrap_or("root")
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +604,21 @@ struct Keys {
 }
 
 impl Keys {
+    /// A function's own keys, as [`packed::unpack`] gives them back, for
+    /// [`Keys::adopt`] alone, which reads no lookup table.
+    fn of(calls: Vec<Box<str>>, runtimes: Vec<Box<str>>) -> Keys {
+        Keys {
+            calls: Interner {
+                keys: calls.into_iter().collect(),
+                ids: HashMap::default(),
+            },
+            runtimes: Interner {
+                keys: runtimes.into_iter().collect(),
+                ids: HashMap::default(),
+            },
+        }
+    }
+
     /// Folds a function's own keys into these, and points its ids at them.
     /// A runtime body's answer names a type, so `remap` points it at the
     /// program's table, as [`remap_func_types`] does for a body's code.

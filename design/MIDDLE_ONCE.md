@@ -186,6 +186,19 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
      `full` unchanged.
    - New count: `functions restored from another program`.
    - Stop if peak RSS rises over 5% and dropping IR after the last program that can use it doesn't fix it.
+   - Built: a program keeps a function's lowered IR only when its key is the second sighting, so keys that never
+     repeat cost nothing. Kept IR is packed as varints into 1 MiB chunks, naming callees by symbol and types by
+     `Ty`. Debug builds unpack each packed function and check it packs back to the same bytes. The unit partition
+     also stopped building a string per function, which pays for the memo's bookkeeping on `full`.
+   - Measured (release, `BURI_THREADS=1`, lowest of 3), `middle` M instructions, peak memory and bodies lowered:
+
+     | | full | monorepo | private |
+     | --- | --- | --- | --- |
+     | `middle` | 8,741 → 8,591 (−1.7%) | 8,796 → 8,403 (−4.5%) | 13,081 → 10,657 (−18.5%) |
+     | Peak memory | 534 → 530 MB | 716 → 726 MB (+1.4%) | 795 → 816 MB (+2.6%) |
+     | Bodies lowered | 20,432 | 23,780 → 18,152 | 69,299 → 46,810 |
+     | Restored | 0 | 6,419 | 23,280 |
+
 2. **Keys from the instance graph.** Number descriptors and name derived functions by type. Then compute keys from
    symbols, requests and holdings, before `middle::run`, and drop the body walk. Expect −1–3.5%.
 3. **Stubs from monomorphize.** Hits skip instantiation, `middle::run` and `derive`. Expect `full` −17%, monorepo

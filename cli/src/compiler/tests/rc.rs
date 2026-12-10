@@ -718,7 +718,10 @@ export fn main(host: NodeHost): Result<(), Str> {
 fn compile_native(src: &str) -> Program {
     let mut program = compile(src);
     crate::compiler::middle::tail_calls::rewrite(&mut program);
-    crate::compiler::middle::closures::run(&mut program);
+    crate::compiler::middle::closures::run(
+        &mut program,
+        &mut crate::compiler::middle::Minting::default(),
+    );
     program
 }
 

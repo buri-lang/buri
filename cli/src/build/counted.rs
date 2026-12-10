@@ -33,6 +33,12 @@ pub enum Count {
     /// A function the native middle end skipped, because another program over
     /// the same `Tables` made the same function first.
     FunctionsReused,
+    /// A function whose code a program took from another program over the
+    /// same `Tables` that made the same function, rather than lowering it.
+    FunctionsRestored,
+    /// A function a program made that another program over the same
+    /// `Tables` made before it, kept for the programs after.
+    FunctionsKept,
     /// A function body lowered to IR, once each time a program lowers it.
     FunctionsLowered,
     /// A function in a codegen unit emitted, so one generic function's
@@ -87,6 +93,8 @@ const NAMES: [&str; COUNTS_LEN] = [
     "objects restored",
     "units restored before lowering",
     "functions reused from another program",
+    "functions restored from another program",
+    "functions kept for other programs",
     "function bodies lowered",
     "functions compiled",
     "links",
