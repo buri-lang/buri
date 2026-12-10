@@ -2543,8 +2543,12 @@ struct UnitMemo {
 
 /// What [`UnitMemo`] keeps of each unit and each function, by its key.
 ///
-/// A function is kept only once a second program makes it, so a key one
-/// program alone has costs its 16 bytes in `seen`, not its code.
+/// A function is kept once a second program makes it, so a key one program
+/// alone has costs its 16 bytes in `seen`, not its code. A function in a unit
+/// another program lowered under another key is kept the first time it's
+/// made: a unit that differs between programs, such as a library's that each
+/// reaches a different part of, is one later programs are likely to make
+/// again.
 #[derive(Default)]
 struct Made {
     units: crate::hash::Map<u128, MadeUnit>,
@@ -2553,6 +2557,8 @@ struct Made {
     store: lower::packed::Store,
     /// The key of each function a program has made.
     seen: crate::hash::Set<u128>,
+    /// The name of each unit a program has lowered.
+    lowered: crate::hash::Set<String>,
 }
 
 /// One function a program made: its `rc` answers, its lowered code, and what
@@ -2716,8 +2722,8 @@ fn lower_unbuilt<'a>(
         crate::hash::Map::default();
     let mut replay = middle::Replays::default();
     // The functions to keep for the memo: each this program makes, with a
-    // key the memo doesn't have but another program made, and what each
-    // minted.
+    // key the memo doesn't have, that another program made or that is in a
+    // unit another program lowered ([`Made`]), and what each minted.
     let mut keep: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
     // A unit is restored only where its object is stored under the key this
     // program will give it. Another program may have stored it for another
@@ -2731,8 +2737,16 @@ fn lower_unbuilt<'a>(
         };
         let mut memo = tables.later::<UnitMemo>().lock();
         let memo = &mut *memo;
+        // The members of each unit another program lowered under another
+        // key, whose functions are kept the first time they're made.
+        let mut eager: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
         for (u, (unit, print)) in units.iter().zip(&unit_prints).enumerate() {
             let Some(made) = memo.units.get(print) else {
+                if memo.lowered.contains(&unit.name) {
+                    eager.extend(unit.funcs.iter().copied());
+                } else {
+                    memo.lowered.insert(unit.name.clone());
+                }
                 continue;
             };
             let key = guess.key(u, &made.hashes);
@@ -2756,7 +2770,7 @@ fn lower_unbuilt<'a>(
                 continue;
             }
             let Some(made) = memo.funcs.get(key) else {
-                if !memo.seen.insert(*key) {
+                if !memo.seen.insert(*key) || eager.contains(&f) {
                     keep.insert(f);
                 }
                 continue;

@@ -1229,9 +1229,69 @@ fn programs_reaching_different_parts_of_a_library_take_what_two_made_before() {
     );
 }
 
+/// **A function the second program makes first is taken by the third.**
+/// `//cmd/a` calls `total` and `summed`, `//cmd/b` calls `total` and
+/// `doubled`, and `//cmd/c` calls `summed` and `doubled`. `//cmd/b` can't take
+/// the library's unit `//cmd/a` made, so it keeps what it makes of it, though
+/// it is the first to make `doubled`, and `//cmd/c` takes `doubled` rather than
+/// make it again. Each executable prints the right answer, and is byte for
+/// byte the one a build of that program alone makes.
+#[test]
+fn a_function_the_second_program_makes_first_is_taken_by_the_third() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let programs = [
+        (
+            "cmd/a",
+            "69\n",
+            tallies_plus_program("total, summed", "total(ctx, 2, 10) + summed(5, 0)"),
+        ),
+        (
+            "cmd/b",
+            "54\n",
+            tallies_plus_program("total, doubled", "total(ctx, 4, 7) + doubled(3)"),
+        ),
+        (
+            "cmd/c",
+            "14\n",
+            tallies_plus_program("summed, doubled", "summed(4, 0) + doubled(2)"),
+        ),
+    ];
+    let sources: Vec<(&str, String)> = programs.iter().map(|(p, _, s)| (*p, s.clone())).collect();
+    let scratch = library_repo(
+        "codegen-sharing-taken-from-the-second",
+        "tallies",
+        &tallies_plus(),
+        &sources,
+    );
+    let restored = "functions restored from another program";
+    let together = counted_build(&scratch, &["//..."]);
+    assert!(
+        together.get(restored).copied().unwrap_or(0) > 0,
+        "{together:?}"
+    );
+    let mut built = Vec::new();
+    for (package, want, _) in &programs {
+        assert_eq!(printed(&scratch, package), *want, "//{package}");
+        built.push((package, want, executable(&scratch, package)));
+    }
+    for (package, want, built) in built {
+        scratch.run(&["clean"]).ok();
+        let alone = counted_build(&scratch, &[&format!("//{package}")]);
+        assert_eq!(alone.get(restored), Some(&0), "//{package} alone");
+        assert_eq!(printed(&scratch, package), *want, "//{package} alone");
+        assert!(
+            executable(&scratch, package) == built,
+            "//{package} differs built alone"
+        );
+    }
+}
+
 /// **A function only two programs make is made by both.** `//cmd/b` keeps
-/// `total` when it makes it a second time, for a third program, and takes
-/// nothing, since `//cmd/a` kept nothing. Each executable prints the right
+/// what it makes of the library, for a third program, and takes nothing,
+/// since `//cmd/a` kept nothing. Each executable prints the right
 /// answer.
 #[test]
 fn a_function_two_programs_make_is_kept_by_the_second_and_taken_by_neither() {
