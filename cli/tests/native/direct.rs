@@ -805,6 +805,21 @@ fn strip_takes_a_written_program() {
     );
 }
 
+/// The link processes `BURI_PROFILE` counted in a build's `report`.
+#[cfg(target_os = "linux")]
+fn link_processes(report: &str) -> u64 {
+    report
+        .lines()
+        .find_map(|l| {
+            l.trim_start()
+                .strip_prefix("link processes")?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .unwrap_or(0)
+}
+
 /// **A written build starts no linker**, and a build asking for the linker
 /// does: what makes the direct link cheaper is the process it doesn't run.
 #[cfg(target_os = "linux")]
@@ -815,18 +830,79 @@ fn a_written_build_starts_no_linker() {
     }
     let processes = |direct: bool| {
         let dir = repo(if direct { "no-linker" } else { "a-linker" });
-        let report = build_with(&dir, "//cmd/app", direct, &[], &[("BURI_PROFILE", "1")]);
-        report
-            .lines()
-            .find_map(|l| {
-                l.trim_start()
-                    .strip_prefix("link processes")?
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-            })
-            .unwrap_or(0)
+        link_processes(&build_with(
+            &dir,
+            "//cmd/app",
+            direct,
+            &[],
+            &[("BURI_PROFILE", "1")],
+        ))
     };
     assert_eq!(processes(true), 0);
     assert!(processes(false) > 0);
+}
+
+/// **A program a musl driver on `PATH` would link is written too**, and says
+/// what the linker's link of it says: with a `cc` that can't be pointed at
+/// musl, as a gcc can't, the default build needs no driver at all, so neither
+/// the machine's `musl-gcc` nor a `cc` that is musl's own, as Alpine's is,
+/// links it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_a_musl_driver_would_link_is_written() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !crate::stencil::supported() {
+        return;
+    }
+    let script = |path: &Path, machine: &str| {
+        std::fs::write(
+            path,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  -dumpmachine) echo {machine} ;;\n  \
+                 *--version*) echo \"fake driver 1.0\" ;;\n  \
+                 *) echo \"fake driver: this driver links nothing\" >&2; exit 1 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    for (name, machine) in [
+        ("musl-gcc", "x86_64-linux-gnu"),
+        ("alpine", "x86_64-alpine-linux-musl"),
+    ] {
+        let dir = repo(name);
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let cc = tools.join("cc");
+        script(&cc, machine);
+        script(&tools.join("musl-gcc"), "x86_64-linux-musl");
+        let path = format!(
+            "{}:{}",
+            tools.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let cc = cc.display().to_string();
+        let envs = [
+            ("CC", cc.as_str()),
+            ("PATH", path.as_str()),
+            ("BURI_PROFILE", "1"),
+        ];
+        let arguments: [&[&str]; 2] = [&[], &["a", "b"]];
+        build(&dir, "//cmd/app", false, &[]);
+        let linked: Vec<_> = arguments
+            .iter()
+            .map(|args| run(&executable(&dir), args))
+            .collect();
+        let report = build_with(&dir, "//cmd/app", true, &[], &envs);
+        assert_eq!(link_processes(&report), 0, "{name}: {report}");
+        for (args, linked) in arguments.iter().zip(&linked) {
+            let written = run(&executable(&dir), args);
+            assert_eq!(
+                (written.status, &written.stdout, &written.stderr),
+                (linked.status, &linked.stdout, &linked.stderr),
+                "{name}, arguments {args:?}"
+            );
+        }
+        assert_eq!(linked[1].stdout, "direct 59 6765\n2 24\n87360\n2 a+b\n");
+    }
 }

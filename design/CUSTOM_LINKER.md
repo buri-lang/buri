@@ -399,9 +399,29 @@ five each after a warm-up, load 1.2 to 1.4. mold's link CPU is the link phase's 
 - **It's the default.** It is better on CPU and no worse on memory, size or disk. The full suite passes in the VM
   with every conformance file's heap empty. `cli/tests/native/direct.rs` checks output, `--check-reproducible`, abort
   places, `nm` names, `strip`, the relocation count against mold's link, and that a build starts no linker.
-- **Fall-backs to the linker.** glibc (`BURI_MUSL=off`) and a system musl, since only the baked and cross runtimes
-  are walked. A relocation type it doesn't handle, a PC-relative reference to an undefined weak symbol, or
-  `__start_` of a read-only section. `--verbose` says why.
+- **A gcc `cc` doesn't matter.** gcc can't be pointed at the baked musl, so a linker's link goes through a musl
+  driver on `PATH`: Debian's `musl-gcc`, or Alpine's own `cc`. That is the default on most distributions, and it
+  used to fall back. A written link needs no driver, so it takes the baked musl there too. On `full` in an Ubuntu
+  24.04 VM with gcc, `musl-gcc` and lld, ten cold builds each, load 3 to 4:
+
+  | | before (lld through `musl-gcc`) | written |
+  |---|---|---|
+  | link CPU, own + linker child | 0.86 to 1.59 s | 0.24 to 0.45 s |
+  | whole build CPU, median / best | 7.33 / 5.56 s | 6.21 / 4.91 s |
+  | peak RSS, median | 1629 MB | 1610 MB |
+  | link processes | 12 | 0 |
+- **Fall-backs to the linker.** `--verbose` says why.
+  - `BURI_MUSL=system`, which asks for the machine's musl.
+  - `BURI_MUSL=off` (glibc). Only a toolchain built without the musl Rust target reaches it. Release, Nix and
+    Homebrew builds refuse it.
+  - A system musl on a toolchain that baked none, such as one built from source on Alpine.
+  - A relocation type it doesn't handle, a PC-relative reference to an undefined weak symbol, or `__start_` of a
+    read-only section.
+- **glibc isn't written, on purpose.** It's a dynamic link: `PT_INTERP`, `PT_DYNAMIC`, `DT_NEEDED` for `libc.so.6`
+  and `libm.so.6`, `.dynsym` with a hash table, PLT stubs and GOT slots, copy relocations for data such as
+  `environ`, and `.gnu.version_r` entries matching the versions in each library's `.gnu.version_d`. It also reads
+  shared objects and `libc.so`'s linker script, and finds `Scrt1.o`, `crtbeginS.o`, `libc_nonshared.a` and libgcc
+  through the driver. That's a second linker about the size of `direct_elf.rs`, for builds almost nobody makes.
 - **No unwind tables, as on macOS.** `gdb` backtraces match mold's link, at a crash, a breakpoint or on every thread.
   `eu-stack`, which `systemd-coredump` uses, walks the runtime by frame pointers instead, so a core's stacks can repeat
   a frame or stop before musl's thread entry. With mold's tables they repeat a program frame instead. Neither loses a

@@ -2216,6 +2216,18 @@ impl CDriver {
         }
     }
 
+    /// Whether a written link takes the baked musl: also when a gcc `cc` sent the
+    /// linker to a musl driver on `PATH`, unless `BURI_MUSL=system` was set.
+    fn writes_baked(&self) -> bool {
+        match self.libc {
+            LibcMode::MuslBaked => true,
+            LibcMode::MuslSystem if musl::BAKED => {
+                std::env::var_os("BURI_MUSL").is_none_or(|forced| forced != "system")
+            }
+            _ => false,
+        }
+    }
+
     /// Enters the `link` key, with [`CDriver::version`].
     pub fn name(&self) -> &'static str {
         self.flavour.name()
@@ -2244,6 +2256,10 @@ impl CDriver {
     /// empty case.
     pub fn link_identity(&self) -> String {
         let mut text = String::from(self.libc.key());
+        // Under one musl driver, a written link and `BURI_MUSL=system`'s are two files.
+        if self.writes_baked() {
+            text.push_str("\u{0}baked");
+        }
         text.push('\u{0}');
         // The sysroot this link stages: the baked one on a host link, and the
         // cross cache's on a cross link. Both are digests of the exact bytes the
@@ -2307,7 +2323,7 @@ impl CDriver {
             let artifact = self.dir.join("artifact");
             let written = match (self.libc, &self.cross) {
                 (LibcMode::NotLinux, _) => crate::build::direct::link(&objects, &artifact),
-                (LibcMode::MuslBaked, _) => {
+                _ if self.writes_baked() => {
                     direct_elf::link(opts.target, Source::Baked, &objects, &artifact)
                 }
                 (LibcMode::MuslCross, Some(cross)) => {

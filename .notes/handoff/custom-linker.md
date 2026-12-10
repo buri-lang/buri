@@ -19,7 +19,8 @@ with a linker instead. Surgical is removed.
 - Linux: `cli/src/build/direct_elf.rs`, the default for baked and cross musl. In a Lima VM on `full`: link 0.21 s
   against mold's 0.74 s, build CPU 0.6 s lower, RSS, programs and `.buri` all smaller.
 - Linux left:
-  - glibc (`BURI_MUSL=off`) and a system musl still link with mold.
+  - A gcc `cc` with a musl driver on `PATH` is written with the baked musl. `BURI_MUSL=system`, `BURI_MUSL=off`
+    (glibc) and an unbaked system musl still link with a linker; glibc's cost is in the design note.
   - x86_64 is checked by CI and the Mac's cross build only, not run locally.
   - In the VM's `nix develop .#coverage` shell, `build_driver::the_link_runs_through_the_c_driver_cc_names` fails:
     `cc` there is gcc with no musl `--target`. It passes in the default shell and on CI.
