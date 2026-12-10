@@ -842,6 +842,22 @@ fn a_written_build_starts_no_linker() {
     assert!(processes(false) > 0);
 }
 
+/// A C driver that says it is for `machine` and links nothing.
+#[cfg(target_os = "linux")]
+fn fake_driver(path: &Path, machine: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(
+        path,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  -dumpmachine) echo {machine} ;;\n  \
+             *--version*) echo \"fake driver 1.0\" ;;\n  \
+             *) echo \"fake driver: this driver links nothing\" >&2; exit 1 ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// **A program a musl driver on `PATH` would link is written too**, and says
 /// what the linker's link of it says: with a `cc` that can't be pointed at
 /// musl, as a gcc can't, the default build needs no driver at all, so neither
@@ -850,22 +866,10 @@ fn a_written_build_starts_no_linker() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_program_a_musl_driver_would_link_is_written() {
-    use std::os::unix::fs::PermissionsExt as _;
     if !crate::stencil::supported() {
         return;
     }
-    let script = |path: &Path, machine: &str| {
-        std::fs::write(
-            path,
-            format!(
-                "#!/bin/sh\ncase \"$*\" in\n  -dumpmachine) echo {machine} ;;\n  \
-                 *--version*) echo \"fake driver 1.0\" ;;\n  \
-                 *) echo \"fake driver: this driver links nothing\" >&2; exit 1 ;;\nesac\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
+    let script = fake_driver;
     for (name, machine) in [
         ("musl-gcc", "x86_64-linux-gnu"),
         ("alpine", "x86_64-alpine-linux-musl"),
@@ -904,5 +908,131 @@ fn a_program_a_musl_driver_would_link_is_written() {
             );
         }
         assert_eq!(linked[1].stdout, "direct 59 6765\n2 24\n87360\n2 a+b\n");
+    }
+}
+
+/// The environment of a stock glibc distribution with no musl tools: a gcc
+/// `cc`, which can't be pointed at musl, and no `musl-gcc` or `musl-clang` on
+/// `PATH`. `dir` gets the `cc`.
+#[cfg(target_os = "linux")]
+fn gcc_alone(dir: &Path) -> Vec<(&'static str, String)> {
+    let tools = dir.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let cc = tools.join("cc");
+    fake_driver(&cc, "x86_64-linux-gnu");
+    let musl = |d: &Path| {
+        ["musl-gcc", "musl-clang"]
+            .iter()
+            .any(|n| d.join(n).exists())
+    };
+    let path = std::env::var("PATH").unwrap_or_default();
+    let rest = std::env::split_paths(&path).filter(|d| !musl(d));
+    let path = std::env::join_paths(std::iter::once(tools).chain(rest)).unwrap();
+    vec![
+        ("CC", cc.display().to_string()),
+        ("PATH", path.to_string_lossy().into_owned()),
+    ]
+}
+
+/// `buri <args>` in `dir` with `envs` and no `BURI_LINKER`.
+#[cfg(target_os = "linux")]
+fn buri(dir: &Path, args: &[&str], envs: &[(&str, String)]) -> crate::shared::Ran {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(dir)
+        .args(args)
+        .env_remove(LLD.0)
+        .envs(envs.iter().map(|(k, v)| (k, v)));
+    crate::shared::ran_command(&mut cmd)
+}
+
+/// **A gcc with no musl driver builds, runs and tests what `buri` writes**:
+/// a written link takes the musl this toolchain carries and starts no
+/// driver, so it needs none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gcc_with_no_musl_driver_builds_runs_and_tests_a_written_program() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("gcc-alone");
+    std::fs::create_dir_all(dir.join("lib/a/test")).unwrap();
+    std::fs::write(
+        dir.join("lib/a/BUILD.buri"),
+        "library {\n  test { sources: [\"test/a.buri\"] }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/a/lib.buri"), "export fn one(): Int { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("lib/a/test/a.buri"),
+        "from \"//lib/a\" import { one };\n\
+         from \"core/testing/assert\" import * as assert;\n\n\
+         test \"sums\" { assert.equal(one() + one(), 2); }\n",
+    )
+    .unwrap();
+    let envs = gcc_alone(&dir);
+    let mut profiled = envs.clone();
+    profiled.push(("BURI_PROFILE", "1".to_string()));
+
+    let built = buri(&dir, &["build", "//cmd/app"], &profiled);
+    assert_eq!(built.status, 0, "{}{}", built.stdout, built.stderr);
+    let report = built.stdout + &built.stderr;
+    assert_eq!(link_processes(&report), 0, "{report}");
+    let ran = run(&executable(&dir), &["a", "b"]);
+    assert_eq!(
+        (ran.status, ran.stdout.as_str()),
+        (0, "direct 59 6765\n2 24\n87360\n2 a+b\n")
+    );
+
+    let ran = buri(&dir, &["run", "//cmd/app", "--", "a"], &envs);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stdout.contains("direct 59 6765\n2 24\n87360\n1 a\n"),
+        "{}",
+        ran.stdout
+    );
+
+    let tested = buri(&dir, &["test", "--color=never", "//lib/a"], &envs);
+    assert_eq!(tested.status, 0, "{}{}", tested.stdout, tested.stderr);
+    assert!(tested.stdout.contains("1 passed"), "{}", tested.stdout);
+}
+
+/// **A build a C driver would have to link is still refused** with a gcc and
+/// no musl driver, and says how to get one: asking for a linker, asking for
+/// the machine's musl, a release build, and a program `buri` couldn't write.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gcc_with_no_musl_driver_refuses_a_link_it_would_have_to_drive() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = repo("gcc-alone-refused");
+    let envs = gcc_alone(&dir);
+    let mut cases: Vec<(&str, Vec<&str>, Option<(&str, &str)>)> = vec![
+        ("a linker", vec![], Some(("BURI_LINKER", "lld"))),
+        ("the machine's musl", vec![], Some(("BURI_MUSL", "system"))),
+        ("a fall-back", vec![], Some(("BURI_TEST_FALL_BACK", "1"))),
+    ];
+    if cfg!(feature = "backend-llvm") {
+        cases.push(("release", vec!["--release"], None));
+    }
+    for (name, flags, extra) in cases {
+        let mut envs = envs.clone();
+        envs.extend(extra.map(|(k, v)| (k, v.to_string())));
+        let args: Vec<&str> = ["build", "--color=never"]
+            .into_iter()
+            .chain(flags)
+            .chain(["//cmd/app"])
+            .collect();
+        let ran = buri(&dir, &args, &envs);
+        let said = ran.stdout + &ran.stderr;
+        assert_ne!(ran.status, 0, "{name}: {said}");
+        assert!(
+            said.contains("this toolchain cannot produce a hermetic Linux executable"),
+            "{name}: {said}"
+        );
+        assert!(
+            said.contains("install `musl-tools` (Debian/Ubuntu) for a system musl driver"),
+            "{name}: {said}"
+        );
     }
 }

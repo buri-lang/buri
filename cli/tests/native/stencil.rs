@@ -3195,7 +3195,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     let dir = workspace("product-link");
     // A refusal fails the test with `link::select`'s own words, which tell no
     // `cc` at all apart from a Linux toolchain that cannot link hermetically.
-    let linker = match link::select(target) {
+    let linker = match link::select(target, Profile::Debug) {
         Ok(linker) => linker,
         Err(refusal) => {
             crate::ci::missing("stencil", &refusal.text());
@@ -3395,7 +3395,7 @@ fn hello_world_still_links_the_runtime_archive() {
         platform,
         arch: link::host_arch(),
     };
-    if let Err(refusal) = link::select(target) {
+    if let Err(refusal) = link::select(target, Profile::Debug) {
         crate::ci::missing("stencil", &refusal.text());
         return;
     }
@@ -3442,7 +3442,9 @@ export fn main(host: NativeHost): Result<(), Str> {
         );
 
         let dir = workspace(&format!("archive-size-{name}"));
-        let linker = link::select(target).unwrap().in_dir(dir.join("link"));
+        let linker = link::select(target, Profile::Debug)
+            .unwrap()
+            .in_dir(dir.join("link"));
         let rows: Vec<Row> = units
             .iter()
             .map(|u| Row {

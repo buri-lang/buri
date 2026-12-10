@@ -1090,7 +1090,7 @@ fn check_native(
                     return Err(1);
                 }
             };
-        let linker = match link::select(actions::target_of(output)) {
+        let linker = match link::select(actions::target_of(output), actions::profile_of(flags)) {
             Ok(l) => {
                 chosen = l.chosen_outside();
                 l.in_dir(round_dir.join("link"))

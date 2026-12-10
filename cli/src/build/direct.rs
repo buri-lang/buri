@@ -49,6 +49,11 @@ use crate::build::splice::{
 };
 use crate::compiler::backend::{Profile, Target};
 
+/// Set, a link to be written falls back to the linker, as one `buri` can't
+/// write does.
+#[cfg(feature = "test-hooks")]
+pub const FALL_BACK: &str = "BURI_TEST_FALL_BACK";
+
 /// Whether a link for `target` under `profile` is written directly: a debug
 /// program on macOS arm64, or on Linux (`build/direct_elf.rs`), unless
 /// `BURI_LINKER` names the linker to use. A `valgrind` toolchain keeps debug

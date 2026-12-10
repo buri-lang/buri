@@ -183,7 +183,7 @@ use crate::build::resident;
 use crate::build::runtime_cross::{self, Cross};
 use crate::build::spawn;
 use crate::compiler::backend::runtime_native;
-use crate::compiler::backend::{Emitted, LinkOptions, Target};
+use crate::compiler::backend::{Emitted, LinkOptions, Profile, Target};
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -327,6 +327,15 @@ impl Refusal {
         self
     }
 
+    /// The refusal as a diagnostic at `span`.
+    pub fn diagnostic(self, span: Span) -> Diagnostic {
+        let mut d = Diagnostic::error(span, self.message);
+        for note in self.notes {
+            d.note(note);
+        }
+        d.with_fix(self.fix)
+    }
+
     /// The whole refusal as one block of text, for a caller with no
     /// `Diagnostic` to hand — `commands/build.rs`'s `--check-reproducible`
     /// path prints to stderr directly.
@@ -431,6 +440,9 @@ pub struct CDriver {
     /// rather than three calls to [`libc_for`], so that a key can never be
     /// built from a different answer than the command line was.
     libc: LibcMode,
+    /// Why no C driver here can link this, when only `buri` can: a written
+    /// link that falls back is refused with it.
+    refused: Option<Refusal>,
     /// The cross runtime this link is against, on a cross target only
     /// ([`LibcMode::MuslCross`]). `None` for a host link, which is every link on
     /// this machine's own platform: the runtime and sysroot are then the baked
@@ -774,8 +786,8 @@ pub fn settle() {
 /// whole pass rather than beside one suite's.
 ///
 /// The caller has already asked [`can_link`], as [`select`] requires.
-pub fn warm(target: Target) {
-    let _ = select(target);
+pub fn warm(target: Target, profile: Profile) {
+    let _ = select(target, profile);
 }
 
 /// The driver and the linker for one target, probing `PATH`.
@@ -791,8 +803,10 @@ pub fn warm(target: Target) {
 /// `Err` names the thing that is missing, in the form a diagnostic wants. There
 /// are two ways to get one: a `cc` that is not installed — which no fallback
 /// story covers, because there is no link at all without a C driver — and a
-/// Linux host that cannot produce a hermetic executable ([`libc_for`]).
-pub fn select(target: Target) -> Result<CDriver, Refusal> {
+/// Linux host that cannot produce a hermetic executable ([`libc_for`]). A link
+/// `buri` writes under `profile` (`build::direct::wanted`) needs no driver, so
+/// the second waits for the link to fall back to one.
+pub fn select(target: Target, profile: Profile) -> Result<CDriver, Refusal> {
     let driver = c_driver()?;
     // A cross target — a Linux output on a machine that is not that Linux — is
     // linked against the runtime and sysroot `runtime_cross` cross-built and
@@ -806,7 +820,8 @@ pub fn select(target: Target) -> Result<CDriver, Refusal> {
     // The libc question can replace the driver (the `musl-clang` tier), so it
     // is answered before the identity probe: the term in the `link` key has to
     // be the version of the program that will actually run.
-    let (driver, libc) = libc_for(target, driver)?;
+    let written = crate::build::direct::wanted(target, profile);
+    let (driver, libc, refused) = libc_for(target, driver, written)?;
     let (flavour, linker) = choose(target.platform);
     // The driver finds the lld chosen here through `-B`, as a cross link
     // finds rustc's. Without it clang runs the `ld.lld` installed beside
@@ -825,6 +840,7 @@ pub fn select(target: Target) -> Result<CDriver, Refusal> {
         flavour,
         target,
         libc,
+        refused,
         cross: None,
         lld_dir,
         version,
@@ -923,6 +939,7 @@ fn select_cross(target: Target, driver: PathBuf) -> Result<CDriver, Refusal> {
         flavour,
         target,
         libc: LibcMode::MuslCross,
+        refused: None,
         cross: Some(cross),
         lld_dir,
         version,
@@ -1131,13 +1148,21 @@ impl LibcMode {
 /// than taken on trust. The second way is [`forced_libc`]: a value that is not
 /// one of the three is refused too, for the same reason and against the same
 /// mistake made one letter earlier.
-fn libc_for(target: Target, driver: PathBuf) -> Result<(PathBuf, LibcMode), Refusal> {
+///
+/// A `written` link takes the baked musl and runs no driver, so where no driver
+/// can link musl the refusal comes back beside the baked mode rather than in
+/// place of it, for a link that falls back to the driver.
+fn libc_for(
+    target: Target,
+    driver: PathBuf,
+    written: bool,
+) -> Result<(PathBuf, LibcMode, Option<Refusal>), Refusal> {
     if target.platform != Platform::Linux {
         // Before the variable is read, and deliberately: `BURI_MUSL` is a
         // question about a Linux link, and a macOS build that refused because
         // of a stale export in someone's shell profile would be refusing a
         // build the variable has nothing to say about.
-        return Ok((driver, LibcMode::NotLinux));
+        return Ok((driver, LibcMode::NotLinux, None));
     }
     let forced = forced_libc(&std::env::var("BURI_MUSL").unwrap_or_default())?;
     if forced == Forced::Off {
@@ -1153,10 +1178,16 @@ fn libc_for(target: Target, driver: PathBuf) -> Result<(PathBuf, LibcMode), Refu
                 "a musl runtime linked against glibc builds a program that crashes, because \
                  the two libcs lay out their structs differently",
             )),
-            Libc::Glibc | Libc::Absent => Ok((driver, LibcMode::Glibc)),
+            Libc::Glibc | Libc::Absent => Ok((driver, LibcMode::Glibc, None)),
         };
     }
-    musl_tier(target, driver, forced).map_err(|refused| forced.explain(refused))
+    match musl_tier(target, driver.clone(), forced) {
+        Ok((driver, libc)) => Ok((driver, libc, None)),
+        Err(refused) if written && forced != Forced::System && musl::BAKED => {
+            Ok((driver, LibcMode::MuslBaked, Some(forced.explain(refused))))
+        }
+        Err(refused) => Err(forced.explain(refused)),
+    }
 }
 
 /// [`libc_for`]'s two musl tiers, the ones `forced` leaves.
@@ -2331,13 +2362,23 @@ impl CDriver {
                 }
                 _ => Err("only a musl link this toolchain carries is written directly".into()),
             };
+            #[cfg(feature = "test-hooks")]
+            let written = match std::env::var_os(crate::build::direct::FALL_BACK) {
+                Some(_) => Err(format!("{} is set", crate::build::direct::FALL_BACK)),
+                None => written,
+            };
             match written {
                 Ok(()) => {
                     crate::build::create_parent(out);
                     return self.claim(out);
                 }
                 Err(why) => {
-                    crate::build::fell_back::note(crate::build::fell_back::Way::Linked, &why)
+                    crate::build::fell_back::note(crate::build::fell_back::Way::Linked, &why);
+                    if let Some(refused) = &self.refused {
+                        let note = format!("buri can't write this program itself: {why}");
+                        diagnostics.push(refused.clone().with_note(note).diagnostic(Span::NONE));
+                        return Err(diagnostics);
+                    }
                 }
             }
         }
@@ -3628,10 +3669,13 @@ mod tests {
     /// constant.
     #[test]
     fn a_unit_name_that_is_a_path_stays_in_the_link_directory() {
-        let cc = select(Target {
-            platform: host_platform().unwrap_or(Platform::Linux),
-            arch: None,
-        })
+        let cc = select(
+            Target {
+                platform: host_platform().unwrap_or(Platform::Linux),
+                arch: None,
+            },
+            Profile::Release,
+        )
         .map(|cc| cc.in_dir(PathBuf::from("/tmp/buri-link-test")))
         .unwrap_or_else(|refusal| panic!("{}", refusal.text()));
         let dir = Path::new("/tmp/buri-link-test");
@@ -3656,7 +3700,9 @@ mod tests {
             platform: host,
             arch: None,
         };
-        let pick = || select(target).unwrap_or_else(|refusal| panic!("{}", refusal.text()));
+        let pick = || {
+            select(target, Profile::Debug).unwrap_or_else(|refusal| panic!("{}", refusal.text()))
+        };
         let (first, second) = (pick(), pick());
         assert!(std::sync::Arc::ptr_eq(&first.version, &second.version));
         let term = first.version();
@@ -3692,10 +3738,13 @@ mod tests {
     #[test]
     fn the_libc_flags_are_the_libc_the_link_chose() {
         let host = host_platform().expect("a linkable host platform");
-        let cc = select(Target {
-            platform: host,
-            arch: host_arch(),
-        })
+        let cc = select(
+            Target {
+                platform: host,
+                arch: host_arch(),
+            },
+            Profile::Release,
+        )
         .unwrap_or_else(|refusal| panic!("{}", refusal.text()));
         let flags = cc.platform_flags();
         let has = |flag: &str| flags.iter().any(|f| f == flag);
@@ -3897,7 +3946,9 @@ mod tests {
             platform: host,
             arch: host_arch(),
         };
-        let Ok(cc) = select(target) else { return };
+        let Ok(cc) = select(target, Profile::Release) else {
+            return;
+        };
         let root = scratch("replay");
         let (direct, driven) = (root.join("direct"), root.join("driven"));
         for dir in [&direct, &driven] {

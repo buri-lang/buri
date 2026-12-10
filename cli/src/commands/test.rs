@@ -2540,7 +2540,10 @@ fn warm_linker(args: &arguments::Args) {
         return;
     }
     let output = crate::build::buildfile::Output::for_platform(platform, Span::NONE);
-    crate::build::link::warm(actions::target_of(&output));
+    crate::build::link::warm(
+        actions::target_of(&output),
+        actions::profile_of(&args.flags),
+    );
 }
 
 /// The C compiler the link is driven through, which is `cc` unless `CC` names

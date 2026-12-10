@@ -410,6 +410,11 @@ five each after a warm-up, load 1.2 to 1.4. mold's link CPU is the link phase's 
   | whole build CPU, median / best | 7.33 / 5.56 s | 6.21 / 4.91 s |
   | peak RSS, median | 1629 MB | 1610 MB |
   | link processes | 12 | 0 |
+- **No musl driver doesn't matter either.** A gcc `cc` with no `musl-gcc` or `musl-clang`, as on a stock Ubuntu,
+  builds, runs and tests dev builds: the written link needs no driver. `link::select` takes the profile and asks
+  `direct::wanted`, so only a link a driver must run is refused, with the fix to install `musl-tools`: any
+  `BURI_LINKER`, `BURI_MUSL=system`, release builds, and a written link that falls back. That last one is refused
+  when it falls back, not before the build.
 - **Fall-backs to the linker.** `--verbose` says why.
   - `BURI_MUSL=system`, which asks for the machine's musl.
   - `BURI_MUSL=off` (glibc). Only a toolchain built without the musl Rust target reaches it. Release, Nix and

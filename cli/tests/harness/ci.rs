@@ -71,7 +71,9 @@ pub fn native_host_gap() -> Option<String> {
     if let Some(gap) = actions::native_gap(target, Profile::Debug) {
         return Some(gap.reason);
     }
-    link::select(target).err().map(|refusal| refusal.message)
+    link::select(target, Profile::Debug)
+        .err()
+        .map(|refusal| refusal.message)
 }
 
 /// A native program under test did not build or did not run.

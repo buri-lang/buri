@@ -375,7 +375,7 @@ fn test_host() -> &'static buri::build::test_host::Host {
             platform: link::host_platform().expect("a macOS host"),
             arch: link::host_arch(),
         };
-        let linker = link::select(target)
+        let linker = link::select(target, buri::compiler::backend::Profile::Debug)
             .unwrap_or_else(|r| panic!("no linker for the test host: {}", r.message));
         buri::build::test_host::in_home(crate::sweep::kept::shared_cross_home(), &linker)
             .unwrap_or_else(|why| panic!("the test host can't be had: {why}"))

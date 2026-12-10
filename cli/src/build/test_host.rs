@@ -52,7 +52,7 @@ pub fn wanted(target: Target, profile: Profile) -> bool {
 
 /// The host for `target`, linked and probed if this toolchain has none yet.
 pub fn for_target(target: Target) -> Result<Arc<Host>, String> {
-    let linker = crate::build::link::select(target).map_err(|r| r.message)?;
+    let linker = crate::build::link::select(target, Profile::Debug).map_err(|r| r.message)?;
     get(&linker)
 }
 

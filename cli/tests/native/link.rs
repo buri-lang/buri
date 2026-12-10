@@ -195,7 +195,9 @@ fn two_objects_link_into_a_program_that_runs() {
         emit(&dir, "lib_answer", &library(42)),
         emit(&dir, "main", MAIN),
     ];
-    let linker = link::select(target).unwrap().in_dir(dir.join("link"));
+    let linker = link::select(target, Profile::Release)
+        .unwrap()
+        .in_dir(dir.join("link"));
 
     let out = dir.join("app");
     ok(link::run(
@@ -242,7 +244,9 @@ fn the_manifest_records_where_every_object_came_from() {
         emit(&dir, "lib_answer", &library(1)),
         emit(&dir, "main", MAIN),
     ];
-    let linker = link::select(target).unwrap().in_dir(dir.join("link"));
+    let linker = link::select(target, Profile::Release)
+        .unwrap()
+        .in_dir(dir.join("link"));
     let rows = rows(&units, &[true, false]);
     ok(link::run(
         &units,
@@ -271,7 +275,7 @@ fn the_harness_links_and_compiles_for_the_products_target() {
         crate::ci::missing("link", "no C toolchain on this host: nothing to link with");
         return;
     };
-    let cc = link::select(target).unwrap();
+    let cc = link::select(target, Profile::Release).unwrap();
     let dir = workspace("product-link");
     assert_eq!(crate::product_link::args(&dir), cc.platform_flags());
     let compile = crate::product_link::compile_args();
@@ -328,7 +332,9 @@ fn two_links_of_one_set_of_objects_agree_byte_for_byte() {
     for round in ["a", "b"] {
         let round_dir = dir.join(round);
         std::fs::create_dir_all(&round_dir).unwrap();
-        let linker = link::select(target).unwrap().in_dir(round_dir.join("link"));
+        let linker = link::select(target, Profile::Release)
+            .unwrap()
+            .in_dir(round_dir.join("link"));
         let out = round_dir.join("app");
         ok(link::run(
             &units,
@@ -410,7 +416,7 @@ fn concurrent_links_of_one_key_each_have_a_directory_of_their_own() {
         emit(&dir, "main", MAIN),
     ];
     let cache = Cache::open(&dir);
-    let linker = link::select(target)
+    let linker = link::select(target, Profile::Release)
         .unwrap()
         .in_dir(dir.join("link"))
         .from_cache(cache);
@@ -516,7 +522,7 @@ fn a_run_never_empties_the_cache_under_its_own_links() {
     for unit in &units {
         cache.put(unit.key.as_ref().unwrap(), &unit.bytes);
     }
-    let linker = link::select(target)
+    let linker = link::select(target, Profile::Release)
         .unwrap()
         .in_dir(link::dir(&dir, "app"))
         .from_cache(cache.clone());
@@ -599,7 +605,7 @@ fn a_link_reads_the_caches_objects_where_they_are() {
         emit(&dir, "main", MAIN),
     ];
     let copied = dir.join("app-copied");
-    let linker = link::select(target)
+    let linker = link::select(target, Profile::Release)
         .unwrap()
         .in_dir(link::dir(&dir, "copied"));
     drop(ok(link::run(
@@ -615,7 +621,7 @@ fn a_link_reads_the_caches_objects_where_they_are() {
         cache.put(unit.key.as_ref().unwrap(), &unit.bytes);
     }
     let read = dir.join("app-read");
-    let linker = link::select(target)
+    let linker = link::select(target, Profile::Release)
         .unwrap()
         .in_dir(link::dir(&dir, "read"))
         .from_cache(cache);
@@ -659,7 +665,9 @@ fn a_staged_object_holds_its_units_bytes() {
         emit(&dir, "lib_answer", &library(3)),
         emit(&dir, "main", MAIN),
     ];
-    let linker = link::select(target).unwrap().in_dir(dir.join("link"));
+    let linker = link::select(target, Profile::Release)
+        .unwrap()
+        .in_dir(dir.join("link"));
     let out = dir.join("app");
     ok(link::run(
         &units,
@@ -758,7 +766,9 @@ fn an_object_that_names_no_runtime_symbol_pays_nothing_for_the_archive() {
             "the `{round}` objects do not name the runtime symbols their source does"
         );
 
-        let linker = link::select(target).unwrap().in_dir(round_dir.join("link"));
+        let linker = link::select(target, Profile::Release)
+            .unwrap()
+            .in_dir(round_dir.join("link"));
         let out = round_dir.join("app");
         ok(link::run(
             &units,
@@ -968,7 +978,7 @@ fn the_link_key_is_the_ordered_units_and_the_linker() {
         crate::ci::missing("link", "no C toolchain on this host: nothing to link with");
         return;
     };
-    let linker = link::select(target).unwrap();
+    let linker = link::select(target, Profile::Release).unwrap();
     let key = |units: &[&str]| {
         let keys: Vec<ActionKey> = units.iter().map(|u| ActionKey::of(u.as_bytes())).collect();
         actions::link_key_of(BuildMode::Debug, target, &linker.identity(), &keys)

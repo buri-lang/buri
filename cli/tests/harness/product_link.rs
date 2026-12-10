@@ -13,7 +13,7 @@
 
 use buri::build::link::{self, CDriver, LibcMode};
 use buri::build::spawn;
-use buri::compiler::backend::Target;
+use buri::compiler::backend::{Profile, Target};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -25,7 +25,9 @@ fn host_driver() -> Option<(Target, CDriver)> {
         platform: link::host_platform()?,
         arch: link::host_arch(),
     };
-    link::select(target).ok().map(|cc| (target, cc))
+    link::select(target, Profile::Release)
+        .ok()
+        .map(|cc| (target, cc))
 }
 
 /// Stages whatever the link needs into `dir` (today the musl sysroot) and
@@ -94,10 +96,13 @@ pub fn compile_args() -> Vec<String> {
 pub fn run(dir: &Path, objects: &[PathBuf], out: &Path) -> std::io::Result<Output> {
     let platform = link::host_platform()
         .ok_or_else(|| std::io::Error::other("this machine has no native platform to link for"))?;
-    let cc = link::select(Target {
-        platform,
-        arch: link::host_arch(),
-    })
+    let cc = link::select(
+        Target {
+            platform,
+            arch: link::host_arch(),
+        },
+        Profile::Release,
+    )
     .map_err(|refusal| std::io::Error::other(refusal.message))?
     .in_dir(dir.to_path_buf());
     let names: Vec<String> = objects

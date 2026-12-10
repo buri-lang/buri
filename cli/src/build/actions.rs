@@ -1834,7 +1834,7 @@ pub fn test_build_key(
         k.input("filter", filter.as_bytes());
     }
     if target_of(output).platform.is_native() {
-        if let Ok(linker) = link::select(target_of(output)) {
+        if let Ok(linker) = link::select(target_of(output), profile_of(flags)) {
             let identity = linker.identity();
             k.linker(&identity.name, &identity.version);
             k.input("libc", identity.link.as_bytes());
@@ -3565,19 +3565,19 @@ pub struct Objects {
 /// One function because the refusal is one refusal: `cc` is how a native link
 /// is driven, so a host without one cannot link, and saying so twice in two
 /// wordings would be two answers to one question.
-fn linker_for(output: &Output, diagnostics: &mut Diagnostics) -> Option<link::CDriver> {
-    match link::select(target_of(output)) {
+fn linker_for(
+    output: &Output,
+    flags: &Flags,
+    diagnostics: &mut Diagnostics,
+) -> Option<link::CDriver> {
+    match link::select(target_of(output), profile_of(flags)) {
         Ok(l) => Some(l),
         Err(refusal) => {
             // The wording is `link::select`'s and not this function's. There
             // are two refusals — no `cc`, and a toolchain that cannot link
             // hermetically — and only the module that told them apart can say
             // which remedy belongs to which. This site's job is the span.
-            let mut d = Diagnostic::error(output.span, refusal.message);
-            for note in refusal.notes {
-                d.note(note);
-            }
-            diagnostics.push(d.with_fix(refusal.fix));
+            diagnostics.push(refusal.diagnostic(output.span));
             None
         }
     }
@@ -4015,7 +4015,7 @@ fn native_record(
     path: &std::path::Path,
     diagnostics: &mut Diagnostics,
 ) -> Result<Recorded, ()> {
-    let linker = linker_for(output, diagnostics).ok_or(())?;
+    let linker = linker_for(output, flags, diagnostics).ok_or(())?;
     explain_closure(session, target, output, flags);
     let label = session.workspace.label(target);
     let front = native_front_key(session, target, output, flags, &linker);
@@ -4307,7 +4307,7 @@ pub fn link_for_host(
         tables,
         &mut diagnostics,
     )?;
-    let Some(linker) = linker_for(&output, &mut diagnostics) else {
+    let Some(linker) = linker_for(&output, flags, &mut diagnostics) else {
         return Err(diagnostics);
     };
     link_cached(root, label, &output, flags, linker, &objects, path, "tool").map(|_| ())
@@ -4524,7 +4524,7 @@ pub fn link_test_binary(
     diagnostics: &mut Diagnostics,
 ) -> Result<(TestBinary, ActionKey), Diagnostics> {
     let prefix = "";
-    let Some(linker) = linker_for(output, diagnostics) else {
+    let Some(linker) = linker_for(output, flags, diagnostics) else {
         return Err(std::mem::take(diagnostics));
     };
     let objects = objects_named(root, label, output, flags, program, tables, diagnostics)?;
