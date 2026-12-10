@@ -77,6 +77,9 @@ pub enum Count {
     ToolProcesses,
     /// A byte of a source read to key an action.
     KeyedBytes,
+    /// A cache entry opened to read it back: once a round, since the entry
+    /// stays open, and never for one this process stored.
+    EntriesOpened,
     /// A page whose hash a program's signature holds, hashed by `buri`
     /// rather than by a linker (`build/splice.rs`).
     PagesHashed,
@@ -109,6 +112,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "test processes",
     "tool processes",
     "bytes keyed",
+    "cache entries opened",
     "pages hashed for signatures",
 ];
 

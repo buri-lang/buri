@@ -364,6 +364,37 @@ fn programs_built_together_skip_lowering_what_they_share() {
     }
 }
 
+/// **Programs built together read each object they share from the cache once.**
+/// A cold build of `//...` restores what `//cmd/b` shares with `//cmd/a` from
+/// the objects `//cmd/a` stored, and opens no cache entry to do it. After an
+/// edit to each `main`, a second build opens each object it reads back once,
+/// though both programs read it.
+#[test]
+fn programs_built_together_open_each_stored_object_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = repo("codegen-sharing-opened");
+    let cold = counted_build(&scratch, &["//..."]);
+    assert!(
+        cold.get("objects restored").copied().unwrap_or(0) > 0,
+        "{cold:?}"
+    );
+    assert_eq!(cold.get("cache entries opened"), Some(&0), "{cold:?}");
+    for package in ["cmd/a", "cmd/b"] {
+        let main = format!("{package}/main.buri");
+        let source = std::fs::read_to_string(scratch.path(&main)).unwrap();
+        scratch.write(&main, &format!("// edited\n{source}"));
+    }
+    let warm = counted_build(&scratch, &["//..."]);
+    let opened = warm.get("cache entries opened").copied().unwrap_or(0);
+    let restored = warm.get("objects restored").copied().unwrap_or(0);
+    assert!(opened > 0 && opened * 2 <= restored, "{warm:?}");
+    assert_eq!(printed(&scratch, "cmd/a"), "20\n");
+    assert_eq!(printed(&scratch, "cmd/b"), "29\n");
+}
+
 /// A native program over `//lib/shared` and the libraries in `imports` whose
 /// `main` prints `body`, an `Int`. With `fan_out`, `main` adds a parallel sum
 /// of four steps first, so the program shares counts across threads.

@@ -323,16 +323,26 @@ impl Cache {
     /// path, and exactly the length the file has, so a hit walks the path once
     /// and asks for no read past the end. An entry arrives by `rename`, so the
     /// file opened keeps that length.
+    ///
+    /// The file stays open ([`open`]), so reading the entry again this round,
+    /// as each program built together reads the units they share, opens and
+    /// checks nothing.
     pub fn get_checked(&self, key: &ActionKey) -> Option<Vec<u8>> {
-        use std::io::Read as _;
-        let mut file = std::fs::File::open(self.path(key)).ok()?;
+        let path = self.path(key);
+        if let Some(file) = open::held(&path) {
+            return file.read();
+        }
+        let file = std::fs::File::open(&path).ok()?;
+        crate::build::counted::add(crate::build::counted::Count::EntriesOpened);
         let tag = tag::get_open(&file);
-        let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
-        let mut bytes = vec![0; len];
-        file.read_exact(&mut bytes).ok()?;
+        let file = open::Open::new(file)?;
+        let bytes = file.read()?;
         match tag {
             Some(tag) if tag != tag::of(&bytes) => None,
-            _ => Some(bytes),
+            _ => {
+                open::hold(path, file);
+                Some(bytes)
+            }
         }
     }
 
@@ -383,8 +393,20 @@ impl Cache {
 
     /// [`Cache::put`], tagged with the bytes' hash too, so that
     /// [`Cache::get_checked`] notices them changed.
+    ///
+    /// The file stays open for [`Cache::get_checked`], which then reads it
+    /// back without opening or checking it.
     pub fn put_checked(&self, key: &ActionKey, data: &[u8]) {
-        self.put_tagged(key, data, |_| tag::of(data).to_vec());
+        let path = self.path(key);
+        if let Some(file) = self.put_tagged(key, data, |_| tag::of(data).to_vec()) {
+            open::hold(
+                path,
+                open::Open {
+                    file,
+                    len: data.len(),
+                },
+            );
+        }
     }
 
     /// [`Cache::put`], tagged with the entry's modification time too, so that
@@ -412,17 +434,29 @@ impl Cache {
         }
     }
 
-    fn put_tagged(&self, key: &ActionKey, data: &[u8], tag: impl Fn(&std::fs::File) -> Vec<u8>) {
+    /// Stores an entry and answers it open for reading, or `None` when it
+    /// couldn't be stored.
+    fn put_tagged(
+        &self,
+        key: &ActionKey,
+        data: &[u8],
+        tag: impl Fn(&std::fs::File) -> Vec<u8>,
+    ) -> Option<std::fs::File> {
         use std::io::Write as _;
         let p = self.path(key);
         let tmp = p.with_extension(temporary_extension());
         // Tagged through the open file rather than by path, so a store walks
         // the path once to make the file and once to rename it.
         let write = || {
-            let mut file = std::fs::File::create(&tmp)?;
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
             file.write_all(data)?;
             tag::set_open(&file, &tag(&file));
-            Ok::<(), std::io::Error>(())
+            Ok::<std::fs::File, std::io::Error>(file)
         };
         // The entry's directory is made only when the write finds it missing.
         let stored = write()
@@ -430,9 +464,13 @@ impl Cache {
                 crate::build::create_parent(&p);
                 write()
             })
-            .and_then(|()| std::fs::rename(&tmp, &p));
+            .and_then(|file| std::fs::rename(&tmp, &p).map(|()| file));
         // The temporary is left only by a failure.
-        let _ = stored.or_else(|_| std::fs::remove_file(&tmp));
+        stored
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+            .ok()
     }
 
     /// [`Cache::put`] for bytes that are already a file: stores the entry by
@@ -497,6 +535,101 @@ fn stamp(len: u64, meta: Option<std::fs::Metadata>) -> Vec<u8> {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(u128::MAX, |since| since.as_nanos());
     [&len.to_le_bytes()[..], &nanos.to_le_bytes()[..]].concat()
+}
+
+/// The entries this process stored or found intact this round, held open, so
+/// reading one again walks no path and checks nothing.
+///
+/// An entry arrives by `rename` and is never written in place, so an open one
+/// keeps the bytes it was checked to have, even after a later `rename` or a
+/// `buri clean` replaces or removes its name. Opening an entry costs more than
+/// reading one the size of an object file, and a build of many programs reads
+/// each unit they share once per program.
+mod open {
+    use std::os::unix::fs::FileExt as _;
+    use std::path::PathBuf;
+
+    /// An entry and its length.
+    pub struct Open {
+        pub file: std::fs::File,
+        pub len: usize,
+    }
+
+    impl Open {
+        pub fn new(file: std::fs::File) -> Option<Open> {
+            let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+            Some(Open { file, len })
+        }
+
+        pub fn read(&self) -> Option<Vec<u8>> {
+            let mut bytes = vec![0; self.len];
+            self.file.read_exact_at(&mut bytes, 0).ok()?;
+            Some(bytes)
+        }
+    }
+
+    #[derive(Default)]
+    struct Held {
+        round: u64,
+        files: crate::hash::Map<PathBuf, std::sync::Arc<Open>>,
+    }
+
+    /// This round's entries: a new round drops the last one's.
+    fn table() -> std::sync::MutexGuard<'static, Held> {
+        static HELD: std::sync::OnceLock<std::sync::Mutex<Held>> = std::sync::OnceLock::new();
+        let mut held = HELD
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let round = crate::build::actions::round();
+        if held.round != round {
+            *held = Held {
+                round,
+                files: crate::hash::Map::default(),
+            };
+        }
+        held
+    }
+
+    pub fn held(path: &PathBuf) -> Option<std::sync::Arc<Open>> {
+        table().files.get(path).cloned()
+    }
+
+    /// Holds `file` open as `path`'s entry, while this process may open a
+    /// quarter of the files it is allowed to.
+    pub fn hold(path: PathBuf, file: Open) {
+        let mut held = table();
+        if held.files.len() < most() {
+            held.files.insert(path, std::sync::Arc::new(file));
+        }
+    }
+
+    /// A quarter of the open files this process is allowed, at most 4096.
+    fn most() -> usize {
+        static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *MOST.get_or_init(|| {
+            let mut limit = Limit { soft: 0, hard: 0 };
+            // SAFETY: a resource number and a struct of the kernel's layout.
+            let ok = unsafe { getrlimit(NOFILE, &mut limit) } == 0;
+            let soft = if ok { limit.soft } else { 0 };
+            usize::try_from(soft / 4).unwrap_or(usize::MAX).min(4096)
+        })
+    }
+
+    #[repr(C)]
+    struct Limit {
+        soft: u64,
+        hard: u64,
+    }
+
+    #[cfg(target_os = "macos")]
+    const NOFILE: i32 = 8;
+    #[cfg(not(target_os = "macos"))]
+    const NOFILE: i32 = 7;
+
+    unsafe extern "C" {
+        fn getrlimit(resource: i32, limit: *mut Limit) -> i32;
+    }
 }
 
 /// What an entry was when it was stored, kept beside its bytes as an extended
