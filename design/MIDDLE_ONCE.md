@@ -259,6 +259,32 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
      - Each hit is restored from the memo even in a unit restored whole, which `plan` and `lower` pay for.
      - The private workspace hit little, for reasons not found. Early restore is off in a program a backend might
        refuse for a missing operation, and it looked for hits in only 32 of 49 programs.
+   - Tried, not landed (3b): monomorphize replays an instance's requests from a trace another program recorded, and
+     leaves out the body of a hit that outlives inlining and sits in a unit restored whole or has code in the memo.
+     Its three steps are `~/.buri-agent/middle-once/3b-steps/000{1,2,3}-*.patch` on `21b074f17`, with their logs.
+     It was byte-identical and passed the debug check that rebuilds the program without the memo.
+   - The third step cut what the first two cost: a trace is kept only the second time its key is built, traces are
+     packed into a few long lists, early keys and unit prints go only to what a program can take or remember, and
+     `inline` starts from the graph monomorphize already built.
+   - Measured (release, `BURI_THREADS=1`, lowest of 3, interleaved with `21b074f17`), monomorphize plus `middle` in
+     M instructions, and peak memory:
+
+     | | full | monorepo | private |
+     | --- | --- | --- | --- |
+     | Base | 10,851 / 531 MB | 9,975 / 732 MB | 11,422 / 825 MB |
+     | Steps 1–2 | 10,725 / 581 MB | 9,369 / 758 MB | 11,590 / 843 MB |
+     | Step 3 | 10,627 (−2.1%) / 551 MB (+3.7%) | 9,282 (−6.9%) / 737 MB (+0.7%) | 11,480 (+0.5%) / 825 MB |
+     | Hits | 39,562 | 28,993 | 370 |
+
+   - Why it stopped: the budget was peak memory within +3% and no bench rising, and step 3 misses both.
+     - The private workspace pays for every program and gains little. Of 1,523 replays, 370 became hits.
+       Monomorphize rose 65 M: 35 M of keys, prints and kept traces after the build, and about 30 M of per-instance
+       lookups and recording during it. `middle` saved about 5 M.
+     - A hit saves little in `middle` there, because phase 2 already restores most of its lowering.
+     - On `full`, peak stayed 20 MB over base.
+     - Letting a hit through when only other names share a symbol hash raised hits to 574. It made `middle` rise
+       further, though. Callers of some hits got function keys other programs hadn't stored, and 244 more bodies were
+       lowered. Not chased.
 
 Out of scope: JavaScript programs, coverage builds, release (LLVM needs every body), and a lone program, as in
 `lower-once.md`. Emitting each function once (the gap report's change 2) stacks on phase 1 and is the next lever

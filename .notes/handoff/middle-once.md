@@ -1,9 +1,17 @@
-# Middle once: handoff for phase 3b
+# Middle once: handoff after phase 3b
 
-**Status:** phases 1 and 2 are on main. Phase 3a was built and measured, and lost: `middle` rose 30% on `full` and
-13% on the monorepo. It isn't on main; its diff is `~/.buri-agent/middle-once/3a.patch` (was `607991c08`). The
-design's Plan item 3 has the tables and why it lost. Measured since: 3b is a go, below. Read `design/MIDDLE_ONCE.md`
-first.
+**Status:** phases 1 and 2 are on main. Phases 3a and 3b were built and measured, and neither landed. 3b replays
+instances from traces other programs recorded. It cut monomorphize plus `middle` by 2.1% on `full` and 6.9% on the
+monorepo. It also raised the private workspace by 0.5% and `full`'s peak by 3.7%, over the budget of no rise and +3%.
+The design's Plan item 3 has the table and why. The patches are `~/.buri-agent/middle-once/3b-steps/` (three steps
+on `21b074f17`, with logs) and `3a.patch`. This line is closed: start new work from the design doc, not from here.
+
+What a next attempt would have to fix, from 3b:
+- A program that takes nothing must pay nothing. 3b still spent ~4 M per program on keys, prints and kept traces,
+  and ~200 instructions per instance on lookups.
+- A hit has to save more than phase 2's restore already does. On the private workspace it saved about 5 M in all.
+- Letting a hit through when only other names share its symbol hash gave callers function keys no program stored.
+  The cause wasn't found.
 
 ## What 3a showed
 
