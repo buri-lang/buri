@@ -1,8 +1,9 @@
 # Middle once: handoff for phase 3b
 
 **Status:** phases 1 and 2 are on main. Phase 3a was built and measured, and lost: `middle` rose 30% on `full` and
-13% on the monorepo. It isn't on main; the code is on branch `middle-once-3a-code` (`607991c08`). The design's Plan
-item 3 has the tables and why it lost. Read `design/MIDDLE_ONCE.md` first.
+13% on the monorepo. It isn't on main; its diff is `~/.buri-agent/middle-once/3a.patch` (was `607991c08`). The
+design's Plan item 3 has the tables and why it lost. Measured since: 3b is a go, below. Read `design/MIDDLE_ONCE.md`
+first.
 
 ## What 3a showed
 
@@ -12,15 +13,51 @@ item 3 has the tables and why it lost. Read `design/MIDDLE_ONCE.md` first.
 - So 3b only pays if its key is near free and it skips instantiation itself. Monomorphize is 3,276 / 3,055 / 2,347 M
   (full / monorepo / private).
 
-## Before writing 3b
+## Measured before 3b: go
 
-Measure first, with a throwaway patch: how many of monomorphize's instructions go to instantiating functions that
-3a's key found as hits. If that share is small too, stop and report; 3b's −4.0B estimate rests on the same
-assumption that failed in 3a.
+Monomorphize's work does sit in the copies, unlike `run`'s. A hit is a function whose key from its symbol and the
+keys of what it requests another program saw first. Release, `BURI_THREADS=1`, at `3507c2643`, M instructions:
+
+| | full | monorepo | private |
+| --- | --- | --- | --- |
+| monomorphize / `middle` | 3,280 / 7,575 | 3,049 / 6,924 | 2,344 / 9,070 |
+| Hits | 83% | 87% | 80% |
+| Instantiating hits | 2,132 | 2,092 | 1,423 |
+| Less their requests, which a replay makes again | 1,610 | 1,707 | 1,020 |
+| Of that, in hits that outlive inlining and need no new code | 577 | 1,043 | 164 |
+| Key and memo lookup, measured 71 / 32 / 35, doubled for what it leaves out | 140 | 64 | 70 |
+| **Saving, floor** | **~440 (5.8% of `middle`)** | **~980 (14%)** | **~95 (1%)** |
+| Saving, ceiling | ~1,470 (19%) | ~1,580 (23%) | ~790 (8.7%) |
+
+- **Floor.** Counts only hits that outlive inlining and sit in a unit restored whole or have code in the memo. It
+  leaves out hits inlining pastes away (64% of the hit work on `full`), because pasting one into a miss needs a copy
+  of its body, and copying cost about as much as building in the earlier attempt. On the private workspace it also
+  leaves out the programs early restore skips today. It counts none of `run`, `derive` and `keys`, which 3a cut by
+  460 M on `full`.
+- **Ceiling.** Every hit pays, except the ones that would need code the memo hasn't got.
+- **Full needs no extra lowering.** Every hit on `full` that outlives inlining is in a unit restored whole. 3a lowered
+  12k more bodies only because it restored each hit on its own, even in a whole unit, and kept code for it. 3b must
+  not: a hit in a whole unit needs only its function key from the memo.
+- **Why the private workspace hit 278 functions.** Of its 49 programs, 12 are the linux build of a program that uses
+  networking, which the cross runtime lacks, so they're `refusable`. 5 sit alone on their tables. Of the 32 left, the
+  14 largest stop at once: `Early::choose` gives up when two functions share a symbol, and `core_str$Str_compare` is
+  both an intrinsic and a body there. Monomorphize's own one-symbol check skips intrinsics; `choose` doesn't. That
+  leaves 18 small scripts. Separately, 3a's key matched 46% of functions across programs there, against 80% for a
+  key from symbol and requests. Not chased.
+- **How.** `mach_absolute_time` around each instantiation and each request, as a share of monomorphize, times its
+  instruction count. Counting instructions directly agreed within 10%, but each read costs ~1,500 instructions. The
+  patch is `~/.buri-agent/middle-once/probe3b.patch`, on top of 3a's code. Peak memory wasn't measured.
+
+Build 3b in this order, and stop if a step misses its floor:
+1. Hits that outlive inlining in units restored whole: `full` should save ~440 M. Fall back to building the program
+   without the memo when a unit's object turns out missing.
+2. Hits the memo has code for: the monorepo should reach ~980 M.
+3. `choose` skips intrinsics when it checks symbols, and works in `refusable` programs: private toward ~790 M.
+4. Pasted hits, only if a miss can take the memo's body without copying it.
 
 ## Reusable from 3a
 
-On `middle-once-3a-code`:
+In `3a.patch`:
 - `keys::early`, with cyclic flags and a single-use bit per callee.
 - `inline::run_holding` and `Graph::hold`/`pastable`: inlining that never walks or pastes a hit, demoting to a fixed
   point any hit a miss could paste.

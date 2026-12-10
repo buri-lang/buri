@@ -228,8 +228,8 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
    −9%, private −6%. The earlier body-copying attempt (−4% of monomorphize, +31% memory) shows the stub has to skip
    both building and cloning.
    - Tried, not landed (3a): keep monomorphize, and skip `run`, `derive` and `keys` for a function whose key over its
-     monomorphized body two programs made before. The code is on branch `middle-once-3a-code`. It was byte-identical
-     and passed the debug check that reruns the whole middle end.
+     monomorphized body two programs made before. Its diff is kept as `~/.buri-agent/middle-once/3a.patch`. It was
+     byte-identical and passed the debug check that reruns the whole middle end.
    - Measured (release, `BURI_THREADS=1`, lowest of 3, against `950ad02df`), `middle` M instructions and peak memory:
 
      | | full | monorepo | private |
