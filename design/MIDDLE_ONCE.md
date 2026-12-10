@@ -227,6 +227,38 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
 3. **Stubs from monomorphize.** Hits skip instantiation, `middle::run` and `derive`. Expect `full` −17%, monorepo
    −9%, private −6%. The earlier body-copying attempt (−4% of monomorphize, +31% memory) shows the stub has to skip
    both building and cloning.
+   - Tried, not landed (3a): keep monomorphize, and skip `run`, `derive` and `keys` for a function whose key over its
+     monomorphized body two programs made before. The code is on branch `middle-once-3a-code`. It was byte-identical
+     and passed the debug check that reruns the whole middle end.
+   - Measured (release, `BURI_THREADS=1`, lowest of 3, against `950ad02df`), `middle` M instructions and peak memory:
+
+     | | full | monorepo | private |
+     | --- | --- | --- | --- |
+     | `middle` | 7,571 → 9,843 (+30%) | 6,924 → 7,818 (+13%) | 9,068 → 9,136 (+0.7%) |
+     | Peak memory | 525 → 560 MB (+7%) | 720 → 725 MB | 816 → 814 MB |
+     | Hits | 34,592 | 31,608 | 278 |
+
+   - Per step, full and monorepo, M instructions:
+
+     | Step | full | monorepo |
+     | --- | --- | --- |
+     | early key | 0 → 997 | 0 → 669 |
+     | `run` | 1,942 → 1,731 | 1,557 → 1,344 |
+     | `derive` | 645 → 596 | 411 → 349 |
+     | `keys` | 883 → 683 | 658 → 461 |
+     | `native_except` | 515 → 701 | 648 → 709 |
+     | plan | 679 → 997 | 843 → 919 |
+     | lower | 2,137 → 3,200 | 1,674 → 2,143 |
+
+   - Why it lost:
+     - Hashing every monomorphized body costs as much as the whole saving.
+     - Hits are mostly small leaves. `run` fell 11–14%, though most functions hit, because inlining's work is in
+       the large callers, which stay misses.
+     - A hit needs lowered code in the memo. On `full` units restore whole, so no function's code is kept. Keeping
+       the code of each function a third program sees lowered 12k more bodies.
+     - Each hit is restored from the memo even in a unit restored whole, which `plan` and `lower` pay for.
+     - The private workspace hit little, for reasons not found. Early restore is off in a program a backend might
+       refuse for a missing operation, and it looked for hits in only 32 of 49 programs.
 
 Out of scope: JavaScript programs, coverage builds, release (LLVM needs every body), and a lone program, as in
 `lower-once.md`. Emitting each function once (the gap report's change 2) stacks on phase 1 and is the next lever

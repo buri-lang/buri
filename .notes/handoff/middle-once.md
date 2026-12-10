@@ -1,46 +1,36 @@
-# Middle once: handoff for phase 3
+# Middle once: handoff for phase 3b
 
-**Status:** phases 1 and 2 are on main. See the design's Plan items 1 and 2 for the measured tables. Phase 3 is next:
-restore functions as early as monomorphize, so a hit skips instantiation, `middle::run` and `derive` as well as
-`lower`.
+**Status:** phases 1 and 2 are on main. Phase 3a was built and measured, and lost: `middle` rose 30% on `full` and
+13% on the monorepo. It isn't on main; the code is on branch `middle-once-3a-code` (`607991c08`). The design's Plan
+item 3 has the tables and why it lost. Read `design/MIDDLE_ONCE.md` first.
 
-Read `design/MIDDLE_ONCE.md` first, then Design 1's "Stubs from monomorphize".
+## What 3a showed
 
-Phase 3 splits in two. The first phase-3 agent spent its turns on reading and measuring and wrote no code; its plan
-for **3a** follows. 3a keeps monomorphize but skips `run`, `derive` and `keys` for hits. It's worth about −1.9B on
-full (~8%). Full phase 3 (3a plus 3b) re-estimates at −4.0B full (~17–19%), −3.2B monorepo (~9%), −2.4B private
-(~6%), which matches the design.
+- A key that hashes each monomorphized body costs 669–997 M a build, as much as everything 3a saved.
+- Skipping `run` for hits saved only 11–14% of it, though most functions hit. Hits are small leaves; inlining's work
+  is in the large callers that stay misses. The design's −1.9B for 3a was about four times too high.
+- So 3b only pays if its key is near free and it skips instantiation itself. Monomorphize is 3,276 / 3,055 / 2,347 M
+  (full / monorepo / private).
 
-## Phase 3a plan
+## Before writing 3b
 
-- **Early key** in `keys.rs`, over the monomorphized program. It works like `functions()`, plus:
-  - a structural intrinsic's trailing descriptor `Int`, and `Func.desc`, hash as the descriptor's content: names,
-    shape, `Members` functions by symbol, back-references by path for cycles;
-  - one bit per callee: single-use (`calls == 1 && refs == 0` program-wide);
-  - callee keys folded over SCCs, plus the phase-1 seed.
-  It also returns mono sizes and which functions sit in a multi-member SCC. Those are never early hits, because
-  `tail_calls` names merged groups `$tc{n}` by program order.
-- **Memo.** `memo.early: key3 -> Early` and `memo.early_seen`. `Early` holds the K1, `min_size` and `try_always`
-  as `inline` saw them across rounds, the post-derive return type, post-`run` callee names as symbol hashes (for
-  `dce`), and derive's `collect` facts as `(Op, Ty)` wants, `(Prim, Ty)` prims and `(Op, Ty)` results. Record only
-  functions whose K1 is in `memo.funcs`, and capture facts only on a key's second sighting.
-- **Choosing hits.** Candidates have their key3 in `memo.early` and K1 in `memo.funcs`. Demote, to a fixed point,
-  any candidate a non-candidate caller could paste: `!recursive && !try_always && (min_size <= 6 || (built <= 6 &&
-  min_size <= 96) || (single && min_size <= 96))`. Drop each hit's body, set its `ret` from the record, and put its
-  facts in a new `Program` field mapped to this program's `FuncIdx` and descriptors. A symbol-hash collision turns
-  early restore off for that program.
-- **Passes.** `inline` takes the hit set: it computes sizes from all mono bodies before dropping, never walks hits,
-  never pastes one, and treats `Live::last(h)` as false for any `h` a hit names, so a miss copies instead of moves.
-  `dce::reach` follows held names for bodyless hits. `derives::collect` replays held facts at the hit's index.
-  `tail_calls`, `decision` and `chunks` already skip bodyless functions.
-- **`lower_unbuilt`.** `keys::functions` takes injected K1s for hits. Its body-is-none skip must let hits through to
-  the phase-1 replay path. On the missing-unit redo, hits stay fixed and restore from memo IR, and their minted
-  children replay in the second `native_except`.
-- **Checks.** In debug, clone the mono program, run the full pipeline without hits, and compare lowered unit hashes.
-  Add a `BURI_PROFILE` count such as "functions restored before inlining" and test it first.
+Measure first, with a throwaway patch: how many of monomorphize's instructions go to instantiating functions that
+3a's key found as hits. If that share is small too, stop and report; 3b's −4.0B estimate rests on the same
+assumption that failed in 3a.
 
-**3b** skips instantiation itself: replay per-`Key` logs of the Monomorphizer's side effects (requests, descriptors,
-engine, `js_implemented`, `cell_equal`), with key3 taken from the instance identity.
+## Reusable from 3a
+
+On `middle-once-3a-code`:
+- `keys::early`, with cyclic flags and a single-use bit per callee.
+- `inline::run_holding` and `Graph::hold`/`pastable`: inlining that never walks or pastes a hit, demoting to a fixed
+  point any hit a miss could paste.
+- `dce::run_holding`, `derives::run_holding` and `held_prims`: passes over a program whose hits have no body.
+- `lower_unbuilt` with injected keys (`keys::functions_with`), and the debug check against the whole middle end on a
+  clone of the monomorphized program (`Full::Mono`).
+- Three e2e tests in `codegen_sharing.rs`. The bugs they caught: facts taken after `derive` rewrote a body, and a hit
+  that inlining left unreached still counted as fixed.
+
+Avoid what cost 3a: restoring hits in units restored whole, and lowering extra bodies on `full` to keep their code.
 
 ## Base figures at 950ad02df
 
@@ -57,14 +47,12 @@ M instructions, second build per `HOME`, `BURI_THREADS=1`. Measured with a tempo
 | lower | 2,137 | 1,674 | 3,494 |
 | peak memory | 532 MB | 731 MB | 823 MB |
 
-The release base build sits in `/private/tmp/mo3/base` with `run.sh` beside it, if that still exists.
+The step split patch for 3a's code is `~/.buri-agent/middle-once/split3.patch` (`BURI_SPLIT=1`).
 
-## Why it pays
+## Why it might pay
 
-- Phase 2 left `middle` at 7,580 / 6,927 / 9,079 M instructions (full / monorepo / private), and monomorphize at
-  3,283 / 3,048 / 2,340 M. Both run for every copy, though 84–89% of instances are copies of another program's.
-- `full` gains most (design: −17%), because phases 1 and 2 restored nothing there: it already lowers each function
-  once.
+- Monomorphize runs for every copy, though 84–89% of instances are copies of another program's.
+- Phases 1 and 2 restored nothing on `full`, which already lowers each function once.
 
 ## Where to start
 
