@@ -472,6 +472,38 @@ fn the_function_table_moves_no_function_as_it_fills() {
     );
 }
 
+/// **The codegen units are named once a module, not once a function.** The
+/// partition built each function's unit name, a fresh string, to find its
+/// unit, so a program of 600 functions built 600 more names than one of 3.
+/// Now a unit's name is built when its module first appears, and the two
+/// programs, which reach the same modules, build the same number. Both run.
+#[test]
+fn codegen_units_are_named_once_a_module() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let named = |n: usize| {
+        let (items, body) = many_recursive(n);
+        let scratch = large_shape("native", &items, &body);
+        let run = scratch.run_with_env(
+            &["build", "//app"],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+        let ran = std::process::Command::new(binary).output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            format!("{}\n", n * (n + 1) / 2)
+        );
+        work_count(&run.all(), "unit names built").unwrap()
+    };
+    let few = named(3);
+    assert!(few > 0.0, "the units are named");
+    assert_eq!(named(600), few, "unit names built");
+}
+
 /// **On one thread, each lowered function is folded in as it is made.** The
 /// lowering kept every function's result until the last was made, which
 /// wrote each to memory nothing had touched and read it back from there for

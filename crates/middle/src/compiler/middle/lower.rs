@@ -550,6 +550,7 @@ impl<'p> Units<'p> {
         let (units, by_name) = (&mut self.units, &mut self.by_name);
         let module = unit_module(debug_name);
         let unit = *self.by_module.entry(module).or_insert_with(|| {
+            crate::profile::work(crate::profile::Work::UnitNamesBuilt, 1);
             let name = module.replace(['/', '.'], "_");
             *by_name.entry(name.clone()).or_insert_with(|| {
                 units.push(ir::Unit {

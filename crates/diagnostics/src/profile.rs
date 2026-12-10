@@ -273,9 +273,12 @@ pub enum Work {
     /// Types reference counting's classifier walked to tell whether a value
     /// of one carries a count (`rc.rs`).
     TypesWalkedForCounts,
+    /// Names of codegen units the partition built, once for each module it
+    /// first meets (`lower.rs`).
+    UnitNamesBuilt,
 }
 
-const WORKS: usize = Work::TypesWalkedForCounts as usize + 1;
+const WORKS: usize = Work::UnitNamesBuilt as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -324,6 +327,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "functions searched for loops",
     "javascript names read for dead code",
     "types walked for counts",
+    "unit names built",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
