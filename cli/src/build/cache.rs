@@ -608,11 +608,13 @@ mod open {
     fn most() -> usize {
         static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *MOST.get_or_init(|| {
+            // A call that fails leaves the limit 0, so nothing is held.
             let mut limit = Limit { soft: 0, hard: 0 };
             // SAFETY: a resource number and a struct of the kernel's layout.
-            let ok = unsafe { getrlimit(NOFILE, &mut limit) } == 0;
-            let soft = if ok { limit.soft } else { 0 };
-            usize::try_from(soft / 4).unwrap_or(usize::MAX).min(4096)
+            unsafe { getrlimit(NOFILE, &mut limit) };
+            usize::try_from(limit.soft / 4)
+                .unwrap_or(usize::MAX)
+                .min(4096)
         })
     }
 

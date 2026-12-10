@@ -199,8 +199,29 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
      | Bodies lowered | 20,432 | 23,780 → 18,152 | 69,299 → 46,810 |
      | Restored | 0 | 6,419 | 23,280 |
 
-2. **Keys from the instance graph.** Number descriptors and name derived functions by type. Then compute keys from
-   symbols, requests and holdings, before `middle::run`, and drop the body walk. Expect −1–3.5%.
+2. **Cheaper reuse, not new keys.** Keys from the instance graph were dropped. A dump of every lowered function showed
+   that a program-independent key could reuse 1,195 more bodies on the monorepo and 2,943 on the private workspace,
+   about 6% of those lowered, while 134 and 352 same-symbol copies lower differently and still need today's context.
+   Reading the cache was the bigger cost, so phase 2 went there:
+   - The cache holds open each entry this process stored or checked, for the round. Programs built together read each
+     unit they share once per program, and opening an entry and reading its tag cost more than reading its bytes. An
+     entry arrives by `rename` and is never written in place, so an open one keeps the bytes it was checked to have.
+     It holds at most a quarter of the process's open-file limit, capped at 4096, so a low `ulimit -n` still leaves
+     room for the linker and tests. New count: `cache entries opened`.
+   - A function in a unit another program lowered under another key is kept the first time it's made, not the second.
+     A library unit each program reaches a different part of is one later programs are likely to make again.
+   - The partition names a unit once a module, not once a function. New count: `unit names built`.
+   - Measured (release, `BURI_THREADS=1`, lowest of 3, against `e2e9e9e03`), `middle` M instructions and peak memory:
+
+     | | full | monorepo | private |
+     | --- | --- | --- | --- |
+     | `middle` | 8,610 → 7,580 (−12.0%) | 8,423 → 6,927 (−17.8%) | 10,648 → 9,079 (−14.7%) |
+     | Peak memory | 532 → 533 MB | 721 → 732 MB (+1.5%) | 809 → 822 MB (+1.6%) |
+     | Bodies lowered | 20,432 | 17,361 → 17,019 | 46,019 → 33,438 |
+     | Restored | 0 | 6,419 → 6,761 | 23,280 → 35,861 |
+
+     The first build under a new `HOME` lowers 791 more bodies and emits about 1.2% more, before and after alike, so
+     compare builds whose `HOME` has built once.
 3. **Stubs from monomorphize.** Hits skip instantiation, `middle::run` and `derive`. Expect `full` −17%, monorepo
    −9%, private −6%. The earlier body-copying attempt (−4% of monomorphize, +31% memory) shows the stub has to skip
    both building and cloning.
