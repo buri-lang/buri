@@ -594,6 +594,39 @@ fn lint_looks_each_identifier_up_once() {
     );
 }
 
+/// **Lint hashes each source once, from the text the analysis loaded.** A
+/// cold lint keys its records on the bytes it just analysed, so it reads no
+/// file twice; a warm one finds every record and reads each file once to
+/// check it, however many targets' closures hold it.
+#[test]
+fn lint_reads_and_hashes_each_source_once() {
+    let scratch = Scratch::repo("profile-lint-hashes");
+    scratch.write(
+        "lib/money/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/money/lib.buri", "export fn cents(): I64 { 1 }\n");
+    scratch.write(
+        "lib/ledger/BUILD.buri",
+        "library {\n  dependencies: [\"//lib/money\"]\n}\n",
+    );
+    scratch.write(
+        "lib/ledger/lib.buri",
+        "from \"//lib/money\" import { cents };\n\nexport fn total(): I64 { cents() }\n",
+    );
+    let lint = || {
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        let report = run.all();
+        (
+            work_count(&report, "source texts hashed").unwrap(),
+            work_count(&report, "sources read for lint").unwrap(),
+        )
+    };
+    assert_eq!(lint(), (2.0, 0.0), "a cold lint: hashed, read again");
+    assert_eq!(lint(), (0.0, 2.0), "a warm lint: hashed, read again");
+}
+
 /// Asserts that `work(2n)` is at most 2.3 times `work(n)`. Where the platform
 /// has no counter, there is nothing to compare and this asserts nothing.
 ///

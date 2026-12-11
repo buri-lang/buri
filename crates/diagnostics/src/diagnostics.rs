@@ -794,6 +794,8 @@ pub struct SourceFile {
     /// Byte offset of the start of each line, found the first time a line is
     /// asked for. Most files a build reads report nothing, and never are.
     line_starts: std::sync::OnceLock<Vec<u32>>,
+    /// [`SourceFile::content_hash`], taken the first time it is asked for.
+    hash: std::sync::OnceLock<u64>,
 }
 
 /// Where each line of `text` starts, the first at 0.
@@ -846,7 +848,20 @@ impl SourceFile {
             abs_path,
             text,
             line_starts: std::sync::OnceLock::new(),
+            hash: std::sync::OnceLock::new(),
         }
+    }
+
+    /// An Fx hash of the text's bytes, the hash the build cache keys a file's
+    /// contents by. Taken once a file, however many callers ask.
+    pub fn content_hash(&self) -> u64 {
+        *self.hash.get_or_init(|| {
+            use std::hash::Hasher;
+            crate::profile::work(crate::profile::Work::SourceTextsHashed, 1);
+            let mut hasher = buri_hash::hash::FxHasher::default();
+            hasher.write(self.text.as_bytes());
+            hasher.finish()
+        })
     }
 
     /// Byte offset of the start of each line, the first at 0.

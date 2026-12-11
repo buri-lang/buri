@@ -186,14 +186,30 @@ impl Store {
 
     /// The hash of a file's bytes now, read once a run.
     fn hash(&mut self, id: u32) -> u64 {
+        self.hash_in(id, None)
+    }
+
+    /// [`Store::hash`], taken from `map` where the analysis loaded the file:
+    /// those are the bytes it read, already in memory, and hashed once for
+    /// every rule that asks. Only a file the map lacks is read again.
+    fn hash_in(&mut self, id: u32, map: Option<&SourceMap>) -> u64 {
         let at = id as usize;
         if let Some(Some(known)) = self.hashes.get(at) {
             return *known;
         }
-        let path = self
-            .root
-            .join(self.names.get(at).map_or("", String::as_str));
-        let hash = self.sources.content_hash(&path, &self.overlay);
+        let name = self.names.get(at).map_or("", String::as_str);
+        let path = self.root.join(name);
+        let loaded = map
+            .filter(|_| self.overlay.get(&path).is_none())
+            .and_then(|map| Some(map.get(map.find(name)?)))
+            .filter(|file| file.abs_path == path);
+        let hash = match loaded {
+            Some(file) => file.content_hash(),
+            None => {
+                crate::profile::work(crate::profile::Work::SourcesReadForLint, 1);
+                self.sources.content_hash(&path, &self.overlay)
+            }
+        };
         // `id` mints a hash slot beside every name.
         self.hashes
             .get_mut(at)
@@ -288,7 +304,7 @@ impl Store {
             .collect();
         put_u32(&mut out, own.len() as u32);
         for f in own {
-            let hash = self.hash(f);
+            let hash = self.hash_in(f, Some(&session.map));
             put_text(
                 &mut out,
                 self.names.get(f as usize).map_or("", String::as_str),
