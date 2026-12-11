@@ -422,6 +422,15 @@ impl Asm {
         }
     }
 
+    /// Whether a forward branch reaches the instruction that comes next.
+    pub fn reaches(&self, p: &Patch) -> bool {
+        let words = (self.at() - p.at) / 4;
+        match p.kind {
+            PatchKind::Cond19 => words < 1 << 18,
+            PatchKind::Uncond26 => words < 1 << 25,
+        }
+    }
+
     /// Resolves a forward branch to the instruction that comes next.
     pub fn here(&mut self, p: Patch) {
         let delta = (self.at() as i64 - p.at as i64) / 4;
