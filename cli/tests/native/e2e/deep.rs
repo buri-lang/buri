@@ -43,11 +43,7 @@ fn program(decls: &str, body: &str, shown: &str) -> String {
 }
 
 fn deep(name: &str, decls: &str, body: &str, shown: &str, expected: &str) {
-    deep_as(DEPTH, name, decls, body, shown, expected);
-}
-
-fn deep_as(depth: usize, name: &str, decls: &str, body: &str, shown: &str, expected: &str) {
-    let body = body.replace("DEPTH", &depth.to_string());
+    let body = body.replace("DEPTH", &DEPTH.to_string());
     prints(
         &format!("e2e-deep-{name}"),
         &program(decls, &body, shown),
@@ -194,21 +190,35 @@ fn a_long_cons_list_is_hashed_as_a_map_key() {
     );
 }
 
-/// **A long cons list is shown.** `.Cons(1, … .Nil)…)`: the digits of every
-/// number, nine characters around each, and `.Nil`. Shallower than the rest,
-/// because the text grows with it and the heap check's time with the text,
-/// but still past where a walk with a frame per level stopped.
+/// **A long cons list is shown on JavaScript.** `.Cons(1, … .Nil)…)`: the
+/// digits of every number, nine characters around each, and `.Nil`. A native
+/// program shows it with compiled code on the Buri stack, which no runtime
+/// walk is part of, and that code's time grows with the square of the depth;
+/// so this row runs on JavaScript alone, whose runtime walks the value, at a
+/// depth past where that walk stopped when it recursed once per level.
 #[test]
 fn a_long_cons_list_is_shown() {
     unless_ready!();
-    const SHOWN: usize = 40_000;
+    const SHOWN: usize = 20_000;
     let digits: usize = (1..=SHOWN).map(|n| n.to_string().len()).sum();
-    deep_as(
-        SHOWN,
-        "show",
+    let name = "e2e-deep-show";
+    let source = program(
         CONS,
-        "    let s = build(DEPTH, .Nil).show(ctx);\n    let n = s.length();\n",
+        &format!("    let s = build({SHOWN}, .Nil).show(ctx);\n    let n = s.length();\n"),
         "length ${n}",
-        &format!("length {}", digits + 9 * SHOWN + 4),
+    );
+    crate::shared::js_engine();
+    let (checked, paths) = crate::agreement::analyze(name, &source);
+    let js = crate::agreement::run_js(name, &checked, &paths);
+    assert_eq!(
+        js.status, 0,
+        "javascript exited {}:\n{}",
+        js.status, js.stderr
+    );
+    assert_eq!(
+        js.stdout.lines().collect::<Vec<_>>(),
+        [format!("length {}", digits + 9 * SHOWN + 4)],
+        "javascript, stderr:\n{}",
+        js.stderr
     );
 }

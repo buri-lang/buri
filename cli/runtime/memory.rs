@@ -1468,7 +1468,7 @@ thread_local! {
             heap: std::cell::Cell::new(crate::allocator::HeapRef::NONE),
             walks: std::cell::UnsafeCell::new(Walks {
                 depth: 0,
-                pending: std::mem::ManuallyDrop::new(Vec::new()),
+                pending: std::ptr::null_mut(),
             }),
         }
     };
@@ -2620,10 +2620,12 @@ struct Pending {
 /// off. The list is allocated by the first walk that goes past
 /// [`WALK_DEPTH`] and given back when the outermost walk has run it. It is
 /// never dropped otherwise, so the thread-local holding it needs no
-/// destructor (see [`CacheDrain`]).
+/// destructor (see [`CacheDrain`]). No list is a null pointer: the
+/// thread-local must start all zeros, or every program stores its initial
+/// value, and neither an empty `Vec` nor `None` of one is zeros.
 struct Walks {
     depth: u32,
-    pending: std::mem::ManuallyDrop<Vec<Pending>>,
+    pending: *mut Vec<Pending>,
 }
 
 /// Walk `glue` over the block `p` and, for a release, free it, recursing at
@@ -2681,7 +2683,7 @@ unsafe fn walk_in(
         (*w).depth = depth + 1;
         glue(p);
         (*w).depth = depth;
-        if depth == 0 && (*w).pending.capacity() != 0 {
+        if depth == 0 && !(*w).pending.is_null() {
             run_put_off(w);
         }
     }
@@ -2737,7 +2739,12 @@ unsafe fn run_pending(e: Pending) {
 #[inline(never)]
 unsafe fn put_off(w: *mut Walks, p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
     // SAFETY: this thread's own walks.
-    unsafe { (*w).pending.push(Pending { p, glue, free }) }
+    unsafe {
+        if (*w).pending.is_null() {
+            (*w).pending = Box::into_raw(Box::new(Vec::new()));
+        }
+        (*(*w).pending).push(Pending { p, glue, free })
+    }
 }
 
 /// Run this thread's list until it is empty, then give it back. The
@@ -2754,10 +2761,11 @@ unsafe fn run_put_off(w: *mut Walks) {
     // a walk, which may put more blocks on it.
     unsafe {
         (*w).depth = 1;
-        while let Some(e) = (*w).pending.pop() {
+        while let Some(e) = (*(*w).pending).pop() {
             run_pending(e);
         }
-        *(*w).pending = Vec::new();
+        drop(Box::from_raw((*w).pending));
+        (*w).pending = std::ptr::null_mut();
         (*w).depth = 0;
     }
 }
