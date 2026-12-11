@@ -24,9 +24,9 @@ use std::process::{Command, Stdio};
 use report::{Baseline, Events, Measured, Profile};
 
 use crate::workspace::{self, Size};
-use crate::{fail, TARGET_LOWER, TARGET_PARSE, TARGET_SEMA};
+use crate::{fail, TARGET_LOWER, TARGET_OTHER, TARGET_PARSE, TARGET_SEMA};
 
-const GOALS: [f64; 3] = [TARGET_PARSE, TARGET_SEMA, TARGET_LOWER];
+const GOALS: [f64; 4] = [TARGET_PARSE, TARGET_SEMA, TARGET_LOWER, TARGET_OTHER];
 
 /// Profiled builds `time` takes the fastest of, per phase.
 const RUNS: usize = 3;

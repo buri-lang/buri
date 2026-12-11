@@ -10,7 +10,7 @@ mod report;
 use report::{Baseline, Events, Measured, Profile, PHASES};
 
 /// Goals the tests rate against: round numbers, not the real ones.
-const GOALS: [f64; 3] = [1e7, 1e6, 1e5];
+const GOALS: [f64; 4] = [1e7, 1e6, 1e5, 1e6];
 
 /// **The generator writes the same workspace every time**, so a figure
 /// measured today and one measured tomorrow are of the same source.
@@ -46,7 +46,8 @@ fn tiny() -> Scratch {
 }
 
 /// **A real build of the workspace is lint-clean, and its report names each
-/// goal phase with a CPU time, a rate and a share of its goal.** The build is
+/// goal phase, other included, with a CPU time, a rate and a share of its
+/// goal.** The build is
 /// the one `--goals` measures: cold, dev, `//...`, on one thread.
 #[test]
 fn the_report_names_each_phase_of_a_real_build() {
@@ -64,7 +65,7 @@ fn the_report_names_each_phase_of_a_real_build() {
     let lines = profile.lines.expect("the profile counted lines of code");
     let figures = profile.phases().map(|(cpu, n)| (Some(cpu), n));
     let report = Measured::new("tiny", lines, GOALS, figures, None).render();
-    for phase in PHASES {
+    for phase in PHASES.into_iter().chain(["other"]) {
         let row = report
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("{phase} ")))

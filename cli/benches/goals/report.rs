@@ -237,13 +237,13 @@ pub struct Measured {
 }
 
 impl Measured {
-    /// The rows from a profile: parse, check and dev codegen against `goals`,
-    /// then other and the whole build. `costs`, where valgrind measured them,
+    /// The rows from a profile: parse, check, dev codegen and other against
+    /// `goals`, then the whole build. `costs`, where valgrind measured them,
     /// are in the same order.
     pub fn new(
         size: &str,
         lines: u64,
-        goals: [f64; 3],
+        goals: [f64; 4],
         figures: [Figure; 4],
         costs: Option<[f64; 4]>,
     ) -> Measured {
@@ -278,7 +278,7 @@ impl Measured {
                 },
                 Row {
                     phase: "other",
-                    goal: None,
+                    goal: Some(goals[3]),
                     cpu: other.0,
                     instructions: other.1,
                     cost: cost(2),

@@ -111,6 +111,7 @@ use generate::{Family, Params, Program};
 const TARGET_PARSE: f64 = 10_000_000.0;
 const TARGET_SEMA: f64 = 1_000_000.0;
 const TARGET_LOWER: f64 = 100_000.0;
+const TARGET_OTHER: f64 = 1_000_000.0;
 
 /// The seed. Fixed, because two runs of the suite have to compile the same
 /// bytes or the numbers are not comparable, and printed in the header so that

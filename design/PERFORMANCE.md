@@ -4,7 +4,7 @@
 it.** Written for somebody about to optimize a phase, or about to argue that a
 change is worth its complexity.
 
-Three numbers, and everything else on this page exists to make them mean
+Four numbers, and everything else on this page exists to make them mean
 something:
 
 | Phase | Goal | Budget per line |
@@ -12,6 +12,10 @@ something:
 | Lexing **and** parsing | **10,000,000 lines/second** | 100 ns |
 | Semantic analysis, type checking included | **1,000,000 lines/second** | 1 µs |
 | Lowering to a binary or to JavaScript | **100,000 lines/second** | 10 µs |
+| Everything else: loading, lint, styles, the build cache, the test runner | **1,000,000 lines/second** | 1 µs |
+
+The last row keeps the work around the phases from swamping them. It's a third
+to a half of what that work costs at best on an M3 Pro, measured 2026-12-10.
 
 None holds on a real build yet. A cold dev `buri build //...` of a generated
 424k-line application monorepo on an M3 Pro parses at 43% of its goal and
@@ -7674,8 +7678,8 @@ comment lines don't count. `BURI_PROFILE=1` prints the count as
 - check is `check`: name resolution and type checking.
 - dev codegen is everything else up to a linked binary, child processes
   included: the linker and the generators.
-- other is the loader, lint, styles and the build cache. It's reported, not
-  held to a goal. In a test build it also holds `run`, the test runner's own
+- other is the loader, lint, styles and the build cache, against 1 M lines a
+  CPU second. In a test build it also holds `run`, the test runner's own
   work. The tests' processes are left out of every phase.
 
 **Measured on an M3 Pro**, `--goals=time`, the fastest of 3 builds:
