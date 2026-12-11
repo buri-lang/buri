@@ -1627,22 +1627,38 @@ fn window(line: &str, line_start: usize, at: usize) -> Window<'_> {
 /// must escape it the same way; one escaper means one set of edge cases.
 pub fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len().saturating_add(2));
+    json_str_into(&mut out, s);
+    out
+}
+
+/// [`json_str`], appended to `out`. The runs between the bytes that need an
+/// escape are copied whole, since a request carries whole source files.
+pub fn json_str_into(out: &mut String, s: &str) {
+    out.reserve(s.len().saturating_add(2));
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+    let mut rest = s;
+    while let Some(at) = rest
+        .bytes()
+        .position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f))
+    {
+        let (plain, tail) = rest.split_at_checked(at).unwrap_or((rest, ""));
+        out.push_str(plain);
+        let mut chars = tail.chars();
+        match chars.next() {
+            Some('"') => out.push_str("\\\""),
+            Some('\\') => out.push_str("\\\\"),
+            Some('\n') => out.push_str("\\n"),
+            Some('\r') => out.push_str("\\r"),
+            Some('\t') => out.push_str("\\t"),
+            Some(c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
-            c => out.push(c),
+            None => {}
         }
+        rest = chars.as_str();
     }
+    out.push_str(rest);
     out.push('"');
-    out
 }
 
 /// Where a bare name can have come from, for the second half of a candidate

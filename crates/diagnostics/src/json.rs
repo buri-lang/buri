@@ -12,7 +12,7 @@
 //! protocol this reads is machine-written, so being strict costs nothing and
 //! turns a malformed message into a message rather than a guess.
 
-use crate::diagnostics::json_str;
+use crate::diagnostics::json_str_into;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -140,7 +140,7 @@ impl Value {
             Value::Float(n) => {
                 let _ = write!(out, "{:?}", n.get());
             }
-            Value::Str(s) => out.push_str(&json_str(s)),
+            Value::Str(s) => json_str_into(out, s),
             Value::Array(items) => {
                 out.push('[');
                 for (i, v) in items.iter().enumerate() {
@@ -157,7 +157,7 @@ impl Value {
                     if i > 0 {
                         out.push(',');
                     }
-                    out.push_str(&json_str(k));
+                    json_str_into(out, k);
                     out.push(':');
                     v.write(out);
                 }
@@ -206,6 +206,137 @@ pub fn parse(text: &str) -> Result<Value, String> {
         return Err(format!("trailing data at byte {}", p.i));
     }
     Ok(v)
+}
+
+/// A reader for a caller that knows the shape of the text it reads, so a large
+/// answer becomes the caller's own values without a [`Value`] for every
+/// object in it first. Each read is `None` where the text is not that shape,
+/// and the caller then reads the text with [`parse`], which says why.
+///
+/// It nests the way [`parse`] does, so a [`Reader::value`] at any depth
+/// refuses what [`parse`] would refuse there.
+pub struct Reader<'a>(Parser<'a>);
+
+impl<'a> Reader<'a> {
+    pub fn new(text: &'a str) -> Reader<'a> {
+        Reader(Parser {
+            text,
+            b: text.as_bytes(),
+            i: 0,
+            depth: 0,
+        })
+    }
+
+    /// An object, handing `field` each key with the reader at its value.
+    pub fn object(&mut self, mut field: impl FnMut(&str, &mut Self) -> Option<()>) -> Option<()> {
+        self.0.skip_whitespace();
+        self.0.eat(b'{').ok()?;
+        self.0.depth = self.0.depth.saturating_add(1);
+        let mut more = !self.empty(b'}');
+        while more {
+            let key = self.text()?;
+            self.0.skip_whitespace();
+            self.0.eat(b':').ok()?;
+            field(&key, self)?;
+            more = self.close(b'}')?;
+        }
+        self.0.depth = self.0.depth.saturating_sub(1);
+        Some(())
+    }
+
+    /// An array, calling `item` with the reader at each item.
+    pub fn array(&mut self, mut item: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
+        self.0.skip_whitespace();
+        self.0.eat(b'[').ok()?;
+        self.0.depth = self.0.depth.saturating_add(1);
+        let mut more = !self.empty(b']');
+        while more {
+            item(self)?;
+            more = self.close(b']')?;
+        }
+        self.0.depth = self.0.depth.saturating_sub(1);
+        Some(())
+    }
+
+    /// Whether `end` is next, as it is in an empty object or array, and past
+    /// it if so.
+    fn empty(&mut self, end: u8) -> bool {
+        self.0.skip_whitespace();
+        let empty = self.0.b.get(self.0.i) == Some(&end);
+        self.0.i = self.0.i.saturating_add(usize::from(empty));
+        empty
+    }
+
+    /// After an item: `Some(true)` past a `,`, `Some(false)` past `end`.
+    fn close(&mut self, end: u8) -> Option<bool> {
+        self.0.skip_whitespace();
+        let more = [b',', end]
+            .iter()
+            .position(|c| self.0.b.get(self.0.i) == Some(c))?
+            == 0;
+        self.0.bump();
+        Some(more)
+    }
+
+    pub fn string(&mut self) -> Option<String> {
+        self.text().map(std::borrow::Cow::into_owned)
+    }
+
+    /// A string, borrowed from the text where it has no escape in it.
+    fn text(&mut self) -> Option<std::borrow::Cow<'a, str>> {
+        self.0.skip_whitespace();
+        let start = self.0.i;
+        self.0.eat(b'"').ok()?;
+        let from = self.0.i;
+        let rest = self.0.b.get(from..)?;
+        let end = from.saturating_add(rest.iter().position(|c| matches!(c, b'"' | b'\\'))?);
+        match self.0.b.get(end) {
+            Some(b'"') => {
+                self.0.i = end.saturating_add(1);
+                self.0.text.get(from..end).map(std::borrow::Cow::Borrowed)
+            }
+            _ => {
+                self.0.i = start;
+                self.0.string().ok().map(std::borrow::Cow::Owned)
+            }
+        }
+    }
+
+    /// A non-negative integer that fits an `i64`, written as digits alone:
+    /// the offsets of a tool's answer. `None` for any other number, which
+    /// [`Reader::value`] reads.
+    pub fn offset(&mut self) -> Option<usize> {
+        self.0.skip_whitespace();
+        let from = self.0.i;
+        let rest = self.0.b.get(from..)?;
+        let digits = rest
+            .iter()
+            .position(|c| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let end = from.saturating_add(digits);
+        // `parse` reads these on into a float.
+        let more = self
+            .0
+            .b
+            .get(end)
+            .is_some_and(|c| matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'));
+        (!more).then_some(())?;
+        let n: i64 = self.0.text.get(from..end)?.parse().ok()?;
+        self.0.i = end;
+        usize::try_from(n).ok()
+    }
+
+    /// Any one value, as [`parse`] reads it.
+    pub fn value(&mut self) -> Option<Value> {
+        self.0.skip_whitespace();
+        self.0.value().ok()
+    }
+
+    /// Whether nothing but whitespace is left.
+    pub fn end(&mut self) -> bool {
+        self.0.skip_whitespace();
+        self.0.i == self.0.b.len()
+    }
 }
 
 struct Parser<'a> {

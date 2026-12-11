@@ -21,6 +21,7 @@
 //! | [`example`] | `example/` | The worked monorepo — the largest body of Buri here — builds, tests, lints and formats clean. |
 //! | [`incrementality`] | scratch | What the cache may and may not do, read off the `--explain` transcript. |
 //! | [`hermeticity`] | scratch | That a spawn is deterministic, that a perturbed environment changes neither bytes nor verdicts, and that concurrent builds leave the cache intact. |
+//! | [`generator_answers`] | scratch | That a tool's answer reads alike however its JSON is spelled, says what is wrong with one that is not an answer in the words it always did, has its anchors read without a JSON value, and that a request carries an input with its escapes. |
 //! | [`generator_failures`] | scratch | What a build says when a tool process answers nothing, dies, says too much or needs files outside the repository; tools built from each other; contracts and request types the loader refuses. |
 //! | [`generators`] | scratch | That a generated module reaches the host's native backend and its linker, and that the generator the toolchain ships is compiled once per repository. |
 //! | [`goals`] | scratch | That the compile goals' generated workspaces are the same every time and build lint-clean, that the monorepo's tests pass, and that their report names each goal phase with its rate and cache cost, against a baseline that only falls. |
@@ -97,6 +98,7 @@ mod example;
 mod executable_identity;
 mod fix_refusals;
 mod format_corners;
+mod generator_answers;
 mod generator_failures;
 mod generators;
 mod goals;
