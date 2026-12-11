@@ -1,7 +1,8 @@
 //! A small struct of several fields compared through its derived `Equal` and
 //! `Ordered`, natively, on every native backend built in: what each way of
 //! writing the operands answers, and what a step of such comparisons costs
-//! next to comparing the fields by hand, counted rather than timed.
+//! next to comparing the fields by hand, counted rather than timed; and what a
+//! level of a deep value costs its derived `Show`.
 
 use crate::collection_costs::steps_cost;
 use crate::shared::{heap_checked, ran_command};
@@ -197,3 +198,102 @@ fn a_small_struct_compares_at_its_fields_cost() {
 
 /// See [`a_small_struct_compares_at_its_fields_cost`].
 const BOUND: u64 = 32;
+
+/// A program whose `main` takes a depth `n`, builds the value `decls`'
+/// `build(n)` answers and prints the length of its derived `show`.
+fn shown(decls: &str) -> String {
+    format!(
+        r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import {{ NativeHost }};
+from "platform/effect" import {{ Allocator, Environment, Stdout }};
+
+{decls}
+
+export fn main(host: NativeHost): Result<(), Str> {{
+  let ctx = context {{ Allocator: host.alloc, Environment: host.env, Stdout: host.stdout }};
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  io.println(ctx, "${{build(n).show(ctx).length()}}").mapErr(fn(_e) => "stdout")
+}}
+"#
+    )
+}
+
+/// The deep values [`shown`] is run with: each one's name, its declarations,
+/// and how many characters its rendering adds around each level's number and
+/// holds besides.
+const SHOWN: &[(&str, &str, u64, u64)] = &[
+    (
+        "cons",
+        "enum ConsList { Nil, Cons(Int, ConsList) }
+derive Show for ConsList;
+fn build(n: Int): ConsList { more(n, .Nil) }
+fn more(n: Int, acc: ConsList): ConsList {
+  if (n == 0) { acc } else { more(n - 1, .Cons(n, acc)) }
+}",
+        9,
+        4,
+    ),
+    (
+        "rose",
+        "enum Rose { Rose(Int, [Rose]) }
+derive Show for Rose;
+fn build(n: Int): Rose { more(n, .Rose(0, [])) }
+fn more(n: Int, acc: Rose): Rose {
+  if (n == 0) { acc } else { more(n - 1, .Rose(n, [acc])) }
+}",
+        11,
+        12,
+    ),
+    (
+        "chain",
+        "struct Node { v: Int, next: Option<Node> }
+derive Show for Node;
+fn build(n: Int): Node { more(n, Node { v: 0, next: .None }) }
+fn more(n: Int, acc: Node): Node {
+  if (n == 0) { acc } else { more(n - 1, Node { v: n, next: .Some(acc) }) }
+}",
+        27,
+        26,
+    ),
+];
+
+/// The two depths [`shown`] is run at.
+const SHOWN_DEPTHS: (u64, u64) = (2_000, 22_000);
+
+/// **Showing a value costs the same at every level of it.** A derived `show`
+/// answered its own string, which the level above copied into its own, so
+/// showing a cons list cost in proportion to the square of its depth: about
+/// 670,000 instructions a level between these two depths. Each level now
+/// appends to one string, and a level costs about 1,100 on macOS
+/// copy-and-patch at any depth, whether the value nests directly, through a
+/// list or through an `Option` field. The bound is many times that cost and
+/// far under the square's.
+#[test]
+fn a_deep_value_is_shown_at_a_constant_cost_a_level() {
+    let (fewer, more) = SHOWN_DEPTHS;
+    for (backend, build) in crate::e2e::probed_backends() {
+        for (name, decls, around, besides) in SHOWN {
+            let binary = build(&format!("deep-show-levels-{name}"), &shown(decls));
+            // The digits of every number, the characters around each, and the
+            // rest.
+            let length = |n: u64| {
+                let digits: u64 = (1..=n).map(|k| k.to_string().len() as u64).sum();
+                format!("{}\n", digits + around * n + besides)
+            };
+            let n = steps_cost(backend, &binary, SHOWN_DEPTHS, length);
+            let Some(per) = n.map(|n| n / (more - fewer)) else {
+                continue;
+            };
+            eprintln!("{backend}: {per} instructions a level of {name}");
+            assert!(
+                per <= SHOWN_BOUND,
+                "{backend}: {per} instructions a level of a shown {name}, over {SHOWN_BOUND}"
+            );
+        }
+    }
+}
+
+/// See [`a_deep_value_is_shown_at_a_constant_cost_a_level`].
+const SHOWN_BOUND: u64 = 4_000;

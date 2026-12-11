@@ -209,35 +209,88 @@ fn a_long_cons_list_is_hashed_as_a_map_key() {
     );
 }
 
-/// **A long cons list is shown on JavaScript.** `.Cons(1, … .Nil)…)`: the
-/// digits of every number, nine characters around each, and `.Nil`. A native
-/// program shows it with compiled code on the Buri stack, which no runtime
-/// walk is part of, and that code's time grows with the square of the depth;
-/// so this row runs on JavaScript alone, whose runtime walks the value, at a
-/// depth past where that walk stopped when it recursed once per level.
+/// The digits of every number from 1 to [`DEPTH`].
+fn digits() -> usize {
+    (1..=DEPTH).map(|n| n.to_string().len()).sum()
+}
+
+/// [`CONS`] with `ToJson` as well, and `core/json` imported.
+fn cons_json() -> String {
+    format!(
+        "from \"core/json\" import * as json;\n\
+         from \"core/json\" import {{ ToJson }};\n\n{CONS}\n\
+         derive ToJson for ConsList;\n"
+    )
+}
+
+/// **A long cons list is shown.** `.Cons(1, … .Nil)…)`: the digits of every
+/// number, nine characters around each, and `.Nil`.
 #[test]
 fn a_long_cons_list_is_shown() {
     unless_ready!();
-    const SHOWN: usize = 20_000;
-    let digits: usize = (1..=SHOWN).map(|n| n.to_string().len()).sum();
-    let name = "e2e-deep-show";
-    let source = program(
+    deep(
+        "show",
         CONS,
-        &format!("    let s = build({SHOWN}, .Nil).show(ctx);\n    let n = s.length();\n"),
+        "    let s = build(DEPTH, .Nil).show(ctx);\n    let n = s.length();\n",
         "length ${n}",
+        &format!("length {}", digits() + 9 * DEPTH + 4),
     );
-    crate::shared::js_engine();
-    let (checked, paths) = crate::agreement::analyze(name, &source);
-    let js = crate::agreement::run_js(name, &checked, &paths);
-    assert_eq!(
-        js.status, 0,
-        "javascript exited {}:\n{}",
-        js.status, js.stderr
+}
+
+/// **A long cons list is shown in a string template.**
+#[test]
+fn a_long_cons_list_is_shown_in_a_template() {
+    unless_ready!();
+    deep(
+        "template",
+        &format!("from \"core/str\" import * as str;\n\n{CONS}"),
+        "    let xs = build(DEPTH, .Nil);\n    let s = str.format(ctx, \"<${xs}>\");\n    let n = s.length();\n",
+        "length ${n}",
+        &format!("length {}", digits() + 9 * DEPTH + 6),
     );
-    assert_eq!(
-        js.stdout.lines().collect::<Vec<_>>(),
-        [format!("length {}", digits + 9 * SHOWN + 4)],
-        "javascript, stderr:\n{}",
-        js.stderr
+}
+
+/// **A long cons list becomes JSON text.** `{"Cons":[1,…"Nil"]}…`: twelve
+/// characters around each number, and `"Nil"`.
+#[test]
+fn a_long_cons_list_is_written_as_json() {
+    unless_ready!();
+    deep(
+        "json",
+        &cons_json(),
+        "    let s = json.stringify(ctx, build(DEPTH, .Nil).toJson(ctx));\n    \
+         let n = s.length();\n",
+        "length ${n}",
+        &format!("length {}", digits() + 12 * DEPTH + 5),
+    );
+}
+
+/// **A long cons list becomes JSON text with its keys sorted.**
+#[test]
+fn a_long_cons_list_is_written_as_sorted_json() {
+    unless_ready!();
+    deep(
+        "json-sorted",
+        &cons_json(),
+        "    let s = json.stringifySorted(ctx, json.encode(ctx, build(DEPTH, .Nil)));\n    \
+         let n = s.length();\n",
+        "length ${n}",
+        &format!("length {}", digits() + 12 * DEPTH + 5),
+    );
+}
+
+/// **A long cons list becomes JSON text over several lines.** At an indent of
+/// none, eighteen characters around each number: `{`, `"Cons": [`, `,` and
+/// `]`, `}`, each with its newline.
+#[test]
+fn a_long_cons_list_is_written_as_laid_out_json() {
+    unless_ready!();
+    deep(
+        "json-pretty",
+        &cons_json(),
+        "    let s = json.stringifyPretty(ctx, build(DEPTH, .Nil).toJson(ctx), 0);\n    \
+         let n = s.length();\n",
+        "length ${n}",
+        &format!("length {}", digits() + 18 * DEPTH + 5),
     );
 }

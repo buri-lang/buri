@@ -458,21 +458,76 @@ fn isExponent(cs: [Char], i: Int): Bool {
 /// The compact rendering: no spaces, no newlines, keys in the order the value
 /// holds them. `parse` of this is the value it came from.
 export fn stringify<C: Allocator>(ctx: C, value: Json): Str {
-    match (value) {
+    compact(ctx, "", .Next(value, .Done), fn(_c, entries) => entries)
+}
+
+/// What `compact` has still to write, the next value first.
+///
+/// A value rather than the stack, so a document of any depth is written in
+/// constant stack: each step is a tail call. Punctuation waits here as a
+/// `Num`, which is written as its text.
+enum Pending {
+    Done,
+    Next(Json, Pending),
+}
+
+/// `out` with everything `todo` holds written after it on one line, each
+/// object's members in the order `order` puts them.
+fn compact<C: Allocator>(
+    ctx: C,
+    out: Str,
+    todo: Pending,
+    order: fn(C, [(Str, Json)]) => [(Str, Json)],
+): Str {
+    match (todo) {
+        .Done => out,
+        .Next(v, rest) => {
+            match (v) {
+                .Array(items) => {
+                    let then = elements(items, items.length(), .Next(.Num("]"), rest));
+                    compact(ctx, out.concat(ctx, "["), then, order)
+                },
+                .Object(entries) => {
+                    let members = order(ctx, entries);
+                    let then = keyed(members, members.length(), .Next(.Num("}"), rest));
+                    compact(ctx, out.concat(ctx, "{"), then, order)
+                },
+                _ => compact(ctx, out.concat(ctx, scalar(ctx, v)), rest, order),
+            }
+        },
+    }
+}
+
+/// A value that holds no other, written out.
+fn scalar<C: Allocator>(ctx: C, v: Json): Str {
+    match (v) {
         .Null => "null",
         .Bool(b) => if (b) { "true" } else { "false" },
         .Num(text) => text,
         .Str(s) => quote(ctx, s),
-        .Array(items) => {
-            let parts = items.mapCtx(ctx, fn(c, item) => stringify(c, item));
-            str.format(ctx, "[${parts.join(ctx, ",")}]")
+        .Array(_) | .Object(_) => "",
+    }
+}
+
+/// `rest` after the first `n` of `items` and the commas between them.
+fn elements(items: [Json], n: Int, rest: Pending): Pending {
+    match (items.get(n - 1)) {
+        .None => rest,
+        .Some(item) => {
+            let more = Pending.Next(item, rest);
+            elements(items, n - 1, if (n == 1) { more } else { .Next(.Num(","), more) })
         },
-        .Object(entries) => {
-            let parts = entries.mapCtx(ctx, fn(c, e) => {
-                let (k, item) = e;
-                str.format(c, "${quote(c, k)}:${stringify(c, item)}")
-            });
-            str.format(ctx, "{${parts.join(ctx, ",")}}")
+    }
+}
+
+/// [`elements`] for an object's members, each its key, a colon and its value.
+fn keyed(entries: [(Str, Json)], n: Int, rest: Pending): Pending {
+    match (entries.get(n - 1)) {
+        .None => rest,
+        .Some(entry) => {
+            let (key, item) = entry;
+            let more = Pending.Next(.Str(key), .Next(.Num(":"), .Next(item, rest)));
+            keyed(entries, n - 1, if (n == 1) { more } else { .Next(.Num(","), more) })
         },
     }
 }
@@ -508,39 +563,98 @@ export fn stringify<C: Allocator>(ctx: C, value: Json): Str {
 /// }
 /// ```
 export fn stringifyPretty<C: Allocator>(ctx: C, value: Json, indent: Int): Str {
-    laidOut(ctx, value, if (indent < 0) { 0 } else { indent }, 0)
+    laidOut(ctx, "", if (indent < 0) { 0 } else { indent }, .Value(value, 0, .Done))
 }
 
-fn laidOut<C: Allocator>(ctx: C, v: Json, indent: Int, depth: Int): Str {
-    match (v) {
-        .Array(items) => {
-            if (items.isEmpty()) {
-                "[]"
-            } else {
-                let inner = " ".repeat(ctx, indent * (depth + 1));
-                let outer = " ".repeat(ctx, indent * depth);
-                let parts = items.mapCtx(ctx, fn(c, item) => {
-                    str.format(c, "${inner}${laidOut(c, item, indent, depth + 1)}")
-                });
-                str.format(ctx, "[\n${parts.join(ctx, ",\n")}\n${outer}]")
+/// What `laidOut` has still to write, the next part first: `Pending`, with
+/// how deep each array and object is nested.
+enum Laying {
+    Done,
+    Value(Json, Int, Laying),
+    Items([Json], Int, Int, Laying),
+    Members([(Str, Json)], Int, Int, Laying),
+}
+
+/// `out` with everything `todo` holds written after it, `indent` spaces to a
+/// level.
+fn laidOut<C: Allocator>(ctx: C, out: Str, indent: Int, todo: Laying): Str {
+    match (todo) {
+        .Done => out,
+        .Value(v, depth, rest) => {
+            match (v) {
+                .Array(items) => {
+                    if (items.isEmpty()) {
+                        laidOut(ctx, out.concat(ctx, "[]"), indent, rest)
+                    } else {
+                        laidOut(
+                            ctx,
+                            out.concat(ctx, "["),
+                            indent,
+                            .Items(items, 0, depth, rest),
+                        )
+                    }
+                },
+                .Object(entries) => {
+                    if (entries.isEmpty()) {
+                        laidOut(ctx, out.concat(ctx, "{}"), indent, rest)
+                    } else {
+                        let next = out.concat(ctx, "{");
+                        laidOut(ctx, next, indent, .Members(entries, 0, depth, rest))
+                    }
+                },
+                _ => laidOut(ctx, out.concat(ctx, stringify(ctx, v)), indent, rest),
             }
         },
-        .Object(entries) => {
-            if (entries.isEmpty()) {
-                "{}"
-            } else {
-                let inner = " ".repeat(ctx, indent * (depth + 1));
-                let outer = " ".repeat(ctx, indent * depth);
-                let parts = entries.mapCtx(ctx, fn(c, e) => {
-                    let (k, item) = e;
-                    let rendered = laidOut(c, item, indent, depth + 1);
-                    str.format(c, "${inner}${quote(c, k)}: ${rendered}")
-                });
-                str.format(ctx, "{\n${parts.join(ctx, ",\n")}\n${outer}}")
+        .Items(items, at, depth, rest) => {
+            match (items.get(at)) {
+                .None => {
+                    laidOut(
+                        ctx,
+                        out.concat(ctx, closing(ctx, indent, depth, "]")),
+                        indent,
+                        rest,
+                    )
+                },
+                .Some(item) => {
+                    let next = out.concat(ctx, opening(ctx, indent, depth, at));
+                    let after = Laying.Items(items, at + 1, depth, rest);
+                    laidOut(ctx, next, indent, .Value(item, depth + 1, after))
+                },
             }
         },
-        _ => stringify(ctx, v),
+        .Members(entries, at, depth, rest) => {
+            match (entries.get(at)) {
+                .None => {
+                    laidOut(
+                        ctx,
+                        out.concat(ctx, closing(ctx, indent, depth, "}")),
+                        indent,
+                        rest,
+                    )
+                },
+                .Some(entry) => {
+                    let (key, item) = entry;
+                    let next = out
+                        .concat(ctx, opening(ctx, indent, depth, at))
+                        .concat(ctx, quote(ctx, key))
+                        .concat(ctx, ": ");
+                    let after = Laying.Members(entries, at + 1, depth, rest);
+                    laidOut(ctx, next, indent, .Value(item, depth + 1, after))
+                },
+            }
+        },
     }
+}
+
+/// What goes before element `at` of an array or object nested `depth` deep.
+fn opening<C: Allocator>(ctx: C, indent: Int, depth: Int, at: Int): Str {
+    let comma = if (at == 0) { "" } else { "," };
+    str.format(ctx, "${comma}\n${" ".repeat(ctx, indent * (depth + 1))}")
+}
+
+/// An array's or object's closing `bracket`, nested `depth` deep.
+fn closing<C: Allocator>(ctx: C, indent: Int, depth: Int, bracket: Str): Str {
+    str.format(ctx, "\n${" ".repeat(ctx, indent * depth)}${bracket}")
 }
 
 /// The compact rendering with every object's keys in `Str` order, at every
@@ -551,28 +665,13 @@ fn laidOut<C: Allocator>(ctx: C, v: Json, indent: Int, depth: Int): Str {
 /// left alone. Duplicate keys keep the order they arrived in, because the sort
 /// is stable.
 export fn stringifySorted<C: Allocator>(ctx: C, value: Json): Str {
-    stringify(ctx, byKey(ctx, value))
-}
-
-fn byKey<C: Allocator>(ctx: C, v: Json): Json {
-    match (v) {
-        .Array(items) => Json.Array(items.mapCtx(ctx, fn(c, item) => byKey(c, item))),
-        .Object(entries) => {
-            Json.Object(
-                entries
-                    .mapCtx(ctx, fn(c, e) => {
-                        let (k, item) = e;
-                        (k, byKey(c, item))
-                    })
-                    .sortBy(ctx, fn(a, b) => {
-                        let (ka, _va) = a;
-                        let (kb, _vb) = b;
-                        ka.compare(kb)
-                    }),
-            )
-        },
-        _ => v,
-    }
+    compact(ctx, "", .Next(value, .Done), fn(c, entries) => {
+        entries.sortBy(c, fn(a, b) => {
+            let (ka, _va) = a;
+            let (kb, _vb) = b;
+            ka.compare(kb)
+        })
+    })
 }
 
 /// A quoted, escaped string literal.

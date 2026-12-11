@@ -2618,8 +2618,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// It was `row_09_derived_show_of_a_list_is_a_gap` beside an `#[ignore]`d
 /// version of this test, and the ignore reason said to un-ignore this one and
 /// delete that one together. `deriveArrayShow` landed — the element's generated
-/// `show` called once per element into a scratch block of `Str`s, joined by
-/// `buri_rt_show_list` — so that is what happened.
+/// `show` called once per element, each appending to one string — so that is
+/// what happened.
 ///
 /// `Option` and `Result` inside one are covered by [`row_09_derived_show`]. A
 /// bare `[T]`, `Option` or `Result` cannot be shown or interpolated at all —
