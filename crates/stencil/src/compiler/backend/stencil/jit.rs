@@ -2206,6 +2206,7 @@ impl<'a> Jit<'a> {
 
     /// A hand-assembled conditional branch at `at` whose target is `blk`, to
     /// be resolved with the stencils' own.
+    #[inline]
     pub(crate) fn cond_to(&mut self, at: u64, blk: Label) {
         if self.far {
             self.island_due = self.island_due.min(at + ISLAND_AGE);
@@ -2268,8 +2269,8 @@ impl<'a> Jit<'a> {
     /// it. A glue body can be laid out inside another, whose branches below
     /// `base` go on waiting, so the island falls through like any other.
     fn resolve_blocks(&mut self, base: usize, blk: &Labels) {
-        let out = |at: u64, t: u64| !(-(1 << 20)..(1 << 20)).contains(&(t as i64 - at as i64));
         if self.far {
+            let out = |at: u64, t: u64| !(-(1 << 20)..(1 << 20)).contains(&(t as i64 - at as i64));
             self.island(base, |at, b| out(at, blk.at(b)));
         }
         let mut i = base;
@@ -2280,12 +2281,7 @@ impl<'a> Jit<'a> {
                     self.fixups.swap_remove(i);
                 }
                 Fix::BlockCond { at, blk: b } => {
-                    // x86-64's `jcc rel32` reaches the whole region.
-                    if self.target.is_arm64() && out(at, blk.at(b)) {
-                        self.too_far = true;
-                    } else {
-                        self.patch_cond(at, blk.at(b));
-                    }
+                    self.patch_cond(at, blk.at(b));
                     self.fixups.swap_remove(i);
                 }
                 Fix::Func { .. } => i += 1,
@@ -2307,12 +2303,20 @@ impl<'a> Jit<'a> {
 
     /// Copies `bytes` of code into the region, at the address it answers:
     /// past an island when one is due ([`Jit::island_due`]).
+    #[inline]
     pub(crate) fn put_code(&mut self, bytes: &[u8]) -> u64 {
         if self.region.code_addr() >= self.island_due {
-            let now = self.region.code_addr();
-            self.island_due = self.island(0, |at, _| at + ISLAND_AGE <= now);
+            self.island_now();
         }
         self.region.put(bytes)
+    }
+
+    /// The island [`Jit::put_code`] found due.
+    #[cold]
+    #[inline(never)]
+    fn island_now(&mut self) {
+        let now = self.region.code_addr();
+        self.island_due = self.island(0, |at, _| at + ISLAND_AGE <= now);
     }
 
     /// [`Jit::emit`], once for every spelling of a key.
@@ -2716,9 +2720,9 @@ impl<'a> Jit<'a> {
             .set_word(at, (old & 0xfc00_0000) | (w as u32 & 0x03ff_ffff));
     }
 
-    /// The `imm19` of a `b.cc`/`cbz`/`cbnz` the cond fold made a hole: ±1 MiB,
-    /// which [`Jit::resolve_blocks`] and [`Jit::island`] keep every target
-    /// inside.
+    /// The `imm19` of a `b.cc`/`cbz`/`cbnz` the cond fold made a hole: ±1 MiB.
+    /// A target past it leaves the branch as it is and makes the try too far,
+    /// so the code is laid out again with islands ([`Jit::in_reach`]).
     fn patch_cond(&mut self, at: u64, target: u64) {
         // On x86-64 a conditional displacement is 32 bits, so it is the same
         // arithmetic as an unconditional one and there is nothing to veneer.
@@ -2729,10 +2733,11 @@ impl<'a> Jit<'a> {
         let d = target as i64 - at as i64;
         debug_assert!(d % 4 == 0, "misaligned conditional branch");
         let w = d >> 2;
-        assert!(
-            (-(1 << 18)..(1 << 18)).contains(&w),
-            "conditional branch out of imm19 range: {d} bytes"
-        );
+        if !(-(1 << 18)..(1 << 18)).contains(&w) {
+            // Laid out again, with islands ([`Jit::in_reach`]).
+            self.too_far = true;
+            return;
+        }
         let old = self.region.word_at(at);
         self.region
             .set_word(at, (old & 0xff00_001f) | (((w as u32) & 0x7ffff) << 5));
