@@ -192,7 +192,8 @@ pub fn started(program: &std::ffi::OsStr) {
     if !crate::profile::enabled() {
         return;
     }
-    let program = std::fs::canonicalize(program).ok();
+    // Looked up only when some executable is still fresh.
+    let program = std::cell::LazyCell::new(|| std::fs::canonicalize(program).ok());
     let mut fresh = FRESH.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(at) = fresh.iter().position(|p| program.as_ref() == Some(p)) {
         fresh.swap_remove(at);
