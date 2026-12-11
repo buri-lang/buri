@@ -416,3 +416,193 @@ test "every fork over the leaf it started from" {
 "#;
     passes("boxed", test, 1);
 }
+
+/// Json arrays nested `n` deep around a leaf, and a leaf long enough for the
+/// heap, for the descents below. Each descent owns the value it is given:
+/// an arm hands it back whole.
+const NESTED: &str = r#"
+from "core/json" import { Json };
+
+fn build(n: Int, acc: Json): Json {
+    if (n == 0) { acc } else { build(n - 1, .Array([acc])) }
+}
+
+fn leaf<C: Allocator>(ctx: C): Json {
+    .Str(str.format(ctx, "a leaf long enough for the heap ${1}"))
+}
+
+fn checked(j: Json): Result<Json, Str> {
+    match (j) {
+        .Bool(_b) => .Err("a bool"),
+        _ => .Ok(j),
+    }
+}
+"#;
+
+/// The reproduction: a match inside the arm of a match on an element of an
+/// owned list, whose arm jumps with that element. The list is released after
+/// the element is retained.
+#[test]
+fn a_jump_with_an_element_of_a_list_a_match_inside_it_holds_keeps_the_element() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn deepest(a: Json, b: Json): Json {
+    match (a) {
+        .Array(xs) => match (b) {
+            .Array(ys) => match (xs[xs.length() - 1]) {
+                .Some(x) => match (ys[ys.length() - 1]) {
+                    .Some(y) => deepest(x, y),
+                    _ => .Null,
+                },
+                _ => .Null,
+            },
+            _ => b,
+        },
+        _ => a,
+    }
+}
+
+test "the leaf at the bottom of both" {
+    let ctx = context { Allocator: alloc() };
+    assert.isTrue(deepest(build(2, .Null), build(2, .Null)) == .Null);
+    assert.isTrue(deepest(build(3, leaf(ctx)), build(3, leaf(ctx))) == leaf(ctx));
+}
+"#
+    );
+    passes("deepest", &test, 1);
+}
+
+/// The same, with the jump in an `if` inside the arm.
+#[test]
+fn a_jump_in_an_if_with_an_element_of_a_held_list_keeps_the_element() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn bottom(a: Json): Json {
+    match (a) {
+        .Array(xs) => match (xs[0]) {
+            .Some(x) => if (x == .Bool(true)) { .Null } else { bottom(x) },
+            _ => .Null,
+        },
+        _ => a,
+    }
+}
+
+test "the leaf at the bottom" {
+    let ctx = context { Allocator: alloc() };
+    assert.isTrue(bottom(build(3, leaf(ctx))) == leaf(ctx));
+    assert.isTrue(bottom(build(3, .Bool(true))) == .Null);
+}
+"#
+    );
+    passes("bottom", &test, 1);
+}
+
+/// The same, with the jump behind a `&&`.
+#[test]
+fn a_jump_behind_an_and_with_an_element_of_a_held_list_keeps_the_element() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn reaches<C: Allocator>(ctx: C, a: Json, seen: [Json]): Bool {
+    match (a) {
+        .Array(xs) => match (xs[0]) {
+            .Some(x) => x != .Bool(true) && reaches(ctx, x, seen),
+            _ => false,
+        },
+        _ => seen.push(ctx, a).length() == 1 && a == leaf(ctx),
+    }
+}
+
+test "the leaf is reached and a bool stops the descent" {
+    let ctx = context { Allocator: alloc() };
+    assert.isTrue(reaches(ctx, build(3, leaf(ctx)), []));
+    assert.isFalse(reaches(ctx, build(3, .Bool(true)), []));
+}
+"#
+    );
+    passes("reaches", &test, 1);
+}
+
+/// The same, with a `let` and a `?` before the jump, in a match inside the
+/// arm.
+#[test]
+fn a_let_before_a_jump_with_an_element_of_a_held_list_keeps_the_element() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn tried(a: Json): Result<Json, Str> {
+    match (a) {
+        .Array(xs) => match (xs[0]) {
+            .Some(x) => match (xs[xs.length() - 1]) {
+                .Some(_z) => {
+                    let y = checked(x)?;
+                    tried(y)
+                },
+                _ => .Ok(.Null),
+            },
+            _ => .Ok(.Null),
+        },
+        _ => .Ok(a),
+    }
+}
+
+test "the leaf at the bottom, and a bool refused" {
+    let ctx = context { Allocator: alloc() };
+    assert.isTrue(tried(build(3, leaf(ctx))) == .Ok(leaf(ctx)));
+    assert.isTrue(tried(build(3, .Bool(true))) == .Err("a bool"));
+}
+"#
+    );
+    passes("tried", &test, 1);
+}
+
+/// A `?` that fails before a jump, in a match whose every arm jumps: the
+/// list the match held is released on the way out. Directly in the arm, and
+/// in an `if` inside it.
+#[test]
+fn a_try_that_fails_before_a_jump_releases_the_held_list() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn first(a: Json): Result<Json, Str> {
+    match (a) {
+        .Array(xs) => match (xs[0]) {
+            .Some(x) => {
+                let y = checked(x)?;
+                first(y)
+            },
+            _ => first(.Null),
+        },
+        _ => .Ok(a),
+    }
+}
+
+fn counted(a: Json, n: Int): Result<Json, Str> {
+    match (a) {
+        .Array(xs) => match (xs[0]) {
+            .Some(x) => if (n > 0) {
+                let y = checked(x)?;
+                counted(y, n - 1)
+            } else {
+                counted(.Null, n)
+            },
+            _ => counted(.Null, n),
+        },
+        _ => .Ok(a),
+    }
+}
+
+test "the leaf at the bottom, and a bool refused" {
+    let ctx = context { Allocator: alloc() };
+    assert.isTrue(first(build(3, leaf(ctx))) == .Ok(leaf(ctx)));
+    assert.isTrue(first(build(3, .Bool(true))) == .Err("a bool"));
+    assert.isTrue(counted(build(3, leaf(ctx)), 9) == .Ok(leaf(ctx)));
+    assert.isTrue(counted(build(3, .Bool(true)), 9) == .Err("a bool"));
+    assert.isTrue(counted(build(3, leaf(ctx)), 1) == .Ok(.Null));
+}
+"#
+    );
+    passes("refused", &test, 1);
+}

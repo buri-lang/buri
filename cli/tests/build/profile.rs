@@ -1070,6 +1070,55 @@ fn reading_a_list_by_index_is_linear_in_its_element_types() {
     );
 }
 
+/// `n` structs, each holding the one before it, an `Option` of the one before
+/// that and a list of the one before that, deriving `Equal` and `Show`.
+fn derived_chain(n: usize) -> (String, String) {
+    let items: String = (0..n)
+        .map(|i| {
+            let fields = if i < 3 {
+                String::from("    a: Int,\n    b: Str,\n")
+            } else {
+                format!(
+                    "    a: S{},\n    b: Option<S{}>,\n    c: [S{}],\n",
+                    i - 1,
+                    i - 2,
+                    i - 3
+                )
+            };
+            format!("derive Equal, Show for S{i};\nstruct S{i} {{\n{fields}}}\n\n")
+        })
+        .collect();
+    let body = format!(
+        "    let x: Option<S{}> = .None;\n    let _ = io.println(ctx, x.show(ctx)).ignore();\n",
+        n - 1
+    );
+    (items, body)
+}
+
+/// **Reference counting walks a chain of nested types once.** A type whose
+/// first field nests past the classifier's depth bound and whose last is a
+/// list is counted for certain, but the walk kept the bound's mark from the
+/// first field, so the answer was never kept and every type in the chain was
+/// walked again at each type above it: 6,755 walks at 24 types, 4.5 times
+/// what 12 took.
+///
+/// Counted in the types walked.
+#[test]
+fn reference_counting_walks_a_chain_of_nested_types_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    grows_linearly(
+        "planning the reference counts of a chain of nested derived types",
+        |n| {
+            let (items, body) = derived_chain(n);
+            Some(counted_work("native", &items, &body, "types walked for counts").unwrap())
+        },
+        12,
+    );
+}
+
 /// A struct of `n` fields, alternately `Int` and `Str`, that derives `Hash`
 /// and is hashed.
 fn wide_hashed_struct(n: usize) -> (String, String) {
