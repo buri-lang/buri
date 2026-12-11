@@ -6,10 +6,14 @@
  * loading and teardown are left out: the kernel's share of them moves with
  * the machine's load. Before the count starts, the child waits until it runs
  * on a performance core: the kernel's share is larger on an efficiency core,
- * and a run moved between the two pays for the move. The record is
- * "instructions involuntary-switches". */
+ * and a run moved between the two pays for the move. It then counts in the
+ * real-time band, where no timesharing thread preempts it. The record is
+ * "instructions involuntary-switches efficiency-core-instructions". */
 #include <crt_externs.h>
 #include <libproc.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <mach-o/dyld.h>
 #include <pthread/qos.h>
 #include <spawn.h>
@@ -50,6 +54,21 @@ static void await_performance_core(void) {
   }
 }
 
+/* Moves the thread into the real-time band, above every timesharing thread,
+ * with the longest slice the kernel allows, 50 ms. The kernel gives it a
+ * deadline only once it wakes, and without one any other real-time thread
+ * preempts it, so it sleeps briefly. */
+static void take_real_time(void) {
+  mach_timebase_info_data_t base;
+  mach_timebase_info(&base);
+  uint32_t slice = (uint32_t)(50000000ull * base.denom / base.numer);
+  thread_time_constraint_policy_data_t policy = {
+      .period = 0, .computation = slice, .constraint = slice, .preemptible = 0};
+  thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
+                    (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+  usleep(100);
+}
+
 static long switches(void) {
   struct rusage usage;
   getrusage(RUSAGE_SELF, &usage);
@@ -76,6 +95,8 @@ __attribute__((constructor)) static void counted_begin(void) {
   unsetenv("BURI_COUNTED_FIXED");
   unsetenv("DYLD_INSERT_LIBRARIES");
   await_performance_core();
+  take_real_time();
+  await_performance_core();
   start_switches = switches();
   start = usage();
 }
@@ -86,6 +107,8 @@ __attribute__((destructor)) static void counted_end(void) {
   long s = switches();
   FILE *f = fopen(record, "w");
   if (!f) return;
-  fprintf(f, "%llu %ld\n", end.ri_instructions - start.ri_instructions, s - start_switches);
+  uint64_t all = end.ri_instructions - start.ri_instructions;
+  fprintf(f, "%llu %ld %llu\n", all, s - start_switches,
+          all - (end.ri_pinstructions - start.ri_pinstructions));
   fclose(f);
 }

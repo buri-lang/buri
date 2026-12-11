@@ -1,65 +1,77 @@
 //! A child's instructions, counted inside it: from just before its program
 //! starts to just after it ends, laid out the same way on every run, on a
-//! performance core.
+//! performance core, in the real-time band.
 //!
 //! macOS's `ri_instructions` counts the kernel's work on the process too, and
-//! there's no user-only count without root: the kernel splits only time
-//! between user and kernel, not instructions. Most of that work is starting
-//! and ending the process, and it moved with the machine's load: a
-//! `loop_temps` round read 5,299.3 to 5,302.7 instructions under load, the
-//! same binary every time. `counted.c`, loaded into the child, counts from
-//! after loading to exit, and runs the child with ASLR off, whose layouts put
-//! counts of one run on two levels about 17 k apart.
+//! there's no user-only count without root. Most of that work is starting and
+//! ending the process, and it moved with the machine's load, so `counted.c`,
+//! loaded into the child, counts from after loading to exit, and runs the
+//! child with ASLR off, whose layouts put counts of one run on two levels
+//! about 17 k apart.
 //!
-//! What is left is the kernel's work inside the program: its page faults,
-//! system calls, interrupts and preemptions. It only ever adds, and how much
-//! it adds varies from run to run, so a measurement is the fewest
-//! instructions of [`RUNS`] runs ([`fewest`]). It is larger on an efficiency
-//! core: a `loop_temps` round read 5,301.8 there against 5,300.3 on a
-//! performance core, and a run moved from one to the other mid-count paid
-//! about 14 k for the move. So `counted.c` waits for a performance core
-//! before it starts counting. Each involuntary context switch adds about
-//! [`PER_PREEMPTION`], and a loaded machine switches often: a 771 M run read
-//! 790 M after 1,701 switches, and 771 M once they were taken off.
+//! What is left is the kernel's work inside the program, which only ever
+//! adds. Under load most of it was preemption: a `loop_temps` round of the
+//! fewest of 10 runs read over its bound in 0.08% of measurements under a
+//! parallel `native` suite. Each preemption costs thousands of instructions,
+//! and subtracting an estimate of that cost got some runs wrong by up to
+//! 500 k, in both directions. So `counted.c` waits for a performance core and
+//! then takes the real-time band, where the machine's other threads can't
+//! preempt it. Even there, with a parallel `native` suite and three more
+//! `loop_temps` tests at load 15 to 32, 12 of 480 measurements read over the
+//! bound: in each, most of the 10 runs had been switched away from. So a run
+//! the kernel switched away from or ran on an efficiency core is set aside,
+//! and [`fewest`] runs the child until [`RUNS`] runs weren't; under the same
+//! load that read none of 480 over the bound. Interrupts are left, a few
+//! thousand instructions each, which the fewest of [`RUNS`] runs filters out.
 
 use super::hang::Bounds;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-/// The instructions one involuntary context switch adds: the slope of
-/// `ri_instructions` against `ru_nivcsw`, 10.8 to 11.4 k over runs with up to
-/// 1,701 switches, on an M3 Pro under macOS 26.6.
-pub const PER_PREEMPTION: u64 = 11_000;
-
-/// How many runs a measurement takes the fewest instructions of.
-///
-/// Drawn from runs under a parallel `cargo build -j 12` at load 15 to 16 on
-/// an M3 Pro, a `loop_temps` round read over 5,301 in 1.9% of fewest-of-3
-/// measurements before the wait for a performance core, and in 1.0% after
-/// it. The fewest of 7 read over it in up to 0.1%, and the fewest of 10 in
-/// up to 0.01%, at most 5,301.05.
+/// How many undisturbed runs a measurement takes the fewest instructions of.
 pub const RUNS: usize = 10;
 
-/// Runs `run` [`RUNS`] times, and answers what the first run gave and the
-/// fewest instructions any run retired: `None` where nothing counts them.
-pub fn fewest<T>(mut run: impl FnMut() -> (T, Option<u64>)) -> (T, Option<u64>) {
-    let (first, mut fewest) = run();
-    for _ in 1..RUNS {
-        let (_, count) = run();
-        fewest = fewest.zip(count).map(|(a, b)| a.min(b));
+/// How many runs a measurement makes at most, disturbed ones included.
+const ATTEMPTS: usize = 3 * RUNS;
+
+/// One run's count.
+pub struct Counted {
+    /// The instructions its program retired.
+    pub instructions: u64,
+    /// Whether the kernel switched away from it or ran it on an efficiency
+    /// core, either of which adds thousands of instructions.
+    pub disturbed: bool,
+}
+
+/// Runs `run` until [`RUNS`] runs were undisturbed, or [`ATTEMPTS`] runs in
+/// all, and answers what the first run gave and the fewest instructions an
+/// undisturbed run retired, or any run if none was. Where nothing counts
+/// them, it runs once and answers `None`.
+pub fn fewest<T>(mut run: impl FnMut() -> (T, Option<Counted>)) -> (T, Option<u64>) {
+    let (first, count) = run();
+    let mut counts: Vec<Counted> = count.into_iter().collect();
+    while !counts.is_empty()
+        && counts.len() < ATTEMPTS
+        && counts.iter().filter(|c| !c.disturbed).count() < RUNS
+    {
+        counts.extend(run().1);
     }
+    let fewest = counts
+        .iter()
+        .map(|c| (c.disturbed, c.instructions))
+        .min()
+        .map(|(_, n)| n);
     (first, fewest)
 }
 
 /// Spawns `command` with its output piped and answers what it wrote and how it
-/// exited, as [`Child::wait_with_output`], and the instructions its program
-/// retired less [`PER_PREEMPTION`] for each time it was preempted. `None` where
-/// the kernel counts nothing: every platform but macOS, and macOS in a virtual
-/// machine, such as CI's.
+/// exited, as [`Child::wait_with_output`], and its program's count. `None`
+/// where the kernel counts nothing: every platform but macOS, and macOS in a
+/// virtual machine, such as CI's.
 ///
 /// The wait is capped as [`super::hang::CappedChild`]'s are, with a tighter
 /// ceiling on processor time: [`WORK_SHARE`].
-pub fn counted_output(command: &mut Command) -> (Output, Option<u64>) {
+pub fn counted_output(command: &mut Command) -> (Output, Option<Counted>) {
     let standard = Bounds::idle(super::hang::cap());
     let work = standard.work / WORK_SHARE;
     let record = Record::new();
@@ -82,7 +94,7 @@ pub fn counted_output(command: &mut Command) -> (Output, Option<u64>) {
             .split_whitespace()
             .filter_map(|f| f.parse().ok())
             .collect();
-        let [instructions, switches] = fields[..] else {
+        let [instructions, switches, efficient] = fields[..] else {
             panic!(
                 "{what} left no count: `counted.c` writes it at exit, so the program \
                  ended without running its destructors, or ignored \
@@ -91,7 +103,10 @@ pub fn counted_output(command: &mut Command) -> (Output, Option<u64>) {
                 String::from_utf8_lossy(&output.stderr)
             )
         };
-        instructions.saturating_sub(switches.saturating_mul(PER_PREEMPTION))
+        Counted {
+            instructions,
+            disturbed: switches > 0 || efficient > 0,
+        }
     });
     (output, counted)
 }

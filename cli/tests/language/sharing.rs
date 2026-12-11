@@ -659,7 +659,7 @@ await import(pathToFileURL(artifact).href);
     (
         Cost {
             copied,
-            instructions,
+            instructions: instructions.map(|c| c.instructions),
         },
         stdout,
     )
