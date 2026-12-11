@@ -294,9 +294,12 @@ pub enum Work {
     /// Directories lint listed for one package's files, where the repository
     /// listing it already had could not stand in (`lint.rs`).
     PackageDirectoriesListed,
+    /// Functions a call's callee was compared with to tell whether the call
+    /// reads a list's element (`lower/lists.rs`).
+    CalleesComparedForListReads,
 }
 
-const WORKS: usize = Work::PackageDirectoriesListed as usize + 1;
+const WORKS: usize = Work::CalleesComparedForListReads as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -352,6 +355,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "values freed at exit",
     "lint indexes written",
     "package directories listed",
+    "callees compared for list reads",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

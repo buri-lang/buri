@@ -69,6 +69,7 @@ use crate::compiler::middle::ir::{
 };
 use crate::compiler::middle::monomorphize::{FuncKind, Program};
 use crate::compiler::middle::{pairs, rc};
+use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind};
 use crate::compiler::semantics::types::{
     FieldId, FuncIdx, IntPrim, LocalId, Prim, Scalar, Ty, TyConId, TyKind, VariantId,
@@ -231,12 +232,13 @@ fn elem_of(list: &Ty) -> Option<Ty> {
 /// so `rc` lends it, and retains the element only where it outlives the list
 /// or is stored. `list.get` passed as a function value keeps its lowering.
 pub(crate) fn lend_gets(program: &mut Program) {
-    fn lend(e: &mut Expr, gets: &[FuncIdx]) {
+    fn lend(e: &mut Expr, gets: &Dense<FuncIdx, bool>) {
         typed::children_mut(e, &mut |c| lend(c, gets));
         let ExprKind::CallFunc { func, args } = &mut e.kind else {
             return;
         };
-        if !gets.contains(func) {
+        crate::profile::work(crate::profile::Work::CalleesComparedForListReads, 1);
+        if !*gets.get(*func) {
             return;
         }
         let [base, index]: [Expr; 2] = std::mem::take(args)
@@ -250,13 +252,12 @@ pub(crate) fn lend_gets(program: &mut Program) {
             elem,
         };
     }
-    let gets: Vec<FuncIdx> = program
+    // A table rather than a list: a program has a `list.get` for each element
+    // type it reads, and every call in every body asks.
+    let gets: Dense<FuncIdx, bool> = program
         .funcs
-        .entries()
-        .filter(|(_, f)| matches!(&f.kind, FuncKind::Intrinsic(k) if k == "list.get"))
-        .map(|(i, _)| i)
-        .collect();
-    if gets.is_empty() {
+        .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if k == "list.get"));
+    if !gets.iter().any(|g| *g) {
         return;
     }
     for f in program.funcs.iter_mut() {

@@ -373,6 +373,27 @@ fn struct_chain(n: usize) -> (String, Vec<String>) {
     (source, vec![String::from("42")])
 }
 
+/// `n` structs, each read back out of a list of two by index.
+fn list_reads(n: usize) -> (String, Vec<String>) {
+    let decls: String = (0..n)
+        .map(|i| {
+            format!(
+                "struct E{i} {{\n    v: Int,\n    s: Str,\n}}\n\n\
+                 fn read{i}<C: Allocator>(ctx: C, k: Int): Int {{\n    \
+                 let xs = [E{i} {{ v: k, s: str.format(ctx, \"a${{k}}\") }}, E{i} {{ v: k + 1, s: str.format(ctx, \"b\") }}];\n    \
+                 match (xs.get(1)) {{\n        .Some(e) => e.v + e.s.length(),\n        .None => 0,\n    }}\n}}\n\n"
+            )
+        })
+        .collect();
+    let sum = join((0..n).map(|i| format!("read{i}(ctx, {i})")), " + ");
+    let total: usize = (0..n).map(|i| i + 2).sum();
+    let source = format!(
+        "{HEAD}\n{decls}{MAIN}\x20   let total = {sum};\n{}    .Ok(())\n}}\n",
+        say("\"${total}\""),
+    );
+    (source, vec![total.to_string()])
+}
+
 /// A tuple of `n` elements, built, taken apart, compared and shown.
 fn long_tuple(n: usize) -> (String, Vec<String>) {
     let strs = kinds(n);
@@ -877,6 +898,14 @@ fn trait_methods_that_call_back_at_their_own_type_run() {
         &source,
         &["3 6 true false".to_string()],
     );
+}
+
+/// **Lists of two hundred element types are each read by index.**
+#[test]
+fn lists_of_hundreds_of_element_types_are_read_by_index() {
+    unless_ready!();
+    let (source, expected) = list_reads(200);
+    prints("e2e-shape-list-reads", &source, &expected);
 }
 
 /// **A tuple of twenty-four elements, taken apart, compared, sorted and shown.**

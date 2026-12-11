@@ -11776,6 +11776,26 @@ bench full                                                 16.65 k   16.43 k
 bench monorepo                                             43.16 k   43.03 k
 ```
 
+### 6.207 Lowering asks a table whether a call reads a list, 2026-12-11
+
+```text
+private workspace, cold `buri test //...`, one thread, best of 3   before    after
+`lend_gets` instructions                                           489 M     74 M
+dev codegen                                                      32.20 B  31.72 B
+dev codegen instructions a line                                   80.5 k   79.3 k
+```
+
+`lend_gets` rewrites each `list.get` call into a borrowed read. It kept the
+program's `list.get` functions in a list and searched it at every call in
+every body. A program has one `list.get` for each element type it reads, so a
+test build, which links many packages into one program, paid four times more
+per body than a plain build. A table indexed by function answers each call at
+once.
+
+`profile::reading_a_list_by_index_is_linear_in_its_element_types` checks that
+`callees compared for list reads` doubles, no more, when a program reads lists
+of twice as many element types.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

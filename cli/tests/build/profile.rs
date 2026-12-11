@@ -1036,6 +1036,40 @@ fn reference_counting_walks_a_deep_type_once() {
     );
 }
 
+/// **Reading a list by index is linear in a program's element types.** Each
+/// call asked every `list.get` in the program, one for each element type read,
+/// whether it was one: the lowering's pass took four times the instructions per
+/// body on a large test build as on a build. A table answers each call at once.
+/// PERFORMANCE.md §6.207.
+#[test]
+fn reading_a_list_by_index_is_linear_in_its_element_types() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    grows_linearly(
+        "callees compared for list reads",
+        |n| {
+            let items: String = (0..n)
+                .map(|i| {
+                    format!(
+                        "struct E{i} {{\n    v: Int,\n}}\n\n\
+                         fn read{i}(k: Int): Int {{\n    \
+                         [E{i} {{ v: k }}, E{i} {{ v: k + 1 }}].get(1).map(fn(e) => e.v).withDefault(0)\n}}\n\n"
+                    )
+                })
+                .collect();
+            let sum = (0..n)
+                .map(|i| format!("read{i}({i})"))
+                .collect::<Vec<_>>()
+                .join(" + ");
+            let body = format!("    let _ = io.println(ctx, \"${{{sum}}}\").ignore();\n");
+            Some(counted_work("native", &items, &body, "callees compared for list reads").unwrap())
+        },
+        100,
+    );
+}
+
 /// A struct of `n` fields, alternately `Int` and `Str`, that derives `Hash`
 /// and is hashed.
 fn wide_hashed_struct(n: usize) -> (String, String) {
