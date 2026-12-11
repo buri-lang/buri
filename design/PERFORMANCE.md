@@ -4261,7 +4261,7 @@ so a chain of 800 wrote 22 MB of records and read them all back to verify.
   `check_cycles` borrow the shared closures and edges.
 - **A lint record names its closure through its dependencies'.** The closure
   lives in a node: the files the target's dependencies' nodes don't cover,
-  with their hashes, and those nodes (all in one index since 6.204). A node is
+  with their hashes, and those nodes (all in one index since 6.205). A node is
   checked once a run, so a chain lists and checks each file once. A node
   covers exactly the record's closure, so a record holds exactly when it did.
   Records are written after the pass, smallest closure first, so a
@@ -11745,7 +11745,7 @@ ends with a checksum, so an index a crash cut short reads as no index.
 
 `profile::lint_writes_its_records_once_a_run` counts `lint indexes written`.
 
-### 6.205 Lint reads package files off the repository listing, 2026-12-11
+### 6.206 Lint reads package files off the repository listing, 2026-12-11
 
 ```text
 cold `buri build //...`, BURI_THREADS=1, best of 5    before     after   change
