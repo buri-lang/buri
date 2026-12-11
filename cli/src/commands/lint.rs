@@ -3314,13 +3314,13 @@ impl Census {
         census.owner = None;
         census.mentioned.clear();
         let consts = &analysis.checked.consts;
-        for id in analysis.index.consts_about(analysis.whole, own) {
+        // The index lists only constants that have values.
+        let about = analysis.index.consts_about(analysis.whole, own);
+        for (id, value) in about.iter().filter_map(|id| Some((*id, consts.get(id)?))) {
             // Only this target's: a dependent's constant may build one of this
             // package's types, and the dependent is not this target's code.
-            if analysis.holds(tables.const_(*id).module) {
-                if let Some(value) = consts.get(id) {
-                    census.walk(value);
-                }
+            if analysis.holds(tables.const_(id).module) {
+                census.walk(value);
             }
         }
         (census, Held { by_module: held })
