@@ -598,6 +598,13 @@ impl<'a> Jit<'a> {
                     let w = self.width_of(prog, code.ty_of(*e)).min(stride as u32);
                     let src = st.at(*e);
                     let base = i as u64 * stride;
+                    // A wide element is one looping copy, as `mv`'s is, so
+                    // the code is a few stencils however wide the element is.
+                    if w >= MOV_LOOP_BYTES {
+                        let off = u32::try_from(base).ok().or_ice("a list literal over 4 GiB");
+                        self.ptr_store(src, d0, off, w);
+                        continue;
+                    }
                     // An element wider than a word is copied a word at a time,
                     // which is what the aggregate's flat frame layout allows.
                     let (mut done, mut k) = (0u32, 0u64);
