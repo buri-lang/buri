@@ -831,12 +831,12 @@ shared build  <time>
     }
 }
 
-/// **The suite with the most tests is handed out first, and each suite's
-/// longest tests before its shorter ones**, so the tests likeliest to take
-/// longest start while the other suites can still fill the slots beside them.
-/// One job at a time, `BURI_PROFILE` lists the order exactly.
+/// **The suite with the most tests is handed out first**, so the tests
+/// likeliest to take longest start while the other suites can still fill the
+/// slots beside them. One job at a time, a suite's tests go to its one job in
+/// the order they're declared, and `BURI_PROFILE` lists the order exactly.
 #[test]
-fn the_largest_suite_and_its_longest_tests_are_handed_out_first() {
+fn the_largest_suite_is_handed_out_first() {
     if let Some(gap) = ci::native_host_gap() {
         ci::missing("build::scheduling", &gap);
         return;
@@ -851,9 +851,9 @@ fn the_largest_suite_and_its_longest_tests_are_handed_out_first() {
         .unwrap_or_else(|| panic!("no order in the profile:\n{}", indent(&run.all())));
     assert_eq!(
         handed,
-        "//lib/many \"many longest fails\", //lib/many \"many middle\", \
-         //lib/many \"many short\", //lib/some \"some longer\", \
-         //lib/some \"some fails\", //lib/few \"few passes\"",
+        "//lib/many \"many short\", //lib/many \"many longest fails\", \
+         //lib/many \"many middle\", //lib/some \"some fails\", \
+         //lib/some \"some longer\", //lib/few \"few passes\"",
         "{}",
         indent(&run.all())
     );
@@ -886,6 +886,93 @@ fn the_profile_names_only_the_first_ten_tests_handed_out() {
     let run = scratch.run_with_env(&["test", "//...", "--jobs=1"], &[("BURI_PROFILE", "1")]);
     run.ok().says("12 passed, 0 failed, 0 skipped");
     assert_eq!(handed_out(&run).len(), 10, "{}", indent(&run.all()));
+}
+
+/// `//lib/six`, six tests, `t0` to `t5`. `t3` is the longest, so a schedule
+/// by length starts there. With `failing`, `t1` fails.
+fn six_tests(name: &str, failing: bool) -> Scratch {
+    let scratch = Scratch::repo(name);
+    let tests: String = (0..6)
+        .map(|i| {
+            let want = if failing && i == 1 { 2 } else { 1 };
+            let lines = if i == 3 { 6 } else { 1 };
+            let body = "  assert.equal(one(), 1);\n".repeat(lines - 1);
+            format!("test \"t{i}\" {{\n{body}  assert.equal(one(), {want});\n}}\n\n")
+        })
+        .collect();
+    scratch.write(
+        "lib/six/BUILD.buri",
+        "library {\n  test { sources: [\"test/six.buri\"] }\n}\n",
+    );
+    scratch.write("lib/six/lib.buri", "export fn one(): Int { 1 }\n");
+    scratch.write(
+        "lib/six/test/six.buri",
+        &format!(
+            "from \"//lib/six\" import {{ one }};\n\
+             from \"core/testing/assert\" import * as assert;\n\n{tests}"
+        ),
+    );
+    scratch
+}
+
+/// The `test processes` count of a run under `BURI_PROFILE`.
+fn test_processes(run: &Run) -> String {
+    run.stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("test processes "))
+        .unwrap_or_else(|| panic!("no test processes in the profile:\n{}", indent(&run.all())))
+        .to_string()
+}
+
+/// **One job at a time, a suite runs in one process**, whichever of its tests
+/// is the longest or took longest last time. A process goes forward through
+/// its suite's tests, so one that started in the middle would leave the tests
+/// before it to another.
+#[test]
+fn one_job_at_a_time_runs_a_suite_in_one_process() {
+    if let Some(gap) = ci::native_host_gap() {
+        ci::missing("build::scheduling", &gap);
+        return;
+    }
+    let scratch = six_tests("one-job-one-process", false);
+    // The first run goes by length, the second by the first's times.
+    for round in 0..2 {
+        let run = scratch.run_with_env(
+            &["test", "//...", "--force", "--jobs=1"],
+            &[("BURI_PROFILE", "1")],
+        );
+        run.ok().says("6 passed, 0 failed, 0 skipped");
+        assert_eq!(
+            test_processes(&run),
+            "1",
+            "round {round}:\n{}",
+            indent(&run.all())
+        );
+    }
+}
+
+/// **A failing test costs one more process, on every run.** The process ends
+/// at the failure, and the next one goes on from the test after it.
+#[test]
+fn a_failing_suite_starts_as_many_processes_on_every_run() {
+    if let Some(gap) = ci::native_host_gap() {
+        ci::missing("build::scheduling", &gap);
+        return;
+    }
+    let scratch = six_tests("same-processes", true);
+    for round in 0..3 {
+        let run = scratch.run_with_env(
+            &["test", "//...", "--force", "--jobs=1"],
+            &[("BURI_PROFILE", "1")],
+        );
+        run.exits(1).says("5 passed, 1 failed, 0 skipped");
+        assert_eq!(
+            test_processes(&run),
+            "2",
+            "round {round}:\n{}",
+            indent(&run.all())
+        );
+    }
 }
 
 /// A test body that adds up a list of a million numbers: milliseconds of work
@@ -951,12 +1038,12 @@ fn handed_out(run: &Run) -> Vec<String> {
     line.split(", ").map(str::to_string).collect()
 }
 
-/// **A test that took longest last time is handed out first the next time**,
-/// and its suite before a suite with more tests, whatever the length of its
-/// source. The first run has no times, so it goes by test count and source
-/// length. One job at a time, `BURI_PROFILE` lists the order exactly.
+/// **The suite of the test that took longest last time is handed out first
+/// the next time**, before a suite with more tests, whatever the length of its
+/// source. The first run has no times, so it goes by test count. One job at a
+/// time, `BURI_PROFILE` lists the order exactly.
 #[test]
-fn the_test_slowest_last_time_is_handed_out_first() {
+fn the_suite_slowest_last_time_is_handed_out_first() {
     if let Some(gap) = ci::native_host_gap() {
         ci::missing("build::scheduling", &gap);
         return;
@@ -968,35 +1055,26 @@ fn the_test_slowest_last_time_is_handed_out_first() {
     assert_eq!(
         handed_out(&first),
         [
-            "//lib/many \"many three\"",
             "//lib/many \"many one\"",
             "//lib/many \"many two\"",
-            "//lib/slow \"quick longest\"",
+            "//lib/many \"many three\"",
             "//lib/slow \"slow short\"",
+            "//lib/slow \"quick longest\"",
         ],
         "{}",
         indent(&first.all())
     );
     let again = scratch.run_with_env(&args, &[("BURI_PROFILE", "1")]);
     again.heap_ok();
-    let handed = handed_out(&again);
-    // `//lib/many`'s tests all take microseconds, so their order among
-    // themselves is whichever happened to be slowest.
-    let mut rest = handed[2..].to_vec();
-    rest.sort();
     assert_eq!(
-        (&handed[..2], rest),
-        (
-            &[
-                "//lib/slow \"slow short\"".to_string(),
-                "//lib/slow \"quick longest\"".to_string()
-            ][..],
-            vec![
-                "//lib/many \"many one\"".to_string(),
-                "//lib/many \"many three\"".to_string(),
-                "//lib/many \"many two\"".to_string(),
-            ]
-        ),
+        handed_out(&again),
+        [
+            "//lib/slow \"slow short\"",
+            "//lib/slow \"quick longest\"",
+            "//lib/many \"many one\"",
+            "//lib/many \"many two\"",
+            "//lib/many \"many three\"",
+        ],
         "{}",
         indent(&again.all())
     );
@@ -1190,7 +1268,7 @@ fn a_suite_waiting_on_nothing_lets_another_start() {
 
 /// `//lib/wait`'s tests: the first sends into a mailbox its own step filled,
 /// where nothing makes room, and waits there until a timer stops the actor
-/// eight seconds later. It's the longer, so it's handed out first. A process
+/// eight seconds later. It's declared first, so it's handed out first. A process
 /// waiting on a send has no thread runnable, and the timer fires on the
 /// waiting thread, so the wait is idle and bounded.
 const WAIT_TESTS: &str = r#"enum Message<C> {

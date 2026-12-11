@@ -5272,6 +5272,12 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
 /// Each block keeps its number, so verdicts are reported in block order
 /// whichever ran first.
 ///
+/// **A member of one job runs its blocks in order.** Its process can't go
+/// back to a block it passed, so one started at its slowest test would leave
+/// the earlier ones to another, and how many processes that took would depend
+/// on the times recorded last run. In order, it's one process, and one more
+/// per block that aborts, on every run.
+///
 /// A suite with a `timeout_seconds` has one job: a limit bounds the suite's
 /// one process, so it is not divided between several. So does a suite that
 /// paints, whose blocks also run in order: the first block to use a snapshot
@@ -5293,16 +5299,12 @@ fn queue_members(
             .flat_map(|&(from, to)| from..to)
             .collect();
         let recorded = shared.times.suite(&spec.label);
-        let starts = if ordered {
-            (0..blocks.len()).collect()
-        } else {
-            starts_of(&spec.roots, blocks.len(), recorded)
-        };
         let jobs = if ordered {
             1
         } else {
             blocks.len().clamp(1, width.max(1))
         };
+        let slowest = starts_of(&spec.roots, blocks.len(), recorded);
         // The time the test at `at` took, or the suite's size, above every
         // time, for a suite with none recorded: one that has never run might
         // be the slowest.
@@ -5314,12 +5316,14 @@ fn queue_members(
                 .map_or(0, |&ns| ns.min(UNTIMED - 1)),
             None => UNTIMED | u64::try_from(blocks.len()).unwrap_or(0),
         };
-        // Job `k` by the `k`th test it'd start at, and a member run in order,
-        // one job, by its slowest test.
-        let ranks: Vec<u64> = if ordered {
-            vec![(0..blocks.len()).map(rank).max().unwrap_or(0)]
+        // Job `k` by the `k`th slowest test, which it'd start at.
+        let ranks: Vec<u64> = slowest.iter().take(jobs).map(|&at| rank(at)).collect();
+        // One job goes through the blocks in order, so it's one process, plus
+        // one per block that aborts, however long each test took last time.
+        let starts = if jobs == 1 {
+            (0..blocks.len()).collect()
         } else {
-            starts.iter().take(jobs).map(|&at| rank(at)).collect()
+            slowest
         };
         let spec = std::sync::Arc::new(spec);
         let gathered = std::sync::Arc::new(Gathering {
