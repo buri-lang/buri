@@ -1079,12 +1079,17 @@ fn turn(task: &Arc<Task>) -> bool {
     // it, and a thread between tasks is inside no scope at all.
     let thread_arena = crate::memory::arena_slot_of_thread();
     crate::memory::set_arena_slot_of_thread(task_arena(task));
+    // Its glue walks find their floor on its stack, not on this thread's.
+    // SAFETY: only the thread running this turn touches `stack`, which `turn`
+    // filled.
+    let walks = crate::memory::walks_enter_task_stack(unsafe { *task.stack.get() });
     // SAFETY: the task came off the queue, so no other thread is running
     // it, and its saved context is either the frame `new_task` prepared
     // or one this very call wrote on a previous turn. The `Arc` held here
     // keeps the task — and the stack under that context — alive for the
     // whole of it.
     unsafe { switch::buri_rt_task_switch(thread_slot(), *task.sp.get()) };
+    crate::memory::walks_leave(walks);
     set_task_arena(task, crate::memory::arena_slot_of_thread());
     crate::memory::set_arena_slot_of_thread(thread_arena);
     set_running(std::ptr::null());
