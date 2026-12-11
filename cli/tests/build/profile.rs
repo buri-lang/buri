@@ -698,6 +698,34 @@ fn lint_lists_no_package_directory_the_repository_listing_holds() {
     );
 }
 
+/// **A page's repository reads its packages' files off one listing** of the
+/// repository rather than listing each package's directories, and still stops
+/// on a file no rule lists.
+#[test]
+fn a_page_repository_lists_no_package_directory() {
+    let scratch = Scratch::repo("profile-page-listing");
+    scratch.write(
+        "page.md",
+        &[
+            "```textproto file=lib/a/BUILD.buri\nlibrary {}\n```\n",
+            "```buri file=lib/a/lib.buri\nexport fn a(): Int {\n    1\n}\n```\n",
+            "```buri file=lib/a/parts/stray.buri\nexport fn stray(): Int {\n    2\n}\n```\n",
+        ]
+        .join("\n"),
+    );
+    let run = scratch.run_with_env(&["docs", "test", "page.md"], &[("BURI_PROFILE", "1")]);
+    assert!(
+        run.all()
+            .contains("lib/a/parts/stray.buri belongs to no library or binary"),
+        "{}",
+        run.all()
+    );
+    assert_eq!(
+        work_count(&run.all(), "package directories listed"),
+        Some(0.0)
+    );
+}
+
 /// **Lint reads its token rules' tokens off the parse** rather than lexing
 /// each file again: a build that lints and a lint after an edit lex nothing a
 /// second time, and still report what those rules find. A file the parser

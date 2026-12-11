@@ -1661,8 +1661,10 @@ fn build_repository(root: &std::path::Path) -> Result<Vec<BuildError>, String> {
     let mut reported = std::mem::take(&mut session.diagnostics);
     let targets = session.resolve_targets(&[])?;
     // A graph that does not describe the code builds nothing, as under
-    // `buri build`.
-    let graph = crate::commands::lint::graph_errors(&session, &targets, None);
+    // `buri build`. Every package is asked, so one walk of the repository
+    // serves them all.
+    let listing = crate::build::sources::Sources::at(root, flags.clone()).listing();
+    let graph = crate::commands::lint::graph_errors(&session, &targets, Some(&listing));
     let targets = if graph.has_errors() {
         Vec::new()
     } else {
