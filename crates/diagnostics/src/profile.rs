@@ -288,9 +288,12 @@ pub enum Work {
     /// Values freed as the command ends, which only `BURI_FREE_AT_EXIT`
     /// frees (`parallel.rs`).
     ValuesFreedAtExit,
+    /// Lint indexes written, one for each run that took a record down
+    /// (`lint_cache.rs`).
+    LintIndexesWritten,
 }
 
-const WORKS: usize = Work::ValuesFreedAtExit as usize + 1;
+const WORKS: usize = Work::LintIndexesWritten as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -344,6 +347,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "source texts hashed",
     "sources read for lint",
     "values freed at exit",
+    "lint indexes written",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

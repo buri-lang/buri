@@ -34,11 +34,15 @@
 //! Editing `REPO.buri` re-analyses every target regardless: its bytes are in
 //! the graph hash below, because a build file decides what a closure is.
 //!
-//! The key is an ordinary [`ActionKey`], so the toolchain version is in it by
-//! construction and a record another `buri` wrote is unreachable rather than
-//! trusted; entries land in `.buri/cache`, which `buri clean` drops and which
-//! [`Cache::put`] writes through a temporary and a rename, so two `buri lint`
-//! runs on one repository cannot leave half a record between them.
+//! Every record under one build graph, build mode and toolchain is in one
+//! cache entry, the index, filed under an ordinary [`ActionKey`]. So the
+//! toolchain version is in its key by construction, and an index another `buri`
+//! wrote is unreachable rather than trusted. It lands in `.buri/cache`, which
+//! `buri clean` drops and which [`Cache::put`] writes through a temporary and a
+//! rename, so two `buri lint` runs on one repository cannot leave half an index
+//! between them. The last one to write wins, and the records only the other
+//! took down are analysed again next time. An index ends with a checksum of
+//! its bytes, so one a crash cut short or garbled reads as no index at all.
 #![allow(
     clippy::arithmetic_side_effects,
     reason = "the arithmetic here walks a cursor forward through a byte buffer, and every step \
@@ -53,13 +57,11 @@ use crate::commands::arguments::{BuildMode, Flags};
 use crate::diagnostics::{Diagnostic, Edit, FileId, SecondarySpan, Severity, SourceMap, Span};
 use std::path::{Path, PathBuf};
 
-/// The shape of a record, so that a change to the encoding below is a miss
-/// rather than a misreading. The toolchain version is already in every key;
-/// this is what makes the decoder safe to point at a truncated file.
-const FORMAT: &[u8] = b"buri-lint-findings-3\n";
-
-/// The shape of a closure node ([`Store::node_of`]).
-const NODE_FORMAT: &[u8] = b"buri-lint-closure-1\n";
+/// The shape of the index, so that a change to the encoding below is a miss
+/// rather than a misreading. The toolchain is already in its key; this and the
+/// checksum at the end are what make the decoder safe to point at a file a
+/// crash cut short or left garbled.
+const FORMAT: &[u8] = b"buri-lint-index-1\n";
 
 /// What the per-target pass adds to the report, around the package rules.
 ///
@@ -72,10 +74,16 @@ pub struct Parts {
 }
 
 /// One repository's lint records, for the length of one command.
+///
+/// Every record under one build graph, mode and toolchain is in one cache
+/// entry, the index: read once when the store opens, and written once by
+/// [`Store::flush`] when this run took something down. A record per file cost
+/// a temporary, a write, a tag and a rename for each target and each closure
+/// node, and those were most of what a cold lint spent outside the analysis.
 pub struct Store {
     cache: Cache,
     root: PathBuf,
-    /// The file hashing every key is built from — the same machinery the
+    /// The file hashing every record is checked with — the same machinery the
     /// language server keys its per-closure answers on.
     sources: Sources,
     /// Empty: at the terminal the disk holds the only copy there is.
@@ -90,49 +98,32 @@ pub struct Store {
     paths: crate::hash::Map<std::ffi::OsString, u32>,
     /// Each named file's hash now, by number.
     hashes: Vec<Option<u64>>,
-    /// Each closure node asked about, by key: the node when it still holds.
-    holds: crate::hash::Map<String, Option<std::rc::Rc<Node>>>,
+    /// The closure nodes: the index's, then the ones this run wrote. A node's
+    /// children come before it.
+    nodes: Vec<Node>,
+    /// Each target's record, by [`Store::name`]: its closure node and its
+    /// findings, encoded.
+    records: crate::hash::Map<String, (u32, Vec<u8>)>,
     /// The node each target's record named or was written with, this run.
-    nodes: crate::hash::Map<TargetId, (ActionKey, std::rc::Rc<Node>)>,
+    held: crate::hash::Map<TargetId, u32>,
     /// Records [`Store::remember`] took, written by [`Store::flush`].
     pending: Vec<Pending>,
 }
 
-/// A closure node that still holds, as read: the files it lists, and the nodes
-/// it shares the rest with.
+/// A closure node: the files it lists, each with the hash of its bytes when
+/// the node was written, and the nodes it shares the rest with, so a chain of
+/// targets lists each file once.
 struct Node {
-    own: Vec<u32>,
-    children: Vec<std::rc::Rc<Node>>,
+    own: Vec<(u32, u64)>,
+    children: Vec<u32>,
+    /// Whether every file it covers still holds those bytes, once asked.
+    holds: Option<bool>,
     /// Every file it covers, sorted, once a new node needs them.
     set: std::cell::OnceCell<std::rc::Rc<Vec<u32>>>,
 }
 
-impl Node {
-    fn of(own: Vec<u32>, children: Vec<std::rc::Rc<Node>>) -> std::rc::Rc<Node> {
-        std::rc::Rc::new(Node {
-            own,
-            children,
-            set: std::cell::OnceCell::new(),
-        })
-    }
-
-    /// Every file the node covers, as sorted numbers.
-    fn set(&self) -> std::rc::Rc<Vec<u32>> {
-        let set = self.set.get_or_init(|| {
-            let mut set = self.own.clone();
-            for child in &self.children {
-                set.extend(child.set().iter().copied());
-            }
-            set.sort_unstable();
-            set.dedup();
-            std::rc::Rc::new(set)
-        });
-        std::rc::Rc::clone(set)
-    }
-}
-
 /// A record waiting for [`Store::flush`]: its closure, as file numbers, sorted,
-/// and the rest of it, encoded.
+/// and its findings, encoded.
 struct Pending {
     target: TargetId,
     closure: Vec<u32>,
@@ -144,7 +135,7 @@ impl Store {
         let mut sources = Sources::at(root, flags.clone());
         let overlay = Overlay::new();
         let graph = sources.graph_key(&overlay);
-        Store {
+        let mut store = Store {
             cache: Cache::open(root),
             root: root.to_path_buf(),
             sources,
@@ -156,10 +147,72 @@ impl Store {
             names: Vec::new(),
             paths: crate::hash::Map::default(),
             hashes: Vec::new(),
-            holds: crate::hash::Map::default(),
-            nodes: crate::hash::Map::default(),
+            nodes: Vec::new(),
+            records: crate::hash::Map::default(),
+            held: crate::hash::Map::default(),
             pending: Vec::new(),
+        };
+        if let Some(bytes) = store.cache.get(&store.index_key()) {
+            // Read whole or not at all: a half-read index leaves nothing.
+            if store.read_index(&bytes).is_none() {
+                store.nodes.clear();
+                store.records.clear();
+            }
         }
+        store
+    }
+
+    /// The key the index is filed under: the action, the build mode, this
+    /// toolchain's version and the build graph.
+    ///
+    /// The graph is in the key because it decides what a closure *is*: a
+    /// `BUILD.buri` edit can add a dependency, and a file appearing can turn a
+    /// finding on, neither of which shows in the bytes of any file already in
+    /// a closure.
+    fn index_key(&self) -> ActionKey {
+        let mut builder = KeyBuilder::new(Action::Lint, self.mode);
+        builder.input("index", FORMAT);
+        builder.input("graph", &self.graph.to_le_bytes());
+        builder.finish()
+    }
+
+    /// Takes in the index's nodes and records, or `None` when its bytes are
+    /// not an index this version wrote whole.
+    fn read_index(&mut self, bytes: &[u8]) -> Option<()> {
+        let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
+        if checksum(body).to_le_bytes() != sum {
+            return None;
+        }
+        let mut reader = Reader::after(FORMAT, body)?;
+        let mut files = Vec::new();
+        for _ in 0..reader.u32()? {
+            let name = reader.text()?;
+            files.push((self.id(&name), reader.u64()?));
+        }
+        for _ in 0..reader.u32()? {
+            let mut own = Vec::new();
+            for _ in 0..reader.u32()? {
+                own.push(*files.get(reader.u32()? as usize)?);
+            }
+            let mut children = Vec::new();
+            for _ in 0..reader.u32()? {
+                // A child comes before its parent, which is also what keeps a
+                // garbled index from naming a cycle.
+                let child = reader.u32()?;
+                (child < self.nodes.len() as u32).then_some(())?;
+                children.push(child);
+            }
+            self.nodes.push(Node::of(own, children, None));
+        }
+        for _ in 0..reader.u32()? {
+            let name = reader.text()?;
+            let node = reader.u32()?;
+            (node < self.nodes.len() as u32).then_some(())?;
+            let length = reader.u32()? as usize;
+            let findings = reader.take(length)?.to_vec();
+            self.records.insert(name, (node, findings));
+        }
+        reader.at_end().then_some(())
     }
 
     /// The number a file's repository-relative name goes by this run.
@@ -219,60 +272,51 @@ impl Store {
     }
 
     /// Whether every file a closure node covers still holds the bytes it did.
-    ///
-    /// A node lists some files with their hashes and names the nodes it
-    /// shares the rest with, so a chain of targets lists each file once. Each
-    /// node is asked once a run.
-    /// The node, read as it is checked, when it holds.
-    fn holds(&mut self, key: &ActionKey) -> Option<std::rc::Rc<Node>> {
-        if let Some(known) = self.holds.get(key.as_str()) {
-            return known.clone();
+    /// Each node is asked once a run.
+    fn holds(&mut self, node: u32) -> Option<bool> {
+        let at = self.nodes.get(node as usize)?;
+        if let Some(known) = at.holds {
+            return Some(known);
         }
-        let held = self.check_node(key);
-        self.holds.insert(key.as_str().to_string(), held.clone());
-        held
+        let own = at.own.clone();
+        let children = at.children.clone();
+        let holds = own.iter().all(|&(id, was)| self.hash(id) == was)
+            && children
+                .iter()
+                .all(|&child| self.holds(child) == Some(true));
+        self.nodes.get_mut(node as usize)?.holds = Some(holds);
+        Some(holds)
     }
 
-    fn check_node(&mut self, key: &ActionKey) -> Option<std::rc::Rc<Node>> {
-        let bytes = self.cache.get(key)?;
-        let mut reader = Reader::after(NODE_FORMAT, &bytes)?;
-        let mut own = Vec::new();
-        for _ in 0..reader.u32()? {
-            let name = reader.text()?;
-            let was = reader.u64()?;
-            let id = self.id(&name);
-            if self.hash(id) != was {
-                return None;
-            }
-            own.push(id);
-        }
-        let mut children = Vec::new();
-        for _ in 0..reader.u32()? {
-            let child = ActionKey::parse(&reader.text()?)?;
-            children.push(self.holds(&child)?);
-        }
-        Some(Node::of(own, children))
+    /// Every file a node covers, as sorted numbers.
+    fn set(&self, node: u32) -> std::rc::Rc<Vec<u32>> {
+        self.nodes
+            .get(node as usize)
+            .map_or_else(std::rc::Rc::default, |at| {
+                std::rc::Rc::clone(at.set.get_or_init(|| {
+                    let mut set: Vec<u32> = at.own.iter().map(|&(id, _)| id).collect();
+                    for &child in &at.children {
+                        set.extend(self.set(child).iter().copied());
+                    }
+                    set.sort_unstable();
+                    set.dedup();
+                    std::rc::Rc::new(set)
+                }))
+            })
     }
 
-    /// Writes the node covering exactly `closure`, and answers its key.
+    /// Adds the node covering exactly `closure`, and answers its number.
     ///
     /// The node names every node of `target`'s dependencies whose files are
-    /// all in `closure`, and lists the rest. Content-addressed, so two
-    /// targets with one closure share a node, and one already written is not
-    /// written again.
-    fn node_of(
-        &mut self,
-        session: &Session,
-        target: TargetId,
-        closure: &[u32],
-    ) -> (ActionKey, std::rc::Rc<Node>) {
+    /// all in `closure`, and lists the rest.
+    fn node_of(&mut self, session: &Session, target: TargetId, closure: &[u32]) -> u32 {
         let mut covered = vec![false; closure.len()];
-        let mut children: Vec<ActionKey> = Vec::new();
+        let mut children: Vec<u32> = Vec::new();
         for (dep, _) in session.workspace.dep_edges(target) {
-            let Some((key, node)) = self.nodes.get(&dep).cloned() else {
+            let Some(&node) = self.held.get(&dep) else {
                 continue;
             };
-            let set = node.set();
+            let set = self.set(node);
             // Both sorted: one pass says whether `set` is inside `closure`,
             // and where.
             let mut at = Vec::with_capacity(set.len());
@@ -287,57 +331,36 @@ impl Store {
                 }
                 found
             });
-            if inside && !children.iter().any(|c| c.as_str() == key.as_str()) {
+            if inside && !children.contains(&node) {
                 // `at` holds indices into `closure`, and so into `covered`.
                 for i in at {
                     covered.get_mut(i).into_iter().for_each(|c| *c = true);
                 }
-                children.push(key);
+                children.push(node);
             }
         }
-        let mut out = NODE_FORMAT.to_vec();
-        let own: Vec<u32> = closure
-            .iter()
-            .zip(&covered)
-            .filter(|(_, c)| !**c)
-            .map(|(f, _)| *f)
-            .collect();
-        put_u32(&mut out, own.len() as u32);
-        for f in own {
-            let hash = self.hash_in(f, Some(&session.map));
-            put_text(
-                &mut out,
-                self.names.get(f as usize).map_or("", String::as_str),
-            );
-            put_u64(&mut out, hash);
+        let mut own = Vec::new();
+        for (&f, _) in closure.iter().zip(&covered).filter(|(_, c)| !**c) {
+            own.push((f, self.hash_in(f, Some(&session.map))));
         }
-        children.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        put_u32(&mut out, children.len() as u32);
-        for child in &children {
-            put_text(&mut out, child.as_str());
-        }
-        let key = ActionKey::of(&out);
-        if self.cache.entry(&key).is_none() {
-            self.cache.put(&key, &out);
-        }
-        let node = Node::of(closure.to_vec(), Vec::new());
-        self.holds
-            .insert(key.as_str().to_string(), Some(std::rc::Rc::clone(&node)));
-        (key, node)
+        let node = Node::of(own, children, Some(true));
+        // Its files are the closure, so no walk works them out again.
+        let _ = node.set.set(std::rc::Rc::new(closure.to_vec()));
+        self.nodes.push(node);
+        u32::try_from(self.nodes.len() - 1).unwrap_or(u32::MAX)
     }
 
-    /// The key one target's findings are filed under: the action, the build
-    /// mode, this toolchain's version, the target, and the build graph.
-    ///
-    /// The graph is in the key rather than in the record because it decides
-    /// what the closure *is*: a `BUILD.buri` edit can add a dependency, and a
-    /// file appearing can turn a finding on, neither of which shows in the
-    /// bytes of any file already in the closure.
+    /// The name a target's record goes by in the index: its label and kind.
+    fn name(session: &Session, target: TargetId) -> String {
+        format!("{} {}", session.workspace.label(target), target.kind.name())
+    }
+
+    /// The key `--explain` prints for a target: the action, the build mode,
+    /// this toolchain's version, the target, and the build graph. It names the
+    /// record, and one target keeps one key however its sources move.
     fn key(&self, session: &Session, target: TargetId) -> ActionKey {
         let kind = target.kind.name();
         let mut builder = KeyBuilder::new(Action::Lint, self.mode);
-        // The declared sources are in the graph hash below, which is over the
-        // bytes of every build file, so they are not listed again here.
         builder.rule_identity(&session.workspace.label(target), kind, &[]);
         builder.input("graph", &self.graph.to_le_bytes());
         builder.finish()
@@ -354,23 +377,22 @@ impl Store {
     /// Says nothing: [`Store::reused`] says so when the caller replays it, so
     /// `--explain` lists the targets in the order the report reads them.
     pub fn recall(&mut self, session: &mut Session, target: TargetId) -> Option<Parts> {
-        let key = self.key(session, target);
-        let bytes = self.cache.get(&key)?;
-        let mut reader = Reader::new(&bytes)?;
-        let closure = ActionKey::parse(&reader.text()?)?;
-        let node = self.holds(&closure)?;
+        let name = Store::name(session, target);
+        let node = self.records.get(&name)?.0;
+        self.holds(node)?.then_some(())?;
+        let findings = &self.records.get(&name)?.1;
+        let mut reader = Reader::after(b"", findings)?;
         let parts = Parts {
             analysis: read_findings(&mut reader, &mut session.map, &self.root)?,
             target: read_findings(&mut reader, &mut session.map, &self.root)?,
         };
-        self.nodes.insert(target, (closure, node));
+        self.held.insert(target, node);
         Some(parts)
     }
 
     /// `--explain`'s line for a target [`Store::recall`] answered.
     pub fn reused(&self, session: &Session, target: TargetId) {
-        let key = self.key(session, target);
-        self.say(Status::Cached, session, target, &key);
+        self.say(Status::Cached, session, target);
     }
 
     /// Takes down what this run found, under the closure it read
@@ -382,8 +404,7 @@ impl Store {
         closure: &[PathBuf],
         parts: &Parts,
     ) {
-        let key = self.key(session, target);
-        self.say(Status::Run, session, target, &key);
+        self.say(Status::Run, session, target);
         let mut ids: Vec<u32> = closure
             .iter()
             .map(|path| self.id_of_path(session, path))
@@ -404,21 +425,112 @@ impl Store {
         });
     }
 
-    /// Writes what [`Store::remember`] took. A target's node can name its
-    /// dependencies' only once theirs exist, so the smallest closures go
-    /// first: a dependency's closure is inside its dependent's.
+    /// Writes what [`Store::remember`] took, into the index beside the records
+    /// this run did not replace. A target's node can name its dependencies'
+    /// only once theirs exist, so the smallest closures go first: a
+    /// dependency's closure is inside its dependent's.
     pub fn flush(&mut self, session: &Session) {
+        if self.pending.is_empty() {
+            return;
+        }
         let mut pending = std::mem::take(&mut self.pending);
         pending.sort_by_key(|p| p.closure.len());
         for p in pending {
-            let (node, held) = self.node_of(session, p.target, &p.closure);
-            let mut out = FORMAT.to_vec();
-            put_text(&mut out, node.as_str());
-            self.nodes.insert(p.target, (node, held));
-            out.extend_from_slice(&p.findings);
-            let key = self.key(session, p.target);
-            self.cache.put(&key, &out);
+            let node = self.node_of(session, p.target, &p.closure);
+            self.held.insert(p.target, node);
+            self.records
+                .insert(Store::name(session, p.target), (node, p.findings));
         }
+        let index = self.index();
+        crate::profile::work(crate::profile::Work::LintIndexesWritten, 1);
+        self.cache.put(&self.index_key(), &index);
+    }
+
+    /// The index's bytes: every record whose node is not known to have moved,
+    /// and the nodes and files those reach, and no others.
+    fn index(&self) -> Vec<u8> {
+        let mut records: Vec<(&String, &(u32, Vec<u8>))> = self
+            .records
+            .iter()
+            .filter(|(_, (node, _))| {
+                self.nodes
+                    .get(*node as usize)
+                    .is_some_and(|n| n.holds != Some(false))
+            })
+            .collect();
+        records.sort_by(|a, b| a.0.cmp(b.0));
+        // Reached from a record. A child comes before its parent, so one walk
+        // down from the last node marks them all.
+        let mut reached = vec![false; self.nodes.len()];
+        for (_, (node, _)) in &records {
+            reached
+                .get_mut(*node as usize)
+                .into_iter()
+                .for_each(|r| *r = true);
+        }
+        let mut number = vec![u32::MAX; self.nodes.len()];
+        for at in (0..self.nodes.len()).rev() {
+            if reached.get(at) != Some(&true) {
+                continue;
+            }
+            for &child in self.nodes.get(at).map_or(&[][..], |n| &n.children[..]) {
+                reached
+                    .get_mut(child as usize)
+                    .into_iter()
+                    .for_each(|r| *r = true);
+            }
+        }
+        let mut files: crate::hash::Map<(u32, u64), u32> = crate::hash::Map::default();
+        let mut file_list = Vec::new();
+        let mut nodes = Vec::new();
+        let mut count = 0u32;
+        for (at, node) in self.nodes.iter().enumerate() {
+            if reached.get(at) != Some(&true) {
+                continue;
+            }
+            number.get_mut(at).into_iter().for_each(|n| *n = count);
+            count += 1;
+            put_u32(&mut nodes, node.own.len() as u32);
+            for file in &node.own {
+                let next = files.len() as u32;
+                let file_number = *files.entry(*file).or_insert_with(|| {
+                    file_list.push(*file);
+                    next
+                });
+                put_u32(&mut nodes, file_number);
+            }
+            put_u32(&mut nodes, node.children.len() as u32);
+            for &child in &node.children {
+                put_u32(
+                    &mut nodes,
+                    number.get(child as usize).copied().unwrap_or(u32::MAX),
+                );
+            }
+        }
+        let mut out = FORMAT.to_vec();
+        put_u32(&mut out, file_list.len() as u32);
+        for (id, hash) in file_list {
+            put_text(
+                &mut out,
+                self.names.get(id as usize).map_or("", String::as_str),
+            );
+            put_u64(&mut out, hash);
+        }
+        put_u32(&mut out, count);
+        out.extend_from_slice(&nodes);
+        put_u32(&mut out, records.len() as u32);
+        for (name, (node, findings)) in records {
+            put_text(&mut out, name);
+            put_u32(
+                &mut out,
+                number.get(*node as usize).copied().unwrap_or(u32::MAX),
+            );
+            put_u32(&mut out, findings.len() as u32);
+            out.extend_from_slice(findings);
+        }
+        let sum = checksum(&out);
+        put_u64(&mut out, sum);
+        out
     }
 
     /// `--explain`'s line for one target: what became of it, and the key.
@@ -426,15 +538,38 @@ impl Store {
     /// The same fields the build's transcript uses, with `-` where a build
     /// writes the platform: a lint asks one question of a target's whole
     /// closure whatever that target is built for.
-    fn say(&self, status: Status, session: &Session, target: TargetId, key: &ActionKey) {
+    fn say(&self, status: Status, session: &Session, target: TargetId) {
+        if !self.explain {
+            return;
+        }
         crate::build::cache::explain_without_platform(
-            self.explain,
+            true,
             status,
             Action::Lint,
             &session.workspace.label(target),
-            key,
+            &self.key(session, target),
         );
     }
+}
+
+impl Node {
+    fn of(own: Vec<(u32, u64)>, children: Vec<u32>, holds: Option<bool>) -> Node {
+        Node {
+            own,
+            children,
+            holds,
+            set: std::cell::OnceCell::new(),
+        }
+    }
+}
+
+/// The hash the index ends with, over every byte before it, so that an index
+/// a crash cut short or a disk garbled reads as no index at all.
+fn checksum(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = crate::hash::FxHasher::default();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 // ---------------------------------------------------------------------------
@@ -531,16 +666,17 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Option<Reader<'a>> {
-        Reader::after(FORMAT, bytes)
-    }
-
     /// A cursor past `format`, for a record that starts with it.
     pub(crate) fn after(format: &[u8], bytes: &'a [u8]) -> Option<Reader<'a>> {
         (bytes.get(..format.len()) == Some(format)).then_some(Reader {
             bytes,
             at: format.len(),
         })
+    }
+
+    /// Whether every byte has been read.
+    fn at_end(&self) -> bool {
+        self.at == self.bytes.len()
     }
 
     fn take(&mut self, count: usize) -> Option<&'a [u8]> {
@@ -730,10 +866,10 @@ mod tests {
             sections: None,
         };
 
-        let mut bytes = FORMAT.to_vec();
+        let mut bytes = Vec::new();
         put_u32(&mut bytes, 1);
         put_diagnostic(&mut bytes, &map, &d);
-        let mut reader = Reader::new(&bytes).expect("the format line is there");
+        let mut reader = Reader::after(b"", &bytes).expect("a reader");
         let back = read_findings(&mut reader, &mut map, &root).expect("the record reads");
 
         let one = back.first().expect("one finding");
@@ -765,36 +901,31 @@ mod tests {
     fn a_span_with_no_location_survives() {
         let (mut map, root, _) = one_file();
         let d = Diagnostic::error(Span::NONE, "in no file at all");
-        let mut bytes = FORMAT.to_vec();
+        let mut bytes = Vec::new();
         put_u32(&mut bytes, 1);
         put_diagnostic(&mut bytes, &map, &d);
-        let mut reader = Reader::new(&bytes).expect("the format line is there");
+        let mut reader = Reader::after(b"", &bytes).expect("a reader");
         let back = read_findings(&mut reader, &mut map, &root).expect("the record reads");
         assert!(back.first().is_some_and(|d| d.span.is_none()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Bytes that are not a record of this shape read as a miss, at any length.
-    /// The decoder is pointed at every prefix of a real record, because a
-    /// truncated file is what a write interrupted mid-flight would leave.
+    /// A record cut short reads as a miss, at any length. The decoder is
+    /// pointed at every prefix of a real record.
     #[test]
-    fn a_truncated_or_foreign_record_reads_as_a_miss() {
+    fn a_truncated_record_reads_as_a_miss() {
         let (mut map, root, id) = one_file();
         let d = Diagnostic::error(Span::new(id, 0, 4), "something");
-        let mut bytes = FORMAT.to_vec();
+        let mut bytes = Vec::new();
         put_u32(&mut bytes, 1);
         put_diagnostic(&mut bytes, &map, &d);
 
-        assert!(
-            Reader::new(b"buri-lint-findings-0\n").is_none(),
-            "another format was read"
-        );
-        assert!(Reader::new(b"").is_none(), "an empty file was read");
         for length in 0..bytes.len() {
             let Some(prefix) = bytes.get(..length) else {
                 continue;
             };
-            let read = Reader::new(prefix).and_then(|mut r| read_findings(&mut r, &mut map, &root));
+            let read =
+                Reader::after(b"", prefix).and_then(|mut r| read_findings(&mut r, &mut map, &root));
             assert!(
                 read.is_none(),
                 "a record truncated to {length} bytes was read"

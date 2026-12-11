@@ -627,6 +627,37 @@ fn lint_reads_and_hashes_each_source_once() {
     assert_eq!(lint(), (0.0, 2.0), "a warm lint: hashed, read again");
 }
 
+/// **Lint writes its records once a run, however many targets it analysed.**
+/// Every record goes into one index, so a cold lint of three targets writes
+/// one, a warm one writes none, and an edit writes one again.
+#[test]
+fn lint_writes_its_records_once_a_run() {
+    let scratch = Scratch::repo("profile-lint-index");
+    for (package, deps) in [
+        ("money", ""),
+        ("ledger", "  dependencies: [\"//lib/money\"]\n"),
+        ("kit", ""),
+    ] {
+        scratch.write(
+            &format!("lib/{package}/BUILD.buri"),
+            &format!("library {{\n{deps}  visibility: [\"//visibility:public\"]\n}}\n"),
+        );
+        scratch.write(
+            &format!("lib/{package}/lib.buri"),
+            "export fn one(): I64 { 1 }\n",
+        );
+    }
+    let lint = || {
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        work_count(&run.all(), "lint indexes written").unwrap()
+    };
+    assert_eq!(lint(), 1.0, "a cold lint of three targets");
+    assert_eq!(lint(), 0.0, "a warm lint");
+    scratch.write("lib/money/lib.buri", "export fn one(): I64 { 2 }\n");
+    assert_eq!(lint(), 1.0, "a lint after an edit");
+}
+
 /// Asserts that `work(2n)` is at most 2.3 times `work(n)`. Where the platform
 /// has no counter, there is nothing to compare and this asserts nothing.
 ///
