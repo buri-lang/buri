@@ -200,7 +200,7 @@ impl Store {
         let name = self.names.get(at).map_or("", String::as_str);
         let path = self.root.join(name);
         let loaded = map
-            .filter(|_| self.overlay.get(&path).is_none())
+            .filter(|_| !self.overlay.contains_key(&path))
             .and_then(|map| Some(map.get(map.find(name)?)))
             .filter(|file| file.abs_path == path);
         let hash = match loaded {
