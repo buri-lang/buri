@@ -330,6 +330,14 @@ impl Region {
         }
     }
 
+    /// Drops the code from `code` on and the code relocations from `relocs`
+    /// on, so the code can be laid out again. What the pool took stays, and
+    /// is found again by what asks for it.
+    pub fn truncate(&mut self, code: u64, relocs: usize) {
+        self.bytes.truncate(code as usize);
+        self.relocs.truncate(relocs);
+    }
+
     /// A body emitted into a region of its own, laid out here: its code at the
     /// next four-aligned offset and its pool at the next [`PART_ALIGN`]-aligned
     /// one, with every offset it carries moved as [`Emitted::append`] moves a

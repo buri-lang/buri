@@ -277,6 +277,11 @@ pub const ENV_COPY_WORD: u32 = 8;
 /// Where the closure's environment pointer sits inside `{ code, env }`.
 pub const ENV_WORD: u32 = (CLOSURE_ENV as u32) * 8;
 
+/// The words in one run of [`Jit::all_zero_to`] laid out with islands: a
+/// `ldr` and a `cbnz` each, so a run is 16 KiB, well under the 32 KiB an
+/// island's margin allows a piece of code ([`super::jit::ISLAND_AGE`]).
+const RUN_WORDS: u32 = 1 << 11;
+
 /// Scratch past the last named slot of a generated frame, in bytes.
 ///
 /// The same words `jit::SCRATCH_WORDS` gives every emitted body, and the same
@@ -488,7 +493,7 @@ impl Jit<'_> {
             a.here(done);
             a.ret();
             let (bytes, _) = a.finish();
-            self.region.put(&bytes);
+            self.put_code(&bytes);
             return;
         }
         let mut a = Asm::new();
@@ -499,7 +504,7 @@ impl Jit<'_> {
         a.here(done);
         a.ret();
         let (bytes, _) = a.finish();
-        self.region.put(&bytes);
+        self.put_code(&bytes);
     }
 
     /// `fn(*mut u8)` over one value of `ty`: the drop glue, the per-element
@@ -728,7 +733,7 @@ impl Jit<'_> {
             }
             a.str_off(RAX, RDI, dst);
             let (code, _) = a.finish();
-            self.region.put(&code);
+            self.put_code(&code);
             return;
         }
         let mut a = Asm::new();
@@ -749,7 +754,7 @@ impl Jit<'_> {
         }
         a.str_off(9, 0, dst);
         let (code, _) = a.finish();
-        self.region.put(&code);
+        self.put_code(&code);
     }
 
     /// The widest stretch [`Jit::walk_in_place`] copies into the frame for a
@@ -1095,7 +1100,6 @@ impl Jit<'_> {
         } else {
             (0, stride - 1)
         };
-        let start = self.region.code_addr();
         let (bytes, skip) = if self.target.is_arm64() {
             let mut a = Asm::new();
             a.str_pre16(20, SP);
@@ -1124,14 +1128,13 @@ impl Jit<'_> {
             let skip = a.jae();
             (a.finish().0, skip.at())
         };
-        self.region.put(&bytes);
+        let start = self.put_code(&bytes);
         self.cond_to(start + skip, done);
         let here = self.region.code_addr();
         st.place(body, here);
         for (at, glue) in blocks {
             self.block_op(&mut st, at.bytes(), None, glue, op);
         }
-        let start = self.region.code_addr();
         let (bytes, back) = if self.target.is_arm64() {
             let mut a = Asm::new();
             a.add_imm(0, 0, stride);
@@ -1145,7 +1148,7 @@ impl Jit<'_> {
             let back = a.jb();
             (a.finish().0, back.at())
         };
-        self.region.put(&bytes);
+        let start = self.put_code(&bytes);
         self.cond_to(start + back, body);
         let here = self.region.code_addr();
         st.place(done, here);
@@ -1161,7 +1164,7 @@ impl Jit<'_> {
             a.ret();
             a.finish().0
         };
-        self.region.put(&bytes);
+        self.put_code(&bytes);
         self.resolve_helper_blocks(base, &st);
     }
 
@@ -1214,7 +1217,6 @@ impl Jit<'_> {
     /// arm64's `ldr` reaches 32760 bytes past its base, so a base read through
     /// steps forward every 4088 bytes, which one `add` immediate names.
     fn all_zero_to(&mut self, through: Option<u32>, at: u32, words: u32, skip: Label) {
-        let start = self.region.code_addr();
         if !self.target.is_arm64() {
             let mut a = X86::new();
             let base = match through {
@@ -1235,11 +1237,15 @@ impl Jit<'_> {
                 a.here(p);
             }
             let (bytes, _) = a.finish();
-            self.region.put(&bytes);
+            let start = self.put_code(&bytes);
             self.cond_to(start + zero.at(), skip);
             return;
         }
         const STEP: u32 = 4088;
+        // A `cbnz` reaches a megabyte. Laid out again with islands, the words
+        // go in runs short enough for an island to come between two
+        // ([`super::jit::ISLAND_AGE`]), each of whose `cbnz`s goes to a `b` past the last.
+        let run = if self.far { RUN_WORDS } else { words };
         let mut a = Asm::new();
         let reg = match through {
             Some(slot) => {
@@ -1249,6 +1255,7 @@ impl Jit<'_> {
             None => 0,
         };
         let mut found = Vec::new();
+        let mut outs = Vec::new();
         let mut base = 0;
         let mut load = |a: &mut Asm, w: u32| {
             let off = at + w * 8;
@@ -1259,17 +1266,34 @@ impl Jit<'_> {
             a.ldr(9, reg, off - base);
         };
         for w in 0..words - 1 {
+            if w > 0 && w % run == 0 {
+                let on = a.b();
+                for p in found.drain(..) {
+                    a.here(p);
+                }
+                let out = a.b();
+                a.here(on);
+                let (bytes, _) = std::mem::take(&mut a).finish();
+                outs.push(self.put_code(&bytes) + out.at());
+            }
             load(&mut a, w);
             found.push(a.cbnz_x(9));
         }
         load(&mut a, words - 1);
         let zero = a.cbz_x(9);
+        if found.first().is_some_and(|p| !a.reaches(p)) {
+            self.too_far = true;
+        }
         for p in found {
             a.here(p);
         }
         let (bytes, _) = a.finish();
-        self.region.put(&bytes);
+        let start = self.put_code(&bytes);
         self.cond_to(start + zero.at(), skip);
+        let end = self.region.code_addr();
+        for out in outs {
+            self.patch_branch(out, end);
+        }
     }
 
     fn glue_loop_test(&mut self, i: u32, n: u32, tv: V, fv: V, fall: Jump) {
@@ -1311,7 +1335,7 @@ impl Jit<'_> {
         a.ldr_post16(30, SP);
         a.ret();
         let (bytes, _) = a.finish();
-        self.region.put(&bytes);
+        self.put_code(&bytes);
     }
 
     /// [`Jit::glue_stub`] for SysV x86-64.
@@ -1335,7 +1359,7 @@ impl Jit<'_> {
         a.pop_rbp();
         a.ret();
         let (bytes, _) = a.finish();
-        self.region.put(&bytes);
+        self.put_code(&bytes);
     }
 
     /// The per-function state a generated body needs: no values, no registers,
@@ -1515,7 +1539,7 @@ impl Jit<'_> {
             a.call_ahead(ahead);
             epilogue(&mut a);
             let (bytes, relocs) = a.finish();
-            let at = self.region.put(&bytes);
+            let at = self.put_code(&bytes);
             for (off, kind, target, addend) in relocs {
                 self.region.reloc_with(at + off, kind, target, addend);
             }
@@ -1551,7 +1575,7 @@ impl Jit<'_> {
         a.ldp_fp_lr();
         a.ret();
         let (bytes, relocs) = a.finish();
-        let at = self.region.put(&bytes);
+        let at = self.put_code(&bytes);
         for (off, kind, target) in relocs {
             self.region.reloc(at + off, kind, target);
         }
@@ -1641,7 +1665,7 @@ impl Jit<'_> {
             a.pop_rbp();
             a.ret();
             let (bytes, _) = a.finish();
-            self.region.put(&bytes);
+            self.put_code(&bytes);
             return;
         }
         let mut a = Asm::new();
@@ -1654,7 +1678,7 @@ impl Jit<'_> {
         a.ldr_post16(30, SP);
         a.ret();
         let (bytes, _) = a.finish();
-        self.region.put(&bytes);
+        self.put_code(&bytes);
     }
 
     /// `code(fp)` for a closure over `func`.
