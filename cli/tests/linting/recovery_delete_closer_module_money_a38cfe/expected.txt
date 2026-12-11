@@ -1,0 +1,9 @@
+error: expected an identifier, found `fn` [unexpected-token]
+ --> lib/recovery_delete_closer_module_money_a38cfe/lib.buri:5:8
+  |
+5 | export fn value(c: Cents): I64 {
+  |        ^^
+  |
+  = expected: an identifier
+  = actual: `fn`
+  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

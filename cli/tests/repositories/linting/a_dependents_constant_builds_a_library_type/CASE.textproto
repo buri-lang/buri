@@ -1,0 +1,7 @@
+doc: "a dependent's constant builds a library's type, and linting both reports nothing for either"
+
+run {
+  args: ["lint", "//..."]
+  exit: 0
+  golden: "lint.txt"
+}

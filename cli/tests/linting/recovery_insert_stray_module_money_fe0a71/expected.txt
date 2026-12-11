@@ -1,0 +1,9 @@
+error: expected a function body, found `I64` [unexpected-token]
+ --> lib/recovery_insert_stray_module_money_fe0a71/lib.buri:5:34
+  |
+5 | export fn value(c: Cents): extra I64 {
+  |                                  ^^^
+  |
+  = expected: a function body
+  = actual: `I64`
+  = fix: write `{ ... }` after the return type

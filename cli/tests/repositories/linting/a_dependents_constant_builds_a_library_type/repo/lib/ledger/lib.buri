@@ -1,0 +1,7 @@
+from "//lib/money" import { Cents, value };
+
+let FEE: Cents = Cents { value: 5 };
+
+export fn fee(): I64 {
+    value(FEE)
+}

@@ -1,0 +1,7 @@
+export struct Cents {
+    export value: I64,
+? }
+
+export fn value(c: Cents): I64 {
+    c.value
+}
