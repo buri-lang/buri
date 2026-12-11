@@ -639,14 +639,24 @@ struct Bufs {
     is_param: ir::PerValue<bool>,
     def_block: ir::PerValue<Option<ir::BlockId>>,
     after_def: ir::PerValue<u32>,
-    members: ir::PerValue<u32>,
+    /// [`Jit::lay_out`]'s: the dominator tree, each class's home (none
+    /// where it did not run), and each block's slots: where its held and
+    /// released ones end within the block, with the word skipped there, and
+    /// where its released and held ones start in the frame.
+    dom: super::homes::Dom,
+    home: ir::PerValue<Option<ir::BlockId>>,
+    /// Each value's [`READ_PAST`] and [`RELEASED`] bits: none where
+    /// [`Jit::lay_out`] did not run.
+    life: ir::PerValue<u8>,
+    ends: ir::PerBlock<(u32, u32)>,
+    free: ir::PerBlock<(u32, u32)>,
+    starts: ir::PerBlock<[u32; 2]>,
     reads: ir::PerValue<BlockUses>,
     /// [`Fn2::sunk`]'s table, between `pin_call_values` and the emitter.
     sunk: ir::PerValue<Option<u32>>,
     /// The literals [`Jit::hoist`] moved to the entry block, each as its
     /// value, its block, its index there and its reads as a call's argument.
     hoisted: Vec<(ir::ValueId, ir::BlockId, u32, u32)>,
-    defs: ir::PerValue<Option<(ir::BlockId, usize)>>,
     kept: Vec<usize>,
     block_uses: ir::PerValue<BlockUses>,
     /// [`Jit::mark_calls`]'s flags per instruction, in block order.
@@ -659,8 +669,6 @@ struct Bufs {
     /// of incoming edges; [`Fn2::npred`] between the layout and the emitter.
     seen: ir::PerBlock<u32>,
     stack: Vec<(ir::BlockId, usize)>,
-    param: ir::PerValue<bool>,
-    def_in: ir::PerValue<(u32, u32)>,
     aliased: ir::PerValue<bool>,
     fixed: ir::PerValue<bool>,
     last: ir::PerValue<(u32, u32)>,
@@ -672,6 +680,40 @@ struct Bufs {
     grown: ir::PerValue<bool>,
     /// [`Jit::promote`]'s facts about each value.
     vars: ir::PerValue<Var>,
+}
+
+/// [`Jit::coalesce`]'s tables, which the analyses after it read: whether
+/// anything merged into each class root, and where each value is defined.
+struct Defs {
+    grown: ir::PerValue<bool>,
+    is_param: ir::PerValue<bool>,
+    def_block: ir::PerValue<Option<ir::BlockId>>,
+    after_def: ir::PerValue<u32>,
+}
+
+impl Bufs {
+    /// [`Defs`], out of the buffers, for [`Bufs::put_defs`] to put back.
+    fn take_defs(&mut self) -> Defs {
+        Defs {
+            grown: std::mem::take(&mut self.grown),
+            is_param: std::mem::take(&mut self.is_param),
+            def_block: std::mem::take(&mut self.def_block),
+            after_def: std::mem::take(&mut self.after_def),
+        }
+    }
+
+    fn put_defs(&mut self, d: Defs) {
+        self.grown = d.grown;
+        self.is_param = d.is_param;
+        self.def_block = d.def_block;
+        self.after_def = d.after_def;
+    }
+}
+
+/// Whether `v` is a slot class of its own: a root nothing merged into
+/// ([`Jit::coalesce`]).
+fn single(uf: &ir::PerValue<ir::ValueId>, grown: &ir::PerValue<bool>, v: ir::ValueId) -> bool {
+    *uf.get(v) == v && !*grown.get(v)
 }
 
 /// What [`Jit::promote`] knows of one value.
@@ -738,6 +780,28 @@ impl Operands {
     /// What instruction `k` of block `b` reads.
     fn inst(&self, b: ir::BlockId, k: usize) -> &[ir::ValueId] {
         self.row(*self.first.get(b) as usize + k)
+    }
+
+    /// What block `b`, of `n` instructions, reads: its instructions' rows and
+    /// its terminator's, in one slice.
+    fn block(&self, b: ir::BlockId, n: usize) -> &[ir::ValueId] {
+        crate::profile::work(crate::profile::Work::OperandListsRead, 1);
+        let r = *self.first.get(b) as usize;
+        let lo = ent(&self.at, r, 0) as usize;
+        let hi = ent(&self.at, r + n + 1, 0) as usize;
+        self.ops.get(lo..hi).unwrap_or_default()
+    }
+
+    /// Each row of block `b`, of `n` instructions: its instructions' and
+    /// then its terminator's.
+    fn rows(&self, b: ir::BlockId, n: usize) -> impl Iterator<Item = &[ir::ValueId]> {
+        crate::profile::work(crate::profile::Work::OperandListsRead, n + 1);
+        let r = *self.first.get(b) as usize;
+        let at = self.at.get(r..r + n + 2).unwrap_or_default();
+        at.windows(2).map(|w| match *w {
+            [lo, hi] => self.ops.get(lo as usize..hi as usize).unwrap_or_default(),
+            _ => &[],
+        })
     }
 
     /// What block `b`'s terminator reads, its edges' arguments included.
@@ -867,41 +931,71 @@ fn note_use(uses: &mut ir::PerValue<BlockUses>, block: ir::BlockId, o: ir::Value
 /// The low bits of [`Jit::slot_code`] that say where a slot starts.
 const SLOT_PHASE: u32 = 7;
 
-/// [`Jit::slots`]' fresh slots laid out again from `at` on, each class at the
-/// end of the one before, and where they end.
-///
-/// Out of line and cold: only a frame whose aligned slots would run into the
-/// scratch comes here.
-#[cold]
-#[inline(never)]
-fn unaligned_slots(
+/// A value read past the block that defines it, or a class [`Jit::lay_out`]
+/// holds past its home for another reason.
+const READ_PAST: u8 = 1;
+/// A value whose bytes [`Jit::lay_out`] released at the end of its block.
+const RELEASED: u8 = 2;
+
+/// Whether `part` may live in `whole`'s bytes: not where those are released
+/// at the end of their block and `part` is read past it.
+fn may_alias(life: &ir::PerValue<u8>, whole: ir::ValueId, part: ir::ValueId) -> bool {
+    (*life.get(whole) & RELEASED == 0) | (*life.get(part) & READ_PAST == 0)
+}
+
+/// `part` now lives in `whole`'s bytes, and so is released with them.
+fn alias_life(life: &mut ir::PerValue<u8>, whole: ir::ValueId, part: ir::ValueId) {
+    let released = *life.get(whole) & RELEASED;
+    let l = life.get_mut(part);
+    *l = (*l & READ_PAST) | released;
+}
+
+/// The offset of a class whose slot code is `c` ([`Jit::slot_code`]), laid
+/// out at `end`: the first free byte, and the word skipped to align a class
+/// before (zero for none), which the next one-word class takes.
+fn place(c: u32, end: &mut (u32, u32)) -> u32 {
+    let (at, gap) = end;
+    let w = c & !SLOT_PHASE;
+    if w == 8 {
+        if *gap == 0 {
+            *at += 8;
+            *at - 8
+        } else {
+            std::mem::take(gap)
+        }
+    } else {
+        let phase = c & SLOT_PHASE;
+        if phase != 0 && *at % 16 != (phase - 1) * 8 {
+            *gap = *at;
+            *at += 8;
+        }
+        *at += w;
+        *at - w
+    }
+}
+
+/// The bytes of values, every one in a slot of its own, up to which a
+/// function's slots are laid out [`in_turn`] rather than shared
+/// ([`Jit::lay_out`]). Sharing saves at most this much of a frame, and costs
+/// more to work out than laying slots out in turn.
+const SHARED_FROM: u32 = 256;
+
+/// [`Jit::slots`]' fresh slots, one after another from `base`: one for each
+/// class `of_root` has no offset for yet. Answers where they end.
+fn in_turn(
     code: &ir::Code,
     uf: &ir::PerValue<ir::ValueId>,
-    pin: &ir::PerValue<Option<u32>>,
     wide: &ir::PerValue<u32>,
     of_root: &mut ir::PerValue<Option<u32>>,
-    slot: &mut ir::PerValue<u32>,
-    mut at: u32,
+    base: u32,
 ) -> u32 {
-    *of_root = code.per_value_in(of_root, None);
-    for (v, pinned) in pin.iter() {
-        let Some(p) = *pinned else { continue };
-        *of_root.get_mut(find(uf, v)) = Some(p);
+    let mut end = (base, 0);
+    for v in code.value_ids() {
+        if find(uf, v) == v && of_root.get(v).is_none() {
+            *of_root.get_mut(v) = Some(place(*wide.get(v), &mut end));
+        }
     }
-    for (v, s) in slot.iter_mut() {
-        let r = find(uf, v);
-        *s = match *of_root.get(r) {
-            Some(o) => o,
-            None => {
-                let w = *wide.get(r) & !SLOT_PHASE;
-                at += w;
-                let o = at - w;
-                *of_root.get_mut(r) = Some(o);
-                o
-            }
-        };
-    }
-    at
+    end.0
 }
 
 /// The representative of `v`'s slot class.
@@ -1294,7 +1388,9 @@ impl<'a> Jit<'a> {
     }
 }
 
-/// Every function's frame layout, from the program and the type tables alone.
+/// Every function's frame layout, from the program and the type tables alone:
+/// where its result and its parameters are. Its locals are laid out when its
+/// body is emitted ([`Jit::slots`]), which no other function's bytes depend on.
 ///
 /// A free function and not a method because it is **whole-program and computed
 /// once per emission**, not once per unit: stencil's calling convention is
@@ -1312,7 +1408,7 @@ pub(crate) fn frame_sigs(
     cycles: std::sync::Arc<crate::compiler::middle::layout::Cycles>,
 ) -> Dense<FuncIdx, FrameSig> {
     let mut layouts = Layouts::with_cycles(tables, cycles);
-    // Every value of every function is sized here, so an aggregate's size is
+    // Every signature of the program is sized here, so an aggregate's size is
     // looked up by its `TypeId` rather than hashed into `layouts` each time.
     let mut sizes = prog.types.per_type(None);
     let mut width = |t: ir::Type| -> u32 {
@@ -1343,15 +1439,6 @@ pub(crate) fn frame_sigs(
             at += round8(width(*t)).max(8);
         }
         fs.param_end = at;
-        if let ir::Body::Code(code) = &f.body {
-            let entry_params = &code.entry().params;
-            for v in code.value_ids() {
-                if entry_params.contains(&v) {
-                    continue;
-                }
-                at += round8(width(code.ty_of(v))).max(8);
-            }
-        }
         at += SCRATCH_WORDS as u32 * 8;
         fs.size = (at + 15) & !15;
         out.push(fs);
@@ -1973,12 +2060,12 @@ impl<'a> Jit<'a> {
                 st.carry = None;
                 // Before `slots`, whose `forward_fields` reads `Bufs::in_place`.
                 self.mark_calls(prog, code, &st.uses);
-                st.scratch = self.slots(prog, code, frame, &st.uses, &opnd, &order, &mut st.slot);
-                std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
                 st.reg = code.per_value_in(&mut st.reg, None);
                 st.wt = code.per_value_in(&mut st.wt, true);
                 st.cross = code.per_value_in(&mut st.cross, 0);
                 st.region = code.per_block_in(&mut st.region, 0);
+                // Before `slots` too, which lays out a literal `hoist` may move
+                // out of a loop this finds where `hoist` will write it.
                 self.promote(
                     code,
                     &opnd,
@@ -1989,6 +2076,9 @@ impl<'a> Jit<'a> {
                     &mut st.region,
                     &mut st.spills,
                 );
+                (st.scratch, st.frame.size) =
+                    self.slots(prog, code, frame, &st.uses, &opnd, &order, &mut st.slot);
+                std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
                 self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
                 self.bufs.opnd = opnd;
                 self.constants(prog, code, &st.uses, &mut st.constants, &mut st.imm);
@@ -2835,7 +2925,7 @@ impl<'a> Jit<'a> {
         opnd: &Operands,
         order: &[ir::BlockId],
         slot: &mut ir::PerValue<u32>,
-    ) -> u32 {
+    ) -> (u32, u32) {
         let mut pin = code.per_value_in(&mut self.bufs.pin, None);
         for (v, off) in code.entry().params.iter().zip(&frame.params) {
             *pin.get_mut(*v) = Some(*off);
@@ -2847,63 +2937,52 @@ impl<'a> Jit<'a> {
         // Each value's width, and each class's: the widest of its values.
         let mut width = code.per_value_in(&mut self.bufs.width, 0);
         let mut wide = code.per_value_in(&mut self.bufs.wide, 0);
+        let mut all = 0;
         for (v, w) in width.iter_mut() {
             let c = self.slot_code(prog, code.ty_of(v));
             *w = c & !SLOT_PHASE;
+            all += *w;
             let x = wide.get_mut(find(&uf, v));
             *x = (*x).max(c);
         }
-        self.pin_call_values(prog, code, &uf, &mut pin, frame.size, &width, uses, opnd);
         // One slot per class: the pinned offset when the class holds a
-        // parameter or a return value, a fresh one otherwise.
-        let mut at = frame.param_end;
+        // parameter or a return value, otherwise one laid out down
+        // the dominator tree ([`homes`]).
         let mut of_root = code.per_value_in(&mut self.bufs.of_root, None);
         for (v, pinned) in pin.iter() {
             let Some(p) = *pinned else { continue };
             // `coalesce` never merges two classes pinned at different offsets.
             *of_root.get_mut(find(&uf, v)) = Some(p);
         }
-        // A class starts where its slot code asks ([`Jit::slot_code`]). The
-        // next one-word class takes the word skipped for that, `gap` (zero
-        // for none).
-        let mut gap = 0;
+        self.bufs.life = code.per_value_in(&mut self.bufs.life, 0);
+        self.bufs.home = code.per_value_in(&mut self.bufs.home, None);
+        let at = if code.blocks().len() == 1 || all <= SHARED_FROM {
+            in_turn(code, &uf, &wide, &mut of_root, frame.param_end)
+        } else {
+            self.lay_out(code, opnd, order, &uf, &wide, &mut of_root, frame.param_end)
+        };
+        let size = (at + SCRATCH_WORDS as u32 * 8 + 15) & !15;
+        self.pin_call_values(prog, code, &uf, &mut pin, size, &width, uses, opnd);
+        // A value pinned in a callee's frame lives there, not in the slot its
+        // class was laid out in.
+        let Bufs {
+            home, life, starts, ..
+        } = &mut *self.bufs;
+        for (v, pinned) in pin.iter() {
+            let Some(p) = *pinned else { continue };
+            let r = find(&uf, v);
+            *of_root.get_mut(r) = Some(p);
+            *home.get_mut(r) = None;
+            *life.get_mut(r) &= READ_PAST;
+        }
+        // A class laid out at a home is at an offset among that home's held
+        // or released slots.
         *slot = code.per_value_in(slot, 0);
         for (v, s) in slot.iter_mut() {
             let r = find(&uf, v);
-            let off = match *of_root.get(r) {
-                Some(o) => o,
-                None => {
-                    let c = *wide.get(r);
-                    let w = c & !SLOT_PHASE;
-                    let o = if w == 8 {
-                        if gap == 0 {
-                            at += 8;
-                            at - 8
-                        } else {
-                            std::mem::take(&mut gap)
-                        }
-                    } else {
-                        let phase = c & SLOT_PHASE;
-                        if phase != 0 && at % 16 != (phase - 1) * 8 {
-                            gap = at;
-                            at += 8;
-                        }
-                        at += w;
-                        at - w
-                    };
-                    *of_root.get_mut(r) = Some(o);
-                    o
-                }
-            };
-            *s = off;
-        }
-        // A word skipped before the last one is lost, so aligned slots can
-        // end past what `frame_sigs` counted: classes of three words and two
-        // in turn lose a word each time. Where they would run into the
-        // scratch, they are laid out again unaligned, which ends at the
-        // widths' sum.
-        if at > frame.size - SCRATCH_WORDS as u32 * 8 {
-            at = unaligned_slots(code, &uf, &pin, &wide, &mut of_root, slot, frame.param_end);
+            let held = usize::from(*life.get(r) & READ_PAST);
+            let start = home.get(r).map_or(0, |h| ent(starts.get(h), held, 0));
+            *s = of_root.get(r).unwrap_or(0) + start;
         }
         let parts = self.alias_parts(prog, code, &uf, &pin, &width, slot, uses, opnd);
         self.forward_fields(prog, code, &uf, &pin, &width, slot, uses, opnd, parts, at);
@@ -2912,7 +2991,132 @@ impl<'a> Jit<'a> {
         self.bufs.uf = uf;
         self.bufs.of_root = of_root;
         self.bufs.wide = wide;
-        at
+        (at, size)
+    }
+
+    /// [`Jit::slots`]' fresh slots: one for each class `of_root` has no
+    /// offset for yet, from `base` on, and where the deepest of them end.
+    ///
+    /// A class is laid out at its **home**, the nearest block that dominates
+    /// every member's definition, past the slots of every block above it in
+    /// the dominator tree ([`homes`]). A block parameter is defined at its
+    /// block's immediate dominator, which dominates every edge that writes it.
+    /// A `Str` literal in a loop is at home in the entry block, where
+    /// [`Jit::hoist`] may write it.
+    ///
+    /// A value read only in the block that defines it is dead once that
+    /// block ends, so its slot is **released** there: it sits past the slots
+    /// the block keeps, over the bytes of the blocks below it. A part read
+    /// past its block does not live in a released whole ([`may_alias`]).
+    ///
+    /// Each block's slots start at a multiple of sixteen, so a class starts
+    /// where its slot code asks ([`Jit::slot_code`]) whichever block it is in.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the tables `slots` already built"
+    )]
+    #[inline(never)]
+    fn lay_out(
+        &mut self,
+        code: &ir::Code,
+        opnd: &Operands,
+        order: &[ir::BlockId],
+        uf: &ir::PerValue<ir::ValueId>,
+        wide: &ir::PerValue<u32>,
+        of_root: &mut ir::PerValue<Option<u32>>,
+        base: u32,
+    ) -> u32 {
+        let Bufs {
+            dom,
+            def_block,
+            is_param,
+            home,
+            life,
+            loops,
+            ends,
+            free,
+            starts,
+            ..
+        } = &mut *self.bufs;
+        dom.compute(code, order);
+        // Whether each value is read past the block that defines it.
+        for (b, block) in code.iter() {
+            for o in opnd.block(b, block.insts.len()) {
+                *life.get_mut(*o) |= u8::from(*def_block.get(*o) != Some(b));
+            }
+        }
+        for v in code.value_ids() {
+            let r = find(uf, v);
+            if of_root.get(r).is_some() {
+                continue;
+            }
+            let d = def_block.get(v).unwrap_or(ir::BlockId::ENTRY);
+            // A class of more than one value, or a parameter, which the
+            // edges into its block write, is held.
+            let param = *is_param.get(v);
+            *life.get_mut(r) |= u8::from((r != v) | param);
+            let d = if param { dom.idom(d) } else { d };
+            let h = home.get_mut(r);
+            *h = Some(match *h {
+                None => d,
+                Some(x) => dom.meet(x, d),
+            });
+        }
+        if !loops.edges.is_empty() {
+            for (bi, block) in code.iter() {
+                if !loops.edges.iter().any(|(h, p)| *h <= bi && bi <= *p) {
+                    continue;
+                }
+                for i in &block.insts {
+                    if let ir::Inst::Const {
+                        dest,
+                        value: ir::Const::Str(_),
+                    } = i
+                    {
+                        let r = find(uf, *dest);
+                        let h = home.get_mut(r);
+                        *h = h.map(|_| ir::BlockId::ENTRY);
+                        *life.get_mut(r) |= READ_PAST;
+                    }
+                }
+            }
+        }
+        // Each class's offset in its home's held or released slots, and
+        // where they end. The entry's held slots start where `base` is past a
+        // multiple of sixteen.
+        let lead = base % 16;
+        *ends = code.per_block_in(ends, (0, 0));
+        *free = code.per_block_in(free, (0, 0));
+        *ends.get_mut(ir::BlockId::ENTRY) = (lead, 0);
+        for (r, h) in home.iter() {
+            if let Some(h) = h {
+                let held = *life.get(r) & READ_PAST != 0;
+                let end = if held {
+                    ends.get_mut(*h)
+                } else {
+                    free.get_mut(*h)
+                };
+                *of_root.get_mut(r) = Some(place(*wide.get(r), end));
+                *life.get_mut(r) |= RELEASED * u8::from(!held);
+            }
+        }
+        // Where each block's released and held slots start: its held ones
+        // past its immediate dominator's, which `order` has before it, and
+        // its released ones past its own held ones. [`Jit::slots`] adds them.
+        *starts = code.per_block_in(starts, [0, 0]);
+        let mut top = base;
+        for b in order.iter().copied() {
+            let at = if b == ir::BlockId::ENTRY {
+                base - lead
+            } else {
+                let d = dom.idom(b);
+                starts.get(d)[1] + ((ends.get(d).0 + 15) & !15)
+            };
+            let released = at + ((ends.get(b).0 + 15) & !15);
+            *starts.get_mut(b) = [released, at];
+            top = top.max(released + free.get(b).0);
+        }
+        top
     }
 
     /// (i.e) A value that is **part of another** lives there. A list's length
@@ -2957,75 +3161,55 @@ impl<'a> Jit<'a> {
         if !code.blocks().iter().any(|b| b.insts.iter().any(part)) {
             return false;
         }
-        let mut members = code.per_value_in(&mut self.bufs.members, 0);
-        let mut param = code.per_value_in(&mut self.bufs.param, false);
-        for v in code.value_ids() {
-            *members.get_mut(find(uf, v)) += 1;
-        }
-        for b in code.blocks().iter().skip(1) {
-            for p in &b.params {
-                *param.get_mut(*p) = true;
-            }
-        }
-        // Where each instruction result is defined: its block, and its index
-        // there.
-        let mut def_in = code.per_value_in(&mut self.bufs.def_in, (u32::MAX, 0));
-        for (id, b) in code.iter() {
-            for (k, i) in b.insts.iter().enumerate() {
-                for d in i.results() {
-                    *def_in.get_mut(*d) = (id.index() as u32, k as u32);
-                }
-            }
-        }
-        // `members` counts a class at its root, so one member means a class
-        // of one.
-        let alone = |v: ir::ValueId| *members.get(v) == 1 && pin.get(v).is_none();
+        // `coalesce`'s tables, out of `bufs` while the loop below asks `self`.
+        let defs = self.bufs.take_defs();
+        let Defs {
+            grown,
+            is_param,
+            def_block,
+            after_def,
+        } = &defs;
+        let one = |v: ir::ValueId| single(uf, grown, v);
+        let alone = |v: ir::ValueId| one(v) && pin.get(v).is_none();
         // The entry's parameters keep the slots the caller left them in.
         let entry: &[ir::ValueId] = &code.entry().params;
         let still = |v: ir::ValueId| {
-            *members.get(v) == 1 && !*param.get(v) && (pin.get(v).is_none() || entry.contains(&v))
+            one(v)
+                && !(*is_param.get(v) && *def_block.get(v) != Some(ir::BlockId::ENTRY))
+                && (pin.get(v).is_none() || entry.contains(&v))
         };
         let mut aliased = code.per_value_in(&mut self.bufs.aliased, false);
         // Per class, the last instruction of the block at hand that touched
         // it, stamped with the block.
         let mut last = code.per_value_in(&mut self.bufs.last, (u32::MAX, 0));
         let mut touched_before = std::mem::take(&mut self.bufs.touched);
+        let mut life = std::mem::take(&mut self.bufs.life);
         for (bid, b) in code.iter() {
             if !b.insts.iter().any(part) {
                 continue;
             }
             let stamp = bid.index() as u32;
+            // Where in this block an instruction defines `v`.
             let def_at = |v: ir::ValueId| {
-                Some(*def_in.get(v))
-                    .filter(|(db, _)| *db == stamp)
-                    .map(|(_, k)| k as usize)
+                (*def_block.get(v) == Some(bid) && !*is_param.get(v))
+                    .then(|| *after_def.get(v) as usize - 1)
             };
             // Per aggregate built here, the last instruction before it that
-            // touches its class. Scanning back from each field instead is `n²`
-            // in a variant's fields (PERFORMANCE.md §6.37).
+            // touches its class, filled the first time a field is too far
+            // back to scan. Scanning back from each field instead is `n²` in
+            // a variant's fields (PERFORMANCE.md §6.37).
             touched_before.clear();
             for (j, i) in b.insts.iter().enumerate() {
-                let mut before = None;
-                if let ir::Inst::MakeStruct { dest, .. } | ir::Inst::MakeEnum { dest, .. } = i {
-                    before = Some(*last.get(find(uf, *dest)))
-                        .filter(|(lb, _)| *lb == stamp)
-                        .map(|(_, t)| t as usize);
-                }
-                touched_before.push(before);
-                for o in opnd.inst(bid, j).iter().chain(i.results()) {
-                    *last.get_mut(find(uf, *o)) = (stamp, j as u32);
-                }
-            }
-            for ((j, i), before) in b.insts.iter().enumerate().zip(&touched_before) {
                 if let ir::Inst::ArrayLen { dest, array } = i {
                     // The length is read where it is whatever its class: a
                     // read of it is a read of its own slot (`Fn2::at`), and a
                     // copy into a merged parameter's slot or a pinned one is a
                     // move from that slot like any other. `still` keeps the
                     // list's word where it is for as long as the length lives.
-                    if still(*array) {
+                    if still(*array) & may_alias(&life, *array, *dest) {
                         *slot.get_mut(*dest) = *slot.get(*array) + 8;
                         *aliased.get_mut(*dest) = true;
+                        alias_life(&mut life, *array, *dest);
                     }
                     continue;
                 }
@@ -3140,7 +3324,32 @@ impl<'a> Jit<'a> {
                     // of one type, since `coalesce` merges only an argument
                     // into its parameter, so a `GetField` that touches it
                     // reads one of this struct's own fields.
-                    if before.is_some_and(|t| t > k) {
+                    if j - k > WINDOW {
+                        if touched_before.is_empty() {
+                            for (x, xi) in b.insts.iter().enumerate() {
+                                let mut before = None;
+                                if let ir::Inst::MakeStruct { dest, .. }
+                                | ir::Inst::MakeEnum { dest, .. } = xi
+                                {
+                                    before = Some(*last.get(find(uf, *dest)))
+                                        .filter(|(lb, _)| *lb == stamp)
+                                        .map(|(_, t)| t as usize);
+                                }
+                                touched_before.push(before);
+                                for o in opnd.inst(bid, x).iter().chain(xi.results()) {
+                                    *last.get_mut(find(uf, *o)) = (stamp, x as u32);
+                                }
+                            }
+                        }
+                        if touched_before
+                            .get(j)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|t| t > k)
+                        {
+                            continue;
+                        }
+                    } else {
                         let (lo, hi) = (off.bytes(), off.bytes() + w);
                         let apart = |x: usize| {
                             let i = b.insts.get(x);
@@ -3155,7 +3364,7 @@ impl<'a> Jit<'a> {
                             };
                             !ins || i.is_some_and(other)
                         };
-                        if j - k > WINDOW || !(k + 1..j).all(apart) {
+                        if !(k + 1..j).all(apart) {
                             continue;
                         }
                     }
@@ -3164,12 +3373,11 @@ impl<'a> Jit<'a> {
                 }
             }
         }
-        self.bufs.members = members;
-        self.bufs.param = param;
-        self.bufs.def_in = def_in;
         self.bufs.aliased = aliased;
+        self.bufs.put_defs(defs);
         self.bufs.last = last;
         self.bufs.touched = touched_before;
+        self.bufs.life = life;
         true
     }
 
@@ -3214,36 +3422,27 @@ impl<'a> Jit<'a> {
         if !code.blocks().iter().any(|b| b.insts.iter().any(get)) {
             return;
         }
-        // Where `alias_parts` ran, it left the same counts and marks behind.
-        let (members, param) = if parts {
-            (
-                std::mem::take(&mut self.bufs.members),
-                std::mem::take(&mut self.bufs.param),
-            )
-        } else {
-            let mut members = code.per_value_in(&mut self.bufs.members, 0);
-            let mut param = code.per_value_in(&mut self.bufs.param, false);
-            for v in code.value_ids() {
-                *members.get_mut(find(uf, v)) += 1;
-            }
-            for b in code.blocks().iter().skip(1) {
-                for p in &b.params {
-                    *param.get_mut(*p) = true;
-                }
-            }
-            (members, param)
-        };
+        // `coalesce`'s tables, out of `bufs` while the loop below asks `self`.
+        let defs = self.bufs.take_defs();
+        let Defs {
+            grown,
+            is_param,
+            def_block,
+            ..
+        } = &defs;
+        let one = |v: ir::ValueId| single(uf, grown, v);
         let held_parts = std::mem::take(&mut self.bufs.aliased);
         // `alias_parts`' answer, where it ran for this function.
         let aliased: Option<&ir::PerValue<bool>> = if parts { Some(&held_parts) } else { None };
         let is_aliased = |v: ir::ValueId| aliased.is_some_and(|a| *a.get(v));
         let entry: &[ir::ValueId] = &code.entry().params;
-        let alone = |v: ir::ValueId| *members.get(v) == 1 && pin.get(v).is_none() && !is_aliased(v);
+        let alone = |v: ir::ValueId| one(v) && pin.get(v).is_none() && !is_aliased(v);
         // Written once, by its definition or by the caller, and never again.
         let mut fixed = code.per_value_in(&mut self.bufs.fixed, false);
+        let mut life = std::mem::take(&mut self.bufs.life);
         for (v, f) in fixed.iter_mut() {
-            *f = *members.get(v) == 1
-                && !*param.get(v)
+            *f = one(v)
+                && !(*is_param.get(v) && *def_block.get(v) != Some(ir::BlockId::ENTRY))
                 && !is_aliased(v)
                 && (pin.get(v).is_none() || entry.contains(&v));
         }
@@ -3342,18 +3541,19 @@ impl<'a> Jit<'a> {
                     let writes = |k: usize| writes(k) && !(k == last && first);
                     seen == *uses.get(*dest) && seen > 0 && !(j + 1..=last).any(writes)
                 };
-                if !held {
+                if !(held & may_alias(&life, *agg, *dest)) {
                     continue;
                 }
                 *slot.get_mut(*dest) = src;
+                alias_life(&mut life, *agg, *dest);
                 let still = *fixed.get(*agg);
                 *fixed.get_mut(*dest) = still;
             }
         }
-        self.bufs.members = members;
-        self.bufs.param = param;
+        self.bufs.put_defs(defs);
         self.bufs.fixed = fixed;
         self.bufs.aliased = held_parts;
+        self.bufs.life = life;
     }
 
     /// Whether `make` reads `read`, a field of `agg` read where it is (`w`
@@ -3601,12 +3801,16 @@ impl<'a> Jit<'a> {
             self.bufs.sunk = code.per_value_in(&mut self.bufs.sunk, None);
             return;
         }
-        let mut members = code.per_value_in(&mut self.bufs.members, 0);
-        for v in code.value_ids() {
-            *members.get_mut(find(uf, v)) += 1;
-        }
+        // `coalesce`'s tables, out of `bufs` while the loop below asks `self`.
+        let tables = self.bufs.take_defs();
+        let Defs {
+            grown,
+            is_param,
+            def_block,
+            after_def,
+        } = &tables;
         let alone = |v: ir::ValueId, pin: &ir::PerValue<Option<u32>>| {
-            *members.get(v) == 1 && pin.get(v).is_none()
+            single(uf, grown, v) && pin.get(v).is_none()
         };
         let calls_code = |func: &FuncIdx| matches!(prog.funcs.get(*func).body, ir::Body::Code(_));
         // A callee's entry block, where the callee shares this unit. Another
@@ -3622,7 +3826,6 @@ impl<'a> Jit<'a> {
         // index, or `last` for the terminator — and where it is defined. One
         // entry per value, stamped with the block it describes.
         let mut reads = code.per_value_in(&mut self.bufs.reads, BlockUses::default());
-        let mut defs = code.per_value_in(&mut self.bufs.defs, None);
         let mut sunk = code.per_value_in(&mut self.bufs.sunk, None);
         let mut kept = std::mem::take(&mut self.bufs.kept);
         let mut offs: Vec<u32> = Vec::new();
@@ -3641,23 +3844,20 @@ impl<'a> Jit<'a> {
             kept.clear();
             let mut so_far = 0;
             kept.push(so_far);
-            for (k, i) in b.insts.iter().enumerate() {
-                for d in i.results() {
-                    *defs.get_mut(*d) = Some((bid, k));
-                }
+            for i in &b.insts {
                 so_far += usize::from(keeps_callee_frame(i, self.routes));
                 kept.push(so_far);
             }
-            for k in 0..b.insts.len() {
-                for o in opnd.inst(bid, k) {
+            for (k, row) in opnd.rows(bid, last).enumerate() {
+                for o in row {
                     note_use(&mut reads, bid, *o, k);
                 }
             }
-            for o in opnd.term(code, bid) {
-                note_use(&mut reads, bid, *o, last);
-            }
             let read_at = |v: ir::ValueId| Some(*reads.get(v)).filter(|u| u.block == Some(bid));
-            let def_at = |v: ir::ValueId| (*defs.get(v)).filter(|(b, _)| *b == bid).map(|(_, k)| k);
+            let def_at = |v: ir::ValueId| {
+                (*def_block.get(v) == Some(bid) && !*is_param.get(v))
+                    .then(|| *after_def.get(v) as usize - 1)
+            };
             let pure = |from: usize, to: usize| {
                 to <= from || ent(&kept, to, 0) - ent(&kept, from, 0) == to - from
             };
@@ -3853,9 +4053,8 @@ impl<'a> Jit<'a> {
                 }
             }
         }
-        self.bufs.members = members;
+        self.bufs.put_defs(tables);
         self.bufs.reads = reads;
-        self.bufs.defs = defs;
         self.bufs.sunk = sunk;
         self.bufs.kept = kept;
     }
@@ -4152,13 +4351,10 @@ impl<'a> Jit<'a> {
             // whose code clobbers the file.
             let barrier = calls.get(at..at + n).unwrap_or_default();
             at += n;
-            for k in 0..n {
-                for o in opnd.inst(bi, k) {
+            for (k, row) in opnd.rows(bi, n).enumerate() {
+                for o in row {
                     note_use(&mut uses, bi, *o, k);
                 }
-            }
-            for o in opnd.term(code, bi) {
-                note_use(&mut uses, bi, *o, n);
             }
             // The uses of `v` in this block, if it has any.
             let used = |v: ir::ValueId| Some(*uses.get(v)).filter(|u| u.block == Some(bi));
@@ -5273,14 +5469,15 @@ fn promote(
                 outside.push((o, bi));
             }
         };
-        for (k, i) in b.insts.iter().enumerate() {
-            for o in opnd.inst(bi, k) {
+        let mut rows = opnd.rows(bi, b.insts.len());
+        for (i, row) in b.insts.iter().zip(&mut rows) {
+            for o in row {
                 note(*o, reads_register(code, i, *o));
             }
         }
         // The terminator's row is its own operands and then its edges'
         // arguments, which are read below.
-        let row = opnd.term(code, bi);
+        let row = rows.next().unwrap_or_default();
         let args: usize = b.term.targets().map(|t| t.args.len()).sum();
         let ok = matches!(b.term, ir::Term::Branch { .. });
         for o in row.iter().take(row.len().saturating_sub(args)) {
