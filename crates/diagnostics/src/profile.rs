@@ -565,6 +565,18 @@ pub fn thread_instructions() -> u64 {
     os::thread_instructions()
 }
 
+/// The instructions and CPU nanoseconds child `pid` spent, once it exits:
+/// `None` off macOS or where the kernel won't say. Waits like [`reaped`], and
+/// leaves reaping to the caller.
+pub fn exited_child(pid: u32) -> Option<(u64, u64)> {
+    os::exited_child(pid)
+}
+
+/// This thread's CPU time so far, in nanoseconds.
+pub fn thread_cpu_ns() -> u64 {
+    os::thread_cpu_ns()
+}
+
 /// The instructions each [`Steps::step`] of `round` retires on this thread,
 /// the fewest over `rounds` rounds after a first round that counts nothing. 0s
 /// where the kernel won't say.
