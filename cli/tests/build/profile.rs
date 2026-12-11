@@ -1311,6 +1311,59 @@ fn checking_is_linear_in_a_bodys_lets() {
     );
 }
 
+/// `n` structs, each holding the three before it, so the last reaches the
+/// first along a number of paths that grows exponentially with `n`. Functions
+/// `main` doesn't call ask the last for each derived trait and put it in a
+/// hole.
+fn shared_parts(n: usize) -> (String, String) {
+    let mut items = String::from("from \"core/json\" import { FromJson, ToJson };\n");
+    for i in 0..n {
+        let fields = if i < 3 {
+            String::from("    a: Int,\n")
+        } else {
+            format!(
+                "    a: S{},\n    b: Option<S{}>,\n    c: [S{}],\n",
+                i - 1,
+                i - 2,
+                i - 3
+            )
+        };
+        items.push_str(&format!(
+            "\nstruct S{i} {{\n{fields}}}\n\n\
+             derive Equal, Ordered, Show, Hash, ToJson, FromJson for S{i};\n"
+        ));
+    }
+    let top = n - 1;
+    for tr in ["Equal", "Ordered", "Show", "Hash", "ToJson", "FromJson"] {
+        items.push_str(&format!(
+            "\nfn has{tr}<T: {tr}>(x: Option<T>): Bool {{\n    match (x) {{\n        \
+             .Some(_) => true,\n        .None => false,\n    }}\n}}\n\n\
+             fn bound{tr}(): Bool {{\n    let none: Option<S{top}> = .None;\n    has{tr}(none)\n}}\n"
+        ));
+    }
+    items.push_str(&format!(
+        "\nfn render<C: Stdout>(ctx: C, x: S{top}): () {{\n    io.println(ctx, \"${{x}}\").ignore()\n}}\n"
+    ));
+    let body = String::from("    let _ = io.println(ctx, \"checked\").ignore();\n");
+    (items, body)
+}
+
+/// **Checking a derive walks each type once.** Whether a type meets a derived
+/// trait, or renders in a hole, is asked of its components, and of theirs.
+/// Asked along every path, the work grew by half with each struct that holds
+/// the three before it, so sixty of them never finished checking.
+#[test]
+fn checking_a_derive_walks_each_type_once() {
+    grows_linearly(
+        "checking structs that share their parts",
+        |n| {
+            let (items, body) = shared_parts(n);
+            counted_work("node", &items, &body, "derived types walked")
+        },
+        30,
+    );
+}
+
 /// A file of `n` functions, each under a comment and holding two, unformatted.
 fn commented_file(n: usize) -> String {
     (0..n)

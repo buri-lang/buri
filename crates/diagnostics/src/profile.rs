@@ -297,9 +297,12 @@ pub enum Work {
     /// Functions a call's callee was compared with to tell whether the call
     /// reads a list's element (`lower/lists.rs`).
     CalleesComparedForListReads,
+    /// Derived types a walk of their components entered, to tell whether they
+    /// satisfy a trait or render structurally (`derived_walk.rs`).
+    DerivedTypesWalked,
 }
 
-const WORKS: usize = Work::CalleesComparedForListReads as usize + 1;
+const WORKS: usize = Work::DerivedTypesWalked as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -356,6 +359,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "lint indexes written",
     "package directories listed",
     "callees compared for list reads",
+    "derived types walked",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

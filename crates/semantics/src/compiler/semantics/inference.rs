@@ -9,6 +9,7 @@
 //! overloading (guides/compile-speed.md).
 
 use crate::compiler::modules::Role;
+use crate::compiler::semantics::derived_walk::DerivedWalk;
 use crate::compiler::semantics::layered::IdMap;
 use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::resolve::{Bodies, Checker, Sym};
@@ -1489,7 +1490,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                     ));
                 } else if let Some((imp, (param, arg, missing))) =
                     self.c.tables.impls.get(&(tr, con)).and_then(|imp| {
-                        Some((imp, self.unmet_impl_bound(imp, &ty, &mut Vec::new())?))
+                        Some((
+                            imp,
+                            self.unmet_impl_bound(imp, &ty, &mut DerivedWalk::new())?,
+                        ))
                     })
                 {
                     // The `impl` is there, and asks something of its type
@@ -1602,11 +1606,14 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     pub(crate) fn satisfies(&self, ty: &Ty, tr: TraitId) -> bool {
-        self.satisfies_seen(ty, tr, &mut Vec::new())
+        let mut walk = DerivedWalk::new();
+        let ok = self.satisfies_seen(ty, tr, &mut walk);
+        walk.finish();
+        ok
     }
 
-    /// `seen` is the type constructors whose components are already being
-    /// checked further up this walk.
+    /// `seen` holds the type constructors whose components are already being
+    /// checked further up this walk, and the types it found to pass.
     ///
     /// A derived implementation is a fold over the type's components, so
     /// deciding whether one satisfies a trait means asking the same question
@@ -1619,7 +1626,7 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// caught `Cons(L)` and missed `Cons([L])` — an array's head is not a
     /// constructor — so a type that recursed through *any* container hung the
     /// compiler until it ran out of stack.
-    fn satisfies_seen(&self, ty: &Ty, tr: TraitId, seen: &mut Vec<TyConId>) -> bool {
+    fn satisfies_seen(&self, ty: &Ty, tr: TraitId, seen: &mut SatisfiesWalk) -> bool {
         // A type is either part of the world or part of your data, and the
         // boundary is checked rather than assumed (SPEC 10.1). The nominal
         // half of that — no type implements both an effect and a trait — is
@@ -1674,13 +1681,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                         return true;
                     }
                     if derived {
-                        if seen.contains(id) {
-                            return true;
-                        }
-                        seen.push(*id);
-                        let ok = self.derived_components_satisfy(*id, args, tr, seen);
-                        seen.pop();
-                        return ok;
+                        return seen.enter((*ty, tr), *id, |seen| {
+                            self.derived_components_satisfy(*id, args, tr, seen)
+                        });
                     }
                     return head_covers(&imp.head, ty, imp.generics.len(), false)
                         && self.unmet_impl_bound(imp, ty, seen).is_none();
@@ -1708,7 +1711,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         &self,
         imp: &ImplInfo,
         ty: &Ty,
-        seen: &mut Vec<TyConId>,
+        seen: &mut SatisfiesWalk,
     ) -> Option<(usize, Ty, TraitId)> {
         if imp.generics.iter().all(|g| g.bounds.is_empty()) {
             return None;
@@ -1766,7 +1769,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         con: TyConId,
         args: &[Ty],
         tr: TraitId,
-        seen: &mut Vec<TyConId>,
+        seen: &mut SatisfiesWalk,
     ) -> bool {
         // `con` is already on `seen`, so a component that reaches back to it —
         // directly, or through an array, a tuple, or another type that holds
@@ -1885,6 +1888,9 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 }
 
+/// A walk of [`Infer::satisfies`], which asks each type once for each trait.
+type SatisfiesWalk = DerivedWalk<(Ty, TraitId)>;
+
 /// `Some(None)` for a function whose second argument divides, `Some(Some(w))`
 /// for a shift within `w` bits.
 fn divisor_or_shift_width(module: &str, name: &str) -> Option<Option<u32>> {
@@ -1990,8 +1996,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             // `()` renders as `()` under a derived `Show` and is admitted
             // *inside* a shape for that reason, but a hole holding one on its
             // own is a mistake with no rendering to ask for.
-            if !matches!(resolved.kind(), TyKind::Unit)
-                && self.renders_structurally(&resolved, &mut Vec::new())
+            if !matches!(resolved.kind(), TyKind::Unit) && self.renders_structurally_once(&resolved)
             {
                 continue;
             }
@@ -2016,7 +2021,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             // whose instantiation decides which of the two it is, and a type
             // with no rendering at all. Where the hand-written `Show` is on a
             // component, the component is what the author has to look at.
-            if let Some(hand) = self.hand_written_show(&resolved, &mut Vec::new()) {
+            if let Some(hand) = self.hand_written_show_once(&resolved) {
                 d = d.with_note(format!(
                     "`{hand}`'s `Show` is written by hand, and `show<C: Allocator>(self, ctx: C)` \
                      names a context a hole has no way to reach"
@@ -2056,9 +2061,25 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
+    /// [`Infer::renders_structurally`], in a walk of its own.
+    fn renders_structurally_once(&self, ty: &Ty) -> bool {
+        let mut walk = DerivedWalk::new();
+        let ok = self.renders_structurally(ty, &mut walk);
+        walk.finish();
+        ok
+    }
+
+    /// [`Infer::hand_written_show`], in a walk of its own.
+    fn hand_written_show_once(&self, ty: &Ty) -> Option<String> {
+        let mut walk = DerivedWalk::new();
+        let found = self.hand_written_show(ty, &mut walk);
+        walk.finish();
+        found
+    }
+
     /// The first type in this shape whose `Show` is an `impl` rather than a
     /// `derive`, which is the one that keeps the whole hole out.
-    fn hand_written_show(&self, ty: &Ty, seen: &mut Vec<TyConId>) -> Option<String> {
+    fn hand_written_show(&self, ty: &Ty, seen: &mut DerivedWalk<Ty>) -> Option<String> {
         let tr = TraitId::SHOW;
         match ty.kind() {
             TyKind::Array(e) => self.hand_written_show(e, seen),
@@ -2071,15 +2092,14 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !imp.is_derived() {
                     return Some(show(&self.c.tables, Some(&self.subst), &self.generics, ty));
                 }
-                if seen.contains(id) {
-                    return None;
-                }
-                seen.push(*id);
-                let found = self
-                    .component_types(*id, args)
-                    .into_iter()
-                    .find_map(|t| self.hand_written_show(&t, seen));
-                seen.pop();
+                let mut found = None;
+                seen.enter(*ty, *id, |seen| {
+                    found = self
+                        .component_types(*id, args)
+                        .into_iter()
+                        .find_map(|t| self.hand_written_show(&t, seen));
+                    found.is_none()
+                });
                 found
             }
             _ => None,
@@ -2095,7 +2115,7 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// over the components, so a component with a hand-written `Show` would be
     /// rendered structurally and disagree with its own `show`. `seen` stops a
     /// recursive type, whose answer depends on itself and is therefore yes.
-    fn renders_structurally(&self, ty: &Ty, seen: &mut Vec<TyConId>) -> bool {
+    fn renders_structurally(&self, ty: &Ty, seen: &mut DerivedWalk<Ty>) -> bool {
         // A type that merely mentions an effect is part of the world rather
         // than part of your data, and nothing renders it (SPEC 10.1).
         if self.c.tables.is_effect_carrying(ty, &self.generics) {
@@ -2117,13 +2137,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !imp.is_derived() {
                     return false;
                 }
-                if seen.contains(id) {
-                    return true;
-                }
-                seen.push(*id);
-                let ok = self.components_render_structurally(*id, args, seen);
-                seen.pop();
-                ok
+                seen.enter(*ty, *id, |seen| {
+                    self.components_render_structurally(*id, args, seen)
+                })
             }
             _ => false,
         }
@@ -2133,7 +2149,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         &self,
         con: TyConId,
         args: &[Ty],
-        seen: &mut Vec<TyConId>,
+        seen: &mut DerivedWalk<Ty>,
     ) -> bool {
         self.component_types(con, args)
             .iter()

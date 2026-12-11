@@ -11796,6 +11796,27 @@ once.
 `callees compared for list reads` doubles, no more, when a program reads lists
 of twice as many element types.
 
+### 6.208 Checking a derive walks each type once, 2026-12-11
+
+```text
+macOS release, `buri build`, check row, an `Equal` bound    before        after
+26 structs, each holding the three before it                238.5 M       25.2 M
+30 such structs                                            1164.8 M       24.9 M
+60 such structs                                         doesn't finish    26.1 M
+```
+
+`struct S3 { a: S2, b: Option<S1>, c: [S0] }` reaches `S0` along three
+paths, and a chain of such structs reaches its first along a number that
+grows by about 1.8 with each struct. Whether a type meets a derived trait,
+renders in a hole, or holds a hand-written `Show` was asked along every path.
+`DerivedWalk` now keeps each type that passed, with the constructors above it
+that the pass assumed, and takes the answer again wherever those are on the
+stack. A failure ends the walk, so it isn't kept. Answers didn't change.
+
+`profile::checking_a_derive_walks_each_type_once` bounds `derived types
+walked` at 30 and 60 structs. `native::e2e::shapes` builds 60 against each
+derivable trait, in a hole, and in the two refusals that walk them all first.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

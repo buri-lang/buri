@@ -940,3 +940,180 @@ fn a_template_of_hundreds_of_holes_reads_the_same_and_leaks_nothing() {
     let (source, expected) = long_template(200);
     prints("e2e-shape-long-template", &source, &expected);
 }
+
+/// `n` structs, each holding the three before it, as `a`, inside an `Option`
+/// and inside a list, so the last reaches the first along a number of paths
+/// that grows exponentially with `n`. Each derives every structural trait,
+/// and the last one has `extra` as its last fields.
+fn shared_parts(n: usize, extra: &str) -> String {
+    let mut decls = String::from("from \"core/json\" import { FromJson, ToJson };\n");
+    for i in 0..n {
+        let fields = if i < 3 {
+            String::from("    a: Int,\n    b: Str,\n")
+        } else {
+            format!(
+                "    a: S{},\n    b: Option<S{}>,\n    c: [S{}],\n",
+                i - 1,
+                i - 2,
+                i - 3
+            )
+        };
+        let extra = if i == n - 1 { extra } else { "" };
+        decls.push_str(&format!(
+            "\nstruct S{i} {{\n{fields}{extra}}}\n\n\
+             derive Equal, Ordered, Show, Hash, ToJson, FromJson for S{i};\n"
+        ));
+    }
+    decls
+}
+
+/// A function bounded by `tr`, asked of [`shared_parts`]'s last struct in a
+/// function `main` doesn't call, so the program builds nothing of the chain.
+fn shared_parts_bound(n: usize, tr: &str) -> (String, Vec<String>) {
+    let top = n - 1;
+    let source = format!(
+        "{HEAD}{}\nfn has<T: {tr}>(x: Option<T>): Bool {{\n    match (x) {{\n        \
+         .Some(_) => true,\n        .None => false,\n    }}\n}}\n\n\
+         fn bound(): Bool {{\n    let none: Option<S{top}> = .None;\n    has(none)\n}}\n\n\
+         {MAIN}{}    .Ok(())\n}}\n",
+        shared_parts(n, ""),
+        say("\"checked\""),
+    );
+    (source, vec![String::from("checked")])
+}
+
+/// The stderr of a native `buri build` of `source`, which must fail.
+fn refused(name: &str, source: &str) -> String {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("e2e-shape-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("cmd").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(root.join("REPO.buri"), "").unwrap();
+    std::fs::write(
+        dir.join("BUILD.buri"),
+        "binary {\n  outputs: [{ platform: \"native\" }]\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.buri"), source).unwrap();
+    let built = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .current_dir(&root)
+        .args(["build", &format!("//cmd/{name}")])
+        .capped_output()
+        .unwrap();
+    assert!(!built.status.success(), "built");
+    let _ = std::fs::remove_dir_all(&root);
+    String::from_utf8_lossy(&built.stderr).to_string()
+}
+
+const SHARED_PARTS: usize = 60;
+
+/// **Sixty structs sharing their parts meet an `Equal` bound.** The last
+/// reaches the first along more paths than a walk could take one at a time.
+#[test]
+fn structs_sharing_their_parts_meet_an_equal_bound() {
+    unless_ready!();
+    let (source, expected) = shared_parts_bound(SHARED_PARTS, "Equal");
+    runs("shared-equal", &source, &expected);
+}
+
+/// **Sixty structs sharing their parts meet an `Ordered` bound.**
+#[test]
+fn structs_sharing_their_parts_meet_an_ordered_bound() {
+    unless_ready!();
+    let (source, expected) = shared_parts_bound(SHARED_PARTS, "Ordered");
+    runs("shared-ordered", &source, &expected);
+}
+
+/// **Sixty structs sharing their parts meet a `Show` bound.**
+#[test]
+fn structs_sharing_their_parts_meet_a_show_bound() {
+    unless_ready!();
+    let (source, expected) = shared_parts_bound(SHARED_PARTS, "Show");
+    runs("shared-show", &source, &expected);
+}
+
+/// **Sixty structs sharing their parts meet a `Hash` bound.**
+#[test]
+fn structs_sharing_their_parts_meet_a_hash_bound() {
+    unless_ready!();
+    let (source, expected) = shared_parts_bound(SHARED_PARTS, "Hash");
+    runs("shared-hash", &source, &expected);
+}
+
+/// **Sixty structs sharing their parts meet a `ToJson` bound.**
+#[test]
+fn structs_sharing_their_parts_meet_a_to_json_bound() {
+    unless_ready!();
+    let (source, expected) = shared_parts_bound(SHARED_PARTS, "ToJson");
+    runs("shared-to-json", &source, &expected);
+}
+
+/// **Sixty structs sharing their parts meet a `FromJson` bound.**
+#[test]
+fn structs_sharing_their_parts_meet_a_from_json_bound() {
+    unless_ready!();
+    let (source, expected) = shared_parts_bound(SHARED_PARTS, "FromJson");
+    runs("shared-from-json", &source, &expected);
+}
+
+/// **The last of sixty structs sharing their parts goes in a hole.**
+#[test]
+fn structs_sharing_their_parts_go_in_a_hole() {
+    unless_ready!();
+    let top = SHARED_PARTS - 1;
+    let source = format!(
+        "{HEAD}{}\nfn render<C: Stdout>(ctx: C, x: S{top}): () {{\n    \
+         io.println(ctx, \"${{x}}\").ignore()\n}}\n\n{MAIN}{}    .Ok(())\n}}\n",
+        shared_parts(SHARED_PARTS, ""),
+        say("\"checked\""),
+    );
+    runs("shared-hole", &source, &[String::from("checked")]);
+}
+
+/// **A bound that sixty structs sharing their parts fail names the part that
+/// fails.** Every struct is walked before the function type is reached.
+#[test]
+fn structs_sharing_their_parts_name_the_part_that_fails_a_bound() {
+    unless_ready!();
+    let top = SHARED_PARTS - 1;
+    let source = format!(
+        "{HEAD}{}\nstruct Top<T> {{\n    a: S{top},\n    z: T,\n}}\n\nderive Equal for Top;\n\n\
+         fn has<T: Equal>(x: Option<T>): Bool {{\n    match (x) {{\n        \
+         .Some(_) => true,\n        .None => false,\n    }}\n}}\n\n\
+         {MAIN}\x20   let none: Option<Top<fn() => Int>> = .None;\n{}    .Ok(())\n}}\n",
+        shared_parts(SHARED_PARTS, ""),
+        say("\"${has(none)}\""),
+    );
+    let stderr = refused("shared-unmet", &source);
+    assert!(
+        stderr.contains("`Top<fn() => Int>` does not implement `Equal`")
+            && stderr.contains(
+                "`Top<fn() => Int>` derives `Equal`, but `fn() => Int` does not satisfy it"
+            ),
+        "{stderr}"
+    );
+}
+
+/// **A hole holding the last of sixty structs sharing their parts names the
+/// hand-written `Show` that keeps it out.** It is the last field reached.
+#[test]
+fn structs_sharing_their_parts_name_the_hand_written_show_a_hole_cannot_render() {
+    unless_ready!();
+    let top = SHARED_PARTS - 1;
+    let source = format!(
+        "{HEAD}{}\nstruct H(Int);\n\nimpl Show for H {{\n    \
+         fn show<C: Allocator>(self, ctx: C): Str {{\n        \"h\"\n    }}\n}}\n\n\
+         derive Equal, Ordered, Hash, ToJson, FromJson for H;\n\n\
+         fn render<C: Stdout>(ctx: C, x: S{top}): () {{\n    \
+         io.println(ctx, \"${{x}}\").ignore()\n}}\n\n{MAIN}{}    .Ok(())\n}}\n",
+        shared_parts(SHARED_PARTS, "    z: H,\n"),
+        say("\"checked\""),
+    );
+    let stderr = refused("shared-hole", &source);
+    assert!(
+        stderr.contains(&format!("`S{top}` cannot be interpolated"))
+            && stderr.contains("`H`'s `Show` is written by hand"),
+        "{stderr}"
+    );
+}
