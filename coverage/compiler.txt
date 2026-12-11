@@ -3,15 +3,15 @@
 # Branches gate, in total and per area; lines are context.
 
 area                              branches                      lines         
-cli/build                        2177/2177  100.00%       16162/16624   97.22%
+cli/build                        2177/2177  100.00%       16164/16626   97.22%
 cli/documentation                  489/490   99.80%         2831/2901   97.59%
-cli/format                         102/102  100.00%           412/414   99.52%
+cli/format                         102/102  100.00%           424/426   99.53%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
-cli/lint                           636/636  100.00%         3294/3319   99.25%
-cli/other                          646/651   99.23%         3733/3854   96.86%
-cli/run                              64/64  100.00%           344/354   97.18%
+cli/lint                           646/646  100.00%         3472/3497   99.29%
+cli/other                          646/651   99.23%         3738/3859   96.86%
+cli/run                              64/64  100.00%           348/358   97.21%
 cli/serve+watch                      66/66  100.00%           376/395   95.19%
-cli/test                           490/500   98.00%         3783/3855   98.13%
+cli/test                           490/500   98.00%         3788/3860   98.13%
 crates/backend                       70/70  100.00%           421/441   95.46%
 crates/diagnostics                 301/302   99.67%         2384/2475   96.32%
 crates/docs                        296/296  100.00%           888/991   89.61%
@@ -24,25 +24,25 @@ crates/semantics                 2464/2464  100.00%       15134/15424   98.12%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1578/1584   99.62%       10123/10652   95.03%
 crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          18256/18326   99.62%     117734/121121   97.20%
+total                          18266/18336   99.62%     117940/121327   97.21%
 
 cli/src                           branches                      lines         
-build                            2177/2177  100.00%       16162/16624   97.22%
+build                            2177/2177  100.00%       16164/16626   97.22%
 commands/add                           8/8  100.00%             69/72   95.83%
 commands/arguments                   43/44   97.73%           125/129   96.90%
-commands/build                     130/130  100.00%           755/778   97.04%
+commands/build                     130/130  100.00%           760/783   97.06%
 commands/clean                       10/10  100.00%             30/33   90.91%
-commands/format                    102/102  100.00%           412/414   99.52%
+commands/format                    102/102  100.00%           424/426   99.53%
 commands/generate                    32/32  100.00%           240/241   99.59%
 commands/init                        26/26  100.00%           109/112   97.32%
 commands/interrupt                     1/2   50.00%             16/21   76.19%
-commands/lint                      608/608  100.00%         2887/2906   99.35%
-commands/lint_cache                  28/28  100.00%           407/413   98.55%
+commands/lint                      606/606  100.00%         2965/2984   99.36%
+commands/lint_cache                  40/40  100.00%           507/513   98.83%
 commands/mod                         20/20  100.00%           276/281   98.22%
 commands/query                       38/38  100.00%           125/126   99.21%
-commands/run                         64/64  100.00%           344/354   97.18%
+commands/run                         64/64  100.00%           348/358   97.21%
 commands/serve                       34/34  100.00%           135/140   96.43%
-commands/test                      488/498   97.99%         3745/3817   98.11%
+commands/test                      488/498   97.99%         3750/3822   98.12%
 commands/test_times                    2/2  100.00%             38/38  100.00%
 commands/version                       4/4  100.00%             23/25   92.00%
 commands/watch                       32/32  100.00%           241/255   94.51%
