@@ -952,6 +952,39 @@ fn a_suite_that_asks_for_native_and_reaches_a_gap_is_refused() {
         .says("0 passed, 0 failed, 0 skipped, 1 failed to compile");
 }
 
+/// A suite that reaches what the native backend has no body for is refused
+/// on its own when it sits beside a suite that could share its binary, and
+/// the other suite still passes.
+#[test]
+fn a_suite_that_reaches_a_gap_beside_another_is_refused_alone() {
+    let scratch = Scratch::repo("corners-gap-batched");
+    library(
+        &scratch,
+        "g",
+        "        sources: [\"test/t.buri\"]\n",
+        "from \"platform/effect\" import { Ui };\n\
+         from \"platform/effect/testing\" import { headless };\n\
+         from \"ui/node\" import * as ui;\n\n\
+         test \"mounts\" {\n\
+         \x20   let ctx = context { Ui: headless() };\n\
+         \x20   let _ = ui.mount(ctx, ui.text({ content: .Const(\"x\") }), []).ignore();\n}\n",
+    );
+    library(
+        &scratch,
+        "h",
+        "        sources: [\"test/t.buri\"]\n",
+        "from \"core/testing/assert\" import * as assert;\n\ntest \"fine\" {\n    assert.isTrue(true);\n}\n",
+    );
+    let run = scratch.run(&["test", "//lib/..."]);
+    run.exits(1);
+    if run.stderr.contains("test-run-unavailable") {
+        return;
+    }
+    run.says("a native build has no document for `ui_node.mount`")
+        .says("--> lib/g/test/t.buri:7:13")
+        .says("1 passed, 0 failed, 0 skipped, 1 failed to compile");
+}
+
 /// A refusal that points into a comment follows the comment when only the
 /// whitespace before it changes, rather than repeating where it was.
 #[test]
