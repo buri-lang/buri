@@ -137,6 +137,25 @@ fn a_list_of_long_cons_lists_is_released() {
     );
 }
 
+/// **Long cons lists are given back inside parallel steps**, on the stacks
+/// the steps run on rather than the thread's own.
+#[test]
+fn long_cons_lists_are_released_inside_parallel_steps() {
+    unless_ready!();
+    deep(
+        "tasks",
+        &format!(
+            "from \"core/list\" import * as list;\nfrom \"core/tasks\" import * as tasks;\n\
+             from \"platform/effect\" import {{ Tasks }};\n\n{CONS}"
+        ),
+        "    let tctx = context { Allocator: host.alloc, Tasks: host.tasks };\n    \
+         let ys = tasks.parallel(tctx, list.range(tctx, 0, 4), fn(c, i, x) => \
+         head(build(DEPTH, .Nil)) + x);\n    let sum = ys.fold(fn(a, y) => a + y, 0);\n",
+        "sum ${sum}",
+        "sum 10",
+    );
+}
+
 /// **A long cons list leaves a scope**, which copies it out of the scope's
 /// arena.
 #[test]

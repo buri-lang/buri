@@ -1400,6 +1400,8 @@ impl Drop for CacheDrain {
         // finds the cache closed.
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         heap_slot::set(std::ptr::null());
+        // Blocks a glue walk put off go back with the rest.
+        walks_resume_here();
         let _ = CACHE.try_with(|c| {
             // SAFETY: this thread's own cell, on the way out; nothing else can
             // hold a reference derived from it.
@@ -1420,9 +1422,15 @@ impl Drop for CacheDrain {
 #[repr(C)]
 struct ThreadHeap {
     cache: std::cell::UnsafeCell<Cache>,
+    /// The floor of the stack this thread's glue walks are on, and the blocks
+    /// they put off ([`walk_block`]). Zero until a walk needs it, like the
+    /// rest. Ahead of the tally, so that a walk reads its floor at an offset
+    /// a load takes as an immediate, and a whole cache line, so that the
+    /// tally keeps its place in its cache lines (see "Large blocks"). The
+    /// cache stays first: at any other offset, a free pays two instructions
+    /// more to reach its slot.
+    walks: std::cell::UnsafeCell<Walks>,
     tally: Tally,
-    /// Last, so the two fields above keep the offsets every allocation
-    /// reads them at.
     big: std::cell::UnsafeCell<BigCache>,
     /// The allocator's heap for this thread, kept here by
     /// [`Allocator::mirror`](crate::allocator::Allocator::mirror) so that
@@ -1430,9 +1438,6 @@ struct ThreadHeap {
     /// as none, so the whole thread-local stays zero until the thread uses
     /// it and a new thread copies none of it in.
     heap: std::cell::Cell<crate::allocator::HeapRef>,
-    /// The glue walks running on this thread and the blocks they put off
-    /// ([`walk_block`]). Zero until a walk goes deep, like the rest.
-    walks: std::cell::UnsafeCell<Walks>,
 }
 
 thread_local! {
@@ -1467,8 +1472,13 @@ thread_local! {
             }),
             heap: std::cell::Cell::new(crate::allocator::HeapRef::NONE),
             walks: std::cell::UnsafeCell::new(Walks {
-                depth: 0,
+                floor_not: 0,
                 pending: std::ptr::null_mut(),
+                until_sweep: 0,
+                depth: 0,
+                held: false,
+                running: false,
+                floorless: false,
             }),
         }
     };
@@ -2171,12 +2181,16 @@ unsafe fn cache_push_slow(t: &ThreadHeap, p: *mut u8, cap: u64) -> bool {
         t.tally.seen(&freed(cap));
         if cache.armed {
             // G6: a refusal is still an operation. See `CACHE_SWEEP_OPS`.
-            cache.tick();
+            // SAFETY: this thread's own heap; `cache` is not used again.
+            unsafe { tick_freed(t) };
             return false;
         }
         // The thread's first free. Register the destructor that will drain
         // this cache, open it, and keep the block after all.
-        cache.arm();
+        // SAFETY: this thread's own heap; `cache` is not used again.
+        unsafe { arm_freed(t) };
+        // SAFETY: this thread's own cache, taken again after the arm.
+        let cache = unsafe { &mut *t.cache.get() };
         if bytes > cache.room {
             return false;
         }
@@ -2191,8 +2205,46 @@ unsafe fn cache_push_slow(t: &ThreadHeap, p: *mut u8, cap: u64) -> bool {
     }
     slot.head = p;
     cache.room -= bytes;
-    cache.tick();
+    // SAFETY: this thread's own heap; `cache` is not used again.
+    unsafe { tick_freed(t) };
     true
+}
+
+/// [`Cache::tick`] from a free's slow path, where a count of zero means a
+/// walk holds it there ([`walks_hold`]): an armed cache sweeps at one and
+/// starts again from [`CACHE_SWEEP_OPS`], so its count never reaches zero on
+/// its own. Telling the two apart is one compare more a sweep, of a count
+/// already loaded, and nothing on any other free.
+///
+/// # Safety
+/// `t` is this thread's heap, and no reference into its cache is live.
+#[inline(always)]
+unsafe fn tick_freed(t: &ThreadHeap) {
+    // SAFETY: the caller's promise; the reference ends before any call that
+    // takes `t`.
+    unsafe {
+        let cache = &mut *t.cache.get();
+        match cache.until_sweep {
+            0 => walks_resume_freed(t),
+            1 => cache.sweep(),
+            n => cache.until_sweep = n - 1,
+        }
+    }
+}
+
+/// [`tick_freed`] while a walk holds the count at zero: its list runs and
+/// puts the count back, and the tick then counts as it would have.
+///
+/// # Safety
+/// As [`tick_freed`].
+#[cold]
+#[inline(never)]
+unsafe fn walks_resume_freed(t: &ThreadHeap) {
+    // SAFETY: the caller's promise; each reference ends within its statement.
+    unsafe {
+        walks_resume(t);
+        (*t.cache.get()).tick();
+    }
 }
 
 // === G2 end ================================================================
@@ -2364,17 +2416,37 @@ fn big_keep(t: &ThreadHeap, p: *mut u8, cap: u64) -> bool {
     t.tally.seen(&freed(cap));
     // SAFETY: this thread's own cell, and the caller's reference to it has
     // ended.
-    let cache = unsafe { &mut *t.cache.get() };
-    if !cache.armed {
-        cache.arm();
+    if !unsafe { &*t.cache.get() }.armed {
+        // SAFETY: this thread's own heap, and no reference into its cache is
+        // live.
+        unsafe { arm_freed(t) };
     }
+    // SAFETY: this thread's own cache, taken again after any arm.
+    let cache = unsafe { &mut *t.cache.get() };
     // A closed or unarmable cache keeps nothing, so nothing outlives the
     // drain that would give it back.
     // SAFETY: this thread's own cell, as above.
     let kept =
         cache.limit != 0 && cap > PAGED_MAX_PAYLOAD && unsafe { &mut *t.big.get() }.keep(p, cap);
-    cache.tick();
+    // SAFETY: this thread's own heap; `cache` is not used again.
+    unsafe { tick_freed(t) };
     kept
+}
+
+/// Arm this thread's cache from a free's slow path. A walk on a thread whose
+/// cache is not armed yet may have put blocks off: they run first, before
+/// arming sets the count [`walks_hold`] holds.
+///
+/// # Safety
+/// `t` is this thread's heap, and no reference into its cache is live.
+#[cold]
+#[inline(never)]
+unsafe fn arm_freed(t: &ThreadHeap) {
+    // SAFETY: the caller's promise; the cache is taken after the walks ran.
+    unsafe {
+        walks_resume(t);
+        (*t.cache.get()).arm();
+    }
 }
 
 /// [`BigCache::sweep`], from `CACHE`'s sweep.
@@ -2595,17 +2667,36 @@ pub unsafe extern "C" fn buri_rt_drop(p: *mut u8, drop_glue: extern "C" fn(*mut 
 // copy glue recurses the same way, once per block it copies. Either one ran
 // out of stack on a long list or a deep tree.
 //
-// So every block a glue walk reaches goes through [`walk_block`], which keeps
-// the depth of the walks on this thread. Up to [`WALK_DEPTH`] it recurses as
-// it always did. Past that it puts the block on this thread's list and
-// returns, and the outermost walk runs the list once its own glue is done.
-// Each block on the list is dead (a release) or fresh (a copy), so nothing
-// else reads it in between, and the order the blocks are walked in changes
-// no count and no byte. A shallow value never reaches the list.
+// So every block a glue walk reaches goes through [`walk_block`], which
+// compares the stack pointer with a floor kept for the stack the thread is
+// on. Above it, the walk recurses as it always did, and that compare is all a
+// shallow walk pays: no count to keep, and nothing to look at once the glue
+// returns. At or under it, the walk puts the block on this thread's list and
+// returns. Each block on the list is dead (a release) or fresh (a copy), so
+// nothing else reads it in between, and the order the blocks are walked in
+// changes no count and no byte.
+//
+// The list is run by the thread's next free once a block is on it
+// ([`walks_hold`]), which for a release is the free of the block whose glue
+// put it off; by [`buri_rt_copy_block`] once a copy's glue returns; and at
+// the latest when the thread's cache is drained.
 
-/// How deep a glue walk recurses before it puts blocks off. A level is a glue
-/// frame and a runtime frame, a few hundred bytes, so this stays well inside
-/// the smallest machine stack a walk runs on.
+/// The bytes a stack keeps under a walk's floor: the frames of a walk at the
+/// floor, its glue, a free's slow path and the list's growth, with room to
+/// spare.
+const WALK_MARGIN: usize = 64 << 10;
+
+/// The most stack, under its top, a glue walk recurses into: 8 MiB, the whole
+/// machine stack of a process's main thread. Under the copy-and-patch
+/// backend each level also takes a frame of the Buri stack, which is 64 MiB,
+/// and a task's machine stack is 64 MiB too, so this keeps the Buri stack's
+/// share of a walk where it is on the main thread.
+const WALK_STACK: usize = 8 << 20;
+
+/// How deep a walk recurses on a stack with no floor, one no switch named and
+/// not the thread's own. A level is a glue frame and a runtime frame, a few
+/// hundred bytes, so this stays well inside the smallest machine stack a walk
+/// runs on.
 const WALK_DEPTH: u32 = 128;
 
 /// One block put off: walk `glue` over `p`, then free `p` for a release.
@@ -2616,24 +2707,91 @@ struct Pending {
     free: bool,
 }
 
-/// The glue walks on one thread: how deep they are, and the blocks they put
-/// off. The list is allocated by the first walk that goes past
-/// [`WALK_DEPTH`] and given back when the outermost walk has run it. It is
-/// never dropped otherwise, so the thread-local holding it needs no
-/// destructor (see [`CacheDrain`]). No list is a null pointer: the
-/// thread-local must start all zeros, or every program stores its initial
-/// value, and neither an empty `Vec` nor `None` of one is zeros.
+/// The glue walks on one thread: the floor of the stack it is on, and the
+/// blocks they put off.
+///
+/// All zeros to start, as the rest of [`ThreadHeap`] is, or every program
+/// stores its initial value: so the floor is kept complemented, and the list
+/// is a pointer, null until a walk goes deep. The list is given back once it
+/// is run, and never dropped otherwise, so the thread-local holding it needs
+/// no destructor (see [`CacheDrain`]).
+#[repr(C, align(64))]
 struct Walks {
-    depth: u32,
+    /// `!floor`, where a walk whose stack pointer is at or under `floor` puts
+    /// its block off; zero while no floor is known for this stack. In this
+    /// form one add of the stack pointer, whose carry is "above the floor",
+    /// answers both.
+    floor_not: usize,
     pending: *mut Vec<Pending>,
+    /// The cache's `until_sweep` while [`walks_hold`] holds it at zero.
+    until_sweep: u64,
+    /// How deep the walks are on a stack with no floor.
+    depth: u32,
+    /// [`walks_hold`] holds `until_sweep` at zero.
+    held: bool,
+    /// The list is being run.
+    running: bool,
+    /// This stack's floor was asked for and there is none: the walks count
+    /// their depth instead.
+    floorless: bool,
 }
 
-/// Walk `glue` over the block `p` and, for a release, free it, recursing at
-/// most [`WALK_DEPTH`] deep.
+/// This thread's stack pointer.
+#[inline(always)]
+fn stack_pointer() -> usize {
+    let sp: usize;
+    // SAFETY: reads a register.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    // SAFETY: reads a register.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let here = 0u8;
+        sp = std::ptr::from_ref(&here).addr();
+    }
+    sp
+}
+
+/// Whether a walk may recurse here: the stack pointer is above the floor.
+/// False while no floor is known.
 ///
 /// # Safety
-/// `p` is a live payload pointer that nothing else reads until the outermost
-/// walk returns: dead for a release (`free`), fresh for a copy. `glue` is the
+/// `w` is this thread's [`Walks`].
+#[inline(always)]
+unsafe fn walk_above(w: *const Walks) -> bool {
+    // SAFETY: the caller's promise.
+    let floor_not = unsafe { (*w).floor_not };
+    // On aarch64 the add reads the stack pointer itself and the branch reads
+    // its carry: an instruction fewer on every walk than copying the stack
+    // pointer out first.
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: compares two registers and branches; touches nothing else.
+    unsafe {
+        core::arch::asm!(
+            "cmn sp, {f}",
+            "b.lo {low}",
+            f = in(reg) floor_not,
+            low = label { return false },
+            options(nomem, nostack),
+        );
+        true
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    stack_pointer().overflowing_add(floor_not).1
+}
+
+/// Walk `glue` over the block `p` and, for a release, free it, putting it off
+/// at or under this stack's floor.
+///
+/// # Safety
+/// `p` is a live payload pointer that nothing else reads until the walk's
+/// list is run: dead for a release (`free`), fresh for a copy. `glue` is the
 /// release or copy glue for the type `p` holds.
 #[inline(always)]
 unsafe fn walk_block(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
@@ -2644,7 +2802,41 @@ unsafe fn walk_block(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
     }
     // SAFETY: this thread's own heap, which the free reads from the address
     // the walk already has rather than finding it again.
-    unsafe { walk_in((*t).walks.get(), p, glue, free, |p| free_known(p, t)) }
+    unsafe {
+        if !walk_above((*t).walks.get()) {
+            return walk_low(p, glue, free, t, |p| free_known(p, t));
+        }
+        glue(p);
+        if free {
+            free_known(p, t);
+        }
+    }
+}
+
+/// [`walk_block`] for a copy, which is not done until the blocks its walk put
+/// off are copied too.
+///
+/// # Safety
+/// As [`walk_block`].
+#[inline(always)]
+unsafe fn walk_copy(p: *mut u8, glue: extern "C" fn(*mut u8)) {
+    let t = heap_fast();
+    if t.is_null() {
+        // SAFETY: forwarded.
+        return unsafe { walk_unarmed(p, glue, false) };
+    }
+    // SAFETY: this thread's own heap.
+    unsafe {
+        let w = (*t).walks.get();
+        if walk_above(w) {
+            glue(p);
+        } else {
+            walk_low(p, glue, false, t, |_| {});
+        }
+        if !(*w).pending.is_null() {
+            walks_run(t);
+        }
+    }
 }
 
 /// [`walk_block`] where [`heap_fast`] has no answer: before this thread's
@@ -2655,36 +2847,62 @@ unsafe fn walk_block(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
 /// As [`walk_block`].
 #[inline(never)]
 unsafe fn walk_unarmed(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
-    let w = CACHE.with(|t| t.walks.get());
-    // SAFETY: forwarded.
-    unsafe { walk_in(w, p, glue, free, |p| buri_rt_free(p)) }
+    let t = CACHE.with(std::ptr::from_ref);
+    // SAFETY: this thread's own heap.
+    unsafe {
+        if !walk_above((*t).walks.get()) {
+            return walk_low(p, glue, free, t, |p| buri_rt_free(p));
+        }
+        glue(p);
+        if free {
+            buri_rt_free(p);
+        } else {
+            walks_run(t);
+        }
+    }
 }
 
-/// [`walk_block`]'s body over this thread's walks `w`, giving a released
-/// block back through `give_back`.
+/// [`walk_block`] at or under the floor, or where none is known: learn the
+/// thread's own, put the block off under it, or on a stack with none, count
+/// the depth instead.
 ///
 /// # Safety
-/// As [`walk_block`], and `w` is this thread's [`Walks`].
-#[inline(always)]
-unsafe fn walk_in(
-    w: *mut Walks,
+/// As [`walk_block`], and `t` is this thread's heap.
+#[cold]
+#[inline(never)]
+unsafe fn walk_low(
     p: *mut u8,
     glue: extern "C" fn(*mut u8),
     free: bool,
+    t: *const ThreadHeap,
     give_back: impl FnOnce(*mut u8),
 ) {
     // SAFETY: this thread's own walks; no reference to them outlives a
     // statement, so the glue call below can reach them again.
     unsafe {
-        let depth = (*w).depth;
-        if depth >= WALK_DEPTH {
-            return put_off(w, p, glue, free);
+        let w = (*t).walks.get();
+        if (*w).floor_not == 0 && !(*w).floorless {
+            match thread_stack_floor() {
+                Some(floor) => (*w).floor_not = !floor,
+                None => (*w).floorless = true,
+            }
         }
-        (*w).depth = depth + 1;
-        glue(p);
-        (*w).depth = depth;
-        if depth == 0 && !(*w).pending.is_null() {
-            run_put_off(w);
+        if (*w).floor_not != 0 {
+            if !walk_above(w) {
+                return put_off(t, p, glue, free);
+            }
+            glue(p);
+        } else {
+            let depth = (*w).depth;
+            if depth >= WALK_DEPTH {
+                return put_off(t, p, glue, free);
+            }
+            (*w).depth = depth + 1;
+            glue(p);
+            (*w).depth = depth;
+            if depth == 0 {
+                walks_run(t);
+            }
         }
     }
     if free {
@@ -2718,6 +2936,111 @@ unsafe fn free_known(p: *mut u8, t: *const ThreadHeap) {
     }
 }
 
+/// The floor of the thread's own stack, if the stack pointer is on it.
+#[cold]
+fn thread_stack_floor() -> Option<usize> {
+    let (low, top) = thread_stack()?;
+    let sp = stack_pointer();
+    (low < sp && sp <= top).then(|| walk_floor(low, top))
+}
+
+/// The floor of a stack from `low` to `top`: [`WALK_MARGIN`] above its low
+/// end, and no more than [`WALK_STACK`] under its top.
+fn walk_floor(low: usize, top: usize) -> usize {
+    (low + WALK_MARGIN).max(top.saturating_sub(WALK_STACK))
+}
+
+/// The thread's own machine stack, `(low, top)`.
+#[cfg(target_os = "macos")]
+fn thread_stack() -> Option<(usize, usize)> {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_get_stackaddr_np(thread: usize) -> *mut u8;
+        fn pthread_get_stacksize_np(thread: usize) -> usize;
+    }
+    // SAFETY: asks about the calling thread, which is running.
+    let (top, size) = unsafe {
+        let me = pthread_self();
+        (
+            pthread_get_stackaddr_np(me).addr(),
+            pthread_get_stacksize_np(me),
+        )
+    };
+    Some((top.checked_sub(size)?, top))
+}
+
+/// The thread's own machine stack, `(low, top)`.
+#[cfg(target_os = "linux")]
+fn thread_stack() -> Option<(usize, usize)> {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_getattr_np(thread: usize, attr: *mut u64) -> i32;
+        fn pthread_attr_getstack(attr: *const u64, addr: *mut *mut u8, size: *mut usize) -> i32;
+        fn pthread_attr_destroy(attr: *mut u64) -> i32;
+    }
+    // Larger than any libc's `pthread_attr_t`: 56 or 64 bytes.
+    let mut attr = [0u64; 16];
+    let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
+    // SAFETY: `attr` is room for an attribute, initialised by the first call
+    // and destroyed by the last; asks about the calling thread.
+    unsafe {
+        if pthread_getattr_np(pthread_self(), attr.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let got = pthread_attr_getstack(attr.as_ptr(), &raw mut low, &raw mut size);
+        pthread_attr_destroy(attr.as_mut_ptr());
+        if got != 0 {
+            return None;
+        }
+    }
+    Some((low.addr(), low.addr().checked_add(size)?))
+}
+
+/// The thread's own machine stack, where the platform doesn't say.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn thread_stack() -> Option<(usize, usize)> {
+    None
+}
+
+/// Move this thread's walks onto the task stack mapped at `base`, which it is
+/// about to switch to, and answer what to give [`walks_leave`] once it is
+/// back.
+pub(crate) fn walks_enter_task_stack(base: *mut u8) -> usize {
+    walks_enter(
+        base.wrapping_add(BURI_RT_STACK_GUARD),
+        task_stack_start(base),
+    )
+}
+
+/// [`walks_enter_task_stack`] for the stack from `low` to `top`.
+fn walks_enter(low: *mut u8, top: *mut u8) -> usize {
+    CACHE.with(|t| {
+        // SAFETY: this thread's own walks, and no walk runs across a switch.
+        unsafe {
+            let w = t.walks.get();
+            let was = (*w).floor_not | usize::from((*w).floorless);
+            (*w).floor_not = !walk_floor(low.addr(), top.addr());
+            (*w).floorless = false;
+            was
+        }
+    })
+}
+
+/// Put back what [`walks_enter`] answered, once this thread is back on the
+/// stack it left.
+pub(crate) fn walks_leave(was: usize) {
+    CACHE.with(|t| {
+        // SAFETY: as in `walks_enter`.
+        unsafe {
+            let w = t.walks.get();
+            // No floor's complement is 1: `walks_enter` marked a floorless
+            // stack with it.
+            (*w).floorless = was == 1;
+            (*w).floor_not = if was == 1 { 0 } else { was };
+        }
+    })
+}
+
 /// Walk one block.
 ///
 /// # Safety
@@ -2731,42 +3054,96 @@ unsafe fn run_pending(e: Pending) {
     }
 }
 
-/// Add `p` to this thread's list.
+/// Add `p` to this thread's list and, unless the list is running, see that
+/// the next free runs it ([`walks_hold`]).
 ///
 /// # Safety
-/// `w` is this thread's [`Walks`].
+/// `t` is this thread's heap.
 #[cold]
 #[inline(never)]
-unsafe fn put_off(w: *mut Walks, p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
+unsafe fn put_off(t: *const ThreadHeap, p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
     // SAFETY: this thread's own walks.
     unsafe {
+        let w = (*t).walks.get();
         if (*w).pending.is_null() {
             (*w).pending = Box::into_raw(Box::new(Vec::new()));
         }
-        (*(*w).pending).push(Pending { p, glue, free })
+        (*(*w).pending).push(Pending { p, glue, free });
+        if !(*w).running && !(*w).held {
+            walks_hold(t);
+        }
     }
 }
 
-/// Run this thread's list until it is empty, then give it back. The
-/// outermost walk calls it once its own glue is done, and it runs the list at
-/// depth one, so each block on the list starts a walk of its own
-/// [`WALK_DEPTH`] deep.
+/// Send this thread's next free off the fast path, to run the list: hold the
+/// cache's count of operations to the next sweep at zero, which only a slow
+/// path reads, keeping the count to put back. The free that finds the sweep
+/// due runs the list first ([`tick_freed`]).
 ///
 /// # Safety
-/// `w` is this thread's [`Walks`], and the caller is its outermost walk.
+/// `t` is this thread's heap.
+#[cold]
+unsafe fn walks_hold(t: *const ThreadHeap) {
+    // SAFETY: this thread's own walks and cache; neither reference crosses a call.
+    unsafe {
+        let w = (*t).walks.get();
+        let cache = &mut *(*t).cache.get();
+        (*w).until_sweep = cache.until_sweep;
+        cache.until_sweep = 0;
+        (*w).held = true;
+    }
+}
+
+/// Run this thread's list if a walk put blocks off: what a free's slow path
+/// does first.
+///
+/// # Safety
+/// `t` is this thread's heap, and no reference into its cache is live.
+#[inline(always)]
+unsafe fn walks_resume(t: *const ThreadHeap) {
+    // SAFETY: the caller's promise.
+    if unsafe { (*(*t).walks.get()).held } {
+        // SAFETY: as above.
+        unsafe { walks_run(t) }
+    }
+}
+
+/// [`walks_resume`] where the heap has to be found.
+fn walks_resume_here() {
+    let _ = CACHE.try_with(|t| {
+        // SAFETY: this thread's own heap, and the caller holds no reference
+        // into it.
+        unsafe { walks_resume(t) }
+    });
+}
+
+/// Run this thread's list until it is empty, then give it back, putting back
+/// the count [`walks_hold`] held. A walk that goes deep inside puts its block
+/// on the same list, which this loop runs too.
+///
+/// # Safety
+/// `t` is this thread's heap, and no reference into its cache is live.
 #[cold]
 #[inline(never)]
-unsafe fn run_put_off(w: *mut Walks) {
+unsafe fn walks_run(t: *const ThreadHeap) {
     // SAFETY: this thread's own walks. No reference to the list lives across
     // a walk, which may put more blocks on it.
     unsafe {
-        (*w).depth = 1;
+        let w = (*t).walks.get();
+        if (*w).running || (*w).pending.is_null() {
+            return;
+        }
+        (*w).running = true;
+        if (*w).held {
+            (*(*t).cache.get()).until_sweep = (*w).until_sweep;
+            (*w).held = false;
+        }
         while let Some(e) = (*(*w).pending).pop() {
             run_pending(e);
         }
         drop(Box::from_raw((*w).pending));
         (*w).pending = std::ptr::null_mut();
-        (*w).depth = 0;
+        (*w).running = false;
     }
 }
 
@@ -2832,6 +3209,9 @@ unsafe fn free_block(p: *mut u8, mode: HeapCheck) {
     // path, and the arena's bulk free reclaims only address space whose last
     // reference has already gone.
     if arena {
+        // Neither this nor the quarantine reaches the cache, whose slow path
+        // runs the blocks a walk put off.
+        walks_resume_here();
         let [a, b] = freed(cap);
         count([a, b, (LIVE_ARENA_BLOCKS, 1u64.wrapping_neg())]);
         return;
@@ -2841,6 +3221,7 @@ unsafe fn free_block(p: *mut u8, mode: HeapCheck) {
     // ring needs the room. An arena block is not offered — its pages are the
     // scope's and go back in one `munmap`.
     if mode.quarantines() {
+        walks_resume_here();
         count(freed(cap));
         // SAFETY: the block is dead, has `cap` usable bytes, is not an arena
         // block, and this is its last reference.
@@ -4864,7 +5245,7 @@ pub unsafe extern "C" fn buri_rt_copy_block(
     unsafe { std::ptr::copy_nonoverlapping(p.cast_const(), fresh, cap as usize) };
     if let Some(g) = glue {
         // SAFETY: `fresh` is live and nothing else holds it yet.
-        unsafe { walk_block(fresh, g, false) };
+        unsafe { walk_copy(fresh, g) };
     }
     // SAFETY: `fresh` is live and nothing else holds it yet.
     unsafe {
@@ -5844,7 +6225,9 @@ pub(crate) fn buri_rt_task_stack_acquire() -> (*mut u8, *mut u8) {
 /// `program` is safe to call with no arguments.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_main_on_stack(program: extern "C" fn() -> i32) -> i32 {
-    let top = task_stack_start(map_task_stack());
+    let base = map_task_stack();
+    let top = task_stack_start(base);
+    let walks = walks_enter_task_stack(base);
     let answer: u64;
     // SAFETY: `top` is the sixteen-byte-aligned start of a mapping nothing
     // else runs on, with its guard at the low end. The old stack pointer is
@@ -5881,6 +6264,7 @@ pub unsafe extern "C" fn buri_rt_main_on_stack(program: extern "C" fn() -> i32) 
             clobber_abi("C"),
         );
     }
+    walks_leave(walks);
     // The low half: `int` is answered in `w0`/`eax`.
     answer as u32 as i32
 }

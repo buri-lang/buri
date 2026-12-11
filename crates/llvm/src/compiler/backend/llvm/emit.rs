@@ -813,10 +813,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             // never overflows. A list is always its two slots, the count
             // second.
             if matches!(ty, ir::Type::Agg(ir::Agg::List(_))) {
-                attrs::non_negative(self.ctx, state.value, at + 1);
+                attrs::non_negative(self.ctx, state.value, at.saturating_add(1));
             }
             let pieces: Vec<_> = args.by_ref().take(slots.len()).collect();
-            at += pieces.len() as u32;
+            at = at.saturating_add(u32::try_from(pieces.len()).unwrap_or(u32::MAX));
             bound.push((*p, self.assemble(state.b, &slots, &pieces)));
         }
         for (p, value) in bound {
