@@ -11715,6 +11715,28 @@ ends with a checksum, so an index a crash cut short reads as no index.
 
 `profile::lint_writes_its_records_once_a_run` counts `lint indexes written`.
 
+### 6.205 Lint reads package files off the repository listing, 2026-12-11
+
+```text
+cold `buri build //...`, BURI_THREADS=1, best of 5    before     after   change
+bench full: lint instructions a line                    4.58 k    4.44 k     -3%
+bench monorepo: lint instructions a line                4.55 k    4.33 k     -5%
+peak RSS, median of 5: full / monorepo                 530 / 740 MB    531 / 742 MB
+```
+
+`unused-source` walked each package's directories, once for its rules and once
+a target to ask whether a stray file needs every generator. The lint store
+already holds the repository's listing for its graph key, so a package takes its
+files from that instead.
+
+A package is still walked when a generator reads an extension other than
+`.buri` and `.proto`, or when it holds a `target` or `node_modules` directory,
+which the listing skips. `a_source_under_node_modules_is_still_seen` keeps the
+second case, and `profile::lint_lists_no_package_directory_the_repository_listing_holds`
+counts `package directories listed`.
+
+`graph_errors` still walks each package for `buri build` and `buri test`.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
