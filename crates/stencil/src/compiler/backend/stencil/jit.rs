@@ -352,9 +352,8 @@ struct Literals {
 /// it serves is at most one piece past it, and the island holds a `b` per
 /// branch that came of age since the last one: at most a `b` per word of that
 /// piece. The 64 KiB under the megabyte covers both, for any piece under 32
-/// KiB: a stencil, a hand-assembled body, or one run of
-/// [`Jit::all_zero_to`].
-pub(crate) const ISLAND_AGE: u64 = (1 << 20) - (1 << 16);
+/// KiB: a stencil or a hand-assembled body.
+const ISLAND_AGE: u64 = (1 << 20) - (1 << 16);
 
 /// Several times the literal keys the emitter has, so probes stay short.
 const LITERAL_SLOTS: usize = 1 << LITERAL_BITS;
@@ -470,9 +469,9 @@ pub struct Jit<'a> {
     /// Whether the code being laid out is being laid out again, with islands,
     /// because a conditional branch of the first try was out of reach of its
     /// block ([`Jit::in_reach`]).
-    pub(crate) far: bool,
+    far: bool,
     /// Whether a conditional branch of this try was out of reach.
-    pub(crate) too_far: bool,
+    too_far: bool,
     /// Where, under [`Jit::far`], the oldest conditional branch still waiting
     /// for its block will have waited [`ISLAND_AGE`] bytes; `u64::MAX`
     /// otherwise. [`Jit::put_code`] plants an island there ([`Jit::island`]).
@@ -2700,7 +2699,7 @@ impl<'a> Jit<'a> {
     /// `b`/`bl`: a signed 26-bit word displacement. Everything generated lives
     /// in one region, so this always reaches. On x86-64 it is the `rel32` of a
     /// `jmp` or a `call`, which is [`Jit::patch_rel32`].
-    pub(crate) fn patch_branch(&mut self, at: u64, target: u64) {
+    fn patch_branch(&mut self, at: u64, target: u64) {
         if !self.target.is_arm64() {
             self.patch_rel32(at, target);
             return;
