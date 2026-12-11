@@ -11776,6 +11776,11 @@ bench full                                                 16.65 k   16.43 k
 bench monorepo                                             43.16 k   43.03 k
 ```
 
+`buri docs test` reads one listing for a page's repository too, and
+`profile::a_page_repository_lists_no_package_directory` counts it. `buri run`
+still walks its packages' directories: it holds no listing, and walking the
+whole repository for one would cost more than walking the packages it runs.
+
 ### 6.207 Lowering asks a table whether a call reads a list, 2026-12-11
 
 ```text
