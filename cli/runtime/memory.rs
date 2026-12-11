@@ -1430,6 +1430,9 @@ struct ThreadHeap {
     /// as none, so the whole thread-local stays zero until the thread uses
     /// it and a new thread copies none of it in.
     heap: std::cell::Cell<crate::allocator::HeapRef>,
+    /// The glue walks running on this thread and the blocks they put off
+    /// ([`walk_block`]). Zero until a walk goes deep, like the rest.
+    walks: std::cell::UnsafeCell<Walks>,
 }
 
 thread_local! {
@@ -1463,6 +1466,10 @@ thread_local! {
                 published: 0,
             }),
             heap: std::cell::Cell::new(crate::allocator::HeapRef::NONE),
+            walks: std::cell::UnsafeCell::new(Walks {
+                depth: 0,
+                pending: std::mem::ManuallyDrop::new(Vec::new()),
+            }),
         }
     };
 
@@ -2574,9 +2581,185 @@ unsafe fn free_gated(p: *mut u8) {
 /// `drop_glue` is the drop glue for the type `p` holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_drop(p: *mut u8, drop_glue: extern "C" fn(*mut u8)) {
-    drop_glue(p);
     // SAFETY: forwarded.
-    unsafe { buri_rt_free(p) }
+    unsafe { walk_block(p, drop_glue, true) }
+}
+
+// ---------------------------------------------------------------------------
+// Glue walks in bounded stack
+// ---------------------------------------------------------------------------
+//
+// A release glue releases the blocks its value holds, and a block that dies
+// there runs its own glue: the walk recurses once per block it frees, so a
+// cons list of a million nodes is a million frames deep at its last use. The
+// copy glue recurses the same way, once per block it copies. Either one ran
+// out of stack on a long list or a deep tree.
+//
+// So every block a glue walk reaches goes through [`walk_block`], which keeps
+// the depth of the walks on this thread. Up to [`WALK_DEPTH`] it recurses as
+// it always did. Past that it puts the block on this thread's list and
+// returns, and the outermost walk runs the list once its own glue is done.
+// Each block on the list is dead (a release) or fresh (a copy), so nothing
+// else reads it in between, and the order the blocks are walked in changes
+// no count and no byte. A shallow value never reaches the list.
+
+/// How deep a glue walk recurses before it puts blocks off. A level is a glue
+/// frame and a runtime frame, a few hundred bytes, so this stays well inside
+/// the smallest machine stack a walk runs on.
+const WALK_DEPTH: u32 = 128;
+
+/// One block put off: walk `glue` over `p`, then free `p` for a release.
+#[derive(Clone, Copy)]
+struct Pending {
+    p: *mut u8,
+    glue: extern "C" fn(*mut u8),
+    free: bool,
+}
+
+/// The glue walks on one thread: how deep they are, and the blocks they put
+/// off. The list is allocated by the first walk that goes past
+/// [`WALK_DEPTH`] and given back when the outermost walk has run it. It is
+/// never dropped otherwise, so the thread-local holding it needs no
+/// destructor (see [`CacheDrain`]).
+struct Walks {
+    depth: u32,
+    pending: std::mem::ManuallyDrop<Vec<Pending>>,
+}
+
+/// Walk `glue` over the block `p` and, for a release, free it, recursing at
+/// most [`WALK_DEPTH`] deep.
+///
+/// # Safety
+/// `p` is a live payload pointer that nothing else reads until the outermost
+/// walk returns: dead for a release (`free`), fresh for a copy. `glue` is the
+/// release or copy glue for the type `p` holds.
+#[inline(always)]
+unsafe fn walk_block(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
+    let t = heap_fast();
+    if t.is_null() {
+        // SAFETY: forwarded.
+        return unsafe { walk_unarmed(p, glue, free) };
+    }
+    // SAFETY: this thread's own heap, which the free reads from the address
+    // the walk already has rather than finding it again.
+    unsafe { walk_in((*t).walks.get(), p, glue, free, |p| free_known(p, t)) }
+}
+
+/// [`walk_block`] where [`heap_fast`] has no answer: before this thread's
+/// cache is armed, or under the heap check. `CACHE` has no destructor, so it
+/// is there for as long as the thread is.
+///
+/// # Safety
+/// As [`walk_block`].
+#[inline(never)]
+unsafe fn walk_unarmed(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
+    let w = CACHE.with(|t| t.walks.get());
+    // SAFETY: forwarded.
+    unsafe { walk_in(w, p, glue, free, |p| buri_rt_free(p)) }
+}
+
+/// [`walk_block`]'s body over this thread's walks `w`, giving a released
+/// block back through `give_back`.
+///
+/// # Safety
+/// As [`walk_block`], and `w` is this thread's [`Walks`].
+#[inline(always)]
+unsafe fn walk_in(
+    w: *mut Walks,
+    p: *mut u8,
+    glue: extern "C" fn(*mut u8),
+    free: bool,
+    give_back: impl FnOnce(*mut u8),
+) {
+    // SAFETY: this thread's own walks; no reference to them outlives a
+    // statement, so the glue call below can reach them again.
+    unsafe {
+        let depth = (*w).depth;
+        if depth >= WALK_DEPTH {
+            return put_off(w, p, glue, free);
+        }
+        (*w).depth = depth + 1;
+        glue(p);
+        (*w).depth = depth;
+        if depth == 0 && (*w).pending.capacity() != 0 {
+            run_put_off(w);
+        }
+    }
+    if free {
+        give_back(p);
+    }
+}
+
+/// [`buri_rt_free`] of a block that is not null, on the thread whose heap is
+/// `t`. The gate is read here, after the glue, as `buri_rt_free` reads it.
+///
+/// # Safety
+/// As [`buri_rt_free`], `p` is not null, and `t` is this thread's heap.
+#[inline(always)]
+unsafe fn free_known(p: *mut u8, t: *const ThreadHeap) {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    let open = !heap_offset::free().is_null();
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    let open = !gated(FREE_GATE);
+    if open {
+        // SAFETY: forwarded.
+        unsafe { free_cached(p, t) }
+    } else {
+        // SAFETY: forwarded.
+        unsafe { free_gated(p) }
+    }
+}
+
+/// Walk one block.
+///
+/// # Safety
+/// As [`walk_block`].
+#[inline(always)]
+unsafe fn run_pending(e: Pending) {
+    (e.glue)(e.p);
+    if e.free {
+        // SAFETY: the block died and its glue has run.
+        unsafe { buri_rt_free(e.p) }
+    }
+}
+
+/// Add `p` to this thread's list.
+///
+/// # Safety
+/// `w` is this thread's [`Walks`].
+#[cold]
+#[inline(never)]
+unsafe fn put_off(w: *mut Walks, p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
+    // SAFETY: this thread's own walks.
+    unsafe { (*w).pending.push(Pending { p, glue, free }) }
+}
+
+/// Run this thread's list until it is empty, then give it back. The
+/// outermost walk calls it once its own glue is done, and it runs the list at
+/// depth one, so each block on the list starts a walk of its own
+/// [`WALK_DEPTH`] deep.
+///
+/// # Safety
+/// `w` is this thread's [`Walks`], and the caller is its outermost walk.
+#[cold]
+#[inline(never)]
+unsafe fn run_put_off(w: *mut Walks) {
+    // SAFETY: this thread's own walks. No reference to the list lives across
+    // a walk, which may put more blocks on it.
+    unsafe {
+        (*w).depth = 1;
+        while let Some(e) = (*w).pending.pop() {
+            run_pending(e);
+        }
+        *(*w).pending = Vec::new();
+        (*w).depth = 0;
+    }
 }
 
 /// [`free_cached`] where the cache's fast path must not run: the block is an
@@ -2771,11 +2954,12 @@ pub unsafe extern "C" fn buri_rt_decref(p: *mut u8, drop_glue: Option<extern "C"
     }
     // SAFETY: forwarded.
     if unsafe { decref_dies(p) } {
-        if let Some(glue) = drop_glue {
-            glue(p);
+        match drop_glue {
+            // SAFETY: the count reached zero, so no other reference exists.
+            Some(glue) => unsafe { walk_block(p, glue, true) },
+            // SAFETY: as above.
+            None => unsafe { buri_rt_free(p) },
         }
-        // SAFETY: the count reached zero, so no other reference exists.
-        unsafe { buri_rt_free(p) }
     }
 }
 
@@ -4671,7 +4855,8 @@ pub unsafe extern "C" fn buri_rt_copy_block(
     // `fresh` is an allocation nothing else holds.
     unsafe { std::ptr::copy_nonoverlapping(p.cast_const(), fresh, cap as usize) };
     if let Some(g) = glue {
-        g(fresh);
+        // SAFETY: `fresh` is live and nothing else holds it yet.
+        unsafe { walk_block(fresh, g, false) };
     }
     // SAFETY: `fresh` is live and nothing else holds it yet.
     unsafe {
@@ -6282,6 +6467,58 @@ mod tests {
             (*header(p)).rc = 1;
             buri_rt_free(p);
         }
+    }
+
+    /// **A chain of blocks far deeper than its thread's stack is copied and
+    /// released**, each block's glue running once, through the walks that
+    /// put blocks off past `WALK_DEPTH`.
+    #[test]
+    fn a_chain_deeper_than_the_stack_is_copied_and_released() {
+        const LENGTH: u64 = 200_000;
+        static RELEASED: AtomicU64 = AtomicU64::new(0);
+        // A block is `[next, value]`.
+        extern "C" fn release(p: *mut u8) {
+            RELEASED.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `p` is a dying block of this test's chain.
+            unsafe { buri_rt_decref(*p.cast::<*mut u8>(), Some(release)) };
+        }
+        extern "C" fn copy(p: *mut u8) {
+            // SAFETY: `p` is a fresh copy of a block of this test's chain.
+            unsafe { *p.cast::<*mut u8>() = buri_rt_copy_block(*p.cast::<*mut u8>(), Some(copy)) };
+        }
+        let ran = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let mut chain = std::ptr::null_mut::<u8>();
+                for value in 0..LENGTH {
+                    let p = buri_rt_alloc(16);
+                    // SAFETY: a fresh block with 16 usable bytes.
+                    unsafe { p.cast::<[u64; 2]>().write([chain as u64, value]) };
+                    chain = p;
+                }
+                // SAFETY: `chain` is the head of a live chain this thread owns.
+                let copied = unsafe { buri_rt_copy_block(chain, Some(copy)) };
+                let (mut at, mut values) = (copied, LENGTH);
+                while !at.is_null() {
+                    values -= 1;
+                    // SAFETY: every block of the copy is live.
+                    let [next, value] = unsafe { at.cast::<[u64; 2]>().read() };
+                    assert_eq!(value, values, "the copy holds another value");
+                    at = next as *mut u8;
+                }
+                assert_eq!(values, 0, "the copy is another length");
+                RELEASED.store(0, Ordering::Relaxed);
+                // SAFETY: the two heads are this thread's only references.
+                unsafe {
+                    buri_rt_decref(chain, Some(release));
+                    buri_rt_decref(copied, Some(release));
+                }
+                RELEASED.load(Ordering::Relaxed)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(ran, 2 * LENGTH, "a block's glue ran other than once");
     }
 
     /// The atomic arm counts: two increments, three decrements, and the block

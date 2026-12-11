@@ -26,7 +26,7 @@ fn say(expr: &str) -> String {
 
 /// `source` prints `expected` natively, giving back every block, and on
 /// JavaScript.
-fn prints(name: &str, source: &str, expected: &[String]) {
+pub(super) fn prints(name: &str, source: &str, expected: &[String]) {
     let (stdout, stderr) = heap_checked(name, source);
     assert_eq!(stdout, expected, "native, stderr:\n{stderr}");
     crate::shared::js_engine();
