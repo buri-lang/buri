@@ -3419,7 +3419,17 @@ impl<'a, 'b> Infer<'a, 'b> {
             let mut d = Diagnostic::templated("missing-impl", span)
                 .with_bind("type", shown.clone())
                 .with_bind("trait", trait_name);
-            if let Some(home) = self.c.toolchain_home(&ty, tid) {
+            let derived = ty.head().is_some_and(|con| {
+                self.c
+                    .tables
+                    .impls
+                    .get(&(tid, con))
+                    .is_some_and(|i| i.is_derived())
+            });
+            if derived {
+                let (note, fix) = self.derived_shortfall(&ty, tid);
+                d = d.with_note(note).with_fix(fix);
+            } else if let Some(home) = self.c.toolchain_home(&ty, tid) {
                 d = d.with_fix(toolchain_conformance_fix(trait_name, &shown, &home));
             } else if ty.head().is_some() {
                 d = d
@@ -3429,7 +3439,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                          write `impl {trait_name} for {shown} {{ ... }}` there"
                     ));
             } else {
-                let (note, fix) = self.unnamed_type_fix(&ty, trait_name, &shown);
+                let (note, fix) = self.unnamed_type_fix(&ty, tid, &shown);
                 if let Some(note) = note {
                     d = d.with_note(note);
                 }

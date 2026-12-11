@@ -1,0 +1,66 @@
+error: `(Int, Option<Option<fn() => Int>>)` does not implement `Equal` [missing-impl]
+ --> cmd/tuple_of_nested_options_lacks_a_trait/main.buri:9:5
+  |
+9 |     a == a
+  |     ^^^^^^
+  |
+  = `(Int, Option<Option<fn() => Int>>)` satisfies `Equal` where its elements do, and `fn() => Int` does not
+  = fix: call the functions and compare what they return
+
+    A context binding and a bound both ask for an impl. Having the right methods
+    isn't enough: a type conforms only once an impl says so. That's why a test
+    double is a struct plus an impl block.
+
+error: `(Int, Option<Option<fn() => Int>>)` does not implement `Ordered` [missing-impl]
+  --> cmd/tuple_of_nested_options_lacks_a_trait/main.buri:13:5
+   |
+13 |     a < a
+   |     ^^^^^
+   |
+   = `(Int, Option<Option<fn() => Int>>)` satisfies `Ordered` where its elements do, and `fn() => Int` does not
+   = fix: call the functions and compare what they return
+error: `(Int, Option<Option<fn() => Int>>)` does not implement `Hash` [missing-impl]
+  --> cmd/tuple_of_nested_options_lacks_a_trait/main.buri:21:5
+   |
+21 |     hashed(a)
+   |     ^^^^^^^^^
+   |
+   = `(Int, Option<Option<fn() => Int>>)` satisfies `Hash` where its elements do, and `fn() => Int` does not
+   = fix: pass a value whose type implements `Hash` instead of a function
+error: `(Int, Option<Option<fn() => Int>>)` cannot be interpolated [not-interpolatable]
+  --> cmd/tuple_of_nested_options_lacks_a_trait/main.buri:25:32
+   |
+25 |     let _ = io.println(ctx, "${a}").ignore();
+   |                                ^
+   |
+   = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
+   = `(Int, Option<Option<fn() => Int>>)` satisfies `Show` where its elements do, and `fn() => Int` does not
+   = fix: pass a value whose type implements `Show` instead of a function
+
+     Add derive Show for Point; to Point's own module and this compiles,
+     printing what p.show(ctx) produces.
+
+     A Template names no context, so a hole holds only what the runtime can
+     render from the type's shape. A hand-written impl Show needs a context the
+     hole can't reach, so call it yourself:
+
+       fn describe<C: Allocator>(ctx: C, suit: Suit): Str {
+           str.format(ctx, "the suit is ${suit.show(ctx)}")
+       }
+
+error: `(Int, Option<Option<fn() => Int>>)` does not implement `ToJson` [missing-impl]
+  --> cmd/tuple_of_nested_options_lacks_a_trait/main.buri:30:5
+   |
+30 |     json.encode(ctx, a)
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = `(Int, Option<Option<fn() => Int>>)` satisfies `ToJson` where its elements do, and `fn() => Int` does not
+   = fix: pass a value whose type implements `ToJson` instead of a function
+error: `(Int, Option<Option<fn() => Int>>)` does not implement `FromJson` [missing-impl]
+  --> cmd/tuple_of_nested_options_lacks_a_trait/main.buri:34:70
+   |
+34 |     let r: Result<(Int, Option<Option<fn() => Int>>), DecodeError> = json.decode(ctx, j);
+   |                                                                      ^^^^^^^^^^^^^^^^^^^
+   |
+   = `(Int, Option<Option<fn() => Int>>)` satisfies `FromJson` where its elements do, and `fn() => Int` does not
+   = fix: pass a value whose type implements `FromJson` instead of a function

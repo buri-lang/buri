@@ -1,0 +1,66 @@
+error: `Option<Option<Map<Str, Int>>>` does not implement `Equal` [missing-impl]
+  --> cmd/nested_option_of_a_map_lacks_a_trait/main.buri:10:5
+   |
+10 |     a == a
+   |     ^^^^^^
+   |
+   = `Option<Option<Map<Str, Int>>>` derives `Equal`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `Equal`: `buri docs core/map` says what to use instead
+
+     A context binding and a bound both ask for an impl. Having the right
+     methods isn't enough: a type conforms only once an impl says so. That's why
+     a test double is a struct plus an impl block.
+
+error: `Option<Option<Map<Str, Int>>>` does not implement `Ordered` [missing-impl]
+  --> cmd/nested_option_of_a_map_lacks_a_trait/main.buri:14:5
+   |
+14 |     a < a
+   |     ^^^^^
+   |
+   = `Option<Option<Map<Str, Int>>>` derives `Ordered`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `Ordered`: `buri docs core/map` says what to use instead
+error: `Option<Option<Map<Str, Int>>>` does not implement `Hash` [missing-impl]
+  --> cmd/nested_option_of_a_map_lacks_a_trait/main.buri:22:5
+   |
+22 |     hashed(a)
+   |     ^^^^^^^^^
+   |
+   = `Option<Option<Map<Str, Int>>>` derives `Hash`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `Hash`: `buri docs core/map` says what to use instead
+error: `Option<Option<Map<Str, Int>>>` cannot be interpolated [not-interpolatable]
+  --> cmd/nested_option_of_a_map_lacks_a_trait/main.buri:26:32
+   |
+26 |     let _ = io.println(ctx, "${a}").ignore();
+   |                                ^
+   |
+   = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
+   = `Option<Option<Map<Str, Int>>>` derives `Show`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `Show`: `buri docs core/map` says what to use instead
+
+     Add derive Show for Point; to Point's own module and this compiles,
+     printing what p.show(ctx) produces.
+
+     A Template names no context, so a hole holds only what the runtime can
+     render from the type's shape. A hand-written impl Show needs a context the
+     hole can't reach, so call it yourself:
+
+       fn describe<C: Allocator>(ctx: C, suit: Suit): Str {
+           str.format(ctx, "the suit is ${suit.show(ctx)}")
+       }
+
+error: `Option<Option<Map<Str, Int>>>` does not implement `ToJson` [missing-impl]
+  --> cmd/nested_option_of_a_map_lacks_a_trait/main.buri:31:5
+   |
+31 |     json.encode(ctx, a)
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = `Option<Option<Map<Str, Int>>>` derives `ToJson`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `ToJson`: `buri docs core/map` says what to use instead
+error: `Option<Option<Map<Str, Int>>>` does not implement `FromJson` [missing-impl]
+  --> cmd/nested_option_of_a_map_lacks_a_trait/main.buri:35:65
+   |
+35 |     let r: Result<Option<Option<Map<Str, Int>>>, DecodeError> = json.decode(ctx, j);
+   |                                                                 ^^^^^^^^^^^^^^^^^^^
+   |
+   = `Option<Option<Map<Str, Int>>>` derives `FromJson`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `FromJson`: `buri docs core/map` says what to use instead

@@ -11,7 +11,8 @@ error: `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <unknown>)` does
 58 |     assert.equal(
    |     ^^^^^^^^^^^^^
    |
-   = fix: wrap the value in a struct that implements `Equal`, or pass a type that does
+   = `(Option<Str>, Option<Str>, Option<Str>, Map<Uuid, Str>, <unknown>)` satisfies `Equal` where its elements do, and `Map<Uuid, Str>` does not
+   = fix: `Map<Uuid, Str>` comes from `core/map`, which leaves out `Equal`: `buri docs core/map` says what to use instead
 error: `.get` needs a known expected type [untyped-variant]
   --> main.buri:59:53
    |

@@ -9,7 +9,7 @@
 //! overloading (guides/compile-speed.md).
 
 use crate::compiler::modules::Role;
-use crate::compiler::semantics::derived_walk::DerivedWalk;
+use crate::compiler::semantics::derived_walk::{self, DerivedWalk};
 use crate::compiler::semantics::layered::IdMap;
 use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::resolve::{Bodies, Checker, Sym};
@@ -1185,9 +1185,10 @@ impl<'a, 'b> Infer<'a, 'b> {
     pub(crate) fn unnamed_type_fix(
         &self,
         ty: &Ty,
-        trait_name: &str,
+        tr: TraitId,
         shown: &str,
     ) -> (Option<String>, String) {
+        let trait_name = self.c.tables.trait_(tr).name.as_str();
         match ty.kind() {
             TyKind::Fn(..) => (
                 Some("a function implements no trait, so two functions can't be compared, ordered, hashed or shown".to_string()),
@@ -1200,10 +1201,26 @@ impl<'a, 'b> Infer<'a, 'b> {
                 None,
                 format!("add `{trait_name}` to the bounds of `{shown}`, as in `<{shown}: {trait_name}>`"),
             ),
-            TyKind::Array(_) | TyKind::Tuple(_) => (
-                None,
-                format!("wrap the value in a struct that implements `{trait_name}`, or pass a type that does"),
-            ),
+            TyKind::Array(_) | TyKind::Tuple(_) => {
+                let lacking = if self.structural_trait(tr) {
+                    self.lacking_component(*ty, tr, &mut Vec::new())
+                } else {
+                    *ty
+                };
+                if lacking == *ty {
+                    return (
+                        None,
+                        format!("wrap the value in a struct that implements `{trait_name}`, or pass a type that does"),
+                    );
+                }
+                let c = self.show_ty(&lacking);
+                (
+                    Some(format!(
+                        "`{shown}` satisfies `{trait_name}` where its elements do, and `{c}` does not"
+                    )),
+                    self.lacking_fix(&lacking, tr, &c),
+                )
+            }
             _ => (None, format!("pass a value whose type implements `{trait_name}`")),
         }
     }
@@ -1444,35 +1461,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if derived {
                     // The `derive` is there; one of the components it folds
                     // over is what fails, and naming it is the useful part.
-                    let culprit = self.failing_component(con, &ty, tr);
-                    match culprit {
-                        Some((c, home)) => {
-                            note = Some(format!(
-                                "`{shown}` derives `{trait_name}`, but `{c}` does not satisfy \
-                                 it, and a derived implementation is a fold over the type's \
-                                 components"
-                            ));
-                            fix = Some(match home {
-                                Some(home) => {
-                                    crate::compiler::semantics::types::toolchain_conformance_fix(
-                                        &trait_name,
-                                        &c,
-                                        &home,
-                                    )
-                                }
-                                None => format!("make `{c}` satisfy `{trait_name}` first"),
-                            });
-                        }
-                        None => {
-                            note = Some(format!(
-                                "`{shown}` derives `{trait_name}`, but one of its components \
-                                 does not satisfy it"
-                            ));
-                            fix = Some(format!(
-                                "make every component of `{shown}` satisfy `{trait_name}`"
-                            ));
-                        }
-                    }
+                    let (n, f) = self.derived_shortfall(&ty, tr);
+                    note = Some(n);
+                    fix = Some(f);
                 } else if let Some(imp) = self
                     .c
                     .tables
@@ -1551,7 +1542,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 }
             }
             let fix = fix.unwrap_or_else(|| {
-                let (n, fix) = self.unnamed_type_fix(&ty, &trait_name, &shown);
+                let (n, fix) = self.unnamed_type_fix(&ty, tr, &shown);
                 note = note.take().or(n);
                 fix
             });
@@ -1681,7 +1672,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                         return true;
                     }
                     if derived {
-                        return seen.enter((*ty, tr), *id, |seen| {
+                        return seen.enter((*ty, tr), *ty, *id, |seen| {
                             self.derived_components_satisfy(*id, args, tr, seen)
                         });
                     }
@@ -1732,29 +1723,80 @@ impl<'a, 'b> Infer<'a, 'b> {
             })
     }
 
-    /// The first field or payload type of a derived type that does not itself
-    /// satisfy the trait.
-    /// The first component that fails, shown, with its toolchain home when it
-    /// has one (see `Checker::toolchain_home`).
-    fn failing_component(
-        &self,
-        con: TyConId,
-        ty: &Ty,
-        tr: TraitId,
-    ) -> Option<(String, Option<String>)> {
-        let args = match ty.kind() {
-            TyKind::Con(_, a) => a.to_vec(),
-            _ => Vec::new(),
+    /// Why `ty`, whose `tr` is derived, falls short of it: a note naming the
+    /// innermost component that lacks the trait, and the fix for that one.
+    pub(crate) fn derived_shortfall(&self, ty: &Ty, tr: TraitId) -> (String, String) {
+        let shown = self.show_ty(ty);
+        let trait_name = &self.c.tables.trait_(tr).name;
+        let lacking = self.lacking_component(*ty, tr, &mut Vec::new());
+        if lacking == *ty {
+            return (
+                format!(
+                    "`{shown}` derives `{trait_name}`, but one of its components does not \
+                     satisfy it"
+                ),
+                format!("make every component of `{shown}` satisfy `{trait_name}`"),
+            );
+        }
+        let c = self.show_ty(&lacking);
+        let note = format!(
+            "`{shown}` derives `{trait_name}`, but `{c}` does not satisfy it, and a derived \
+             implementation is a fold over the type's components"
+        );
+        (note, self.lacking_fix(&lacking, tr, &c))
+    }
+
+    /// The fix for `lacking`, shown as `c`, which [`Infer::lacking_component`]
+    /// found to fail `tr` on its own.
+    fn lacking_fix(&self, lacking: &Ty, tr: TraitId, c: &str) -> String {
+        let trait_name = &self.c.tables.trait_(tr).name;
+        if let Some(home) = self.c.toolchain_home(lacking, tr) {
+            crate::compiler::semantics::types::toolchain_conformance_fix(trait_name, c, &home)
+        } else if lacking.head().is_some() {
+            format!("make `{c}` satisfy `{trait_name}` first")
+        } else {
+            self.unnamed_type_fix(lacking, tr, c).1
+        }
+    }
+
+    /// The innermost type inside `ty` that fails `tr`, through derived types,
+    /// arrays and tuples: `fn() => Int` in `Option<[Option<fn() => Int>]>`.
+    /// `ty` itself when none of its components fails on its own.
+    ///
+    /// `path` holds the types it came through. A component among them, or one
+    /// that grew from a type of its constructor there, is the recursion
+    /// rather than the culprit (see `DerivedWalk`).
+    fn lacking_component(&self, ty: Ty, tr: TraitId, path: &mut Vec<Ty>) -> Ty {
+        let components = match ty.kind() {
+            TyKind::Array(e) => vec![*e],
+            TyKind::Tuple(es) => es.to_vec(),
+            TyKind::Con(id, args)
+                if self
+                    .c
+                    .tables
+                    .impls
+                    .get(&(tr, *id))
+                    .is_some_and(|i| i.is_derived()) =>
+            {
+                self.derived_components(*id, args)
+            }
+            _ => return ty,
         };
-        self.derived_components(con, &args)
-            .into_iter()
-            .find_map(|t| {
-                if t.head() == Some(con) || self.satisfies(&t, tr) {
-                    None
-                } else {
-                    Some((self.show_ty(&t), self.c.toolchain_home(&t, tr)))
-                }
+        path.push(ty);
+        let grew = |t: &Ty, path: &[Ty]| {
+            path.iter().any(|p| {
+                p.head().is_some()
+                    && p.head() == t.head()
+                    && derived_walk::size(*t) > derived_walk::size(*p)
             })
+        };
+        match components
+            .into_iter()
+            .find(|t| !path.contains(t) && !grew(t, path) && !self.satisfies(t, tr))
+        {
+            Some(t) => self.lacking_component(t, tr, path),
+            None => ty,
+        }
     }
 
     fn structural_trait(&self, tr: TraitId) -> bool {
@@ -2029,6 +2071,24 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if hand == shown {
                     d = d.with_fix("call it in the hole, as in `${x.show(ctx)}`");
                 }
+            } else if resolved.head().is_some_and(|con| {
+                self.c
+                    .tables
+                    .impls
+                    .get(&(show_tid, con))
+                    .is_some_and(|i| i.is_derived())
+            }) && !self.satisfies(&resolved, show_tid)
+            {
+                let (note, fix) = self.derived_shortfall(&resolved, show_tid);
+                d = d.with_note(note).with_fix(fix);
+            } else if matches!(resolved.kind(), TyKind::Array(_) | TyKind::Tuple(_))
+                && !self.satisfies(&resolved, show_tid)
+            {
+                let (note, fix) = self.unnamed_type_fix(&resolved, show_tid, &shown);
+                if let Some(note) = note {
+                    d = d.with_note(note);
+                }
+                d = d.with_fix(fix);
             } else if matches!(resolved.kind(), TyKind::Param(_))
                 && self.satisfies(&resolved, show_tid)
             {
@@ -2051,6 +2111,12 @@ impl<'a, 'b> Infer<'a, 'b> {
                 ));
             } else if matches!(resolved.kind(), TyKind::Unit | TyKind::Ctx(..)) {
                 d = d.with_fix("drop the hole: there's nothing in it to show");
+            } else if let Some(home) = self.c.toolchain_home(&resolved, show_tid) {
+                d = d.with_fix(
+                    crate::compiler::semantics::types::toolchain_conformance_fix(
+                        "Show", &shown, &home,
+                    ),
+                );
             } else if undeclared {
                 d = d.with_fix(format!(
                     "add `derive Show for {shown};` in that type's own module, or render it \
@@ -2093,7 +2159,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     return Some(show(&self.c.tables, Some(&self.subst), &self.generics, ty));
                 }
                 let mut found = None;
-                seen.enter(*ty, *id, |seen| {
+                seen.enter(*ty, *ty, *id, |seen| {
                     found = self
                         .component_types(*id, args)
                         .into_iter()
@@ -2137,7 +2203,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !imp.is_derived() {
                     return false;
                 }
-                seen.enter(*ty, *id, |seen| {
+                seen.enter(*ty, *ty, *id, |seen| {
                     self.components_render_structurally(*id, args, seen)
                 })
             }
