@@ -202,6 +202,9 @@ mod valgrind;
 
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod agreement;
+// Deep recursion through functions with many arms that never run.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod arm_frames;
 // `core/character` and `core/str`'s Unicode answers, pinned at one version
 // on every backend.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

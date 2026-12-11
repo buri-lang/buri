@@ -145,6 +145,7 @@ pub mod asm;
 pub mod elf;
 pub mod emit;
 pub mod glue;
+mod homes;
 pub mod jit;
 pub mod library;
 pub mod lists;
