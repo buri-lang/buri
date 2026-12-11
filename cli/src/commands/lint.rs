@@ -1498,9 +1498,17 @@ fn collect_package_sources(
         return;
     };
     LISTED.with(|n| n.set(n.get().saturating_add(1)));
-    let mut items: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    // Whether an entry is a directory comes with the listing, so only a
+    // symbolic link is asked about what it points at.
+    let mut items: Vec<(PathBuf, Option<bool>)> = entries
+        .filter_map(Result::ok)
+        .map(|e| {
+            let kind = e.file_type().ok().filter(|t| !t.is_symlink());
+            (e.path(), kind.map(|t| t.is_dir()))
+        })
+        .collect();
     items.sort();
-    for p in items {
+    for (p, dir) in items {
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1508,7 +1516,7 @@ fn collect_package_sources(
         if name.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        if dir.unwrap_or_else(|| p.is_dir()) {
             // A subdirectory with its own BUILD.buri is a different package,
             // and one with its own REPO.buri a different repository.
             if p.join("BUILD.buri").is_file() || crate::build::workspace::is_root(&p) {
@@ -1852,12 +1860,7 @@ thread_local! {
 impl Text {
     fn of(lexes: &Lexes<'_>, m: &ModuleData) -> std::rc::Rc<Text> {
         let source = lexes.text(m.file);
-        let hash = {
-            use std::hash::Hasher;
-            let mut hasher = crate::hash::FxHasher::default();
-            hasher.write(source.as_bytes());
-            hasher.finish()
-        };
+        let hash = lexes.session.map.get(m.file).content_hash();
         let key = (m.file, lexes.session.map.name(m.file).to_string());
         let kept = TEXTS.with(|texts| texts.borrow().get(&key).cloned());
         let now = (source.len(), hash, &m.role);

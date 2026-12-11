@@ -276,9 +276,15 @@ pub enum Work {
     /// Names of codegen units the partition built, once for each module it
     /// first meets (`lower.rs`).
     UnitNamesBuilt,
+    /// Source texts hashed in memory, once a file however many caches key on
+    /// it (`diagnostics.rs`).
+    SourceTextsHashed,
+    /// Sources lint read from disk to key its records, because no analysis
+    /// had them loaded (`lint_cache.rs`).
+    SourcesReadForLint,
 }
 
-const WORKS: usize = Work::UnitNamesBuilt as usize + 1;
+const WORKS: usize = Work::SourcesReadForLint as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -328,6 +334,8 @@ const WORK_NAMES: [&str; WORKS] = [
     "javascript names read for dead code",
     "types walked for counts",
     "unit names built",
+    "source texts hashed",
+    "sources read for lint",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
