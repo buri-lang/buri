@@ -50,7 +50,7 @@ use crate::build::workspace::{PackageId, Rule, RuleKind, TargetId};
 use crate::commands::arguments;
 use crate::compiler::modules::{ModuleData, PerModule, Unit};
 use crate::compiler::semantics::typed;
-use crate::compiler::semantics::types::{FnId, ModuleId};
+use crate::compiler::semantics::types::{ConstId, FnId, ModuleId, TyConId};
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -494,24 +494,92 @@ struct Index {
     by_package: std::collections::BTreeMap<PackageId, Vec<ModuleId>>,
     /// By module, in id order.
     bodies: std::collections::BTreeMap<ModuleId, Vec<FnId>>,
+    /// Every function, body or not, by module, in id order.
+    fns: std::collections::BTreeMap<ModuleId, Vec<FnId>>,
+    /// Every type, by the module declaring it, in id order.
+    tycons: std::collections::BTreeMap<ModuleId, Vec<TyConId>>,
+    /// Every test, by module, as its place in `checked.tests`, in order.
+    tests: std::collections::BTreeMap<ModuleId, Vec<usize>>,
+    /// The types some `derive` reads every field of. Every target of the
+    /// analysis asks the same question, so it is answered once.
+    derived: BTreeSet<TyConId>,
+    /// Each module-level constant, under every package whose types its value
+    /// builds, matches, reads or holds, in id order: the only constants
+    /// whose [`Census`] can say anything about that package's types. Worked
+    /// out at the first [`Census`] that asks.
+    consts: std::cell::OnceCell<std::collections::BTreeMap<PackageId, Vec<ConstId>>>,
 }
 
 impl Index {
     fn of(analysis: &crate::compiler::driver::Analysis) -> Index {
-        let mut by_package: std::collections::BTreeMap<PackageId, Vec<ModuleId>> =
-            std::collections::BTreeMap::new();
+        use std::collections::BTreeMap;
+        let mut by_package: BTreeMap<PackageId, Vec<ModuleId>> = BTreeMap::new();
         for m in &analysis.loaded.modules {
             if let Some(pkg) = m.pkg {
                 by_package.entry(pkg).or_default().push(m.id);
             }
         }
-        let mut bodies: std::collections::BTreeMap<ModuleId, Vec<FnId>> =
-            std::collections::BTreeMap::new();
+        let tables = &analysis.checked.tables;
+        let mut bodies: BTreeMap<ModuleId, Vec<FnId>> = BTreeMap::new();
         for (fid, _) in &analysis.checked.bodies {
-            let module = analysis.checked.tables.fn_info(fid).module;
-            bodies.entry(module).or_default().push(fid);
+            bodies
+                .entry(tables.fn_info(fid).module)
+                .or_default()
+                .push(fid);
         }
-        Index { by_package, bodies }
+        let mut fns: BTreeMap<ModuleId, Vec<FnId>> = BTreeMap::new();
+        for (fid, f) in tables.fns.entries() {
+            fns.entry(f.module).or_default().push(fid);
+        }
+        let mut tycons: BTreeMap<ModuleId, Vec<TyConId>> = BTreeMap::new();
+        for (id, con) in tables.tycons.entries() {
+            tycons.entry(con.module).or_default().push(id);
+        }
+        let mut tests: BTreeMap<ModuleId, Vec<usize>> = BTreeMap::new();
+        for (i, case) in analysis.checked.tests.iter().enumerate() {
+            tests.entry(case.module).or_default().push(i);
+        }
+        let mut derived = BTreeSet::new();
+        for ((_, con), imp) in &tables.impls {
+            if imp.is_derived() {
+                derived.insert(*con);
+            }
+        }
+        Index {
+            by_package,
+            bodies,
+            fns,
+            tycons,
+            tests,
+            derived,
+            consts: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The constants whose value says something about `package`'s types.
+    fn consts_about(
+        &self,
+        analysis: &crate::compiler::driver::Analysis,
+        package: PackageId,
+    ) -> &[ConstId] {
+        let by_package = self.consts.get_or_init(|| {
+            let mut by_package: std::collections::BTreeMap<PackageId, Vec<ConstId>> =
+                std::collections::BTreeMap::new();
+            let tables = &analysis.checked.tables;
+            for (id, value) in &analysis.checked.consts {
+                let mut census = Census::default();
+                census.walk(value);
+                let packages: BTreeSet<PackageId> = census
+                    .touched()
+                    .filter_map(|con| analysis.loaded.modules.owner(tables.tycon(con).module)?.pkg)
+                    .collect();
+                for package in packages {
+                    by_package.entry(package).or_default().push(id);
+                }
+            }
+            by_package
+        });
+        by_package.get(&package).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -565,6 +633,40 @@ impl<'a> Part<'a> {
 
     fn holds(&self, module: ModuleId) -> bool {
         self.holds.is_none_or(|holds| *holds.get(module))
+    }
+
+    /// Every function declared in `modules`, body or not, in id order.
+    fn fns_of(&self, modules: &BTreeSet<ModuleId>) -> Vec<FnId> {
+        Self::in_id_order(modules, &self.index.fns)
+    }
+
+    /// Every type declared in `modules`, in id order.
+    fn tycons_of(&self, modules: &BTreeSet<ModuleId>) -> Vec<TyConId> {
+        Self::in_id_order(modules, &self.index.tycons)
+    }
+
+    /// The tests declared in `modules`, in the order the analysis lists them.
+    fn tests_of(
+        &self,
+        modules: &BTreeSet<ModuleId>,
+    ) -> Vec<&'a crate::compiler::semantics::resolve::TestCase> {
+        let whole = self.whole;
+        Self::in_id_order(modules, &self.index.tests)
+            .into_iter()
+            .filter_map(|i| whole.checked.tests.get(i))
+            .collect()
+    }
+
+    fn in_id_order<T: Copy + Ord>(
+        modules: &BTreeSet<ModuleId>,
+        by_module: &std::collections::BTreeMap<ModuleId, Vec<T>>,
+    ) -> Vec<T> {
+        let mut ids: Vec<T> = modules
+            .iter()
+            .flat_map(|m| by_module.get(m).into_iter().flatten().copied())
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// The modules this target's own compilation holds, in load order.
@@ -1875,7 +1977,8 @@ fn check_hygiene(
 ) {
     let own = target.package;
     let unchecked = Unchecked::of(analysis);
-    let held = Held::of(analysis, &modules_of(analysis, own));
+    let mine = modules_of(analysis, own);
+    let (census, held) = Census::of(analysis, own, &mine);
     let lexes = Lexes::new(session);
     for m in analysis.package_modules(own) {
         if !is_generated(m) {
@@ -1898,6 +2001,7 @@ fn check_hygiene(
         &lexes,
         target,
         analysis,
+        (&mine, &census),
         &unchecked,
         spoken,
         diagnostics,
@@ -2503,8 +2607,8 @@ fn nesting(e: &typed::Expr, depth: usize, reported: bool, out: &mut Vec<(Span, u
 /// text and not a rule about the program: `duplicate-test` is the rule.
 fn check_test_titles(own: PackageId, analysis: &Part<'_>, diagnostics: &mut Diagnostics) {
     let mine = modules_of(analysis, own);
-    for case in &analysis.checked.tests {
-        if !mine.contains(&case.module) || !case.name.contains('\n') {
+    for case in analysis.tests_of(&mine) {
+        if !case.name.contains('\n') {
             continue;
         }
         diagnostics.push(
@@ -2746,6 +2850,7 @@ fn check_unused_declarations(
     lexes: &Lexes<'_>,
     target: TargetId,
     analysis: &Part<'_>,
+    (mine, census): (&BTreeSet<ModuleId>, &Census),
     unchecked: &Unchecked,
     spoken: &Spoken,
     diagnostics: &mut Diagnostics,
@@ -2753,7 +2858,6 @@ fn check_unused_declarations(
     use crate::compiler::semantics::types::{StructForm, TyDef};
 
     let own = target.package;
-    let mine = modules_of(analysis, own);
     let tables = &analysis.checked.tables;
     let surface_in_doubt = mine.iter().any(|m| unchecked.module(*m));
 
@@ -2764,8 +2868,7 @@ fn check_unused_declarations(
     // has to work out that they are the same news.
     let spoken_for = spoken.with(diagnostics);
 
-    let names = Names::of(lexes, analysis, &mine, unchecked);
-    let census = Census::of(analysis, &mine);
+    let names = Names::of(lexes, analysis, mine, unchecked);
     let reportable = editable_modules_of(analysis, own);
     // A package with no library has no surface, and nothing in it is exempt.
     let surface = analysis.checked.surfaces.get(&own);
@@ -2785,14 +2888,12 @@ fn check_unused_declarations(
         }
     };
 
-    let carried = carried_by_surface(analysis, &mine, |module, name| {
+    let carried = carried_by_surface(analysis, mine, |module, name| {
         surface_in_doubt || published(module, name)
     });
 
-    for (id, con) in tables.tycons.entries() {
-        if !reportable.contains(&con.module) {
-            continue;
-        }
+    for id in analysis.tycons_of(&reportable) {
+        let con = tables.tycons.get(id);
         if spoken_for(&(con.span.file.0, con.span.start, con.span.end))
             || names.doubted.contains(con.name.as_str())
         {
@@ -2872,11 +2973,13 @@ fn carried_by_surface(
     let tables = &analysis.checked.tables;
     let mut carried = BTreeSet::new();
     let mut pending: Vec<Ty> = Vec::new();
-    for (id, con) in tables.tycons.entries() {
-        if mine.contains(&con.module) && con.exported && published(con.module, con.name.as_str()) {
+    for id in analysis.tycons_of(mine) {
+        let con = tables.tycons.get(id);
+        if con.exported && published(con.module, con.name.as_str()) {
             pending.push(Ty::con(id, []));
         }
     }
+    let fns = analysis.fns_of(mine);
     let mut signed: BTreeSet<FnId> = BTreeSet::new();
     loop {
         while let Some(ty) = pending.pop() {
@@ -2908,8 +3011,9 @@ fn carried_by_surface(
             }
         }
         let before = signed.len();
-        for (fid, f) in tables.fns.entries() {
-            if !mine.contains(&f.module) || !f.exported || signed.contains(&fid) {
+        for &fid in &fns {
+            let f = tables.fns.get(fid);
+            if !f.exported || signed.contains(&fid) {
                 continue;
             }
             let reached = match f.self_ty {
@@ -3071,32 +3175,62 @@ struct Census {
     /// Reused across mentions so that walking a body is not one allocation per
     /// expression.
     scratch: Vec<crate::compiler::semantics::types::TyConId>,
+    /// Every type the body being walked holds a value of, its own included:
+    /// what [`Held`] keeps for the body's module. `None` outside a body.
+    holding: Option<BTreeSet<TyConId>>,
+    /// The types the body being walked has mentioned, each of which says the
+    /// same thing the next time.
+    mentioned: crate::hash::Set<crate::compiler::semantics::types::Ty>,
 }
 
 impl Census {
-    fn of(analysis: &Part<'_>, mine: &BTreeSet<ModuleId>) -> Census {
+    /// What `own`'s bodies, `mine`, and the target's constants do with
+    /// `own`'s types. Only `own`'s types are asked about, so a constant whose
+    /// value says nothing about them is not walked.
+    ///
+    /// One walk of the bodies answers [`Held`] too, which is the same walk
+    /// with nobody's own mentions left out.
+    fn of(analysis: &Part<'_>, own: PackageId, mine: &BTreeSet<ModuleId>) -> (Census, Held) {
         let mut census = Census::default();
+        let mut held: std::collections::BTreeMap<ModuleId, BTreeSet<TyConId>> =
+            std::collections::BTreeMap::new();
         let tables = &analysis.checked.tables;
         // A `derive` is a fold over one type definition, so a type that derives
         // anything has every field of it read.
-        for ((_, con), imp) in &tables.impls {
-            if imp.is_derived() {
-                census.read_whole.insert(*con);
-            }
-        }
+        census
+            .read_whole
+            .extend(analysis.index.derived.iter().copied());
         for (fid, body) in analysis.bodies_of(mine) {
-            census.owner = tables.fn_info(fid).self_ty;
+            let info = tables.fn_info(fid);
+            census.owner = info.self_ty;
+            census.mentioned.clear();
+            census.holding = Some(held.remove(&info.module).unwrap_or_default());
             census.walk(&body.expr);
+            held.insert(info.module, census.holding.take().unwrap_or_default());
         }
         census.owner = None;
-        for (id, value) in &analysis.checked.consts {
+        census.mentioned.clear();
+        let consts = &analysis.checked.consts;
+        for id in analysis.index.consts_about(analysis.whole, own) {
             // Only this target's: a dependent's constant may build one of this
             // package's types, and the dependent is not this target's code.
-            if analysis.holds(tables.const_(id).module) {
-                census.walk(value);
+            if analysis.holds(tables.const_(*id).module) {
+                if let Some(value) = consts.get(id) {
+                    census.walk(value);
+                }
             }
         }
-        census
+        (census, Held { by_module: held })
+    }
+
+    /// Every type something here says anything about.
+    fn touched(&self) -> impl Iterator<Item = TyConId> + '_ {
+        self.built
+            .iter()
+            .copied()
+            .chain(self.read.iter().map(|(con, _)| *con))
+            .chain(self.read_whole.iter().copied())
+            .chain(self.variants.iter().map(|(con, _)| *con))
     }
 
     fn walk(&mut self, root: &typed::Expr) {
@@ -3172,20 +3306,24 @@ impl Census {
         }
     }
 
-    fn builds(&mut self, con: crate::compiler::semantics::types::TyConId) {
+    fn builds(&mut self, con: TyConId) {
+        if let Some(holding) = &mut self.holding {
+            holding.insert(con);
+        }
         if self.owner != Some(con) {
             self.built.insert(con);
         }
     }
 
     fn mention(&mut self, ty: &crate::compiler::semantics::types::Ty) {
+        if !self.mentioned.insert(*ty) {
+            return;
+        }
         self.scratch.clear();
         let mut found = std::mem::take(&mut self.scratch);
         cons_in(ty, &mut found);
         for con in &found {
-            if self.owner != Some(*con) {
-                self.built.insert(*con);
-            }
+            self.builds(*con);
         }
         self.scratch = found;
     }
@@ -3205,19 +3343,6 @@ struct Held {
 }
 
 impl Held {
-    fn of(analysis: &Part<'_>, mine: &BTreeSet<ModuleId>) -> Held {
-        let tables = &analysis.checked.tables;
-        let mut by_module: std::collections::BTreeMap<ModuleId, BTreeSet<_>> =
-            std::collections::BTreeMap::new();
-        for (fid, body) in analysis.bodies_of(mine) {
-            let module = tables.fn_info(fid).module;
-            let mut census = Census::default();
-            census.walk(&body.expr);
-            by_module.entry(module).or_default().extend(census.built);
-        }
-        Held { by_module }
-    }
-
     /// Whether a module other than `declared_in` holds a value of the type
     /// `declared_in` declares under `name`.
     fn elsewhere(
@@ -4723,10 +4848,7 @@ fn check_tests_assert(
             || FAILING_TESTING_FUNCTIONS.contains(&(module, owner, info.name.as_str()))
     };
 
-    for case in &analysis.checked.tests {
-        if !mine.contains(&case.module) {
-            continue;
-        }
+    for case in analysis.tests_of(&mine) {
         // Reachability from the test's body. The set is small — a test's
         // closure is its helpers — so a plain worklist is the whole algorithm.
         //
