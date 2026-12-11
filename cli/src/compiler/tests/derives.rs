@@ -556,16 +556,12 @@ export fn main(host: NodeHost): Result<(), Str> {
         .iter()
         .map(|i| print(&program, i.func))
         .collect();
-    // `Rose` calls the list's function, and the list's function calls back
-    // into `Rose` — the cycle the reserved slot exists for.
+    // `Rose` walks its list in place and calls back into itself at the last
+    // element — the cycle the reserved slot exists for.
     assert!(
-        all.iter()
-            .any(|s| s.starts_with("$derive$eq$Rose") && s.contains("$derive$eq$list")),
-        "{all:?}"
-    );
-    assert!(
-        all.iter()
-            .any(|s| s.starts_with("$derive$eq$list") && s.contains("&$derive$eq$Rose")),
+        all.iter().any(|s| s.starts_with("$derive$eq$Rose")
+            && s.contains("$derive$eqi")
+            && s[1..].contains("$derive$eq$Rose(")),
         "{all:?}"
     );
 }

@@ -120,8 +120,12 @@ fn tail_callees(e: &Expr, out: &mut Vec<FuncIdx>) {
 ///
 /// The graph is over the functions with a body. One without tail-calls
 /// nothing, so it is in no cycle.
-fn analyze(program: &Program) -> Plan {
-    let bodies: Dense<FuncIdx, Option<&Expr>> = program.funcs.iter().map(|f| f.body()).collect();
+fn analyze(program: &Program, from: usize) -> Plan {
+    let bodies: Dense<FuncIdx, Option<&Expr>> = program
+        .funcs
+        .entries()
+        .map(|(i, f)| f.body().filter(|_| i.index() >= from))
+        .collect();
     let edges: Dense<FuncIdx, Vec<FuncIdx>> = bodies.map(|body| {
         let mut callees = Vec::new();
         for body in body.iter() {
@@ -163,7 +167,8 @@ fn analyze(program: &Program) -> Plan {
 /// Rewrites the tree so that elimination is in the program rather than in an
 /// emitter.
 ///
-/// Runs once, on the whole program, before any backend sees it. Afterwards no
+/// Runs on the whole program before any backend sees it, and again over what
+/// `derives` mints ([`rewrite_minted`]). Afterwards no
 /// tail call to a function in a cycle survives as a call: every one of them is
 /// a `Continue`, and every function that was the target of one has a `Loop`
 /// for a body.
@@ -172,7 +177,21 @@ fn analyze(program: &Program) -> Plan {
 /// tail *call* left to rewrite, because [`tail_callees`] counts `CallFunc` and
 /// the first run replaced each one.
 pub fn rewrite(program: &mut Program) {
-    let plan = analyze(program);
+    rewrite_from(program, 0, "$tc");
+}
+
+/// [`rewrite`] over the functions from index `from` on, which `derives`
+/// mints after the first run: a derived walk over a recursive type tail-calls
+/// itself at its last field, and runs in constant stack when that is a loop.
+///
+/// A merged group is named `prefix` and its first member's symbol, so two
+/// programs that mint the same group name it the same.
+pub fn rewrite_minted(program: &mut Program, from: usize) {
+    rewrite_from(program, from, "$tc$");
+}
+
+fn rewrite_from(program: &mut Program, from: usize, prefix: &str) {
+    let plan = analyze(program, from);
 
     for ((f, func), self_loop) in program.funcs.entries_mut().zip(plan.self_loop.iter()) {
         let Func {
@@ -204,8 +223,20 @@ pub fn rewrite(program: &mut Program) {
     // The merged functions are appended, so every index the plan holds — and
     // every index anywhere else in the program — still names what it named.
     // `dce` and `inline` both depend on that, and both say so.
-    for (group_index, group) in plan.groups.into_iter().enumerate() {
-        merge_group(program, group_index, group);
+    for (group_index, mut group) in plan.groups.into_iter().enumerate() {
+        let symbol = if from == 0 {
+            format!("{prefix}{group_index}")
+        } else {
+            group.sort_by(|a, b| {
+                let name = |m: &Member| program.funcs.get(m.func).symbol.as_str();
+                name(a).cmp(name(b))
+            });
+            let first = group
+                .first()
+                .map(|m| program.funcs.get(m.func).symbol.as_str());
+            format!("{prefix}{}", first.unwrap_or_default())
+        };
+        merge_group(program, symbol, group);
     }
 }
 
@@ -221,7 +252,7 @@ pub fn rewrite(program: &mut Program) {
     reason = "a group is two or more functions of the program; `order` has a row per member, \
               and a member's own slots, which come first in the merged table, number no more than the group's"
 )]
-fn merge_group(program: &mut Program, group_index: usize, group: Vec<Member>) {
+fn merge_group(program: &mut Program, symbol: String, group: Vec<Member>) {
     let funcs: Vec<FuncIdx> = group.iter().map(|m| m.func).collect();
     let first = program.funcs.get(funcs[0]);
     let ret = first.ret;
@@ -360,7 +391,7 @@ fn merge_group(program: &mut Program, group_index: usize, group: Vec<Member>) {
         .map(|f| program.funcs.get(*f).debug_name.as_str())
         .collect();
     let merged = program.funcs.push(Func {
-        symbol: format!("$tc{group_index}"),
+        symbol,
         debug_name: format!("tail group {}", members.join(", ")),
         params,
         locals,

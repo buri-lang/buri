@@ -305,7 +305,14 @@ pub fn run(program: &mut Program) -> Derives {
     route_cells(program, &built.routed);
     let kept = rewrite(program, &users, &built.routed, &built.hash_ty, &forwards);
     if !forwards.is_empty() {
-        fold_forwards(program, built.base, &built.out.instances, &forwards, kept);
+        fold_forwards(
+            program,
+            built.base,
+            &built.out.instances,
+            &built.inits,
+            &forwards,
+            kept,
+        );
     }
     for f in &mut program.funcs {
         prim_to_json_body(f);
@@ -397,6 +404,9 @@ struct Built {
     /// The type `Hash` accumulates in, needed for the seed at a call site.
     hash_ty: Ty,
     out: Derives,
+    /// The loops over a list [`Generator::list_init`] minted for equality
+    /// and ordering, which call comparisons as an instance does.
+    inits: Vec<FuncIdx>,
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +543,8 @@ struct Env {
     json_variants: Dense<VariantId, String>,
     /// What a decoder spells, where the program calls `json.decode`.
     decoding: Option<Decoding>,
+    /// `Option`, which indexing a list returns.
+    option: Option<TyConId>,
 }
 
 /// The types a generated decoder names, read off the `json.decode` it answers:
@@ -542,7 +554,6 @@ struct Decoding {
     json: Ty,
     result: TyConId,
     error: Ty,
-    option: TyConId,
 }
 
 impl Decoding {
@@ -561,7 +572,6 @@ impl Decoding {
             json,
             result,
             error,
-            option: program.shapes.option?,
         })
     }
 }
@@ -649,6 +659,7 @@ impl Env {
             result,
             json_variants,
             decoding: Decoding::of(program),
+            option: program.shapes.option,
         }
     }
 
@@ -934,6 +945,9 @@ struct Generator {
     joiners: HashMap<usize, FuncIdx>,
     /// A generated `show` to its worker ([`Generator::worker`]).
     workers: HashMap<FuncIdx, FuncIdx>,
+    /// An operation at a list's element to the loop over all but the list's
+    /// last element ([`Generator::list_init`]).
+    inits: HashMap<(Op, usize), FuncIdx>,
     /// Whether a key reads names, and a descriptor, to what stands for its key
     /// in another's ([`Generator::component_key`]).
     component_keys: HashMap<(bool, usize), String>,
@@ -987,6 +1001,7 @@ impl Generator {
             queue: Vec::new(),
             joiners: HashMap::default(),
             workers: HashMap::default(),
+            inits: HashMap::default(),
             component_keys: HashMap::default(),
             keys_hashed: HashMap::default(),
             work: Vec::new(),
@@ -1019,6 +1034,12 @@ impl Generator {
             routed: self.routed,
             hash_ty,
             out: self.out,
+            inits: self
+                .inits
+                .iter()
+                .filter(|((op, _), _)| matches!(op, Op::Eq | Op::Compare))
+                .map(|(_, f)| *f)
+                .collect(),
         }
     }
 
@@ -1581,11 +1602,11 @@ impl Generator {
             Desc::Struct { fields, .. } => {
                 let parts: Vec<(FieldId, usize)> =
                     fields.entries().map(|(i, f)| (i, f.ty)).collect();
-                self.eq_fields(&parts, a, b, false)
+                self.eq_fields(&parts, a, b, false, frame)
             }
             Desc::Tuple(es) => {
                 let parts: Vec<(FieldId, usize)> = es.entries().map(|(i, d)| (i, *d)).collect();
-                self.eq_fields(&parts, a, b, true)
+                self.eq_fields(&parts, a, b, true, frame)
             }
             Desc::Array(elem) => {
                 let elem_ty = self.ty_of(*elem);
@@ -1609,6 +1630,7 @@ impl Generator {
         a: Expr,
         b: Expr,
         tuple: bool,
+        frame: &mut Frame,
     ) -> Option<Expr> {
         let bool_ty = self.bool_ty();
         let mut acc: Option<Expr> = None;
@@ -1616,7 +1638,7 @@ impl Generator {
             let fty = self.ty_of(*d);
             let ae = self.project(a.clone(), *i, tuple, fty);
             let be = self.project(b.clone(), *i, tuple, fty);
-            let one = self.at(Op::Eq, *d, vec![ae, be])?;
+            let one = self.walk_at(Op::Eq, *d, vec![ae, be], frame)?;
             acc = Some(self.then_eq(one, acc));
         }
         Some(acc.unwrap_or_else(|| Expr::new(ExprKind::Bool(true), bool_ty, Span::NONE)))
@@ -1684,16 +1706,17 @@ impl Generator {
             let mut acc: Option<Expr> = None;
             for run in payload.runs().into_iter().rev() {
                 let descs = payload.fields.get(run.clone())?.to_vec();
-                acc = Some(
-                    self.read(&payload, run, frame, false_.clone(), |g, _, values| {
-                        let mut acc = acc;
-                        for ((_, d, _), xs) in descs.iter().zip(values).rev() {
-                            let one = g.at(Op::Eq, *d, xs)?;
-                            acc = Some(g.then_eq(one, acc));
-                        }
-                        acc
-                    })?,
-                );
+                acc =
+                    Some(
+                        self.read(&payload, run, frame, false_.clone(), |g, frame, values| {
+                            let mut acc = acc;
+                            for ((_, d, _), xs) in descs.iter().zip(values).rev() {
+                                let one = g.walk_at(Op::Eq, *d, xs, frame)?;
+                                acc = Some(g.then_eq(one, acc));
+                            }
+                            acc
+                        })?,
+                    );
             }
             let same = acc.unwrap_or_else(|| Expr::new(ExprKind::Bool(true), bool_ty, Span::NONE));
             let mut patterns = payload.patterns.into_iter();
@@ -1819,7 +1842,7 @@ impl Generator {
             let fty = self.ty_of(*d);
             let ae = self.project(a.clone(), *i, tuple, fty);
             let be = self.project(b.clone(), *i, tuple, fty);
-            let one = self.at(Op::Compare, *d, vec![ae, be])?;
+            let one = self.walk_at(Op::Compare, *d, vec![ae, be], frame)?;
             acc = Some(self.then_compare(one, acc, frame)?);
         }
         match acc {
@@ -1945,7 +1968,7 @@ impl Generator {
                 |g, frame, values| {
                     let mut acc = acc;
                     for ((_, d, _), xs) in descs.iter().zip(values).rev() {
-                        let one = g.at(Op::Compare, *d, xs)?;
+                        let one = g.walk_at(Op::Compare, *d, xs, frame)?;
                         acc = Some(g.then_compare(one, acc, frame)?);
                     }
                     acc
@@ -2937,7 +2960,7 @@ impl Generator {
     }
 
     fn option_of(&self, ty: Ty) -> Option<Ty> {
-        Some(Ty::con(self.env.decoding?.option, [ty]))
+        Some(Ty::con(self.env.option?, [ty]))
     }
 
     fn prim_ty(&self, p: Prim) -> Ty {
@@ -3815,11 +3838,11 @@ impl Generator {
             Desc::Struct { fields, .. } => {
                 let parts: Vec<(FieldId, usize)> =
                     fields.entries().map(|(i, f)| (i, f.ty)).collect();
-                self.hash_fields(&parts, h, x, false)
+                self.hash_fields(&parts, h, x, false, frame)
             }
             Desc::Tuple(es) => {
                 let parts: Vec<(FieldId, usize)> = es.entries().map(|(i, d)| (i, *d)).collect();
-                self.hash_fields(&parts, h, x, true)
+                self.hash_fields(&parts, h, x, true, frame)
             }
             Desc::Array(elem) => {
                 let elem_ty = self.ty_of(*elem);
@@ -3866,10 +3889,10 @@ impl Generator {
                         }
                         let descs = payload.fields.get(run.clone())?.to_vec();
                         let from = cur.clone();
-                        cur = self.read(&payload, run, frame, cur, |g, _, values| {
+                        cur = self.read(&payload, run, frame, cur, |g, frame, values| {
                             let mut cur = from;
                             for ((_, d, _), xs) in descs.iter().zip(values) {
-                                cur = g.at_hash(*d, cur, one(&xs)?)?;
+                                cur = g.hash_in(*d, cur, one(&xs)?, frame)?;
                             }
                             Some(cur)
                         })?;
@@ -3912,7 +3935,7 @@ impl Generator {
         let some = self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
         let value = self.local_expr(v, &inner_ty);
         let tagged = self.mix(h.clone(), 1);
-        let body = self.at_hash(inner, tagged, value)?;
+        let body = self.hash_in(inner, tagged, value, frame)?;
         Some(self.match_(
             x,
             vec![
@@ -3929,6 +3952,7 @@ impl Generator {
         h: Expr,
         x: Expr,
         tuple: bool,
+        frame: &mut Frame,
     ) -> Option<Expr> {
         // `$hashInto` mixes an array's length before its elements, and a struct
         // is an array there.
@@ -3936,9 +3960,246 @@ impl Generator {
         for (i, d) in fields {
             let fty = self.ty_of(*d);
             let proj = self.project(x.clone(), *i, tuple, fty);
-            cur = self.at_hash(*d, cur, proj)?;
+            cur = self.hash_in(*d, cur, proj, frame)?;
         }
         Some(cur)
+    }
+
+    /// [`Generator::at_hash`], with an `Option` that can hold the type around
+    /// it written out in place: the walk then calls the type's own hash in
+    /// tail position, which `middle::tail_calls` makes a loop, rather than
+    /// the `Option`'s, whose parameters it can't share. The accumulator is
+    /// named first, since both arms read it.
+    fn hash_in(&mut self, desc: usize, h: Expr, x: Expr, frame: &mut Frame) -> Option<Expr> {
+        let inner = match self.desc(desc) {
+            Some(Desc::Option(inner)) => *inner,
+            Some(Desc::Array(_)) => return self.walk_at(Op::Hash, desc, vec![h, x], frame),
+            _ => return self.at_hash(desc, h, x),
+        };
+        if !self.recursive(desc) {
+            return self.at_hash(desc, h, x);
+        }
+        let acc = self.hash_ty();
+        let prev = frame.local("h", &acc);
+        let named = self.local_expr(prev, &acc);
+        let body = self.hash_option(desc, inner, named, x, frame)?;
+        Some(self.block(vec![self.let_(prev, acc, h)], body))
+    }
+
+    /// [`Generator::at`], with a list whose elements can hold the type around
+    /// it written out in place, so that a deep value is compared and hashed
+    /// in constant stack: every element but the last goes through
+    /// [`Generator::list_init`]'s loop, and the last one through a call in
+    /// tail position, which `middle::tail_calls` makes a loop when the
+    /// element is the type being walked.
+    ///
+    /// Equality and ordering read the lengths first. Lists of two lengths
+    /// are ordered by `deriveArrayCompare`, since the last element is then
+    /// not the last thing compared.
+    fn walk_at(&mut self, op: Op, desc: usize, args: Vec<Expr>, frame: &mut Frame) -> Option<Expr> {
+        let elem = match self.desc(desc) {
+            Some(Desc::Array(elem)) => *elem,
+            _ => return self.at(op, desc, args),
+        };
+        if !self.recursive(desc) {
+            return self.at(op, desc, args);
+        }
+        let int = self.prim_ty(Prim::I64);
+        let list_ty = self.ty_of(desc);
+        let ret = self.result_ty(op);
+        let mut stmts = Vec::new();
+        let mut name = |g: &mut Generator, e: Expr, ty: Ty, what: &str| {
+            if Generator::duplicable(&e) {
+                return e;
+            }
+            let l = frame.local(what, &ty);
+            stmts.push(g.let_(l, ty, e));
+            g.local_expr(l, &ty)
+        };
+        let mut args = args.into_iter();
+        let (first, second) = (args.next()?, args.next()?);
+        let body = if op == Op::Hash {
+            let h = first;
+            let xs = name(self, second, list_ty, "xs");
+            let length = self.rt("list.length", vec![xs.clone()], int);
+            let n = name(self, length, int, "n");
+            let sized = self.intrinsic("derivePrimHash", vec![int], vec![h, n.clone()], ret);
+            let init = self.list_init(op, elem)?;
+            let last = self.minus_one(n);
+            let walked = self.call(
+                init,
+                vec![sized, xs.clone(), self.int_lit(0), last.clone()],
+                ret,
+            );
+            let hh = name(self, walked, ret, "h");
+            let x = frame.local("x", &self.ty_of(elem));
+            let tail = self.at_hash(elem, hh.clone(), self.local_expr(x, &self.ty_of(elem)))?;
+            self.on_index(xs, last, x, elem, tail, hh)?
+        } else {
+            let xs = name(self, first, list_ty, "xs");
+            let ys = name(self, second, list_ty, "ys");
+            let lx = self.rt("list.length", vec![xs.clone()], int);
+            let lx = name(self, lx, int, "n");
+            let ly = self.rt("list.length", vec![ys.clone()], int);
+            let ly = name(self, ly, int, "m");
+            let same_length = self.prim_test(PrimOp::Eq, Prim::I64, lx.clone(), ly);
+            let init = self.list_init(op, elem)?;
+            let last = self.minus_one(lx);
+            let walked = self.call(
+                init,
+                vec![xs.clone(), ys.clone(), self.int_lit(0), last.clone()],
+                ret,
+            );
+            let elem_ty = self.ty_of(elem);
+            let (x, y) = (frame.local("x", &elem_ty), frame.local("y", &elem_ty));
+            let pair = vec![self.local_expr(x, &elem_ty), self.local_expr(y, &elem_ty)];
+            let tail = self.at(op, elem, pair)?;
+            let (done, other) = if op == Op::Eq {
+                let t = Expr::new(ExprKind::Bool(true), ret, Span::NONE);
+                (t, Expr::new(ExprKind::Bool(false), ret, Span::NONE))
+            } else {
+                let f = self.request(op, elem)?;
+                let ptr = self.fn_ref(f, vec![elem_ty, elem_ty], ret);
+                let whole = self.intrinsic(
+                    "deriveArrayCompare",
+                    vec![elem_ty],
+                    vec![xs.clone(), ys.clone(), ptr],
+                    ret,
+                );
+                (self.order_lit(ORDER_EQUAL)?, whole)
+            };
+            let inner = self.on_index(ys, last.clone(), y, elem, tail, done.clone())?;
+            let outer = self.on_index(xs, last, x, elem, inner, done)?;
+            let rest = if op == Op::Eq {
+                self.then_eq(walked, Some(outer))
+            } else {
+                self.then_compare(walked, Some(outer), frame)?
+            };
+            self.choose(same_length, rest, other, ret)
+        };
+        Some(if stmts.is_empty() {
+            body
+        } else {
+            self.block(stmts, body)
+        })
+    }
+
+    /// `match xs[i] { .Some(x) => then, _ => otherwise }`, with `x` an
+    /// element of the type `elem` describes.
+    fn on_index(
+        &self,
+        xs: Expr,
+        i: Expr,
+        x: LocalId,
+        elem: usize,
+        then: Expr,
+        otherwise: Expr,
+    ) -> Option<Expr> {
+        let elem_ty = self.ty_of(elem);
+        let at = self.index(xs, i, elem_ty)?;
+        let opt = at.ty;
+        let some = self.variant_pattern(&opt, OPTION_SOME, &[(FieldId::FIRST, x, elem_ty)])?;
+        let ty = then.ty;
+        Some(self.match_(
+            at,
+            vec![self.arm(some, then), self.arm(self.wild(&opt), otherwise)],
+            ty,
+        ))
+    }
+
+    fn minus_one(&self, n: Expr) -> Expr {
+        let int = self.prim_ty(Prim::I64);
+        Expr::new(
+            ExprKind::Prim {
+                op: PrimOp::Sub,
+                prim: Prim::I64,
+                args: Box::new([n, self.int_lit(1)]),
+            },
+            int,
+            Span::NONE,
+        )
+    }
+
+    /// The loop over a list's elements from `i` up to, not including, `k`,
+    /// for [`Generator::walk_at`]: `eqi(xs, ys, i, k): Bool` and
+    /// `cmpi(xs, ys, i, k): Order` stop at the first difference, and
+    /// `hashi(h, xs, i, k): U64` mixes each element into `h`. Minted once per
+    /// operation and element, written as the loop `middle::tail_calls` makes.
+    fn list_init(&mut self, op: Op, elem: usize) -> Option<FuncIdx> {
+        if let Some(f) = self.inits.get(&(op, elem)) {
+            return Some(*f);
+        }
+        let elem_ty = self.ty_of(elem);
+        let list_ty = Ty::array(elem_ty);
+        let int = self.prim_ty(Prim::I64);
+        let ret = self.result_ty(op);
+        let mut frame = Frame::new();
+        let first = if op == Op::Hash {
+            frame.param("h", &ret)
+        } else {
+            frame.param("xs", &list_ty)
+        };
+        let second = frame.param(if op == Op::Hash { "xs" } else { "ys" }, &list_ty);
+        let i = frame.param("i", &int);
+        let k = frame.param("k", &int);
+        let (ie, ke) = (self.local_expr(i, &int), self.local_expr(k, &int));
+        let again = |g: &Generator, a: Expr, b: Expr| {
+            Expr::new(
+                ExprKind::Continue {
+                    func: None,
+                    entry: 0,
+                    args: vec![a, b, g.plus_one(ie.clone()), ke.clone()],
+                },
+                ret,
+                Span::NONE,
+            )
+        };
+        let x = frame.local("x", &elem_ty);
+        let xe = self.local_expr(x, &elem_ty);
+        let (done, step) = if op == Op::Hash {
+            let h = self.local_expr(first, &ret);
+            let xs = self.local_expr(second, &list_ty);
+            let mixed = self.at_hash(elem, h.clone(), xe)?;
+            let step = again(self, mixed, xs.clone());
+            (h.clone(), self.on_index(xs, ie.clone(), x, elem, step, h)?)
+        } else {
+            let xs = self.local_expr(first, &list_ty);
+            let ys = self.local_expr(second, &list_ty);
+            let y = frame.local("y", &elem_ty);
+            let one = self.at(op, elem, vec![xe, self.local_expr(y, &elem_ty)])?;
+            let rest = again(self, xs.clone(), ys.clone());
+            let (both, done) = if op == Op::Eq {
+                let t = Expr::new(ExprKind::Bool(true), ret, Span::NONE);
+                (self.then_eq(one, Some(rest)), t)
+            } else {
+                (
+                    self.then_compare(one, Some(rest), &mut frame)?,
+                    self.order_lit(ORDER_EQUAL)?,
+                )
+            };
+            let inner = self.on_index(ys, ie.clone(), y, elem, both, done.clone())?;
+            (
+                done.clone(),
+                self.on_index(xs, ie.clone(), x, elem, inner, done)?,
+            )
+        };
+        let stop = self.prim_test(PrimOp::Ge, Prim::I64, ie, ke);
+        let body = self.choose(stop, done, step, ret);
+        let body = Expr::new(
+            ExprKind::Loop {
+                entries: vec![body],
+            },
+            ret,
+            Span::NONE,
+        );
+        let name = format!(
+            "$derive${}i${}",
+            op.tag(),
+            short_hash(&self.shape_key(op, elem))
+        );
+        let f = self.mint(&name, frame, body, ret);
+        self.inits.insert((op, elem), f);
+        Some(f)
     }
 
     fn at_hash(&mut self, desc: usize, h: Expr, x: Expr) -> Option<Expr> {
@@ -4550,6 +4811,7 @@ fn fold_forwards(
     program: &mut Program,
     base: usize,
     instances: &[Instance],
+    inits: &[FuncIdx],
     forwards: &HashMap<FuncIdx, Forward>,
     mut named: crate::hash::Set<FuncIdx>,
 ) {
@@ -4557,6 +4819,7 @@ fn fold_forwards(
         .iter()
         .filter(|i| matches!(i.op, Op::Eq | Op::Compare))
         .map(|i| i.func)
+        .chain(inits.iter().copied())
         .collect();
     named.extend(program.cell_equal.values().copied());
     let generated: Vec<FuncIdx> = program.funcs.ids().skip(base).collect();

@@ -167,7 +167,9 @@ pub fn native(program: &mut Program) -> Planned {
 /// its own codegen unit, so a function's state here is the whole of what the
 /// rest of [`native`] makes of it ([`keys`]).
 pub fn derive(program: &mut Program) {
+    let minted = program.funcs.len();
     derives::run(program);
+    tail_calls::rewrite_minted(program, minted);
     // `derives` is the one pass past monomorphization that mints symbols, so
     // the one-symbol claim is asked again now that every minter has run.
     monomorphize::assert_one_symbol_per_function(program.funcs.as_slice(), "`derives::run`");
