@@ -119,6 +119,11 @@ const ENV_FIELDS: u32 = 16;
 /// agree because they write the same block.
 const ENV_COPY_WORD: u32 = 8;
 
+/// The widest element, in words, whose all-zero test
+/// ([`Unit::unless_spare`]) is one load and `or` per word; a wider one is tested
+/// in a loop. The same bound as the frame-threaded backend's.
+const SPARE_WORDS_UNROLLED: u32 = 512;
+
 /// One module under construction.
 pub struct Unit<'ctx, 'a> {
     ctx: &'ctx Context,
@@ -5487,6 +5492,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // Whole words: an element holding a count holds a pointer, so it is
         // word-aligned and its stride a whole number of words.
         let word = self.ctx.i64_type();
+        if stride / 8 > SPARE_WORDS_UNROLLED {
+            return self.unless_spare_looped(state, at, stride);
+        }
         let mut any = word.const_zero();
         for off in (0..stride).step_by(8) {
             let p = b.byte_offset(at, i64::from(off), "spare.p");
@@ -5497,6 +5505,49 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let walk = self.ctx.append_basic_block(state.value, "elem.walk");
         let rejoin = self.ctx.append_basic_block(state.value, "elem.rejoin");
         b.cond_br(zero, rejoin, walk);
+        b.to_end(walk);
+        rejoin
+    }
+
+    /// [`Unit::unless_spare`] for an element wider than
+    /// [`SPARE_WORDS_UNROLLED`] words: a loop over its words that leaves for
+    /// the walk at the first one that is not zero. An `or` per word in one
+    /// chain made an element of megabytes a chain of a hundred thousand
+    /// instructions, deeper than InstCombine's recursion over it could go.
+    fn unless_spare_looped(
+        &mut self,
+        state: &mut Function<'ctx>,
+        at: PointerValue<'ctx>,
+        stride: u32,
+    ) -> BasicBlock<'ctx> {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let pre = b.block();
+        let head = self.ctx.append_basic_block(state.value, "spare.head");
+        let next = self.ctx.append_basic_block(state.value, "spare.next");
+        let walk = self.ctx.append_basic_block(state.value, "elem.walk");
+        let rejoin = self.ctx.append_basic_block(state.value, "elem.rejoin");
+        b.br(head);
+
+        b.to_end(head);
+        let phi = b.phi(word, "spare.i");
+        let index = int(phi.as_basic_value());
+        let scaled = b.mul(index, word.const_int(8, false), "spare.off");
+        let p = b.offset(at, scaled, "spare.p");
+        let v = b.load_int(word, p, Align::of(1), "spare.w");
+        let set = b.icmp(IntPredicate::NE, v, word.const_zero(), "spare.set");
+        b.cond_br(set, walk, next);
+
+        b.to_end(next);
+        let after = b.add(index, word.const_int(1, false), "spare.after");
+        let words = word.const_int(u64::from(stride / 8), false);
+        let end = b.icmp(IntPredicate::EQ, after, words, "spare.end");
+        b.cond_br(end, rejoin, head);
+        phi.add_incoming(&[
+            (&word.const_zero() as &dyn BasicValue<'ctx>, pre),
+            (&after as &dyn BasicValue<'ctx>, next),
+        ]);
+
         b.to_end(walk);
         rejoin
     }

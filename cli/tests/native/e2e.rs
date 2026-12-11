@@ -8291,3 +8291,5 @@ fn a_socket_pings_its_client_when_the_program_asks() {
 pub(crate) mod shapes;
 
 mod deep;
+
+mod large;
