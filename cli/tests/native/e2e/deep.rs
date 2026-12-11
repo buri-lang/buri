@@ -403,3 +403,362 @@ fn a_long_list_of_a_hand_written_show_is_shown() {
 fn tagged_digits() -> usize {
     (1..=TAGGED_DEPTH).map(|n| n.to_string().len()).sum()
 }
+
+/// **A long cons list is read back from JSON.**
+#[test]
+fn a_long_cons_list_is_read_back_from_json() {
+    unless_ready!();
+    deep(
+        "json-decode",
+        &format!(
+            "from \"core/json\" import * as json;\n\
+             from \"core/json\" import {{ DecodeError, FromJson, ToJson }};\n\n{CONS}\n\
+             derive ToJson, FromJson for ConsList;\n"
+        ),
+        "    let back: Result<ConsList, DecodeError> = json.decode(ctx, json.encode(ctx, build(DEPTH, .Nil)));\n    \
+         let first = match (back) {\n        .Ok(xs) => head(xs),\n        .Err(_) => 0 - 1,\n    };\n",
+        "first ${first}",
+        "first 1",
+    );
+}
+
+/// A chain of structs, each holding the next in an `Option` field, with
+/// every derive: `build(n, .None)` is `n` deep.
+const CHAIN: &str = "struct Node {\n    v: Int,\n    next: Option<Node>,\n}\n\n\
+                     derive Equal, Ordered, Hash, Show, ToJson, FromJson for Node;\n\n\
+                     fn build(n: Int, acc: Option<Node>): Option<Node> {\n    \
+                     if (n == 0) { acc } else { build(n - 1, .Some(Node { v: n, next: acc })) }\n}\n\n\
+                     fn head(xs: Option<Node>): Int {\n    \
+                     match (xs) {\n        .None => 0,\n        .Some(n) => n.v,\n    }\n}\n";
+
+/// A tree nested through a list at every level, with every derive:
+/// `build(n, .Rose(0, []))` is `n` deep.
+const ROSE: &str = "enum Rose {\n    Rose(Int, [Rose]),\n}\n\n\
+                    derive Equal, Ordered, Hash, Show, ToJson, FromJson for Rose;\n\n\
+                    fn build(n: Int, acc: Rose): Rose {\n    \
+                    if (n == 0) { acc } else { build(n - 1, .Rose(n, [acc])) }\n}\n\n\
+                    fn head(t: Rose): Int {\n    \
+                    match (t) {\n        .Rose(v, _) => v,\n    }\n}\n";
+
+/// A cons list of a type whose `Equal`, `Ordered`, `Hash` and `Show` are
+/// written by hand, with every derive: `build(n, .Nil)` is `n` deep.
+const TAGS: &str = "struct Tag {\n    n: Int,\n}\n\n\
+                    impl Show for Tag {\n    fn show<C: Allocator>(self, ctx: C): Str {\n        \"#\"\n    }\n}\n\n\
+                    impl Equal for Tag {\n    fn equal(self, other: Tag): Bool {\n        self.n == other.n\n    }\n}\n\n\
+                    impl Ordered for Tag {\n    fn compare(self, other: Tag): Order {\n        self.n.compare(other.n)\n    }\n}\n\n\
+                    impl Hash for Tag {\n    fn hash(self): U64 {\n        self.n.hash()\n    }\n}\n\n\
+                    enum Tags {\n    Nil,\n    Cons(Tag, Tags),\n}\n\n\
+                    derive Equal, Ordered, Hash, Show for Tags;\n\n\
+                    fn build(n: Int, acc: Tags): Tags {\n    \
+                    if (n == 0) { acc } else { build(n - 1, .Cons(Tag { n: n }, acc)) }\n}\n\n\
+                    fn head(xs: Tags): Int {\n    \
+                    match (xs) {\n        .Nil => 0,\n        .Cons(t, _) => t.n,\n    }\n}\n";
+
+/// `core/json` imported, then `decls`.
+fn with_json(decls: &str) -> String {
+    format!(
+        "from \"core/json\" import * as json;\n\
+         from \"core/json\" import {{ DecodeError, FromJson, Json, ToJson }};\n\
+         from \"core/order\" import {{ Order }};\n\n{decls}"
+    )
+}
+
+/// The rendering of `n` levels, each `open` and its number and `between`,
+/// closed by `close`, around `innermost`.
+fn nested(n: usize, open: &str, between: &str, innermost: &str, close: &str) -> usize {
+    digits() + n * (open.len() + between.len() + close.len()) + innermost.len()
+}
+
+/// A shape, its value at [`DEPTH`] as `build(…)`, and the empty value its
+/// `build` starts from.
+const SHAPES: &[(&str, &str, &str)] = &[
+    ("chain", CHAIN, ".None"),
+    ("rose", ROSE, ".Rose(0, [])"),
+    ("tags", TAGS, ".Nil"),
+];
+
+fn shape(name: &str) -> (String, String) {
+    let (_, decls, empty) = SHAPES.iter().find(|(n, _, _)| *n == name).expect("a shape");
+    (with_json(decls), format!("build(DEPTH, {empty})"))
+}
+
+/// Runs `body` over shape `name` built twice, as `a` and `b`.
+fn twice(test: &str, name: &str, body: &str, shown: &str, expected: &str) {
+    let (decls, value) = shape(name);
+    deep(
+        &format!("{test}-{name}"),
+        &decls,
+        &format!("    let a = {value};\n    let b = {value};\n{body}"),
+        shown,
+        expected,
+    );
+}
+
+/// **A long chain through `Option` fields compares equal.**
+#[test]
+fn long_chains_compare_equal() {
+    unless_ready!();
+    twice(
+        "equal",
+        "chain",
+        "    let same = a == b;\n",
+        "equal ${same}",
+        "equal true",
+    );
+}
+
+/// **A tree nested through lists compares equal.**
+#[test]
+fn deep_trees_through_lists_compare_equal() {
+    unless_ready!();
+    twice(
+        "equal",
+        "rose",
+        "    let same = a == b;\n",
+        "equal ${same}",
+        "equal true",
+    );
+}
+
+/// **A long cons list of a type with its own `Equal` compares equal.**
+#[test]
+fn long_lists_of_hand_written_equality_compare_equal() {
+    unless_ready!();
+    twice(
+        "equal",
+        "tags",
+        "    let same = a == b;\n",
+        "equal ${same}",
+        "equal true",
+    );
+}
+
+/// **A long chain through `Option` fields is ordered.**
+#[test]
+fn long_chains_are_ordered() {
+    unless_ready!();
+    twice(
+        "ordered",
+        "chain",
+        "    let less = a < b;\n",
+        "less ${less}",
+        "less false",
+    );
+}
+
+/// **A tree nested through lists is ordered.**
+#[test]
+fn deep_trees_through_lists_are_ordered() {
+    unless_ready!();
+    twice(
+        "ordered",
+        "rose",
+        "    let less = a < b;\n",
+        "less ${less}",
+        "less false",
+    );
+}
+
+/// **A long cons list of a type with its own `Ordered` is ordered.**
+#[test]
+fn long_lists_of_hand_written_order_are_ordered() {
+    unless_ready!();
+    twice(
+        "ordered",
+        "tags",
+        "    let less = a < b;\n",
+        "less ${less}",
+        "less false",
+    );
+}
+
+/// Hashes shape `name` as a map key, twice over the same key.
+fn hashed(name: &str) {
+    twice(
+        "hash",
+        name,
+        "    let m = map.empty().insert(ctx, a, 1).insert(ctx, b, 2);\n    let n = m.size;\n",
+        "size ${n}",
+        "size 1",
+    );
+}
+
+/// **A long chain through `Option` fields is a map key.**
+#[test]
+fn a_long_chain_is_hashed_as_a_map_key() {
+    unless_ready!();
+    hashed("chain");
+}
+
+/// **A tree nested through lists is a map key.**
+#[test]
+fn a_deep_tree_through_lists_is_hashed_as_a_map_key() {
+    unless_ready!();
+    hashed("rose");
+}
+
+/// **A long cons list of a type with its own `Hash` is a map key.**
+#[test]
+fn a_long_list_of_hand_written_hashes_is_a_map_key() {
+    unless_ready!();
+    hashed("tags");
+}
+
+/// Shows shape `name`, which is `expected` characters long.
+fn shown_shape(name: &str, expected: usize) {
+    twice(
+        "show",
+        name,
+        "    let n = a.show(ctx).length();\n",
+        "length ${n}",
+        &format!("length {expected}"),
+    );
+}
+
+/// **A long chain through `Option` fields is shown.**
+/// `.Some(Node { v: 1, next: … .None })…`.
+#[test]
+fn a_long_chain_is_shown() {
+    unless_ready!();
+    shown_shape(
+        "chain",
+        nested(DEPTH, ".Some(Node { v: ", ", next: ", ".None", " })"),
+    );
+}
+
+/// **A tree nested through lists is shown.** `.Rose(1, [… .Rose(0, [])])…`.
+#[test]
+fn a_deep_tree_through_lists_is_shown() {
+    unless_ready!();
+    shown_shape("rose", nested(DEPTH, ".Rose(", ", [", ".Rose(0, [])", "])"));
+}
+
+/// **A long cons list of a type with its own `Show` is shown through it.**
+/// `.Cons(#, … .Nil)…`: no number is shown.
+#[test]
+fn a_long_list_of_hand_written_shows_is_shown() {
+    unless_ready!();
+    shown_shape("tags", DEPTH * ".Cons(#, )".len() + ".Nil".len());
+}
+
+/// **A long list of a type with its own `Show` is shown through it.**
+#[test]
+fn a_long_flat_list_of_hand_written_shows_is_shown() {
+    unless_ready!();
+    let (decls, _) = shape("tags");
+    deep(
+        "show-flat-tags",
+        &format!(
+            "from \"core/list\" import * as list;\n{decls}\n\
+             struct Many {{\n    tags: [Tag],\n}}\n\nderive Show for Many;\n"
+        ),
+        "    let xs = list.range(ctx, 0, DEPTH).map(ctx, fn(i) => Tag { n: i });\n    \
+         let n = Many { tags: xs }.show(ctx).length();\n",
+        "length ${n}",
+        &format!(
+            "length {}",
+            "Many { tags: [".len() + DEPTH * "#, ".len() - ", ".len() + "] }".len()
+        ),
+    );
+}
+
+/// Writes shape `name` as JSON text, which is `expected` characters long.
+fn written(name: &str, expected: usize) {
+    twice(
+        "json",
+        name,
+        "    let n = json.stringify(ctx, a.toJson(ctx)).length();\n",
+        "length ${n}",
+        &format!("length {expected}"),
+    );
+}
+
+/// **A long chain through `Option` fields becomes JSON text.**
+/// `{"v":1,"next":… null}…`.
+#[test]
+fn a_long_chain_is_written_as_json() {
+    unless_ready!();
+    written("chain", nested(DEPTH, "{\"v\":", ",\"next\":", "null", "}"));
+}
+
+/// **A tree nested through lists becomes JSON text.**
+/// `{"Rose":[1,[… {"Rose":[0,[]]}]]}…`.
+#[test]
+fn a_deep_tree_through_lists_is_written_as_json() {
+    unless_ready!();
+    written(
+        "rose",
+        nested(DEPTH, "{\"Rose\":[", ",[", "{\"Rose\":[0,[]]}", "]]}"),
+    );
+}
+
+/// Reads shape `name` back from its own JSON.
+fn read_back(name: &str, ty: &str) {
+    twice(
+        "decode",
+        name,
+        &format!(
+            "    let back: Result<{ty}, DecodeError> = json.decode(ctx, json.encode(ctx, a));\n    \
+             let first = match (back) {{\n        .Ok(xs) => head(xs),\n        .Err(_) => 0 - 1,\n    }};\n"
+        ),
+        "first ${first}",
+        "first 1",
+    );
+}
+
+/// **A long chain through `Option` fields is read back from JSON.**
+#[test]
+fn a_long_chain_is_read_back_from_json() {
+    unless_ready!();
+    read_back("chain", "Option<Node>");
+}
+
+/// **A tree nested through lists is read back from JSON.**
+#[test]
+fn a_deep_tree_through_lists_is_read_back_from_json() {
+    unless_ready!();
+    read_back("rose", "Rose");
+}
+
+/// `n` levels of `Json` arrays, each holding the next, around `null`.
+const JSON_NEST: &str = "fn nest(n: Int, acc: Json): Json {\n    \
+                         if (n == 0) { acc } else { nest(n - 1, .Array([acc])) }\n}\n";
+
+/// **Deep `Json` values compare equal.**
+#[test]
+fn deep_json_values_compare_equal() {
+    unless_ready!();
+    deep(
+        "json-equal",
+        &with_json(JSON_NEST),
+        "    let same = nest(DEPTH, .Null) == nest(DEPTH, .Null);\n",
+        "equal ${same}",
+        "equal true",
+    );
+}
+
+/// **A deep `Json` value is shown.** `.Array([… .Null])…`.
+#[test]
+fn a_deep_json_value_is_shown() {
+    unless_ready!();
+    deep(
+        "json-show",
+        &with_json(JSON_NEST),
+        "    let n = nest(DEPTH, .Null).show(ctx).length();\n",
+        "length ${n}",
+        &format!("length {}", DEPTH * ".Array([])".len() + ".Null".len()),
+    );
+}
+
+/// **A deep `Json` value becomes JSON text.** `[[…null…]]`.
+#[test]
+fn a_deep_json_value_is_written() {
+    unless_ready!();
+    deep(
+        "json-nest-text",
+        &with_json(JSON_NEST),
+        "    let n = json.stringify(ctx, nest(DEPTH, .Null)).length();\n",
+        "length ${n}",
+        &format!("length {}", DEPTH * 2 + 4),
+    );
+}
