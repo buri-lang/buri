@@ -723,21 +723,20 @@ fn tested(session: &Session, target: TargetId) -> Option<Suite> {
 /// The error stream is read on a thread of its own, so a process that fills
 /// the pipe never waits on the caller.
 fn pipes(
-    piped: crate::build::spawn::Piped,
+    streams: crate::build::launcher::Streams,
 ) -> (
-    std::process::Child,
-    Option<std::process::ChildStdin>,
+    Option<std::io::PipeWriter>,
     std::thread::JoinHandle<String>,
-    std::process::ChildStdout,
+    std::io::PipeReader,
 ) {
     use std::io::Read as _;
-    let mut errors = piped.stderr;
+    let mut errors = streams.stderr;
     let reading_err = std::thread::spawn(move || {
         let mut text = String::new();
         let _ = errors.read_to_string(&mut text);
         text
     });
-    (piped.child, Some(piped.stdin), reading_err, piped.stdout)
+    (streams.stdin, reading_err, streams.stdout)
 }
 
 /// A slot of this pass. Only the pass's [`Slots`] mints one, so every lookup
@@ -5725,12 +5724,12 @@ fn run_pulled(
             cmd.env(name, value);
         }
     }
-    let started = crate::build::spawn::start_piped_runner(&mut cmd);
-    let Ok(piped) = started else {
+    let started = crate::build::launcher::start(&cmd, true);
+    let Ok((child, streams)) = started else {
         return Pulled::Broken;
     };
     crate::build::counted::add(crate::build::counted::Count::TestProcesses);
-    let (mut child, mut input, reading_err, output) = pipes(piped);
+    let (mut input, reading_err, output) = pipes(streams);
     // Watched from its first block rather than its launch: a binary just
     // written waits on the system's check before it runs, and a job let go
     // then would start a schedule that depends on how long that took.
@@ -5800,7 +5799,6 @@ fn run_pulled(
     }
     drop(input);
     drop(idle);
-    crate::profile::reaped(child.id());
     let status = child.wait();
     let stderr = reading_err.join().unwrap_or_default();
     let Some(status) = status
@@ -6324,7 +6322,7 @@ enum Execution {
 /// A test cannot block on I/O — every effect it can reach is one the runner
 /// supplied — so the only way to run forever is a loop with no exit, and the
 /// only thing to do about one is to stop it. The wait blocks until the
-/// process ends or the deadline passes ([`crate::build::spawn::finish_within`]),
+/// process ends or the deadline passes ([`crate::build::launcher::finish_within`]),
 /// so a long run costs this process nothing while it lasts.
 ///
 /// **The clock starts here, at the spawn.** Compiling and linking the suite
@@ -6348,7 +6346,6 @@ fn execute(
     limit: Option<u32>,
     env: &[(&str, &str)],
 ) -> std::io::Result<Execution> {
-    use std::process::Stdio;
     let _phase = crate::profile::enter(crate::profile::Phase::Run);
     // A module is JavaScript's to run, and a binary without one is native.
     let started = if module.is_some() {
@@ -6381,18 +6378,12 @@ fn execute(
             cmd.env(name, value);
         }
     }
-    let child =
-        crate::build::spawn::start_runner(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    // Its input is this process's own.
+    let (child, streams) = crate::build::launcher::start(&cmd, false)?;
     crate::build::counted::add(crate::build::counted::Count::TestProcesses);
     let _idle = crate::parallel::aside_while_idle(child.id());
-    let Some(limit) = limit else {
-        return Ok(Execution::Finished(crate::build::spawn::finish(child)?));
-    };
-    // `timeout_seconds` comes from a build file, so the deadline is computed
-    // from a number this process did not choose. One too large for the clock to
-    // represent is one no run could reach anyway, and the wait then has no
-    // deadline rather than an instant one.
-    let within = crate::build::spawn::finish_within(child, Duration::from_secs(u64::from(limit)))?;
+    let limit = limit.map(|limit| Duration::from_secs(u64::from(limit)));
+    let within = crate::build::launcher::finish_within(child, streams, limit)?;
     Ok(within.map_or(Execution::TimedOut, Execution::Finished))
 }
 
