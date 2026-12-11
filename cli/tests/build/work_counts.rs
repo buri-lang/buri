@@ -704,3 +704,78 @@ fn a_javascript_failing_suites_bundle_is_written_only_when_it_changes() {
         JAVASCRIPT_FAILING,
     );
 }
+
+/// `fn <name>(k: Int): Int`, adding `k` times each of 1 to `terms`: about four
+/// nodes of tree a term, which is what a batch's division measures code by.
+fn sum_of(name: &str, terms: u32) -> String {
+    let sum: Vec<String> = (1..=terms).map(|i| format!("k * {i}")).collect();
+    format!(
+        "export fn {name}(k: Int): Int {{\n    {}\n}}\n",
+        sum.join(" + ")
+    )
+}
+
+/// Suites that share code share a binary, whichever order they come in.
+/// `//lib/b` and `//lib/c` both reach `//lib/shared`, twice the size of
+/// `//lib/a`'s own code or `//lib/c`'s. The limit holds three of those but not
+/// four, so two binaries: `//lib/a` alone and the two that share. Taken in
+/// label order, `//lib/a` and `//lib/b` would fill the first binary and leave
+/// `//lib/c` a second one, compiling `//lib/shared` for both.
+#[test]
+fn suites_that_share_code_share_a_binary_whatever_their_order() {
+    let scratch = Scratch::repo("counted-shared-grouped");
+    scratch.write(
+        "lib/shared/BUILD.buri",
+        "library {\n    visibility: [\"//lib/b\", \"//lib/c\"]\n}\n",
+    );
+    scratch.write("lib/shared/lib.buri", &sum_of("shared", 800));
+    for s in ["a", "b", "c"] {
+        let shares = s != "a";
+        let dependencies = if shares {
+            "    dependencies: [\"//lib/shared\"]\n"
+        } else {
+            ""
+        };
+        scratch.write(
+            &format!("lib/{s}/BUILD.buri"),
+            &format!(
+                "library {{\n{dependencies}    test {{\n        sources: [\"test/{s}.buri\"]\n    }}\n}}\n"
+            ),
+        );
+        let own = if s == "b" {
+            "export fn own(k: Int): Int {\n    k\n}\n".to_string()
+        } else {
+            sum_of("own", 400)
+        };
+        let (import, body) = if shares {
+            (
+                "from \"//lib/shared\" import { shared };\n\n",
+                "shared(k) + own(k)",
+            )
+        } else {
+            ("", "own(k)")
+        };
+        scratch.write(
+            &format!("lib/{s}/lib.buri"),
+            &format!("{import}{own}\nexport fn {s}(k: Int): Int {{\n    {body}\n}}\n"),
+        );
+        scratch.write(
+            &format!("lib/{s}/test/{s}.buri"),
+            &format!(
+                "from \"//lib/{s}\" import {{ {s} }};\nfrom \"core/testing/assert\" import * as assert;\n\n\
+                 test \"{s}\" {{\n    assert.equal({s}(0), 0);\n}}\n"
+            ),
+        );
+    }
+    // About 1,600 nodes of `//lib/shared`, 800 of each `own` that sums, and
+    // 192 bytes a node: three suites' worth is 0.9 MB, four 1.2 MB.
+    let env = [("BURI_TEST_BATCH_BYTES", "1050000"), LINKED];
+    holds(
+        &scratch,
+        "a cold run",
+        &["test", "//..."],
+        &env,
+        "suites built 3, objects compiled 10, objects restored 2, links 2, \
+         new executables launched 2, test processes 3",
+    );
+}
