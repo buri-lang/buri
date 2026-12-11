@@ -3908,3 +3908,61 @@ fn a_test_run_leaves_what_it_compiled_to_the_exit() {
         "BURI_FREE_AT_EXIT=1 freed nothing"
     );
 }
+
+/// A repository of `n` suites, each a library with one test.
+fn many_suites(n: usize) -> Scratch {
+    let scratch = Scratch::repo("many_suites");
+    for i in 0..n {
+        scratch.write(
+            &format!("lib/s{i}/BUILD.buri"),
+            "library {\n  test { sources: [\"test/t.buri\"] }\n}\n",
+        );
+        scratch.write(
+            &format!("lib/s{i}/lib.buri"),
+            &format!("export fn f(): I64 {{ {i} }}\n"),
+        );
+        scratch.write(
+            &format!("lib/s{i}/test/t.buri"),
+            &format!(
+                "from \"//lib/s{i}\" import {{ f }};\n\
+                 from \"core/testing/assert\" import * as assert;\n\
+                 \ntest \"f answers\" {{\n  assert.equal(f(), {i});\n}}\n"
+            ),
+        );
+    }
+    scratch
+}
+
+/// **Each test process costs `buri` under 0.7M instructions to start and
+/// reap.** Starting a process from `buri`, with its threads, its memory and a
+/// round's cache entries held open, cost it about 1.35M on macOS, and 3M in a
+/// large repository. A launcher process that holds only the runners' streams
+/// starts them now, for about 0.35M. The difference between a run of 110
+/// suites and one of 10, a process each, cancels what every run pays alike.
+#[test]
+fn a_test_process_costs_buri_little_to_start() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let run = |n: usize| {
+        let scratch = many_suites(n);
+        let run = scratch.run_with_env(
+            &["test", "//...", "--color=never"],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        let report = run.all();
+        let processes = work_count(&report, "test processes")?;
+        Some((phase_table(&report)?["run"], processes))
+    };
+    let (Some((few, few_processes)), Some((many, many_processes))) = (run(10), run(110)) else {
+        return;
+    };
+    let each = (many - few) / (many_processes - few_processes);
+    assert!(
+        each < 0.7,
+        "each test process cost `run` {each:.2} M instructions ({few:.1} M for \
+         {few_processes} processes, {many:.1} M for {many_processes})"
+    );
+}

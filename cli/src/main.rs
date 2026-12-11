@@ -57,6 +57,9 @@ fn restore_sigchld() {
 
 fn main() -> ExitCode {
     restore_sigchld();
+    if let Some(code) = buri::build::launcher::serve_if_asked() {
+        return code;
+    }
     buri::build::spawn::note_ignored_signals();
     // A failed `println!` ends the process, from whichever thread it ran on,
     // before anything unwinds.
@@ -76,7 +79,10 @@ fn main() -> ExitCode {
         .spawn(run)
     {
         Ok(worker) => match worker.join() {
-            Ok(code) => code,
+            Ok(code) => {
+                buri::build::launcher::finish();
+                code
+            }
             // A panic has already printed its own message; this is the exit
             // status for it, and 101 is what a panicking Rust process exits.
             Err(_) => ExitCode::from(101),
