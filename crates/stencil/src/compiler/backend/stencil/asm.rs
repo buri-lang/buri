@@ -422,13 +422,15 @@ impl Asm {
         }
     }
 
-    /// Whether a forward branch reaches the instruction that comes next.
-    pub fn reaches(&self, p: &Patch) -> bool {
-        let words = (self.at() - p.at) / 4;
-        match p.kind {
-            PatchKind::Cond19 => words < 1 << 18,
-            PatchKind::Uncond26 => words < 1 << 25,
-        }
+    /// The offset the next instruction will occupy, for a branch back to it.
+    pub fn next(&self) -> u64 {
+        self.at()
+    }
+
+    /// `cbnz xt, <earlier>`, back to `to`, an offset [`Asm::next`] answered.
+    pub fn cbnz_x_back(&mut self, rt: u32, to: u64) {
+        let words = (to as i64 - self.at() as i64) / 4;
+        self.word(CBNZ_X | ((words as u32 & 0x7_ffff) << 5) | (rt & 31));
     }
 
     /// Resolves a forward branch to the instruction that comes next.
@@ -777,6 +779,18 @@ impl X86 {
             self.put(&[REX_W]);
         }
         self.put(&[0x85, modrm_rr(rt.0, rt)]);
+    }
+
+    /// The offset the next instruction will occupy, for a branch back to it.
+    pub fn next(&self) -> u64 {
+        self.at()
+    }
+
+    /// `jnz <earlier>`, back to `to`, an offset [`X86::next`] answered.
+    pub fn jnz_back(&mut self, to: u64) {
+        self.put(&[0x0f, 0x85]);
+        let end = self.at() as i64 + 4;
+        self.put(&((to as i64 - end) as i32).to_le_bytes());
     }
 
     /// A `jcc rel32`, whose field is filled in by [`X86::here`]. Always the

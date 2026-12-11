@@ -1146,9 +1146,9 @@ fn long_arm(n: usize) -> (String, Vec<String>) {
 }
 
 /// `n` structs, each holding the one before, an optional one before that
-/// and a list of the one before that, so the code that gives back a list of
-/// the last grows with `n` faster than the source does.
-fn nested_lists(n: usize) -> (String, Vec<String>) {
+/// and a list of the one before that, so the last is as large as the two
+/// before it together, and its size doubles every type or two.
+pub(crate) fn nested_lists(n: usize) -> (String, Vec<String>) {
     let mut decls = String::new();
     for i in 0..3 {
         decls.push_str(&format!(
@@ -1200,12 +1200,41 @@ fn an_arm_longer_than_a_megabyte_of_code_is_reached_and_skipped() {
     prints("e2e-shape-long-arm", &source, &expected);
 }
 
-/// **Lists of a type nested so deep that giving one back takes more than a
-/// megabyte of code, and testing one element for zero alone takes more, are
-/// built, read and given back.**
+/// A list of an enum of `n` variants, each holding a `Str`, so the code that
+/// gives the list back tests for each variant in turn.
+fn wide_enum_list(n: usize) -> (String, Vec<String>) {
+    let variants: String = (0..n).map(|i| format!("    V{i}(Str),\n")).collect();
+    let last = n - 1;
+    let source = format!(
+        "{HEAD}\nenum E {{\n{variants}}}\n\n\
+         fn pick<C: Allocator>(ctx: C, i: Int): E {{\n    let s = \"s\".repeat(ctx, i + 1);\n    \
+         if (i % 2 == 0) {{\n        .V{last}(s)\n    }} else {{\n        .V0(s)\n    }}\n}}\n\n\
+         fn size(e: E): Int {{\n    match (e) {{\n        .V0(s) => s.length(),\n        \
+         .V{last}(s) => s.length() * 10,\n        _ => 0,\n    }}\n}}\n\n{MAIN}\
+         \x20   let xs = list.range(ctx, 0, 6).mapCtx(ctx, fn(c, i) => pick(c, i));\n\
+         \x20   let total = xs.fold(fn(acc, e) => acc + size(e), 0);\n{}    .Ok(())\n}}\n",
+        say("\"${xs.length()} ${total}\""),
+    );
+    let total: usize = (0..6)
+        .map(|i| if i % 2 == 0 { (i + 1) * 10 } else { i + 1 })
+        .sum();
+    (source, vec![format!("6 {total}")])
+}
+
+/// **Lists of a type nested so deep that one value is megabytes are built,
+/// read and given back.**
 #[test]
-fn a_list_whose_release_is_longer_than_a_megabyte_of_code_gives_every_block_back() {
+fn a_list_of_a_type_nested_two_dozen_deep_gives_every_block_back() {
     unless_ready!();
     let (source, expected) = nested_lists(24);
     prints("e2e-shape-nested-lists", &source, &expected);
+}
+
+/// **A list of an enum with so many variants that giving one back takes more
+/// than a megabyte of code is built, read and given back.**
+#[test]
+fn a_list_whose_release_is_longer_than_a_megabyte_of_code_gives_every_block_back() {
+    unless_ready!();
+    let (source, expected) = wide_enum_list(9000);
+    prints("e2e-shape-wide-enum-list", &source, &expected);
 }
