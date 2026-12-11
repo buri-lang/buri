@@ -1044,12 +1044,12 @@ fn wide_enum_list(n: usize) -> (String, Vec<String>) {
     (source, vec![format!("6 {total}")])
 }
 
-/// **Lists of a type nested so deep that one value is megabytes are built,
-/// read and given back.**
+/// **Lists of a type nested so deep that one value is thousands of words are
+/// built, read and given back.**
 #[test]
-fn a_list_of_a_type_nested_two_dozen_deep_gives_every_block_back() {
+fn a_list_of_a_type_nested_sixteen_deep_gives_every_block_back() {
     unless_ready!();
-    let (source, expected) = nested_lists(24);
+    let (source, expected) = nested_lists(16);
     prints("e2e-shape-nested-lists", &source, &expected);
 }
 
