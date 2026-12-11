@@ -4256,8 +4256,8 @@ so a chain of 800 wrote 22 MB of records and read them all back to verify.
   the union of its targets' closures once. `check_visibility` and
   `check_cycles` borrow the shared closures and edges.
 - **A lint record names its closure through its dependencies'.** The closure
-  lives in a content-addressed node: the files the target's dependencies'
-  nodes don't cover, with their hashes, and those nodes' keys. A node is
+  lives in a node: the files the target's dependencies' nodes don't cover,
+  with their hashes, and those nodes (all in one index since 6.204). A node is
   checked once a run, so a chain lists and checks each file once. A node
   covers exactly the record's closure, so a record holds exactly when it did.
   Records are written after the pass, smallest closure first, so a
@@ -11694,6 +11694,26 @@ No package ships lld's static libraries for LLVM 21, so `linker.sh` builds
 lldMachO or lldELF and lldCommon from LLVM's release source, cached in the
 nightly on its inputs' hashes. The macOS `ld64.lld` is about 86 MB and Linux's
 `ld.lld` about 139 MB, stripped.
+
+### 6.204 Lint keeps every record in one index, 2026-12-11
+
+```text
+cold `buri build //...`, BURI_THREADS=1, best of 5    before     after   change
+bench full: lint instructions a line                    5.40 k    4.56 k    -16%
+bench monorepo: lint instructions a line                6.50 k    4.53 k    -30%
+peak RSS, median of 5: full / monorepo                 529 / 741 MB    532 / 740 MB
+```
+
+Each lint record and closure node was its own cache entry. A `put` is a
+temporary, a write, a tag and a rename, about 1.6 M instructions, mostly in the
+kernel, and a cold monorepo lint made about 585 of them.
+
+Now one index per graph, mode and toolchain holds every record. The store reads
+it when it opens and writes it once, when the run took something down. It keeps
+the records this run didn't replace, drops the nodes no record reaches, and
+ends with a checksum, so an index a crash cut short reads as no index.
+
+`profile::lint_writes_its_records_once_a_run` counts `lint indexes written`.
 
 ## 7. Profiling, on this platform
 
