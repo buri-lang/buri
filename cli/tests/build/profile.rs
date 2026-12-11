@@ -698,6 +698,37 @@ fn lint_lists_no_package_directory_the_repository_listing_holds() {
     );
 }
 
+/// **Lint reads its token rules' tokens off the parse** rather than lexing
+/// each file again: a build that lints and a lint after an edit lex nothing a
+/// second time, and still report what those rules find. A file the parser
+/// lost its place in is lexed again, once, for the token before that place.
+#[test]
+fn lint_lexes_again_only_a_file_that_does_not_parse() {
+    let scratch = Scratch::repo("profile-lint-lexes");
+    scratch.write("REPO.buri", "lint {\n    check_during_build: true\n}\n");
+    scratch.write(
+        "lib/money/BUILD.buri",
+        "library {\n  sources: [\"more.buri\"]\n}\n",
+    );
+    let lib = "// TODO: round half to even.\nexport fn cents(): I64 { 1 }\n";
+    scratch.write("lib/money/lib.buri", lib);
+    scratch.write("lib/money/more.buri", "export fn more(): I64 { 2 }\n");
+    let lexed = |command: &str| {
+        let run = scratch.run_with_env(&[command, "//..."], &[("BURI_PROFILE", "1")]);
+        let report = run.all();
+        assert!(report.contains("[todo-comment]"), "{command}:\n{report}");
+        work_count(&report, "files lexed again for lint").unwrap()
+    };
+    assert_eq!(lexed("build"), 0.0, "a build that lints");
+    scratch.write(
+        "lib/money/lib.buri",
+        &format!("{lib}\nexport fn two(): I64 {{ 2 }}\n"),
+    );
+    assert_eq!(lexed("lint"), 0.0, "a lint after an edit");
+    scratch.write("lib/money/more.buri", "export fn more(: I64 { 2 }\n");
+    assert_eq!(lexed("lint"), 1.0, "a lint of a file that does not parse");
+}
+
 /// Asserts that `work(2n)` is at most 2.3 times `work(n)`. Where the platform
 /// has no counter, there is nothing to compare and this asserts nothing.
 ///

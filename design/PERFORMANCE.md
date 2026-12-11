@@ -11817,6 +11817,35 @@ stack. A failure ends the walk, so it isn't kept. Answers didn't change.
 walked` at 30 and 60 structs. `native::e2e::shapes` builds 60 against each
 derivable trait, in a hole, and in the two refusals that walk them all first.
 
+### 6.209 Lint reads its token rules off the parse, 2026-12-11
+
+```text
+cold `buri build //...`, BURI_THREADS=1, best of 5    before     after   change
+bench full: lint instructions a line                    3.92 k    2.91 k    -26%
+bench full: other instructions a line                  11.96 k   12.17 k     +2%
+bench monorepo: lint instructions a line                3.64 k    2.91 k    -20%
+bench monorepo: other instructions a line              38.70 k   38.89 k   +0.5%
+peak RSS, median of 5: full / monorepo                 531 / 742 MB    528 / 745 MB
+```
+
+Five rules read tokens rather than the tree: `todo-comment`, `no-comments`,
+`hand-rolled-hex-digits`, `time-unit-conversion` and `unused-context`, plus
+the identifier scans behind `unused-import`. Lint lexed every file a second
+time for them.
+
+Now the parse notes what they read while its tokens are still in hand
+(`parsing::lexical::Lexical`): every identifier, each `ctx`, each comment and
+doc line, and the rarer hex tables and time products. That costs 8 bytes an
+identifier and runs under `other`, so other + lint falls by 0.79 k a line on
+full and 0.54 k on monorepo.
+
+The parse keeps it only when a run will lint (`Cache::lexical`), so a build
+that doesn't lint and the parse goals row pay nothing. A file the parser
+loses its place in is still lexed again. `a_marker_in_every_kind_of_comment`
+pins the markers found in each kind of comment, and
+`profile::lint_lexes_again_only_a_file_that_does_not_parse` counts
+`files lexed again for lint`.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

@@ -7,6 +7,7 @@
 
 pub mod flat;
 pub mod lexer;
+pub mod lexical;
 pub mod parser;
 pub mod tree;
 

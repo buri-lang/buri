@@ -303,9 +303,12 @@ pub enum Work {
     /// Descriptors a derived function's shape key spelled out, rather than
     /// naming by the hash of a key already made (`derives.rs`).
     DerivedTypesKeyed,
+    /// Files lint lexed again, because their parse kept nothing of what its
+    /// token rules read or the parser lost its place in them (`lint.rs`).
+    FilesLexedForLint,
 }
 
-const WORKS: usize = Work::DerivedTypesKeyed as usize + 1;
+const WORKS: usize = Work::FilesLexedForLint as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -364,6 +367,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "callees compared for list reads",
     "derived types walked",
     "derived types keyed",
+    "files lexed again for lint",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

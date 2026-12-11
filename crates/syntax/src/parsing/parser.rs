@@ -26,6 +26,7 @@ use crate::parsing::flat::{
     StmtData, StmtKind, Tree, TypeId, TypeKind, TypeList, NONE,
 };
 use crate::parsing::lexer::{lex, Keyword, Punctuation, TokenKind, Tokens, Trivia};
+use crate::parsing::lexical::Lexical;
 use crate::parsing::tree::*;
 
 pub struct Parsed {
@@ -61,6 +62,9 @@ pub struct Parsed {
 #[derive(Default, Clone)]
 pub struct Cache {
     entries: crate::hash::Map<FileId, (std::sync::Arc<Module>, std::sync::Arc<Vec<Diagnostic>>)>,
+    /// Whether a parse keeps [`Module::lexical`]: set where the files read
+    /// will be linted, so a build that lints nothing pays nothing for it.
+    pub lexical: bool,
 }
 
 impl Cache {
@@ -79,7 +83,15 @@ impl Cache {
         if let Some(hit) = self.entries.get(&file) {
             return hit.clone();
         }
-        let parsed = parse_inner(text, text.clone(), file, allow_bodyless, Pass::First).0;
+        let parsed = parse_inner(
+            text,
+            text.clone(),
+            file,
+            allow_bodyless,
+            Pass::First,
+            self.lexical,
+        )
+        .0;
         let entry = (
             std::sync::Arc::new(parsed.module),
             std::sync::Arc::new(parsed.errors),
@@ -165,18 +177,20 @@ pub fn parse_kept(text: &str, file: FileId, allow_bodyless: bool) -> (Parsed, Ke
         file,
         allow_bodyless,
         Pass::Again,
+        false,
     )
 }
 
-/// [`parse`] of text held elsewhere, which the tree shares rather than copies.
-pub fn parse_shared(text: &SourceText, file: FileId) -> Parsed {
-    parse_inner(text, text.clone(), file, false, Pass::First).0
+/// [`parse`] of text held elsewhere, which the tree shares rather than copies,
+/// keeping [`Module::lexical`] where `lexical` says to, as [`Cache::lexical`].
+pub fn parse_shared(text: &SourceText, file: FileId, lexical: bool) -> Parsed {
+    parse_inner(text, text.clone(), file, false, Pass::First, lexical).0
 }
 
 /// [`parse_stdlib`] of text held elsewhere, which the tree shares rather than
 /// copies.
-pub fn parse_stdlib_shared(text: &SourceText, file: FileId) -> Parsed {
-    parse_inner(text, text.clone(), file, true, Pass::First).0
+pub fn parse_stdlib_shared(text: &SourceText, file: FileId, lexical: bool) -> Parsed {
+    parse_inner(text, text.clone(), file, true, Pass::First, lexical).0
 }
 
 fn parse_with(text: &str, file: FileId, allow_bodyless: bool) -> Parsed {
@@ -186,6 +200,7 @@ fn parse_with(text: &str, file: FileId, allow_bodyless: bool) -> Parsed {
         file,
         allow_bodyless,
         Pass::First,
+        false,
     )
     .0
 }
@@ -197,6 +212,7 @@ fn parse_inner(
     file: FileId,
     allow_bodyless: bool,
     pass: Pass,
+    lexical: bool,
 ) -> (Parsed, Kept<'_>) {
     let mut lexed = lex(text, file);
     if buri_diagnostics::profile::enabled() {
@@ -206,6 +222,12 @@ fn parse_inner(
             (0..tokens.len()).map(|i| (tokens.span(i).start, tokens.span(i).end)),
         );
     }
+    // The linter's work, done while the tokens are in hand: it is counted
+    // with the linter's, not with the parse's.
+    let lexical = lexical.then(|| {
+        let _linting = buri_diagnostics::profile::enter(buri_diagnostics::profile::Phase::Other);
+        Box::new(Lexical::of(&lexed))
+    });
     let first_item = lexed.tokens.span(0).start;
     let doc_lines = lexed.docs.len();
     let mut p = Parser {
@@ -280,6 +302,8 @@ fn parse_inner(
             &mut module,
         )
     };
+    // After the repair, which can hand the module a tree read from other text.
+    module.lexical = lexical;
     let kept = Kept {
         tokens: p.tokens,
         trivia: p.trivia,
@@ -296,7 +320,7 @@ fn parse_inner(
 #[inline(never)]
 fn stranded(text: &str, file: FileId, allow_bodyless: bool) -> Vec<Span> {
     let shared = SourceText::from(text.to_owned());
-    parse_inner(text, shared, file, allow_bodyless, Pass::Documenting)
+    parse_inner(text, shared, file, allow_bodyless, Pass::Documenting, false)
         .0
         .module
         .stranded_docs
@@ -337,7 +361,7 @@ fn repair(
     }
     if let Some(repaired) = repaired.filter(|r| r.len() == text.len()) {
         let shared = SourceText::from(repaired.clone());
-        *module = parse_inner(&repaired, shared, file, allow_bodyless, Pass::Again)
+        *module = parse_inner(&repaired, shared, file, allow_bodyless, Pass::Again, false)
             .0
             .module;
     }
@@ -399,7 +423,7 @@ fn early_semicolon(
             let tail = text.get(here as usize..)?;
             let trial = format!("{head};{tail}");
             let shared = SourceText::from(trial.clone());
-            let again = parse_inner(&trial, shared, file, allow_bodyless, Pass::Again)
+            let again = parse_inner(&trial, shared, file, allow_bodyless, Pass::Again, false)
                 .0
                 .errors;
             let near = again.iter().any(|e| e.span.start <= clear_to);
@@ -446,10 +470,10 @@ fn missing_closer(
     let tail = text.get(at as usize..)?;
     let trial = format!("{head}{close}{tail}");
     let shared = SourceText::from(trial.clone());
-    let (parsed, kept) = parse_inner(&trial, shared, file, allow_bodyless, Pass::Recording);
+    let (parsed, kept) = parse_inner(&trial, shared, file, allow_bodyless, Pass::Recording, false);
     let reread = |trial: &str| {
         let shared = SourceText::from(trial.to_owned());
-        parse_inner(trial, shared, file, allow_bodyless, Pass::Again)
+        parse_inner(trial, shared, file, allow_bodyless, Pass::Again, false)
             .0
             .errors
     };
@@ -640,7 +664,7 @@ fn deleted_strays(
     let mut found: Vec<Diagnostic> = Vec::new();
     let reread = |trial: &str| {
         let shared = SourceText::from(trial.to_owned());
-        parse_inner(trial, shared, file, allow_bodyless, Pass::Again)
+        parse_inner(trial, shared, file, allow_bodyless, Pass::Again, false)
             .0
             .errors
     };
@@ -2716,6 +2740,7 @@ impl<'a> Parser<'a> {
             docs: Docs::default(),
             tree: std::mem::take(&mut self.tree),
             stranded_docs: Vec::new(),
+            lexical: None,
         }
     }
 

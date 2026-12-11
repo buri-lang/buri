@@ -1,0 +1,27 @@
+warning: this comment is marked `FIXME` [todo-comment]
+ --> cmd/app/main.buri:1:5
+  |
+1 | //! FIXME: say what this program is for.
+  |     ^^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker
+
+    Resolve or remove these markers before merging.
+
+warning: this comment is marked `HACK` [todo-comment]
+ --> cmd/app/main.buri:6:19
+  |
+6 | /// The greeting. HACK: it never changes.
+  |                   ^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker
+warning: this comment is marked `TODO` [todo-comment]
+ --> cmd/app/main.buri:8:8
+  |
+8 |     /* TODO: read it from the flags */
+  |        ^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker

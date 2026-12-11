@@ -1,0 +1,11 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a marker in a module's doc line, a declaration's doc line and a block comment: todo-comment each time, and none for the same word in a string literal"
+
+run {
+  args: ["lint", "//cmd/app"]
+  exit: 1
+  golden: "lint.txt"
+}
+
