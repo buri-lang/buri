@@ -2067,3 +2067,143 @@ pub fn link(
         let _ = std::fs::remove_file(out);
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An input section of `size` bytes aligned to `align`.
+    fn sec(name: &'static [u8], size: u64, align: u64) -> Sec<'static> {
+        Sec {
+            name,
+            flags: 0,
+            offset: 0,
+            size,
+            align,
+            rela: (0, 0),
+            out: None,
+            link_order: None,
+        }
+    }
+
+    /// Lays out a writable segment of `.tdata`, a `.tbss` aligned to
+    /// `tbss_align`, `.dynamic`, `.got`, `.data` and a `.bss` aligned to
+    /// `bss_align`, on `machine`'s page size, and answers each output
+    /// section's kind, address and file offset, and the layout.
+    fn lay_out(machine: u16, tbss_align: u64, bss_align: u64) -> (Vec<(Out, u64, u64)>, Layout) {
+        let lib: &'static Library = Box::leak(Box::new(Library {
+            machine,
+            head: Vec::new(),
+            tail: Vec::new(),
+            members: Vec::new(),
+            lazy: HashMap::default(),
+        }));
+        let obj: &'static Obj<'static> = Box::leak(Box::new(Obj {
+            bytes: &[],
+            sections: vec![
+                sec(b"", 0, 1),
+                sec(b".text", 0x40, 4),
+                sec(b".tdata", 0x88, 8),
+                sec(b".tbss", 0x100, tbss_align),
+                sec(b".data", 0x18, 8),
+                sec(b".bss", 0x20, bss_align),
+            ],
+            symbols: Vec::new(),
+            first_global: 0,
+            groups: Vec::new(),
+            linked: Vec::new(),
+        }));
+        let placed = |out, name, pieces: Vec<(u32, u32)>, align| Placed {
+            out,
+            name,
+            pieces,
+            align,
+            addr: 0,
+            offset: 0,
+            size: 0,
+        };
+        let mut link = Link {
+            lib,
+            machine,
+            files: vec![obj],
+            globals: HashMap::default(),
+            pending: Vec::new(),
+            groups: HashMap::default(),
+            discarded: crate::hash::Set::default(),
+            pulled: HashMap::default(),
+            named: HashMap::default(),
+            commons: Vec::new(),
+            common_of: HashMap::default(),
+            targets: Vec::new(),
+            live: Vec::new(),
+            work: Vec::new(),
+            addr: Vec::new(),
+            placed: vec![
+                placed(Out::Text, b".text", vec![(0, 1)], 4),
+                placed(Out::TData, b".tdata", vec![(0, 2)], 8),
+                placed(Out::TBss, b".tbss", vec![(0, 3)], tbss_align),
+                placed(Out::Dynamic, b".dynamic", Vec::new(), 8),
+                placed(Out::Got, b".got", Vec::new(), 8),
+                placed(Out::Data, b".data", vec![(0, 4)], 8),
+                placed(Out::Bss, b".bss", vec![(0, 5)], bss_align),
+            ],
+            got: HashMap::default(),
+            got_order: Vec::new(),
+            relative: 0,
+            tls: (0, 0, 1),
+        };
+        let page = if machine == EM_AARCH64 {
+            0x10000
+        } else {
+            0x1000
+        };
+        let layout = link.lay_out(page, 0x200).unwrap();
+        let sections = link
+            .placed
+            .iter()
+            .map(|p| (p.out, p.addr, p.offset))
+            .collect();
+        (sections, layout)
+    }
+
+    /// Every section after `.tbss` in the writable segment sits as far from
+    /// its file offset as the segment's start does, however far `.tbss` is
+    /// aligned past `.tdata`'s end, as the loader maps it.
+    #[test]
+    fn what_follows_an_aligned_tbss_is_where_its_bytes_are() {
+        for machine in [EM_X86_64, EM_AARCH64] {
+            for align in [8, 64, 4096] {
+                let (sections, layout) = lay_out(machine, align, 8);
+                let (off, addr, _, _) = layout.segments[2];
+                for (out, a, o) in sections {
+                    if out.segment() == 2 && out.in_file() {
+                        assert_eq!(
+                            a - o,
+                            addr - off,
+                            "{out:?} on machine {machine} after a .tbss aligned to {align}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A `.bss` aligned past `.data`'s end leaves the file's bytes where
+    /// `.data` ends: the segment's file size takes in no padding of its.
+    #[test]
+    fn an_aligned_bss_adds_no_file_bytes() {
+        for machine in [EM_X86_64, EM_AARCH64] {
+            let (narrow, narrow_layout) = lay_out(machine, 8, 8);
+            let (wide, wide_layout) = lay_out(machine, 8, 4096);
+            let data = |s: &[(Out, u64, u64)]| *s.iter().find(|p| p.0 == Out::Data).unwrap();
+            assert_eq!(data(&narrow), data(&wide), "machine {machine}");
+            assert_eq!(
+                narrow_layout.rw_file, wide_layout.rw_file,
+                "machine {machine}"
+            );
+            assert_eq!(narrow_layout.end, wide_layout.end, "machine {machine}");
+            let bss = wide.iter().find(|p| p.0 == Out::Bss).unwrap();
+            assert_eq!(bss.1 % 4096, 0, "machine {machine}");
+        }
+    }
+}
