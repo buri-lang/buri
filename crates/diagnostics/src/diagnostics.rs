@@ -891,16 +891,28 @@ impl SourceFile {
         (at.line, at.col)
     }
 
-    /// Where `offset` falls: its line, its column, and where that line starts.
-    fn place(&self, offset: u32) -> Place {
-        let offset = self.floor_boundary(offset as usize);
+    /// The 1-based line of [`SourceFile::line_col`], without counting its
+    /// column.
+    pub fn line(&self, offset: u32) -> usize {
+        self.line_index(self.floor_boundary(offset as usize))
+            .saturating_add(1)
+    }
+
+    /// The 0-based line an offset on a character boundary falls on.
+    fn line_index(&self, offset: usize) -> usize {
         // `line_starts` opens with 0 and `offset` is not negative, so the
         // insertion point is never 0 and the subtraction never wraps; it
         // saturates rather than say so twice.
-        let line = match self.line_starts().binary_search(&(offset as u32)) {
+        match self.line_starts().binary_search(&(offset as u32)) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
-        };
+        }
+    }
+
+    /// Where `offset` falls: its line, its column, and where that line starts.
+    fn place(&self, offset: u32) -> Place {
+        let offset = self.floor_boundary(offset as usize);
+        let line = self.line_index(offset);
         let start = self.line_starts().get(line).map_or(0, |&s| s as usize);
         let col = self
             .text

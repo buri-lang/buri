@@ -1894,10 +1894,13 @@ impl Text {
         let mut undeclared = Vec::new();
         // Each name once, with whether it is written outside an import and
         // whether it has its token in `undeclared`: one lookup an identifier.
-        let mut names: crate::hash::Map<&str, (bool, bool)> = crate::hash::Map::default();
+        let mut names: crate::hash::Map<&str, (bool, bool)> =
+            crate::hash::Map::with_capacity_and_hasher(idents.len(), Default::default());
+        // Tallied here and counted once a module, so a profiled run's loop
+        // carries no call an identifier.
+        let mut compared = 0usize;
         for at in idents.iter().copied() {
             let name = source.get(at.start as usize..at.end as usize).unwrap_or("");
-            crate::profile::work(crate::profile::Work::NamesLookedUpForLint, 1);
             let (used, seen) = names.entry(name).or_default();
             if !*used
                 && !imports
@@ -1906,11 +1909,13 @@ impl Text {
             {
                 *used = true;
             }
-            if !*seen && !owned.declares(name, at) {
+            if !*seen && !owned.declares(name, at, &mut compared) {
                 *seen = true;
                 undeclared.push(at);
             }
         }
+        crate::profile::work(crate::profile::Work::NamesLookedUpForLint, idents.len());
+        crate::profile::work(crate::profile::Work::DeclarationsCompared, compared);
         let used = names
             .into_iter()
             .filter(|(_, (used, _))| *used)
@@ -2065,7 +2070,7 @@ fn check_function_shapes(session: &Session, m: &ModuleData, diagnostics: &mut Di
         }
         let Some(body) = d.body else { return };
         let span = m.ast.tree.block_span(body);
-        let whole = file.line_col(span.end).0 - file.line_col(span.start).0 + 1;
+        let whole = file.line(span.end) - file.line(span.start) + 1;
         // The tables are apart and in order, so the ones inside the body are
         // a run starting at the first that starts inside it.
         let first = tables.partition_point(|(at, _)| at.start < span.start);
@@ -2111,16 +2116,11 @@ fn check_function_shapes(session: &Session, m: &ModuleData, diagnostics: &mut Di
 /// array, so a walk per body would read the whole file for every declaration in
 /// it, and the language server lints on every keystroke.
 fn tables_of(m: &ModuleData, file: &crate::diagnostics::SourceFile) -> Vec<(Span, usize)> {
-    use crate::parsing::flat::{ExprId, ExprView};
+    use crate::parsing::flat::{ExprId, Kind};
     let tree = &m.ast.tree;
     let mut spans: Vec<Span> = (0..tree.nodes().len())
         .map(|i| ExprId(i as u32))
-        .filter(|id| {
-            matches!(
-                tree.expr(*id),
-                ExprView::Array { .. } | ExprView::Match { .. }
-            )
-        })
+        .filter(|id| matches!(tree.kind(*id), Kind::Array | Kind::Match))
         .map(|id| tree.span(id))
         .collect();
     spans.sort_by_key(|at| (at.start, std::cmp::Reverse(at.end)));
@@ -2131,7 +2131,7 @@ fn tables_of(m: &ModuleData, file: &crate::diagnostics::SourceFile) -> Vec<(Span
             continue;
         }
         inside = at.end;
-        out.push((at, file.line_col(at.end).0 - file.line_col(at.start).0));
+        out.push((at, file.line(at.end) - file.line(at.start)));
     }
     out
 }
@@ -2173,17 +2173,28 @@ const WARNING_MARKERS: &[&str] = &["TODO", "FIXME", "HACK"];
 /// is what makes the rule about comments rather than about text: everything
 /// between two tokens is whitespace or a comment, so a `TODO` inside a string
 /// literal is inside a token and is never looked at.
+///
+/// The text is searched once for the markers, and only a hit asks which gap
+/// it is in: walking every gap cost a call a token, and nearly every gap is a
+/// space or an indent.
 fn check_warning_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnostics) {
     let text = lexes.text(m.file);
     let lexed = lexes.of(m.file);
     let mut found: Vec<(usize, &'static str)> = Vec::new();
-    let mut at = 0usize;
-    for i in 0..lexed.tokens.len() {
-        let span = lexed.tokens.span(i);
-        markers_in(text, at, span.start as usize, &mut found);
-        at = at.max(span.end as usize);
+    for (start, marker) in markers_in(text) {
+        let end = start + marker.len();
+        if let Some((from, to)) = gap_around(&lexed.tokens, text.len(), start, end) {
+            // A whole word of its gap, so `HACKATHON` is prose rather than a
+            // marker.
+            let is_word =
+                |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let before = text.get(from..start).and_then(|b| b.chars().next_back());
+            let after = text.get(end..to).and_then(|a| a.chars().next());
+            if !is_word(before) && !is_word(after) {
+                found.push((start, marker));
+            }
+        }
     }
-    markers_in(text, at, text.len(), &mut found);
 
     found.sort_unstable();
     for (offset, marker) in found {
@@ -2195,6 +2206,36 @@ fn check_warning_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut D
             .with_bind("marker", marker),
         );
     }
+}
+
+/// The gap between two tokens that holds all of `start..end`, or `None` where
+/// a token cuts into it. Tokens come in order and never overlap, so the one
+/// that can is the last to start before `end`.
+fn gap_around(
+    tokens: &crate::parsing::lexer::Tokens<'_>,
+    len: usize,
+    start: usize,
+    end: usize,
+) -> Option<(usize, usize)> {
+    let (mut low, mut high) = (0usize, tokens.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if (tokens.span(middle).start as usize) < end {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let from = match low.checked_sub(1) {
+        Some(last) => tokens.span(last).end as usize,
+        None => 0,
+    };
+    let to = if low < tokens.len() {
+        tokens.span(low).start as usize
+    } else {
+        len
+    };
+    (from <= start).then_some((from, to))
 }
 
 /// `no-comments`: one finding per ordinary comment, at its span.
@@ -2223,35 +2264,46 @@ fn check_stranded_docs(m: &ModuleData, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Every marker in `text[from..to]`, as an offset into the whole file. Tokens
-/// come in order and never overlap, so the gap is text; were it not, there
-/// would be nothing between them to search.
-fn markers_in(text: &str, from: usize, to: usize, out: &mut Vec<(usize, &'static str)>) {
-    let gap = text.get(from..to).unwrap_or_default();
-    // Nearly every gap is a space or an indent, which holds no marker's first
-    // letter; searching it three times was most of what this rule cost.
-    if !gap.bytes().any(|b| {
-        WARNING_MARKERS
-            .iter()
-            .any(|m| m.as_bytes().first() == Some(&b))
-    }) {
-        return;
-    }
-    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    for marker in WARNING_MARKERS {
-        let mut at = 0usize;
-        while let Some(hit) = gap.get(at..).and_then(|rest| rest.find(marker)) {
-            let start = at + hit;
-            let end = start + marker.len();
-            // A whole word, so `HACKATHON` is prose rather than a marker.
-            if !is_word(gap.get(..start).and_then(|b| b.chars().next_back()))
-                && !is_word(gap.get(end..).and_then(|a| a.chars().next()))
-            {
-                out.push((from + start, marker));
+/// Where each marker starts in `text`, first to last.
+///
+/// Eight bytes at a time: a word holding none of the markers' first letters,
+/// which is nearly every word, is passed over whole.
+fn markers_in(text: &str) -> Vec<(usize, &'static str)> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // A byte of `word` that is `byte` becomes a zero, and a zero byte gets its
+    // high bit set; a set bit can follow a true one spuriously, which only
+    // costs the eight bytes a closer look.
+    let holds = |word: u64, byte: u8| {
+        let x = word ^ (ONES * u64::from(byte));
+        x.wrapping_sub(ONES) & !x & HIGH != 0
+    };
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut look = |from: usize, to: usize| {
+        for at in from..to {
+            for marker in WARNING_MARKERS {
+                if bytes
+                    .get(at..)
+                    .is_some_and(|rest| rest.starts_with(marker.as_bytes()))
+                {
+                    out.push((at, *marker));
+                }
             }
-            at = end;
+        }
+    };
+    let (words, _) = bytes.as_chunks::<8>();
+    for (i, word) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*word);
+        if WARNING_MARKERS
+            .iter()
+            .any(|m| m.as_bytes().first().is_some_and(|&b| holds(word, b)))
+        {
+            look(i * 8, i * 8 + 8);
         }
     }
+    look(words.len() * 8, bytes.len());
+    out
 }
 
 /// The sixteen hexadecimal digits, in the order a table of them is written.
@@ -2283,8 +2335,11 @@ fn check_hex_digit_tables(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut D
             // A string of them, which is how the standard library's own two
             // used to be written.
             TokenKind::Str => {
-                let spelled = lexed.tokens.str_at(at).to_ascii_lowercase();
-                if spelled.contains(&alphabet) {
+                let spelled = lexed.tokens.str_at(at);
+                // Too short to hold the table, and not copied to find out.
+                if spelled.len() >= alphabet.len()
+                    && spelled.to_ascii_lowercase().contains(&alphabet)
+                {
                     Some(at + 1)
                 } else {
                     None
@@ -2472,6 +2527,15 @@ fn unit_named(name: &str) -> Option<&'static str> {
 /// converts milliseconds *to* nanoseconds: the half after `_PER_` is what a
 /// caller has, and the half before it is what the multiply gives back.
 fn conversion_named(name: &str) -> Option<String> {
+    // Nearly every `let` names no conversion, and is turned away before its
+    // name is copied.
+    if !name
+        .as_bytes()
+        .windows(5)
+        .any(|w| w.eq_ignore_ascii_case(b"_PER_"))
+    {
+        return None;
+    }
     let upper = name.to_ascii_uppercase();
     let (numerator, denominator) = upper.split_once("_PER_")?;
     let unit = |part: &str| TIME_UNITS.iter().find(|(k, _)| *k == part).map(|(_, u)| *u);
@@ -3086,6 +3150,7 @@ impl<'s> Names<'s> {
                 continue;
             }
             let owned = Owned::of(m);
+            let mut compared = 0usize;
             for at in read.idents.iter().copied() {
                 let name = name_at(at);
                 if unreadable
@@ -3094,10 +3159,11 @@ impl<'s> Names<'s> {
                 {
                     names.doubted.insert(name);
                 }
-                if !owned.declares(name, at) {
+                if !owned.declares(name, at, &mut compared) {
                     names.written.insert(name);
                 }
             }
+            crate::profile::work(crate::profile::Work::DeclarationsCompared, compared);
         }
         names
     }
@@ -3139,11 +3205,12 @@ impl<'m> Owned<'m> {
     }
 
     /// Whether the token `name` at `at` is a type's mention of itself.
-    fn declares(&self, name: &str, at: Span) -> bool {
+    /// Each declaration compared is tallied in `compared`.
+    fn declares(&self, name: &str, at: Span, compared: &mut usize) -> bool {
         // Declarations do not overlap, so the one that can hold a token is
         // the last to start at or before it.
         let after = self.by_start.partition_point(|(_, range)| {
-            crate::profile::work(crate::profile::Work::DeclarationsCompared, 1);
+            *compared += 1;
             range.start <= at.start
         });
         after
