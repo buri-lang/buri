@@ -882,6 +882,10 @@ pub struct Answer {
     /// with every file it read.
     pub key: ActionKey,
     pub value: Value,
+    /// A `generate`'s modules, where they were read straight from the line
+    /// ([`crate::build::generators::read_answer`]); otherwise they are in
+    /// `value`.
+    pub modules: Option<Vec<crate::build::generators::GeneratedModule>>,
     /// Every path the tool asked for, found or not.
     pub asked: BTreeSet<String>,
     /// Paths it asked for that are not in the repository.
@@ -966,8 +970,8 @@ pub fn exchange(
                 crate::build::generators::run_artifact(&artifact(session, ask.tool)?, &request)?
             }
         };
-        let value =
-            crate::json::parse(&line).map_err(|e| format!("the tool's answer is not JSON: {e}"))?;
+        let (value, modules) = crate::build::generators::read_answer(&line)
+            .map_err(|e| format!("the tool's answer is not JSON: {e}"))?;
         if ran {
             cache.put(&key, line.as_bytes());
         }
@@ -994,6 +998,7 @@ pub fn exchange(
             return Ok(Answer {
                 key,
                 value,
+                modules,
                 asked,
                 outside,
             });

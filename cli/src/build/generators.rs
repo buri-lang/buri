@@ -16,7 +16,8 @@
 //! what go-to-definition and a diagnostic inside generated code need. The
 //! compiler then parses the text with its one ordinary parser.
 //!
-//! The answer is parsed once, by [`crate::json`], in [`tools::exchange`].
+//! The answer is read once, in [`tools::exchange`], by [`read_answer`]: its
+//! modules straight into [`GeneratedModule`]s, the rest by [`crate::json`].
 
 use crate::build::buildfile::{self, Generator, Output};
 use crate::build::cache::{Action, ActionKey, KeyBuilder};
@@ -207,42 +208,142 @@ pub fn diagnostics(value: &Value) -> Result<Vec<Diagnostic>, String> {
 impl Response {
     /// The line a generator writes to its standard output, parsed and read.
     pub fn decode(line: &str) -> Result<Response, String> {
-        Response::from_value(&crate::json::parse(line)?)
+        let (json, modules) = read_answer(line)?;
+        Response::from_value(&json, modules)
     }
 
-    /// An answer [`tools::exchange`] has already parsed.
-    pub fn from_value(json: &Value) -> Result<Response, String> {
-        let mut modules = Vec::new();
-        for item in items(json, "modules")? {
-            let name = text(item, "name").ok_or("a module has no `name`")?;
-            let module_text = text(item, "text").ok_or("a module has no `text`")?;
-            let mut anchors = Vec::new();
-            for a in items(item, "anchors")? {
-                let start = offset(a, "start").ok_or("an anchor has no `start`")?;
-                let end = offset(a, "end").ok_or("an anchor has no `end`")?;
-                let file = text(a, "file").ok_or("an anchor has no `file`")?;
-                let span = a
-                    .get("span")
-                    .and_then(read_span)
-                    .ok_or("an anchor has no `span`")?;
-                anchors.push(Anchor {
-                    start,
-                    end,
-                    file: file.to_string(),
-                    span,
-                });
-            }
-            modules.push(GeneratedModule::new(
-                name.to_string(),
-                module_text.to_string(),
-                anchors,
-            ));
-        }
+    /// An answer [`tools::exchange`] has already parsed: its value, and its
+    /// modules where [`read_answer`] read them.
+    pub fn from_value(
+        json: &Value,
+        modules: Option<Vec<GeneratedModule>>,
+    ) -> Result<Response, String> {
+        let modules = match modules {
+            Some(modules) => modules,
+            None => modules_of_value(json)?,
+        };
         Ok(Response {
             modules,
             diagnostics: diagnostics(json)?,
         })
     }
+}
+
+/// A tool's answer line: the value of every field but `modules`, and the
+/// modules, read straight into [`GeneratedModule`]s.
+///
+/// **A large answer is mostly anchors.** A schema of a few hundred fields
+/// generates tens of thousands of them, and reading each into a [`Value`]
+/// first, two maps and six keys apiece, cost more than everything else a
+/// build does with a generator. Where the modules are not the shape a module
+/// list has, they come back `None` with the whole line as the value, and
+/// [`Response::from_value`] reads them from it and says what is wrong.
+pub fn read_answer(line: &str) -> Result<(Value, Option<Vec<GeneratedModule>>), String> {
+    match read_fields(line) {
+        Some((json, modules)) => Ok((json, modules)),
+        None => crate::json::parse(line).map(|json| (json, None)),
+    }
+}
+
+/// [`read_answer`]'s reading, or `None` where it stands aside.
+fn read_fields(line: &str) -> Option<(Value, Option<Vec<GeneratedModule>>)> {
+    let mut reader = crate::json::Reader::new(line);
+    let mut fields = BTreeMap::new();
+    let mut modules = None;
+    reader.object(|key, r| match key {
+        "modules" => {
+            let mut all = Vec::new();
+            r.array(|r| read_module(r).map(|m| all.push(m)))?;
+            once(&mut modules, all)
+        }
+        _ => r.value().map(|v| drop(fields.insert(key.to_string(), v))),
+    })?;
+    reader.end().then_some((Value::Object(fields), modules))
+}
+
+/// One module of a module list.
+fn read_module(r: &mut crate::json::Reader<'_>) -> Option<GeneratedModule> {
+    let (mut name, mut text, mut anchors) = (None, None, None);
+    r.object(|key, r| match key {
+        "name" => once(&mut name, r.string()?),
+        "text" => once(&mut text, r.string()?),
+        "anchors" => {
+            let mut all = Vec::new();
+            r.array(|r| read_anchor(r).map(|a| all.push(a)))?;
+            once(&mut anchors, all)
+        }
+        _ => r.value().map(drop),
+    })?;
+    Some(GeneratedModule::new(
+        name?,
+        text?,
+        anchors.unwrap_or_default(),
+    ))
+}
+
+fn read_anchor(r: &mut crate::json::Reader<'_>) -> Option<Anchor> {
+    let (mut start, mut end, mut file, mut span) = (None, None, None, None);
+    r.object(|key, r| match key {
+        "start" => once(&mut start, r.offset()?),
+        "end" => once(&mut end, r.offset()?),
+        "file" => once(&mut file, r.string()?),
+        "span" => once(&mut span, read_span_of(r)?),
+        _ => r.value().map(drop),
+    })?;
+    Some(Anchor {
+        start: start?,
+        end: end?,
+        file: file?,
+        span: span?,
+    })
+}
+
+fn read_span_of(r: &mut crate::json::Reader<'_>) -> Option<(usize, usize)> {
+    let (mut start, mut end) = (None, None);
+    r.object(|key, r| match key {
+        "start" => once(&mut start, r.offset()?),
+        "end" => once(&mut end, r.offset()?),
+        _ => r.value().map(drop),
+    })?;
+    Some((start?, end?))
+}
+
+/// Fills `slot`, or `None` for a field named twice: [`crate::json::parse`]
+/// keeps the last of two, which this reading leaves to it.
+fn once<T>(slot: &mut Option<T>, value: T) -> Option<()> {
+    slot.replace(value).is_none().then_some(())
+}
+
+/// The modules of an answer read as a [`Value`].
+fn modules_of_value(json: &Value) -> Result<Vec<GeneratedModule>, String> {
+    let mut modules = Vec::new();
+    for item in items(json, "modules")? {
+        let name = text(item, "name").ok_or("a module has no `name`")?;
+        let module_text = text(item, "text").ok_or("a module has no `text`")?;
+        let mut anchors = Vec::new();
+        for a in items(item, "anchors")? {
+            crate::build::counted::add(crate::build::counted::Count::AnchorsAsValues);
+            let start = offset(a, "start").ok_or("an anchor has no `start`")?;
+            let end = offset(a, "end").ok_or("an anchor has no `end`")?;
+            let file = text(a, "file").ok_or("an anchor has no `file`")?;
+            let span = a
+                .get("span")
+                .and_then(read_span)
+                .ok_or("an anchor has no `span`")?;
+            anchors.push(Anchor {
+                start,
+                end,
+                file: file.to_string(),
+                span,
+            });
+        }
+        modules.push(GeneratedModule::new(
+            name.to_string(),
+            module_text.to_string(),
+            anchors,
+        ));
+    }
+    Ok(modules)
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,7 +1442,9 @@ fn run_contracts(session: &Session, target: TargetId, flags: &Flags, overlay: &O
                     origin: None,
                 };
                 let answer = tools::exchange(session, &ask, &read, flags);
-                match answer.and_then(|x| Ok((Response::from_value(&x.value)?, x))) {
+                match answer
+                    .and_then(|mut x| Ok((Response::from_value(&x.value, x.modules.take())?, x)))
+                {
                     Ok((response, x)) => {
                         fingerprint.push_str(x.key.as_str());
                         fingerprint.push('\n');
@@ -1824,8 +1927,8 @@ fn answer(
         fields: vec![("inputs", crate::json::Value::Array(inputs))],
         label: &label,
     };
-    let answer = tools::exchange(session, &ask, read, flags)?;
-    let mut response = Response::from_value(&answer.value)
+    let mut answer = tools::exchange(session, &ask, read, flags)?;
+    let mut response = Response::from_value(&answer.value, answer.modules.take())
         .map_err(|e| format!("the tool's answer is not one `generate` gives: {e}"))?;
     response
         .diagnostics
