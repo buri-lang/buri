@@ -129,6 +129,16 @@ struct Part {
     ty: Ty,
 }
 
+/// One piece of a `Show`'s rendering ([`Monomorphizer::rendered`]).
+enum Piece {
+    Text(String),
+    /// A component's rendering, already a string.
+    Shown(Expr),
+    /// A component that can hold itself, which its own worker appends
+    /// (`Key::DerivedInto`).
+    Into(Ty, Expr),
+}
+
 fn local(id: LocalId, ty: Ty) -> Expr {
     Expr::new(ExprKind::Local(id), ty, Span::NONE)
 }
@@ -598,9 +608,55 @@ impl Monomorphizer<'_> {
         params.extend(y);
         params.extend(d.ctx.map(|(c, _)| c));
         let (a, b) = (local(x, ty), y.map(|y| local(y, ty)));
-        let body = match ty.kind() {
+        // A type that can hold itself is as deep as its data, so its `show`
+        // appends to one string rather than copying each level's into the
+        // level above's.
+        let body = if self.shown_by_appending(&d, &ty) {
+            let empty = self.str_lit("");
+            self.appending_call(&d, ty, empty, a)
+        } else {
+            self.derived_body(&d, ty, a, b, None, slot)
+        };
+        let ret = d.ret;
+        self.finish(f, params, ret, body);
+    }
+
+    /// `Key::DerivedInto`: `Show` at `ty`, one level deep, appended to `acc`.
+    pub(super) fn build_derived_into(
+        &mut self,
+        derive: Derivable,
+        ty: Ty,
+        ctx: Option<Ty>,
+        unbounded: bool,
+        slot: FuncIdx,
+        f: &mut Func,
+    ) {
+        self.locals = typed::Locals::new();
+        let d = self.deriving(derive, ctx, unbounded);
+        let acc = self.new_local("acc", d.ret, Span::NONE);
+        let x = self.new_local("x", ty, Span::NONE);
+        let mut params = vec![acc, x];
+        params.extend(d.ctx.map(|(c, _)| c));
+        let acc = Some(local(acc, d.ret));
+        let body = self.derived_body(&d, ty, local(x, ty), None, acc, slot);
+        let ret = d.ret;
+        self.finish(f, params, ret, body);
+    }
+
+    /// The derive at `ty`, one level deep, over `a` and `b`; under `acc`, the
+    /// `Show` appended to it.
+    fn derived_body(
+        &mut self,
+        d: &Deriving,
+        ty: Ty,
+        a: Expr,
+        b: Option<Expr>,
+        acc: Option<Expr>,
+        slot: FuncIdx,
+    ) -> Expr {
+        match ty.kind() {
             // A cell's type with no `Equal`: no write is the value already there.
-            _ if unbounded
+            _ if d.unbounded
                 && d.op == Op::Equal
                 && !self.satisfies(d.trait_id, &ty, &mut Vec::new()) =>
             {
@@ -611,12 +667,13 @@ impl Monomorphizer<'_> {
             _ if self.hand_written(d.trait_id, &ty) => {
                 let mut args = vec![a];
                 args.extend(b);
-                self.component(&d, ty, args)
+                let answer = self.component(d, ty, args);
+                self.rendered(d, acc, vec![Piece::Shown(answer)])
             }
             _ if let Some(shown) = shapeless_shown(&ty).filter(|_| d.op == Op::Show) => {
-                self.str_lit(shown)
+                self.rendered(d, acc, vec![Piece::Text(shown.into())])
             }
-            TyKind::Array(e) => self.list(&d, *e, a, b, slot),
+            TyKind::Array(e) => self.list(d, *e, a, b, acc, slot),
             TyKind::Tuple(es) => {
                 let parts: Vec<Part> = es
                     .iter()
@@ -625,12 +682,130 @@ impl Monomorphizer<'_> {
                         ty: *t,
                     })
                     .collect();
-                self.record(&d, "", false, true, &parts, a, b)
+                self.record(d, "", false, true, &parts, a, b, acc)
             }
-            _ => self.nominal(&d, ty, a, b),
+            _ => self.nominal(d, ty, a, b, acc),
+        }
+    }
+
+    /// Whether `Show` at `ty` is a function generated here whose value can
+    /// hold another of its own type, so a worker appends it
+    /// (`Key::DerivedInto`) rather than answering a string of its own.
+    fn shown_by_appending(&mut self, d: &Deriving, ty: &Ty) -> bool {
+        d.op == Op::Show
+            && shapeless_shown(ty).is_none()
+            && !self.hand_written(d.trait_id, ty)
+            && (self.reaches_hand_written(d.trait_id, ty, d.unbounded)
+                || (d.unbounded && self.meets_opaque(d.trait_id, ty, &mut Vec::new())))
+            && self.holds_itself(ty)
+    }
+
+    /// Whether a value of `ty` can hold another of `ty`, or of its type
+    /// constructor at other arguments. Each constructor is walked once, so a
+    /// type whose arguments grow as it nests still has an answer.
+    fn holds_itself(&self, ty: &Ty) -> bool {
+        let mut walked: Vec<TyConId> = Vec::new();
+        let mut todo = vec![*ty];
+        while let Some(t) = todo.pop() {
+            match t.kind() {
+                TyKind::Array(e) => todo.push(*e),
+                TyKind::Tuple(es) => todo.extend(es.iter().copied()),
+                TyKind::Con(con, _)
+                    if self.tables().as_prim(&t).is_none() && !walked.contains(con) =>
+                {
+                    walked.push(*con);
+                    todo.extend(self.parts_of(&t).into_iter().flatten().map(|p| p.ty));
+                }
+                _ => {}
+            }
+            if todo
+                .iter()
+                .any(|t| t == ty || (t.head().is_some() && t.head() == ty.head()))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The worker for `Show` at `ty` appending `x` to `acc`.
+    fn appending_call(&mut self, d: &Deriving, ty: Ty, acc: Expr, x: Expr) -> Expr {
+        let (c, ct) = d.ctx.or_ice("`Show` is handed a context");
+        let slot = self.request(Key::DerivedInto {
+            derive: d.derivable(),
+            ty,
+            ctx: Some(ct),
+            unbounded: d.unbounded,
+        });
+        call(slot, vec![acc, x, local(c, ct)], d.ret)
+    }
+
+    /// The piece rendering the component `x` of type `ty`: under a worker, one
+    /// that can hold itself is appended by its own worker, and anything else
+    /// is a string its derive renders.
+    fn piece(&mut self, d: &Deriving, ty: Ty, x: Expr, into: bool) -> Piece {
+        if into && self.shown_by_appending(d, &ty) {
+            return Piece::Into(ty, x);
+        }
+        Piece::Shown(self.component(d, ty, vec![x]))
+    }
+
+    /// `pieces` as a string of their own, or, under `acc`, appended to it in
+    /// order: each run between two workers is joined first, so it is one
+    /// append.
+    fn rendered(&mut self, d: &Deriving, acc: Option<Expr>, pieces: Vec<Piece>) -> Expr {
+        let Some(mut acc) = acc else {
+            return self.one_string(pieces);
         };
-        let ret = d.ret;
-        self.finish(f, params, ret, body);
+        let mut run = Vec::new();
+        for p in pieces {
+            match p {
+                Piece::Into(ty, x) => {
+                    acc = self.flush(d, acc, std::mem::take(&mut run));
+                    acc = self.appending_call(d, ty, acc, x);
+                }
+                p => run.push(p),
+            }
+        }
+        self.flush(d, acc, run)
+    }
+
+    /// `acc` with a run of pieces appended, as one string.
+    fn flush(&mut self, d: &Deriving, acc: Expr, run: Vec<Piece>) -> Expr {
+        if run.is_empty() {
+            return acc;
+        }
+        let s = self.one_string(run);
+        self.append(d, acc, s)
+    }
+
+    /// Pieces as one string: a literal or a component where there is one, and
+    /// their template otherwise. A worker's piece is never in one.
+    fn one_string(&self, pieces: Vec<Piece>) -> Expr {
+        let pieces = match <[Piece; 1]>::try_from(pieces) {
+            Ok([Piece::Text(t)]) => return self.str_lit(&t),
+            Ok([Piece::Shown(e) | Piece::Into(_, e)]) => return e,
+            Err(pieces) => pieces,
+        };
+        let parts = pieces
+            .into_iter()
+            .map(|p| match p {
+                Piece::Text(t) => TemplatePart::Text(t.as_str().into()),
+                Piece::Shown(e) | Piece::Into(_, e) => TemplatePart::Hole(e),
+            })
+            .collect();
+        self.joined(parts)
+    }
+
+    /// `acc.concat(ctx, s)`, which grows a unique `acc` in place.
+    fn append(&mut self, d: &Deriving, acc: Expr, s: Expr) -> Expr {
+        let (c, ct) = d.ctx.or_ice("`Show` is handed a context");
+        let concat = self
+            .tables()
+            .method(Prim::Str.con(), "concat")
+            .or_ice("`Str` has `concat`");
+        let slot = self.request(Key::Fn(concat, vec![ct]));
+        call(slot, vec![acc, local(c, ct), s], d.ret)
     }
 
     /// `Key::DerivedItems`: the rest of a list, after its first element, with
@@ -654,13 +829,12 @@ impl Monomorphizer<'_> {
         let h = self.new_local("h", elem, Span::NONE);
         let t = self.new_local("t", list, Span::NONE);
         let next = match d.op {
+            // Appended, so a long list is written once rather than copied
+            // at each element.
             Op::Show => {
-                let shown = self.component(&d, elem, vec![local(h, elem)]);
-                self.joined(vec![
-                    TemplatePart::Hole(local(acc, d.ret)),
-                    TemplatePart::Text(", ".into()),
-                    TemplatePart::Hole(shown),
-                ])
+                let shown = self.piece(&d, elem, local(h, elem), true);
+                let pieces = vec![Piece::Text(", ".into()), shown];
+                self.rendered(&d, Some(local(acc, d.ret)), pieces)
             }
             _ => {
                 let proxy = self.hash_proxy(&d, elem, local(h, elem));
@@ -767,7 +941,15 @@ impl Monomorphizer<'_> {
 
     /// `[]` and `[h, ..t]`: `Equal` and `Ordered` recurse on the tails here,
     /// and `Show` and `Hash` hand the tail to `DerivedItems`.
-    fn list(&mut self, d: &Deriving, elem: Ty, a: Expr, b: Option<Expr>, slot: FuncIdx) -> Expr {
+    fn list(
+        &mut self,
+        d: &Deriving,
+        elem: Ty,
+        a: Expr,
+        b: Option<Expr>,
+        acc: Option<Expr>,
+        slot: FuncIdx,
+    ) -> Expr {
         let list = Ty::array(elem);
         let empty = || array_pattern(elem, Vec::new(), ArrayRest::None);
         let ret = d.ret;
@@ -822,25 +1004,39 @@ impl Monomorphizer<'_> {
                 )
             }
             (Op::Show, _) => {
-                let first = self.component(d, elem, vec![local(h, elem)]);
                 let items = self.request(Key::DerivedItems {
                     derive: d.derivable(),
                     elem,
                     ctx: d.ctx.map(|(_, ct)| ct),
                     unbounded: d.unbounded,
                 });
-                let mut args = vec![local(t, list), first];
-                args.extend(d.ctx.map(|(c, ct)| local(c, ct)));
-                let body = self.joined(vec![
-                    TemplatePart::Text("[".into()),
-                    TemplatePart::Hole(call(items, args, ret)),
-                    TemplatePart::Text("]".into()),
-                ]);
-                match_(
-                    a,
-                    vec![arm(empty(), self.str_lit("[]")), arm(cons(h, t), body)],
-                    ret,
-                )
+                let ctx = d.ctx.map(|(c, ct)| local(c, ct));
+                let rest = |started: Expr| {
+                    let mut args = vec![local(t, list), started];
+                    args.extend(ctx.clone());
+                    call(items, args, ret)
+                };
+                // Under a worker, `[` and the first element are appended, then
+                // the rest; otherwise the rest are appended to the first's
+                // rendering, and `[` and `]` go around them.
+                let body = match acc.clone() {
+                    Some(acc) => {
+                        let first = self.piece(d, elem, local(h, elem), true);
+                        let open = vec![Piece::Text("[".into()), first];
+                        let started = self.rendered(d, Some(acc), open);
+                        self.rendered(d, Some(rest(started)), vec![Piece::Text("]".into())])
+                    }
+                    None => {
+                        let first = self.component(d, elem, vec![local(h, elem)]);
+                        self.joined(vec![
+                            TemplatePart::Text("[".into()),
+                            TemplatePart::Hole(rest(first)),
+                            TemplatePart::Text("]".into()),
+                        ])
+                    }
+                };
+                let none = self.rendered(d, acc, vec![Piece::Text("[]".into())]);
+                match_(a, vec![arm(empty(), none), arm(cons(h, t), body)], ret)
             }
             _ => {
                 let items = self.request(Key::DerivedItems {
@@ -890,6 +1086,7 @@ impl Monomorphizer<'_> {
         parts: &[Part],
         a: Expr,
         b: Option<Expr>,
+        acc: Option<Expr>,
     ) -> Expr {
         // A struct's parts are its fields and a tuple's its elements, in
         // order, so they take the field ids in order.
@@ -903,7 +1100,7 @@ impl Monomorphizer<'_> {
                 .map(|(i, p)| project(b.clone(), i, tuple, p.ty))
                 .collect()
         });
-        self.combine(d, name, record, tuple, parts, a_parts, b_parts)
+        self.combine(d, name, record, tuple, parts, a_parts, b_parts, acc)
     }
 
     /// The derive over components already in hand.
@@ -920,6 +1117,7 @@ impl Monomorphizer<'_> {
         parts: &[Part],
         a: Vec<Expr>,
         b: Option<Vec<Expr>>,
+        acc: Option<Expr>,
     ) -> Expr {
         match d.op {
             Op::Show => {
@@ -930,19 +1128,20 @@ impl Monomorphizer<'_> {
                 } else {
                     (format!("{name}("), ")")
                 };
-                let mut out = vec![TemplatePart::Text(open.as_str().into())];
+                let into = acc.is_some();
+                let mut out = vec![Piece::Text(open)];
                 for (k, (p, x)) in parts.iter().zip(a).enumerate() {
                     if k > 0 {
-                        out.push(TemplatePart::Text(", ".into()));
+                        out.push(Piece::Text(", ".into()));
                     }
                     // A tuple is never a record.
                     if record {
-                        out.push(TemplatePart::Text(format!("{}: ", p.name).as_str().into()));
+                        out.push(Piece::Text(format!("{}: ", p.name)));
                     }
-                    out.push(TemplatePart::Hole(self.component(d, p.ty, vec![x])));
+                    out.push(self.piece(d, p.ty, x, into));
                 }
-                out.push(TemplatePart::Text(close.into()));
-                self.joined(out)
+                out.push(Piece::Text(close.into()));
+                self.rendered(d, acc, out)
             }
             Op::Equal => {
                 let b = b.unwrap_or_default();
@@ -1017,7 +1216,14 @@ impl Monomorphizer<'_> {
 
     /// A struct or an enum that reaches a hand-written impl, so a struct here
     /// has a field to reach it through.
-    fn nominal(&mut self, d: &Deriving, ty: Ty, a: Expr, b: Option<Expr>) -> Expr {
+    fn nominal(
+        &mut self,
+        d: &Deriving,
+        ty: Ty,
+        a: Expr,
+        b: Option<Expr>,
+        acc: Option<Expr>,
+    ) -> Expr {
         let con = ty
             .head()
             .or_ice("a type reaching a hand-written impl is a struct or an enum");
@@ -1026,7 +1232,7 @@ impl Monomorphizer<'_> {
         match &tycon.def {
             TyDef::Struct { form, .. } => {
                 let fields = parts.into_iter().next().unwrap_or_default();
-                self.record(d, &tycon.name, form.is_record(), false, &fields, a, b)
+                self.record(d, &tycon.name, form.is_record(), false, &fields, a, b, acc)
             }
             TyDef::Enum { variants } => {
                 let option = self.tables().is_option(con);
@@ -1072,10 +1278,15 @@ impl Monomorphizer<'_> {
                         .collect();
                     let body = match &b {
                         None => match d.op {
-                            Op::Show if payload.is_empty() => self.str_lit(&format!(".{vname}")),
+                            Op::Show if payload.is_empty() => self.rendered(
+                                d,
+                                acc.clone(),
+                                vec![Piece::Text(format!(".{vname}"))],
+                            ),
                             Op::Show => {
                                 let label = format!(".{vname}");
-                                self.combine(d, &label, *vrecord, false, payload, a_vals, None)
+                                let acc = acc.clone();
+                                self.combine(d, &label, *vrecord, false, payload, a_vals, None, acc)
                             }
                             _ => {
                                 let mut values = vec![self.int_lit(i)];
@@ -1107,6 +1318,7 @@ impl Monomorphizer<'_> {
                                 payload,
                                 a_vals,
                                 Some(b_vals),
+                                None,
                             );
                             let differ = match &rb {
                                 Some((rb, _)) => {
@@ -1213,13 +1425,12 @@ impl super::Namer<'_> {
         derive: Derivable,
         ty: Ty,
         ctx: Option<Ty>,
-        items: bool,
+        suffix: &str,
         unbounded: bool,
     ) -> (String, String) {
         let tag = derive.op.tag();
         let base = format!(
-            "$derived${tag}{}{}",
-            if items { "$items" } else { "" },
+            "$derived${tag}{suffix}{}",
             if unbounded { "$unbounded" } else { "" },
         );
         let mut targs = vec![ty];

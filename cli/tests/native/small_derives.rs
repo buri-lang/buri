@@ -200,7 +200,7 @@ fn a_small_struct_compares_at_its_fields_cost() {
 const BOUND: u64 = 32;
 
 /// A program whose `main` takes a depth `n`, builds the value `decls`'
-/// `build(n)` answers and prints the length of its derived `show`.
+/// `build(ctx, n)` answers and prints the length of its derived `show`.
 fn shown(decls: &str) -> String {
     format!(
         r#"
@@ -214,7 +214,7 @@ from "platform/effect" import {{ Allocator, Environment, Stdout }};
 export fn main(host: NativeHost): Result<(), Str> {{
   let ctx = context {{ Allocator: host.alloc, Environment: host.env, Stdout: host.stdout }};
   let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
-  io.println(ctx, "${{build(n).show(ctx).length()}}").mapErr(fn(_e) => "stdout")
+  io.println(ctx, "${{build(ctx, n).show(ctx).length()}}").mapErr(fn(_e) => "stdout")
 }}
 "#
     )
@@ -228,7 +228,7 @@ const SHOWN: &[(&str, &str, u64, u64)] = &[
         "cons",
         "enum ConsList { Nil, Cons(Int, ConsList) }
 derive Show for ConsList;
-fn build(n: Int): ConsList { more(n, .Nil) }
+fn build<C: Allocator>(ctx: C, n: Int): ConsList { more(n, .Nil) }
 fn more(n: Int, acc: ConsList): ConsList {
   if (n == 0) { acc } else { more(n - 1, .Cons(n, acc)) }
 }",
@@ -239,7 +239,7 @@ fn more(n: Int, acc: ConsList): ConsList {
         "rose",
         "enum Rose { Rose(Int, [Rose]) }
 derive Show for Rose;
-fn build(n: Int): Rose { more(n, .Rose(0, [])) }
+fn build<C: Allocator>(ctx: C, n: Int): Rose { more(n, .Rose(0, [])) }
 fn more(n: Int, acc: Rose): Rose {
   if (n == 0) { acc } else { more(n - 1, .Rose(n, [acc])) }
 }",
@@ -250,12 +250,66 @@ fn more(n: Int, acc: Rose): Rose {
         "chain",
         "struct Node { v: Int, next: Option<Node> }
 derive Show for Node;
-fn build(n: Int): Node { more(n, Node { v: 0, next: .None }) }
+fn build<C: Allocator>(ctx: C, n: Int): Node { more(n, Node { v: 0, next: .None }) }
 fn more(n: Int, acc: Node): Node {
   if (n == 0) { acc } else { more(n - 1, Node { v: n, next: .Some(acc) }) }
 }",
         27,
         26,
+    ),
+    // The same three, each reaching a `Show` written by hand, and a long
+    // list of it, which is as long as the depth.
+    (
+        "tagged-cons",
+        "struct Tag { n: Int }
+impl Show for Tag { fn show<C: Allocator>(self, ctx: C): Str { self.n.show(ctx) } }
+enum Tags { Nil, Cons(Tag, Tags) }
+derive Show for Tags;
+fn build<C: Allocator>(ctx: C, n: Int): Tags { more(n, .Nil) }
+fn more(n: Int, acc: Tags): Tags {
+  if (n == 0) { acc } else { more(n - 1, .Cons(Tag { n: n }, acc)) }
+}",
+        9,
+        4,
+    ),
+    (
+        "tagged-bush",
+        "struct Tag { n: Int }
+impl Show for Tag { fn show<C: Allocator>(self, ctx: C): Str { self.n.show(ctx) } }
+enum Bush { Bush(Tag, [Bush]) }
+derive Show for Bush;
+fn build<C: Allocator>(ctx: C, n: Int): Bush { more(n, .Bush(Tag { n: 0 }, [])) }
+fn more(n: Int, acc: Bush): Bush {
+  if (n == 0) { acc } else { more(n - 1, .Bush(Tag { n: n }, [acc])) }
+}",
+        11,
+        12,
+    ),
+    (
+        "tagged-chain",
+        "struct Tag { n: Int }
+impl Show for Tag { fn show<C: Allocator>(self, ctx: C): Str { self.n.show(ctx) } }
+struct Link { tag: Tag, next: Option<Link> }
+derive Show for Link;
+fn build<C: Allocator>(ctx: C, n: Int): Link { more(n, Link { tag: Tag { n: 0 }, next: .None }) }
+fn more(n: Int, acc: Link): Link {
+  if (n == 0) { acc } else { more(n - 1, Link { tag: Tag { n: n }, next: .Some(acc) }) }
+}",
+        29,
+        28,
+    ),
+    (
+        "tagged-list",
+        "struct Tag { n: Int }
+impl Show for Tag { fn show<C: Allocator>(self, ctx: C): Str { self.n.show(ctx) } }
+struct Bag { tags: [Tag] }
+derive Show for Bag;
+fn build<C: Allocator>(ctx: C, n: Int): Bag { Bag { tags: more(ctx, n, []) } }
+fn more<C: Allocator>(ctx: C, n: Int, acc: [Tag]): [Tag] {
+  if (n == 0) { acc } else { more(ctx, n - 1, acc.push(ctx, Tag { n: acc.length() + 1 })) }
+}",
+        2,
+        14,
     ),
 ];
 
@@ -268,8 +322,9 @@ const SHOWN_DEPTHS: (u64, u64) = (2_000, 22_000);
 /// 670,000 instructions a level between these two depths. Each level now
 /// appends to one string, and a level costs about 1,100 on macOS
 /// copy-and-patch at any depth, whether the value nests directly, through a
-/// list or through an `Option` field. The bound is many times that cost and
-/// far under the square's.
+/// list or through an `Option` field, and whether or not it reaches a
+/// hand-written `show`. The bound is many times that cost and far under the
+/// square's.
 #[test]
 fn a_deep_value_is_shown_at_a_constant_cost_a_level() {
     let (fewer, more) = SHOWN_DEPTHS;

@@ -294,3 +294,112 @@ fn a_long_cons_list_is_written_as_laid_out_json() {
         &format!("length {}", digits() + 18 * DEPTH + 5),
     );
 }
+
+/// A type whose `Show` is written by hand: its number, as a derive writes it.
+const TAG: &str = "struct Tag {\n    n: Int,\n}\n\n\
+                   impl Show for Tag {\n    fn show<C: Allocator>(self, ctx: C): Str {\n        \
+                   self.n.show(ctx)\n    }\n}\n\n";
+
+/// Recursive types whose derived `Show` reaches [`TAG`]'s: directly, through
+/// a list, and through an `Option` field, each with its `build(n)`.
+const TAGGED: &str = "enum Tags {\n    Nil,\n    Cons(Tag, Tags),\n}\n\n\
+                      derive Show for Tags;\n\n\
+                      fn tags(n: Int, acc: Tags): Tags {\n    \
+                      if (n == 0) { acc } else { tags(n - 1, .Cons(Tag { n: n }, acc)) }\n}\n\n\
+                      enum Bush {\n    Bush(Tag, [Bush]),\n}\n\n\
+                      derive Show for Bush;\n\n\
+                      fn bush(n: Int, acc: Bush): Bush {\n    \
+                      if (n == 0) { acc } else { bush(n - 1, .Bush(Tag { n: n }, [acc])) }\n}\n\n\
+                      struct Link {\n    tag: Tag,\n    next: Option<Link>,\n}\n\n\
+                      derive Show for Link;\n\n\
+                      fn links(n: Int, acc: Option<Link>): Option<Link> {\n    \
+                      if (n == 0) { acc } else { links(n - 1, .Some(Link { tag: Tag { n: n }, next: acc })) }\n}\n\n\
+                      struct Bag {\n    tags: [Tag],\n    pairs: [(Tag, Int)],\n}\n\n\
+                      derive Show for Bag;\n";
+
+/// How deep the values reaching a hand-written `Show` go. Each level is a
+/// call on JavaScript, so this is deep rather than [`DEPTH`] deep;
+/// `small_derives` counts what a level costs natively.
+const TAGGED_DEPTH: usize = 5_000;
+
+/// **Values reaching a hand-written `Show` are shown through it**, at every
+/// level: two levels of each, written out.
+#[test]
+fn values_reaching_a_hand_written_show_are_shown_through_it() {
+    unless_ready!();
+    deep(
+        "tagged",
+        &format!("{TAG}{TAGGED}"),
+        "    let a = tags(2, .Nil);\n    let b = bush(2, .Bush(Tag { n: 0 }, []));\n    \
+         let c = links(2, .None);\n    \
+         let d = Bag { tags: [Tag { n: 1 }, Tag { n: 2 }], pairs: [(Tag { n: 3 }, 4)] };\n    \
+         let e = Bag { tags: [], pairs: [] };\n",
+        "${a.show(ctx)} ${b.show(ctx)} ${c.show(ctx)} ${d.show(ctx)} ${e.show(ctx)}",
+        ".Cons(1, .Cons(2, .Nil)) .Bush(1, [.Bush(2, [.Bush(0, [])])]) \
+         .Some(Link { tag: 1, next: .Some(Link { tag: 2, next: .None }) }) \
+         Bag { tags: [1, 2], pairs: [(3, 4)] } Bag { tags: [], pairs: [] }",
+    );
+}
+
+/// **A long cons list reaching a hand-written `Show` is shown.**
+#[test]
+fn a_long_cons_list_reaching_a_hand_written_show_is_shown() {
+    unless_ready!();
+    deep(
+        "tagged-cons",
+        &format!("{TAG}{TAGGED}"),
+        &format!("    let n = tags({TAGGED_DEPTH}, .Nil).show(ctx).length();\n"),
+        "length ${n}",
+        &format!("length {}", tagged_digits() + 9 * TAGGED_DEPTH + 4),
+    );
+}
+
+/// **A tree nested through lists reaching a hand-written `Show` is shown.**
+/// `.Bush(1, [… .Bush(0, [])])…`.
+#[test]
+fn a_deep_tree_through_lists_reaching_a_hand_written_show_is_shown() {
+    unless_ready!();
+    deep(
+        "tagged-bush",
+        &format!("{TAG}{TAGGED}"),
+        &format!(
+            "    let n = bush({TAGGED_DEPTH}, .Bush(Tag {{ n: 0 }}, [])).show(ctx).length();\n"
+        ),
+        "length ${n}",
+        &format!("length {}", tagged_digits() + 11 * TAGGED_DEPTH + 12),
+    );
+}
+
+/// **A long chain through `Option` fields reaching a hand-written `Show` is
+/// shown.** `.Some(Link { tag: 1, next: … .None })…`.
+#[test]
+fn a_long_chain_reaching_a_hand_written_show_is_shown() {
+    unless_ready!();
+    deep(
+        "tagged-links",
+        &format!("{TAG}{TAGGED}"),
+        &format!("    let n = links({TAGGED_DEPTH}, .None).show(ctx).length();\n"),
+        "length ${n}",
+        &format!("length {}", tagged_digits() + 29 * TAGGED_DEPTH + 5),
+    );
+}
+
+/// **A long list of a type with a hand-written `Show` is shown.**
+/// `Bag { tags: [1, …], pairs: [] }`.
+#[test]
+fn a_long_list_of_a_hand_written_show_is_shown() {
+    unless_ready!();
+    deep(
+        "tagged-list",
+        &format!("from \"core/list\" import * as list;\n{TAG}{TAGGED}"),
+        "    let xs = list.range(ctx, 1, DEPTH + 1).map(ctx, fn(i) => Tag { n: i });\n    \
+         let n = Bag { tags: xs, pairs: [] }.show(ctx).length();\n",
+        "length ${n}",
+        &format!("length {}", digits() + 2 * (DEPTH - 1) + 27),
+    );
+}
+
+/// The digits of every number from 1 to [`TAGGED_DEPTH`].
+fn tagged_digits() -> usize {
+    (1..=TAGGED_DEPTH).map(|n| n.to_string().len()).sum()
+}

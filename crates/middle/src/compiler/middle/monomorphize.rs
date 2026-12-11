@@ -736,6 +736,14 @@ enum Key {
         ctx: Option<Ty>,
         unbounded: bool,
     },
+    /// `Derived`'s `Show` at a type that can hold itself, appending to the
+    /// string it is handed (`hand_written::Monomorphizer::rendered`).
+    DerivedInto {
+        derive: hand_written::Derivable,
+        ty: Ty,
+        ctx: Option<Ty>,
+        unbounded: bool,
+    },
 }
 
 pub struct Monomorphizer<'a> {
@@ -1503,7 +1511,7 @@ impl<'a> Monomorphizer<'a> {
             Key::Fn(f, _) | Key::Sited(f, _) => self.tables().fn_info(*f).span,
             Key::CtxCtor(c, _) => self.tables().ctx_decl(*c).span,
             Key::Test(_, case) => case.span,
-            Key::Derived { .. } | Key::DerivedItems { .. } => Span::NONE,
+            Key::Derived { .. } | Key::DerivedItems { .. } | Key::DerivedInto { .. } => Span::NONE,
         }
     }
 }
@@ -1605,13 +1613,19 @@ impl Namer<'_> {
                 ty,
                 ctx,
                 unbounded,
-            } => self.derived_name(*derive, *ty, *ctx, false, *unbounded),
+            } => self.derived_name(*derive, *ty, *ctx, "", *unbounded),
             Key::DerivedItems {
                 derive,
                 elem,
                 ctx,
                 unbounded,
-            } => self.derived_name(*derive, *elem, *ctx, true, *unbounded),
+            } => self.derived_name(*derive, *elem, *ctx, "$items", *unbounded),
+            Key::DerivedInto {
+                derive,
+                ty,
+                ctx,
+                unbounded,
+            } => self.derived_name(*derive, *ty, *ctx, "$into", *unbounded),
         }
     }
 
@@ -1838,6 +1852,12 @@ impl Monomorphizer<'_> {
                 ctx,
                 unbounded,
             } => self.build_derived_items(derive, elem, ctx, unbounded, slot, f),
+            Key::DerivedInto {
+                derive,
+                ty,
+                ctx,
+                unbounded,
+            } => self.build_derived_into(derive, ty, ctx, unbounded, slot, f),
         }
     }
 
