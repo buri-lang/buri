@@ -47,6 +47,8 @@ pub type Overlay = BTreeMap<PathBuf, String>;
 pub struct Listing {
     pub files: Vec<PathBuf>,
     pub names: u64,
+    /// Each `target` and `node_modules` the walk passed over.
+    pub skipped: Vec<PathBuf>,
 }
 
 /// What one question has already read off the disk.
@@ -135,7 +137,8 @@ impl Sources {
             return Rc::clone(known);
         }
         let mut files = Vec::new();
-        crate::commands::format::collect_with_schemas(&self.root, &mut files);
+        let mut skipped = Vec::new();
+        crate::commands::format::collect_skipping(&self.root, &mut files, &mut skipped);
         files.sort();
         let mut hasher = crate::hash::FxHasher::default();
         hasher.write(self.root.as_os_str().as_encoded_bytes());
@@ -145,6 +148,7 @@ impl Sources {
         let listing = Rc::new(Listing {
             files,
             names: hasher.finish(),
+            skipped,
         });
         self.round.listing = Some(Rc::clone(&listing));
         listing

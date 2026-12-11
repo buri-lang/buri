@@ -143,7 +143,13 @@ fn select(
     let mut documents = Vec::new();
     let referenced = referenced(session);
     if arguments.is_empty() {
-        walk(&session.root, &mut files, false, unreadable);
+        walk(
+            &session.root,
+            &mut files,
+            false,
+            unreadable,
+            &mut Vec::new(),
+        );
         files.extend(referenced);
         crate::documentation::layout::documents_under(&session.root, &mut documents, unreadable);
         return Ok((files, documents));
@@ -184,7 +190,7 @@ fn select(
                 session.workspace.rel_of(&nested)
             ));
         }
-        walk(&path, &mut files, false, unreadable);
+        walk(&path, &mut files, false, unreadable, &mut Vec::new());
         files.extend(referenced.iter().filter(|f| f.starts_with(&path)).cloned());
         crate::documentation::layout::documents_under(&path, &mut documents, unreadable);
     }
@@ -581,16 +587,23 @@ fn report(unread: &[String], refused: &[String], unreadable: &[String]) {
 /// list rather than two that can drift apart. Only a schema a rule's `inputs`
 /// lists is formatted, so `buri format` walks without them.
 pub fn collect_with_schemas(dir: &Path, out: &mut Vec<PathBuf>) {
-    walk(dir, out, true, &mut Vec::new());
+    collect_skipping(dir, out, &mut Vec::new());
+}
+
+/// [`collect_with_schemas`], putting each `target` and `node_modules` it
+/// skipped in `skipped`.
+pub fn collect_skipping(dir: &Path, out: &mut Vec<PathBuf>, skipped: &mut Vec<PathBuf>) {
+    walk(dir, out, true, &mut Vec::new(), skipped);
 }
 
 /// The same walk, with or without schemas, putting each directory that can't
-/// be read in `unreadable`.
+/// be read in `unreadable`, and each `target` and `node_modules` in `skipped`.
 fn walk(
     dir: &Path,
     out: &mut Vec<PathBuf>,
     schemas: bool,
     unreadable: &mut Vec<(PathBuf, std::io::Error)>,
+    skipped: &mut Vec<PathBuf>,
 ) {
     // A file named on the command line is laid out as what it is, whatever
     // its extension, except a page: that is a document, laid out fence by
@@ -614,12 +627,16 @@ fn walk(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if name.starts_with('.') || name == "target" || name == "node_modules" {
+        if name.starts_with('.') {
+            continue;
+        }
+        if name == "target" || name == "node_modules" {
+            skipped.push(p);
             continue;
         }
         if p.is_dir() {
             if !crate::build::workspace::is_root(&p) {
-                walk(&p, out, schemas, unreadable);
+                walk(&p, out, schemas, unreadable, skipped);
             }
         } else if p
             .extension()

@@ -658,6 +658,39 @@ fn lint_writes_its_records_once_a_run() {
     assert_eq!(lint(), 1.0, "a lint after an edit");
 }
 
+/// **Lint reads a package's files off the repository's listing** rather than
+/// listing the package's directories again, unless the package holds a
+/// directory that listing skips, such as `node_modules`.
+#[test]
+fn lint_lists_no_package_directory_the_repository_listing_holds() {
+    let scratch = Scratch::repo("profile-lint-listing");
+    for package in ["money", "kit"] {
+        scratch.write(
+            &format!("lib/{package}/BUILD.buri"),
+            "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+        );
+        scratch.write(
+            &format!("lib/{package}/lib.buri"),
+            "export fn one(): I64 { 1 }\n",
+        );
+        scratch.write(
+            &format!("lib/{package}/parts/two.buri"),
+            "export fn two(): I64 { 2 }\n",
+        );
+    }
+    let lint = || {
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        work_count(&run.all(), "package directories listed").unwrap()
+    };
+    assert_eq!(lint(), 0.0, "a cold lint");
+    assert_eq!(lint(), 0.0, "a warm lint");
+    scratch.write(
+        "lib/kit/node_modules/x/three.buri",
+        "export fn three(): I64 { 3 }\n",
+    );
+    assert_eq!(lint(), 4.0, "a lint with lib/kit/node_modules on disk");
+}
+
 /// Asserts that `work(2n)` is at most 2.3 times `work(n)`. Where the platform
 /// has no counter, there is nothing to compare and this asserts nothing.
 ///
