@@ -3004,7 +3004,9 @@ fn thread_stack() -> Option<(usize, usize)> {
 
 /// Move this thread's walks onto the task stack mapped at `base`, which it is
 /// about to switch to, and answer what to give [`walks_leave`] once it is
-/// back.
+/// back. Never inlined: a thread-local read inlined into `turn` could be
+/// reused after its switch, on another thread.
+#[inline(never)]
 pub(crate) fn walks_enter_task_stack(base: *mut u8) -> usize {
     walks_enter(
         base.wrapping_add(BURI_RT_STACK_GUARD),
@@ -3027,7 +3029,8 @@ fn walks_enter(low: *mut u8, top: *mut u8) -> usize {
 }
 
 /// Put back what [`walks_enter`] answered, once this thread is back on the
-/// stack it left.
+/// stack it left. Never inlined, as [`walks_enter_task_stack`].
+#[inline(never)]
 pub(crate) fn walks_leave(was: usize) {
     CACHE.with(|t| {
         // SAFETY: as in `walks_enter`.
