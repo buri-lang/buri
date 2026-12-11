@@ -1411,3 +1411,53 @@ shared build  <time>
         indent(&run.all())
     );
 }
+
+unsafe extern "C" {
+    fn dup2(from: i32, to: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn poll(fds: *mut [i32; 2], count: u32, timeout: i32) -> i32;
+}
+
+/// **No process `buri test` starts outlives it.** Each one inherits a pipe's
+/// write end, so once `buri` has exited the read end has ended too: the look
+/// at it doesn't wait.
+#[test]
+fn no_process_outlives_a_test_run() {
+    use std::os::unix::process::CommandExt as _;
+    if let Some(gap) = ci::native_host_gap() {
+        ci::missing("build::scheduling", &gap);
+        return;
+    }
+    const KEPT: i32 = 100;
+    const F_SETFD: i32 = 2;
+    let scratch = six_tests("no-process-outlives", false);
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut command = buri_command();
+    command
+        .args(["test", "//..."])
+        .current_dir(&scratch.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&writer);
+    // SAFETY: `dup2` and `fcntl` are on POSIX's async-signal-safe list; the
+    // pipe is kept across `exec`.
+    unsafe {
+        command.pre_exec(move || {
+            if dup2(fd, KEPT) < 0 || fcntl(KEPT, F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    };
+    let mut buri = command.spawn().expect("`buri` starts");
+    drop(writer);
+    let status = buri.capped_wait().unwrap();
+    assert!(status.success(), "`buri test` failed: {status}");
+    // A `pollfd`: the descriptor, then the events asked for (`POLLIN`) and
+    // those seen, each a 16-bit half of the second word.
+    let mut asked = [std::os::fd::AsRawFd::as_raw_fd(&reader), 1];
+    // SAFETY: `asked` is one `pollfd`, and a timeout of 0 never blocks.
+    let ready = unsafe { poll(&raw mut asked, 1, 0) };
+    assert_eq!(ready, 1, "a process `buri test` started is still running");
+}
