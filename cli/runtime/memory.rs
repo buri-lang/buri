@@ -2993,7 +2993,43 @@ fn thread_stack() -> Option<(usize, usize)> {
             return None;
         }
     }
-    Some((low.addr(), low.addr().checked_add(size)?))
+    let top = low.addr().checked_add(size)?;
+    // musl answers the main thread's stack as far as it has grown so far, so
+    // the floor would sit near where the program started and put off nearly
+    // every walk. The kernel lets that stack grow to its limit and keeps
+    // other mappings out of the way, so the limit is its size.
+    if main_thread() {
+        if let Some(limit) = stack_limit() {
+            return Some((top.checked_sub(limit.max(size))?, top));
+        }
+    }
+    Some((low.addr(), top))
+}
+
+/// Whether this is the process's first thread.
+#[cfg(target_os = "linux")]
+fn main_thread() -> bool {
+    unsafe extern "C" {
+        fn getpid() -> i32;
+        fn gettid() -> i32;
+    }
+    // SAFETY: neither reads or writes memory.
+    unsafe { getpid() == gettid() }
+}
+
+/// The soft limit on the main thread's stack, if it has one.
+#[cfg(target_os = "linux")]
+fn stack_limit() -> Option<usize> {
+    unsafe extern "C" {
+        fn getrlimit(resource: i32, limit: *mut [u64; 2]) -> i32;
+    }
+    const RLIMIT_STACK: i32 = 3;
+    let mut limit = [0u64; 2];
+    // SAFETY: `limit` is room for a `struct rlimit`, two 64-bit counts.
+    if unsafe { getrlimit(RLIMIT_STACK, &raw mut limit) } != 0 || limit[0] == u64::MAX {
+        return None;
+    }
+    usize::try_from(limit[0]).ok()
 }
 
 /// The thread's own machine stack, where the platform doesn't say.
