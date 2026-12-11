@@ -547,8 +547,12 @@ fn one_pass(
         let analyses = std::mem::take(&mut pre.analyses);
         let findings = match pre.linting.take() {
             Some(linting) => {
-                let checks = pre.checks.take().filter(|c| c.linted);
-                let shared = checks.map(|c| c.shared);
+                let checks = pre.checks.take_if(|c| c.linted);
+                let shared = checks.map(|c| {
+                    let held = std::sync::Arc::clone(&c.shared.analysis);
+                    let_go(&asked, (held, c.tables, c.imports, c.fronts));
+                    c.shared
+                });
                 linting.finish(&mut session, &targets, analyses, shared).0
             }
             None => crate::commands::lint::findings_reusing(
@@ -566,9 +570,10 @@ fn one_pass(
             out.line(&note);
         }
     }
-    // Analyses the lint did not take are freed off this thread: a second or
-    // two of `free` on a large repository, after the answer exists.
-    crate::parallel::discard((std::mem::take(&mut pre.analyses), pre.checks.take()));
+    let_go(
+        &asked,
+        (std::mem::take(&mut pre.analyses), pre.checks.take()),
+    );
     // Everything this pass read and parsed, kept for the next one. After the
     // compiling and before either exit below, which are the two the loop can
     // reach once a suite has been built.
@@ -655,11 +660,24 @@ fn one_pass(
     } else {
         0
     };
+    if matches!(asked, Asked::Once) {
+        crate::parallel::leave(session);
+    }
     watch::Pass {
         code,
         inputs,
         output: out.take(),
         quiet,
+    }
+}
+
+/// Lets go of what a pass compiled: not freed at all where the process ends
+/// with the pass, and otherwise freed off this thread, since a second or two
+/// of `free` on a large repository comes after the answer exists.
+fn let_go<T: Send + 'static>(asked: &Asked, value: T) {
+    match asked {
+        Asked::Once => crate::parallel::leave(value),
+        Asked::Watching | Asked::Served { .. } => crate::parallel::discard(value),
     }
 }
 

@@ -147,6 +147,22 @@ pub fn discard<T: Send + 'static>(value: T) {
         .ok();
 }
 
+/// Lets go of `value` without freeing it, in a process that ends once the
+/// command answers.
+///
+/// The system takes the whole heap back at exit, so freeing a whole-program
+/// value first is work nobody sees: 1–3% of the `other` profile row on a large
+/// repository. `BURI_FREE_AT_EXIT=1` frees it anyway, for a leak checker run
+/// over the toolchain itself.
+pub fn leave<T>(value: T) {
+    if std::env::var_os("BURI_FREE_AT_EXIT").is_some() {
+        crate::profile::work(crate::profile::Work::ValuesFreedAtExit, 1);
+        drop(value);
+    } else {
+        std::mem::forget(value);
+    }
+}
+
 /// `f` over `0..len`, in parallel, with the results in index order.
 pub fn map<R, F>(len: usize, f: F) -> Vec<R>
 where

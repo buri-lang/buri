@@ -325,10 +325,13 @@ pub fn command_build(args: &arguments::Args) -> i32 {
     // `check_during_build`: the catalogue runs here too, but only over a build
     // that held — findings on code that does not compile are noise stacked on
     // top of the answer.
+    // The lint's analysis, held here so the lint doesn't free it.
+    let mut linted = None;
     if !failed && check_during_build {
         let findings = match linting {
             Some(linting) => {
-                let shared = shared.filter(|_| handed);
+                let shared = shared.take_if(|_| handed);
+                linted = shared.as_ref().map(|s| std::sync::Arc::clone(&s.analysis));
                 linting.finish(&mut session, &targets, Vec::new(), shared).0
             }
             None => crate::commands::lint::findings_for(&mut session, &targets, &args.flags),
@@ -347,6 +350,7 @@ pub fn command_build(args: &arguments::Args) -> i32 {
             .iter()
             .for_each(|said| eprintln!("{said}"));
     }
+    crate::parallel::leave((session, shared, linted));
     if failed {
         return 1;
     }

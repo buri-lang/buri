@@ -11695,6 +11695,32 @@ lldMachO or lldELF and lldCommon from LLVM's release source, cached in the
 nightly on its inputs' hashes. The macOS `ld64.lld` is about 86 MB and Linux's
 `ld.lld` about 139 MB, stripped.
 
+### 6.204 A command leaves what it compiled to the exit, 2026-12-11
+
+```text
+cold, BURI_THREADS=1, lowest of 2-4             frees    leaves   change
+bench full build: other instructions a line      17.3 k   17.1 k    -1.1%
+bench monorepo build: other instructions a line  44.9 k   44.8 k    -0.2%
+bench monorepo test build: other + run a line    28.2 k   27.9 k    -1.0%
+private copy test build: other + run a line      44.2 k   43.0 k    -2.9%
+peak RSS: full / monorepo / monorepo test        531 / 740 / 1,290 MB   531 / 740 / 1,290 MB
+peak RSS: private copy test build                2,400 MB               2,363-2,410 MB
+```
+
+`buri build` and a one-off `buri test` no longer free their session, checked
+program, lint analysis and shared tables before exiting. The system takes the
+heap back anyway. `parallel::leave` forgets the value, and
+`BURI_FREE_AT_EXIT=1` frees it instead, for a leak checker run over `buri`
+itself. `BURI_PROFILE=1` counts what it freed as `values freed at exit`.
+`buri test --watch` and the server still free each pass off the main thread.
+The heap checks (`BURI_RT_HEAP_CHECK`, memcheck) look at compiled programs, not
+at `buri`, so they don't change.
+
+Most of the freeing that sampling charged to `other` happens mid-run, not at
+exit: each pool job drops its program before it hands back its share of the
+memory budget. Leaving those too saved 1% more on the monorepo test build but
+raised its peak from 1,290 to 1,405 MB, so they still free.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

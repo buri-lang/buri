@@ -3593,3 +3593,61 @@ fn endless_search_follows_only_trait_calls_on_type_parameters() {
     let scratch = large_shape("native", &items, &body);
     scratch.run(&["run", "//app"]).ok().says("49");
 }
+
+/// **A build frees none of what it compiled once it has answered.** The
+/// system takes the whole heap back at exit, so freeing the checked program
+/// first was work nobody saw. `BURI_FREE_AT_EXIT=1` frees it anyway, for a
+/// leak checker run over the toolchain, and the build is the same either way.
+#[test]
+fn a_build_leaves_what_it_compiled_to_the_exit() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let (items, body) = many_instantiated_types(20);
+    let scratch = large_shape("native", &items, &body);
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let build = |env: &[(&str, &str)]| {
+        let env = [&[("BURI_PROFILE", "1")], env].concat();
+        let run = scratch.run_with_env(&["build", "//app", "--force"], &env);
+        run.ok();
+        let freed = work_count(&run.all(), "values freed at exit");
+        (freed, std::fs::read(&binary).unwrap())
+    };
+    let (left, left_binary) = build(&[]);
+    let (freed, freed_binary) = build(&[("BURI_FREE_AT_EXIT", "1")]);
+    assert_eq!(left, Some(0.0), "a build freed what it compiled at exit");
+    assert!(freed > Some(0.0), "BURI_FREE_AT_EXIT=1 freed nothing");
+    assert!(
+        left_binary == freed_binary,
+        "freeing at exit built a different binary"
+    );
+}
+
+/// **A test run frees none of what it compiled once it has answered**, and
+/// `BURI_FREE_AT_EXIT=1` frees it all, with the same verdicts either way.
+#[test]
+fn a_test_run_leaves_what_it_compiled_to_the_exit() {
+    let scratch = repo();
+    let test = |env: &[(&str, &str)]| {
+        let env = [&[("BURI_PROFILE", "1")], env].concat();
+        let run = scratch.run_with_env(&["test", "//...", "--force"], &env);
+        run.ok();
+        assert_eq!(
+            run.tests_passed(),
+            1,
+            "the suite did not run:\n{}",
+            indent(&run.all())
+        );
+        work_count(&run.all(), "values freed at exit")
+    };
+    assert_eq!(
+        test(&[]),
+        Some(0.0),
+        "a test run freed what it compiled at exit"
+    );
+    assert!(
+        test(&[("BURI_FREE_AT_EXIT", "1")]) > Some(0.0),
+        "BURI_FREE_AT_EXIT=1 freed nothing"
+    );
+}
