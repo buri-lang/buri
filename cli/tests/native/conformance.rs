@@ -469,8 +469,8 @@ const PACKAGES: &[Case] = &[
     //  * `data/lists.buri` wanted all six, and is the file the closure surface
     //    exists for;
     //  * `data/optionresult.buri` wanted `find` and `foldResult`;
-    //  * `data/patterns.buri` wanted `deriveArrayShow`, which is the element's
-    //    generated `show` called once per element plus `buri_rt_show_list`.
+    //  * `data/patterns.buri` wanted `deriveArrayShow`, which appends each
+    //    element through the element's generated `show`.
     included("collections/map.buri"),
     // `core/orderedmap` and `core/orderedset` are ordinary Buri over a recursive enum,
     // which the backend boxes, and `core/list`'s splicing — so the file that
