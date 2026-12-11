@@ -1150,6 +1150,7 @@ impl<'a> Link<'a> {
                 let s = segments.get_mut(segment).ok_or_else(cut)?;
                 (s.0, s.1) = (off, addr);
             }
+            let before = addr;
             let pad = align_up(addr, align) - addr;
             addr += pad;
             if out.in_file() {
@@ -1181,8 +1182,11 @@ impl<'a> Link<'a> {
                 let (s, _, a) = tls.unwrap_or((start, 0, align));
                 tls = Some((s, addr - s, a));
             }
+            // `.tbss` takes no room in the segment, its alignment's padding
+            // included: what follows must keep its address and offset apart
+            // by the segment's own distance.
             if out == Out::TBss {
-                addr = start;
+                addr = before;
             }
         }
         let s = segments.get_mut(segment).ok_or_else(cut)?;
