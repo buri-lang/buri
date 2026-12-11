@@ -51,7 +51,8 @@ use crate::commands::arguments;
 use crate::compiler::modules::{ModuleData, PerModule, Unit};
 use crate::compiler::semantics::typed;
 use crate::compiler::semantics::types::{ConstId, FnId, ModuleId, TyConId};
-use crate::diagnostics::{Diagnostic, Diagnostics, Span};
+use crate::diagnostics::{Diagnostic, Diagnostics, FileId, Span};
+use crate::parsing::lexical::Lexical;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -212,10 +213,13 @@ impl Linting {
         targets: &[TargetId],
         mut store: super::lint_cache::Store,
     ) -> Linting {
-        let recalled = targets
+        let recalled: Vec<_> = targets
             .iter()
             .map(|target| store.recall(session, *target))
             .collect();
+        // A target no record answers is linted, so its files' parses keep
+        // what the token rules read.
+        session.parsed.lexical = recalled.iter().any(Option::is_none);
         Linting { store, recalled }
     }
 
@@ -1930,8 +1934,7 @@ impl Unchecked {
 /// The language server lints a target again on every edit, and every module
 /// but the edited one comes back with the text it had. The rules here read
 /// nothing but that text and its parse, so what they found is kept under the
-/// text, and the identifiers two more rules read are kept beside it: an edit
-/// lexes one file rather than the package.
+/// text, and what two more rules read of its identifiers is kept beside it.
 struct Text {
     /// What the text was, in the terms `build::sources` asks whether a file
     /// moved: its length and a hash of its bytes.
@@ -1943,8 +1946,6 @@ struct Text {
     /// `time-unit-conversion`, `parameter-count` and `oversized-function`, in
     /// the order they are asked.
     findings: Vec<Diagnostic>,
-    /// Where every identifier token is. What it says is the text under it.
-    idents: Vec<Span>,
     /// The names written outside every `import` statement: what
     /// [`check_unused_imports`] asks each imported name about.
     used: crate::hash::Set<String>,
@@ -1973,17 +1974,14 @@ impl Text {
         }
         let mut found = Diagnostics::new();
         check_duplicate_imports(m, &mut found);
-        check_warning_comments(lexes, m, &mut found);
-        check_comments(lexes, m, &mut found);
+        let lexical = lexes.lexical(m);
+        check_warning_comments(source, &lexical, m, &mut found);
+        check_comments(&lexical, m, &mut found);
         check_stranded_docs(m, &mut found);
-        check_hex_digit_tables(lexes, m, &mut found);
-        check_time_unit_conversions(lexes, m, &mut found);
+        check_hex_digit_tables(&lexical, m, &mut found);
+        check_time_unit_conversions(source, &lexical, m, &mut found);
         check_function_shapes(lexes.session, m, &mut found);
-        let lexed = lexes.of(m.file);
-        let idents: Vec<Span> = (0..lexed.tokens.len())
-            .filter(|i| lexed.tokens.kind(*i) == crate::parsing::lexer::TokenKind::Ident)
-            .map(|i| lexed.tokens.span(i))
-            .collect();
+        let idents = &lexical.idents;
         // An identifier inside an import statement is the binding, not a use.
         let imports: Vec<Span> = m
             .ast
@@ -2003,7 +2001,7 @@ impl Text {
         // Tallied here and counted once a module, so a profiled run's loop
         // carries no call an identifier.
         let mut compared = 0usize;
-        for at in idents.iter().copied() {
+        for at in idents_of(&lexical, m.file) {
             let name = source.get(at.start as usize..at.end as usize).unwrap_or("");
             let (used, seen) = names.entry(name).or_default();
             if !*used
@@ -2030,7 +2028,6 @@ impl Text {
             hash,
             role: m.role,
             findings: found.items,
-            idents,
             used,
             undeclared,
         });
@@ -2039,18 +2036,44 @@ impl Text {
     }
 }
 
-/// Each file's tokens, lexed once for every rule that reads them.
+/// Where each identifier token of `file` is. What it says is the text under
+/// it.
+fn idents_of(lexical: &Lexical, file: FileId) -> impl Iterator<Item = Span> + '_ {
+    (lexical.idents.iter()).map(move |at| Span::new(file, at.start as usize, at.end as usize))
+}
+
+/// What the token rules read of a module: kept by its parse, or read off a
+/// lex of its text here.
+enum Facts<'m> {
+    Kept(&'m Lexical),
+    Lexed(std::rc::Rc<Lexical>),
+}
+
+impl std::ops::Deref for Facts<'_> {
+    type Target = Lexical;
+
+    fn deref(&self) -> &Lexical {
+        match self {
+            Facts::Kept(kept) => kept,
+            Facts::Lexed(lexed) => lexed,
+        }
+    }
+}
+
+/// The text of each file, and its tokens where the parse kept none of them.
 ///
-/// Five rules read a module's tokens rather than its tree, and each lexing the
-/// file for itself was a fifth of what linting a large file cost.
+/// The token rules read what the parse kept of the tokens ([`Lexical`]), where
+/// the build asked it to ([`Cache::lexical`]). A file is lexed again, once,
+/// where it did not, and where [`Unchecked::unreadable`] asks for the token
+/// before the place the parser lost, which nothing kept.
+///
+/// [`Cache::lexical`]: crate::parsing::parser::Cache::lexical
 struct Lexes<'s> {
     session: &'s Session,
     by_file: std::cell::RefCell<
-        std::collections::BTreeMap<
-            crate::diagnostics::FileId,
-            std::rc::Rc<crate::parsing::lexer::Lexed<'s>>,
-        >,
+        std::collections::BTreeMap<FileId, std::rc::Rc<crate::parsing::lexer::Lexed<'s>>>,
     >,
+    facts: std::cell::RefCell<std::collections::BTreeMap<FileId, std::rc::Rc<Lexical>>>,
 }
 
 impl<'s> Lexes<'s> {
@@ -2058,25 +2081,34 @@ impl<'s> Lexes<'s> {
         Lexes {
             session,
             by_file: std::cell::RefCell::default(),
+            facts: std::cell::RefCell::default(),
         }
     }
 
-    fn text(&self, file: crate::diagnostics::FileId) -> &'s str {
+    fn text(&self, file: FileId) -> &'s str {
         self.session.map.text(file)
     }
 
-    fn of(
-        &self,
-        file: crate::diagnostics::FileId,
-    ) -> std::rc::Rc<crate::parsing::lexer::Lexed<'s>> {
+    fn of(&self, file: FileId) -> std::rc::Rc<crate::parsing::lexer::Lexed<'s>> {
         let mut by_file = self.by_file.borrow_mut();
         let lexed = by_file.entry(file).or_insert_with(|| {
+            crate::profile::work(crate::profile::Work::FilesLexedForLint, 1);
             std::rc::Rc::new(crate::parsing::lexer::lex(
                 self.session.map.text(file),
                 file,
             ))
         });
         std::rc::Rc::clone(lexed)
+    }
+
+    fn lexical<'m>(&self, m: &'m ModuleData) -> Facts<'m> {
+        if let Some(kept) = &m.ast.lexical {
+            return Facts::Kept(kept);
+        }
+        let mut facts = self.facts.borrow_mut();
+        let lexed = (facts.entry(m.file))
+            .or_insert_with(|| std::rc::Rc::new(Lexical::of(&self.of(m.file))));
+        Facts::Lexed(std::rc::Rc::clone(lexed))
     }
 }
 
@@ -2273,27 +2305,42 @@ fn check_duplicate_imports(m: &ModuleData, diagnostics: &mut Diagnostics) {
 /// spelled in prose, and `\uXXXX` appears in this repository's own comments.
 const WARNING_MARKERS: &[&str] = &["TODO", "FIXME", "HACK"];
 
-/// `todo-comment`. The markers are found in the gaps between tokens, which
-/// is what makes the rule about comments rather than about text: everything
-/// between two tokens is whitespace or a comment, so a `TODO` inside a string
-/// literal is inside a token and is never looked at.
+/// `todo-comment`. The markers are found in comments, ordinary and doc ones,
+/// which is what makes the rule about comments rather than about text: a
+/// `TODO` inside a string literal is inside a token and is never looked at.
 ///
-/// The text is searched once for the markers, and only a hit asks which gap
-/// it is in: walking every gap cost a call a token, and nearly every gap is a
-/// space or an indent.
-fn check_warning_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnostics) {
-    let text = lexes.text(m.file);
-    let lexed = lexes.of(m.file);
+/// The text is searched once for the markers, and only a hit asks which
+/// comment holds it. The parse kept where each comment is
+/// ([`Lexical`](crate::parsing::lexical::Lexical)), so nothing is lexed again.
+fn check_warning_comments(
+    text: &str,
+    lexical: &Lexical,
+    m: &ModuleData,
+    diagnostics: &mut Diagnostics,
+) {
     let mut found: Vec<(usize, &'static str)> = Vec::new();
     for (start, marker) in markers_in(text) {
         let end = start + marker.len();
-        if let Some((from, to)) = gap_around(&lexed.tokens, start, end) {
-            // A whole word of its gap, so `HACKATHON` is prose rather than a
-            // marker.
+        let within = |at: &&crate::parsing::flat::Location| {
+            at.start as usize <= start && end <= at.end as usize
+        };
+        // Each list is in order and its entries do not overlap, so the one
+        // that can hold the marker is the last to start at or before it.
+        let holds = |list: &[crate::parsing::flat::Location]| {
+            let after = list.partition_point(|at| at.start as usize <= start);
+            after
+                .checked_sub(1)
+                .and_then(|i| list.get(i))
+                .filter(within)
+                .is_some()
+        };
+        if holds(&lexical.comments) || holds(&lexical.docs) {
+            // A whole word of its comment, so `HACKATHON` is prose rather
+            // than a marker.
             let is_word =
                 |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-            let before = text.get(from..start).and_then(|b| b.chars().next_back());
-            let after = text.get(end..to).and_then(|a| a.chars().next());
+            let before = text.get(..start).and_then(|b| b.chars().next_back());
+            let after = text.get(end..).and_then(|a| a.chars().next());
             if !is_word(before) && !is_word(after) {
                 found.push((start, marker));
             }
@@ -2312,33 +2359,6 @@ fn check_warning_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut D
     }
 }
 
-/// The gap between two tokens that holds all of `start..end`, or `None` where
-/// a token cuts into it. Tokens come in order and never overlap, so the one
-/// that can is the last to start before `end`.
-fn gap_around(
-    tokens: &crate::parsing::lexer::Tokens<'_>,
-    start: usize,
-    end: usize,
-) -> Option<(usize, usize)> {
-    let (mut low, mut high) = (0usize, tokens.len());
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if (tokens.span(middle).start as usize) < end {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    let from = match low.checked_sub(1) {
-        Some(last) => tokens.span(last).end as usize,
-        None => 0,
-    };
-    // The stream ends with an `Eof` token at the end of the text, which no
-    // marker ends after, so there is always a token after the gap.
-    let to = tokens.span(low).start as usize;
-    (from <= start).then_some((from, to))
-}
-
 /// `no-comments`: one finding per ordinary comment, at its span.
 ///
 /// Read off the lexer's trivia, which is the one place a doc comment is told
@@ -2346,12 +2366,10 @@ fn gap_around(
 /// seen here. A string is a token, so nothing inside one is either.
 ///
 /// [`Comment`]: crate::parsing::lexer::Comment
-fn check_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnostics) {
-    for (_, trivia) in &lexes.of(m.file).trivia {
-        for c in &trivia.comments {
-            let span = Span::new(m.file, c.at.start as usize, c.at.end as usize);
-            diagnostics.push(Diagnostic::templated("no-comments", span));
-        }
+fn check_comments(lexical: &Lexical, m: &ModuleData, diagnostics: &mut Diagnostics) {
+    for at in &lexical.comments {
+        let span = Span::new(m.file, at.start as usize, at.end as usize);
+        diagnostics.push(Diagnostic::templated("no-comments", span));
     }
 }
 
@@ -2407,11 +2425,6 @@ fn markers_in(text: &str) -> Vec<(usize, &'static str)> {
     out
 }
 
-/// The sixteen hexadecimal digits, in the order a table of them is written.
-const HEX_DIGITS: [char; 16] = [
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-];
-
 /// `hand-rolled-hex-digits`. A program that writes the digits out has written the
 /// half of a hexadecimal encoder that `core/character` already is, and the half
 /// underneath it — the shift, the mask, the index — comes with it every time.
@@ -2425,66 +2438,14 @@ const HEX_DIGITS: [char; 16] = [
 /// **Nothing else is the table.** Sixteen characters in that order are not a
 /// coincidence anybody has to weigh — the run has to match digit for digit, in
 /// one case, with nothing between them but the commas of a list.
-fn check_hex_digit_tables(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnostics) {
-    use crate::parsing::lexer::TokenKind;
-    let lexed = lexes.of(m.file);
-    let count = lexed.tokens.len();
-    let alphabet: String = HEX_DIGITS.iter().collect();
-    let mut at = 0usize;
-    while at < count {
-        let found = match lexed.tokens.kind(at) {
-            // A string of them, which is how the standard library's own two
-            // used to be written.
-            TokenKind::Str => {
-                let spelled = lexed.tokens.str_at(at);
-                // Too short to hold the table, and not copied to find out.
-                if spelled.len() >= alphabet.len()
-                    && spelled.to_ascii_lowercase().contains(&alphabet)
-                {
-                    Some(at + 1)
-                } else {
-                    None
-                }
-            }
-            // A list of character literals, which is how both of the worked
-            // monorepo's copies are.
-            TokenKind::Char => hex_digit_run(&lexed.tokens, at),
-            _ => None,
-        };
-        match found {
-            Some(end) => {
-                diagnostics.push(Diagnostic::templated(
-                    "hand-rolled-hex-digits",
-                    lexed.tokens.span(at),
-                ));
-                at = end;
-            }
-            None => at += 1,
-        }
+///
+/// The parse finds them, while the tokens are in hand
+/// ([`Lexical::hex_tables`](crate::parsing::lexical::Lexical::hex_tables)).
+fn check_hex_digit_tables(lexical: &Lexical, m: &ModuleData, diagnostics: &mut Diagnostics) {
+    for at in &lexical.hex_tables {
+        let span = Span::new(m.file, at.start as usize, at.end as usize);
+        diagnostics.push(Diagnostic::templated("hand-rolled-hex-digits", span));
     }
-}
-
-/// The index just past a run of the sixteen digits as character literals, or
-/// `None` where the run beginning here is not one.
-fn hex_digit_run(tokens: &crate::parsing::lexer::Tokens<'_>, from: usize) -> Option<usize> {
-    use crate::parsing::lexer::TokenKind;
-    let mut at = from;
-    for want in HEX_DIGITS {
-        // Past the end is `Eof`, which is not a `Char`.
-        if tokens.kind(at) != TokenKind::Char {
-            return None;
-        }
-        if tokens.ch(at).to_ascii_lowercase() != want {
-            return None;
-        }
-        at += 1;
-        // A list separator, and nothing else: `['0', '1']` and `['0' '1']` are
-        // not the same run of tokens, and only one of them is a table.
-        if tokens.kind(at) == TokenKind::Comma {
-            at += 1;
-        }
-    }
-    Some(at)
 }
 
 /// The unit a name spells, and what to call it in a message.
@@ -2527,64 +2488,46 @@ const THOUSANDS: &[&str] = &["seconds", "milliseconds", "microseconds", "nanosec
 /// names a unit with a smaller one that far below it. A bare `1_000_000` is a
 /// million of something and this rule does not guess which, which is why a
 /// `PPM_DENOMINATOR` and a test asserting `a / 1000000` are not findings.
-fn check_time_unit_conversions(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut Diagnostics) {
-    use crate::parsing::lexer::TokenKind;
-    let lexed = lexes.of(m.file);
-    let count = lexed.tokens.len();
-    let mut found: Vec<(Span, String)> = Vec::new();
-    for at in 0..count {
-        // `let NANOSECONDS_PER_MILLISECOND = ...`: the name is the conversion, and
-        // `core/time` exports that constant under that name already.
-        // Past the end is `Eof`, so the token after the last one is no name.
-        if lexed.tokens.kind(at) == TokenKind::KeywordLet
-            && lexed.tokens.kind(at + 1) == TokenKind::Ident
-        {
-            if let Some(units) = conversion_named(lexed.tokens.text(at + 1)) {
-                found.push((lexed.tokens.span(at + 1), units));
-                continue;
-            }
-        }
-        if lexed.tokens.kind(at) != TokenKind::Star || at == 0 {
-            continue;
-        }
-        let (before, after) = (at - 1, at + 1);
-        let converted = multiplied_out(&lexed.tokens, before, after)
-            .or_else(|| multiplied_out(&lexed.tokens, after, before));
-        if let Some(units) = converted {
-            let span = Span::new(
-                m.file,
-                lexed.tokens.span(before).start as usize,
-                lexed.tokens.span(after).end as usize,
+fn check_time_unit_conversions(
+    text: &str,
+    lexical: &Lexical,
+    m: &ModuleData,
+    diagnostics: &mut Diagnostics,
+) {
+    use crate::parsing::lexical::Time;
+    let span =
+        |at: crate::parsing::flat::Location| Span::new(m.file, at.start as usize, at.end as usize);
+    let spelled = |at: crate::parsing::flat::Location| {
+        text.get(at.start as usize..at.end as usize).unwrap_or("")
+    };
+    // Each place the parse noted where a name can spell one
+    // ([`Lexical::times`](crate::parsing::lexical::Lexical::times)), in order.
+    for time in &lexical.times {
+        let found = match *time {
+            // `let NANOSECONDS_PER_MILLISECOND = ...`: the name is the
+            // conversion, and `core/time` exports that constant under that
+            // name already.
+            Time::Named(name) => conversion_named(spelled(name)).map(|units| (span(name), units)),
+            Time::Product {
+                count,
+                steps,
+                span: product,
+            } => multiplied_out(spelled(count), steps).map(|units| (span(product), units)),
+        };
+        if let Some((span, units)) = found {
+            diagnostics.push(
+                Diagnostic::templated("time-unit-conversion", span).with_bind("units", units),
             );
-            found.push((span, units));
         }
-    }
-    for (span, units) in found {
-        diagnostics
-            .push(Diagnostic::templated("time-unit-conversion", span).with_bind("units", units));
     }
 }
 
-/// The conversion `count * factor` spells, as "<from> to <to>": `count` an
-/// identifier naming a unit, and `factor` a thousand or a million that steps
-/// it down to a smaller unit.
-fn multiplied_out(
-    tokens: &crate::parsing::lexer::Tokens<'_>,
-    count: usize,
-    factor: usize,
-) -> Option<String> {
-    use crate::parsing::lexer::TokenKind;
-    if tokens.kind(count) != TokenKind::Ident || tokens.kind(factor) != TokenKind::Int {
-        return None;
-    }
-    let steps = match tokens.int(factor) {
-        1_000 => 1,
-        1_000_000 => 2,
-        _ => return None,
-    };
-    let from = unit_named(tokens.text(count))?;
+/// The conversion a count of the unit `count` names, multiplied by a thousand
+/// `steps` times, spells, as "<from> to <to>".
+fn multiplied_out(count: &str, steps: u8) -> Option<String> {
+    let from = unit_named(count)?;
     let at = THOUSANDS.iter().position(|u| *u == from)?;
-    let to = THOUSANDS.get(at + steps)?;
+    let to = THOUSANDS.get(at + usize::from(steps))?;
     Some(format!("{from} to {to}"))
 }
 
@@ -3252,7 +3195,7 @@ impl<'s> Names<'s> {
             }
             let owned = Owned::of(m);
             let mut compared = 0usize;
-            for at in read.idents.iter().copied() {
+            for at in idents_of(&lexes.lexical(m), m.file) {
                 let name = name_at(at);
                 if unreadable
                     .iter()
@@ -3659,9 +3602,7 @@ fn check_unused_imports(
     // first two tokens swapped is `( matchio` — and the use is still written
     // there, at one end of the longer word.
     let unreadable = unchecked.unreadable(lexes, m);
-    let glued: Vec<&str> = read
-        .idents
-        .iter()
+    let glued: Vec<&str> = idents_of(&lexes.lexical(m), m.file)
         .filter(|at| {
             unreadable
                 .iter()
@@ -3891,10 +3832,11 @@ fn check_unused_contexts(
         if !compiled {
             continue;
         }
+        let lexical = lexes.lexical(analysis.loaded.modules.get(info.module));
         // A body that did not check has lost the reads written under whatever
         // it failed on, so the tree is not the evidence there and the text is.
         let used = if unchecked.body(fid) {
-            names_ctx(lexes, extent_of(info, body), param.span)
+            names_ctx(&lexical, extent_of(info, body), param.span)
         } else {
             let mut read = false;
             typed::walk(&body.expr, &mut |e| {
@@ -3911,7 +3853,14 @@ fn check_unused_contexts(
             param: param.span,
             func: fid,
             index,
-            generic: context_type(lexes, info, body, param, index),
+            generic: context_type(
+                lexes.text(info.span.file),
+                &lexical,
+                info,
+                body,
+                param,
+                index,
+            ),
         });
     }
     let mut edits = context_edits(session, analysis, unchecked, target, &found);
@@ -3956,7 +3905,8 @@ enum Generic {
 
 /// [`Generic`] for `param`, the `index`th parameter of a function.
 fn context_type(
-    lexes: &Lexes<'_>,
+    text: &str,
+    lexical: &Lexical,
     info: &crate::compiler::semantics::types::FnInfo,
     body: &typed::Body,
     param: &crate::compiler::semantics::types::ParamInfo,
@@ -3980,24 +3930,16 @@ fn context_type(
     // arguments.
     // Only the declaration's own tokens, found by halving: a file of a thousand
     // findings scanned whole for each was quadratic.
-    let lexed = lexes.of(info.span.file);
+    // A type parameter's name is an identifier, so only those are read.
     let extent = extent_of(info, body);
-    let (mut first, mut past) = (0, lexed.tokens.len());
-    while first < past {
-        let mid = (first + past) / 2;
-        if lexed.tokens.span(mid).start < extent.start {
-            first = mid + 1;
-        } else {
-            past = mid;
-        }
-    }
-    let named = (first..lexed.tokens.len())
-        .take_while(|i| lexed.tokens.span(*i).end <= extent.end)
-        .any(|i| {
-            let at = lexed.tokens.span(i);
+    let idents = &lexical.idents;
+    let first = idents.partition_point(|at| at.start < extent.start);
+    let named = (idents.get(first..).into_iter().flatten())
+        .take_while(|at| at.end <= extent.end)
+        .any(|at| {
             !(at.start >= generic.span.start && at.end <= generic.span.end)
                 && !(at.start >= param.span.start && at.end <= param.span.end)
-                && lexed.tokens.text(i) == generic.name
+                && text.get(at.start as usize..at.end as usize) == Some(generic.name.as_str())
         });
     if elsewhere || named {
         Generic::Shared
@@ -4036,14 +3978,12 @@ fn extent_of(info: &crate::compiler::semantics::types::FnInfo, body: &typed::Bod
 ///
 /// The parameter's own occurrence is excluded by extent rather than by
 /// counting, so a signature written across lines is read like any other.
-fn names_ctx(lexes: &Lexes<'_>, extent: Span, param: Span) -> bool {
-    let lexed = lexes.of(extent.file);
-    (0..lexed.tokens.len()).any(|i| {
-        let at = lexed.tokens.span(i);
-        at.start >= extent.start
-            && at.end <= extent.end
-            && !(at.start >= param.start && at.end <= param.end)
-            && lexed.tokens.text(i) == "ctx"
+fn names_ctx(lexical: &Lexical, extent: Span, param: Span) -> bool {
+    let width = "ctx".len() as u32;
+    lexical.ctx.iter().any(|&start| {
+        start >= extent.start
+            && start + width <= extent.end
+            && !(start >= param.start && start + width <= param.end)
     })
 }
 

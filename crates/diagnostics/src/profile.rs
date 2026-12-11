@@ -300,9 +300,12 @@ pub enum Work {
     /// Derived types a walk of their components entered, to tell whether they
     /// satisfy a trait or render structurally (`derived_walk.rs`).
     DerivedTypesWalked,
+    /// Files lint lexed again, because their parse kept nothing of what its
+    /// token rules read or the parser lost its place in them (`lint.rs`).
+    FilesLexedForLint,
 }
 
-const WORKS: usize = Work::DerivedTypesWalked as usize + 1;
+const WORKS: usize = Work::FilesLexedForLint as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -360,6 +363,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "package directories listed",
     "callees compared for list reads",
     "derived types walked",
+    "files lexed again for lint",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

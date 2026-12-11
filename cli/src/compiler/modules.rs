@@ -987,13 +987,14 @@ impl<'a> Loader<'a> {
         if wanted.len() < 2 {
             return;
         }
+        let lexical = self.cache.lexical;
         let one = |i: usize| {
             let (disk, _, bodyless) = wanted.get(i)?;
             let text = crate::diagnostics::SourceText::from(SourceMap::read(disk).ok()?);
             let parsed = if *bodyless {
-                crate::parsing::parser::parse_stdlib_shared(&text, UNFILED)
+                crate::parsing::parser::parse_stdlib_shared(&text, UNFILED, lexical)
             } else {
-                crate::parsing::parser::parse_shared(&text, UNFILED)
+                crate::parsing::parser::parse_shared(&text, UNFILED, lexical)
             };
             Some((text, parsed))
         };

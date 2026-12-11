@@ -1,0 +1,18 @@
+//! FIXME: say what this program is for.
+from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+/// The greeting. HACK: it never changes.
+fn greeting(): Str {
+    /* TODO: read it from the flags */
+    "hello, TODO"
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    ctx let = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    io.println(ctx, greeting()).mapErr(fn(_e) => "could not write to standard output")
+}

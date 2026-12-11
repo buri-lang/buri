@@ -53,6 +53,9 @@ pub struct Module {
     /// The `///` of every doc line no declaration, field or variant took,
     /// which documents nothing where it was written.
     pub stranded_docs: Vec<Span>,
+    /// What the linter's token rules read of the file, on a parse asked to
+    /// keep it ([`Cache::lexical`](crate::parsing::parser::Cache::lexical)).
+    pub lexical: Option<Box<crate::parsing::lexical::Lexical>>,
 }
 
 /// A declaration.
