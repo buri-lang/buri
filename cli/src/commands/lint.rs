@@ -1590,16 +1590,15 @@ fn report_unlisted(
     }
 }
 
-/// Every source under `dir`, as `prefix` followed by its path from `dir`.
+/// Every source under `dir`, as `prefix` followed by its path from `dir`. A
+/// directory that can't be read holds none.
 fn collect_package_sources(
     dir: &Path,
     prefix: &str,
     extensions: &BTreeSet<String>,
     out: &mut Vec<String>,
-) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+) -> Option<()> {
+    let entries = std::fs::read_dir(dir).ok()?;
     LISTED.with(|n| n.set(n.get().saturating_add(1)));
     crate::profile::work(crate::profile::Work::PackageDirectoriesListed, 1);
     // Whether an entry is a directory comes with the listing, so only a
@@ -1636,6 +1635,7 @@ fn collect_package_sources(
             out.push(format!("{prefix}{name}"));
         }
     }
+    Some(())
 }
 
 /// The modules this package owns, which is what separates "my code" from

@@ -3094,7 +3094,10 @@ fn cache_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             cache_files(&path, out);
-        } else if path.file_name().is_some_and(|n| n != ".lock") {
+        } else if path
+            .file_name()
+            .is_some_and(|n| !n.to_string_lossy().starts_with('.'))
+        {
             out.push(path);
         }
     }
