@@ -284,38 +284,19 @@ pub fn start_alone(command: &mut Command) -> std::io::Result<Child> {
     start_holding(command, true)
 }
 
-/// Starts one of `buri test`'s test runners: [`start`], in the process group
-/// [`reaper`] kills once this process has ended, however it ended.
-pub fn start_runner(command: &mut Command) -> std::io::Result<Child> {
-    use std::os::unix::process::CommandExt as _;
-    command.process_group(reaper()?);
-    start(command)
+/// Runs `make` with no other process starting meanwhile: a process it
+/// starts inherits only what it hands that process. Like [`start_alone`], for
+/// a start that keeps the descriptors `buri` was started with.
+pub fn alone<T>(make: impl FnOnce() -> T) -> T {
+    let _alone = FORKS.write().unwrap_or_else(PoisonError::into_inner);
+    make()
 }
 
-/// A runner started with all three of its streams piped, and the streams.
-pub struct Piped {
-    pub child: Child,
-    pub stdin: std::process::ChildStdin,
-    pub stdout: std::process::ChildStdout,
-    pub stderr: std::process::ChildStderr,
-}
-
-/// [`start_runner`] with every stream piped, handed back beside the child.
-pub fn start_piped_runner(command: &mut Command) -> std::io::Result<Piped> {
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = start_runner(command)?;
-    match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
-        (Some(stdin), Some(stdout), Some(stderr)) => Ok(Piped {
-            child,
-            stdin,
-            stdout,
-            stderr,
-        }),
-        _ => Err(std::io::Error::other("a runner started without its pipes")),
-    }
+/// Runs `make`, which makes pipes for a process another starts, as [`start`]
+/// makes its own: beside other starts, never during [`alone`].
+pub fn beside<T>(make: impl FnOnce() -> T) -> T {
+    let _beside = FORKS.read().unwrap_or_else(PoisonError::into_inner);
+    make()
 }
 
 /// What [`reaper`] runs: it waits for its input to end, then kills its group.
@@ -326,7 +307,7 @@ const REAPER: &str = "while read -r _; do :; done; kill -s KILL 0";
 ///
 /// Only this process holds the shell's input, so the input ends with it. A
 /// signal handler would miss `SIGKILL`, and macOS has no parent-death signal.
-fn reaper() -> std::io::Result<i32> {
+pub fn reaper() -> std::io::Result<i32> {
     use std::os::unix::process::CommandExt as _;
     static STARTED: std::sync::OnceLock<Option<(i32, std::process::ChildStdin)>> =
         std::sync::OnceLock::new();
@@ -347,29 +328,33 @@ fn reaper() -> std::io::Result<i32> {
         .ok_or_else(|| std::io::Error::other("cannot start /bin/sh"))
 }
 
-fn start_holding(command: &mut Command, alone: bool) -> std::io::Result<Child> {
+/// Runs `attempt`, a start, again while it fails with `ETXTBSY`, at most
+/// [`BUSY_RETRIES`] times.
+pub fn retrying_busy<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut wait = Duration::from_millis(1);
     let mut retries = BUSY_RETRIES;
     loop {
-        let started = {
-            let _alone = alone.then(|| FORKS.write().unwrap_or_else(PoisonError::into_inner));
-            let _beside = (!alone).then(|| FORKS.read().unwrap_or_else(PoisonError::into_inner));
-            command.spawn()
-        };
-        match started {
+        match attempt() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && retries > 0 => {
                 std::thread::sleep(wait);
                 wait = wait.saturating_mul(2);
                 retries = retries.saturating_sub(1);
             }
-            started => {
-                if started.is_ok() {
-                    crate::build::counted::started(command.get_program());
-                }
-                return started;
-            }
+            done => return done,
         }
     }
+}
+
+fn start_holding(command: &mut Command, alone: bool) -> std::io::Result<Child> {
+    let started = retrying_busy(|| {
+        let _alone = alone.then(|| FORKS.write().unwrap_or_else(PoisonError::into_inner));
+        let _beside = (!alone).then(|| FORKS.read().unwrap_or_else(PoisonError::into_inner));
+        command.spawn()
+    });
+    if started.is_ok() {
+        crate::build::counted::started(command.get_program());
+    }
+    started
 }
 
 /// `Command::output` through [`start`]: empty stdin, both outputs captured.
@@ -415,55 +400,8 @@ pub fn finish(mut child: Child) -> std::io::Result<Output> {
     })
 }
 
-/// [`finish`] with a deadline: `None` once `limit` has passed with the child
-/// still running, which kills and reaps it.
-///
-/// The wait blocks rather than polls. A thread reads the output to its end and
-/// then waits for the child to exit *without reaping it*, and this thread waits
-/// for that thread's word or for the deadline, whichever comes first. Only this
-/// thread reaps, so the pid a kill names is still the child's. Both outputs are
-/// read as the child writes them, so a child that writes more than a pipe holds
-/// never waits on a reader that isn't reading.
-///
-/// After a kill the readers are left to end on their own, once the pipes close:
-/// a process the child started may hold them, and the wait is over anyway.
-pub fn finish_within(mut child: Child, limit: Duration) -> std::io::Result<Option<Output>> {
-    drop(child.stdin.take());
-    let pid = child.id();
-    let errors = child.stderr.take();
-    let output = child.stdout.take();
-    let reading_err = std::thread::spawn(move || read_all(errors));
-    let (exited, ended) = std::sync::mpsc::channel();
-    let reading_out = std::thread::spawn(move || {
-        let bytes = read_all(output);
-        exited_unreaped(pid);
-        let _ = exited.send(());
-        bytes
-    });
-    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(limit) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(None);
-    }
-    let gone = || std::io::Error::other("a reader of a child's output panicked");
-    let stdout = reading_out.join().map_err(|_| gone())??;
-    let stderr = reading_err.join().map_err(|_| gone())??;
-    Ok(Some(Output {
-        status: child.wait()?,
-        stdout,
-        stderr,
-    }))
-}
-
-/// Everything `pipe` holds until its end, or nothing for no pipe.
-fn read_all(pipe: Option<impl std::io::Read>) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.map(|mut p| p.read_to_end(&mut bytes)).transpose()?;
-    Ok(bytes)
-}
-
 /// Returns once child `pid` has exited, leaving it for its `Child` to reap.
-fn exited_unreaped(pid: u32) {
+pub fn exited_unreaped(pid: u32) {
     unsafe extern "C" {
         fn waitid(idtype: i32, id: u32, info: *mut [u64; 16], options: i32) -> i32;
     }
