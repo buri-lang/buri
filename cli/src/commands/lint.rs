@@ -2183,7 +2183,7 @@ fn check_warning_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut D
     let mut found: Vec<(usize, &'static str)> = Vec::new();
     for (start, marker) in markers_in(text) {
         let end = start + marker.len();
-        if let Some((from, to)) = gap_around(&lexed.tokens, text.len(), start, end) {
+        if let Some((from, to)) = gap_around(&lexed.tokens, start, end) {
             // A whole word of its gap, so `HACKATHON` is prose rather than a
             // marker.
             let is_word =
@@ -2213,7 +2213,6 @@ fn check_warning_comments(lexes: &Lexes<'_>, m: &ModuleData, diagnostics: &mut D
 /// that can is the last to start before `end`.
 fn gap_around(
     tokens: &crate::parsing::lexer::Tokens<'_>,
-    len: usize,
     start: usize,
     end: usize,
 ) -> Option<(usize, usize)> {
@@ -2230,11 +2229,9 @@ fn gap_around(
         Some(last) => tokens.span(last).end as usize,
         None => 0,
     };
-    let to = if low < tokens.len() {
-        tokens.span(low).start as usize
-    } else {
-        len
-    };
+    // The stream ends with an `Eof` token at the end of the text, which no
+    // marker ends after, so there is always a token after the gap.
+    let to = tokens.span(low).start as usize;
     (from <= start).then_some((from, to))
 }
 

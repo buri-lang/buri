@@ -1,0 +1,17 @@
+error: expected a function body, found `extra` [unexpected-token]
+ --> lib/recovery_insert_stray_module_app_bedcad/main.buri:6:49
+  |
+6 | export fn main(host: NodeHost): Result<(), Str> extra {
+  |                                                 ^^^^^
+  |
+  = expected: a function body
+  = actual: `extra`
+  = fix: write `{ ... }` after the return type
+warning: this comment is marked `HACK` [todo-comment]
+ --> lib/recovery_insert_stray_module_app_bedcad/main.buri:1:4
+  |
+1 | // HACK: print a fixed greeting until the real one exists.
+  |    ^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker

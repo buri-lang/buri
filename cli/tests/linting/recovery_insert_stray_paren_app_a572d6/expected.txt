@@ -1,0 +1,17 @@
+error: expected `=>`, found `,` [unexpected-token]
+  --> lib/recovery_insert_stray_paren_app_a572d6/main.buri:11:44
+   |
+11 |     io.println(ctx, "hello").mapErr(fn(_e) , => "could not write to standard output")
+   |                                            ^
+   |
+   = expected: `=>`
+   = actual: `,`
+   = fix: write `=>` here
+warning: this comment is marked `HACK` [todo-comment]
+ --> lib/recovery_insert_stray_paren_app_a572d6/main.buri:1:4
+  |
+1 | // HACK: print a fixed greeting until the real one exists.
+  |    ^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker

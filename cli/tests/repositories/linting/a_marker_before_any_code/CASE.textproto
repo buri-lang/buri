@@ -1,0 +1,7 @@
+doc: "a marker in the comment that opens a file, before any code: todo-comment"
+
+run {
+  args: ["lint", "//cmd/app"]
+  exit: 1
+  golden: "lint.txt"
+}

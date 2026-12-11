@@ -1,0 +1,11 @@
+warning: this comment is marked `HACK` [todo-comment]
+ --> cmd/app/main.buri:1:4
+  |
+1 | // HACK: print a fixed greeting until the real one exists.
+  |    ^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker
+
+    Resolve or remove these markers before merging.
+

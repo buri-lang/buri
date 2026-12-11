@@ -1,0 +1,15 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_paren_app_3211fe/main.buri:11:19
+   |
+11 |     io.println(ctx@ , "hello").mapErr(fn(_e) => "could not write to standard output")
+   |                   ^
+   |
+   = fix: delete it
+warning: this comment is marked `HACK` [todo-comment]
+ --> lib/recovery_insert_stray_paren_app_3211fe/main.buri:1:4
+  |
+1 | // HACK: print a fixed greeting until the real one exists.
+  |    ^^^^
+  |
+  = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
+  = fix: finish the work, or delete the marker
