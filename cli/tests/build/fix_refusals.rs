@@ -72,7 +72,9 @@ export fn main(host: NodeHost): Result<(), Str> {
 ///
 /// A remembered finding is the code's text, then the count of its edits, then
 /// each edit's file name, start and end, all lengths and offsets
-/// little-endian `u32`s.
+/// little-endian `u32`s. The lint index ends in an Fx hash of the bytes before
+/// it, which the damage seals again: a fix the cache serves whole is the one
+/// being refused, not a torn index.
 fn fix_with_damaged_range(name: &str, damage: impl Fn(u32, u32) -> (u32, u32)) -> (Scratch, Run) {
     let scratch = Scratch::repo(name);
     scratch.write("cmd/app/BUILD.buri", BUILD);
@@ -109,6 +111,11 @@ fn fix_with_damaged_range(name: &str, damage: impl Fn(u32, u32) -> (u32, u32)) -
             let (start, end) = damage(word(range), word(range + 4));
             bytes[range..range + 4].copy_from_slice(&start.to_le_bytes());
             bytes[range + 4..range + 8].copy_from_slice(&end.to_le_bytes());
+            let body = bytes.len() - 8;
+            let mut hasher = buri::hash::FxHasher::default();
+            std::hash::Hasher::write(&mut hasher, &bytes[..body]);
+            let sum = std::hash::Hasher::finish(&hasher);
+            bytes[body..].copy_from_slice(&sum.to_le_bytes());
             std::fs::write(entry.path(), bytes).unwrap();
             damaged += 1;
         }
