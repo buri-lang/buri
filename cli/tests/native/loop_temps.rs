@@ -84,8 +84,9 @@ const STEPS: (u64, u64) = (200, 40_200);
 /// Counted from outside, the same binary read up to 5,302.7 under load;
 /// counted inside it with ASLR off (`harness/counted.rs`), 5,300.2 to 5,300.7
 /// under a cold parallel `cargo build`, but over 5,301 in 1.9% of
-/// measurements at load 15. Waiting for a performance core and taking the
-/// fewest of [`crate::counted::RUNS`] runs brought that under 0.01%.
+/// measurements at load 15. Waiting for a performance core, counting in the
+/// real-time band and taking the fewest of [`crate::counted::RUNS`] runs the
+/// kernel didn't switch away from brought that to none of 480 at load 32.
 const STEP_BOUND: f64 = 5_301.0;
 
 /// **A loop's arithmetic has every register the loops beside it leave
