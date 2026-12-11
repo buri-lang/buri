@@ -277,10 +277,9 @@ pub const ENV_COPY_WORD: u32 = 8;
 /// Where the closure's environment pointer sits inside `{ code, env }`.
 pub const ENV_WORD: u32 = (CLOSURE_ENV as u32) * 8;
 
-/// The words in one run of [`Jit::all_zero_to`] laid out with islands: a
-/// `ldr` and a `cbnz` each, so a run is 16 KiB, well under the 32 KiB an
-/// island's margin allows a piece of code ([`super::jit::ISLAND_AGE`]).
-const RUN_WORDS: u32 = 1 << 11;
+/// The most words [`Jit::all_zero_to`] tests one by one: 4 KiB of code, a
+/// `ldr` and a `cbnz` a word.
+const UNROLLED_WORDS: u32 = 512;
 
 /// Scratch past the last named slot of a generated frame, in bytes.
 ///
@@ -1211,12 +1210,20 @@ impl Jit<'_> {
     /// usually stops at its first word, and the last word's test is the branch
     /// to `skip` itself.
     ///
+    /// Past [`UNROLLED_WORDS`] the words are a loop instead
+    /// ([`Jit::all_zero_loop`]): a type can hold a type that holds two others
+    /// unboxed, and so on, so its size can double with each type in the
+    /// chain while its source and the rest of its code grow by one type.
+    ///
     /// The scratch registers are `x9` and `x10` on arm64 and `rax` and `rdx`
     /// on x86-64, none of which is a CPS register (`abi::CPS_REGISTER_COUNT`),
     /// and nothing lives in a register across a glue body's stencils anyway.
     /// arm64's `ldr` reaches 32760 bytes past its base, so a base read through
     /// steps forward every 4088 bytes, which one `add` immediate names.
     fn all_zero_to(&mut self, through: Option<u32>, at: u32, words: u32, skip: Label) {
+        if words > UNROLLED_WORDS {
+            return self.all_zero_loop(through, at, words, skip);
+        }
         if !self.target.is_arm64() {
             let mut a = X86::new();
             let base = match through {
@@ -1242,10 +1249,6 @@ impl Jit<'_> {
             return;
         }
         const STEP: u32 = 4088;
-        // A `cbnz` reaches a megabyte. Laid out again with islands, the words
-        // go in runs short enough for an island to come between two
-        // ([`super::jit::ISLAND_AGE`]), each of whose `cbnz`s goes to a `b` past the last.
-        let run = if self.far { RUN_WORDS } else { words };
         let mut a = Asm::new();
         let reg = match through {
             Some(slot) => {
@@ -1255,7 +1258,6 @@ impl Jit<'_> {
             None => 0,
         };
         let mut found = Vec::new();
-        let mut outs = Vec::new();
         let mut base = 0;
         let mut load = |a: &mut Asm, w: u32| {
             let off = at + w * 8;
@@ -1266,34 +1268,66 @@ impl Jit<'_> {
             a.ldr(9, reg, off - base);
         };
         for w in 0..words - 1 {
-            if w > 0 && w % run == 0 {
-                let on = a.b();
-                for p in found.drain(..) {
-                    a.here(p);
-                }
-                let out = a.b();
-                a.here(on);
-                let (bytes, _) = std::mem::take(&mut a).finish();
-                outs.push(self.put_code(&bytes) + out.at());
-            }
             load(&mut a, w);
             found.push(a.cbnz_x(9));
         }
         load(&mut a, words - 1);
         let zero = a.cbz_x(9);
-        if found.first().is_some_and(|p| !a.reaches(p)) {
-            self.too_far = true;
-        }
         for p in found {
             a.here(p);
         }
         let (bytes, _) = a.finish();
         let start = self.put_code(&bytes);
         self.cond_to(start + zero.at(), skip);
-        let end = self.region.code_addr();
-        for out in outs {
-            self.patch_branch(out, end);
-        }
+    }
+
+    /// [`Jit::all_zero_to`] for more than [`UNROLLED_WORDS`] words: a pointer
+    /// in `x10` or `rdx` steps through them, and a count in `x11` or `rcx`
+    /// stops it. When the count runs out the last word loaded is zero, so the
+    /// branch to `skip` after the loop is the same test the unrolled one ends
+    /// with.
+    fn all_zero_loop(&mut self, through: Option<u32>, at: u32, words: u32, skip: Label) {
+        let (bytes, zero) = if self.target.is_arm64() {
+            let mut a = Asm::new();
+            match through {
+                Some(slot) => a.ldr(10, 0, slot),
+                None => a.mov_reg(10, 0),
+            }
+            if at > 0 {
+                a.add_imm(10, 10, at);
+            }
+            a.mov_imm(11, u64::from(words));
+            let top = a.next();
+            a.ldr(9, 10, 0);
+            a.add_imm(10, 10, 8);
+            let found = a.cbnz_x(9);
+            a.sub_imm(11, 11, 1);
+            a.cbnz_x_back(11, top);
+            let zero = a.cbz_x(9);
+            a.here(found);
+            (a.finish().0, zero.at())
+        } else {
+            let mut a = X86::new();
+            match through {
+                Some(slot) => a.ldr(RDX, RDI, slot),
+                None => a.mov_reg(RDX, RDI),
+            }
+            if at > 0 {
+                a.add_imm(RDX, at);
+            }
+            a.mov_imm(RCX, u64::from(words));
+            let top = a.next();
+            a.ldr(RAX, RDX, 0);
+            a.add_imm(RDX, 8);
+            let found = a.cbnz_x(RAX);
+            a.sub_imm(RCX, 1);
+            a.jnz_back(top);
+            let zero = a.cbz_x(RAX);
+            a.here(found);
+            (a.finish().0, zero.at())
+        };
+        let start = self.put_code(&bytes);
+        self.cond_to(start + zero, skip);
     }
 
     fn glue_loop_test(&mut self, i: u32, n: u32, tv: V, fv: V, fall: Jump) {
