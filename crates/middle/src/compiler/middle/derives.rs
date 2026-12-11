@@ -717,6 +717,93 @@ fn children(d: &Desc) -> Vec<usize> {
     }
 }
 
+/// Which descriptors lie on a cycle, so a value of one can hold another of
+/// its own type: Tarjan's strongly connected components, walked from each
+/// descriptor as it is first asked about, so every descriptor and edge is
+/// visited once however many are asked.
+#[derive(Default)]
+struct Cycles {
+    nodes: HashMap<usize, Visit>,
+    /// The descriptors whose component is still open, in visit order.
+    stack: Vec<usize>,
+    visited: u32,
+}
+
+/// One descriptor in [`Cycles`].
+#[derive(Default, Clone, Copy)]
+struct Visit {
+    /// Its visit number, from 1.
+    order: u32,
+    /// The least visit number it reaches on the stack.
+    low: u32,
+    /// Whether it is on the stack.
+    open: bool,
+    /// The answer, once its component is complete.
+    cyclic: bool,
+}
+
+impl Cycles {
+    fn recursive(&mut self, descs: &[Desc], desc: usize) -> bool {
+        if !self.nodes.contains_key(&desc) {
+            self.walk(descs, desc);
+        }
+        self.nodes.get(&desc).is_some_and(|v| v.cyclic)
+    }
+
+    fn enter(&mut self, descs: &[Desc], d: usize, work: &mut Vec<(usize, Vec<usize>, usize)>) {
+        self.visited += 1;
+        let (order, low, open, cyclic) = (self.visited, self.visited, true, false);
+        self.nodes.insert(
+            d,
+            Visit {
+                order,
+                low,
+                open,
+                cyclic,
+            },
+        );
+        self.stack.push(d);
+        work.push((d, descs.get(d).map(children).unwrap_or_default(), 0));
+    }
+
+    fn walk(&mut self, descs: &[Desc], root: usize) {
+        let mut work = Vec::new();
+        self.enter(descs, root, &mut work);
+        while let Some((d, kids, at)) = work.last_mut() {
+            let d = *d;
+            if let Some(&k) = kids.get(*at) {
+                *at += 1;
+                match self.nodes.get(&k).copied() {
+                    None => self.enter(descs, k, &mut work),
+                    Some(seen) => {
+                        if seen.open {
+                            let me = self.nodes.entry(d).or_default();
+                            me.low = me.low.min(seen.order);
+                            me.cyclic |= k == d;
+                        }
+                    }
+                }
+                continue;
+            }
+            work.pop();
+            let me = self.nodes.get(&d).copied().unwrap_or_default();
+            if let Some((parent, _, _)) = work.last() {
+                let up = self.nodes.entry(*parent).or_default();
+                up.low = up.low.min(me.low);
+            }
+            if me.low == me.order {
+                let from = self.stack.iter().rposition(|&x| x == d).unwrap_or(0);
+                let several = self.stack.len() - from > 1;
+                for x in self.stack.drain(from..) {
+                    let v = self.nodes.entry(x).or_default();
+                    v.open = false;
+                    v.cyclic |= several;
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Generation
 // ---------------------------------------------------------------------------
@@ -727,6 +814,9 @@ fn children(d: &Desc) -> Vec<usize> {
 enum Part {
     Text(String),
     Str(Expr),
+    /// A value of the described type, which its worker appends
+    /// ([`Generator::show`]).
+    Into(usize, Expr),
 }
 
 /// Adjacent literal text as one part: a field name and the separator before it
@@ -829,6 +919,14 @@ struct Generator {
     queue: Vec<(Op, usize, FuncIdx)>,
     /// Arity to the shared string joiner of that arity ([`Generator::joiner`]).
     joiners: HashMap<usize, FuncIdx>,
+    /// A generated `show` to its worker ([`Generator::worker`]).
+    workers: HashMap<FuncIdx, FuncIdx>,
+    /// Workers whose body is still to be built, with their descriptor.
+    work: Vec<(usize, FuncIdx)>,
+    /// Which descriptors are [`Generator::recursive`], found as asked.
+    cycles: Cycles,
+    /// `str.concat` as a function ([`Generator::concat`]), once minted.
+    concat: Option<FuncIdx>,
     /// The three helpers every decoder shares ([`Generator::helper`]).
     helpers: HashMap<Helper, FuncIdx>,
     /// How many runtime functions decoders call ([`Generator::rt`]),
@@ -870,6 +968,10 @@ impl Generator {
             routed: HashMap::default(),
             queue: Vec::new(),
             joiners: HashMap::default(),
+            workers: HashMap::default(),
+            work: Vec::new(),
+            cycles: Cycles::default(),
+            concat: None,
             helpers: HashMap::default(),
             runtime: 0,
             out,
@@ -1008,8 +1110,14 @@ impl Generator {
 
     /// Builds every queued body, including the ones building a body queues.
     fn drain(&mut self) {
-        while let Some((op, desc, idx)) = self.queue.pop() {
-            let built = self.body(op, desc);
+        loop {
+            let (built, idx) = if let Some((op, desc, idx)) = self.queue.pop() {
+                (self.body(op, desc), idx)
+            } else if let Some((desc, idx)) = self.work.pop() {
+                (self.worker_body(desc), idx)
+            } else {
+                return;
+            };
             let Some((frame, expr)) = built else { continue };
             if crate::profile::enabled() {
                 crate::profile::work(crate::profile::Work::DeriveNodesBuilt, nodes(&expr));
@@ -1330,7 +1438,13 @@ impl Generator {
             Op::Show => {
                 let x = frame.param("x", &ty);
                 let xe = self.local_expr(x, &ty);
-                self.show(desc, xe, &mut frame)?
+                if self.recursive(desc) {
+                    let f = self.worker(desc)?;
+                    let (empty, str_ty) = (self.str_lit(""), self.str_ty());
+                    self.call(f, vec![empty, xe], str_ty)
+                } else {
+                    self.show(desc, None, xe, &mut frame)?
+                }
             }
             Op::ToJson => {
                 let x = frame.param("x", &ty);
@@ -1351,6 +1465,18 @@ impl Generator {
                 self.decode(desc, j, p, &mut frame)?
             }
         };
+        Some((frame, expr))
+    }
+
+    /// A worker's parameters, the string it appends to and the value, and its
+    /// body ([`Generator::worker`]).
+    fn worker_body(&mut self, desc: usize) -> Option<(Frame, Expr)> {
+        let (ty, str_ty) = (self.ty_of(desc), self.str_ty());
+        let mut frame = Frame::new();
+        let acc = frame.param("acc", &str_ty);
+        let x = frame.param("x", &ty);
+        let (acc, x) = (self.local_expr(acc, &str_ty), self.local_expr(x, &ty));
+        let expr = self.show(desc, Some(acc), x, &mut frame)?;
         Some((frame, expr))
     }
 
@@ -2037,7 +2163,20 @@ impl Generator {
 
     // -- rendering ----------------------------------------------------------
 
-    fn show(&mut self, desc: usize, x: Expr, frame: &mut Frame) -> Option<Expr> {
+    /// `x`'s rendering, or, under `acc`, `acc` with `x`'s rendering appended.
+    ///
+    /// A `show` answers a string of its own, and a field's rendering is a
+    /// string its parent copies into its own. That is cheap for a type only as
+    /// deep as its declaration, but a value of a type that can hold itself is
+    /// as deep as its data, and copying at every level made showing a list
+    /// 100,000 deep copy about five billion bytes. So such a type's `show` is
+    /// `worker("", x)` ([`Generator::worker`]), and the worker renders under
+    /// `acc`: it appends its text to the string it is handed and hands that
+    /// string to the worker of each field that can be deep, so each byte is
+    /// written once. `str.concat` takes the string, which is unique, and grows
+    /// it in place, doubling when it is full (MEMORY.md §5.3). A field that
+    /// can't be deep is rendered by its own `show` and appended.
+    fn show(&mut self, desc: usize, acc: Option<Expr>, x: Expr, frame: &mut Frame) -> Option<Expr> {
         let str_ty = self.str_ty();
         let descs = std::rc::Rc::clone(&self.descs);
         match descs.get(desc)? {
@@ -2095,18 +2234,32 @@ impl Generator {
                     .entries()
                     .map(|(i, f)| (f.name.clone(), i, f.ty))
                     .collect();
-                self.show_fields(name, *record, &parts, x, false)
+                self.show_fields(name, *record, &parts, acc, x, false)
             }
             Desc::Tuple(es) => {
                 let parts: Vec<(String, FieldId, usize)> =
                     es.entries().map(|(i, d)| (String::new(), i, *d)).collect();
-                self.show_fields("", false, &parts, x, true)
+                self.show_fields("", false, &parts, acc, x, true)
             }
             Desc::Array(elem) => {
                 let elem_ty = self.ty_of(*elem);
-                let f = self.request(Op::Show, *elem)?;
-                let ptr = self.fn_ref(f, vec![elem_ty], str_ty);
-                Some(self.intrinsic("deriveArrayShow", vec![elem_ty], vec![x, ptr], str_ty))
+                let Some(acc) = acc else {
+                    let f = self.request(Op::Show, *elem)?;
+                    let ptr = self.fn_ref(f, vec![elem_ty], str_ty);
+                    return Some(self.intrinsic(
+                        "deriveArrayShow",
+                        vec![elem_ty],
+                        vec![x, ptr],
+                        str_ty,
+                    ));
+                };
+                // The list is deep only through its elements, so they can be
+                // deep too, and each is appended by its own worker.
+                let f = self.worker(*elem)?;
+                let ptr = self.fn_ref(f, vec![str_ty, elem_ty], str_ty);
+                // A function rather than an `ExprKind::Intrinsic`, so that
+                // `middle::rc` hands it the accumulator (`TAKEN_NATIVELY`).
+                Some(self.rt("deriveArrayShowInto", vec![acc, x, ptr], str_ty))
             }
             Desc::Option(inner) => {
                 let ty = self.ty_of(desc);
@@ -2114,18 +2267,14 @@ impl Generator {
                 let v = frame.local("v", &inner_ty);
                 let some =
                     self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
-                let shown = self.at(Op::Show, *inner, vec![self.local_expr(v, &inner_ty)])?;
-                let body = self.joined(vec![
-                    Part::Text(".Some(".into()),
-                    Part::Str(shown),
-                    Part::Text(")".into()),
-                ]);
+                let value = self.local_expr(v, &inner_ty);
+                let shown = self.part(acc.is_some(), *inner, value)?;
+                let parts = vec![Part::Text(".Some(".into()), shown, Part::Text(")".into())];
+                let body = self.rendered(acc.clone(), parts)?;
+                let none = self.rendered(acc, vec![Part::Text(".None".into())])?;
                 Some(self.match_(
                     x,
-                    vec![
-                        self.arm(some, body),
-                        self.arm(self.wild(&ty), self.str_lit(".None")),
-                    ],
+                    vec![self.arm(some, body), self.arm(self.wild(&ty), none)],
                     str_ty,
                 ))
             }
@@ -2139,10 +2288,10 @@ impl Generator {
                         binds.push((fi, frame.local("v", &fty), fty));
                     }
                     let pat = self.variant_pattern(&ty, vi, &binds)?;
-                    let body = if v.fields.is_empty() {
-                        self.str_lit(&format!(".{}", v.name))
+                    let mut parts: Vec<Part> = Vec::new();
+                    if v.fields.is_empty() {
+                        parts.push(Part::Text(format!(".{}", v.name)));
                     } else {
-                        let mut parts: Vec<Part> = Vec::new();
                         let open = if v.record {
                             format!(".{} {{ ", v.name)
                         } else {
@@ -2157,26 +2306,146 @@ impl Generator {
                                 parts.push(Part::Text(format!("{}: ", f.name)));
                             }
                             let (_, l, lt) = binds.get(k)?;
-                            let shown = self.at(Op::Show, f.ty, vec![self.local_expr(*l, lt)])?;
-                            parts.push(Part::Str(shown));
+                            let value = self.local_expr(*l, lt);
+                            parts.push(self.part(acc.is_some(), f.ty, value)?);
                         }
                         parts.push(Part::Text(if v.record {
                             " }".to_string()
                         } else {
                             ")".to_string()
                         }));
-                        self.joined(parts)
-                    };
+                    }
+                    let body = self.rendered(acc.clone(), parts)?;
                     arms.push(self.arm(pat, body));
                 }
                 Some(self.match_(x, arms, str_ty))
             }
             Desc::Members { list, to, .. } => {
                 let xs = self.members_of(*to, *list, x);
-                self.at(Op::Show, *list, vec![xs])
+                match acc {
+                    None => self.at(Op::Show, *list, vec![xs]),
+                    Some(acc) => {
+                        let f = self.worker(*list)?;
+                        Some(self.call(f, vec![acc, xs], str_ty))
+                    }
+                }
             }
             Desc::Opaque(_) => None,
         }
+    }
+
+    /// Whether a value of the described type can hold another of its own
+    /// type, and so be as deep as its data rather than its declaration.
+    fn recursive(&mut self, desc: usize) -> bool {
+        let descs = std::rc::Rc::clone(&self.descs);
+        self.cycles.recursive(&descs, desc)
+    }
+
+    /// The worker that appends a value of the described type to the string it
+    /// is handed ([`Generator::show`]), minted on first use. It is shared by
+    /// every descriptor its `show` is, and named after it.
+    fn worker(&mut self, desc: usize) -> Option<FuncIdx> {
+        let show = self.request(Op::Show, desc)?;
+        if let Some(f) = self.workers.get(&show) {
+            return Some(*f);
+        }
+        let str_ty = self.str_ty();
+        let shown = self.funcs.get(show);
+        let (symbol, debug_name) = (
+            format!("{}$into", shown.symbol),
+            format!("{}$into", shown.debug_name),
+        );
+        // Reserved before the body is built, so that a type that holds
+        // itself finds its own worker rather than minting another.
+        let idx = self.funcs.push(Func {
+            symbol,
+            debug_name,
+            params: Vec::new(),
+            locals: typed::Locals::new(),
+            kind: FuncKind::Unbuilt,
+            ret: str_ty,
+            desc: None,
+            env: false,
+            span: Span::NONE,
+        });
+        self.workers.insert(show, idx);
+        self.work.push((desc, idx));
+        Some(idx)
+    }
+
+    /// The part that renders a field's `value`: under a worker, a field that
+    /// can be deep is appended by its own worker, and any other is a string
+    /// its `show` renders.
+    fn part(&mut self, into: bool, desc: usize, value: Expr) -> Option<Part> {
+        if into && self.recursive(desc) {
+            return Some(Part::Into(desc, value));
+        }
+        Some(Part::Str(self.at(Op::Show, desc, vec![value])?))
+    }
+
+    /// `parts` rendered: joined into a string of their own, or, under `acc`,
+    /// appended to it in order.
+    fn rendered(&mut self, acc: Option<Expr>, parts: Vec<Part>) -> Option<Expr> {
+        let Some(mut acc) = acc else {
+            return Some(self.one_string(parts));
+        };
+        let str_ty = self.str_ty();
+        let mut run: Vec<Part> = Vec::new();
+        for p in merge(parts) {
+            match p {
+                Part::Into(d, value) => {
+                    acc = self.append(acc, std::mem::take(&mut run));
+                    let f = self.worker(d)?;
+                    acc = self.call(f, vec![acc, value], str_ty);
+                }
+                p => run.push(p),
+            }
+        }
+        Some(self.append(acc, run))
+    }
+
+    /// `acc` with a run of strings appended. The run is joined first, so it
+    /// is one append.
+    fn append(&mut self, acc: Expr, run: Vec<Part>) -> Expr {
+        let s = self.one_string(run);
+        let f = self.concat();
+        self.call(f, vec![acc, s], self.str_ty())
+    }
+
+    /// Parts as one string: a literal where they are one text, and joined
+    /// otherwise. Every run of parts opens and closes with text, so one that
+    /// is not text is never alone.
+    fn one_string(&mut self, parts: Vec<Part>) -> Expr {
+        match parts.as_slice() {
+            [Part::Text(t)] => self.str_lit(t),
+            _ => self.joined(parts),
+        }
+    }
+
+    /// `str.concat`, as a function every worker appends through. It takes its
+    /// left side (`middle::rc`'s `TAKEN_NATIVELY`), so a unique string grows
+    /// in place.
+    fn concat(&mut self) -> FuncIdx {
+        if let Some(f) = self.concat {
+            return f;
+        }
+        let str_ty = self.str_ty();
+        let mut frame = Frame::new();
+        frame.param("acc", &str_ty);
+        frame.param("s", &str_ty);
+        let idx = self.funcs.push(Func {
+            symbol: "derive$concat".into(),
+            debug_name: "derive$concat".into(),
+            params: frame.params,
+            locals: frame.locals,
+            kind: FuncKind::Intrinsic("str.concat".into()),
+            ret: str_ty,
+            desc: None,
+            env: false,
+            span: Span::NONE,
+        });
+        self.concat = Some(idx);
+        idx
     }
 
     /// The rendered pieces of one value, joined by a **single shared call**
@@ -2213,7 +2482,7 @@ impl Generator {
             .into_iter()
             .map(|p| match p {
                 Part::Text(t) => self.str_lit(&t),
-                Part::Str(e) => e,
+                Part::Str(e) | Part::Into(_, e) => e,
             })
             .collect();
         let ret = self.str_ty();
@@ -2264,7 +2533,7 @@ impl Generator {
             .into_iter()
             .map(|p| match p {
                 Part::Text(t) => TemplatePart::Text(t.as_str().into()),
-                Part::Str(e) => TemplatePart::Hole(e),
+                Part::Str(e) | Part::Into(_, e) => TemplatePart::Hole(e),
             })
             .collect();
         Expr::new(ExprKind::Template { parts }, self.str_ty(), Span::NONE)
@@ -2275,6 +2544,7 @@ impl Generator {
         name: &str,
         record: bool,
         fields: &[(String, FieldId, usize)],
+        acc: Option<Expr>,
         x: Expr,
         tuple: bool,
     ) -> Option<Expr> {
@@ -2297,11 +2567,10 @@ impl Generator {
             }
             let fty = self.ty_of(*d);
             let proj = self.project(x.clone(), *index, tuple, fty);
-            let shown = self.at(Op::Show, *d, vec![proj])?;
-            parts.push(Part::Str(shown));
+            parts.push(self.part(acc.is_some(), *d, proj)?);
         }
         parts.push(Part::Text(close.to_string()));
-        Some(self.joined(parts))
+        self.rendered(acc, parts)
     }
 
     // -- JSON ---------------------------------------------------------------
@@ -2345,6 +2614,129 @@ impl Generator {
             Ty::array(pair_ty),
             Span::NONE,
         )
+    }
+
+    /// The `Json` of a struct, a tuple or a variant's payload: an object of
+    /// `fields` where `record`, and an array of them otherwise. Each field is
+    /// its key, its descriptor and its value. Under `tag`, it is the payload
+    /// of a one-member object keyed by the variant's name.
+    ///
+    /// Where a field's type contains `desc`'s own, the value is recursive, and
+    /// a recursive function's frame is one per level of it. Written out here,
+    /// every list, pair and rendering the value is built from was a temporary
+    /// of that frame, and a list 100,000 deep ran out of stack. So the fields
+    /// that recurse are converted here and everything else is built by a
+    /// function of its own (`which` names it), which the recursion only calls.
+    fn json_payload(
+        &mut self,
+        desc: usize,
+        which: usize,
+        record: bool,
+        fields: Vec<(String, usize, Expr)>,
+        tag: Option<&str>,
+    ) -> Option<Expr> {
+        // Only a type that can hold itself has a field that reaches it, and
+        // most can't, which is asked once a type rather than once a field.
+        let recursive = self.recursive(desc);
+        let reaching: Vec<bool> = fields
+            .iter()
+            .map(|(_, d, _)| recursive && self.reaches(vec![*d], desc))
+            .collect();
+        if !reaching.contains(&true) {
+            let parts = fields
+                .into_iter()
+                .map(|(k, d, v)| (k, Some(d), v))
+                .collect();
+            return self.json_parts(record, parts, tag);
+        }
+        let json = self.result_ty(Op::ToJson);
+        let mut frame = Frame::new();
+        let mut parts: Vec<(String, Option<usize>, Expr)> = Vec::new();
+        let mut args: Vec<Expr> = Vec::new();
+        for ((k, d, v), reaches) in fields.into_iter().zip(reaching) {
+            if reaches {
+                args.push(self.at(Op::ToJson, d, vec![v])?);
+                let p = frame.param("j", &json);
+                parts.push((k, None, self.local_expr(p, &json)));
+            } else {
+                let ty = self.ty_of(d);
+                args.push(v);
+                let p = frame.param("v", &ty);
+                parts.push((k, Some(d), self.local_expr(p, &ty)));
+            }
+        }
+        let body = self.json_parts(record, parts, tag)?;
+        let parent = self.funcs.get(*self.routed.get(&(Op::ToJson, desc))?);
+        let (symbol, debug_name) = (
+            format!("{}$v{which}", parent.symbol),
+            format!("{}$v{which}", parent.debug_name),
+        );
+        if crate::profile::enabled() {
+            crate::profile::work(crate::profile::Work::DeriveNodesBuilt, nodes(&body));
+        }
+        let f = self.funcs.push(Func {
+            symbol,
+            debug_name,
+            params: frame.params,
+            locals: frame.locals,
+            kind: FuncKind::Body(body),
+            ret: json,
+            desc: None,
+            env: false,
+            span: Span::NONE,
+        });
+        Some(self.call(f, args, json))
+    }
+
+    /// [`Generator::json_payload`]'s `Json`, written out. A field with a
+    /// descriptor is converted here, and one without is a `Json` already.
+    fn json_parts(
+        &mut self,
+        record: bool,
+        fields: Vec<(String, Option<usize>, Expr)>,
+        tag: Option<&str>,
+    ) -> Option<Expr> {
+        let mut members: Vec<(String, Expr)> = Vec::new();
+        for (k, d, v) in fields {
+            let j = match d {
+                Some(d) => self.at(Op::ToJson, d, vec![v])?,
+                None => v,
+            };
+            members.push((k, j));
+        }
+        let payload = if record {
+            let obj = self.json_members(members);
+            self.json_lit("Object", vec![obj])?
+        } else {
+            let arr = self.json_array(members.into_iter().map(|(_, v)| v).collect());
+            self.json_lit("Array", vec![arr])?
+        };
+        match tag {
+            Some(name) => {
+                let wrapper = self.json_members(vec![(name.to_string(), payload)]);
+                self.json_lit("Object", vec![wrapper])
+            }
+            None => Some(payload),
+        }
+    }
+
+    /// Whether a value described by any of `from` can hold one described by
+    /// `to`.
+    fn reaches(&self, from: Vec<usize>, to: usize) -> bool {
+        let mut seen = crate::hash::Set::default();
+        let mut todo = from;
+        while let Some(d) = todo.pop() {
+            if d == to {
+                return true;
+            }
+            if !seen.insert(d) {
+                continue;
+            }
+            if let Some(desc) = self.desc(d) {
+                todo.extend(children(desc));
+            }
+        }
+        false
     }
 
     /// Whether a value of the described type can be written as `null`: `()`,
@@ -2391,35 +2783,22 @@ impl Generator {
                 }
             }
             Desc::Struct { record, fields, .. } => {
-                let mut members: Vec<(String, Expr)> = Vec::new();
-                let mut items: Vec<Expr> = Vec::new();
+                let mut parts: Vec<(String, usize, Expr)> = Vec::new();
                 for (i, f) in fields.entries() {
                     let fty = self.ty_of(f.ty);
                     let proj = self.project(x.clone(), i, false, fty);
-                    let v = self.at(Op::ToJson, f.ty, vec![proj])?;
-                    if *record {
-                        members.push((f.name.clone(), v));
-                    } else {
-                        items.push(v);
-                    }
+                    parts.push((f.name.clone(), f.ty, proj));
                 }
-                if *record {
-                    let obj = self.json_members(members);
-                    self.json_lit("Object", vec![obj])
-                } else {
-                    let arr = self.json_array(items);
-                    self.json_lit("Array", vec![arr])
-                }
+                self.json_payload(desc, 0, *record, parts, None)
             }
             Desc::Tuple(es) => {
-                let mut items: Vec<Expr> = Vec::new();
+                let mut parts: Vec<(String, usize, Expr)> = Vec::new();
                 for (i, d) in es.entries() {
                     let fty = self.ty_of(*d);
                     let proj = self.project(x.clone(), i, true, fty);
-                    items.push(self.at(Op::ToJson, *d, vec![proj])?);
+                    parts.push((String::new(), *d, proj));
                 }
-                let arr = self.json_array(items);
-                self.json_lit("Array", vec![arr])
+                self.json_payload(desc, 0, false, parts, None)
             }
             Desc::Array(elem) => {
                 let elem_ty = self.ty_of(*elem);
@@ -2469,26 +2848,13 @@ impl Generator {
                         let name = self.str_lit(&v.name);
                         self.json_lit("Str", vec![name])?
                     } else {
-                        let mut members: Vec<(String, Expr)> = Vec::new();
-                        let mut items: Vec<Expr> = Vec::new();
+                        let mut parts: Vec<(String, usize, Expr)> = Vec::new();
                         for (k, f) in v.fields.iter().enumerate() {
                             let (_, l, lt) = binds.get(k)?;
-                            let one = self.at(Op::ToJson, f.ty, vec![self.local_expr(*l, lt)])?;
-                            if v.record {
-                                members.push((f.name.clone(), one));
-                            } else {
-                                items.push(one);
-                            }
+                            parts.push((f.name.clone(), f.ty, self.local_expr(*l, lt)));
                         }
-                        let payload = if v.record {
-                            let obj = self.json_members(members);
-                            self.json_lit("Object", vec![obj])?
-                        } else {
-                            let arr = self.json_array(items);
-                            self.json_lit("Array", vec![arr])?
-                        };
-                        let wrapper = self.json_members(vec![(v.name.clone(), payload)]);
-                        self.json_lit("Object", vec![wrapper])?
+                        let tag = Some(v.name.as_str());
+                        self.json_payload(desc, vi.index(), v.record, parts, tag)?
                     };
                     arms.push(self.arm(pat, body));
                 }
@@ -3579,7 +3945,7 @@ impl Generator {
                 let (a, b) = (args.next()?, args.next()?);
                 self.compare(desc, a, b, &mut frame)
             }
-            Op::Show => self.show(desc, args.next()?, &mut frame),
+            Op::Show => self.show(desc, None, args.next()?, &mut frame),
             Op::ToJson => self.json_of(desc, args.next()?, &mut frame),
             Op::Hash => {
                 let (h, x) = (args.next()?, args.next()?);

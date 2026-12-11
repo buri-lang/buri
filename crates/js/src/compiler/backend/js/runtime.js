@@ -663,76 +663,106 @@ function $json_str(s) {
   return [3, s];
 }
 
-// The three loops the encoding walk needs. Each was a `.map(…)` once, which
-// allocates an arrow per call, and encoding is a per-element operation.
-function $jsonFields(fields, types, xs) {
-  const out = new Array(fields.length);
-  for (let i = 0; i < fields.length; i++) out[i] = [fields[i], $json_of(xs[i], types[i])];
-  return out;
-}
-
-function $jsonArgs(xs, types) {
-  const out = new Array(xs.length);
-  for (let i = 0; i < xs.length; i++) out[i] = $json_of(xs[i], types[i]);
-  return out;
-}
-
-// One shared element type, which is what a list has.
-function $jsonEach(xs, t) {
-  const out = new Array(xs.length);
-  for (let i = 0; i < xs.length; i++) out[i] = $json_of(xs[i], t);
-  return out;
-}
-
 // Whether a payload of this descriptor can be written as `null`: `()`, and an
 // `Option`.
 function $jsonNullable(d) {
   return d[0] === 1 || d[0] === 7;
 }
 
+// The walk keeps its own stack rather than recursing per level, so a value
+// as deep as memory allows encodes. Each entry is a value, its descriptor and
+// the slot its encoding goes in: an array and an index.
 function $json_of(v, d) {
-  const k = d[0];
-  if (k === 0) {
-    const p = d[1];
-    if (p === "b") return [1, v];
-    // A `Char` is a one-scalar string, so it is a JSON string like `Str`.
-    if (p === "s" || p === "c") return [3, v];
-    // A number keeps its text, which is its `show`: exact at any width.
-    return [2, $show(v, d)];
+  const root = [undefined];
+  const todo = [v, d, root, 0];
+  while (todo.length) {
+    const at = todo.pop();
+    const out = todo.pop();
+    d = todo.pop();
+    out[at] = $jsonStep(todo.pop(), d, todo);
   }
-  if (k === 1) return [0];
-  if (k === 2) {
+  return root[0];
+}
+
+// Components `from..` of `xs` with one descriptor each, or with the one
+// descriptor `types` when `one`, pushed to land in `out` from `to` on, the
+// first coming off first.
+function $jsonPush(todo, xs, from, n, types, one, out, to) {
+  for (let i = n - 1; i >= 0; i--) todo.push(xs[i + from], one ? types : types[i], out, i + to);
+}
+
+// A struct's or a variant's fields from `from` on: an object of its members
+// when `record`, and an array otherwise.
+function $jsonFields(todo, xs, from, record, fields, types) {
+  const n = types.length;
+  if (!record) {
+    const items = new Array(n);
+    $jsonPush(todo, xs, from, n, types, false, items, 0);
+    return [4, items];
+  }
+  const members = new Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    members[i] = [fields[i], undefined];
+    todo.push(xs[i + from], types[i], members[i], 1);
+  }
+  return [5, members];
+}
+
+// One level of `$json_of`: the encoding of `v`, its components pushed on
+// `todo` to be filled in.
+function $jsonStep(v, d, todo) {
+  for (;;) {
+    const k = d[0];
+    if (k === 0) {
+      const p = d[1];
+      if (p === "b") return [1, v];
+      // A `Char` is a one-scalar string, so it is a JSON string like `Str`.
+      if (p === "s" || p === "c") return [3, v];
+      // A number keeps its text, which is its `show`: exact at any width.
+      return [2, $show(v, d)];
+    }
+    if (k === 1) return [0];
     // [2, name, record, fields, types]
-    const [, , record, fields, types] = d;
-    if (record) return [5, $jsonFields(fields, types, v)];
-    return [4, $jsonArgs(v, types)];
+    if (k === 2) return $jsonFields(todo, v, 0, d[2], d[3], d[4]);
+    if (k === 3) {
+      // [3, name, variants, payloadless] — externally tagged: a variant with no
+      // fields is its own name, and one with fields is a single-member object.
+      const [, , variants, flat] = d;
+      const [vname, record, fields, types] = variants[flat ? v : v[0]];
+      if (!fields.length) return [3, vname];
+      return [5, [[vname, $jsonFields(todo, v, 1, record, fields, types)]]];
+    }
+    // [7, payload] — an `Option`, which is its payload or `null`. A payload
+    // that can itself be `null` is wrapped in an array of one, so the two
+    // layers stay apart.
+    if (k === 7) {
+      if (v === undefined) return [0];
+      if ($jsonNullable(d[1])) {
+        const one = [undefined];
+        todo.push($val(v), d[1], one, 0);
+        return [4, one];
+      }
+      v = $val(v);
+      d = d[1];
+      continue;
+    }
+    if (k === 8) {
+      v = d[3](v, d[2]);
+      d = d[1];
+      continue;
+    }
+    if (k === 9) {
+      v = d[2](v, 0);
+      d = d[1];
+      continue;
+    }
+    if (k === 4 || k === 5) {
+      const items = new Array(v.length);
+      $jsonPush(todo, v, 0, v.length, d[1], k === 4, items, 0);
+      return [4, items];
+    }
+    return [0];
   }
-  if (k === 3) {
-    // [3, name, variants, payloadless] — externally tagged: a variant with no
-    // fields is its own name, and one with fields is a single-member object.
-    const [, , variants, flat] = d;
-    const tag = flat ? v : v[0];
-    const [vname, record, fields, types] = variants[tag];
-    if (!fields.length) return [3, vname];
-    const args = flat ? [] : v.slice(1);
-    const payload = record
-      ? [5, $jsonFields(fields, types, args)]
-      : [4, $jsonArgs(args, types)];
-    return [5, [[vname, payload]]];
-  }
-  // [7, payload] — an `Option`, which is its payload or `null`. A payload
-  // that can itself be `null` is wrapped in an array of one, so the two
-  // layers stay apart.
-  if (k === 7) {
-    if (v === undefined) return [0];
-    const j = $json_of($val(v), d[1]);
-    return $jsonNullable(d[1]) ? [4, [j]] : j;
-  }
-  if (k === 8) return $json_of(d[3](v, d[2]), d[1]);
-  if (k === 9) return $json_of(d[2](v, 0), d[1]);
-  if (k === 4) return [4, $jsonEach(v, d[1])];
-  if (k === 5) return [4, $jsonArgs(v, d[1])];
-  return [0];
 }
 
 // What the document actually held, for the message. Never the value itself: a

@@ -1376,6 +1376,7 @@ const TAKEN_NATIVELY: &[(&str, usize)] = &[
     ("list.foldResultCtx", 3),
     ("str.show", 0),
     ("str.concat", 0),
+    ("deriveArrayShowInto", 0),
 ];
 
 /// The intrinsic parameters JavaScript **keeps**: the element `push`,
@@ -2125,9 +2126,11 @@ fn intrinsic_purity(name: &str) -> ir::Purity {
         "derivePrimHash" | "deriveArrayHash" | "deriveArrayEq" | "deriveArrayCompare" => {
             ir::Purity::Pure
         }
-        "derivePrimShow" | "deriveArrayShow" | "derivePrimJson" | "deriveArrayJson" => {
-            ir::Purity::Allocating
-        }
+        "derivePrimShow"
+        | "deriveArrayShow"
+        | "deriveArrayShowInto"
+        | "derivePrimJson"
+        | "deriveArrayJson" => ir::Purity::Allocating,
         _ => ir::Purity::Effectful,
     }
 }
