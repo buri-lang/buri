@@ -85,15 +85,15 @@ pub struct Store {
     mode: BuildMode,
     explain: bool,
     /// Every file named this run, by repository-relative name, as a number.
-    ids: std::collections::HashMap<String, u32>,
+    ids: crate::hash::Map<String, u32>,
     names: Vec<String>,
-    paths: crate::hash::Map<PathBuf, u32>,
+    paths: crate::hash::Map<std::ffi::OsString, u32>,
     /// Each named file's hash now, by number.
     hashes: Vec<Option<u64>>,
     /// Each closure node asked about, by key: the node when it still holds.
-    holds: std::collections::HashMap<String, Option<std::rc::Rc<Node>>>,
+    holds: crate::hash::Map<String, Option<std::rc::Rc<Node>>>,
     /// The node each target's record named or was written with, this run.
-    nodes: std::collections::HashMap<TargetId, (ActionKey, std::rc::Rc<Node>)>,
+    nodes: crate::hash::Map<TargetId, (ActionKey, std::rc::Rc<Node>)>,
     /// Records [`Store::remember`] took, written by [`Store::flush`].
     pending: Vec<Pending>,
 }
@@ -152,12 +152,12 @@ impl Store {
             graph,
             mode: flags.mode,
             explain: flags.explain,
-            ids: std::collections::HashMap::new(),
+            ids: crate::hash::Map::default(),
             names: Vec::new(),
             paths: crate::hash::Map::default(),
             hashes: Vec::new(),
-            holds: std::collections::HashMap::new(),
-            nodes: std::collections::HashMap::new(),
+            holds: crate::hash::Map::default(),
+            nodes: crate::hash::Map::default(),
             pending: Vec::new(),
         }
     }
@@ -176,11 +176,11 @@ impl Store {
 
     /// [`Store::id`] for a path, named repository-relatively once a run.
     fn id_of_path(&mut self, session: &Session, path: &Path) -> u32 {
-        if let Some(&id) = self.paths.get(path) {
+        if let Some(&id) = self.paths.get(path.as_os_str()) {
             return id;
         }
         let id = self.id(&session.workspace.rel_of(path));
-        self.paths.insert(path.to_path_buf(), id);
+        self.paths.insert(path.as_os_str().to_os_string(), id);
         id
     }
 
