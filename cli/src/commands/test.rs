@@ -400,7 +400,15 @@ fn one_pass(
     }
     // A graph that does not describe the code tests nothing: a file no rule
     // lists, a dependency named twice, a cycle.
-    let graph = crate::commands::lint::graph_errors(&session, &targets);
+    // `check_during_build` opens the lint records first: their listing of the
+    // repository holds the files each package's graph errors read.
+    let lints = session.workspace.repo.lint.check_during_build;
+    let mut store =
+        lints.then(|| crate::commands::lint_cache::Store::open(&session.root, &args.flags));
+    let listing = store
+        .as_mut()
+        .map(crate::commands::lint_cache::Store::listing);
+    let graph = crate::commands::lint::graph_errors(&session, &targets, listing.as_deref());
     if session.print(&graph) {
         return watch::Pass {
             code: 1,
@@ -439,10 +447,9 @@ fn one_pass(
     }
     let started = Instant::now();
     warm_linker(args);
-    let lints = session.workspace.repo.lint.check_during_build;
-    let linting = lints
-        .then(|| crate::commands::lint::Linting::before_build(&mut session, &targets, &args.flags))
-        .flatten();
+    let linting = store.and_then(|store| {
+        crate::commands::lint::Linting::before_build(&mut session, &targets, store)
+    });
     let lint_units = linting
         .as_ref()
         .map(|l| l.units(&targets))

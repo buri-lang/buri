@@ -1662,7 +1662,7 @@ fn build_repository(root: &std::path::Path) -> Result<Vec<BuildError>, String> {
     let targets = session.resolve_targets(&[])?;
     // A graph that does not describe the code builds nothing, as under
     // `buri build`.
-    let graph = crate::commands::lint::graph_errors(&session, &targets);
+    let graph = crate::commands::lint::graph_errors(&session, &targets, None);
     let targets = if graph.has_errors() {
         Vec::new()
     } else {
