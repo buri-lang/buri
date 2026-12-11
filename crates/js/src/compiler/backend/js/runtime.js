@@ -228,6 +228,11 @@ function $f32(n) {
 
 // --- The structural operations `derive` stands for ---------------------------
 //
+// Every walk here keeps the work it has still to do on a stack of its own
+// rather than on the engine's, so a value deeper than the engine's stack, a
+// long cons list or a tree with a long spine, is compared, hashed and shown
+// as a shallow one is.
+//
 // A descriptor is [kind, ...]. Kinds: 0 primitive, 1 unit, 2 struct, 3 enum,
 // 4 array, 5 tuple, 6 opaque, 7 option, 8 flags, 9 index set.
 //
@@ -264,37 +269,86 @@ function $eq(a, b) {
   // A fast path that is also the answer: SPEC 7.2 makes `==` an equivalence
   // relation, so one value compared with itself is equal at every type.
   if (a === b) return true;
+  if (!Array.isArray(a)) return $eqLeaf(a, b);
+  if (!Array.isArray(b) || a.length !== b.length) return false;
+  // The lists the walk is inside, each with the index it goes on from.
+  const up = [];
+  let i = 0;
+  for (;;) {
+    if (i < a.length) {
+      const x = a[i];
+      const y = b[i];
+      i++;
+      if (x === y) continue;
+      if (!Array.isArray(x)) {
+        if (!$eqLeaf(x, y)) return false;
+        continue;
+      }
+      if (!Array.isArray(y) || x.length !== y.length) return false;
+      up.push(a, b, i);
+      a = x;
+      b = y;
+      i = 0;
+      continue;
+    }
+    if (up.length === 0) return true;
+    i = up.pop();
+    b = up.pop();
+    a = up.pop();
+  }
+}
+
+// `$eq` of two values that are not `===`, the first of them not a list.
+function $eqLeaf(a, b) {
   // The one value `===` denies is itself. Both sides NaN is equal; one side
   // NaN and the other anything is not, at every depth.
   if (a !== a) return b !== b;
   // Two `Some(None)`s at the same nesting depth are the same value; they are
   // distinct objects, so `===` does not say so.
-  if (a !== null && typeof a === "object" && !Array.isArray(a) && a.$n !== undefined) {
+  if (a !== null && typeof a === "object" && a.$n !== undefined) {
     return b !== null && typeof b === "object" && b.$n === a.$n;
-  }
-  if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (!$eq(a[i], b[i])) return false;
-    return true;
   }
   return false;
 }
 
 // Returns the index of an `Order` variant: 0 Less, 1 Equal, 2 Greater.
 function $cmp(a, b) {
+  if (!Array.isArray(a) || b === undefined) return $cmpLeaf(a, b);
+  // The lists the walk is inside, each with the index it goes on from.
+  const up = [];
+  let i = 0;
+  for (;;) {
+    if (i < a.length && i < b.length) {
+      const x = a[i];
+      const y = b[i];
+      i++;
+      if (Array.isArray(x) && y !== undefined) {
+        up.push(a, b, i);
+        a = x;
+        b = y;
+        i = 0;
+        continue;
+      }
+      const c = $cmpLeaf(x, y);
+      if (c !== 1) return c;
+      continue;
+    }
+    if (a.length !== b.length) return a.length < b.length ? 0 : 2;
+    if (up.length === 0) return 1;
+    i = up.pop();
+    b = up.pop();
+    a = up.pop();
+  }
+}
+
+// `$cmp` of two values, the first of them not a list unless the second is
+// `None`.
+function $cmpLeaf(a, b) {
   // `None` sorts before every `Some`, and it is the only `undefined` there
   // is. Without this the comparisons below answer Equal for it, because
   // `undefined < x` and `undefined > x` are both false.
   if (a === undefined || b === undefined) {
     return a === b ? 1 : a === undefined ? 0 : 2;
-  }
-  if (Array.isArray(a)) {
-    const n = Math.min(a.length, b.length);
-    for (let i = 0; i < n; i++) {
-      const c = $cmp(a[i], b[i]);
-      if (c !== 1) return c;
-    }
-    return a.length < b.length ? 0 : a.length > b.length ? 2 : 1;
   }
   // `Str` and `Char` are both JavaScript strings, and `<` on one is UTF-16
   // code-unit order rather than the scalar order the language specifies. This
@@ -319,37 +373,36 @@ function $fcmp(a, b) {
 // `$cmp` for a shape with a float somewhere in it, which only the descriptor
 // can tell apart from an integer that JavaScript also holds as a `number`.
 function $cmpd(a, b, d) {
-  const k = d[0];
-  if (k === 0) return d[1] === "f" ? $fcmp(a, b) : $cmp(a, b);
-  if (k === 2) return $cmpEach(a, b, d[4], 0);
-  if (k === 3) {
-    if (d[3]) return $cmp(a, b);
-    if (a[0] !== b[0]) return a[0] < b[0] ? 0 : 2;
-    return $cmpEach(a, b, d[2][a[0]][3], 1);
+  // What is still to compare, last first: two values and their descriptor,
+  // or a list's length order and `null`, which the elements go before.
+  const todo = [];
+  for (;;) {
+    let c = 1;
+    const k = d === null ? -1 : d[0];
+    if (k === -1) c = a;
+    else if (k === 0) c = d[1] === "f" ? $fcmp(a, b) : $cmp(a, b);
+    else if (k === 2) $cmpPush(todo, a, b, d[4], 0);
+    else if (k === 3 && !d[3]) {
+      if (a[0] !== b[0]) c = a[0] < b[0] ? 0 : 2;
+      else $cmpPush(todo, a, b, d[2][a[0]][3], 1);
+    } else if (k === 4) {
+      todo.push(a.length < b.length ? 0 : a.length > b.length ? 2 : 1, null, null);
+      for (let i = Math.min(a.length, b.length) - 1; i >= 0; i--) todo.push(a[i], b[i], d[1]);
+    } else if (k === 5) $cmpPush(todo, a, b, d[1], 0);
+    else if (k === 7 && a !== undefined && b !== undefined) todo.push($val(a), $val(b), d[1]);
+    else c = $cmp(a, b);
+    if (c !== 1) return c;
+    if (todo.length === 0) return 1;
+    d = todo.pop();
+    b = todo.pop();
+    a = todo.pop();
   }
-  if (k === 4) {
-    const n = Math.min(a.length, b.length);
-    for (let i = 0; i < n; i++) {
-      const c = $cmpd(a[i], b[i], d[1]);
-      if (c !== 1) return c;
-    }
-    return a.length < b.length ? 0 : a.length > b.length ? 2 : 1;
-  }
-  if (k === 5) return $cmpEach(a, b, d[1], 0);
-  if (k === 7) {
-    if (a === undefined || b === undefined) return a === b ? 1 : a === undefined ? 0 : 2;
-    return $cmpd($val(a), $val(b), d[1]);
-  }
-  return $cmp(a, b);
 }
 
-// Components `from..` of two values, one descriptor per component.
-function $cmpEach(a, b, types, from) {
-  for (let i = 0; i < types.length; i++) {
-    const c = $cmpd(a[i + from], b[i + from], types[i]);
-    if (c !== 1) return c;
-  }
-  return 1;
+// Components `from..` of two values, one descriptor per component, pushed so
+// that the first comes off first.
+function $cmpPush(todo, a, b, types, from) {
+  for (let i = types.length - 1; i >= 0; i--) todo.push(a[i + from], b[i + from], types[i]);
 }
 
 // FNV-1a over 32 bits, which a double holds exactly. `Hash` returns a `U64`,
@@ -382,11 +435,11 @@ function $mixBytes(h, w) {
 }
 
 function $hashInto(h, x) {
-  if (Array.isArray(x)) {
-    h = $mix(h, x.length);
-    for (let i = 0; i < x.length; i++) h = $hashInto(h, x[i]);
-    return h;
-  }
+  return Array.isArray(x) ? $hashd(h, x, null) : $hashLeaf(h, x);
+}
+
+// `$hashInto` of a value that is not a list.
+function $hashLeaf(h, x) {
   if (x === undefined) return $mix(h, 0);
   if (x !== null && typeof x === "object" && x.$n !== undefined) return $mix(h, x.$n + 1);
   if (typeof x === "string") {
@@ -422,25 +475,40 @@ function $hashInto(h, x) {
 // `$hashInto` for a shape with an `Option` somewhere in it, which only the
 // descriptor can tell apart from its payload: `.Some(x)` is `x`. `.None`
 // mixes 0, and `.Some(x)` mixes 1 before `x`, as native `derives.rs`'s
-// `hash_option` does. The rest is `$hashInto`'s walk.
+// `hash_option` does. The rest is `$hashInto`'s walk, which is this one with a
+// `null` descriptor.
 function $hashd(h, x, d) {
-  const k = d[0];
-  if (k === 7) return x === undefined ? $mix(h, 0) : $hashd($mix(h, 1), $val(x), d[1]);
-  if (k === 2) return $hashEach($mix(h, x.length), x, d[4], 0);
-  if (k === 3 && !d[3]) return $hashEach($mix($mix(h, x.length), x[0]), x, d[2][x[0]][3], 1);
-  if (k === 4) {
-    h = $mix(h, x.length);
-    for (let i = 0; i < x.length; i++) h = $hashd(h, x[i], d[1]);
-    return h;
+  // What is still to mix, last first: a value and its descriptor.
+  const todo = [];
+  for (;;) {
+    const k = d === null ? -1 : d[0];
+    if (k === 7) {
+      h = $mix(h, x === undefined ? 0 : 1);
+      if (x !== undefined) todo.push($val(x), d[1]);
+    } else if (k === 2) {
+      h = $mix(h, x.length);
+      $hashPush(todo, x, d[4], 0);
+    } else if (k === 3 && !d[3]) {
+      h = $mix($mix(h, x.length), x[0]);
+      $hashPush(todo, x, d[2][x[0]][3], 1);
+    } else if (k === 5) {
+      h = $mix(h, x.length);
+      $hashPush(todo, x, d[1], 0);
+    } else if (k === 4 || Array.isArray(x)) {
+      h = $mix(h, x.length);
+      const t = k === 4 ? d[1] : null;
+      for (let i = x.length - 1; i >= 0; i--) todo.push(x[i], t);
+    } else h = $hashLeaf(h, x);
+    if (todo.length === 0) return h;
+    d = todo.pop();
+    x = todo.pop();
   }
-  if (k === 5) return $hashEach($mix(h, x.length), x, d[1], 0);
-  return $hashInto(h, x);
 }
 
-// Components `from..` of a value into `h`, one descriptor per component.
-function $hashEach(h, x, types, from) {
-  for (let i = 0; i < types.length; i++) h = $hashd(h, x[i + from], types[i]);
-  return h;
+// Components `from..` of a value, one descriptor per component, pushed so
+// that the first comes off first.
+function $hashPush(todo, x, types, from) {
+  for (let i = types.length - 1; i >= 0; i--) todo.push(x[i + from], types[i]);
 }
 
 // `Hash` answers a `U64`, which is a `BigInt`. The mixing above stays on
@@ -454,36 +522,17 @@ function $hashD(v, d) {
   return BigInt($hashd(0x811c9dc5, v, d));
 }
 
-// The joins `$show` needs, as loops. Each of these was a `.map(…).join(", ")`,
-// which allocates a fresh arrow *and* an intermediate array on every call —
-// and `$show` runs at least once per assertion in every test suite, so it is
-// worth not doing.
-function $showFields(fields, types, xs) {
-  let out = "";
-  for (let i = 0; i < fields.length; i++) {
-    if (i) out += ", ";
-    out += fields[i] + ": " + $show(xs[i], types[i]);
+// Pushes `close`, then components `from..from + n` of `xs` with ", " between
+// and each field's name before it, so that they come off in order. `one` is
+// whether `types` is the one descriptor every component has, as a list's is.
+function $showPush(todo, close, xs, from, n, types, one, names) {
+  todo.push(close, null);
+  for (let i = n - 1; i >= 0; i--) {
+    todo.push(xs[i + from], one ? types : types[i]);
+    const name = names === null ? "" : names[i] + ": ";
+    if (i) todo.push(", " + name, null);
+    else if (name) todo.push(name, null);
   }
-  return out;
-}
-
-function $showArgs(xs, types) {
-  let out = "";
-  for (let i = 0; i < xs.length; i++) {
-    if (i) out += ", ";
-    out += $show(xs[i], types[i]);
-  }
-  return out;
-}
-
-// One shared element type, which is what a list has.
-function $showEach(xs, t) {
-  let out = "";
-  for (let i = 0; i < xs.length; i++) {
-    if (i) out += ", ";
-    out += $show(xs[i], t);
-  }
-  return out;
 }
 
 // One scalar of a `Char` or `Str` literal as `buri format` spells it, the
@@ -509,6 +558,69 @@ function $showStr(s) {
 }
 
 function $show(v, d) {
+  let out = "";
+  // What is still to write, last first: a value and its descriptor, or a
+  // piece of text and `null`.
+  const todo = [];
+  for (;;) {
+    const k = d === null ? -1 : d[0];
+    if (k === -1) out += v;
+    else if (k === 2) {
+      // [2, name, record, fields, types]
+      const [, name, record, fields, types] = d;
+      // A struct with no fields is still written with its delimiters — `Hollow {}`
+      // is a value and `Hollow` is a type — so the rendering is the source syntax,
+      // the same one `middle/derives.rs` generates for `Show`.
+      if (!fields.length) out += record ? name + " {}" : name + "()";
+      else if (record) {
+        out += name + " { ";
+        $showPush(todo, " }", v, 0, fields.length, types, false, fields);
+      } else {
+        out += name + "(";
+        $showPush(todo, ")", v, 0, v.length, types, false, null);
+      }
+    } else if (k === 3) {
+      // [3, name, variants, payloadless]
+      const [, , variants, flat] = d;
+      const [vname, record, fields, types] = variants[flat ? v : v[0]];
+      if (!fields.length) out += "." + vname;
+      else if (record) {
+        out += "." + vname + " { ";
+        $showPush(todo, " }", v, 1, fields.length, types, false, fields);
+      } else {
+        out += "." + vname + "(";
+        $showPush(todo, ")", v, 1, v.length - 1, types, false, null);
+      }
+    } else if (k === 7) {
+      // [7, payload] -- an `Option`, which has no tag to read.
+      if (v === undefined) out += ".None";
+      else {
+        out += ".Some(";
+        todo.push(")", null, $val(v), d[1]);
+      }
+    } else if (k === 8) {
+      v = d[3](v, d[2]);
+      d = d[1];
+      continue;
+    } else if (k === 9) {
+      v = d[2](v, 0);
+      d = d[1];
+      continue;
+    } else if (k === 4) {
+      out += "[";
+      $showPush(todo, "]", v, 0, v.length, d[1], true, null);
+    } else if (k === 5) {
+      out += "(";
+      $showPush(todo, ")", v, 0, v.length, d[1], false, null);
+    } else out += $showLeaf(v, d);
+    if (todo.length === 0) return out;
+    d = todo.pop();
+    v = todo.pop();
+  }
+}
+
+// `$show` of a scalar, a unit or an opaque value.
+function $showLeaf(v, d) {
   const k = d[0];
   if (k === 0) {
     const p = d[1];
@@ -522,38 +634,6 @@ function $show(v, d) {
     return $str(v);
   }
   if (k === 1) return "()";
-  if (k === 2) {
-    // [2, name, record, fields, types]
-    const [, name, record, fields, types] = d;
-    // A struct with no fields is still written with its delimiters — `Hollow {}`
-    // is a value and `Hollow` is a type — so the rendering is the source syntax,
-    // the same one `middle/derives.rs` generates for `Show`.
-    if (!fields.length) return record ? name + " {}" : name + "()";
-    if (record) {
-      return name + " { " + $showFields(fields, types, v) + " }";
-    }
-    return name + "(" + $showArgs(v, types) + ")";
-  }
-  if (k === 3) {
-    // [3, name, variants, payloadless]
-    const [, , variants, flat] = d;
-    const tag = flat ? v : v[0];
-    const [vname, record, fields, types] = variants[tag];
-    if (!fields.length) return "." + vname;
-    const args = flat ? [] : v.slice(1);
-    if (record) {
-      return "." + vname + " { " + $showFields(fields, types, args) + " }";
-    }
-    return "." + vname + "(" + $showArgs(args, types) + ")";
-  }
-  // [7, payload] -- an `Option`, which has no tag to read.
-  if (k === 7) {
-    return v === undefined ? ".None" : ".Some(" + $show($val(v), d[1]) + ")";
-  }
-  if (k === 8) return $show(d[3](v, d[2]), d[1]);
-  if (k === 9) return $show(d[2](v, 0), d[1]);
-  if (k === 4) return "[" + $showEach(v, d[1]) + "]";
-  if (k === 5) return "(" + $showArgs(v, d[1]) + ")";
   return $str(v);
 }
 
