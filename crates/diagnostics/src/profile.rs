@@ -285,9 +285,12 @@ pub enum Work {
     /// Sources lint read from disk to key its records, because no analysis
     /// had them loaded (`lint_cache.rs`).
     SourcesReadForLint,
+    /// Lint indexes written, one for each run that took a record down
+    /// (`lint_cache.rs`).
+    LintIndexesWritten,
 }
 
-const WORKS: usize = Work::SourcesReadForLint as usize + 1;
+const WORKS: usize = Work::LintIndexesWritten as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -340,6 +343,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "unit names built",
     "source texts hashed",
     "sources read for lint",
+    "lint indexes written",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

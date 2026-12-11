@@ -3019,6 +3019,73 @@ fn a_lint_record_this_toolchain_cannot_read_is_a_miss() {
     );
 }
 
+/// A lint of one target keeps what the last lint found for the others: the
+/// run after it analyses none of them again.
+#[test]
+fn a_lint_of_one_target_keeps_the_others_records() {
+    let scratch = three_libraries("lint-one-target");
+    scratch.run(&["lint", "//..."]).ok();
+    scratch.write("lib/kit/unit.buri", "export fn one(): I64 { 2 }\n");
+    scratch.write("lib/money/unit.buri", "export fn cents(): I64 { 2 }\n");
+    let one = scratch.run(&["lint", "//lib/kit", "--explain"]);
+    one.ok();
+    assert_eq!(status(&one, "lint //lib/kit"), "run");
+
+    let all = scratch.run(&["lint", "//...", "--explain"]);
+    all.ok();
+    assert_eq!(
+        (
+            status(&all, "lint //lib/kit"),
+            status(&all, "lint //lib/money"),
+            status(&all, "lint //lib/ledger")
+        ),
+        ("cached".to_string(), "run".to_string(), "run".to_string()),
+        "a lint of one target lost or kept the wrong records:\n{}",
+        indent(&all.all())
+    );
+    let again = scratch.run(&["lint", "//...", "--explain"]);
+    again.ok();
+    for label in ["//lib/money", "//lib/ledger", "//lib/kit"] {
+        assert_eq!(status(&again, &format!("lint {label}")), "cached");
+    }
+}
+
+/// A record cut short or garbled, as a crash or a full disk leaves it, is a
+/// miss: whatever is left of it, the warm run says what the cold one did.
+#[test]
+fn a_lint_record_cut_short_or_garbled_is_a_miss() {
+    let scratch = three_libraries("lint-torn");
+    scratch.write(
+        "lib/kit/unit.buri",
+        "from \"core/list\" import * as list;\n\nexport fn one(): I64 { 1 }\n",
+    );
+    let cold = scratch.run(&["lint", "//..."]);
+    cold.exits(1).says("unused-import");
+
+    let mut records = Vec::new();
+    cache_files(&scratch.path(".buri/cache"), &mut records);
+    assert!(!records.is_empty(), "the lint run wrote no records");
+    let written: Vec<Vec<u8>> = records.iter().map(|r| std::fs::read(r).unwrap()).collect();
+    for damage in ["cut in half", "one byte short", "one bit flipped"] {
+        for (record, bytes) in records.iter().zip(&written) {
+            let mut bytes = bytes.clone();
+            let middle = bytes.len() / 2;
+            match damage {
+                "cut in half" => bytes.truncate(middle),
+                "one byte short" => bytes.truncate(bytes.len() - 1),
+                _ => bytes[middle] ^= 0x10,
+            }
+            std::fs::write(record, &bytes).unwrap();
+        }
+        let warm = scratch.run(&["lint", "//..."]);
+        assert_eq!(
+            (warm.code, warm.stderr.clone()),
+            (cold.code, cold.stderr.clone()),
+            "a record {damage} changed what the command said"
+        );
+    }
+}
+
 fn cache_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
