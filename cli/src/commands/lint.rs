@@ -2973,7 +2973,7 @@ fn check_unused_declarations(
         // A type the surface only carries is one a consumer can hand in with
         // any case of it, so its variants are as public as the surface's own.
         let any_case = exempt || carried.contains(&id);
-        if !census.built.contains(&id) && !names.written.contains(con.name.as_str()) {
+        if !census.built.contains(id) && !names.written.contains(con.name.as_str()) {
             if !exempt {
                 diagnostics.push(
                     Diagnostic::templated("unused-type", con.span)
@@ -3220,6 +3220,42 @@ impl<'m> Owned<'m> {
     }
 }
 
+/// A set of type constructors, asked and added to once for every expression
+/// a census walks: a bit an id says whether it is in, and the ids list in the
+/// order they came.
+#[derive(Default)]
+struct Cons {
+    bits: Vec<u64>,
+    ids: Vec<TyConId>,
+}
+
+impl Cons {
+    fn insert(&mut self, con: TyConId) {
+        let (word, bit) = (con.index() / 64, 1u64 << (con.index() % 64));
+        if self.bits.len() <= word {
+            self.bits.resize(word + 1, 0);
+        }
+        let ids = &mut self.ids;
+        self.bits
+            .get_mut(word)
+            .filter(|w| **w & bit == 0)
+            .into_iter()
+            .for_each(|w| {
+                *w |= bit;
+                ids.push(con);
+            });
+    }
+
+    fn contains(&self, con: TyConId) -> bool {
+        let (word, bit) = (con.index() / 64, 1u64 << (con.index() % 64));
+        self.bits.get(word).is_some_and(|w| w & bit != 0)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = TyConId> + '_ {
+        self.ids.iter().copied()
+    }
+}
+
 /// What a package's own bodies do with the types the package declares.
 ///
 /// Read by [`check_unused_declarations`], and the half of its question the
@@ -3228,7 +3264,7 @@ impl<'m> Owned<'m> {
 #[derive(Default)]
 struct Census {
     /// Types a value of which is built, matched, or held by an expression.
-    built: BTreeSet<crate::compiler::semantics::types::TyConId>,
+    built: Cons,
     /// `(type, field)` read: projected out, or bound by a pattern.
     read: BTreeSet<(crate::compiler::semantics::types::TyConId, usize)>,
     /// Types every field of which is read at once, by something with no
@@ -3247,7 +3283,7 @@ struct Census {
     scratch: Vec<crate::compiler::semantics::types::TyConId>,
     /// Every type the body being walked holds a value of, its own included:
     /// what [`Held`] keeps for the body's module. `None` outside a body.
-    holding: Option<BTreeSet<TyConId>>,
+    holding: Option<Cons>,
     /// The types the body being walked has mentioned, each of which says the
     /// same thing the next time.
     mentioned: crate::hash::Set<crate::compiler::semantics::types::Ty>,
@@ -3262,7 +3298,7 @@ impl Census {
     /// with nobody's own mentions left out.
     fn of(analysis: &Part<'_>, own: PackageId, mine: &BTreeSet<ModuleId>) -> (Census, Held) {
         let mut census = Census::default();
-        let mut held: std::collections::BTreeMap<ModuleId, BTreeSet<TyConId>> =
+        let mut held: std::collections::BTreeMap<ModuleId, Cons> =
             std::collections::BTreeMap::new();
         let tables = &analysis.checked.tables;
         // A `derive` is a fold over one type definition, so a type that derives
@@ -3297,7 +3333,6 @@ impl Census {
     fn touched(&self) -> impl Iterator<Item = TyConId> + '_ {
         self.built
             .iter()
-            .copied()
             .chain(self.read.iter().map(|(con, _)| *con))
             .chain(self.read_whole.iter().copied())
             .chain(self.variants.iter().map(|(con, _)| *con))
@@ -3408,8 +3443,7 @@ impl Census {
 /// module doing it, and [`check_unused_imports`] counts it as a use of an
 /// import of the enum's name.
 struct Held {
-    by_module:
-        std::collections::BTreeMap<ModuleId, BTreeSet<crate::compiler::semantics::types::TyConId>>,
+    by_module: std::collections::BTreeMap<ModuleId, Cons>,
 }
 
 impl Held {
@@ -3426,7 +3460,7 @@ impl Held {
             .iter()
             .filter(|(m, _)| **m != declared_in)
             .any(|(_, cons)| {
-                cons.iter().any(|&con| {
+                cons.iter().any(|con| {
                     let c = tycons.get(con);
                     c.module == declared_in && c.name == name
                 })
@@ -3547,8 +3581,8 @@ fn check_unused_imports(
         .by_module
         .get(&m.id)
         .into_iter()
-        .flatten()
-        .map(|&con| tycons.get(con).name.as_str())
+        .flat_map(Cons::iter)
+        .map(|con| tycons.get(con).name.as_str())
         .collect();
     let is_used = |sp: &crate::parsing::tree::ImportSpec| {
         written(m.ast.tree.name(sp.local())) || held_here.contains(m.ast.tree.name(sp.name))
