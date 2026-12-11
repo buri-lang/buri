@@ -3064,8 +3064,8 @@ fn walks_enter(low: *mut u8, top: *mut u8) -> usize {
     })
 }
 
-/// Put back what [`walks_enter`] answered, once this thread is back on the
-/// stack it left. Never inlined, as [`walks_enter_task_stack`].
+/// Put back what [`walks_enter`] answered, once this thread is done running
+/// on the stack it moved to. Never inlined, as [`walks_enter_task_stack`].
 #[inline(never)]
 pub(crate) fn walks_leave(was: usize) {
     CACHE.with(|t| {
@@ -6266,7 +6266,6 @@ pub(crate) fn buri_rt_task_stack_acquire() -> (*mut u8, *mut u8) {
 pub unsafe extern "C" fn buri_rt_main_on_stack(program: extern "C" fn() -> i32) -> i32 {
     let base = map_task_stack();
     let top = task_stack_start(base);
-    let walks = walks_enter_task_stack(base);
     let answer: u64;
     // SAFETY: `top` is the sixteen-byte-aligned start of a mapping nothing
     // else runs on, with its guard at the low end. The old stack pointer is
@@ -6282,8 +6281,9 @@ pub unsafe extern "C" fn buri_rt_main_on_stack(program: extern "C" fn() -> i32) 
             "ldr x9, [sp]",
             "mov sp, x9",
             in("x10") top,
-            in("x11") program,
-            lateout("x0") answer,
+            in("x11") main_on_task_stack as extern "C" fn(_, _) -> i32,
+            inlateout("x0") program => answer,
+            in("x1") base,
             clobber_abi("C"),
         );
     }
@@ -6298,14 +6298,29 @@ pub unsafe extern "C" fn buri_rt_main_on_stack(program: extern "C" fn() -> i32) 
             "call r11",
             "mov rsp, [rsp]",
             in("r10") top,
-            in("r11") program,
+            in("r11") main_on_task_stack as extern "C" fn(_, _) -> i32,
+            in("rdi") program,
+            in("rsi") base,
             lateout("rax") answer,
             clobber_abi("C"),
         );
     }
-    walks_leave(walks);
     // The low half: `int` is answered in `w0`/`eax`.
     answer as u32 as i32
+}
+
+/// [`buri_rt_main_on_stack`]'s `program`, run on the task stack at `base`
+/// with this thread's walks moved onto it.
+///
+/// The walks move here, on the task stack, so `buri_rt_main_on_stack` calls
+/// nothing once back on the process's stack. Valgrind reads the move back and
+/// a call's first push, translated together, as one switch of stacks, and
+/// leaves the pushed words unaddressable.
+extern "C" fn main_on_task_stack(program: extern "C" fn() -> i32, base: *mut u8) -> i32 {
+    let walks = walks_enter_task_stack(base);
+    let answer = program();
+    walks_leave(walks);
+    answer
 }
 
 /// Give a finished task's machine stack back, decommitted.
