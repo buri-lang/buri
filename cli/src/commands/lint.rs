@@ -170,7 +170,8 @@ fn findings_and_regenerable(
     flags: &arguments::Flags,
     analyses: Vec<(TargetId, crate::compiler::driver::Analysis)>,
 ) -> (Diagnostics, Regenerable) {
-    let linting = Linting::before_build(session, targets, flags).unwrap_or_else(|| {
+    let store = super::lint_cache::Store::open(&session.root, flags);
+    let linting = Linting::before_build(session, targets, store).unwrap_or_else(|| {
         crate::build::generators::prepare(session, flags, &crate::build::sources::Overlay::new());
         Linting::start(session, targets, flags)
     });
@@ -194,9 +195,8 @@ impl Linting {
     pub fn before_build(
         session: &mut Session,
         targets: &[TargetId],
-        flags: &arguments::Flags,
+        mut store: super::lint_cache::Store,
     ) -> Option<Linting> {
-        let mut store = super::lint_cache::Store::open(&session.root, flags);
         (crate::build::generators::all_prepared(&session.workspace)
             || !needs_every_generator(session, targets, &store.listing()))
         .then(|| Linting::recall(session, targets, store))
@@ -873,7 +873,14 @@ fn one_target(
 /// rules list, a dependency named twice or naming its own package, and a cycle
 /// among the targets they reach. `buri build` and `buri test` stop on these
 /// before compiling anything; `buri lint` reports them with its findings.
-pub fn graph_errors(session: &Session, targets: &[TargetId]) -> Diagnostics {
+///
+/// `listing` is the repository's, when the caller holds one, to read each
+/// package's files from rather than walking its directories.
+pub fn graph_errors(
+    session: &Session,
+    targets: &[TargetId],
+    listing: Option<&crate::build::sources::Listing>,
+) -> Diagnostics {
     let mut diagnostics = Diagnostics::new();
     // A file only a check elsewhere reads looks unlisted until every
     // generator has run, and a build runs only its own. One that failed may
@@ -890,7 +897,7 @@ pub fn graph_errors(session: &Session, targets: &[TargetId]) -> Diagnostics {
             package,
             &declared,
             every_file,
-            None,
+            listing,
             &mut diagnostics,
         );
         check_listed_dependencies(session, package, &mut diagnostics);

@@ -11765,7 +11765,16 @@ which the listing skips. `a_source_under_node_modules_is_still_seen` keeps the
 second case, and `profile::lint_lists_no_package_directory_the_repository_listing_holds`
 counts `package directories listed`.
 
-`graph_errors` still walks each package for `buri build` and `buri test`.
+`buri build` and `buri test` with `check_during_build` open the lint store
+before they look for graph errors, so those read the same listing.
+`profile::lint_lists_no_package_directory_the_repository_listing_holds` counts
+a build too.
+
+```text
+cold `buri build //...`, other + lint instructions a line   before     after
+bench full                                                 16.65 k   16.43 k
+bench monorepo                                             43.16 k   43.03 k
+```
 
 ## 7. Profiling, on this platform
 

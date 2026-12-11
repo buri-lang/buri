@@ -660,10 +660,12 @@ fn lint_writes_its_records_once_a_run() {
 
 /// **Lint reads a package's files off the repository's listing** rather than
 /// listing the package's directories again, unless the package holds a
-/// directory that listing skips, such as `node_modules`.
+/// directory that listing skips, such as `node_modules`. So does a build that
+/// lints, for the graph errors it stops on.
 #[test]
 fn lint_lists_no_package_directory_the_repository_listing_holds() {
     let scratch = Scratch::repo("profile-lint-listing");
+    scratch.write("REPO.buri", "lint {\n    check_during_build: true\n}\n");
     for package in ["money", "kit"] {
         scratch.write(
             &format!("lib/{package}/BUILD.buri"),
@@ -678,17 +680,22 @@ fn lint_lists_no_package_directory_the_repository_listing_holds() {
             "export fn two(): I64 { 2 }\n",
         );
     }
-    let lint = || {
-        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+    let listed = |command: &str| {
+        let run = scratch.run_with_env(&[command, "//..."], &[("BURI_PROFILE", "1")]);
         work_count(&run.all(), "package directories listed").unwrap()
     };
-    assert_eq!(lint(), 0.0, "a cold lint");
-    assert_eq!(lint(), 0.0, "a warm lint");
+    assert_eq!(listed("lint"), 0.0, "a cold lint");
+    assert_eq!(listed("lint"), 0.0, "a warm lint");
+    assert_eq!(listed("build"), 0.0, "a build that lints");
     scratch.write(
         "lib/kit/node_modules/x/three.buri",
         "export fn three(): I64 { 3 }\n",
     );
-    assert_eq!(lint(), 4.0, "a lint with lib/kit/node_modules on disk");
+    assert_eq!(
+        listed("lint"),
+        4.0,
+        "a lint with lib/kit/node_modules on disk"
+    );
 }
 
 /// Asserts that `work(2n)` is at most 2.3 times `work(n)`. Where the platform
