@@ -546,30 +546,6 @@ impl Monomorphizer<'_> {
         }
     }
 
-    pub(super) fn derived_name(
-        &mut self,
-        derive: Derivable,
-        ty: Ty,
-        ctx: Option<Ty>,
-        items: bool,
-        unbounded: bool,
-    ) -> (String, String, Span) {
-        let tag = derive.op.tag();
-        let base = format!(
-            "$derived${tag}{}{}",
-            if items { "$items" } else { "" },
-            if unbounded { "$unbounded" } else { "" },
-        );
-        let mut targs = vec![ty];
-        targs.extend(ctx);
-        let symbol = self.instantiation(&base, &targs);
-        let module = self.declaring_module(&ty).unwrap_or_else(|| "core".into());
-        let owner = ty
-            .head()
-            .map_or("[]".to_string(), |c| self.tables().tycon(c).name.clone());
-        (symbol, format!("{module}:{owner}.{tag}"), Span::NONE)
-    }
-
     /// `trait_id` as a trait this module generates, where it is one.
     fn derivable(&self, trait_id: TraitId) -> Option<Derivable> {
         let op = Op::of(&self.tables().trait_(trait_id).name)?;
@@ -1228,5 +1204,32 @@ impl Monomorphizer<'_> {
             ty,
             span: Span::NONE,
         }
+    }
+}
+
+impl super::Namer<'_> {
+    pub(super) fn derived_name(
+        &mut self,
+        derive: Derivable,
+        ty: Ty,
+        ctx: Option<Ty>,
+        items: bool,
+        unbounded: bool,
+    ) -> (String, String) {
+        let tag = derive.op.tag();
+        let base = format!(
+            "$derived${tag}{}{}",
+            if items { "$items" } else { "" },
+            if unbounded { "$unbounded" } else { "" },
+        );
+        let mut targs = vec![ty];
+        targs.extend(ctx);
+        let symbol = self.instantiation(&base, &targs);
+        let module =
+            super::declaring_module(self.tables(), self.module_paths, &ty).unwrap_or("core");
+        let owner = ty
+            .head()
+            .map_or("[]".to_string(), |c| self.tables().tycon(c).name.clone());
+        (symbol, format!("{module}:{owner}.{tag}"))
     }
 }

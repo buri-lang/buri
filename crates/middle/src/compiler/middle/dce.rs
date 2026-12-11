@@ -143,21 +143,28 @@ fn reach(
     (reached, decides)
 }
 
-/// The slots one function's body names directly: the edges [`reachable`]
-/// walks from it, chunks followed.
+/// The slots one function's body names directly, the edges [`reachable`]
+/// walks from it with chunks followed, and how many nodes its tree has.
 ///
-/// For a caller that walks the same graph from many sets of roots, such as
-/// `buri test` dividing a batch of suites between binaries. Asking
-/// [`reachable`] once per set would walk every shared body once per set.
-pub fn callees(program: &Program, func: FuncIdx) -> Vec<FuncIdx> {
-    let mut out = Vec::new();
-    if let Some(body) = program.funcs.get(func).body() {
-        references(body, Chunks::Followed, &mut out, &mut false);
+/// For a caller that walks the same graph from many sets of roots and weighs
+/// what each reaches, such as `buri test` dividing a batch of suites between
+/// binaries. Asking [`reachable`] once per set would walk every shared body
+/// once per set.
+pub fn callees_and_nodes(program: &Program, func: FuncIdx) -> (Vec<FuncIdx>, u64) {
+    fn walk(e: &typed::Expr, out: &mut Vec<FuncIdx>, nodes: &mut u64) {
+        *nodes = nodes.saturating_add(1);
+        out.extend(named(e));
+        typed::children(e, &mut |c| walk(c, out, nodes));
     }
-    out
+    let mut out = Vec::new();
+    let mut nodes = 0;
+    if let Some(body) = program.funcs.get(func).body() {
+        walk(body, &mut out, &mut nodes);
+    }
+    (out, nodes)
 }
 
-/// Every function this body can reach.
+/// The function this node names, where it names one.
 ///
 /// A call is not the only way to name one: `FuncRef` is a function used as a
 /// value, which is how a lambda-free callback and every `map(f)` reaches its
@@ -166,6 +173,15 @@ pub fn callees(program: &Program, func: FuncIdx) -> Vec<FuncIdx> {
 /// names the function a merged tail-recursive group became, which cannot be
 /// dead while a member is live — but this pass runs before that rewrite and
 /// after it in a second run, and it costs one arm to be right in both.
+fn named(e: &typed::Expr) -> Option<FuncIdx> {
+    match &e.kind {
+        ExprKind::CallFunc { func, .. } | ExprKind::FuncRef(func) => Some(*func),
+        ExprKind::Continue { func, .. } => *func,
+        _ => None,
+    }
+}
+
+/// Every function this body can reach ([`named`]).
 ///
 /// Sets `decides` where the body holds a match of two or more arms.
 fn references(e: &typed::Expr, chunks: Chunks, out: &mut Vec<FuncIdx>, decides: &mut bool) {
@@ -175,13 +191,9 @@ fn references(e: &typed::Expr, chunks: Chunks, out: &mut Vec<FuncIdx>, decides: 
     if chunks == Chunks::Deferred && is_chunk(e) {
         return;
     }
-    match &e.kind {
-        ExprKind::CallFunc { func, .. } | ExprKind::FuncRef(func) => {
-            out.push(*func);
-        }
-        ExprKind::Continue { func: Some(f), .. } => out.push(*f),
-        ExprKind::Match { arms, .. } => *decides |= arms.len() > 1,
-        _ => {}
+    out.extend(named(e));
+    if let ExprKind::Match { arms, .. } = &e.kind {
+        *decides |= arms.len() > 1;
     }
     typed::children(e, &mut |c| references(c, chunks, out, decides));
 }

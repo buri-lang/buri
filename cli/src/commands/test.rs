@@ -2884,6 +2884,21 @@ impl Front {
         erase: bool,
         narrow: bool,
     ) -> monomorphize::Program {
+        let (mut program, unfinished) =
+            self.monomorphize_unfinished(modules, diagnostics, erase, narrow);
+        unfinished.finish(&mut program, diagnostics);
+        program
+    }
+
+    /// [`Front::monomorphize`], stopping short of what only a program that
+    /// will be compiled needs ([`monomorphize::run_unfinished`]).
+    fn monomorphize_unfinished(
+        &self,
+        modules: Option<&[String]>,
+        diagnostics: &mut Diagnostics,
+        erase: bool,
+        narrow: bool,
+    ) -> (monomorphize::Program, monomorphize::Unfinished<'_>) {
         let analysis = self.analysis();
         let paths = analysis
             .loaded
@@ -2907,7 +2922,7 @@ impl Front {
                 monomorphize::Roots::TestsIn(modules.unwrap_or(&front.tests)),
             ),
         };
-        monomorphize::run_extracted(
+        monomorphize::run_unfinished(
             &analysis.checked,
             extracted,
             paths,
@@ -4817,7 +4832,8 @@ fn batch_job(job: BatchJob, held: Held, queue: &Queue, tell: &Tell, shared: &Sha
         }
     };
     let mut diagnostics = Diagnostics::new();
-    let mut program = front.monomorphize(None, &mut diagnostics, true, true);
+    let (mut program, unfinished) =
+        front.monomorphize_unfinished(None, &mut diagnostics, true, true);
     if diagnostics.has_errors() || program.roots.tests().is_empty() {
         return abandoned();
     }
@@ -4852,6 +4868,7 @@ fn batch_job(job: BatchJob, held: Held, queue: &Queue, tell: &Tell, shared: &Sha
     }
     let groups = groups_of(&info.dirs, &program, &selected, batch_limit());
     if let [group] = groups.as_slice() {
+        unfinished.finish(&mut program, &diagnostics);
         let tables = front.into_tables();
         let step = Step {
             began,
@@ -4867,6 +4884,7 @@ fn batch_job(job: BatchJob, held: Held, queue: &Queue, tell: &Tell, shared: &Sha
     // job of its own, so the groups build side by side within the budget. The
     // batch's bytes are divided between them: together they hold its check,
     // and a program each.
+    drop(unfinished);
     drop(program);
     let share = bytes / u64::try_from(groups.len()).unwrap_or(1).max(1);
     let tables = front.tables();
@@ -5901,8 +5919,8 @@ struct Group {
     paints_into: Option<String>,
     /// The members whose tests take a snapshot.
     painters: Vec<usize>,
-    /// The functions the members' tests reach.
-    reaches: crate::hash::Set<FuncIdx>,
+    /// Whether the members' tests reach each function of the batch's program.
+    reaches: Dense<FuncIdx, bool>,
 }
 
 /// The most code one batched test binary may hold, in bytes, by default.
@@ -5936,22 +5954,6 @@ fn batch_limit() -> u64 {
 /// rounds up.
 const BYTES_PER_NODE: u64 = 192;
 
-/// How much machine code a function is likely to become, in bytes.
-///
-/// An estimate, taken before the middle end and the backend have run, because
-/// it decides which suites share a binary and so has to be known before any of
-/// them is compiled. Inlining moves code between functions without changing
-/// how much there is by much, so a count of the tree's nodes is a fair measure.
-fn estimated_bytes(func: &monomorphize::Func) -> u64 {
-    fn nodes(e: &crate::compiler::semantics::typed::Expr) -> u64 {
-        let mut n = 1u64;
-        crate::compiler::semantics::typed::children(e, &mut |c| n = n.saturating_add(nodes(c)));
-        n
-    }
-    func.body()
-        .map_or(0, |b| nodes(b).saturating_mul(BYTES_PER_NODE))
-}
-
 /// Divides a batch's members between binaries.
 ///
 /// Two things can stop two suites from sharing a binary once their tags allow
@@ -5978,17 +5980,27 @@ fn groups_of(
     selected: &[Selected],
     limit: u64,
 ) -> Vec<Group> {
+    // Each function's callees, and the machine code it is likely to become:
+    // an estimate, taken before the middle end and the backend have run,
+    // because it decides which suites share a binary and so has to be known
+    // before any of them is compiled. Inlining moves code between functions
+    // without changing how much there is by much, so a count of the tree's
+    // nodes is a fair measure.
     let ids: Vec<FuncIdx> = program.funcs.ids().collect();
-    let callees: Dense<FuncIdx, Vec<FuncIdx>> = crate::parallel::map_items(&ids, |_, &f| {
-        crate::compiler::middle::dce::callees(program, f)
-    })
-    .into_iter()
-    .collect();
-    let bytes: Dense<FuncIdx, u64> = program.funcs.map(estimated_bytes);
+    let (callees, bytes): (Vec<Vec<FuncIdx>>, Vec<u64>) =
+        crate::parallel::map_items(&ids, |_, &f| {
+            let (callees, nodes) = crate::compiler::middle::dce::callees_and_nodes(program, f);
+            (callees, nodes.saturating_mul(BYTES_PER_NODE))
+        })
+        .into_iter()
+        .unzip();
+    let callees: Dense<FuncIdx, Vec<FuncIdx>> = callees.into_iter().collect();
+    let bytes: Dense<FuncIdx, u64> = bytes.into_iter().collect();
 
-    // What each member reaches from its own test blocks.
-    let reach = |member: usize| -> Vec<FuncIdx> {
-        let mut seen = program.funcs.map(|_| false);
+    // What each member reaches from its own test blocks. `seen` holds the
+    // last member that reached each function, so one table serves them all.
+    let mut seen: Dense<FuncIdx, usize> = program.funcs.map(|_| usize::MAX);
+    let mut reach = |member: usize| -> Vec<FuncIdx> {
         let mut work: Vec<FuncIdx> = selected
             .iter()
             .filter(|s| s.owner == member)
@@ -5997,8 +6009,8 @@ fn groups_of(
         let mut out = Vec::new();
         while let Some(f) = work.pop() {
             let s = seen.get_mut(f);
-            if !*s {
-                *s = true;
+            if *s != member {
+                *s = member;
                 out.push(f);
                 work.extend(callees.get(f).iter().copied());
             }
@@ -6027,10 +6039,10 @@ fn groups_of(
             .iter()
             .any(|&f| program.funcs.get(f).intrinsic_key() == Some(PAINT_KEY));
         let dir = paints.then(|| dir.clone());
-        let added = |held: &crate::hash::Set<FuncIdx>| -> u64 {
+        let added = |held: &Dense<FuncIdx, bool>| -> u64 {
             reached
                 .iter()
-                .filter(|&&f| !held.contains(&f))
+                .filter(|&&f| !*held.get(f))
                 .map(|&f| *bytes.get(f))
                 .fold(0u64, u64::saturating_add)
         };
@@ -6051,7 +6063,7 @@ fn groups_of(
                             members: Vec::new(),
                             paints_into: None,
                             painters: Vec::new(),
-                            reaches: crate::hash::Set::default(),
+                            reaches: program.funcs.map(|_| false),
                         },
                         0,
                     ));
@@ -6059,7 +6071,9 @@ fn groups_of(
                 }
             };
             *size = size.saturating_add(added(&group.reaches));
-            group.reaches.extend(reached.iter().copied());
+            for &f in &reached {
+                *group.reaches.get_mut(f) = true;
+            }
             group.members.push(member);
             if paints {
                 group.painters.push(member);

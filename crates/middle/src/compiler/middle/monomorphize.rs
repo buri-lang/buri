@@ -759,17 +759,6 @@ pub struct Monomorphizer<'a> {
     standard: Vec<bool>,
     /// See [`Monomorphizer::engine_answers`].
     engine_fns: HashMap<FnId, bool>,
-    /// Every instantiation symbol minted so far, against the type arguments
-    /// that minted it. See [`Monomorphizer::instantiation`]: it is what makes
-    /// the six-character hash a *tag* rather than an identity — the hash names
-    /// an instantiation only until a second one lands on it, and then both are
-    /// told apart by something wider.
-    ///
-    /// Only symbols carrying a hash are in it. A symbol with no type arguments
-    /// is its module, owner and name, and two of *those* on one key is a
-    /// naming bug rather than a hash collision — [`one_symbol_per_function`]
-    /// is what answers for that, and disambiguating it here would hide it.
-    taken: HashMap<String, u64>,
     /// The locals of the body being rewritten, parked here so that
     /// [`Monomorphizer::rewrite_call_args`] can add the ones the adapter it
     /// builds needs. A `LocalId` is an index into one function's table, so an
@@ -780,14 +769,6 @@ pub struct Monomorphizer<'a> {
     js_implemented: std::collections::BTreeSet<String>,
     /// See [`Program::engine`].
     engine: Vec<(FuncIdx, String)>,
-    /// Each declaration's symbol before its instantiation tag, and its debug
-    /// name, which every instantiation of it shares.
-    names: HashMap<FnId, (String, String)>,
-    /// Each module's path as it starts a symbol, by the module's index: a
-    /// module declares many functions, and its path is most of each name.
-    module_symbols: HashMap<usize, String>,
-    /// Each type argument's [`Mangled`] spelling, which a tag hashes.
-    mangled: HashMap<Ty, String>,
     /// Whether a derive at a type reaches a hand-written `impl` of its trait,
     /// and whether it may walk a type with no `impl` to get there.
     reaches: HashMap<(TraitId, Ty, bool), bool>,
@@ -835,6 +816,34 @@ pub struct Monomorphizer<'a> {
     /// A module's calls by span, each with its node in the module's tree:
     /// listed the first time one of its assertions is marked.
     calls: HashMap<usize, Vec<(u32, u32, u32)>>,
+    /// A started entry's wrapper and the entry it calls, which
+    /// [`Unfinished::finish`] names together ([`Monomorphizer::started`]).
+    wrapper: Option<(FuncIdx, FuncIdx)>,
+}
+
+/// What names a program's functions ([`Unfinished::finish`]).
+struct Namer<'a> {
+    checked: &'a Checked,
+    module_paths: &'a [String],
+    /// Each declaration's symbol before its instantiation tag, and its debug
+    /// name, which every instantiation of it shares.
+    names: HashMap<FnId, (String, String)>,
+    /// Each module's path as it starts a symbol, by the module's index: a
+    /// module declares many functions, and its path is most of each name.
+    module_symbols: HashMap<usize, String>,
+    /// Each type argument's [`Mangled`] spelling, which a tag hashes.
+    mangled: HashMap<Ty, String>,
+    /// Every instantiation symbol minted so far, against the type arguments
+    /// that minted it. See [`Namer::instantiation`]: it is what makes
+    /// the six-character hash a *tag* rather than an identity — the hash names
+    /// an instantiation only until a second one lands on it, and then both are
+    /// told apart by something wider.
+    ///
+    /// Only symbols carrying a hash are in it. A symbol with no type arguments
+    /// is its module, owner and name, and two of *those* on one key is a
+    /// naming bug rather than a hash collision — [`one_symbol_per_function`]
+    /// is what answers for that, and disambiguating it here would hide it.
+    taken: HashMap<String, u64>,
 }
 
 /// An assertion's site written outside a `test`'s own body, as one `I64`:
@@ -877,7 +886,7 @@ pub fn run_erasing(
     roots: Roots<'_>,
     erase: bool,
 ) -> Program {
-    run_on(
+    run_extracted(
         checked,
         checked.extracted(),
         module_paths,
@@ -906,7 +915,7 @@ pub fn run_extracted(
     narrow: bool,
     trees: Vec<&flat::Tree>,
 ) -> Program {
-    run_on(
+    let (mut program, unfinished) = run_unfinished(
         checked,
         extracted,
         module_paths,
@@ -915,20 +924,27 @@ pub fn run_extracted(
         erase,
         narrow,
         trees,
-    )
+    );
+    unfinished.finish(&mut program, diags);
+    program
 }
 
+/// [`run_extracted`], stopping short of what only a program that will be
+/// compiled needs: its symbols and its styles ([`Unfinished`]).
+///
+/// For a caller that asks first what a program reaches and may then throw it
+/// away, as `buri test` does dividing a batch of suites between binaries.
 #[allow(clippy::too_many_arguments)]
-fn run_on(
-    checked: &Checked,
-    extracted: Extracted<'_>,
+pub fn run_unfinished<'a>(
+    checked: &'a Checked,
+    extracted: Extracted<'a>,
     module_paths: Vec<String>,
     diags: &mut Diagnostics,
     roots: Roots<'_>,
     erase: bool,
     narrow: bool,
     trees: Vec<&flat::Tree>,
-) -> Program {
+) -> (Program, Unfinished<'a>) {
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
     let mut m = Monomorphizer {
@@ -953,13 +969,9 @@ fn run_on(
             .collect(),
         module_paths,
         engine_fns: HashMap::default(),
-        taken: HashMap::default(),
         locals: typed::Locals::new(),
         js_implemented: std::collections::BTreeSet::new(),
         engine: Vec::new(),
-        names: HashMap::default(),
-        module_symbols: HashMap::default(),
-        mangled: HashMap::default(),
         reaches: HashMap::default(),
         cell_equal: HashMap::default(),
         erase,
@@ -980,6 +992,7 @@ fn run_on(
         site_in_test: false,
         trees,
         calls: HashMap::default(),
+        wrapper: None,
     };
 
     let mut export = None;
@@ -1031,110 +1044,17 @@ fn run_on(
         m.build(key, slot, &mut func);
         *m.funcs.get_mut(slot) = func;
     }
-    let mut funcs = std::mem::take(&mut m.funcs);
-
+    let funcs = std::mem::take(&mut m.funcs);
     let shapes = Shapes {
         option: checked.known_types.get("Option").copied(),
         node: checked.node_con,
         ..shapes_of(&checked.tables)
     };
-    // What the program's styles are, and whether it has a theme at all. Asked
-    // of the built functions rather than of the source, because a library's
-    // unused styles are exactly what must not ship — and because the two flags
-    // are about what the *artifact* can reach, which is what dead-code
-    // elimination is about.
-    //
-    // One walk answers every question, and a program that doesn't hold
-    // `ui/style` skips it: no style can reach it, even where a compilation it
-    // shares with a user interface has the constructors.
-    // Which elements a browser paints something on is asked here for the
-    // same reason: a library's unused button must not put a rule in a sheet.
-    let ui = crate::compiler::semantics::styles::UiTypes {
-        style: extracted.style_con,
-        theme: checked.theme_con,
-        node: checked.node_con,
-        role: checked.role_con,
-    };
-    let mut reached = crate::compiler::semantics::styles::Reached::default();
-    // `ui/theme` and `ui/node` both import `ui/style`, so a program with
-    // either has `Style` too.
-    if ui.style.is_some() {
-        // `ui/style`'s own functions are how a style becomes classes at run
-        // time, and name none themselves.
-        let style_module = checked
-            .classify_fns
-            .map(|[classify, ..]| checked.tables.fn_info(classify).module);
-        let mut skipped: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
-        let mut classifiers = Vec::new();
-        for (key, slot) in &m.index {
-            if let Key::Fn(f, _) = key {
-                let info = checked.tables.fn_info(*f);
-                if Some(info.module) == style_module {
-                    skipped.insert(*slot);
-                }
-                if checked
-                    .classify_fns
-                    .is_some_and(|[a, b, c]| *f == a || *f == b || *f == c)
-                {
-                    classifiers.push(*slot);
-                }
-            }
-        }
-        // Only a test checks that the stylesheet holds every class `classify`
-        // finds a name for.
-        let unchecked = match roots {
-            Roots::Main(_) | Roots::Handed { .. } => classifiers,
-            Roots::Tests | Roots::TestsIn(_) => Vec::new(),
-        };
-        for (slot, f) in funcs.entries_mut() {
-            if let (FuncKind::Body(body), false) = (&mut f.kind, skipped.contains(&slot)) {
-                crate::profile::work(crate::profile::Work::FunctionsSurveyedForStyles, 1);
-                crate::compiler::semantics::styles::survey(
-                    body,
-                    ui,
-                    extracted.style_sources,
-                    &unchecked,
-                    &mut reached,
-                );
-            }
-        }
-    }
-
-    // One function, one symbol — asked of the whole program, once, before
-    // anything reads a symbol.
-    //
-    // Not of a program that failed: a build that stopped on a diagnostic has
-    // functions that were requested and never named against anything, and the
-    // person holding the errors is owed the errors rather than a report about
-    // the compiler. A clean program's symbols are a claim this pass makes, and
-    // this is where it is checked.
-    if !m.diags.has_errors() {
-        let clash = one_symbol_per_function(funcs.as_slice());
-        invariant_with(clash.is_none(), || {
-            clash.map_or_else(String::new, |clash| {
-                format!(
-                    "`{}` names two functions — `{}` and `{}`. A symbol names exactly one \
-                     body, so one of the two would silently answer the other's calls: the \
-                     JavaScript emitter writes two declarations and keeps the second, and a \
-                     native link binds every call to whichever definition the linker kept. \
-                     Whatever mangled the two alike in `middle/monomorphize.rs::name_of` has \
-                     to tell them apart",
-                    clash.symbol, clash.first, clash.second
-                )
-            })
-        });
-    }
-
-    let instances = m
-        .index
-        .iter()
-        .filter_map(|(key, slot)| match key {
-            Key::Fn(f, targs) | Key::Sited(f, targs) => Some((*slot, (*f, targs.clone()))),
-            _ => None,
-        })
-        .collect();
-    Program {
-        instances,
+    let mut keys: Vec<(FuncIdx, Key)> =
+        m.index.into_iter().map(|(key, slot)| (slot, key)).collect();
+    keys.sort_unstable_by_key(|(slot, _)| *slot);
+    let program = Program {
+        instances: HashMap::default(),
         engine: m.engine,
         funcs,
         roots: program_roots,
@@ -1143,19 +1063,13 @@ fn run_on(
         desc_index: m.desc_index,
         cell_equal: m.cell_equal,
         shapes,
-        // Merged here rather than by each caller, so that `buri build` and
-        // `buri test` cannot disagree about what a program's styles are.
-        stylesheet: crate::compiler::semantics::styles::stylesheet(
-            extracted.styles,
-            &reached.classes,
-            reached.reset,
-        ),
-        inline_styles: reached.inline,
-        inline_animations: reached.inline_animations,
-        themes: reached.themes,
-        icons: reached.icons,
-        tooltips: reached.reset.tooltip,
-        drawings: reached.reset.drawing,
+        stylesheet: String::new(),
+        inline_styles: false,
+        inline_animations: false,
+        themes: false,
+        icons: false,
+        tooltips: false,
+        drawings: false,
         // `middle::chunks` is the only thing that fills this, and it runs after
         // inlining and dead-code elimination have settled which functions
         // there still are.
@@ -1169,6 +1083,184 @@ fn run_on(
             export,
             ui: false,
         },
+    };
+    let unfinished = Unfinished {
+        checked,
+        extracted,
+        module_paths: m.module_paths,
+        keys,
+        wrapper: m.wrapper,
+        // Only a test checks that the stylesheet holds every class `classify`
+        // finds a name for.
+        classes_checked: matches!(roots, Roots::Main(_) | Roots::Handed { .. }),
+    };
+    (program, unfinished)
+}
+
+/// What [`run_unfinished`] leaves undone: what only a program that will be
+/// compiled needs.
+///
+/// Each function's symbol and debug name, which are minted in the order the
+/// functions were requested, so that the same program is named the same
+/// whether it was finished at once or later. And the program's styles, asked
+/// of the built functions.
+pub struct Unfinished<'a> {
+    checked: &'a Checked,
+    extracted: Extracted<'a>,
+    module_paths: Vec<String>,
+    /// Each function's key, by slot. A started entry's wrapper has none.
+    keys: Vec<(FuncIdx, Key)>,
+    /// See [`Monomorphizer::wrapper`].
+    wrapper: Option<(FuncIdx, FuncIdx)>,
+    /// Whether the stylesheet must hold every class `classify` finds a name
+    /// for: a program that is not a test's.
+    classes_checked: bool,
+}
+
+impl Unfinished<'_> {
+    /// Names `program`'s functions and works out its styles.
+    pub fn finish(self, program: &mut Program, diags: &Diagnostics) {
+        let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
+        let Unfinished {
+            checked,
+            extracted,
+            module_paths,
+            keys,
+            wrapper,
+            classes_checked,
+        } = self;
+        let mut namer = Namer {
+            checked,
+            module_paths: &module_paths,
+            names: HashMap::default(),
+            module_symbols: HashMap::default(),
+            mangled: HashMap::default(),
+            taken: HashMap::default(),
+        };
+        for (slot, key) in &keys {
+            crate::profile::work(crate::profile::Work::FunctionsNamed, 1);
+            let (symbol, debug_name) = namer.name_of(key);
+            let f = program.funcs.get_mut(*slot);
+            f.symbol = symbol;
+            f.debug_name = debug_name;
+        }
+        // The wrapper takes the entry's symbol, and the entry is renamed
+        // ([`Monomorphizer::started`]).
+        if let Some((wrapper, entry)) = wrapper {
+            let entry = program.funcs.get_mut(entry);
+            let symbol = entry.symbol.clone();
+            let debug_name = format!("{}, building its host", entry.debug_name);
+            entry.symbol.push_str("$withHost");
+            let wrapper = program.funcs.get_mut(wrapper);
+            wrapper.symbol = symbol;
+            wrapper.debug_name = debug_name;
+        }
+
+        // What the program's styles are, and whether it has a theme at all.
+        // Asked of the built functions rather than of the source, because a
+        // library's unused styles are exactly what must not ship — and because
+        // the two flags are about what the *artifact* can reach, which is what
+        // dead-code elimination is about.
+        //
+        // One walk answers every question, and a program that doesn't hold
+        // `ui/style` skips it: no style can reach it, even where a compilation
+        // it shares with a user interface has the constructors.
+        // Which elements a browser paints something on is asked here for the
+        // same reason: a library's unused button must not put a rule in a sheet.
+        let ui = crate::compiler::semantics::styles::UiTypes {
+            style: extracted.style_con,
+            theme: checked.theme_con,
+            node: checked.node_con,
+            role: checked.role_con,
+        };
+        let mut reached = crate::compiler::semantics::styles::Reached::default();
+        // `ui/theme` and `ui/node` both import `ui/style`, so a program with
+        // either has `Style` too.
+        if ui.style.is_some() {
+            // `ui/style`'s own functions are how a style becomes classes at
+            // run time, and name none themselves.
+            let style_module = checked
+                .classify_fns
+                .map(|[classify, ..]| checked.tables.fn_info(classify).module);
+            let mut skipped: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
+            let mut classifiers = Vec::new();
+            for (slot, key) in &keys {
+                if let Key::Fn(f, _) = key {
+                    let info = checked.tables.fn_info(*f);
+                    if Some(info.module) == style_module {
+                        skipped.insert(*slot);
+                    }
+                    if checked
+                        .classify_fns
+                        .is_some_and(|[a, b, c]| *f == a || *f == b || *f == c)
+                    {
+                        classifiers.push(*slot);
+                    }
+                }
+            }
+            let unchecked = match classes_checked {
+                true => classifiers,
+                false => Vec::new(),
+            };
+            for (slot, f) in program.funcs.entries_mut() {
+                if let (FuncKind::Body(body), false) = (&mut f.kind, skipped.contains(&slot)) {
+                    crate::profile::work(crate::profile::Work::FunctionsSurveyedForStyles, 1);
+                    crate::compiler::semantics::styles::survey(
+                        body,
+                        ui,
+                        extracted.style_sources,
+                        &unchecked,
+                        &mut reached,
+                    );
+                }
+            }
+        }
+
+        // One function, one symbol — asked of the whole program, once, before
+        // anything reads a symbol.
+        //
+        // Not of a program that failed: a build that stopped on a diagnostic
+        // has functions that were requested and never named against anything,
+        // and the person holding the errors is owed the errors rather than a
+        // report about the compiler. A clean program's symbols are a claim
+        // this pass makes, and this is where it is checked.
+        if !diags.has_errors() {
+            let clash = one_symbol_per_function(program.funcs.as_slice());
+            invariant_with(clash.is_none(), || {
+                clash.map_or_else(String::new, |clash| {
+                    format!(
+                        "`{}` names two functions — `{}` and `{}`. A symbol names exactly \
+                         one body, so one of the two would silently answer the other's \
+                         calls: the JavaScript emitter writes two declarations and keeps \
+                         the second, and a native link binds every call to whichever \
+                         definition the linker kept. Whatever mangled the two alike in \
+                         `middle/monomorphize.rs::name_of` has to tell them apart",
+                        clash.symbol, clash.first, clash.second
+                    )
+                })
+            });
+        }
+
+        program.instances = keys
+            .into_iter()
+            .filter_map(|(slot, key)| match key {
+                Key::Fn(f, targs) | Key::Sited(f, targs) => Some((slot, (f, targs))),
+                _ => None,
+            })
+            .collect();
+        // Merged here rather than by each caller, so that `buri build` and
+        // `buri test` cannot disagree about what a program's styles are.
+        program.stylesheet = crate::compiler::semantics::styles::stylesheet(
+            extracted.styles,
+            &reached.classes,
+            reached.reset,
+        );
+        program.inline_styles = reached.inline;
+        program.inline_animations = reached.inline_animations;
+        program.themes = reached.themes;
+        program.icons = reached.icons;
+        program.tooltips = reached.reset.tooltip;
+        program.drawings = reached.reset.drawing;
     }
 }
 
@@ -1278,7 +1370,7 @@ impl<'a> Monomorphizer<'a> {
     /// The wrapper is a [`Root`]: it takes nothing, because a [`Started`] entry
     /// takes its host alone.
     fn started(&mut self, entry: &Started) -> Root {
-        let (inner, symbol, debug_name) = self.wrapped(entry.func());
+        let inner = self.wrapped(entry.func());
         let info = self.tables().fn_info(entry.func());
         let (span, ret) = (info.span, info.ret);
         let host = Self::host_value(entry.host(), span);
@@ -1290,17 +1382,19 @@ impl<'a> Monomorphizer<'a> {
             ret,
             span,
         );
-        Root::push(
+        let root = Root::push(
             &mut self.funcs,
             Nullary {
-                symbol,
-                debug_name: format!("{debug_name}, building its host"),
+                symbol: String::new(),
+                debug_name: String::new(),
                 locals: typed::Locals::new(),
                 kind: FuncKind::Body(call),
                 ret,
                 span,
             },
-        )
+        );
+        self.wrapper = Some((root.func(), inner));
+        root
     }
 
     /// The function a `js` file calls: [`Monomorphizer::started`]'s wrapper,
@@ -1314,7 +1408,7 @@ impl<'a> Monomorphizer<'a> {
             Handed::Bare(f) => return self.request(Key::Fn(f, Vec::new())),
         };
         let (f, host) = (entry.func(), entry.host());
-        let (inner, symbol, debug_name) = self.wrapped(f);
+        let inner = self.wrapped(f);
         let info = self.tables().fn_info(f).clone();
         let span = info.span;
         let rest: typed::Locals = info
@@ -1334,9 +1428,9 @@ impl<'a> Monomorphizer<'a> {
         let mut args = vec![Self::host_value(host, span)];
         args.extend(forwarded);
         let call = typed::Expr::new(ExprKind::CallFunc { func: inner, args }, info.ret, span);
-        self.funcs.push(Func {
-            symbol,
-            debug_name: format!("{debug_name}, building its host"),
+        let wrapper = self.funcs.push(Func {
+            symbol: String::new(),
+            debug_name: String::new(),
             params: rest.ids().collect(),
             locals: rest,
             kind: FuncKind::Body(call),
@@ -1344,19 +1438,16 @@ impl<'a> Monomorphizer<'a> {
             desc: None,
             env: false,
             span,
-        })
+        });
+        self.wrapper = Some((wrapper, inner));
+        wrapper
     }
 
-    /// Queues entry `f` under its symbol with `$withHost` after it, and answers
-    /// it with the symbol and debug name its wrapper takes.
-    fn wrapped(&mut self, f: FnId) -> (FuncIdx, String, String) {
-        let key = Key::Fn(f, Vec::new());
+    /// Queues entry `f`, whose wrapper will take its symbol: the entry's is
+    /// its own with `$withHost` after it ([`Unfinished::finish`]).
+    fn wrapped(&mut self, f: FnId) -> FuncIdx {
         // The entry is the first function requested, so it is not in `index`.
-        let mut entry = self.head(&key);
-        let symbol = entry.symbol.clone();
-        let debug_name = entry.debug_name.clone();
-        entry.symbol = format!("{symbol}$withHost");
-        (self.enqueue(key, entry), symbol, debug_name)
+        self.request(Key::Fn(f, Vec::new()))
     }
 
     /// A value of `host`: each field its production struct, built with no
@@ -1388,50 +1479,49 @@ impl<'a> Monomorphizer<'a> {
         )
     }
 
+    /// The slot of `key`'s function, queued to be built the first time it is
+    /// asked for. Its symbol comes later ([`Unfinished::finish`]).
     fn request(&mut self, key: Key) -> FuncIdx {
         if let Some(i) = self.index.get(&key) {
             return *i;
         }
-        let head = self.head(&key);
-        self.enqueue(key, head)
-    }
-
-    /// A function named for `key`, before it is built.
-    fn head(&mut self, key: &Key) -> Func {
-        let (symbol, debug_name, span) = self.name_of(key);
-        Func {
-            symbol,
-            debug_name,
-            params: Vec::new(),
-            locals: typed::Locals::new(),
-            kind: FuncKind::Unbuilt,
-            ret: Ty::UNIT,
-            desc: None,
-            env: false,
-            span,
-        }
-    }
-
-    /// Puts `key`'s head in the table and queues it to be built.
-    fn enqueue(&mut self, key: Key, head: Func) -> FuncIdx {
         if self.funcs.len() == self.funcs.capacity() {
             crate::profile::work(crate::profile::Work::FunctionRowsMoved, self.funcs.len());
         }
-        let slot = self.funcs.push(head);
+        let slot = self.funcs.push(Func {
+            span: self.span_of(&key),
+            ..Func::default()
+        });
         self.index.insert(key.clone(), slot);
         self.queue.push((key, slot));
         slot
     }
 
+    /// Where `key`'s function was declared.
+    fn span_of(&self, key: &Key) -> Span {
+        match key {
+            Key::Fn(f, _) | Key::Sited(f, _) => self.tables().fn_info(*f).span,
+            Key::CtxCtor(c, _) => self.tables().ctx_decl(*c).span,
+            Key::Test(_, case) => case.span,
+            Key::Derived { .. } | Key::DerivedItems { .. } => Span::NONE,
+        }
+    }
+}
+
+impl Namer<'_> {
+    fn tables(&self) -> &Tables {
+        &self.checked.tables
+    }
+
+    /// `key`'s symbol and debug name.
+    ///
     /// `&mut` because minting an instantiation's symbol records it: the
     /// six-character hash below is only unique until it isn't, and
-    /// [`Monomorphizer::instantiation`] needs to know what it has already
-    /// handed out to widen the two that meet.
-    fn name_of(&mut self, key: &Key) -> (String, String, Span) {
+    /// [`Namer::instantiation`] needs to know what it has already handed out
+    /// to widen the two that meet.
+    fn name_of(&mut self, key: &Key) -> (String, String) {
         match key {
             Key::Fn(f, targs) | Key::Sited(f, targs) => {
-                let info = self.tables().fn_info(*f);
-                let span = info.span;
                 let (base, debug) = match self.names.get(f) {
                     Some(named) => named.clone(),
                     None => {
@@ -1449,7 +1539,7 @@ impl<'a> Monomorphizer<'a> {
                 if let Key::Sited(..) = key {
                     symbol.push_str("$at");
                 }
-                (symbol, debug, span)
+                (symbol, debug)
             }
             Key::CtxCtor(c, _) => {
                 let info = self.tables().ctx_decl(*c);
@@ -1495,11 +1585,7 @@ impl<'a> Monomorphizer<'a> {
                     module.replace(['/', '.'], "_").replace("//", ""),
                     info.name
                 );
-                (
-                    sanitize(&symbol),
-                    format!("{module}:{}", info.name),
-                    info.span,
-                )
+                (sanitize(&symbol), format!("{module}:{}", info.name))
             }
             Key::Test(i, case) => {
                 // Qualified with the declaring module, because a debug name is
@@ -1512,11 +1598,7 @@ impl<'a> Monomorphizer<'a> {
                     .get(case.module.index())
                     .cloned()
                     .unwrap_or_else(|| "core".into());
-                (
-                    format!("test${i}"),
-                    format!("{module}:{}", case.name),
-                    case.span,
-                )
+                (format!("test${i}"), format!("{module}:{}", case.name))
             }
             Key::Derived {
                 derive,
@@ -1628,7 +1710,7 @@ impl<'a> Monomorphizer<'a> {
                 hash = fnv1a(hash, b", ");
             }
             if !self.mangled.contains_key(t) {
-                let spelled = format!("{:?}", Mangled(t, &self.checked.tables, &self.module_paths));
+                let spelled = format!("{:?}", Mangled(t, &self.checked.tables, self.module_paths));
                 self.mangled.insert(*t, spelled);
             }
             hash = fnv1a(
@@ -3423,9 +3505,7 @@ impl Monomorphizer<'_> {
     /// declared, so they answer `None` and the functions derived for them stay
     /// in `root`.
     fn declaring_module(&self, ty: &Ty) -> Option<String> {
-        let con = ty.head()?;
-        let module = self.tables().tycon(con).module;
-        self.module_paths.get(module.index()).cloned()
+        declaring_module(self.tables(), &self.module_paths, ty).map(String::from)
     }
 
     /// [`Desc::Members`] at `IndexSet<k>`.
@@ -3553,6 +3633,13 @@ impl Monomorphizer<'_> {
 /// all answer nothing here, and no effect declares one — `Listen.listen`'s
 /// `onRequest: fn(Self, Request) => Response` is the standard library's only
 /// `Self`-spelled parameter.
+/// The path of the module that declares `ty`'s constructor.
+fn declaring_module<'p>(tables: &Tables, module_paths: &'p [String], ty: &Ty) -> Option<&'p str> {
+    let con = ty.head()?;
+    let module = tables.tycon(con).module;
+    module_paths.get(module.index()).map(String::as_str)
+}
+
 fn self_positions(ty: &Ty) -> Vec<usize> {
     let TyKind::Fn(params, _) = ty.kind() else {
         return Vec::new();

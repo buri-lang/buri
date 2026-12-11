@@ -715,15 +715,10 @@ fn sum_of(name: &str, terms: u32) -> String {
     )
 }
 
-/// Suites that share code share a binary, whichever order they come in.
-/// `//lib/b` and `//lib/c` both reach `//lib/shared`, twice the size of
-/// `//lib/a`'s own code or `//lib/c`'s. The limit holds three of those but not
-/// four, so two binaries: `//lib/a` alone and the two that share. Taken in
-/// label order, `//lib/a` and `//lib/b` would fill the first binary and leave
-/// `//lib/c` a second one, compiling `//lib/shared` for both.
-#[test]
-fn suites_that_share_code_share_a_binary_whatever_their_order() {
-    let scratch = Scratch::repo("counted-shared-grouped");
+/// Three suites, one test each. `//lib/b` and `//lib/c` both reach
+/// `//lib/shared`, twice the size of `//lib/a`'s own code or `//lib/c`'s.
+fn sharing_two_of_three(name: &str) -> Scratch {
+    let scratch = Scratch::repo(name);
     scratch.write(
         "lib/shared/BUILD.buri",
         "library {\n    visibility: [\"//lib/b\", \"//lib/c\"]\n}\n",
@@ -767,9 +762,20 @@ fn suites_that_share_code_share_a_binary_whatever_their_order() {
             ),
         );
     }
+    scratch
+}
+
+/// Suites that share code share a binary, whichever order they come in.
+/// [`DIVIDING`] holds three of [`sharing_two_of_three`]'s pieces of code but
+/// not four, so two binaries: `//lib/a` alone and the two that share. Taken in
+/// label order, `//lib/a` and `//lib/b` would fill the first binary and leave
+/// `//lib/c` a second one, compiling `//lib/shared` for both.
+#[test]
+fn suites_that_share_code_share_a_binary_whatever_their_order() {
+    let scratch = sharing_two_of_three("counted-shared-grouped");
     // About 1,600 nodes of `//lib/shared`, 800 of each `own` that sums, and
     // 192 bytes a node: three suites' worth is 0.9 MB, four 1.2 MB.
-    let env = [("BURI_TEST_BATCH_BYTES", "1050000"), LINKED];
+    let env = [DIVIDING, LINKED];
     holds(
         &scratch,
         "a cold run",
@@ -778,4 +784,48 @@ fn suites_that_share_code_share_a_binary_whatever_their_order() {
         "suites built 3, objects compiled 10, objects restored 2, links 2, \
          new executables launched 2, test processes 3",
     );
+}
+
+/// A batch's limit that divides [`sharing_two_of_three`]'s suites into two
+/// binaries.
+const DIVIDING: (&str, &str) = ("BURI_TEST_BATCH_BYTES", "1050000");
+
+/// **A batch divided into binaries names no more functions than its binaries
+/// hold.** A batch is planned on all of its suites' code, then each binary
+/// compiles its own suites; the run names the functions those binaries
+/// compile, as many as running each binary's suites on their own names.
+#[test]
+fn a_divided_batch_names_only_what_its_binaries_hold() {
+    let named = |scratch: &Scratch, args: &[&str]| -> u64 {
+        let home = home_of(scratch);
+        let run = scratch.run_with_env(
+            args,
+            &[
+                ("BURI_PROFILE", "1"),
+                ("BURI_HOME", home.as_str()),
+                DIVIDING,
+                LINKED,
+            ],
+        );
+        let run = run.ok();
+        let line = run
+            .stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("functions named "))
+            .unwrap_or_else(|| panic!("no functions named in:\n{}", run.stderr));
+        line.trim().parse().unwrap()
+    };
+    let divided = named(
+        &sharing_two_of_three("counted-divided-named"),
+        &["test", "//..."],
+    );
+    let alone = named(
+        &sharing_two_of_three("counted-alone-named"),
+        &["test", "//lib/a"],
+    );
+    let shared = named(
+        &sharing_two_of_three("counted-shared-named"),
+        &["test", "//lib/b", "//lib/c"],
+    );
+    assert_eq!(divided, alone + shared);
 }
