@@ -1117,3 +1117,95 @@ fn structs_sharing_their_parts_name_the_hand_written_show_a_hole_cannot_render()
         "{stderr}"
     );
 }
+
+/// A function whose one arm is `n` lines of arithmetic, each line read from
+/// the one before, so the arm's code is longer than a conditional branch
+/// reaches on arm64 and the test before it has to jump past all of it.
+fn long_arm(n: usize) -> (String, Vec<String>) {
+    let lines: String = (0..n)
+        .map(|i| {
+            format!(
+                "        let a{} = a{i} * 3 % 1000 + a{i} * 5 % 997 + a{i} * 7 % 991 + {};\n",
+                i + 1,
+                i % 97
+            )
+        })
+        .collect();
+    let source = format!(
+        "{HEAD}\nfn far(x: Int): Int {{\n    if (x > 100) {{\n        x + 1\n    }} else {{\n        \
+         let a0 = x;\n{lines}        a{n}\n    }}\n}}\n\n{MAIN}{}    .Ok(())\n}}\n",
+        say("\"${far(1)} ${far(101)} ${far(7)}\""),
+    );
+    let far = |x: i64| {
+        if x > 100 {
+            return x + 1;
+        }
+        (0..n as i64).fold(x, |a, i| a * 3 % 1000 + a * 5 % 997 + a * 7 % 991 + i % 97)
+    };
+    (source, vec![format!("{} {} {}", far(1), far(101), far(7))])
+}
+
+/// `n` structs, each holding the one before, an optional one before that
+/// and a list of the one before that, so the code that gives back a list of
+/// the last grows with `n` faster than the source does.
+fn nested_lists(n: usize) -> (String, Vec<String>) {
+    let mut decls = String::new();
+    for i in 0..3 {
+        decls.push_str(&format!(
+            "struct S{i} {{\n    a: Int,\n    b: Str,\n}}\n\n\
+             fn make{i}<C: Allocator>(ctx: C, x: Int): S{i} {{\n    S{i} {{ a: x, b: \"s\".repeat(ctx, x % 3 + 1) }}\n}}\n\n\
+             fn read{i}(s: S{i}): Int {{\n    s.a + s.b.length()\n}}\n\n"
+        ));
+    }
+    for i in 3..n {
+        let (j, k, l) = (i - 1, i - 2, i - 3);
+        decls.push_str(&format!(
+            "struct S{i} {{\n    a: S{j},\n    b: Option<S{k}>,\n    c: [S{l}],\n}}\n\n\
+             fn make{i}<C: Allocator>(ctx: C, x: Int): S{i} {{\n    \
+             S{i} {{ a: make{j}(ctx, x), b: if (x % 2 == 0) {{ .Some(make0to{k}(ctx, x)) }} else {{ .None }}, \
+             c: if (x % 3 == 0) {{ [make0to{l}(ctx, x)] }} else {{ [] }} }}\n}}\n\n\
+             fn read{i}(s: S{i}): Int {{\n    read{j}(s.a) + s.c.length()\n}}\n\n"
+        ));
+    }
+    // A shallow value of each type, so building the list does not build a
+    // tree as large as the code that gives it back.
+    for i in 0..n {
+        let body = match i {
+            0..=2 => format!("make{i}(ctx, x)"),
+            _ => format!("S{i} {{ a: make0to{}(ctx, x), b: .None, c: [] }}", i - 1),
+        };
+        decls.push_str(&format!(
+            "fn make0to{i}<C: Allocator>(ctx: C, x: Int): S{i} {{\n    {body}\n}}\n\n"
+        ));
+    }
+    let top = n - 1;
+    let source = format!(
+        "{HEAD}\n{decls}{MAIN}\
+         \x20   let xs = list.range(ctx, 0, 6).mapCtx(ctx, fn(c, i) => make{top}(c, i));\n\
+         \x20   let total = xs.fold(fn(acc, s) => acc + read{top}(s), 0);\n{}    .Ok(())\n}}\n",
+        say("\"${xs.length()} ${total}\""),
+    );
+    let total: usize = (0..6)
+        .map(|x| x + x % 3 + 1 + if x % 3 == 0 { n - 3 } else { 0 })
+        .sum();
+    (source, vec![format!("6 {total}")])
+}
+
+/// **A function arm longer than a conditional branch reaches builds, and
+/// each arm answers what it should.**
+#[test]
+fn an_arm_longer_than_a_megabyte_of_code_is_reached_and_skipped() {
+    unless_ready!();
+    let (source, expected) = long_arm(6000);
+    prints("e2e-shape-long-arm", &source, &expected);
+}
+
+/// **Lists of a type nested so deep that giving one back takes more than a
+/// megabyte of code, and testing one element for zero alone takes more, are
+/// built, read and given back.**
+#[test]
+fn a_list_whose_release_is_longer_than_a_megabyte_of_code_gives_every_block_back() {
+    unless_ready!();
+    let (source, expected) = nested_lists(24);
+    prints("e2e-shape-nested-lists", &source, &expected);
+}

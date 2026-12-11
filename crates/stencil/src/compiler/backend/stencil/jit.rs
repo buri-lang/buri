@@ -344,6 +344,18 @@ struct Literals {
     slots: [(usize, u32, u32); LITERAL_SLOTS],
 }
 
+/// How long, in bytes of code, a conditional branch waits for its block
+/// before [`Jit::island`] gives it a `b` to reach it through.
+///
+/// A64's `imm19` reaches 1 MiB forward. The island is planted before the first
+/// piece of code ([`Jit::put_code`]) copied at or past this age, so each branch
+/// it serves is at most one piece past it, and the island holds a `b` per
+/// branch that came of age since the last one: at most a `b` per word of that
+/// piece. The 64 KiB under the megabyte covers both, for any piece under 32
+/// KiB: a stencil, a hand-assembled body, or one run of
+/// [`Jit::all_zero_to`].
+pub(crate) const ISLAND_AGE: u64 = (1 << 20) - (1 << 16);
+
 /// Several times the literal keys the emitter has, so probes stay short.
 const LITERAL_SLOTS: usize = 1 << LITERAL_BITS;
 const LITERAL_BITS: u32 = 10;
@@ -455,11 +467,20 @@ pub struct Jit<'a> {
     /// ([`Placed`]).
     pub placed: Vec<Placed>,
     fixups: Vec<Fix>,
-    /// Whether the region may be appended to right now. A conditional branch
-    /// out of range needs a veneer, and a veneer may only be planted between
-    /// functions — never in the middle of one, where it would land inside the
-    /// fallthrough of the stencil being patched.
-    veneer_ok: bool,
+    /// Whether the code being laid out is being laid out again, with islands,
+    /// because a conditional branch of the first try was out of reach of its
+    /// block ([`Jit::in_reach`]).
+    pub(crate) far: bool,
+    /// Whether a conditional branch of this try was out of reach.
+    pub(crate) too_far: bool,
+    /// Where, under [`Jit::far`], the oldest conditional branch still waiting
+    /// for its block will have waited [`ISLAND_AGE`] bytes; `u64::MAX`
+    /// otherwise. [`Jit::put_code`] plants an island there ([`Jit::island`]).
+    ///
+    /// It may be early, never late: resolving a body's branches leaves it be,
+    /// and an island that finds no branch of age plants nothing and answers
+    /// the right address.
+    island_due: u64,
     /// The functions this unit generates for itself, in the order they were
     /// first asked for, and where each was laid out.
     ///
@@ -1029,7 +1050,9 @@ impl<'a> Jit<'a> {
             here: None,
             placed: Vec::new(),
             fixups: Vec::new(),
-            veneer_ok: false,
+            far: false,
+            too_far: false,
+            island_due: u64::MAX,
             helpers: Vec::new(),
             helper_ix: HashMap::default(),
             by_type: Vec::new(),
@@ -1927,7 +1950,7 @@ impl<'a> Jit<'a> {
     pub fn compile_part(&mut self, prog: &ir::Program, members: &[FuncIdx]) {
         self.plan(prog);
         for i in members {
-            self.function(prog, *i);
+            self.in_reach(|j| j.function(prog, *i));
         }
         // The helpers, after the bodies that asked for them. An index walk
         // rather than an iterator because emitting one may register another —
@@ -1944,7 +1967,7 @@ impl<'a> Jit<'a> {
                     let name = name.clone();
                     self.shared_glue(prog, &h, name)
                 }
-                _ => self.emit_helper(prog, &h),
+                _ => self.in_reach(|j| j.emit_helper(prog, &h)),
             };
             self.helper_at.push((at, self.region.code_addr()));
             i += 1;
@@ -1971,7 +1994,7 @@ impl<'a> Jit<'a> {
                 let part = std::mem::take(&mut self.region);
                 let spilled = std::mem::take(&mut self.spilled);
                 self.asks = Some(Vec::new());
-                self.emit_helper(prog, h);
+                self.in_reach(|j| j.emit_helper(prog, h));
                 let asks = self.asks.take().unwrap_or_default();
                 self.spilled = spilled;
                 let emitted = std::mem::replace(&mut self.region, part).finish();
@@ -1982,6 +2005,35 @@ impl<'a> Jit<'a> {
             self.helper(h.clone());
         }
         self.region.splice(&body.emitted)
+    }
+
+    /// `lay_out`, once; or, when one of its conditional branches was out of
+    /// reach of its block, twice, the second time with islands ([`Jit::far`]).
+    ///
+    /// The first try is the bytes code had before islands, so only code with
+    /// a branch past an `imm19`'s reach — a function or glue body around a
+    /// megabyte long — is laid out again. What the first try left beyond the
+    /// code is the same the second time: a helper it asked for is asked for
+    /// again, a pool slot is found again, and a function's tables are refilled.
+    fn in_reach<R>(&mut self, mut lay_out: impl FnMut(&mut Self) -> R) -> R {
+        let code = self.region.code_addr();
+        let relocs = self.region.relocs.len();
+        let (fixups, placed) = (self.fixups.len(), self.placed.len());
+        let asks = self.asks.as_ref().map_or(0, Vec::len);
+        let r = lay_out(self);
+        if !self.too_far {
+            return r;
+        }
+        self.region.truncate(code, relocs);
+        self.fixups.truncate(fixups);
+        self.placed.truncate(placed);
+        if let Some(a) = &mut self.asks {
+            a.truncate(asks);
+        }
+        (self.too_far, self.far) = (false, true);
+        let r = lay_out(self);
+        (self.far, self.island_due) = (false, u64::MAX);
+        r
     }
 
     fn function(&mut self, prog: &ir::Program, fi: FuncIdx) {
@@ -2156,7 +2208,50 @@ impl<'a> Jit<'a> {
     /// A hand-assembled conditional branch at `at` whose target is `blk`, to
     /// be resolved with the stencils' own.
     pub(crate) fn cond_to(&mut self, at: u64, blk: Label) {
+        if self.far {
+            self.island_due = self.island_due.min(at + ISLAND_AGE);
+        }
         self.fixups.push(Fix::BlockCond { at, blk });
+    }
+
+    /// An island: a `b` over one `b` per conditional branch from `base` on
+    /// that `far` picks, each such branch aimed at its own `b` and that `b`
+    /// at the branch's block. Answers when the oldest branch it left waits
+    /// [`ISLAND_AGE`] bytes.
+    ///
+    /// A conditional branch's `imm19` reaches ±1 MiB and a `b`'s `imm26` ±128
+    /// MiB, so code longer than a megabyte would otherwise leave a branch out
+    /// of reach of its block. The island goes between two pieces of code
+    /// ([`Jit::put_code`]), where the one before falls into the `b` over it,
+    /// and a label placed there before it reaches the code after it the same
+    /// way: a `b` touches no register and no flag. Code with no branch to pick
+    /// gets no island, so its bytes are what they would be without islands.
+    fn island(&mut self, base: usize, far: impl Fn(u64, Label) -> bool) -> u64 {
+        const B: [u8; 4] = 0x1400_0000u32.to_le_bytes();
+        let mut over = None;
+        let mut due = u64::MAX;
+        for i in base..self.fixups.len() {
+            let Some(Fix::BlockCond { at, blk }) = self.fixups.get(i).copied() else {
+                continue;
+            };
+            if !far(at, blk) {
+                due = due.min(at + ISLAND_AGE);
+                continue;
+            }
+            if over.is_none() {
+                over = Some(self.region.put(&B));
+            }
+            let v = self.region.put(&B);
+            self.patch_cond(at, v);
+            if let Some(f) = self.fixups.get_mut(i) {
+                *f = Fix::Block { at: v, blk };
+            }
+        }
+        if let Some(over) = over {
+            let end = self.region.code_addr();
+            self.patch_branch(over, end);
+        }
+        due
     }
 
     /// [`Jit::resolve_blocks`] for one of `glue.rs`'s generated bodies.
@@ -2165,11 +2260,19 @@ impl<'a> Jit<'a> {
     }
 
     /// Block references are function-local, so they are resolved as soon as
-    /// the function is laid out — and only then may a veneer be planted, since
-    /// one in the middle of a function would land inside the fallthrough of the
-    /// stencil being patched.
+    /// the function is laid out.
+    ///
+    /// A conditional branch out of reach of its block makes the first try
+    /// too far ([`Jit::in_reach`]). On the second, one still out of reach
+    /// here is one behind the branch, since [`Jit::put_code`]'s islands served
+    /// every branch older than [`ISLAND_AGE`]; one more island, here, serves
+    /// it. A glue body can be laid out inside another, whose branches below
+    /// `base` go on waiting, so the island falls through like any other.
     fn resolve_blocks(&mut self, base: usize, blk: &Labels) {
-        self.veneer_ok = true;
+        let out = |at: u64, t: u64| !(-(1 << 20)..(1 << 20)).contains(&(t as i64 - at as i64));
+        if self.far {
+            self.island(base, |at, b| out(at, blk.at(b)));
+        }
         let mut i = base;
         while let Some(fix) = self.fixups.get(i).copied() {
             match fix {
@@ -2178,13 +2281,17 @@ impl<'a> Jit<'a> {
                     self.fixups.swap_remove(i);
                 }
                 Fix::BlockCond { at, blk: b } => {
-                    self.patch_cond(at, blk.at(b));
+                    // x86-64's `jcc rel32` reaches the whole region.
+                    if self.target.is_arm64() && out(at, blk.at(b)) {
+                        self.too_far = true;
+                    } else {
+                        self.patch_cond(at, blk.at(b));
+                    }
                     self.fixups.swap_remove(i);
                 }
                 Fix::Func { .. } => i += 1,
             }
         }
-        self.veneer_ok = false;
     }
 
     // -- the stencil primitive ---------------------------------------------
@@ -2197,6 +2304,16 @@ impl<'a> Jit<'a> {
     /// instruction would be most of this compiler's running time.
     pub(crate) fn emit<'k>(&mut self, key: impl Into<KeyArg<'k>>, binds: &[Bind]) {
         self.emit_key(key.into(), binds);
+    }
+
+    /// Copies `bytes` of code into the region, at the address it answers:
+    /// past an island when one is due ([`Jit::island_due`]).
+    pub(crate) fn put_code(&mut self, bytes: &[u8]) -> u64 {
+        if self.region.code_addr() >= self.island_due {
+            let now = self.region.code_addr();
+            self.island_due = self.island(0, |at, _| at + ISLAND_AGE <= now);
+        }
+        self.region.put(bytes)
     }
 
     /// [`Jit::emit`], once for every spelling of a key.
@@ -2281,7 +2398,7 @@ impl<'a> Jit<'a> {
             len = len.saturating_sub(tail_bytes);
         }
         let (bytes, _) = s.code.split_at(len);
-        let at = self.region.put(bytes);
+        let at = self.put_code(bytes);
         let end = at + len as u64;
         // The read-only bytes clang spilled, which are not holes and take no
         // value: they go into this unit's pool and the references are aimed at
@@ -2401,10 +2518,7 @@ impl<'a> Jit<'a> {
                         });
                     }
                     for off in &h.conds {
-                        self.fixups.push(Fix::BlockCond {
-                            at: at + *off as u64,
-                            blk: b,
-                        });
+                        self.cond_to(at + *off as u64, b);
                     }
                 }
                 V::Fn(f) => {
@@ -2586,7 +2700,7 @@ impl<'a> Jit<'a> {
     /// `b`/`bl`: a signed 26-bit word displacement. Everything generated lives
     /// in one region, so this always reaches. On x86-64 it is the `rel32` of a
     /// `jmp` or a `call`, which is [`Jit::patch_rel32`].
-    fn patch_branch(&mut self, at: u64, target: u64) {
+    pub(crate) fn patch_branch(&mut self, at: u64, target: u64) {
         if !self.target.is_arm64() {
             self.patch_rel32(at, target);
             return;
@@ -2603,33 +2717,15 @@ impl<'a> Jit<'a> {
             .set_word(at, (old & 0xfc00_0000) | (w as u32 & 0x03ff_ffff));
     }
 
-    /// The `imm19` of a `b.cc`/`cbz`/`cbnz` the cond fold made a hole. ±1 MB,
-    /// which is three orders of magnitude more than the largest function this
-    /// JIT emits; the assertion says so rather than assuming it.
+    /// The `imm19` of a `b.cc`/`cbz`/`cbnz` the cond fold made a hole: ±1 MiB,
+    /// which [`Jit::resolve_blocks`] and [`Jit::island`] keep every target
+    /// inside.
     fn patch_cond(&mut self, at: u64, target: u64) {
         // On x86-64 a conditional displacement is 32 bits, so it is the same
         // arithmetic as an unconditional one and there is nothing to veneer.
         if !self.target.is_arm64() {
             self.patch_rel32(at, target);
             return;
-        }
-        let mut target = target;
-        if !(-(1 << 20)..(1 << 20)).contains(&(target as i64 - at as i64)) {
-            assert!(
-                self.veneer_ok,
-                "a conditional-branch hole reached a target {} bytes away while the \
-                 function was still being emitted; bind the far arm to the stencil's \
-                 unconditional branch instead (see `Jit::arm_key`)",
-                target as i64 - at as i64
-            );
-            // Out of the 19-bit field's ±1 MB: put a `b` to the real target at
-            // the end of what has been emitted, which is inside the same
-            // function's neighbourhood, and branch to that instead.
-            self.region.align_code(4);
-            let v = self.region.code_addr();
-            self.region.put(&0x1400_0000u32.to_le_bytes());
-            self.patch_branch(v, target);
-            target = v;
         }
         let d = target as i64 - at as i64;
         debug_assert!(d % 4 == 0, "misaligned conditional branch");
