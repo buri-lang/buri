@@ -291,9 +291,12 @@ pub enum Work {
     /// Lint indexes written, one for each run that took a record down
     /// (`lint_cache.rs`).
     LintIndexesWritten,
+    /// Directories lint listed for one package's files, where the repository
+    /// listing it already had could not stand in (`lint.rs`).
+    PackageDirectoriesListed,
 }
 
-const WORKS: usize = Work::LintIndexesWritten as usize + 1;
+const WORKS: usize = Work::PackageDirectoriesListed as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -348,6 +351,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "sources read for lint",
     "values freed at exit",
     "lint indexes written",
+    "package directories listed",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

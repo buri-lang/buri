@@ -162,6 +162,12 @@ impl Store {
         store
     }
 
+    /// Every `.buri` and `.proto` in the repository, from the walk the graph
+    /// was hashed over.
+    pub fn listing(&mut self) -> std::rc::Rc<crate::build::sources::Listing> {
+        self.sources.listing()
+    }
+
     /// The key the index is filed under: the action, the build mode, this
     /// toolchain's version and the build graph.
     ///
