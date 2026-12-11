@@ -5235,8 +5235,10 @@ fn grows_linearly(what: &str, size: impl Fn(usize) -> usize, n: usize) {
 /// **A list of a type twice as deep in a chain of types builds to a binary
 /// not much larger.** Each type in the chain holds the one before and an
 /// optional one before that, so a value's size doubles every type or two.
-/// Testing an element for zero was a load and a branch per word, so the code
-/// that gives the list back doubled with it: 24 types were megabytes.
+/// Testing an element for zero was a load and a branch per word, and so was
+/// storing an element of a list literal, so the code doubled with the value:
+/// 24 types were megabytes. The binary is the one `buri build` writes, since
+/// a test host's image is the same size whatever it holds.
 #[test]
 fn a_list_of_a_type_twice_as_deep_builds_to_a_binary_not_much_larger() {
     if !supported() {
@@ -5246,7 +5248,30 @@ fn a_list_of_a_type_twice_as_deep_builds_to_a_binary_not_much_larger() {
         "the binary of a list of a deeply nested type",
         |n| {
             let (source, _) = crate::e2e::shapes::nested_lists(n);
-            let binary = build_with(&format!("nested-lists-size-{n}"), &source, None);
+            let dir = crate::sweep::owned("nested-lists-size", &n.to_string());
+            std::fs::write(dir.join("REPO.buri"), "").unwrap();
+            std::fs::create_dir_all(dir.join("cmd/app")).unwrap();
+            std::fs::write(
+                dir.join("cmd/app/BUILD.buri"),
+                "binary {\n  outputs: [{ platform: \"native\" }]\n}\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join("cmd/app/main.buri"), source).unwrap();
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+            cmd.current_dir(&dir).args(["build", "//cmd/app"]);
+            let ran = shared::ran_command(&mut cmd);
+            assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+            let os = if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "linux"
+            };
+            let arch = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            };
+            let binary = dir.join(format!(".buri/out/native/{os}-{arch}/cmd/app/app"));
             std::fs::metadata(binary).unwrap().len() as usize
         },
         12,
