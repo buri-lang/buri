@@ -777,9 +777,9 @@ pub struct Monomorphizer<'a> {
     js_implemented: std::collections::BTreeSet<String>,
     /// See [`Program::engine`].
     engine: Vec<(FuncIdx, String)>,
-    /// Whether a derive at a type reaches a hand-written `impl` of its trait,
-    /// and whether it may walk a type with no `impl` to get there.
-    reaches: HashMap<(TraitId, Ty, bool), bool>,
+    /// What the walks of [`hand_written`] found, kept so a type is walked
+    /// once however many derives ask about it.
+    walks: hand_written::Walks,
     /// See [`Program::cell_equal`]: here, the cells whose type reaches a
     /// hand-written `Equal`, which a descriptor cannot see.
     cell_equal: HashMap<Ty, FuncIdx>,
@@ -980,7 +980,7 @@ pub fn run_unfinished<'a>(
         locals: typed::Locals::new(),
         js_implemented: std::collections::BTreeSet::new(),
         engine: Vec::new(),
-        reaches: HashMap::default(),
+        walks: hand_written::Walks::default(),
         cell_equal: HashMap::default(),
         erase,
         erasable: HashMap::default(),

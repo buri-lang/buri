@@ -30,6 +30,7 @@ use crate::compiler::semantics::typed::{
 };
 use crate::compiler::semantics::types::*;
 use crate::diagnostics::{Invariant as _, Span};
+use crate::hash::Map as HashMap;
 
 type Expr = typed::Expr;
 
@@ -250,7 +251,7 @@ impl Monomorphizer<'_> {
     /// is walked as it always was. Answers the generated function.
     fn unbounded_fn(&mut self, op: Op, ty: Ty, ctx: Option<Ty>) -> Option<FuncIdx> {
         let trait_id = self.order_trait(op)?;
-        let opaque = self.meets_opaque(trait_id, &ty, &mut Vec::new());
+        let opaque = self.opaque(trait_id, &ty);
         let walked =
             self.hand_written(trait_id, &ty) || self.reaches_hand_written(trait_id, &ty, true);
         // A function has no shape to walk. `Show` renders one as
@@ -368,17 +369,15 @@ impl Monomorphizer<'_> {
         }
         let trait_id = TraitId::EQUAL;
         let f = match self.unbounded_fn(Op::Equal, ty, None) {
-            None if !self.satisfies(trait_id, &ty, &mut Vec::new()) => {
-                Some(self.request(Key::Derived {
-                    derive: Derivable {
-                        trait_id,
-                        op: Op::Equal,
-                    },
-                    ty,
-                    ctx: None,
-                    unbounded: true,
-                }))
-            }
+            None if !self.satisfies_once(trait_id, &ty) => Some(self.request(Key::Derived {
+                derive: Derivable {
+                    trait_id,
+                    op: Op::Equal,
+                },
+                ty,
+                ctx: None,
+                unbounded: true,
+            })),
             f => f,
         };
         if let Some(f) = f {
@@ -399,11 +398,11 @@ impl Monomorphizer<'_> {
                 .tables()
                 .impls
                 .get(&(trait_id, *con))
-                .is_some_and(|i| !i.is_derived() && self.bounds_hold(i, ty, &mut Vec::new()))
+                .is_some_and(|i| !i.is_derived() && self.bounds_hold(i, ty, &mut Walk::default()))
     }
 
     /// Whether a hand-written `impl`'s own bounds hold at `ty`.
-    fn bounds_hold(&self, imp: &ImplInfo, ty: &Ty, seen: &mut Vec<TyConId>) -> bool {
+    fn bounds_hold(&self, imp: &ImplInfo, ty: &Ty, seen: &mut SatisfiesWalk) -> bool {
         if imp.generics.iter().all(|g| g.bounds.is_empty()) {
             return true;
         }
@@ -418,8 +417,9 @@ impl Monomorphizer<'_> {
 
     /// Whether the concrete `ty` has the trait, as checking decides it: a
     /// derive where its components do, and a hand-written `impl` where its
-    /// bounds hold. `seen` stops a recursive derive, as it does in checking.
-    fn satisfies(&self, trait_id: TraitId, ty: &Ty, seen: &mut Vec<TyConId>) -> bool {
+    /// bounds hold. `seen` stops a recursive derive, as it does in checking,
+    /// and keeps what it found so each type is walked once.
+    fn satisfies(&self, trait_id: TraitId, ty: &Ty, seen: &mut SatisfiesWalk) -> bool {
         let structural = matches!(
             self.tables().trait_(trait_id).name.as_str(),
             "Equal" | "Ordered" | "Show" | "Hash" | "ToJson" | "FromJson"
@@ -432,19 +432,16 @@ impl Monomorphizer<'_> {
             TyKind::Con(con, _) => match self.tables().impls.get(&(trait_id, *con)) {
                 None => false,
                 Some(imp) if !imp.is_derived() => self.bounds_hold(imp, ty, seen),
-                Some(_) if seen.contains(con) || self.tables().as_prim(ty).is_some() => true,
+                Some(_) if self.tables().as_prim(ty).is_some() => true,
                 // A derived `Index` asks nothing of its field, as in checking.
                 Some(_) if self.tables().trait_(trait_id).name == "Index" => true,
-                Some(_) => {
-                    seen.push(*con);
+                Some(_) => seen.enter(*con, (trait_id, *ty), true, |seen| {
                     let parts = self.parts_of(ty);
-                    let ok = parts
+                    parts
                         .iter()
                         .flatten()
-                        .all(|p| self.satisfies(trait_id, &p.ty, seen));
-                    seen.pop();
-                    ok
-                }
+                        .all(|p| self.satisfies(trait_id, &p.ty, seen))
+                }),
             },
             TyKind::Fn(..) => false,
             _ => true,
@@ -454,11 +451,25 @@ impl Monomorphizer<'_> {
     /// `unbounded` walks through a type with no `impl` of the trait, as well as
     /// through a derived one.
     fn reaches_hand_written(&mut self, trait_id: TraitId, ty: &Ty, unbounded: bool) -> bool {
-        if let Some(known) = self.reaches.get(&(trait_id, *ty, unbounded)) {
-            return *known;
-        }
-        let answer = self.reaches_from(trait_id, ty, unbounded, &mut Vec::new());
-        self.reaches.insert((trait_id, *ty, unbounded), answer);
+        let mut walk = std::mem::take(&mut self.walks.reaches);
+        let answer = self.reaches_from(trait_id, ty, unbounded, &mut walk);
+        self.walks.reaches = walk;
+        answer
+    }
+
+    /// [`Self::meets_opaque`], in the walk every caller shares.
+    fn opaque(&mut self, trait_id: TraitId, ty: &Ty) -> bool {
+        let mut walk = std::mem::take(&mut self.walks.opaque);
+        let answer = self.meets_opaque(trait_id, ty, &mut walk);
+        self.walks.opaque = walk;
+        answer
+    }
+
+    /// [`Self::satisfies`], in the walk every caller shares.
+    fn satisfies_once(&mut self, trait_id: TraitId, ty: &Ty) -> bool {
+        let mut walk = std::mem::take(&mut self.walks.satisfies);
+        let answer = self.satisfies(trait_id, ty, &mut walk);
+        self.walks.satisfies = walk;
         answer
     }
 
@@ -469,7 +480,7 @@ impl Monomorphizer<'_> {
         trait_id: TraitId,
         ty: &Ty,
         unbounded: bool,
-        seen: &mut Vec<Ty>,
+        seen: &mut ReachWalk,
     ) -> bool {
         match ty.kind() {
             TyKind::Array(e) => self.reaches_from(trait_id, e, unbounded, seen),
@@ -477,7 +488,7 @@ impl Monomorphizer<'_> {
                 .iter()
                 .any(|e| self.reaches_from(trait_id, e, unbounded, seen)),
             TyKind::Con(con, _) => {
-                if self.tables().as_prim(ty).is_some() || seen.contains(ty) {
+                if self.tables().as_prim(ty).is_some() {
                     return false;
                 }
                 match self.tables().impls.get(&(trait_id, *con)) {
@@ -496,40 +507,41 @@ impl Monomorphizer<'_> {
 
     /// Whether walking `ty` meets a value with no shape, such as a function,
     /// before a hand-written `impl` of the trait answers for it.
-    fn meets_opaque(&self, trait_id: TraitId, ty: &Ty, seen: &mut Vec<Ty>) -> bool {
+    fn meets_opaque(&self, trait_id: TraitId, ty: &Ty, seen: &mut ReachWalk) -> bool {
         match ty.kind() {
             TyKind::Unit => false,
             TyKind::Array(e) => self.meets_opaque(trait_id, e, seen),
             TyKind::Tuple(es) => es.iter().any(|e| self.meets_opaque(trait_id, e, seen)),
             TyKind::Con(..) => {
-                if self.tables().as_prim(ty).is_some()
-                    || seen.contains(ty)
-                    || self.hand_written(trait_id, ty)
-                {
+                if self.tables().as_prim(ty).is_some() || self.hand_written(trait_id, ty) {
                     return false;
                 }
-                seen.push(*ty);
-                let parts = self.parts_of(ty);
-                let found = parts
-                    .iter()
-                    .flatten()
-                    .any(|p| self.meets_opaque(trait_id, &p.ty, seen));
-                seen.pop();
-                found
+                seen.enter(*ty, (trait_id, *ty, false), false, |seen| {
+                    let parts = self.parts_of(ty);
+                    parts
+                        .iter()
+                        .flatten()
+                        .any(|p| self.meets_opaque(trait_id, &p.ty, seen))
+                })
             }
             _ => true,
         }
     }
 
-    fn parts_reach(&self, trait_id: TraitId, ty: &Ty, unbounded: bool, seen: &mut Vec<Ty>) -> bool {
-        seen.push(*ty);
-        let parts = self.parts_of(ty);
-        let found = parts
-            .iter()
-            .flatten()
-            .any(|p| self.reaches_from(trait_id, &p.ty, unbounded, seen));
-        seen.pop();
-        found
+    fn parts_reach(
+        &self,
+        trait_id: TraitId,
+        ty: &Ty,
+        unbounded: bool,
+        seen: &mut ReachWalk,
+    ) -> bool {
+        seen.enter(*ty, (trait_id, *ty, unbounded), false, |seen| {
+            let parts = self.parts_of(ty);
+            parts
+                .iter()
+                .flatten()
+                .any(|p| self.reaches_from(trait_id, &p.ty, unbounded, seen))
+        })
     }
 
     /// A struct's fields as one list, or an enum's variants' payloads as one
@@ -656,10 +668,7 @@ impl Monomorphizer<'_> {
     ) -> Expr {
         match ty.kind() {
             // A cell's type with no `Equal`: no write is the value already there.
-            _ if d.unbounded
-                && d.op == Op::Equal
-                && !self.satisfies(d.trait_id, &ty, &mut Vec::new()) =>
-            {
+            _ if d.unbounded && d.op == Op::Equal && !self.satisfies_once(d.trait_id, &ty) => {
                 self.bool_lit(false)
             }
             // At a hand-written type the `impl` is the whole answer, wrapped so
@@ -696,7 +705,7 @@ impl Monomorphizer<'_> {
             && shapeless_shown(ty).is_none()
             && !self.hand_written(d.trait_id, ty)
             && (self.reaches_hand_written(d.trait_id, ty, d.unbounded)
-                || (d.unbounded && self.meets_opaque(d.trait_id, ty, &mut Vec::new())))
+                || (d.unbounded && self.opaque(d.trait_id, ty)))
             && self.holds_itself(ty)
     }
 
@@ -876,7 +885,7 @@ impl Monomorphizer<'_> {
             self.resolve_trait_call(d.trait_id, MethodId::FIRST, ty, targs, args, Span::NONE)
         } else if d.unbounded
             && (self.reaches_hand_written(d.trait_id, &ty, true)
-                || (d.op == Op::Show && self.meets_opaque(d.trait_id, &ty, &mut Vec::new())))
+                || (d.op == Op::Show && self.opaque(d.trait_id, &ty)))
         {
             let ctx = d.ctx.map(|(_, ct)| ct);
             let slot = self.request(Key::Derived {
@@ -1442,5 +1451,71 @@ impl super::Namer<'_> {
             .head()
             .map_or("[]".to_string(), |c| self.tables().tycon(c).name.clone());
         (symbol, format!("{module}:{owner}.{tag}"))
+    }
+}
+
+/// One walk down a type's components that walks each type once, though a type
+/// reaches another along many paths.
+///
+/// A key `S` already on the stack answers `assumed`, which stops a recursive
+/// type. An answer that leaned on such a stop above the type it is for holds
+/// only beneath that stop, so it isn't kept; any other answer is kept by `M`.
+/// The answer that isn't `assumed` never leans on one: an assumption can only
+/// make the walk answer `assumed`.
+pub(super) struct Walk<S, M> {
+    stack: Vec<S>,
+    known: HashMap<M, bool>,
+    /// The shallowest stack position an answer since the last entry leaned on.
+    leaned: usize,
+}
+
+impl<S, M> Default for Walk<S, M> {
+    fn default() -> Self {
+        Walk {
+            stack: Vec::new(),
+            known: HashMap::default(),
+            leaned: usize::MAX,
+        }
+    }
+}
+
+/// A walk of whether a type reaches a hand-written `impl`, or a value with no
+/// shape: by the trait, the type, and whether it walks types with no `impl`.
+type ReachWalk = Walk<Ty, (TraitId, Ty, bool)>;
+
+/// A walk of [`Monomorphizer::satisfies`], by the trait and the type.
+type SatisfiesWalk = Walk<TyConId, (TraitId, Ty)>;
+
+/// The walks every derive shares ([`Monomorphizer::walks`]). The stack of each
+/// is empty between asks, and what each keeps leans on nothing above it.
+#[derive(Default)]
+pub(super) struct Walks {
+    reaches: ReachWalk,
+    opaque: ReachWalk,
+    satisfies: SatisfiesWalk,
+}
+
+impl<S: PartialEq, M: std::hash::Hash + Eq> Walk<S, M> {
+    fn enter(&mut self, s: S, m: M, assumed: bool, walk: impl FnOnce(&mut Self) -> bool) -> bool {
+        if crate::profile::enabled() {
+            crate::profile::work(crate::profile::Work::DerivedTypesWalked, 1);
+        }
+        if let Some(known) = self.known.get(&m) {
+            return *known;
+        }
+        if let Some(at) = self.stack.iter().position(|x| *x == s) {
+            self.leaned = self.leaned.min(at);
+            return assumed;
+        }
+        let depth = self.stack.len();
+        let outer = std::mem::replace(&mut self.leaned, usize::MAX);
+        self.stack.push(s);
+        let answer = walk(self);
+        self.stack.pop();
+        if answer != assumed || self.leaned >= depth {
+            self.known.insert(m, answer);
+        }
+        self.leaned = self.leaned.min(outer);
+        answer
     }
 }

@@ -300,9 +300,12 @@ pub enum Work {
     /// Derived types a walk of their components entered, to tell whether they
     /// satisfy a trait or render structurally (`derived_walk.rs`).
     DerivedTypesWalked,
+    /// Descriptors a derived function's shape key spelled out, rather than
+    /// naming by the hash of a key already made (`derives.rs`).
+    DerivedTypesKeyed,
 }
 
-const WORKS: usize = Work::DerivedTypesWalked as usize + 1;
+const WORKS: usize = Work::DerivedTypesKeyed as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -360,6 +363,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "package directories listed",
     "callees compared for list reads",
     "derived types walked",
+    "derived types keyed",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

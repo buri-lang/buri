@@ -1364,6 +1364,56 @@ fn checking_a_derive_walks_each_type_once() {
     );
 }
 
+/// `n` structs, each holding the three before it, the last with a field whose
+/// `Show` is written by hand, and `main` showing and comparing one of the last.
+fn shown_shared_parts(n: usize) -> (String, String) {
+    let mut items = String::from(
+        "struct H(Int);\n\nimpl Show for H {\n    \
+         fn show<C: Allocator>(self, ctx: C): Str {\n        \"h\"\n    }\n}\n\n\
+         derive Equal for H;\n",
+    );
+    let mut value = String::from("S2 { a: 1, b: \"b\" }");
+    for i in 0..n {
+        let z = if i == n - 1 { "    z: H,\n" } else { "" };
+        let fields = if i < 3 {
+            String::from("    a: Int,\n    b: Str,\n")
+        } else {
+            let zv = if z.is_empty() { "" } else { ", z: H(1)" };
+            value = format!("S{i} {{ a: {value}, b: .None, c: []{zv} }}");
+            format!(
+                "    a: S{},\n    b: Option<S{}>,\n    c: [S{}],\n",
+                i - 1,
+                i - 2,
+                i - 3
+            )
+        };
+        items.push_str(&format!(
+            "\nstruct S{i} {{\n{fields}{z}}}\n\nderive Equal, Show for S{i};\n"
+        ));
+    }
+    let body = format!(
+        "    let x = {value};\n    let _ = io.println(ctx, x.show(ctx)).ignore();\n    \
+         let _ = io.println(ctx, \"${{x == x}}\").ignore();\n"
+    );
+    (items, body)
+}
+
+/// **Building a derive walks each type once.** A derived function's shape
+/// key spelled out every path through the type's components, and whether a
+/// type reaches a hand-written `impl` was asked along each of them, so a
+/// chain of structs that each hold the three before them grew by half with
+/// each struct, and sixty never finished building.
+#[test]
+fn building_a_derive_walks_each_type_once() {
+    each_grows_linearly(
+        "building structs that share their parts",
+        &["derived types keyed", "derived types walked"],
+        "native",
+        shown_shared_parts,
+        12,
+    );
+}
+
 /// A file of `n` functions, each under a comment and holding two, unformatted.
 fn commented_file(n: usize) -> String {
     (0..n)
