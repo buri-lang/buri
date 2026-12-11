@@ -8284,6 +8284,6 @@ fn a_socket_pings_its_client_when_the_program_asks() {
     );
 }
 
-mod shapes;
+pub(crate) mod shapes;
 
 mod deep;

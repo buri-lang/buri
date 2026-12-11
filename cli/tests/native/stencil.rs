@@ -5232,6 +5232,27 @@ fn grows_linearly(what: &str, size: impl Fn(usize) -> usize, n: usize) {
     );
 }
 
+/// **A list of a type twice as deep in a chain of types builds to a binary
+/// not much larger.** Each type in the chain holds the one before and an
+/// optional one before that, so a value's size doubles every type or two.
+/// Testing an element for zero was a load and a branch per word, so the code
+/// that gives the list back doubled with it: 24 types were megabytes.
+#[test]
+fn a_list_of_a_type_twice_as_deep_builds_to_a_binary_not_much_larger() {
+    if !supported() {
+        return;
+    }
+    grows_linearly(
+        "the binary of a list of a deeply nested type",
+        |n| {
+            let (source, _) = crate::e2e::shapes::nested_lists(n);
+            let binary = build_with(&format!("nested-lists-size-{n}"), &source, None);
+            std::fs::metadata(binary).unwrap().len() as usize
+        },
+        12,
+    );
+}
+
 /// An enum of `n` variants whose payloads cycle through a number, a string,
 /// both, a record holding an option, and nothing, with every derive.
 fn many_variants(n: usize) -> String {
