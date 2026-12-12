@@ -410,8 +410,9 @@ struct Built {
     routed: HashMap<(Op, usize), FuncIdx>,
     /// The type `Hash` accumulates in, needed for the seed at a call site.
     hash_ty: Ty,
-    /// The path `json.decode` hands a decoder: `$`, as a [`Generator::path`].
-    root: Option<Expr>,
+    /// What `json.decode` hands a decoder after the document: the path `$`
+    /// ([`Generator::path`]) and an empty suffix.
+    root: Option<[Expr; 2]>,
     out: Derives,
     /// The loops over a list [`Generator::list_init`] minted for equality
     /// and ordering, which call comparisons as an instance does.
@@ -1063,7 +1064,7 @@ impl Generator {
         let hash_ty = self.result_ty(Op::Hash);
         let root = self.env.decoding.and_then(|d| {
             let null = self.enum_lit(&d.json, self.env.json_variant("Null")?, Vec::new())?;
-            Some(self.member(self.str_lit("$"), null))
+            Some([self.member(self.str_lit("$"), null), self.str_lit("")])
         });
         Built {
             root,
@@ -1590,19 +1591,34 @@ impl Generator {
             Op::FromJson => {
                 let json = self.env.decoding?.json;
                 let j = frame.param("j", &json);
-                let p = frame.param("p", &self.path_ty());
-                match self.decode_worker(desc) {
+                let path = self.path_ty();
+                let parent = frame.param("p", &path);
+                let suffix = frame.param("s", &self.str_ty());
+                let at = self.path_of(
+                    self.local_expr(parent, &path),
+                    self.local_expr(suffix, &self.str_ty()),
+                )?;
+                // A primitive writes its path out only to fail, so it is
+                // built there; anything else builds it once, here.
+                if let Some(Desc::Prim(prim)) = self.desc(desc) {
+                    let je = self.local_expr(j, &json);
+                    let body = self.decode_prim(*prim, &ty, je, at, &mut frame)?;
+                    return Some((frame, body));
+                }
+                let p = frame.local("p", &path);
+                let body = match self.decode_worker(desc) {
                     Some(down) => {
                         let ret = self.decoded(&ty)?;
                         let args = vec![
                             self.local_expr(j, &json),
-                            self.local_expr(p, &self.path_ty()),
+                            self.local_expr(p, &path),
                             self.no_levels(),
                         ];
                         self.call(down, args, ret)
                     }
                     None => self.decode(desc, j, p, &mut frame, None)?,
-                }
+                };
+                self.block(vec![self.let_(p, path, at)], body)
             }
         };
         Some((frame, expr))
@@ -3649,7 +3665,8 @@ impl Generator {
         ))
     }
 
-    /// `let v = decode(j, p)?;`, and `v`. On the way to a [`Hole`], the
+    /// `let v = decode(j, p, suffix)?;`, and `v`: the value at `suffix`
+    /// after the path `p` ([`Generator::path_of`]). On the way to a [`Hole`], the
     /// value is decoded in place instead, and at the hole it is the decoded
     /// level the hole holds, where it holds one. A hole is handed only to
     /// a part that reaches its target.
@@ -3658,6 +3675,7 @@ impl Generator {
         desc: usize,
         j: Expr,
         p: Expr,
+        suffix: Expr,
         stmts: &mut Vec<typed::Stmt>,
         frame: &mut Frame,
         hole: Option<&Hole>,
@@ -3669,12 +3687,13 @@ impl Generator {
                 let json = self.json_ty();
                 let (jl, pl) = (frame.local("j", &json), frame.local("p", &self.path_ty()));
                 stmts.push(self.let_(jl, json, j));
-                stmts.push(self.let_(pl, self.path_ty(), p));
+                let at = self.path_of(p, suffix)?;
+                stmts.push(self.let_(pl, self.path_ty(), at));
                 self.decode(desc, jl, pl, frame, Some(h))?
             }
             _ => {
                 let f = self.request(Op::FromJson, desc)?;
-                let call = self.call(f, vec![j, p], ret);
+                let call = self.call(f, vec![j, p, suffix], ret);
                 match hole {
                     Some(h) => {
                         let r = frame.local("r", &ret);
@@ -3729,7 +3748,9 @@ impl Generator {
                     self.decode_array(&ty, je.clone(), pe, &[*inner], some, frame, hole)?
                 } else {
                     let mut stmts = Vec::new();
-                    let v = self.decode_into(*inner, je.clone(), pe, &mut stmts, frame, hole)?;
+                    let none = self.str_lit("");
+                    let v =
+                        self.decode_into(*inner, je.clone(), pe, none, &mut stmts, frame, hole)?;
                     let some = self.enum_lit(&ty, OPTION_SOME, vec![v])?;
                     self.block(stmts, self.ok(&ty, some)?)
                 };
@@ -3777,7 +3798,8 @@ impl Generator {
             // The members' list, then the set `indexset.of` builds from it.
             Desc::Members { list, from, .. } => {
                 let mut stmts = Vec::new();
-                let xs = self.decode_into(*list, je, pe, &mut stmts, frame, None)?;
+                let none = self.str_lit("");
+                let xs = self.decode_into(*list, je, pe, none, &mut stmts, frame, None)?;
                 let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
                 let set = self.call(*from, vec![unit, xs], ty);
                 let done = self.ok(&ty, set)?;
@@ -3974,10 +3996,10 @@ impl Generator {
             let found = self.call(member, args, found_ty);
             let m = frame.local("m", &json);
             stmts.push(self.let_(m, json, self.tried(found, json)));
-            let at = self.path(pe.clone(), &format!(".{name}"))?;
+            let at = self.str_lit(&format!(".{name}"));
             let m = self.local_expr(m, &json);
             let h = hole.filter(|_| deep == Some(i));
-            vals.push(self.decode_into(*d, m, at, &mut stmts, frame, h)?);
+            vals.push(self.decode_into(*d, m, pe.clone(), at, &mut stmts, frame, h)?);
         }
         let then = self.block(stmts, self.ok(ty, self.build(build, vals)?)?);
         let otherwise = self.wrong(ty, pe, "an object", je.clone())?;
@@ -4005,10 +4027,10 @@ impl Generator {
         for (i, d) in items.iter().enumerate() {
             let e = frame.local("e", &json);
             elems.push(self.binding(e, json));
-            let at = self.path(pe.clone(), &format!("[{i}]"))?;
+            let at = self.str_lit(&format!("[{i}]"));
             let e = self.local_expr(e, &json);
             let h = hole.filter(|_| deep == Some(i));
-            vals.push(self.decode_into(*d, e, at, &mut stmts, frame, h)?);
+            vals.push(self.decode_into(*d, e, pe.clone(), at, &mut stmts, frame, h)?);
         }
         let exact = Pattern {
             kind: PatKind::Array {
@@ -4074,9 +4096,9 @@ impl Generator {
                     self.local_expr(l, ty)
                 };
                 let e = frame.local("e", &json);
-                let at = self.element_path(pe.clone(), last_e.clone())?;
+                let at = self.element(last_e.clone());
                 let ee = self.local_expr(e, &json);
-                let v = self.decode_into(elem, ee, at, &mut stmts, frame, Some(h))?;
+                let v = self.decode_into(elem, ee, pe.clone(), at, &mut stmts, frame, Some(h))?;
                 let all = self.rt("list.push", vec![init, unit(), v], *ty);
                 let step = self.block(stmts, self.ok(ty, all)?);
                 let none = self.ok(ty, empty)?;
@@ -4114,10 +4136,10 @@ impl Generator {
         let opt = at.ty;
         let e = frame.local("e", &json);
         let some = self.variant_pattern(&opt, OPTION_SOME, &[(FieldId::FIRST, e, json)])?;
-        let path = self.element_path(pe.clone(), ie.clone())?;
+        let suffix = self.element(ie.clone());
         let mut stmts = Vec::new();
         let ee = self.local_expr(e, &json);
-        let v = self.decode_into(elem, ee, path, &mut stmts, &mut frame, None)?;
+        let v = self.decode_into(elem, ee, pe.clone(), suffix, &mut stmts, &mut frame, None)?;
         // `push` is declared with a context, which is dropped by position before
         // the runtime sees it (`runtime_table::Arg::Dropped`), so `()` stands in.
         let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
@@ -4152,14 +4174,19 @@ impl Generator {
 
     /// `p[i]`, with `i` shown.
     fn element_path(&mut self, p: Expr, i: Expr) -> Option<Expr> {
+        let suffix = self.element(i);
+        self.path_of(p, suffix)
+    }
+
+    /// `[i]`, with `i` shown.
+    fn element(&self, i: Expr) -> Expr {
         let (int, str_ty) = (self.prim_ty(Prim::I64), self.str_ty());
         let shown = self.intrinsic("derivePrimShow", vec![int], vec![i], str_ty);
-        let suffix = self.template_of(vec![
+        self.template_of(vec![
             Part::Text("[".into()),
             Part::Str(shown),
             Part::Text("]".into()),
-        ]);
-        self.path_of(p, suffix)
+        ])
     }
 
     /// Whether a value of `desc` is one of `target`, or holds one through
@@ -5423,7 +5450,7 @@ fn rewrite(
     users: &[FuncIdx],
     routed: &HashMap<(Op, usize), FuncIdx>,
     hash_ty: &Ty,
-    root: Option<&Expr>,
+    root: Option<&[Expr; 2]>,
     forwards: &HashMap<FuncIdx, Forward>,
 ) -> crate::hash::Set<FuncIdx> {
     crate::profile::work(crate::profile::Work::BodiesRewrittenForDerives, users.len());
@@ -5461,13 +5488,17 @@ fn rewrite(
 
 /// Gives `json.decode(ctx, value)` the body `decoder(value, "$")`: the path
 /// starts at the document, as `$json_decode`'s does.
-fn decoder_body(f: &mut Func, decoder: FuncIdx, root: Expr) {
+fn decoder_body(f: &mut Func, decoder: FuncIdx, [root, suffix]: [Expr; 2]) {
     let value = *f
         .params
         .get(1)
         .or_ice("`json.decode` takes the document second");
     let json = f.locals.get(value).ty;
-    let args = vec![Expr::new(ExprKind::Local(value), json, Span::NONE), root];
+    let args = vec![
+        Expr::new(ExprKind::Local(value), json, Span::NONE),
+        root,
+        suffix,
+    ];
     let call = ExprKind::CallFunc {
         func: decoder,
         args,
