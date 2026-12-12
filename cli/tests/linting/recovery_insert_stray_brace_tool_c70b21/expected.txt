@@ -1,0 +1,23 @@
+warning: `ctx` is not used; the function is pure [unused-context]
+ --> lib/recovery_insert_stray_brace_tool_c70b21/lib.buri:6:34
+  |
+6 | export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generated {
+  |                                  ^^^^^^
+  |
+  = a `ctx` parameter is the whole of what a function may do to the world, so one the body never reads makes every caller hold a context for a computation that touches nothing
+  = fix: remove the `ctx` parameter, and the context argument at every call site
+error: an expression statement is legal only in a test source [statement-outside-test]
+ --> lib/recovery_insert_stray_brace_tool_c70b21/lib.buri:7:5
+  |
+7 |     extra Generated { modules: [], diagnostics: [], needs: [] }
+  |     ^^^^^
+  |
+  = a block is `let`s followed by a result expression
+  = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
+error: there is nothing named `extra` in scope [unknown-name]
+ --> lib/recovery_insert_stray_brace_tool_c70b21/lib.buri:7:5
+  |
+7 |     extra Generated { modules: [], diagnostics: [], needs: [] }
+  |     ^^^^^
+  |
+  = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports

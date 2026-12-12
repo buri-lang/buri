@@ -1,3 +1,0 @@
-export let POST: Str = "||";
-
-export let FLAG: @ Str = "~~";

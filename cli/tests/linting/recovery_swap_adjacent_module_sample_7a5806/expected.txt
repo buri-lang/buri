@@ -1,0 +1,9 @@
+error: expected `let`, found `SAMPLE` [unexpected-token]
+ --> lib/recovery_swap_adjacent_module_sample_7a5806/lib.buri:1:8
+  |
+1 | export SAMPLE let: Int = 1;
+  |        ^^^^^^
+  |
+  = expected: `let`
+  = actual: `SAMPLE`
+  = fix: write `let` first: `let SAMPLE`

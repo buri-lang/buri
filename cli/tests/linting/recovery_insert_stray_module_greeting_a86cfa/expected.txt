@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+ --> lib/recovery_insert_stray_module_greeting_a86cfa/lib.buri:2:26
+  |
+2 | export let GREETING: Str ? = "hello";
+  |                          ^
+  |
+  = fix: delete it

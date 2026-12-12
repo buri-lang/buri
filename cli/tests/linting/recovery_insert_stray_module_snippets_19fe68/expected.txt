@@ -1,0 +1,16 @@
+error: a `let` declaration ends with `;` [missing-semicolon]
+ --> lib/recovery_insert_stray_module_snippets_19fe68/lib.buri:2:26
+  |
+2 | export let COUNT: Int = 1extra ;
+  |                          ^
+  |
+  = fix: write `;` here
+error: expected a declaration, found `extra` [unexpected-token]
+ --> lib/recovery_insert_stray_module_snippets_19fe68/lib.buri:2:26
+  |
+2 | export let COUNT: Int = 1extra ;
+  |                          ^^^^^
+  |
+  = expected: a declaration
+  = actual: `extra`
+  = fix: start it with one of `from` `export` `fn` `struct` `enum` `type` `let` `trait` `effect` `impl` `derive` `context` `test` — a module is a list of declarations, with no statements between them

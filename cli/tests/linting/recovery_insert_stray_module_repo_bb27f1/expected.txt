@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> lib/recovery_insert_stray_module_repo_bb27f1/lib.buri:2:19
+  |
+2 | export let COUNT: @ Int = 1;
+  |                   ^
+  |
+  = fix: delete it

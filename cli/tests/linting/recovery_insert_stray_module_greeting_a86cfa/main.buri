@@ -1,0 +1,2 @@
+/// What the greeting says.
+export let GREETING: Str ? = "hello";

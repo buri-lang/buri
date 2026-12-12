@@ -1,7 +1,0 @@
-error: unexpected `@` [stray-token]
- --> lib/recovery_insert_stray_module_marks_f8a541/lib.buri:3:18
-  |
-3 | export let FLAG: @ Str = "~~";
-  |                  ^
-  |
-  = fix: delete it

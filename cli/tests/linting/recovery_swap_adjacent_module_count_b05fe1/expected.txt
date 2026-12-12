@@ -1,0 +1,9 @@
+error: expected `=`, found `1` [unexpected-token]
+ --> lib/recovery_swap_adjacent_module_count_b05fe1/lib.buri:2:23
+  |
+2 | export let COUNT: Int 1 =;
+  |                       ^
+  |
+  = expected: `=`
+  = actual: `1`
+  = fix: write `=` here

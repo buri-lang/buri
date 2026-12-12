@@ -1,0 +1,7 @@
+error: a `let` declaration ends with `;` [missing-semicolon]
+ --> lib/recovery_delete_separator_module_greeting_8b8add/lib.buri:2:35
+  |
+2 | export let GREETING: Str = "hello"
+  |                                   ^
+  |
+  = fix: write `;` here
