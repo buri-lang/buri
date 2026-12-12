@@ -2652,7 +2652,7 @@ impl Generator {
                     es.entries().map(|(i, d)| (String::new(), i, *d)).collect();
                 self.show_fields("", false, &parts, Some(sink), x, true, frame)
             }
-            Desc::Array(elem) => self.into_list(sink, *elem, x, frame),
+            Desc::Array(elem) => self.list_into(sink, *elem, x, frame),
             _ => {
                 let f = self.worker(Op::Show, desc)?;
                 Some(self.call(f, vec![sink.acc, x, sink.close], self.str_ty()))
@@ -2663,7 +2663,7 @@ impl Generator {
     /// [`Generator::into`] for a list: `[` and every element but the last,
     /// each followed by `, `, through [`Generator::list_init`]'s loop, then
     /// the last element in tail position, and `]` owed after it.
-    fn into_list(&mut self, sink: Sink, elem: usize, xs: Expr, frame: &mut Frame) -> Option<Expr> {
+    fn list_into(&mut self, sink: Sink, elem: usize, xs: Expr, frame: &mut Frame) -> Option<Expr> {
         let (str_ty, int) = (self.str_ty(), self.prim_ty(Prim::I64));
         let open = self.str_lit("[");
         let f = self.concat();
@@ -2929,6 +2929,10 @@ impl Generator {
         Expr::new(ExprKind::Template { parts }, self.str_ty(), Span::NONE)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a level of `show` threads its sink, its value and its frame beside the fields it prints"
+    )]
     fn show_fields(
         &mut self,
         name: &str,
@@ -3670,6 +3674,10 @@ impl Generator {
     /// value is decoded in place instead, and at the hole it is the decoded
     /// level the hole holds, where it holds one. A hole is handed only to
     /// a part that reaches its target.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a decoder threads the value, its path, the statements and the frame beside what it decodes"
+    )]
     fn decode_into(
         &mut self,
         desc: usize,
@@ -3968,6 +3976,10 @@ impl Generator {
     }
 
     /// An object with these members, in any order, and any others ignored.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a decoder threads the value, its path, the statements and the frame beside what it decodes"
+    )]
     fn decode_object(
         &mut self,
         ty: &Ty,
@@ -4007,6 +4019,10 @@ impl Generator {
     }
 
     /// An array of exactly one element per item, each its own type.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a decoder threads the value, its path, the statements and the frame beside what it decodes"
+    )]
     fn decode_array(
         &mut self,
         ty: &Ty,
@@ -5202,7 +5218,7 @@ impl Generator {
     /// `cmpi(xs, ys, i, k): Order` stop at the first difference,
     /// `hashi(h, xs, i, k): U64` mixes each element into `h`, and
     /// `showi(acc, xs, i, k): Str` appends each element and `, `, each by the
-    /// element's worker ([`Generator::into_list`]). Minted once per
+    /// element's worker ([`Generator::list_into`]). Minted once per
     /// operation and element, written as the loop `middle::tail_calls` makes.
     fn list_init(&mut self, op: Op, elem: usize) -> Option<FuncIdx> {
         if let Some(f) = self.inits.get(&(op, elem)) {
