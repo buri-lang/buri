@@ -5,7 +5,7 @@
 //! How the compiler's work grows with each shape is held in `stencil.rs`,
 //! `llvm.rs` and `build/profile.rs`. These rows hold what a user sees.
 
-use super::{heap_checked, ready};
+use super::{heap_checked, heap_checked_run, ready};
 use crate::hang::Capped;
 
 const HEAD: &str = r#"from "platform/effect" import { Allocator, Stdout };
@@ -29,6 +29,19 @@ fn say(expr: &str) -> String {
 pub(super) fn prints(name: &str, source: &str, expected: &[String]) {
     let (stdout, stderr) = heap_checked(name, source);
     assert_eq!(stdout, expected, "native, stderr:\n{stderr}");
+    prints_on_js(name, source, expected);
+}
+
+/// [`prints`], with the native program built by `buri build`, as a user's is.
+fn prints_built_by_buri(name: &str, source: &str, expected: &[String]) {
+    let (_dir, binary) = crate::shared::buri_built("e2e-shapes", name, source);
+    let (stdout, stderr) = heap_checked_run(&binary);
+    assert_eq!(stdout, expected, "native, stderr:\n{stderr}");
+    prints_on_js(name, source, expected);
+}
+
+/// `source` prints `expected` on JavaScript.
+fn prints_on_js(name: &str, source: &str, expected: &[String]) {
     crate::shared::js_engine();
     let (checked, paths) = crate::agreement::analyze(name, source);
     let js = crate::agreement::run_js(name, &checked, &paths);
@@ -1197,7 +1210,7 @@ pub(crate) fn nested_lists(n: usize) -> (String, Vec<String>) {
 fn an_arm_longer_than_a_megabyte_of_code_is_reached_and_skipped() {
     unless_ready!();
     let (source, expected) = long_arm(6000);
-    prints("e2e-shape-long-arm", &source, &expected);
+    prints_built_by_buri("e2e-shape-long-arm", &source, &expected);
 }
 
 /// A list of an enum of `n` variants, each holding a `Str`, so the code that
@@ -1236,5 +1249,5 @@ fn a_list_of_a_type_nested_sixteen_deep_gives_every_block_back() {
 fn a_list_whose_release_is_longer_than_a_megabyte_of_code_gives_every_block_back() {
     unless_ready!();
     let (source, expected) = wide_enum_list(9000);
-    prints("e2e-shape-wide-enum-list", &source, &expected);
+    prints_built_by_buri("e2e-shape-wide-enum-list", &source, &expected);
 }

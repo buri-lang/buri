@@ -77,6 +77,37 @@ pub fn ran_command(cmd: &mut Command) -> Ran {
     ran_as(cmd, "a build this harness doesn't name")
 }
 
+/// `source` as `//cmd/app` of a repository of its own under `tree`/`name`,
+/// built by `buri build` for this host: the binary a user's build writes. The
+/// repository goes when the [`crate::sweep::Owned`] does.
+pub fn buri_built(tree: &str, name: &str, source: &str) -> (crate::sweep::Owned, PathBuf) {
+    let dir = crate::sweep::owned(tree, name);
+    std::fs::write(dir.join("REPO.buri"), "").unwrap();
+    std::fs::create_dir_all(dir.join("cmd/app")).unwrap();
+    std::fs::write(
+        dir.join("cmd/app/BUILD.buri"),
+        "binary {\n  outputs: [{ platform: \"native\" }]\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("cmd/app/main.buri"), source).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(&dir).args(["build", "//cmd/app"]);
+    let ran = ran_command(&mut cmd);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let binary = dir.join(format!(".buri/out/native/{os}-{arch}/cmd/app/app"));
+    (dir, binary)
+}
+
 /// [`ran_checked`] for a program built with `build`, a backend and profile
 /// such as `stencil debug`, which a Valgrind report names.
 pub fn ran_built(binary: &Path, build: &str) -> Ran {

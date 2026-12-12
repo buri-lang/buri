@@ -2230,8 +2230,10 @@ impl<'a> Jit<'a> {
         const B: [u8; 4] = 0x1400_0000u32.to_le_bytes();
         let mut over = None;
         let mut due = u64::MAX;
-        for i in base..self.fixups.len() {
-            let Some(Fix::BlockCond { at, blk }) = self.fixups.get(i).copied() else {
+        // Taken for the walk, so each fix can be rewritten where it is.
+        let mut fixups = std::mem::take(&mut self.fixups);
+        for f in fixups.iter_mut().skip(base) {
+            let Fix::BlockCond { at, blk } = *f else {
                 continue;
             };
             if !far(at, blk) {
@@ -2243,10 +2245,9 @@ impl<'a> Jit<'a> {
             }
             let v = self.region.put(&B);
             self.patch_cond(at, v);
-            if let Some(f) = self.fixups.get_mut(i) {
-                *f = Fix::Block { at: v, blk };
-            }
+            *f = Fix::Block { at: v, blk };
         }
+        self.fixups = fixups;
         if let Some(over) = over {
             let end = self.region.code_addr();
             self.patch_branch(over, end);

@@ -1218,8 +1218,8 @@ impl Jit<'_> {
     /// The scratch registers are `x9` and `x10` on arm64 and `rax` and `rdx`
     /// on x86-64, none of which is a CPS register (`abi::CPS_REGISTER_COUNT`),
     /// and nothing lives in a register across a glue body's stencils anyway.
-    /// arm64's `ldr` reaches 32760 bytes past its base, so a base read through
-    /// steps forward every 4088 bytes, which one `add` immediate names.
+    /// arm64's `ldr` reaches 32760 bytes past its base, well past the last of
+    /// [`UNROLLED_WORDS`] words at [`G_VALUE`], so every load names its word.
     fn all_zero_to(&mut self, through: Option<u32>, at: u32, words: u32, skip: Label) {
         if words > UNROLLED_WORDS {
             return self.all_zero_loop(through, at, words, skip);
@@ -1248,7 +1248,6 @@ impl Jit<'_> {
             self.cond_to(start + zero.at(), skip);
             return;
         }
-        const STEP: u32 = 4088;
         let mut a = Asm::new();
         let reg = match through {
             Some(slot) => {
@@ -1258,20 +1257,11 @@ impl Jit<'_> {
             None => 0,
         };
         let mut found = Vec::new();
-        let mut base = 0;
-        let mut load = |a: &mut Asm, w: u32| {
-            let off = at + w * 8;
-            if through.is_some() && off - base >= STEP {
-                a.add_imm(10, 10, STEP);
-                base += STEP;
-            }
-            a.ldr(9, reg, off - base);
-        };
         for w in 0..words - 1 {
-            load(&mut a, w);
+            a.ldr(9, reg, at + w * 8);
             found.push(a.cbnz_x(9));
         }
-        load(&mut a, words - 1);
+        a.ldr(9, reg, at + (words - 1) * 8);
         let zero = a.cbz_x(9);
         for p in found {
             a.here(p);
@@ -1290,11 +1280,11 @@ impl Jit<'_> {
         let (bytes, zero) = if self.target.is_arm64() {
             let mut a = Asm::new();
             match through {
-                Some(slot) => a.ldr(10, 0, slot),
-                None => a.mov_reg(10, 0),
-            }
-            if at > 0 {
-                a.add_imm(10, 10, at);
+                Some(slot) => {
+                    a.ldr(10, 0, slot);
+                    a.add_imm(10, 10, at);
+                }
+                None => a.add_imm(10, 0, at),
             }
             a.mov_imm(11, u64::from(words));
             let top = a.next();
@@ -1312,9 +1302,7 @@ impl Jit<'_> {
                 Some(slot) => a.ldr(RDX, RDI, slot),
                 None => a.mov_reg(RDX, RDI),
             }
-            if at > 0 {
-                a.add_imm(RDX, at);
-            }
+            a.add_imm(RDX, at);
             a.mov_imm(RCX, u64::from(words));
             let top = a.next();
             a.ldr(RAX, RDX, 0);

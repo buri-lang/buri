@@ -55,7 +55,7 @@
 //! and the module doc of `backend::networking_gap_when` is the seam it uses.
 
 use crate::hang::Capped;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "backend-llvm")]
 use buri::compiler::backend::Profile;
@@ -3972,8 +3972,12 @@ fn a_native_binary_runs_a_real_child_and_reads_what_it_wrote() {
 /// below assert on the line the runtime prints rather than on the absence of
 /// one.
 fn heap_checked(name: &str, source: &str) -> (Vec<String>, String) {
-    let binary = built(name, source);
-    let out = crate::shared::program(&binary, "e2e")
+    heap_checked_run(&built(name, source))
+}
+
+/// [`heap_checked`] of a program already built.
+fn heap_checked_run(binary: &Path) -> (Vec<String>, String) {
+    let out = crate::shared::program(binary, "e2e")
         .env("BURI_RT_HEAP_CHECK", "1")
         .env("BURI_RT_HEAP_REPORT", "1")
         .capped_output()
