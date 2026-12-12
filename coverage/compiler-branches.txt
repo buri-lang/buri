@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18446 18512 99.64%
+total 18534 18600 99.65%
 area cli/build 2125 2125 100.00%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -17,9 +17,9 @@ area crates/backend 68 68 100.00%
 area crates/diagnostics 305 306 99.67%
 area crates/docs 246 246 100.00%
 area crates/hash 18 18 100.00%
-area crates/js 1164 1182 98.48%
+area crates/js 1174 1192 98.49%
 area crates/llvm 580 580 100.00%
-area crates/middle 2970 2990 99.33%
+area crates/middle 3048 3068 99.35%
 area crates/project 1321 1322 99.92%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
@@ -54,6 +54,7 @@ area crates/syntax 1268 1268 100.00%
 14 14 cli/src/build/test_host.rs
 108 108 cli/src/build/tools.rs
 308 308 cli/src/build/workspace.rs
+0 0 cli/src/build/writable.rs
 0 0 cli/src/commands/add/mod.rs
 8 8 cli/src/commands/add/skills.rs
 43 44 cli/src/commands/arguments.rs
@@ -130,7 +131,7 @@ area crates/syntax 1268 1268 100.00%
 10 10 crates/hash/src/build/sha256.rs
 8 8 crates/hash/src/hash.rs
 14 14 crates/js/src/compiler/backend/js/crossing.rs
-323 324 crates/js/src/compiler/backend/js/generate.rs
+333 334 crates/js/src/compiler/backend/js/generate.rs
 106 106 crates/js/src/compiler/backend/js/intrinsics.rs
 575 592 crates/js/src/compiler/backend/js/javascript.rs
 6 6 crates/js/src/compiler/backend/js/mod.rs
@@ -152,7 +153,7 @@ area crates/syntax 1268 1268 100.00%
 136 136 crates/middle/src/compiler/middle/coverage/mod.rs
 20 20 crates/middle/src/compiler/middle/dce.rs
 40 40 crates/middle/src/compiler/middle/decision.rs
-300 304 crates/middle/src/compiler/middle/derives.rs
+360 364 crates/middle/src/compiler/middle/derives.rs
 32 32 crates/middle/src/compiler/middle/edge_values.rs
 6 6 crates/middle/src/compiler/middle/flags.rs
 18 18 crates/middle/src/compiler/middle/forward.rs
@@ -168,7 +169,7 @@ area crates/syntax 1268 1268 100.00%
 20 20 crates/middle/src/compiler/middle/mod.rs
 201 208 crates/middle/src/compiler/middle/monomorphize.rs
 106 106 crates/middle/src/compiler/middle/monomorphize/erase.rs
-158 160 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
+178 180 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
 52 52 crates/middle/src/compiler/middle/monomorphize/narrow.rs
 116 116 crates/middle/src/compiler/middle/monomorphize/upsert.rs
 30 30 crates/middle/src/compiler/middle/narrow.rs
@@ -176,7 +177,7 @@ area crates/syntax 1268 1268 100.00%
 719 722 crates/middle/src/compiler/middle/rc.rs
 100 100 crates/middle/src/compiler/middle/slices.rs
 26 26 crates/middle/src/compiler/middle/steps.rs
-40 40 crates/middle/src/compiler/middle/tail_calls.rs
+38 38 crates/middle/src/compiler/middle/tail_calls.rs
 60 60 crates/middle/src/compiler/middle/vacate.rs
 188 188 crates/project/src/build/buildfile.rs
 0 0 crates/project/src/build/platforms.rs
