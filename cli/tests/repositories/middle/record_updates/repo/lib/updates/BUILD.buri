@@ -4,6 +4,7 @@ library {
     test {
         sources: [
             "test/arms.buri",
+            "test/bound.buri",
             "test/handed.buri",
             "test/updates.buri",
             "test/wide.buri",

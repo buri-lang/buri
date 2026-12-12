@@ -1300,9 +1300,11 @@ pub fn release_then_retain<V: Copy + PartialEq>(ops: &[(RcOp, V)]) -> Option<V> 
 ///
 /// Under [`Options::sharing`] each of these consumes the argument, so a caller
 /// that keeps the value duplicates it and the duplication is a mark the backend
-/// can see. Native needs none of the nine receivers: `cli/runtime/list.rs`'s
-/// `append_dest` asks the count at run time, and a count is the thing
-/// JavaScript does not have. It does need the folds' seed, for the same reason
+/// can see. Natively `push`, `concat`, `reverse` and `slice` lend their
+/// receiver: `cli/runtime/list.rs`'s `append_dest` asks the count at run time,
+/// and a count is the thing JavaScript does not have. It does need the other
+/// five receivers, which cut or write in place only what the caller gave up,
+/// the folds' seed, for the same reason
 /// with a count in place of a mark, and `str.show`'s receiver
 /// ([`TAKEN_NATIVELY`]).
 ///
@@ -1353,12 +1355,16 @@ const TAKEN_BY: &[(&str, usize)] = &[
 ///  * **The item `push` and the two map and list splices store.** The runtime
 ///    moves it in without a retain of its own, so a caller done with the item
 ///    hands its count over rather than lending it and releasing it after.
+///  * **`take` and `drop`'s receiver.** A list held once is cut in place
+///    (`buri_rt_list_take`), so a caller done with it hands its count over.
 ///  * **The folds' seed and `str.show`'s receiver**, as [`TAKEN_BY`] says.
 ///  * **`str.concat`'s receiver.** The join answers it grown in place when it
 ///    holds the only count, and releases it after copying otherwise. Lent, a
 ///    caller done with the string released it after the join had retained it
 ///    for the answer: a pair on every step of a loop that builds a string.
 const TAKEN_NATIVELY: &[(&str, usize)] = &[
+    ("list.take", 0),
+    ("list.drop", 0),
     ("map.insertAt", 1),
     ("map.insertAt", 3),
     ("map.replaceAt", 1),
@@ -1381,6 +1387,12 @@ const TAKEN_NATIVELY: &[(&str, usize)] = &[
     ("str.show", 0),
     ("str.concat", 0),
 ];
+
+/// Whether intrinsic `key` keeps its argument `at` natively, so a value read
+/// for it is better handed over than lent.
+pub(crate) fn takes_argument(key: &str, at: usize) -> bool {
+    TAKEN_NATIVELY.contains(&(key, at))
+}
 
 /// The intrinsic parameters JavaScript **keeps**: the element `push`,
 /// `insertAt`, `replaceAt` and `repeat` put in the list they answer, the one

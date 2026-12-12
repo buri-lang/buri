@@ -165,27 +165,24 @@ const BASE_SEED: u64 = 0x0B00_1A57_F0FF_0001;
 /// alone are tens of thousands of them.
 const MINIMISE_CEILING: Duration = Duration::from_secs(90);
 
-/// How long one property's search may take in CI, as a wall-clock ceiling.
-///
-/// A bound in iterations alone is not enough: an iteration's cost is a
-/// function of the input, and one draw that generates ten thousand lines
-/// costs a hundred that generate two hundred. Both bounds apply and whichever
-/// runs out first stops the search.
-const CI_CEILING: Duration = Duration::from_secs(20);
-
 /// What a search may spend.
 struct Budget {
     iters: usize,
-    deadline: Instant,
+    /// A wall-clock bound, set only by `BURI_FUZZ_SECONDS`. A CI run has none:
+    /// a search cut off by the clock covers less ground on a slower machine,
+    /// so what it reached, and the coverage it adds, would change from run to
+    /// run. A CI search stops after its draws, or when its one round of
+    /// mutants runs out.
+    deadline: Option<Instant>,
     /// True when an environment variable moved the bound, which is what
     /// distinguishes a soak run's report from a CI run's silence.
     soaking: bool,
 }
 
 impl Budget {
-    /// `ci` is the iteration count a CI run makes. `BURI_FUZZ_ITERS` and
-    /// `BURI_FUZZ_SECONDS` each replace one half of the bound and leave the
-    /// other at a ceiling, so either one alone is enough to soak.
+    /// `ci` is the iteration count a CI run makes. `BURI_FUZZ_ITERS` replaces
+    /// it, and `BURI_FUZZ_SECONDS` lifts it and stops the search on the clock
+    /// instead, so either one alone is enough to soak.
     fn new(ci: usize) -> Budget {
         let iters = env_num("BURI_FUZZ_ITERS");
         let seconds = env_num("BURI_FUZZ_SECONDS");
@@ -200,22 +197,13 @@ impl Budget {
                 (None, Some(_)) => usize::MAX,
                 (None, None) => ci,
             },
-            deadline: Instant::now()
-                + match (iters, seconds) {
-                    (_, Some(s)) => Duration::from_secs(s as u64),
-                    // The CI deadline is a safety valve rather than a bound: a
-                    // machine slow enough to reach it has a search that
-                    // covered less ground, and a suite that took a minute
-                    // instead of ten seconds would be worse.
-                    (Some(_), None) => Duration::from_secs(86_400),
-                    (None, None) => CI_CEILING,
-                },
+            deadline: seconds.map(|s| Instant::now() + Duration::from_secs(s as u64)),
             soaking,
         }
     }
 
     fn spent(&self, done: usize) -> bool {
-        done >= self.iters || Instant::now() >= self.deadline
+        done >= self.iters || self.deadline.is_some_and(|d| Instant::now() >= d)
     }
 
     /// The one line a search prints when it finds nothing, so that a soak run
@@ -2383,6 +2371,14 @@ fn collect(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
             out.push((p.strip_prefix(root).unwrap().display().to_string(), text));
         }
     }
+}
+
+/// A CI search stops after its draws, never on the clock, so a slower machine
+/// runs the same mutants as a faster one and reaches the same code.
+#[test]
+fn a_ci_search_never_stops_on_the_clock() {
+    let soak = std::env::var_os("BURI_FUZZ_SECONDS").is_some();
+    assert!(soak || Budget::new(usize::MAX).deadline.is_none());
 }
 
 /// **No input panics the toolchain**, over input nobody chose.

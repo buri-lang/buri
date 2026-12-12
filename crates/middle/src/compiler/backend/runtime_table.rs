@@ -650,14 +650,16 @@ pub const ENTRIES: &[Entry] = &[
         &[Elems, Dropped, Scalar, Scalar, Stride, Retain],
         Ret::Out,
     ),
+    // `take` and `drop` own the list, as the splices do, so a list held once
+    // is cut in place.
     e(
         "list.take",
-        &[Elems, Dropped, Scalar, Stride, Retain],
+        &[Elems, Dropped, Scalar, Stride, Retain, Release, Equal],
         Ret::Out,
     ),
     e(
         "list.drop",
-        &[Elems, Dropped, Scalar, Stride, Retain],
+        &[Elems, Dropped, Scalar, Stride, Retain, Release, Equal],
         Ret::Out,
     ),
     // `insertAt(self, ctx, index, item)` and its two siblings: `core/map`'s
