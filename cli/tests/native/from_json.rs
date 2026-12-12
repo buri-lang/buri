@@ -878,3 +878,102 @@ export fn main(host: NativeHost): Result<(), Str> {
          true\n",
     );
 }
+
+/// A value that holds itself fails at the first field that fails, in order,
+/// and outermost first: a field before the next level fails before anything
+/// inside it, and one after it fails only once everything inside decodes.
+#[test]
+fn an_error_inside_a_value_that_holds_itself_comes_first_in_order() {
+    rows_or_skip!();
+    agree(
+        "from json errors inside",
+        r#"
+from "core/io" import * as io;
+from "core/json" import * as json;
+from "core/json" import { DecodeError, FromJson, Json };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+derive FromJson, Show for Link;
+struct Link {
+    a: Int,
+    next: Option<Link>,
+    b: Int,
+}
+
+derive FromJson, Show for Tree;
+enum Tree {
+    Leaf,
+    Node(Int, [Tree], (Str, Tree)),
+}
+
+derive FromJson, Show for Pair;
+struct Pair(Bool, Option<Option<Pair>>);
+
+fn doc<C: Allocator>(ctx: C, text: Str): Json {
+    json.parse(ctx, text).withDefault(Json.Null)
+}
+
+fn link<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Link, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+fn tree<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Tree, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+fn pair<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Pair, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":null,\"b\":3},\"b\":4}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":\"y\"}");
+    let _ = link(ctx, "{\"a\":\"z\",\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":null,\"b\":\"x\"},\"b\":\"y\"}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":[],\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":0}");
+    let _ = tree(ctx, "{\"Node\":[1,[\"Leaf\",{\"Node\":[2,[],[\"s\",\"Leaf\"]]}],[\"t\",\"Leaf\"]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[],[\"t\",\"Oak\"]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[5,{\"Node\":[2,[],[\"t\",\"Oak\"]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[\"Oak\",{\"Node\":[2,[],[\"t\",\"Oak\"]]}],[\"s\",\"Leaf\"]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[{\"Node\":[2,[],[\"t\",\"Oak\"]]}],[\"s\",\"Leaf\"]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[],[\"t\"]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[],[\"t\",\"Leaf\"]],\"x\":0}]]}");
+    let _ = pair(ctx, "[true,[[false,[null]]]]");
+    let _ = pair(ctx, "[true,[[false,[[1,null]]]]]");
+    let _ = pair(ctx, "[true,[[false,[[1,null]]],2]]");
+    .Ok(())
+}
+"#,
+        ".Ok(Link { a: 1, next: .Some(Link { a: 2, next: .None, b: 3 }), b: 4 })\n\
+         .Err(.WrongType { path: \"$.next.next.a\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.next.a\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.a\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.next.b\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.Missing { path: \"$.next.next\" })\n\
+         .Err(.WrongType { path: \"$.next.next\", wanted: \"an object\", found: \"an array\" })\n\
+         .Err(.Missing { path: \"$.a\" })\n\
+         .Ok(.Node(1, [.Leaf, .Node(2, [], (\"s\", .Leaf))], (\"t\", .Leaf)))\n\
+         .Err(.UnknownVariant { path: \"$.Node[2][1].Node[2][1]\", tag: \"Oak\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][0]\", wanted: \"a string\", found: \"a number\" })\n\
+         .Err(.UnknownVariant { path: \"$.Node[1][0]\", tag: \"Oak\" })\n\
+         .Err(.UnknownVariant { path: \"$.Node[1][0].Node[2][1]\", tag: \"Oak\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][1].Node[2]\", wanted: \"an array of length 2\", found: \"an array\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][1].Node\", wanted: \"an array of length 3\", found: \"an array\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][1]\", wanted: \"an object with one member, naming the variant\", found: \"an object\" })\n\
+         .Ok(Pair(true, .Some(.Some(Pair(false, .Some(.None))))))\n\
+         .Err(.WrongType { path: \"$[1][0][1][0][0]\", wanted: \"a boolean\", found: \"a number\" })\n\
+         .Err(.WrongType { path: \"$[1]\", wanted: \"an array of length 1\", found: \"an array\" })\n",
+    );
+}

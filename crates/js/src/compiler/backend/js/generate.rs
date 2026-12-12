@@ -3510,7 +3510,10 @@ impl<'a> Gen<'a> {
     /// Whether a value the descriptor `root` describes can hold another of
     /// its own type, and so be as deep as its data.
     fn recursive(&self, root: usize) -> bool {
-        let mut known = self.recursive.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut known = self
+            .recursive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(answer) = known.get(&root) {
             return *answer;
         }

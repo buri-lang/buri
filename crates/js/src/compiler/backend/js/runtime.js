@@ -802,6 +802,22 @@ function $jsonVariant(variants, name, p) {
   $jsonThrow([2, p, name]);
 }
 
+// A decode that holds values decoded one at a time: `n` parts, part `i`
+// being `child(i)`'s `[j, d, p]`, each put at `out[at + i]`, and the value
+// `finish(out)` once all are in. `child(i)` runs only after every part
+// before it has decoded, so a failure is the first in order, as recursion
+// gives it.
+function $JsonFrame(n, out, at, child, finish) {
+  this.n = n;
+  this.i = 0;
+  this.out = out;
+  this.at = at;
+  this.child = child;
+  this.finish = finish;
+}
+
+const $jsonSame = (out) => out;
+
 function $jsonVariantInto(j, d, p) {
   const variants = d[2];
   const flat = d[3];
@@ -826,17 +842,13 @@ function $jsonVariantInto(j, d, p) {
   out[0] = t;
   if (record) {
     if (inner[0] !== 5) $jsonWrong(q, "an object", inner);
-    for (let i = 0; i < fields.length; i++) {
-      out[i + 1] = $json_into($jsonMember(inner[1], fields[i], q), types[i], q + "." + fields[i]);
-    }
-    return out;
+    const child = (i) => [$jsonMember(inner[1], fields[i], q), types[i], q + "." + fields[i]];
+    return new $JsonFrame(fields.length, out, 1, child, $jsonSame);
   }
   if (inner[0] !== 4) $jsonWrong(q, "an array", inner);
   if (inner[1].length !== fields.length) $jsonWrong(q, "an array of length " + fields.length, inner);
-  for (let i = 0; i < fields.length; i++) {
-    out[i + 1] = $json_into(inner[1][i], types[i], q + "[" + i + "]");
-  }
-  return out;
+  const child = (i) => [inner[1][i], types[i], q + "[" + i + "]"];
+  return new $JsonFrame(fields.length, out, 1, child, $jsonSame);
 }
 
 // The whole number a JSON number's text names, as a `BigInt`, or `undefined`
@@ -884,7 +896,33 @@ function $jsonInteger(t) {
   return "an integer from " + (t[0] === "I" ? -top : 0n) + " to " + (top - 1n);
 }
 
+// `j` decoded as the descriptor `d` says, at path `p`, with the levels still
+// open kept on a stack of their own: a frame per level ran out of stack on a
+// value 100,000 deep.
 function $json_into(j, d, p) {
+  const open = [];
+  let r = $jsonOpen(j, d, p);
+  for (;;) {
+    if (r instanceof $JsonFrame) {
+      if (r.i < r.n) {
+        open.push(r);
+        const [cj, cd, cp] = r.child(r.i);
+        r = $jsonOpen(cj, cd, cp);
+        continue;
+      }
+      r = r.finish(r.out);
+      continue;
+    }
+    if (!open.length) return r;
+    const f = open.pop();
+    f.out[f.at + f.i++] = r;
+    r = f;
+  }
+}
+
+// `j` decoded as `d` at `p` where it is a leaf, and the frame that decodes
+// its parts otherwise.
+function $jsonOpen(j, d, p) {
   const k = d[0];
   if (k === 0) {
     const t = d[1];
@@ -931,44 +969,37 @@ function $json_into(j, d, p) {
     const out = new Array(fields.length);
     if (record) {
       if (j[0] !== 5) $jsonWrong(p, "an object", j);
-      for (let i = 0; i < fields.length; i++) {
-        out[i] = $json_into($jsonMember(j[1], fields[i], p), types[i], p + "." + fields[i]);
-      }
-      return out;
+      const child = (i) => [$jsonMember(j[1], fields[i], p), types[i], p + "." + fields[i]];
+      return new $JsonFrame(fields.length, out, 0, child, $jsonSame);
     }
     if (j[0] !== 4) $jsonWrong(p, "an array", j);
     if (j[1].length !== fields.length) $jsonWrong(p, "an array of length " + fields.length, j);
-    for (let i = 0; i < fields.length; i++) {
-      out[i] = $json_into(j[1][i], types[i], p + "[" + i + "]");
-    }
-    return out;
+    const child = (i) => [j[1][i], types[i], p + "[" + i + "]"];
+    return new $JsonFrame(fields.length, out, 0, child, $jsonSame);
   }
   if (k === 3) return $jsonVariantInto(j, d, p);
   if (k === 7) {
     if (j[0] === 0) return undefined;
-    if (!$jsonNullable(d[1])) return $some($json_into(j, d[1], p));
+    const some = (out) => $some(out[0]);
+    if (!$jsonNullable(d[1])) return new $JsonFrame(1, [undefined], 0, () => [j, d[1], p], some);
     if (j[0] !== 4) $jsonWrong(p, "an array", j);
     if (j[1].length !== 1) $jsonWrong(p, "an array of length 1", j);
-    return $some($json_into(j[1][0], d[1], p + "[0]"));
+    return new $JsonFrame(1, [undefined], 0, () => [j[1][0], d[1], p + "[0]"], some);
   }
-  if (k === 8) return d[4]($json_into(j, d[1], p), d[2]);
-  if (k === 9) return d[3](0, $json_into(j, d[1], p));
+  if (k === 8) return new $JsonFrame(1, [undefined], 0, () => [j, d[1], p], (out) => d[4](out[0], d[2]));
+  if (k === 9) return new $JsonFrame(1, [undefined], 0, () => [j, d[1], p], (out) => d[3](0, out[0]));
   if (k === 4) {
     if (j[0] !== 4) $jsonWrong(p, "an array", j);
     const xs = j[1];
-    const out = new Array(xs.length);
-    for (let i = 0; i < xs.length; i++) out[i] = $json_into(xs[i], d[1], p + "[" + i + "]");
-    return out;
+    const child = (i) => [xs[i], d[1], p + "[" + i + "]"];
+    return new $JsonFrame(xs.length, new Array(xs.length), 0, child, $jsonSame);
   }
   if (k === 5) {
     if (j[0] !== 4) $jsonWrong(p, "an array", j);
     const types = d[1];
     if (j[1].length !== types.length) $jsonWrong(p, "an array of length " + types.length, j);
-    const out = new Array(types.length);
-    for (let i = 0; i < types.length; i++) {
-      out[i] = $json_into(j[1][i], types[i], p + "[" + i + "]");
-    }
-    return out;
+    const child = (i) => [j[1][i], types[i], p + "[" + i + "]"];
+    return new $JsonFrame(types.length, new Array(types.length), 0, child, $jsonSame);
   }
   $jsonWrong(p, "a type with a shape", j);
 }
