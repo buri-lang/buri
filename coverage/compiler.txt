@@ -16,15 +16,15 @@ crates/backend                       70/70  100.00%           421/441   95.46%
 crates/diagnostics                 305/306   99.67%         2491/2583   96.44%
 crates/docs                        296/296  100.00%           888/991   89.61%
 crates/hash                          20/20  100.00%           331/385   85.97%
-crates/js                        1174/1192   98.49%         6078/6314   96.26%
+crates/js                        1180/1198   98.50%         6084/6320   96.27%
 crates/llvm                        682/682  100.00%         8159/8370   97.48%
-crates/middle                    3039/3058   99.38%       22559/23129   97.54%
+crates/middle                    3169/3188   99.40%       23171/23755   97.54%
 crates/project                   1320/1320  100.00%         6428/6601   97.38%
 crates/semantics                 2504/2504  100.00%       15300/15575   98.23%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1639/1644   99.70%       10376/10900   95.19%
 crates/syntax                    1506/1506  100.00%         7696/7853   98.00%
-total                          18524/18588   99.66%     120792/124168   97.28%
+total                          18660/18724   99.66%     121410/124800   97.28%
 
 cli/src                           branches                      lines         
 build                            2187/2187  100.00%       16743/17204   97.32%
@@ -55,7 +55,7 @@ main                                 16/17   94.12%             75/80   93.75%
 The 30 files with the most uncovered branches:
 
 uncovered          branches           file
-       17           575/592   97.13%  crates/js/src/compiler/backend/js/javascript.rs
+       17           581/598   97.16%  crates/js/src/compiler/backend/js/javascript.rs
         8           486/494   98.38%  cli/src/commands/test.rs
         7           201/208   96.63%  crates/middle/src/compiler/middle/monomorphize.rs
         4           360/364   98.90%  crates/middle/src/compiler/middle/derives.rs
