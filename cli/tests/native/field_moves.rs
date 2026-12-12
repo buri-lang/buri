@@ -579,3 +579,89 @@ fn a_path_changed_and_written_back_is_changed_in_place() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A heap held in a record, filled and drained through the record's field
+/// while another field of it is read: as `s.queue.pop(ctx)` bound with `let`,
+/// matched directly, and written back with a functional update.
+const POPS: &str = r#"
+from "core/env" import * as env;
+from "core/heap" import * as heap;
+from "core/heap" import { Heap };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct Search { seen: [Int], queue: Heap<Int> }
+
+fn filled<C: Allocator>(ctx: C, s: Search, i: Int, n: Int): Search {
+  if (i == n) {
+    s
+  } else {
+    filled(ctx, Search { seen: s.seen, queue: s.queue.push(ctx, i * 7919 % n) }, i + 1, n)
+  }
+}
+
+fn bound<C: Allocator>(ctx: C, s: Search, sum: Int): Int {
+  let (found, rest) = s.queue.pop(ctx);
+  match (found) {
+    .None => sum + s.seen.length(),
+    .Some(top) => bound(ctx, Search { seen: s.seen, queue: rest }, sum + top - s.seen.getOr(0, 0)),
+  }
+}
+
+fn matched<C: Allocator>(ctx: C, s: Search, sum: Int): Int {
+  match (s.queue.pop(ctx)) {
+    (.None, _) => sum + s.seen.length(),
+    (.Some(top), rest) => matched(ctx, Search { seen: s.seen, queue: rest }, sum + top - s.seen.getOr(0, 0)),
+  }
+}
+
+fn updated<C: Allocator>(ctx: C, s: Search, sum: Int): Int {
+  let (found, rest) = s.queue.pop(ctx);
+  match (found) {
+    .None => sum + s.seen.length(),
+    .Some(top) => updated(ctx, Search { ..s, queue: rest }, sum + top - s.seen.getOr(0, 0)),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let ops = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let start = Search { seen: list.repeat(ctx, 0, 4), queue: heap.empty<Int>() };
+  let answer = if (mode == "bound") {
+    bound(ctx, filled(ctx, start, 0, ops), 0) - ops * (ops - 1) / 2
+  } else if (mode == "matched") {
+    matched(ctx, filled(ctx, start, 0, ops), 0) - ops * (ops - 1) / 2
+  } else if (mode == "updated") {
+    updated(ctx, filled(ctx, start, 0, ops), 0) - ops * (ops - 1) / 2
+  } else {
+    0
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **A heap popped through the record that holds it is changed in place.**
+/// The record is held once and never used whole after the pop, so the heap
+/// moves out of it. Kept shared, every pop copied the heap's list, a block a
+/// step; filled and drained, the run allocates a block per doubling.
+#[test]
+fn a_heap_popped_through_its_record_is_changed_in_place() {
+    const OPS: u64 = 5_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("record-pops", POPS);
+        let n = OPS.to_string();
+        let args = [n.as_str()];
+        for mode in ["bound", "matched", "updated"] {
+            let (_, blocks) = per_op(backend, &binary, mode, &args, OPS, "4\n");
+            if blocks > 64 {
+                failures.push(format!("{backend} {mode}: {blocks} blocks over {OPS} pops"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
