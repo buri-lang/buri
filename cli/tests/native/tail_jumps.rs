@@ -525,6 +525,74 @@ test "the leaf is reached and a bool stops the descent" {
     passes("reaches", &test, 1);
 }
 
+/// The match whose arm jumps with an element is the right operand of a `&&`
+/// whose left operand reads the list too, so the list is still live after
+/// the match.
+#[test]
+fn a_jump_in_a_match_behind_an_and_that_reads_the_list_keeps_the_element() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn same<C: Allocator>(ctx: C, a: Json, b: Json, seen: [Json]): Bool {
+    match (a) {
+        .Array(xs) => match (b) {
+            .Array(ys) => xs.length() == ys.length() && match (xs[xs.length() - 1]) {
+                .Some(x) => match (ys[ys.length() - 1]) {
+                    .Some(y) => same(ctx, x, y, seen),
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => seen.push(ctx, a).push(ctx, b).length() == 2 && a == b,
+    }
+}
+
+test "the same depth and leaf, and a different depth" {
+    let ctx = context { Allocator: alloc() };
+    assert.isTrue(same(ctx, build(3, leaf(ctx)), build(3, leaf(ctx)), []));
+    assert.isFalse(same(ctx, build(3, leaf(ctx)), build(3, .Null), []));
+    assert.isFalse(same(ctx, build(3, leaf(ctx)), build(2, leaf(ctx)), []));
+}
+"#
+    );
+    passes("same", &test, 1);
+}
+
+/// The same, behind a `||`.
+#[test]
+fn a_jump_in_a_match_behind_an_or_that_reads_the_list_keeps_the_element() {
+    let test = format!(
+        "{NESTED}{}",
+        r#"
+fn differs<C: Allocator>(ctx: C, a: Json, b: Json, seen: [Json]): Bool {
+    match (a) {
+        .Array(xs) => match (b) {
+            .Array(ys) => xs.length() != ys.length() || match (xs[xs.length() - 1]) {
+                .Some(x) => match (ys[ys.length() - 1]) {
+                    .Some(y) => differs(ctx, x, y, seen),
+                    _ => true,
+                },
+                _ => true,
+            },
+            _ => true,
+        },
+        _ => seen.push(ctx, a).push(ctx, b).length() != 2 || a != b,
+    }
+}
+
+test "the same depth and leaf, and a different depth" {
+    let ctx = context { Allocator: alloc() };
+    assert.isFalse(differs(ctx, build(3, leaf(ctx)), build(3, leaf(ctx)), []));
+    assert.isTrue(differs(ctx, build(3, leaf(ctx)), build(3, .Null), []));
+    assert.isTrue(differs(ctx, build(3, leaf(ctx)), build(2, leaf(ctx)), []));
+}
+"#
+    );
+    passes("differs", &test, 1);
+}
+
 /// The same, with a `let` and a `?` before the jump, in a match inside the
 /// arm.
 #[test]

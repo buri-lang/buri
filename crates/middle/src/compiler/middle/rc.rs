@@ -4043,12 +4043,14 @@ impl Scan<'_> {
         let reads_words = arms
             .iter()
             .any(|a| a.guard.is_some() || binds_something(&a.pattern));
-        let kept = match token {
+        let root = match token {
             Some(_) => None,
             None if inline || !reads_words => None,
-            None => borrowed_root(scrutinee)
-                .filter(|r| self.is_counted(*r) && self.owned.contains(r) && !live.contains(r)),
+            None => {
+                borrowed_root(scrutinee).filter(|r| self.is_counted(*r) && self.owned.contains(r))
+            }
         };
+        let kept = root.filter(|r| !live.contains(r));
         // Only the arms that read words need the root: each of those holds it
         // and drops it after its own body. One that binds nothing and has no
         // guard is left to dispose of it like any other local, so `.None =>
@@ -4059,6 +4061,13 @@ impl Scan<'_> {
         let held = self.held.len();
         if let (Some(r), None) = (kept, per_arm) {
             self.enliven(live, r);
+        }
+        // Held under a jump even when something after the match keeps the
+        // root live: an enclosing `&&` that defers its drop past the whole
+        // expression, say. The jump forgets that liveness all the same, and
+        // `balance` would drop the root at the jumping arm's entry, before
+        // the jump retains the payload it hands on.
+        if let Some(r) = root.filter(|_| self.jumps_within(id)) {
             self.held.push(r);
         }
         let mut gids: Vec<Option<NodeId>> = Vec::new();
