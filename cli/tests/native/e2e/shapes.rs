@@ -1110,7 +1110,7 @@ fn structs_sharing_their_parts_name_the_hand_written_show_a_hole_cannot_render()
         shared_parts(SHARED_PARTS, "    z: H,\n"),
         say("\"checked\""),
     );
-    let stderr = refused("shared-hole", &source);
+    let stderr = refused("shared-hand-show", &source);
     assert!(
         stderr.contains(&format!("`S{top}` cannot be interpolated"))
             && stderr.contains("`H`'s `Show` is written by hand"),
