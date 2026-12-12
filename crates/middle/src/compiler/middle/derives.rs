@@ -1004,6 +1004,9 @@ enum Helper {
     /// `text(p: Json, acc: [Str]): Str` — the path `p` written out
     /// ([`Generator::path_of`]), with `acc` the parts after it, last first.
     Text,
+    /// `at(p: Json, suffix: Str): Json` — the path `p` with `suffix` after it
+    /// ([`Generator::path_of`]).
+    At,
 }
 
 impl Generator {
@@ -3522,7 +3525,7 @@ impl Generator {
     }
 
     /// `p` with a literal suffix: `$.name`, `$[0]`.
-    fn path(&self, p: Expr, suffix: &str) -> Option<Expr> {
+    fn path(&mut self, p: Expr, suffix: &str) -> Option<Expr> {
         self.path_of(p, self.str_lit(suffix))
     }
 
@@ -3532,20 +3535,11 @@ impl Generator {
     /// p)])` on a root `.Str(root)`, so that a path costs the same however
     /// deep the value. Written as text it was copied at every level, and a
     /// value 100,000 deep kept 40 GB of paths. Only an error writes it out
-    /// ([`Helper::Text`]).
-    fn path_of(&self, p: Expr, suffix: Expr) -> Option<Expr> {
-        let json = self.json_ty();
-        let pair = Ty::tuple([self.str_ty(), json]);
-        let member = Expr::new(ExprKind::Tuple(vec![suffix, p]), pair, Span::NONE);
-        let members = Expr::new(
-            ExprKind::Array {
-                elem: pair,
-                elems: vec![member],
-            },
-            Ty::array(pair),
-            Span::NONE,
-        );
-        self.enum_lit(&json, self.env.json_variant("Object")?, vec![members])
+    /// ([`Helper::Text`]). Built by one function, [`Helper::At`], so a field
+    /// costs a call.
+    fn path_of(&mut self, p: Expr, suffix: Expr) -> Option<Expr> {
+        let f = self.helper(Helper::At)?;
+        Some(self.call(f, vec![p, suffix], self.json_ty()))
     }
 
     /// The text of the path `p`.
@@ -4147,7 +4141,7 @@ impl Generator {
     }
 
     /// `p[i]`, with `i` shown.
-    fn element_path(&self, p: Expr, i: Expr) -> Option<Expr> {
+    fn element_path(&mut self, p: Expr, i: Expr) -> Option<Expr> {
         let (int, str_ty) = (self.prim_ty(Prim::I64), self.str_ty());
         let shown = self.intrinsic("derivePrimShow", vec![int], vec![i], str_ty);
         let suffix = self.template_of(vec![
@@ -4755,6 +4749,30 @@ impl Generator {
                     Span::NONE,
                 );
                 ("$derive$text", looped)
+            }
+            Helper::At => {
+                let p = frame.param("p", &json);
+                let suffix = frame.param("suffix", &str_ty);
+                let pair = Ty::tuple([str_ty, json]);
+                let member = Expr::new(
+                    ExprKind::Tuple(vec![
+                        self.local_expr(suffix, &str_ty),
+                        self.local_expr(p, &json),
+                    ]),
+                    pair,
+                    Span::NONE,
+                );
+                let members = Expr::new(
+                    ExprKind::Array {
+                        elem: pair,
+                        elems: vec![member],
+                    },
+                    Ty::array(pair),
+                    Span::NONE,
+                );
+                let object =
+                    self.enum_lit(&json, self.env.json_variant("Object")?, vec![members])?;
+                ("$derive$at", object)
             }
         };
         let ret = body.ty;
