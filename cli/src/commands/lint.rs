@@ -1305,36 +1305,44 @@ fn declared_sources(
     package: PackageId,
 ) -> (Vec<(String, Span)>, Vec<(String, Span)>) {
     let p = session.workspace.package(package);
-    let listed = |list: &[crate::build::buildfile::Spanned<String>]| {
-        list.iter()
-            .map(|x| (x.value.clone(), x.span))
-            .collect::<Vec<_>>()
+    let mut sources: Vec<(String, Span)> = Vec::new();
+    let mut inputs: Vec<(String, Span)> = Vec::new();
+    let push = |list: &[crate::build::buildfile::Spanned<String>],
+                out: &mut Vec<(String, Span)>| {
+        for x in list {
+            out.push((x.value.clone(), x.span));
+        }
     };
-    let lib = p.build.library();
-    let bin = p.build.binary();
-    let tool = p.build.tool();
-    let sources: Vec<(String, Span)> = [
-        lib.map(|l| &l.sources[..]),
-        lib.and_then(|l| l.test.as_ref()).map(|t| &t.sources[..]),
-        lib.and_then(|l| l.testing.as_ref()).map(|t| &t.sources[..]),
-        bin.map(|b| &b.sources[..]),
-        bin.and_then(|b| b.test.as_ref()).map(|t| &t.sources[..]),
-        tool.map(|t| &t.sources[..]),
-        tool.and_then(|t| t.test.as_ref()).map(|t| &t.sources[..]),
-    ]
-    .into_iter()
-    .flatten()
-    .flat_map(listed)
-    .collect();
-    // A generator's input is declared by the entry that hands it over.
-    // Without this every one of them is a file no rule lists.
-    let mut declared = sources.clone();
-    for g in lib.into_iter().flat_map(|l| &l.generators) {
-        declared.extend(listed(&g.inputs));
+    if let Some(lib) = p.build.library() {
+        push(&lib.sources, &mut sources);
+        // A generator's input is declared by the entry that hands it over.
+        // Without this every one of them is a file no rule lists.
+        for g in &lib.generators {
+            push(&g.inputs, &mut inputs);
+        }
+        if let Some(t) = &lib.test {
+            push(&t.sources, &mut sources);
+        }
+        if let Some(t) = &lib.testing {
+            push(&t.sources, &mut sources);
+        }
     }
-    for g in bin.into_iter().flat_map(|b| &b.generators) {
-        declared.extend(listed(&g.inputs));
+    if let Some(bin) = p.build.binary() {
+        push(&bin.sources, &mut sources);
+        for g in &bin.generators {
+            push(&g.inputs, &mut inputs);
+        }
+        if let Some(t) = &bin.test {
+            push(&t.sources, &mut sources);
+        }
     }
+    if let Some(tool) = p.build.tool() {
+        push(&tool.sources, &mut sources);
+        if let Some(t) = &tool.test {
+            push(&t.sources, &mut sources);
+        }
+    }
+    let declared = sources.iter().cloned().chain(inputs).collect();
     (sources, declared)
 }
 

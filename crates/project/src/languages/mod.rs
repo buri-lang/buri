@@ -259,10 +259,9 @@ impl Finding {
             .as_array()?
             .iter()
             .map(|pair| {
-                let [k, v] = pair.as_array()? else {
-                    return None;
-                };
-                Some((k.as_str()?.to_string(), v.as_str()?.to_string()))
+                let pair = pair.as_array()?;
+                let text = |i: usize| pair.get(i)?.as_str().map(str::to_string);
+                Some((text(0)?, text(1)?))
             })
             .collect::<Option<Vec<_>>>()?;
         let text =
