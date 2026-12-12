@@ -1,14 +1,14 @@
-error: expected an identifier, found `,` [unexpected-token]
-  --> lib/recovery_insert_stray_brace_app_c49511/main.buri:14:9
+error: expected a function body, found `,` [unexpected-token]
+  --> lib/recovery_insert_stray_module_app_8295c4/main.buri:13:39
    |
-14 |         , Allocator: host.alloc,
-   |         ^
+13 | export fn main(host: NodeHost): Result, <(), Str> {
+   |                                       ^
    |
-   = expected: an identifier
+   = expected: a function body
    = actual: `,`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+   = fix: write `{ ... }` after the return type
 warning: this comment is marked `FIXME` [todo-comment]
- --> lib/recovery_insert_stray_brace_app_c49511/main.buri:1:5
+ --> lib/recovery_insert_stray_module_app_8295c4/main.buri:1:5
   |
 1 | //! FIXME: say what this program is for.
   |     ^^^^^
@@ -16,17 +16,17 @@ warning: this comment is marked `FIXME` [todo-comment]
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
   = fix: finish the work, or delete the marker
 warning: this comment is marked `HACK` [todo-comment]
- --> lib/recovery_insert_stray_brace_app_c49511/main.buri:6:19
+ --> lib/recovery_insert_stray_module_app_8295c4/main.buri:7:19
   |
-6 | /// The greeting. HACK: it never changes.
+7 | /// The greeting. HACK: it never changes.
   |                   ^^^^
   |
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
   = fix: finish the work, or delete the marker
 warning: this comment is marked `TODO` [todo-comment]
- --> lib/recovery_insert_stray_brace_app_c49511/main.buri:8:8
+ --> lib/recovery_insert_stray_module_app_8295c4/main.buri:9:8
   |
-8 |     /* TODO: read it from the flags */
+9 |     /* TODO: read it from the flags */
   |        ^^^^
   |
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run

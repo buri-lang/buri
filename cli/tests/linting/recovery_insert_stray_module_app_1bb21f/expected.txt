@@ -1,14 +1,12 @@
-error: expected `let`, found `ctx` [unexpected-token]
-  --> lib/recovery_swap_adjacent_brace_app_089ec1/main.buri:13:5
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_module_app_1bb21f/main.buri:19:1
    |
-13 |     ctx let = context {
-   |     ^^^
+19 | @ }
+   | ^
    |
-   = expected: `let`
-   = actual: `ctx`
-   = fix: write `let` first: `let ctx`
+   = fix: delete it
 warning: this comment is marked `FIXME` [todo-comment]
- --> lib/recovery_swap_adjacent_brace_app_089ec1/main.buri:1:5
+ --> lib/recovery_insert_stray_module_app_1bb21f/main.buri:1:5
   |
 1 | //! FIXME: say what this program is for.
   |     ^^^^^
@@ -16,17 +14,17 @@ warning: this comment is marked `FIXME` [todo-comment]
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
   = fix: finish the work, or delete the marker
 warning: this comment is marked `HACK` [todo-comment]
- --> lib/recovery_swap_adjacent_brace_app_089ec1/main.buri:6:19
+ --> lib/recovery_insert_stray_module_app_1bb21f/main.buri:7:19
   |
-6 | /// The greeting. HACK: it never changes.
+7 | /// The greeting. HACK: it never changes.
   |                   ^^^^
   |
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
   = fix: finish the work, or delete the marker
 warning: this comment is marked `TODO` [todo-comment]
- --> lib/recovery_swap_adjacent_brace_app_089ec1/main.buri:8:8
+ --> lib/recovery_insert_stray_module_app_1bb21f/main.buri:9:8
   |
-8 |     /* TODO: read it from the flags */
+9 |     /* TODO: read it from the flags */
   |        ^^^^
   |
   = a marker says the code is unfinished, and a report is where unfinished work belongs rather than in whatever grep somebody remembers to run
