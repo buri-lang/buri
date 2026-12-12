@@ -1213,16 +1213,23 @@ impl<'a, 'b> Infer<'a, 'b> {
                         format!("wrap the value in a struct that implements `{trait_name}`, or pass a type that does"),
                     );
                 }
-                let c = self.show_ty(&lacking);
-                (
-                    Some(format!(
-                        "`{shown}` satisfies `{trait_name}` where its elements do, and `{c}` does not"
-                    )),
-                    self.lacking_fix(&lacking, tr, &c),
-                )
+                let (note, fix) = self.element_shortfall(&lacking, tr, shown);
+                (Some(note), fix)
             }
             _ => (None, format!("pass a value whose type implements `{trait_name}`")),
         }
+    }
+
+    /// Why an array or a tuple, shown as `shown`, falls short of a structural
+    /// `tr`: a note naming `lacking`, the innermost type inside it that
+    /// [`Infer::lacking_component`] found to fail, and the fix for that one.
+    fn element_shortfall(&self, lacking: &Ty, tr: TraitId, shown: &str) -> (String, String) {
+        let trait_name = &self.c.tables.trait_(tr).name;
+        let c = self.show_ty(lacking);
+        (
+            format!("`{shown}` satisfies `{trait_name}` where its elements do, and `{c}` does not"),
+            self.lacking_fix(lacking, tr, &c),
+        )
     }
 
     /// Two different context types where one was expected.
@@ -1725,19 +1732,14 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// Why `ty`, whose `tr` is derived, falls short of it: a note naming the
     /// innermost component that lacks the trait, and the fix for that one.
+    ///
+    /// `ty` fails `tr`, so one of its components fails it on its own: a walk
+    /// takes `ty` itself and a larger type of its constructor to pass, and
+    /// [`Infer::lacking_component`] passes over the same ones.
     pub(crate) fn derived_shortfall(&self, ty: &Ty, tr: TraitId) -> (String, String) {
         let shown = self.show_ty(ty);
         let trait_name = &self.c.tables.trait_(tr).name;
         let lacking = self.lacking_component(*ty, tr, &mut Vec::new());
-        if lacking == *ty {
-            return (
-                format!(
-                    "`{shown}` derives `{trait_name}`, but one of its components does not \
-                     satisfy it"
-                ),
-                format!("make every component of `{shown}` satisfy `{trait_name}`"),
-            );
-        }
         let c = self.show_ty(&lacking);
         let note = format!(
             "`{shown}` derives `{trait_name}`, but `{c}` does not satisfy it, and a derived \
@@ -2084,11 +2086,11 @@ impl<'a, 'b> Infer<'a, 'b> {
             } else if matches!(resolved.kind(), TyKind::Array(_) | TyKind::Tuple(_))
                 && !self.satisfies(&resolved, show_tid)
             {
-                let (note, fix) = self.unnamed_type_fix(&resolved, show_tid, &shown);
-                if let Some(note) = note {
-                    d = d.with_note(note);
-                }
-                d = d.with_fix(fix);
+                // Its elements fail `Show`, and an element fails it on its own,
+                // since neither is the array or the tuple again.
+                let lacking = self.lacking_component(resolved, show_tid, &mut Vec::new());
+                let (note, fix) = self.element_shortfall(&lacking, show_tid, &shown);
+                d = d.with_note(note).with_fix(fix);
             } else if matches!(resolved.kind(), TyKind::Param(_))
                 && self.satisfies(&resolved, show_tid)
             {
