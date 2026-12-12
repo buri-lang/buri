@@ -160,6 +160,9 @@ pub struct Gen<'a> {
     sync: bool,
     /// Where each adopted function's checks were written, by its name.
     places: HashMap<String, Vec<crate::diagnostics::Span>>,
+    /// Which descriptors can hold a value of their own type. See
+    /// [`Gen::recursive`].
+    recursive: std::sync::Mutex<HashMap<usize, bool>>,
 }
 
 /// The runtime's exports, so a missing one is a build error rather than a
@@ -246,6 +249,7 @@ impl<'a> Gen<'a> {
             slot: None,
             sync: false,
             places: HashMap::default(),
+            recursive: std::sync::Mutex::default(),
         }
     }
 
@@ -3470,7 +3474,11 @@ impl<'a> Gen<'a> {
             Some(Desc::Prim(p)) if p.is_float() => EqKind::Float,
             Some(Desc::Prim(_) | Desc::Unit | Desc::Flags { .. }) => EqKind::Identity,
             Some(e @ Desc::Enum { .. }) if e.payloadless() => EqKind::Identity,
-            Some(Desc::Struct { .. } | Desc::Enum { .. } | Desc::Array(_) | Desc::Tuple(_)) => {
+            // A recursive type is as deep as its data, and a compiled
+            // comparison is a call per level of it. `$eq` keeps its own stack.
+            Some(Desc::Struct { .. } | Desc::Enum { .. } | Desc::Array(_) | Desc::Tuple(_))
+                if !self.recursive(i) =>
+            {
                 EqKind::Compiled
             }
             // `Option`'s nesting is carried by a `{$n}` box that only the
@@ -3496,25 +3504,50 @@ impl<'a> Gen<'a> {
     /// Whether a descriptor `wanted` accepts is anywhere in the shape `root`
     /// describes.
     fn holds(&self, root: usize, wanted: impl Fn(&Desc) -> bool) -> bool {
+        self.reaches(vec![root], |_, d| wanted(d))
+    }
+
+    /// Whether a value the descriptor `root` describes can hold another of
+    /// its own type, and so be as deep as its data.
+    fn recursive(&self, root: usize) -> bool {
+        let mut known = self.recursive.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(answer) = known.get(&root) {
+            return *answer;
+        }
+        let mut first = Vec::new();
+        self.push_parts(root, &mut first);
+        let answer = self.reaches(first, |i, _| i == root);
+        known.insert(root, answer);
+        answer
+    }
+
+    /// Whether a descriptor `wanted` accepts is in the shapes `todo` holds.
+    fn reaches(&self, mut todo: Vec<usize>, wanted: impl Fn(usize, &Desc) -> bool) -> bool {
         let mut seen = vec![false; self.program.descriptors.len()];
-        let mut todo = vec![root];
         while let Some(i) = todo.pop() {
             match seen.get_mut(i) {
                 Some(s) if !*s => *s = true,
                 _ => continue,
             }
             match self.program.descriptors.get(i) {
-                Some(d) if wanted(d) => return true,
-                Some(Desc::Struct { fields, .. }) => todo.extend(fields.iter().map(|f| f.ty)),
-                Some(Desc::Enum { variants, .. }) => {
-                    todo.extend(variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty)));
-                }
-                Some(Desc::Array(t) | Desc::Option(t)) => todo.push(*t),
-                Some(Desc::Tuple(ts)) => todo.extend(ts.iter().copied()),
-                _ => {}
+                Some(d) if wanted(i, d) => return true,
+                _ => self.push_parts(i, &mut todo),
             }
         }
         false
+    }
+
+    /// The descriptors of the parts of a value of descriptor `i`.
+    fn push_parts(&self, i: usize, todo: &mut Vec<usize>) {
+        match self.program.descriptors.get(i) {
+            Some(Desc::Struct { fields, .. }) => todo.extend(fields.iter().map(|f| f.ty)),
+            Some(Desc::Enum { variants, .. }) => {
+                todo.extend(variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty)));
+            }
+            Some(Desc::Array(t) | Desc::Option(t)) => todo.push(*t),
+            Some(Desc::Tuple(ts)) => todo.extend(ts.iter().copied()),
+            _ => {}
+        }
     }
 
     /// The expression that compares two values of the described type.
