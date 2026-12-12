@@ -150,6 +150,16 @@ enum Piece {
     Into(Ty, Expr),
 }
 
+/// A tuple's components, as a record's unnamed fields.
+fn tuple_parts(es: &[Ty]) -> Vec<Part> {
+    es.iter()
+        .map(|t| Part {
+            name: String::new(),
+            ty: *t,
+        })
+        .collect()
+}
+
 fn local(id: LocalId, ty: Ty) -> Expr {
     Expr::new(ExprKind::Local(id), ty, Span::NONE)
 }
@@ -708,13 +718,7 @@ impl Monomorphizer<'_> {
             }
             TyKind::Array(e) => self.list(d, *e, a, b, acc, slot),
             TyKind::Tuple(es) => {
-                let parts: Vec<Part> = es
-                    .iter()
-                    .map(|t| Part {
-                        name: String::new(),
-                        ty: *t,
-                    })
-                    .collect();
+                let parts = tuple_parts(es);
                 self.record(d, "", false, true, &parts, a, b, acc)
             }
             _ => self.nominal(d, ty, a, b, acc),
@@ -877,7 +881,24 @@ impl Monomorphizer<'_> {
             let s = self.one_string(run);
             self.pushed(d, close, s)
         };
-        self.appending_call(d, ty, acc, x, close)
+        // An `Option` or a tuple is rendered here, so a worker reaching its
+        // own type through one calls itself, which is a loop.
+        let sink = |acc, close| {
+            Some(Sink {
+                acc,
+                close: Some(close),
+            })
+        };
+        match ty.kind() {
+            TyKind::Con(con, _) if self.tables().is_option(*con) => {
+                self.nominal(d, ty, x, None, sink(acc, close))
+            }
+            TyKind::Tuple(es) => {
+                let parts = tuple_parts(es);
+                self.record(d, "", false, true, &parts, x, None, sink(acc, close))
+            }
+            _ => self.appending_call(d, ty, acc, x, close),
+        }
     }
 
     /// An empty list of closing text.

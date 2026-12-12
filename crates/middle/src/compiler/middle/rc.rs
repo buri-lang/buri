@@ -2125,10 +2125,9 @@ fn intrinsic_purity(name: &str) -> ir::Purity {
         "derivePrimHash" | "deriveArrayHash" | "deriveArrayEq" | "deriveArrayCompare" => {
             ir::Purity::Pure
         }
-        "derivePrimShow"
-        | "deriveArrayShow"
-        | "derivePrimJson"
-        | "deriveArrayJson" => ir::Purity::Allocating,
+        "derivePrimShow" | "deriveArrayShow" | "derivePrimJson" | "deriveArrayJson" => {
+            ir::Purity::Allocating
+        }
         _ => ir::Purity::Effectful,
     }
 }
