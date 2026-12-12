@@ -4721,6 +4721,8 @@ impl Generator {
                 let unit = || Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
                 let pair_ty = Ty::tuple([str_ty, json]);
                 let (m, q) = (frame.local("m", &pair_ty), frame.local("q", &path));
+                let parts = frame.local("parts", &strs);
+                let parts_e = self.local_expr(parts, &strs);
                 let me = self.local_expr(m, &pair_ty);
                 let suffix = self.project(me.clone(), MEMBER_NAME, true, str_ty);
                 let pushed = self.rt("list.push", vec![acce.clone(), unit(), suffix], strs);
@@ -4729,14 +4731,15 @@ impl Generator {
                     ExprKind::Continue {
                         func: None,
                         entry: 0,
-                        args: vec![self.local_expr(q, &path), pushed.clone()],
+                        args: vec![self.local_expr(q, &path), parts_e.clone()],
                     },
                     str_ty,
                     Span::NONE,
                 );
-                let first = self.rt("list.reverse", vec![pushed, unit()], strs);
+                let first = self.rt("list.reverse", vec![parts_e, unit()], strs);
                 let written = self.rt("list.join", vec![first, unit(), self.str_lit("")], str_ty);
                 let step = self.on_json(parent, "Object", Some((q, path)), again, written)?;
+                let step = self.block(vec![self.let_(parts, strs, pushed)], step);
                 let empty = self.str_lit("");
                 let body = self.on_index_of(pe, self.int_lit(0), m, pair_ty, step, empty)?;
                 let looped = Expr::new(

@@ -64,10 +64,11 @@
 use crate::compiler::middle::inline::shift_expr;
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
 use crate::compiler::middle::strongly_connected;
-use crate::compiler::semantics::layered::Dense;
+use crate::compiler::semantics::layered::{Dense, DenseId, Mint};
 use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, Stmt};
 use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty};
+use crate::diagnostics::Invariant as _;
 use crate::hash::{Map as HashMap, Set as HashSet};
 
 /// How the program's tail calls are eliminated.
@@ -75,6 +76,20 @@ use crate::hash::{Map as HashMap, Set as HashSet};
 /// A function is a self-loop or a member of one group, never both: both come
 /// out of one SCC result, a self-loop from a singleton and a group from a
 /// larger component.
+/// A function's place among those [`analyze`] looks at.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Local(usize);
+
+impl DenseId for Local {
+    fn from_index(i: usize, _: Mint) -> Self {
+        Local(i)
+    }
+
+    fn to_index(self) -> usize {
+        self.0
+    }
+}
+
 struct Plan {
     /// Whether each function tail-calls itself and nothing else in a cycle,
     /// and so is emitted as a loop.
@@ -121,21 +136,34 @@ fn tail_callees(e: &Expr, out: &mut Vec<FuncIdx>) {
 /// The graph is over the functions with a body. One without tail-calls
 /// nothing, so it is in no cycle.
 fn analyze(program: &Program, from: usize) -> Plan {
-    let bodies: Dense<FuncIdx, Option<&Expr>> = program
+    // Over the functions from `from` on alone, numbered from there.
+    let ids: Vec<FuncIdx> = program.funcs.entries().skip(from).map(|(i, _)| i).collect();
+    let local = |f: FuncIdx| f.index().checked_sub(from).map(Local);
+    let bodies: Dense<Local, Option<&Expr>> = program
         .funcs
-        .entries()
-        .map(|(i, f)| f.body().filter(|_| i.index() >= from))
+        .as_slice()
+        .iter()
+        .skip(from)
+        .map(|f| f.body())
         .collect();
-    let edges: Dense<FuncIdx, Vec<FuncIdx>> = bodies.map(|body| {
+    let edges: Dense<Local, Vec<Local>> = bodies.map(|body| {
         let mut callees = Vec::new();
         for body in body.iter() {
             tail_callees(body, &mut callees);
         }
-        callees.retain(|c| bodies.get(*c).is_some());
+        let mut callees: Vec<Local> = callees
+            .into_iter()
+            .filter_map(local)
+            .filter(|c| bodies.get(*c).is_some())
+            .collect();
         callees.sort();
         callees.dedup();
         callees
     });
+    let func = |l: Local| {
+        *ids.get(l.0)
+            .or_ice("a local index names a function from `from` on")
+    };
 
     let mut plan = Plan {
         self_loop: program.funcs.map(|_| false),
@@ -144,7 +172,7 @@ fn analyze(program: &Program, from: usize) -> Plan {
     for scc in strongly_connected(&edges).iter() {
         if let [f] = *scc {
             if edges.get(f).contains(&f) {
-                *plan.self_loop.get_mut(f) = true;
+                *plan.self_loop.get_mut(func(f)) = true;
             }
             continue;
         }
@@ -152,10 +180,10 @@ fn analyze(program: &Program, from: usize) -> Plan {
         // Each member has a body, because it tail-calls another.
         let group = scc
             .iter()
-            .filter_map(|&func| {
+            .filter_map(|&l| {
                 Some(Member {
-                    func,
-                    body: (*bodies.get(func))?.clone(),
+                    func: func(l),
+                    body: (*bodies.get(l))?.clone(),
                 })
             })
             .collect();
