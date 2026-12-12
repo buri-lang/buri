@@ -992,18 +992,20 @@ struct Generator {
 }
 
 /// A function every generated decoder shares, minted on first use.
+///
+/// A `Path` is `[(Str, Json)]` ([`Generator::path_of`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Helper {
     /// `found(j: Json): Str` — what the document held, for the message.
     Found,
-    /// `wrong(p: Str, wanted: Str, j: Json): DecodeError`.
+    /// `wrong(p: Path, wanted: Str, j: Json): DecodeError`.
     Wrong,
-    /// `member(es: [(Str, Json)], key: Str, p: Json, i: Int): Result<Json, DecodeError>`.
+    /// `member(es: [(Str, Json)], key: Str, p: Path, i: Int): Result<Json, DecodeError>`.
     Member,
-    /// `text(p: Json, acc: [Str]): Str` — the path `p` written out
+    /// `text(p: Path, acc: [Str]): Str` — the path `p` written out
     /// ([`Generator::path_of`]), with `acc` the parts after it, last first.
     Text,
-    /// `at(p: Json, suffix: Str): Json` — the path `p` with `suffix` after it
+    /// `at(p: Path, suffix: Str): Path` — the path `p` with `suffix` after it
     /// ([`Generator::path_of`]).
     At,
 }
@@ -1060,8 +1062,8 @@ impl Generator {
         self.out.instances.retain(|i| !unbuilt.contains(&i.func));
         let hash_ty = self.result_ty(Op::Hash);
         let root = self.env.decoding.and_then(|d| {
-            let str_v = self.env.json_variant("Str")?;
-            self.enum_lit(&d.json, str_v, vec![self.str_lit("$")])
+            let null = self.enum_lit(&d.json, self.env.json_variant("Null")?, Vec::new())?;
+            Some(self.member(self.str_lit("$"), null))
         });
         Built {
             root,
@@ -1588,13 +1590,13 @@ impl Generator {
             Op::FromJson => {
                 let json = self.env.decoding?.json;
                 let j = frame.param("j", &json);
-                let p = frame.param("p", &json);
+                let p = frame.param("p", &self.path_ty());
                 match self.decode_worker(desc) {
                     Some(down) => {
                         let ret = self.decoded(&ty)?;
                         let args = vec![
                             self.local_expr(j, &json),
-                            self.local_expr(p, &json),
+                            self.local_expr(p, &self.path_ty()),
                             self.no_levels(),
                         ];
                         self.call(down, args, ret)
@@ -3470,6 +3472,11 @@ impl Generator {
         self.env.decoding.map(|d| d.json).unwrap_or(Ty::ERROR)
     }
 
+    /// A decoder's path ([`Generator::path_of`]): `[(Str, Json)]`, one block.
+    fn path_ty(&self) -> Ty {
+        Ty::array(Ty::tuple([self.str_ty(), self.json_ty()]))
+    }
+
     fn error_ty(&self) -> Ty {
         self.env.decoding.map(|d| d.error).unwrap_or(Ty::ERROR)
     }
@@ -3530,15 +3537,30 @@ impl Generator {
 
     /// `p` with `suffix` after it.
     ///
-    /// A path is a `Json` that shares the path it extends, `.Object([(suffix,
-    /// p)])` on a root `.Str(root)`, so that a path costs the same however
-    /// deep the value. Written as text it was copied at every level, and a
+    /// A path is a list of one `(suffix, .Object(p))` that shares the path
+    /// it extends, on a root `[("$", .Null)]`, so that a path costs the same
+    /// however deep the value. A list is one block, so sharing or dropping a
+    /// path is one count, where a bare `Json` is a match on its variant. Written as text it was copied at every level, and a
     /// value 100,000 deep kept 40 GB of paths. Only an error writes it out
     /// ([`Helper::Text`]). Built by one function, [`Helper::At`], so a field
     /// costs a call.
     fn path_of(&mut self, p: Expr, suffix: Expr) -> Option<Expr> {
         let f = self.helper(Helper::At)?;
-        Some(self.call(f, vec![p, suffix], self.json_ty()))
+        Some(self.call(f, vec![p, suffix], self.path_ty()))
+    }
+
+    /// `[(name, parent)]`, one level of a path ([`Generator::path_of`]).
+    fn member(&self, name: Expr, parent: Expr) -> Expr {
+        let pair = Ty::tuple([self.str_ty(), self.json_ty()]);
+        let member = Expr::new(ExprKind::Tuple(vec![name, parent]), pair, Span::NONE);
+        Expr::new(
+            ExprKind::Array {
+                elem: pair,
+                elems: vec![member],
+            },
+            self.path_ty(),
+            Span::NONE,
+        )
     }
 
     /// The text of the path `p`.
@@ -3645,9 +3667,9 @@ impl Generator {
         let got = match hole {
             Some(h) if desc != h.target => {
                 let json = self.json_ty();
-                let (jl, pl) = (frame.local("j", &json), frame.local("p", &json));
+                let (jl, pl) = (frame.local("j", &json), frame.local("p", &self.path_ty()));
                 stmts.push(self.let_(jl, json, j));
-                stmts.push(self.let_(pl, json, p));
+                stmts.push(self.let_(pl, self.path_ty(), p));
                 self.decode(desc, jl, pl, frame, Some(h))?
             }
             _ => {
@@ -3687,7 +3709,7 @@ impl Generator {
     ) -> Option<Expr> {
         let ty = self.ty_of(desc);
         let je = self.local_expr(j, &self.json_ty());
-        let pe = self.local_expr(p, &self.json_ty());
+        let pe = self.local_expr(p, &self.path_ty());
         let descs = std::rc::Rc::clone(&self.descs);
         match descs.get(desc)? {
             Desc::Prim(prim) => self.decode_prim(*prim, &ty, je, pe, frame),
@@ -4070,7 +4092,7 @@ impl Generator {
         self.on_json(je, "Array", Some((xs, xs_ty)), then, otherwise)
     }
 
-    /// `each(xs: [Json], p: Json, i: Int, acc: [T]): Result<[T], DecodeError>`,
+    /// `each(xs: [Json], p: Path, i: Int, acc: [T]): Result<[T], DecodeError>`,
     /// which decodes from element `i` on. It is the loop `middle::tail_calls`
     /// makes of a function that tail-calls itself, written out because that
     /// pass has already run.
@@ -4081,11 +4103,11 @@ impl Generator {
         let ret = self.decoded(ty)?;
         let mut frame = Frame::new();
         let xs = frame.param("xs", &xs_ty);
-        let p = frame.param("p", &json);
+        let p = frame.param("p", &self.path_ty());
         let i = frame.param("i", &int);
         let acc = frame.param("acc", ty);
         let xse = self.local_expr(xs, &xs_ty);
-        let pe = self.local_expr(p, &json);
+        let pe = self.local_expr(p, &self.path_ty());
         let ie = self.local_expr(i, &int);
         let acce = self.local_expr(acc, ty);
         let at = self.index(xse.clone(), ie.clone(), json)?;
@@ -4165,7 +4187,7 @@ impl Generator {
     /// `(Json, Json)`: a level of a deep value, its `Json` and the path to
     /// it.
     fn level_ty(&self) -> Ty {
-        Ty::tuple([self.json_ty(), self.json_ty()])
+        Ty::tuple([self.json_ty(), self.path_ty()])
     }
 
     /// No levels yet.
@@ -4237,7 +4259,7 @@ impl Generator {
 
         let mut frame = Frame::new();
         let j = frame.param("j", &json);
-        let p = frame.param("p", &json);
+        let p = frame.param("p", &self.path_ty());
         let r = frame.param("r", &held);
         let hole = Hole {
             target: desc,
@@ -4260,7 +4282,7 @@ impl Generator {
         let some_r = self.enum_lit(&held, OPTION_SOME, vec![r.clone()])?;
         let args = vec![
             self.project(at_e.clone(), FieldId::FIRST, true, json),
-            self.project(at_e, FieldId::declared(1), true, json),
+            self.project(at_e, FieldId::declared(1), true, self.path_ty()),
             some_r,
         ];
         let out = self.call(with, args, ret);
@@ -4272,12 +4294,12 @@ impl Generator {
 
         let mut frame = Frame::new();
         let j = frame.param("j", &json);
-        let p = frame.param("p", &json);
+        let p = frame.param("p", &self.path_ty());
         let ls = frame.param("levels", &levels);
         let next = self.next_level(desc, desc, j, p, &mut frame)?;
         let (je, pe, ls) = (
             self.local_expr(j, &json),
-            self.local_expr(p, &json),
+            self.local_expr(p, &self.path_ty()),
             self.local_expr(ls, &levels),
         );
         let q = frame.local("q", &level);
@@ -4291,7 +4313,7 @@ impl Generator {
         let kept = self.rt("list.push", vec![ls.clone(), unit, here], levels);
         let deeper = again(vec![
             self.project(qe.clone(), FieldId::FIRST, true, json),
-            self.project(qe, FieldId::declared(1), true, json),
+            self.project(qe, FieldId::declared(1), true, self.path_ty()),
             kept,
         ]);
         let none = self.enum_lit(&held, OPTION_NONE, Vec::new())?;
@@ -4322,7 +4344,10 @@ impl Generator {
         let level = self.level_ty();
         let opt = self.option_of(level)?;
         let none = self.enum_lit(&opt, OPTION_NONE, Vec::new())?;
-        let (je, pe) = (self.local_expr(j, &json), self.local_expr(p, &json));
+        let (je, pe) = (
+            self.local_expr(j, &json),
+            self.local_expr(p, &self.path_ty()),
+        );
         let descs = std::rc::Rc::clone(&self.descs);
         let d = descs.get(desc)?;
         let (record, parts): (bool, Vec<(String, usize)>) = match d {
@@ -4411,8 +4436,8 @@ impl Generator {
             let here = Expr::new(ExprKind::Tuple(vec![j, p]), self.level_ty(), Span::NONE);
             return self.enum_lit(&opt, OPTION_SOME, vec![here]);
         }
-        let (jl, pl) = (frame.local("j", &json), frame.local("p", &json));
-        let stmts = vec![self.let_(jl, json, j), self.let_(pl, json, p)];
+        let (jl, pl) = (frame.local("j", &json), frame.local("p", &self.path_ty()));
+        let stmts = vec![self.let_(jl, json, j), self.let_(pl, self.path_ty(), p)];
         let next = self.next_level(desc, target, jl, pl, frame)?;
         Some(self.block(stmts, next))
     }
@@ -4434,8 +4459,8 @@ impl Generator {
         let none = self.enum_lit(&opt, OPTION_NONE, Vec::new())?;
         let k = parts.iter().rposition(|(_, d)| self.reaches(*d, target))?;
         let (name, d) = &parts[k];
-        let pl = frame.local("p", &json);
-        let pe = self.local_expr(pl, &json);
+        let pl = frame.local("p", &self.path_ty());
+        let pe = self.local_expr(pl, &self.path_ty());
         let found = if record {
             let pair_ty = Ty::tuple([str_ty, json]);
             let entries_ty = Ty::array(pair_ty);
@@ -4469,7 +4494,7 @@ impl Generator {
             let found = self.on_index_of(xse, self.int_lit(k), e, json, then, none.clone())?;
             self.on_json(j, "Array", Some((xs, xs_ty)), found, none)?
         };
-        Some(self.block(vec![self.let_(pl, json, p)], found))
+        Some(self.block(vec![self.let_(pl, self.path_ty(), p)], found))
     }
 
     /// An enum, externally tagged: a variant with no fields is its name, and
@@ -4529,8 +4554,8 @@ impl Generator {
                     je.clone(),
                 )?
             } else {
-                let q = frame.local("q", &json);
-                let qe = self.local_expr(q, &json);
+                let q = frame.local("q", &self.path_ty());
+                let qe = self.local_expr(q, &self.path_ty());
                 let build = Build::Variant(*ty, vi);
                 let payload = if v.record {
                     let members: Vec<(String, usize)> =
@@ -4541,7 +4566,7 @@ impl Generator {
                     self.decode_array(ty, inner_e.clone(), qe, &items, build, frame, hole)?
                 };
                 let at = self.path(pe.clone(), &format!(".{}", v.name))?;
-                self.block(vec![self.let_(q, json, at)], payload)
+                self.block(vec![self.let_(q, self.path_ty(), at)], payload)
             };
             arms.push(self.arm(named_pat(&v.name), body));
         }
@@ -4621,12 +4646,12 @@ impl Generator {
             }
             Helper::Wrong => {
                 let found = self.helper(Helper::Found)?;
-                let p = frame.param("p", &json);
+                let p = frame.param("p", &self.path_ty());
                 let wanted = frame.param("wanted", &str_ty);
                 let j = frame.param("j", &json);
                 let said = self.call(found, vec![self.local_expr(j, &json)], str_ty);
                 let args = vec![
-                    self.text(self.local_expr(p, &json))?,
+                    self.text(self.local_expr(p, &self.path_ty()))?,
                     self.local_expr(wanted, &str_ty),
                     said,
                 ];
@@ -4642,11 +4667,11 @@ impl Generator {
                 let entries_ty = Ty::array(pair_ty);
                 let es = frame.param("es", &entries_ty);
                 let key = frame.param("key", &str_ty);
-                let p = frame.param("p", &json);
+                let p = frame.param("p", &self.path_ty());
                 let i = frame.param("i", &int);
                 let ese = self.local_expr(es, &entries_ty);
                 let keye = self.local_expr(key, &str_ty);
-                let pe = self.local_expr(p, &json);
+                let pe = self.local_expr(p, &self.path_ty());
                 let ie = self.local_expr(i, &int);
                 let at = self.index(ese.clone(), ie.clone(), pair_ty)?;
                 let opt = at.ty;
@@ -4689,21 +4714,13 @@ impl Generator {
             }
             Helper::Text => {
                 let strs = Ty::array(str_ty);
-                let p = frame.param("p", &json);
+                let path = self.path_ty();
+                let p = frame.param("p", &path);
                 let acc = frame.param("acc", &strs);
-                let (pe, acce) = (self.local_expr(p, &json), self.local_expr(acc, &strs));
+                let (pe, acce) = (self.local_expr(p, &path), self.local_expr(acc, &strs));
                 let unit = || Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
-                let written = |g: &mut Self, parts: Expr| {
-                    let first = g.rt("list.reverse", vec![parts, unit()], strs);
-                    g.rt("list.join", vec![first, unit(), g.str_lit("")], str_ty)
-                };
                 let pair_ty = Ty::tuple([str_ty, json]);
-                let members_ty = Ty::array(pair_ty);
-                let (ms, m, root) = (
-                    frame.local("ms", &members_ty),
-                    frame.local("m", &pair_ty),
-                    frame.local("root", &str_ty),
-                );
+                let (m, q) = (frame.local("m", &pair_ty), frame.local("q", &path));
                 let me = self.local_expr(m, &pair_ty);
                 let suffix = self.project(me.clone(), MEMBER_NAME, true, str_ty);
                 let pushed = self.rt("list.push", vec![acce.clone(), unit(), suffix], strs);
@@ -4712,23 +4729,16 @@ impl Generator {
                     ExprKind::Continue {
                         func: None,
                         entry: 0,
-                        args: vec![parent, pushed],
+                        args: vec![self.local_expr(q, &path), pushed.clone()],
                     },
                     str_ty,
                     Span::NONE,
                 );
-                let done = written(self, acce.clone());
-                let mse = self.local_expr(ms, &members_ty);
-                let step =
-                    self.on_index_of(mse, self.int_lit(0), m, pair_ty, again, done.clone())?;
-                let rooted = self.rt(
-                    "list.push",
-                    vec![acce, unit(), self.local_expr(root, &str_ty)],
-                    strs,
-                );
-                let rooted = written(self, rooted);
-                let other = self.on_json(pe.clone(), "Str", Some((root, str_ty)), rooted, done)?;
-                let body = self.on_json(pe, "Object", Some((ms, members_ty)), step, other)?;
+                let first = self.rt("list.reverse", vec![pushed, unit()], strs);
+                let written = self.rt("list.join", vec![first, unit(), self.str_lit("")], str_ty);
+                let step = self.on_json(parent, "Object", Some((q, path)), again, written)?;
+                let empty = self.str_lit("");
+                let body = self.on_index_of(pe, self.int_lit(0), m, pair_ty, step, empty)?;
                 let looped = Expr::new(
                     ExprKind::Loop {
                         entries: vec![body],
@@ -4739,28 +4749,18 @@ impl Generator {
                 ("$derive$text", looped)
             }
             Helper::At => {
-                let p = frame.param("p", &json);
+                let path = self.path_ty();
+                let p = frame.param("p", &path);
                 let suffix = frame.param("suffix", &str_ty);
-                let pair = Ty::tuple([str_ty, json]);
-                let member = Expr::new(
-                    ExprKind::Tuple(vec![
-                        self.local_expr(suffix, &str_ty),
-                        self.local_expr(p, &json),
-                    ]),
-                    pair,
-                    Span::NONE,
-                );
-                let members = Expr::new(
-                    ExprKind::Array {
-                        elem: pair,
-                        elems: vec![member],
-                    },
-                    Ty::array(pair),
-                    Span::NONE,
-                );
-                let object =
-                    self.enum_lit(&json, self.env.json_variant("Object")?, vec![members])?;
-                ("$derive$at", object)
+                let parent = self.enum_lit(
+                    &json,
+                    self.env.json_variant("Object")?,
+                    vec![self.local_expr(p, &path)],
+                )?;
+                (
+                    "$derive$at",
+                    self.member(self.local_expr(suffix, &str_ty), parent),
+                )
             }
         };
         let ret = body.ty;
