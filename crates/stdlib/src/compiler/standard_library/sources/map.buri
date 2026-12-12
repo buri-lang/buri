@@ -173,25 +173,11 @@ fn branchWith<K, V>(h: U64, node: Node<K, V>, depth: Int): Node<K, V> {
     .Branch(bitOf(chunkOf(shiftedAt(h, depth))), [node])
 }
 
-/// A branch's node after a removal, collapsed if it has shrunk too far: an empty
-/// branch is `.None`, and a branch left with a single leaf child *is* that
-/// child, hoisted up so a shrunk map keeps no dead spine. A branch whose one
-/// remaining child is itself a branch stays a branch, because that child's
-/// slots are numbered for the deeper level.
+/// A branch's node after a removal: `.None` when it emptied the branch. A
+/// branch left with one child stays a branch, so a list nothing else holds
+/// keeps its block, and the next insert under it has room without asking.
 fn compact<K, V>(bitmap: U64, children: [Node<K, V>]): Option<Node<K, V>> {
-    match (children.get(0)) {
-        .None => .None,
-        .Some(only) => {
-            if (children.length() > 1) {
-                .Some(.Branch(bitmap, children))
-            } else {
-                match (only) {
-                    .Branch(_b, _c) => .Some(.Branch(bitmap, children)),
-                    _ => .Some(only),
-                }
-            }
-        },
-    }
+    if (children.isEmpty()) { .None } else { .Some(.Branch(bitmap, children)) }
 }
 
 /// The value under `key` in the subtree `n`, whose keys' hashes agree with
@@ -520,7 +506,9 @@ fn alterNode<K: Equal, V, C: Allocator>(
                 );
                 match (left) {
                     .None => (compact(bitmap & ~bit, removeAt(ctx, rest, idx)), grew),
-                    .Some(c) => (compact(bitmap, replaceAt(ctx, rest, idx, c)), grew),
+                    .Some(c) => {
+                        (.Some(.Branch(bitmap, replaceAt(ctx, rest, idx, c))), grew)
+                    },
                 }
             } else {
                 match (update(.None)) {
@@ -646,7 +634,9 @@ fn takeNode<K: Equal, V, C: Allocator>(
                 let (value, left) = takeNode(ctx, child, below(shifted), key);
                 match (left) {
                     .None => (value, compact(bitmap & ~bit, removeAt(ctx, rest, idx))),
-                    .Some(c) => (value, compact(bitmap, replaceAt(ctx, rest, idx, c))),
+                    .Some(c) => {
+                        (value, .Some(.Branch(bitmap, replaceAt(ctx, rest, idx, c))))
+                    },
                 }
             } else {
                 (.None, .Some(.Branch(bitmap, children)))
