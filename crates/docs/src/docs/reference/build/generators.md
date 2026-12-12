@@ -29,6 +29,10 @@ flagged only if a generator in the package reads their extension: once an entry
 names a `.units`, a second `.units` nothing names is
 [`unused-source`](../errors/unused-source.md). A stray `README.md` isn't.
 
+An input is read as text, even a `.buri`. Two entries can name the same file,
+and so can an entry and `sources`, without a
+[`duplicate-source`](../errors/duplicate-source.md).
+
 ## Writing one
 
 ```textproto schema=build

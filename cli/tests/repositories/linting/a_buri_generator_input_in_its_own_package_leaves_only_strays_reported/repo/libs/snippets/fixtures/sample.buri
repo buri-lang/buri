@@ -1,0 +1,1 @@
+export let SAMPLE: Int = 1;

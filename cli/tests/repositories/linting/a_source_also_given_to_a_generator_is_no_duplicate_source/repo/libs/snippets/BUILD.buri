@@ -1,0 +1,4 @@
+library {
+    sources: ["count.buri"]
+    generators: [{ tool: "//tools/embed", inputs: ["count.buri"] }]
+}

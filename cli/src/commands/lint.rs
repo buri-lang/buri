@@ -894,8 +894,8 @@ pub fn graph_errors(
         && !ws.targets().into_iter().any(|t| ws.generated.failed(t));
     let packages: BTreeSet<PackageId> = targets.iter().map(|t| t.package).collect();
     for package in packages {
-        let declared = declared_sources(session, package);
-        check_duplicate_sources(&declared, &mut diagnostics);
+        let (sources, declared) = declared_sources(session, package);
+        check_duplicate_sources(&sources, &mut diagnostics);
         report_unlisted(
             session,
             package,
@@ -1276,19 +1276,16 @@ fn check_sources_declared(
     listing: Option<&crate::build::sources::Listing>,
     diagnostics: &mut Diagnostics,
 ) {
-    let declared = declared_sources(session, package);
-    check_duplicate_sources(&declared, diagnostics);
+    let (sources, declared) = declared_sources(session, package);
+    check_duplicate_sources(&sources, diagnostics);
     report_unlisted(session, package, &declared, true, listing, diagnostics);
 }
 
-/// `duplicate-source`: a file listed more than once, at each extra listing,
-/// pointing back at the first. Only a `.buri` is a source: two generators may
-/// read one input.
-fn check_duplicate_sources(declared: &[(String, Span)], diagnostics: &mut Diagnostics) {
-    let sources: Vec<_> = declared
-        .iter()
-        .filter(|(name, _)| name.ends_with(".buri"))
-        .collect();
+/// `duplicate-source`: a file listed more than once in a `sources`, at each
+/// extra listing, pointing back at the first. A generator's input is read as
+/// text rather than built, whatever it wears: two generators may read one
+/// file, and a module may be handed to one as well.
+fn check_duplicate_sources(sources: &[(String, Span)], diagnostics: &mut Diagnostics) {
     for (i, (name, span)) in sources.iter().enumerate() {
         if let Some((_, first_span)) = sources.iter().take(i).find(|(first, _)| first == name) {
             diagnostics.push(
@@ -1300,46 +1297,45 @@ fn check_duplicate_sources(declared: &[(String, Span)], diagnostics: &mut Diagno
     }
 }
 
-/// Every file a rule of the package lists, with where it is listed.
-fn declared_sources(session: &Session, package: PackageId) -> Vec<(String, Span)> {
+/// Every file a rule of the package lists, with where it is listed: the
+/// files its `sources` lists name, and then those together with its
+/// generators' inputs.
+fn declared_sources(
+    session: &Session,
+    package: PackageId,
+) -> (Vec<(String, Span)>, Vec<(String, Span)>) {
     let p = session.workspace.package(package);
-    let mut declared: Vec<(String, Span)> = Vec::new();
-    let push = |list: &[crate::build::buildfile::Spanned<String>],
-                out: &mut Vec<(String, Span)>| {
-        for x in list {
-            out.push((x.value.clone(), x.span));
-        }
+    let listed = |list: &[crate::build::buildfile::Spanned<String>]| {
+        list.iter()
+            .map(|x| (x.value.clone(), x.span))
+            .collect::<Vec<_>>()
     };
-    if let Some(lib) = p.build.library() {
-        push(&lib.sources, &mut declared);
-        // A generator's input is declared by the entry that hands it over.
-        // Without this every one of them is a file no rule lists.
-        for g in &lib.generators {
-            push(&g.inputs, &mut declared);
-        }
-        if let Some(t) = &lib.test {
-            push(&t.sources, &mut declared);
-        }
-        if let Some(t) = &lib.testing {
-            push(&t.sources, &mut declared);
-        }
+    let lib = p.build.library();
+    let bin = p.build.binary();
+    let tool = p.build.tool();
+    let sources: Vec<(String, Span)> = [
+        lib.map(|l| &l.sources[..]),
+        lib.and_then(|l| l.test.as_ref()).map(|t| &t.sources[..]),
+        lib.and_then(|l| l.testing.as_ref()).map(|t| &t.sources[..]),
+        bin.map(|b| &b.sources[..]),
+        bin.and_then(|b| b.test.as_ref()).map(|t| &t.sources[..]),
+        tool.map(|t| &t.sources[..]),
+        tool.and_then(|t| t.test.as_ref()).map(|t| &t.sources[..]),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(listed)
+    .collect();
+    // A generator's input is declared by the entry that hands it over.
+    // Without this every one of them is a file no rule lists.
+    let mut declared = sources.clone();
+    for g in lib.into_iter().flat_map(|l| &l.generators) {
+        declared.extend(listed(&g.inputs));
     }
-    if let Some(bin) = p.build.binary() {
-        push(&bin.sources, &mut declared);
-        for g in &bin.generators {
-            push(&g.inputs, &mut declared);
-        }
-        if let Some(t) = &bin.test {
-            push(&t.sources, &mut declared);
-        }
+    for g in bin.into_iter().flat_map(|b| &b.generators) {
+        declared.extend(listed(&g.inputs));
     }
-    if let Some(tool) = p.build.tool() {
-        push(&tool.sources, &mut declared);
-        if let Some(t) = &tool.test {
-            push(&t.sources, &mut declared);
-        }
-    }
-    declared
+    (sources, declared)
 }
 
 /// The files of a package no rule lists, which `unused-source` reports: a
@@ -1508,7 +1504,7 @@ pub fn package_reads(session: &Session, package: PackageId) -> (u64, Vec<PathBuf
     let mut files = Vec::new();
     if unclaimed(
         session.workspace.package(package),
-        &declared_sources(session, package),
+        &declared_sources(session, package).1,
         on_disk,
     )
     .iter()
@@ -1543,7 +1539,7 @@ pub fn needs_every_generator(
         unlisted_files(
             session,
             t.package,
-            &declared_sources(session, t.package),
+            &declared_sources(session, t.package).1,
             Some(listing),
         )
         .iter()
@@ -1630,11 +1626,10 @@ fn collect_package_sources(
                 continue;
             }
             collect_package_sources(&p, &format!("{prefix}{name}/"), extensions, out);
-        } else if (p.extension().is_some_and(|x| x == "buri")
-            && !crate::build::regenerate::is_configuration(&name))
-            || p.extension().is_some_and(|x| x == "proto")
-            || p.extension()
-                .is_some_and(|x| extensions.contains(&x.to_string_lossy().to_string()))
+        } else if !crate::build::regenerate::is_configuration(&name)
+            && p.extension().is_some_and(|x| {
+                x == "buri" || x == "proto" || extensions.contains(&x.to_string_lossy().to_string())
+            })
         {
             out.push(format!("{prefix}{name}"));
         }

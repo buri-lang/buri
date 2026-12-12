@@ -1,0 +1,18 @@
+doc: "a .buri file in the package given to a generator is data: the package lints clean, and a stray .buri beside it is the one file reported (buri-lang/buri#386)"
+
+run {
+  args: ["lint", "//libs/snippets"]
+  exit: 0
+  golden: "clean.txt"
+}
+
+move {
+  from: "staging/stray.buri"
+  to: "libs/snippets/stray.buri"
+}
+
+run {
+  args: ["lint", "//libs/snippets"]
+  exit: 1
+  golden: "stray.txt"
+}

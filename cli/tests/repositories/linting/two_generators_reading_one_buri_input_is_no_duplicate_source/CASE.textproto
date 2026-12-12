@@ -1,0 +1,7 @@
+doc: "two generators may read one .buri input, as they may any other file: it is not a duplicate-source (buri-lang/buri#386)"
+
+run {
+  args: ["lint", "//libs/snippets"]
+  exit: 0
+  golden: "lint.txt"
+}

@@ -1,0 +1,13 @@
+doc: "a .buri file from another package given to a generator is data: neither lint nor build reports the package's BUILD.buri as an unused source (buri-lang/buri#386)"
+
+run {
+  args: ["lint", "//libs/snippets"]
+  exit: 0
+  golden: "lint.txt"
+}
+
+run {
+  args: ["build", "//libs/snippets"]
+  exit: 0
+  golden: "build.txt"
+}

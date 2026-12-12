@@ -1,0 +1,7 @@
+doc: "a package at the repository root with a .buri generator input reports neither its BUILD.buri nor REPO.buri as an unused source (buri-lang/buri#386)"
+
+run {
+  args: ["lint", "//"]
+  exit: 0
+  golden: "lint.txt"
+}
