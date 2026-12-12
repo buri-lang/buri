@@ -261,6 +261,25 @@ test "a type that recurses through an Option of a list encodes to the bottom" {
     );
 }
 
+/// Two fields of one type beside the field it recurses through.
+struct Nested {
+    ends: (Int, Int),
+    inner: Option<Nested>,
+}
+
+derive ToJson for Nested;
+
+test "a type that recurses writes the fields beside its recursion" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let inner = Nested { ends: (1, 2), inner: .None };
+    assert.equal(
+        text(ctx, Nested { ends: (0, 3), inner: .Some(inner) }),
+        "{\"ends\":[0,3],\"inner\":{\"ends\":[1,2],\"inner\":null}}",
+    );
+}
+
 test "recursion is not a fixed depth" {
     let ctx = context {
         Allocator: alloc(),
