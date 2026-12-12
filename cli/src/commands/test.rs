@@ -5148,14 +5148,11 @@ fn several<'a>(mut labels: impl Iterator<Item = &'a str>) -> String {
 
 /// Consecutive runs of block indices, as `(from, to)` with `to` exclusive.
 fn ranges_of(blocks: &[usize]) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    for &b in blocks {
-        match out.last_mut() {
-            Some((_, to)) if *to == b => *to = b + 1,
-            _ => out.push((b, b + 1)),
-        }
-    }
-    out
+    blocks
+        .chunk_by(|a, b| a + 1 == *b)
+        .filter_map(|run| run.first().zip(run.last()))
+        .map(|(&from, &last)| (from, last + 1))
+        .collect()
 }
 
 /// One binary for some of a batch's members.
