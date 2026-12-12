@@ -58,7 +58,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
     const styles_10=$fromShared(config_8,config_8[2]);
     let $t5;
     if(styles_10!==void 0){
-      $t5=$share(styles_10);
+      $t5=styles_10;
     }else if(styles_10===void 0){
       $t5=[];
     }else{

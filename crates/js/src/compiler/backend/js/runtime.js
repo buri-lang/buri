@@ -1085,6 +1085,11 @@ function $share(v) {
 // one in place (`$list_push`, `$list_concat`, `$list_insertAt` and
 // `$list_replaceAt`) clear it. Taking elements away or reordering them leaves
 // every element still marked.
+//
+// A copy marks too. It leaves each element in two lists, as a native copy
+// retains each one, and a `match` takes a piece out of an unmarked list
+// unmarked. So `take`, `concat` and the rest mark what they copy, and
+// `concat` marks what it appends, which its second list still holds.
 const $each = Symbol("each");
 
 function $shareEach(xs) {
@@ -1373,9 +1378,12 @@ function $list_concat(xs, c, ys) {
     // `ys` may be `xs`, so the length is read once before anything is added.
     const n = ys.length;
     if (n > 0 && xs[$each] === true) xs[$each] = false;
+    $shareEach(ys);
     for (let i = 0; i < n; i++) xs.push(ys[i]);
     return xs;
   }
+  $shareEach(xs);
+  $shareEach(ys);
   return $own(xs.concat(ys));
 }
 
@@ -1385,14 +1393,14 @@ function $list_push(xs, c, x) {
     xs.push(x);
     return xs;
   }
-  const out = xs.slice();
+  const out = $shareEach(xs).slice();
   out.push(x);
   return $own(out);
 }
 
 function $list_reverse(xs, c) {
   if (xs.$u === true) return xs.reverse();
-  return $own(xs.slice().reverse());
+  return $own($shareEach(xs).slice().reverse());
 }
 
 // Stable, so a tie-break the comparator does not decide keeps source order.
@@ -1413,32 +1421,40 @@ function $list_sortBy(xs, c, order) {
   );
 }
 
-// `core/map`'s splices of a node's children. Natively they write into a list
-// nothing else holds; here they copy, because no plan says the receiver is
-// given up.
+// `core/map`'s splices of a node's children. Like `push`, they write into a
+// list nothing else holds and copy any other.
+function $spliced(xs) {
+  if (xs.$u === true) {
+    if (xs[$each] === true) xs[$each] = false;
+    return xs;
+  }
+  return $own($shareEach(xs).slice());
+}
+
 function $map_insertAt(c, xs, at, x) {
-  const k = Math.min(Math.max(0, Number(at)), xs.length);
-  const out = xs.slice();
-  out.splice(k, 0, x);
-  return $own(out);
+  const out = $spliced(xs);
+  out.splice(Math.min(Math.max(0, Number(at)), out.length), 0, x);
+  return out;
 }
 
 function $map_replaceAt(c, xs, at, x) {
   const k = Number(at);
-  const out = xs.slice();
+  const out = $spliced(xs);
   if (k >= 0 && k < out.length) out[k] = x;
-  return $own(out);
+  return out;
 }
 
 // The list with `x` at `at`, and what was there: `x` itself outside the list.
 // What was there is a second reference unless `xs` was the only one, because
-// `xs` is copied rather than changed and still holds it.
+// a copy leaves it in `xs` too.
 function $map_exchangeAt(c, xs, at, x) {
   const k = Number(at);
-  const out = xs.slice();
-  if (!(k >= 0 && k < out.length)) return [$own(out), x];
+  const unique = xs.$u === true;
+  const out = $spliced(xs);
+  if (!(k >= 0 && k < out.length)) return [out, x];
+  const old = out[k];
   out[k] = x;
-  return [$own(out), xs.$u === true ? xs[k] : $share(xs[k])];
+  return [out, unique ? old : $share(old)];
 }
 
 function $orderedmap_exchangeAt(c, xs, at, x) {
@@ -1447,35 +1463,22 @@ function $orderedmap_exchangeAt(c, xs, at, x) {
 
 function $map_removeAt(c, xs, at) {
   const k = Number(at);
-  const out = xs.slice();
+  const out = $spliced(xs);
   if (k >= 0 && k < out.length) out.splice(k, 1);
-  return $own(out);
+  return out;
 }
 
-// `core/list`'s, which run `core/map`'s bodies natively. Like `push`, they
-// write into a list nothing else holds and copy any other.
+// `core/list`'s, which run `core/map`'s bodies natively.
 function $list_insertAt(xs, c, at, x) {
-  if (xs.$u !== true) return $map_insertAt(c, xs, at, x);
-  if (xs[$each] === true) xs[$each] = false;
-  xs.splice(Math.min(Math.max(0, Number(at)), xs.length), 0, x);
-  return xs;
+  return $map_insertAt(c, xs, at, x);
 }
 
 function $list_replaceAt(xs, c, at, x) {
-  if (xs.$u !== true) return $map_replaceAt(c, xs, at, x);
-  const k = Number(at);
-  if (k >= 0 && k < xs.length) {
-    if (xs[$each] === true) xs[$each] = false;
-    xs[k] = x;
-  }
-  return xs;
+  return $map_replaceAt(c, xs, at, x);
 }
 
 function $list_removeAt(xs, c, at) {
-  if (xs.$u !== true) return $map_removeAt(c, xs, at);
-  const k = Number(at);
-  if (k >= 0 && k < xs.length) xs.splice(k, 1);
-  return xs;
+  return $map_removeAt(c, xs, at);
 }
 
 function $list_take(xs, c, n) {
@@ -1484,7 +1487,7 @@ function $list_take(xs, c, n) {
     xs.length = k;
     return xs;
   }
-  return $own(xs.slice(0, k));
+  return $own($shareEach(xs).slice(0, k));
 }
 
 function $list_drop(xs, c, n) {
@@ -1494,7 +1497,7 @@ function $list_drop(xs, c, n) {
     xs.length = xs.length - k;
     return xs;
   }
-  return $own(xs.slice(k));
+  return $own($shareEach(xs).slice(k));
 }
 
 function $list_slice(xs, c, a, b) {
@@ -1509,19 +1512,21 @@ function $list_slice(xs, c, a, b) {
     }
     return xs;
   }
-  return $own(xs.slice(lo, hi));
+  return $own($shareEach(xs).slice(lo, hi));
 }
 
 function $list_zip(xs, c, ys) {
   const n = Math.min(xs.length, ys.length);
   const out = new Array(n);
+  $shareEach(xs);
+  $shareEach(ys);
   for (let i = 0; i < n; i++) out[i] = [xs[i], ys[i]];
   return $own(out);
 }
 
 function $list_flatten(xs, c) {
   const out = [];
-  for (const x of xs) for (const y of x) out.push(y);
+  for (const x of xs) for (const y of $shareEach(x)) out.push(y);
   return $own(out);
 }
 
@@ -1545,6 +1550,7 @@ function $list_range(c, a, b) {
 function $list_repeat(c, x, n) {
   const out = [];
   const k = Number(n);
+  if (k > 1) $share(x);
   for (let i = 0; i < k; i++) out.push(x);
   return $own(out);
 }

@@ -39,7 +39,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
   const children_9=$fromShared($k14,void 0);
   let $t3;
   if(children_9!==void 0){
-    $t3=$share(children_9);
+    $t3=children_9;
   }else if(children_9===void 0){
     $t3=[];
   }else{

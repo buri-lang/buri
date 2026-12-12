@@ -713,9 +713,10 @@ impl<K: Hash + Equal, V> Map<K, V> {
 
     /// Stores `value` under `key`, replacing whatever was there.
     export fn insert<C: Allocator>(self, ctx: C, key: K, value: V): Map<K, V> {
+        let Map { root, size } = self;
         let hash = key.hash();
-        let (root, added) = insertNode(ctx, self.root, hash, hash, key, value, 0);
-        Map { root: root, size: if (added) { self.size + 1 } else { self.size } }
+        let (grown, added) = insertNode(ctx, root, hash, hash, key, value, 0);
+        Map { root: grown, size: if (added) { size + 1 } else { size } }
     }
 
     /// Removes `key`, if it is there. Removing what is absent is not an error.

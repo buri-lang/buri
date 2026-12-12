@@ -1024,3 +1024,120 @@ fn a_field_read_out_of_a_functional_update_is_the_new_one() {
     out.ok();
     assert_eq!(out.stdout, "new old 2 3\n", "{}", out.stderr);
 }
+
+/// A heap drained by matching its pop's tuple directly, and a queue emptied
+/// the same way: `match (h.pop(ctx)) { (.Some(x), rest) => … }`.
+const MATCHED_POPS: &str = r#"
+from "platform/effect" import { Allocator, Stdout };
+from "node" import { NodeHost };
+from "core/heap" import * as heap;
+from "core/heap" import { Heap };
+from "core/io" import * as io;
+from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+
+fn filled<C: Allocator>(ctx: C, h: Heap<Int>, i: Int): Heap<Int> {
+  if (i == 4000) { h } else { filled(ctx, h.push(ctx, i * 7919 % 4001), i + 1) }
+}
+
+fn drained<C: Allocator>(ctx: C, h: Heap<Int>, last: Int, sorted: Bool): Bool {
+  match (h.pop(ctx)) {
+    (.None, _) => sorted,
+    (.Some(x), rest) => drained(ctx, rest, x, sorted && x >= last),
+  }
+}
+
+fn queued<C: Allocator>(ctx: C, q: Queue<Int>, i: Int): Queue<Int> {
+  if (i == 4000) { q } else { queued(ctx, q.push(ctx, i), i + 1) }
+}
+
+fn emptied<C: Allocator>(ctx: C, q: Queue<Int>, acc: Int): Int {
+  match (q.pop(ctx)) {
+    (.Some(x), rest) => emptied(ctx, rest, acc + x),
+    (.None, _) => acc,
+  }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let sorted = drained(ctx, filled(ctx, heap.empty<Int>(), 0), -1, true);
+  let total = emptied(ctx, queued(ctx, queue.empty<Int>(), 0), 0);
+  let _ = io.println(ctx, "${sorted} ${total}").ignore();
+  .Ok(())
+}
+"#;
+
+/// Four thousand pops off a heap and a queue, each matched as a tuple, copy a
+/// handful of elements, as binding the tuple with `let` does. A copy per pop
+/// is several million.
+#[test]
+fn a_pop_matched_as_a_tuple_copies_nothing() {
+    let scratch = Scratch::repo("js-sharing-matched-pops");
+    scratch.write("cmd/pops/BUILD.buri", JS_BINARY);
+    scratch.write("cmd/pops/main.buri", MATCHED_POPS);
+    scratch.run(&["build", "//cmd/pops", "--force"]).ok();
+
+    let (copied, stdout) = copied_by_slice(&scratch, "cmd/pops");
+    assert_eq!(stdout, "true 7998000\n");
+    assert!(
+        copied < 40_000,
+        "eight thousand pops matched as tuples copied {copied} elements"
+    );
+}
+
+/// A map grouped into, updated and popped then put back, each value a list
+/// that grows a step at a time.
+const MAP_VALUES: &str = r#"
+from "platform/effect" import { Allocator, Stdout };
+from "node" import { NodeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+
+fn updated<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+  if (i == 4000) {
+    m
+  } else {
+    updated(ctx, m.updateCtx(ctx, i % 4, fn(c, v) => v.push(c, i)), i + 1)
+  }
+}
+
+fn moved<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+  if (i == 4000) {
+    m
+  } else {
+    let (found, rest) = m.pop(ctx, i % 4);
+    moved(ctx, rest.insert(ctx, i % 4, found.withDefault([]).push(ctx, i)), i + 1)
+  }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let groups = map.groupBy(ctx, list.range(ctx, 0, 4000), fn(i) => i % 4);
+  let start = map.of(ctx, [(0, [0]), (1, [0]), (2, [0]), (3, [0])]);
+  let a = updated(ctx, start, 0).get(3).withDefault([]).length();
+  let b = moved(ctx, map.empty(), 0).get(3).withDefault([]).length();
+  let g = groups.get(3).withDefault([]).length();
+  let _ = io.println(ctx, "${g} ${a} ${b}").ignore();
+  .Ok(())
+}
+"#;
+
+/// Four thousand items grouped into four keys, and as many pushes onto values
+/// updated in a map or popped out of one and put back, copy a handful of elements.
+/// Copying each value taken out of a map is about two million a run.
+#[test]
+fn a_value_taken_out_of_a_map_copies_nothing() {
+    let scratch = Scratch::repo("js-sharing-map-values");
+    scratch.write("cmd/groups/BUILD.buri", JS_BINARY);
+    scratch.write("cmd/groups/main.buri", MAP_VALUES);
+    scratch.run(&["build", "//cmd/groups", "--force"]).ok();
+
+    let (copied, stdout) = copied_by_slice(&scratch, "cmd/groups");
+    assert_eq!(stdout, "1000 1001 1000\n");
+    assert!(
+        copied < 40_000,
+        "twelve thousand pushes onto map values copied {copied} elements"
+    );
+}

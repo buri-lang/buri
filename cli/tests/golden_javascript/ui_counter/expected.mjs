@@ -46,7 +46,7 @@ function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
     const children_14=$fromShared(config_11,config_11[2]);
     let $t3;
     if(children_14!==void 0){
-      $t3=$share(children_14);
+      $t3=children_14;
     }else if(children_14===void 0){
       $t3=[];
     }else{
@@ -140,7 +140,7 @@ function ui_node$text$npfqdy(config_0){
     const styles_2=$share(config_0[2]);
     let $t2;
     if(styles_2!==void 0){
-      $t2=$share(styles_2);
+      $t2=styles_2;
     }else if(styles_2===void 0){
       $t2=[];
     }else{

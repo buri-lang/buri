@@ -24,6 +24,7 @@ function __cmd_x_main_buri$main(){
   let $t1;
   if(parsed_3[0]===0){
     const pair_4=parsed_3[1];
+    $fromShared(parsed_3,pair_4);
     const $t4=__cmd_x_main_buri$eval(pair_4[0]);
     if($t4[0]===0){
       $t1='value '+String($t4[1])+' depth '+String(__cmd_x_main_buri$depth(pair_4[0]));

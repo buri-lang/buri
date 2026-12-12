@@ -416,6 +416,10 @@ pub struct FuncPlan {
     /// released by nobody. Nothing is placed for it, so this is what tells a
     /// reader of the plan where those counts went. Sorted. See [`Scan::arm`].
     pub taken_apart: Vec<NodeId>,
+    /// Under [`Options::sharing`], the names those arms bind that can reach a
+    /// list. Each takes the scrutinee's mark rather than one of its own, as a
+    /// `let`'s names do. Sorted.
+    pub inherited: Vec<LocalId>,
 }
 
 impl Default for FuncPlan {
@@ -432,6 +436,7 @@ impl Default for FuncPlan {
             inherits: Vec::new(),
             moved: Vec::new(),
             taken_apart: Vec::new(),
+            inherited: Vec::new(),
         }
     }
 }
@@ -1055,12 +1060,18 @@ impl Answers {
         // returns the plans in index order, so the vector is the same as the
         // serial one.
         let entries: Vec<(FuncIdx, &Func)> = program.funcs.entries().collect();
+        let lent: Dense<FuncIdx, bool> = entries
+            .iter()
+            .map(|(_, f)| {
+                opts.sharing && matches!(&f.kind, FuncKind::Intrinsic(k) if k == "list.get")
+            })
+            .collect();
         let funcs: Dense<FuncIdx, FuncPlan> = crate::parallel::map_items_with(
             &entries,
             || counted.clone(),
             |worker, _, &(i, f)| {
                 let body = f.body().filter(|_| scan(i));
-                scan_func(worker, self, opts, i, f, body)
+                scan_func(worker, self, opts, &lent, i, f, body)
             },
         )
         .into_iter()
@@ -1081,6 +1092,7 @@ fn scan_func(
     counted: &mut dyn Counted,
     answers: &Answers,
     opts: &Options,
+    lent: &Dense<FuncIdx, bool>,
     i: FuncIdx,
     f: &Func,
     body: Option<&Expr>,
@@ -1097,6 +1109,7 @@ fn scan_func(
             inherits: Vec::new(),
             moved: Vec::new(),
             taken_apart: Vec::new(),
+            inherited: Vec::new(),
         };
         if let Some(body) = body {
             let BodyIndex {
@@ -1140,11 +1153,13 @@ fn scan_func(
                 escape_except: Vec::new(),
                 moved: Vec::new(),
                 taken_apart: Vec::new(),
+                inherited: Vec::new(),
                 plain: f.params.iter().copied().collect(),
                 tries: Vec::new(),
                 escaped: HashSet::default(),
                 held: Vec::new(),
                 opts,
+                lent,
             };
             for (k, p) in f.params.iter().enumerate() {
                 if plan.params.get(k).copied() == Some(ir::Ownership::Own) && scan.is_counted(*p) {
@@ -1218,6 +1233,8 @@ fn scan_func(
             plan.moved.dedup();
             plan.taken_apart = scan.taken_apart;
             plan.taken_apart.sort_unstable();
+            plan.inherited = scan.inherited;
+            plan.inherited.sort_unstable();
             // By node, so `lower` can find one `?`'s list by a binary search
             // and so a plan reads the same way twice. `Scan` keeps the list
             // distinct as it fills it, which is what stops one block being
@@ -1310,9 +1327,11 @@ pub fn release_then_retain<V: Copy + PartialEq>(ops: &[(RcOp, V)]) -> Option<V> 
 ///
 /// Three families:
 ///
-///  * **The nine that write into their receiver**, `core/list`'s three
-///    splices among them. What they answer is that list, changed, and the
-///    caller has no use for the one it passed.
+///  * **The fourteen that write into their receiver**, `core/list`'s three
+///    splices and `core/map`'s five among them. What they answer is that
+///    list, changed, and the caller has no use for the one it passed. A
+///    value `core/map` takes out of a node it was handed is then unshared,
+///    so a group a `groupBy` grows is pushed onto in place.
 ///  * **The four folds, and their seed.** A fold answers what its last step
 ///    returned, and the first step is handed the seed. Borrowed, the runtime
 ///    had to mark the seed on the way in — `$list_foldCtx`'s
@@ -1336,6 +1355,11 @@ const TAKEN_BY: &[(&str, usize)] = &[
     ("list.insertAt", 0),
     ("list.replaceAt", 0),
     ("list.removeAt", 0),
+    ("map.insertAt", 1),
+    ("map.replaceAt", 1),
+    ("map.removeAt", 1),
+    ("map.exchangeAt", 1),
+    ("orderedmap.exchangeAt", 1),
     ("list.fold", 2),
     ("list.foldCtx", 3),
     ("list.foldResult", 2),
@@ -2628,6 +2652,8 @@ struct Scan<'a> {
     moved: Vec<(NodeId, FieldId)>,
     /// [`FuncPlan::taken_apart`], as it fills.
     taken_apart: Vec<NodeId>,
+    /// [`FuncPlan::inherited`], as it fills.
+    inherited: Vec<LocalId>,
     /// The function's parameters and every local a `let` binds: the locals
     /// [`Scan::inline_read`] may read without using.
     plain: HashSet<LocalId>,
@@ -2647,6 +2673,9 @@ struct Scan<'a> {
     /// innermost last: [`Scan::drop_on_entry`] says why.
     held: Vec<LocalId>,
     opts: &'a Options,
+    /// The functions whose answer is a piece of an argument, unmarked: under
+    /// `sharing`, each instance of `list.get`. Empty natively.
+    lent: &'a Dense<FuncIdx, bool>,
 }
 
 impl Scan<'_> {
@@ -3978,8 +4007,27 @@ impl Scan<'_> {
                     None => self.children(e, id, live),
                 }
             }
+            // `list.get` on JavaScript hands back the element itself, unmarked,
+            // where the native one retains it. So a caller that keeps what it
+            // got marks it, as it would a field it read.
+            ExprKind::CallFunc { func, .. } if *self.lent.get(*func) => {
+                self.children(e, id, live);
+                if mode == Mode::Own && self.counted_ty(&e.ty.clone()) {
+                    self.push(id, Position::After, RcOp::IncRef, Target::Node(id));
+                }
+            }
             _ => self.children(e, id, live),
         }
+    }
+
+    /// Whether every value `e` can answer is `list.get`'s under `sharing`
+    /// ([`Scan::lent`]), which a `match` reads like a field rather than taking
+    /// it apart.
+    fn lent_value(&self, e: &Expr) -> bool {
+        all_tails(
+            e,
+            &mut |t| matches!(&t.kind, ExprKind::CallFunc { func, .. } if *self.lent.get(*func)),
+        )
     }
 
     /// A `match`, which is where ownership of a *payload* is decided.
@@ -4006,9 +4054,11 @@ impl Scan<'_> {
         let owns = token.is_some();
         // A scrutinee the match built dies with it, so its arms take it apart
         // too ([`Scan::arm`]). Only where no arm needs the whole value kept.
+        // Under `sharing` the names then own what they bind, as a `let`'s
+        // do, so `(.Some(x), rest) => drain(rest)` hands `rest` on unmarked.
         let built = (!owns
-            && !self.opts.sharing
             && (fresh(scrutinee) || compound(scrutinee))
+            && !self.lent_value(scrutinee)
             && self.counted_ty(&scrutinee.ty.clone())
             && arms.iter().all(|a| {
                 a.guard.is_none() && (!binds_something(&a.pattern) || self.apart(&a.pattern))
@@ -4364,12 +4414,20 @@ impl Scan<'_> {
         // A scrutinee the arm is done with is taken apart: each name keeps the
         // count the scrutinee held for it, and an unread name is released here.
         // Never under a guard, which holds the token and rules out `built`.
+        // Under `sharing` each name owns its piece rather than being marked,
+        // and JavaScript passes it the scrutinee's own mark instead.
         let moves = (token.is_some_and(|t| !live.contains(&t)) || built.is_some())
-            && !self.opts.sharing
             && binds_something(&a.pattern)
             && self.apart(&a.pattern);
         if moves {
             self.taken_apart.push(bid);
+            if self.opts.sharing {
+                for b in &bound {
+                    if self.is_counted(*b) {
+                        self.inherited.push(*b);
+                    }
+                }
+            }
             for b in &bound {
                 if !live.contains(b) && self.is_counted(*b) {
                     self.push(bid, Position::Before, RcOp::DecRef, Target::Local(*b));

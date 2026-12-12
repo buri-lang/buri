@@ -90,6 +90,9 @@ struct Marks {
     /// Nodes whose `locals` have already been emitted, so that a node reached
     /// through `tail` and then again through `expr` marks once.
     done: HashSet<usize>,
+    /// The names arms bind that take the scrutinee's mark
+    /// ([`rc::FuncPlan::inherited`]).
+    inherited: HashSet<LocalId>,
 }
 
 /// A node's address, which is what [`Marks`] is keyed by.
@@ -328,7 +331,10 @@ impl<'a> Gen<'a> {
     /// rule to keep in step, and the direction it could get wrong is an
     /// aliased list nobody copied.
     fn marks_for(&self, f: &monomorphize::Func, plan: &rc::FuncPlan) -> Marks {
-        let mut marks = Marks::default();
+        let mut marks = Marks {
+            inherited: plan.inherited.iter().copied().collect(),
+            ..Marks::default()
+        };
         let Some(body) = f.body() else { return marks };
         let mut increments: HashMap<rc::NodeId, Vec<&rc::Site>> = HashMap::default();
         for site in plan.sites.iter().filter(|s| s.op == rc::RcOp::IncRef) {
@@ -1809,19 +1815,7 @@ impl<'a> Gen<'a> {
                     };
                     self.bind(pattern, &v, out);
                     if apart {
-                        let mut pieces = Vec::new();
-                        Self::typed_binds(pattern, &mut pieces);
-                        for (l, ty) in pieces {
-                            // A number or a string holds nothing a push writes.
-                            if self.tables.as_prim(&ty).is_some() {
-                                continue;
-                            }
-                            let name = self.local_name_of(&l);
-                            out.push(Stmt::Expr(Expr::call(
-                                Expr::ident("$fromShared"),
-                                vec![v.clone(), Expr::ident(name)],
-                            )));
-                        }
+                        self.inherit_marks(pattern, &v, out);
                     }
                 }
             }
@@ -1830,6 +1824,59 @@ impl<'a> Gen<'a> {
                 if !v.is_pure_literal() {
                     out.push(Stmt::Expr(v));
                 }
+            }
+        }
+    }
+
+    /// Each name `pattern` binds out of `subject` marked if `subject` is
+    /// (`$fromShared`): a piece of a shared value is shared. A number or a
+    /// string holds nothing a push writes, so it is left alone.
+    fn inherit_marks(&mut self, pattern: &typed::Pattern, subject: &Expr, out: &mut Vec<Stmt>) {
+        let mut pieces = Vec::new();
+        Self::typed_binds(pattern, &mut pieces);
+        for (l, ty) in pieces {
+            if self.tables.as_prim(&ty).is_none() {
+                self.inherit_mark(l, subject, out);
+            }
+        }
+    }
+
+    fn inherit_mark(&mut self, l: LocalId, subject: &Expr, out: &mut Vec<Stmt>) {
+        let name = self.local_name_of(&l);
+        out.push(Stmt::Expr(Expr::call(
+            Expr::ident("$fromShared"),
+            vec![subject.clone(), Expr::ident(name)],
+        )));
+    }
+
+    /// The marks an arm's names take where the arm owns what it binds, as a
+    /// `let`'s do: [`rc::FuncPlan::inherited`]'s names, out of a scrutinee
+    /// the function is done with. A name the arm lends is marked where it is
+    /// kept instead.
+    ///
+    /// `.Some(x)` over an `Option` that is its own payload binds the subject
+    /// itself, as a bare name does, and the subject has its mark already.
+    fn arm_marks(&mut self, arm: &typed::Arm, subject: &Expr, out: &mut Vec<Stmt>) {
+        if self.func.marks.inherited.is_empty() {
+            return;
+        }
+        let mut pattern = &arm.pattern;
+        if let PatKind::Variant { fields, .. } = &pattern.kind {
+            if let [only] = fields.as_slice() {
+                if self.option_nesting(&pattern.ty) == Some(false) {
+                    pattern = &only.pattern;
+                }
+            }
+        }
+        let itself = match &pattern.kind {
+            PatKind::Bind { local, .. } => Some(*local),
+            _ => None,
+        };
+        let mut pieces = Vec::new();
+        Self::typed_binds(pattern, &mut pieces);
+        for (l, _) in pieces {
+            if Some(l) != itself && self.func.marks.inherited.contains(&l) {
+                self.inherit_mark(l, subject, out);
             }
         }
     }
@@ -1853,7 +1900,8 @@ impl<'a> Gen<'a> {
         )
     }
 
-    /// Every name an irrefutable pattern binds, with its type.
+    /// Every name a pattern binds outside an array or `or` pattern, with its
+    /// type.
     fn typed_binds(p: &typed::Pattern, out: &mut Vec<(LocalId, Ty)>) {
         match &p.kind {
             PatKind::Bind { local, sub } => {
@@ -1863,7 +1911,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Tuple(ps) => ps.iter().for_each(|k| Self::typed_binds(k, out)),
-            PatKind::Struct { fields, .. } => fields
+            PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => fields
                 .iter()
                 .for_each(|k| Self::typed_binds(&k.pattern, out)),
             _ => {}
@@ -1931,6 +1979,7 @@ impl<'a> Gen<'a> {
             self.hoist_or_declarations(&arm.pattern, &mut body);
             let mut inner: Vec<Stmt> = Vec::new();
             self.bind(&arm.pattern, &subject, &mut inner);
+            self.arm_marks(arm, &subject, &mut inner);
             let mut taken: Vec<Stmt> = Vec::new();
             self.arm_body(arm, &mut taken, target);
             if target.is_some() {
@@ -2001,6 +2050,7 @@ impl<'a> Gen<'a> {
         self.hoist_or_declarations(&arm.pattern, out);
         let mut body = Vec::new();
         self.bind(&arm.pattern, subject, &mut body);
+        self.arm_marks(arm, subject, &mut body);
         self.arm_body(arm, &mut body, target);
 
         // The last arm of an exhaustive match is the one that runs when no

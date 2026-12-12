@@ -124,7 +124,7 @@ function core_json$compact$htol58(ctx_0,out_1,todo_2,order_3){
         case 4:
           {
             const items_6=v_4[1];
-            $share(items_6);
+            $fromShared(v_4,items_6);
             const then_7=core_json$elements(items_6,$list_length(items_6),[1,$k5,rest_5]);
             out_1=$str_concat(out_1,ctx_0,'[');
             todo_2=then_7;
@@ -133,7 +133,7 @@ function core_json$compact$htol58(ctx_0,out_1,todo_2,order_3){
         case 5:
           {
             const entries_8=v_4[1];
-            $share(entries_8);
+            $fromShared(v_4,entries_8);
             const members_9=order_3(ctx_0,entries_8);
             const then_10=core_json$keyed(members_9,$list_length(members_9),[1,$k6,rest_5]);
             out_1=$str_concat(out_1,ctx_0,'{');

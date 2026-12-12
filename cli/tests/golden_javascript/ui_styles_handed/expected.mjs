@@ -71,7 +71,9 @@ function ui_style_classify$classifyOne$htol58(ctx_0,style_1,known_2,strict_3,mak
   switch($t1[0]){
     case 0:
       {
-        return make_4($share($t1[1]));
+        const pairs_7=$t1[1];
+        $fromShared($t1,pairs_7);
+        return make_4(pairs_7);
       }
     case 1:
       {
@@ -113,21 +115,21 @@ function ui_style_classify$within$htol58(ctx_0,style_1,known_2,strict_3,make_4,s
     case 0:
       {
         const items_7=style_1[1];
-        $share(items_7);
+        $fromShared(style_1,items_7);
         return [0,ui_style_classify$classifyList$htol58(ctx_0,items_7,known_2,strict_3,make_4,state_5,screen_6)];
       }
     case 1:
       {
         const on_8=style_1[1];
         const items_9=style_1[2];
-        $share(items_9);
+        $fromShared(style_1,items_9);
         return [0,ui_style_classify$classifyList$htol58(ctx_0,items_9,known_2,strict_3,make_4,ui_style_classify$stateIndex(on_8),screen_6)];
       }
     case 2:
       {
         const at_10=style_1[1];
         const items_11=style_1[2];
-        $share(items_11);
+        $fromShared(style_1,items_11);
         let $t2;
         switch(at_10){
           case 0:
@@ -163,8 +165,8 @@ function ui_style_classify$within$htol58(ctx_0,style_1,known_2,strict_3,make_4,s
         const condition_12=style_1[1];
         const then_13=style_1[2];
         const otherwise_14=style_1[3];
-        $share(then_13);
-        $share(otherwise_14);
+        $fromShared(style_1,then_13);
+        $fromShared(style_1,otherwise_14);
         return [3,condition_12,ui_style_classify$classifyList$htol58(ctx_0,then_13,$share(known_2),strict_3,make_4,state_5,screen_6),ui_style_classify$classifyList$htol58(ctx_0,otherwise_14,known_2,strict_3,make_4,state_5,screen_6)];
       }
     case 4:
@@ -174,7 +176,7 @@ function ui_style_classify$within$htol58(ctx_0,style_1,known_2,strict_3,make_4,s
       }
     default:
       {
-        return $share(style_1);
+        return style_1;
       }
   }
 }
@@ -184,11 +186,12 @@ function ui_style_classify$classifyList$htol58(ctx_0,styles_1,known_2,strict_3,m
     case 0:
       {
         const pairs_7=$t1[1];
+        $fromShared($t1,pairs_7);
         const $t2=$list_length(pairs_7)===0n;
         if($t2){
           return [];
         }else if(!$t2){
-          return [make_4($share(pairs_7))];
+          return [make_4(pairs_7)];
         }else{
           $abort('no arm matched');
         }
@@ -254,7 +257,6 @@ function ui_style_classify$classify(styles_0,known_1,strict_2,make_3){
 function ui_style_classify$atomsIn$htol58(ctx_0,styles_1,state_2,screen_3,acc_4){
   return $list_foldCtx(styles_1,ctx_0,(c_5,sofar_6,style_7)=>{
     if(sofar_6!==void 0){
-      $share(sofar_6);
       return ((inner_8,atoms_9)=>ui_style_classify$atomsOf$htol58(inner_8,$share(style_7),state_2,screen_3,atoms_9))(c_5,sofar_6);
     }else if(sofar_6===void 0){
       return void 0;
@@ -289,7 +291,11 @@ function ui_style_classify$atomsOf$htol58(ctx_0,style_1,state_2,screen_3,acc_4){
   switch($t1[0]){
     case 1:
       {
-        return ui_style_classify$atomsIn$htol58(ctx_0,$t1[1],$t1[2],$t1[3],acc_4);
+        const items_5=$t1[1];
+        const under_6=$t1[2];
+        const at_7=$t1[3];
+        $fromShared($t1,items_5);
+        return ui_style_classify$atomsIn$htol58(ctx_0,items_5,under_6,at_7,acc_4);
       }
     case 2:
       {
@@ -316,21 +322,21 @@ function ui_style_classify$declared$htol58(ctx_0,style_1,state_2,screen_3){
     case 0:
       {
         const items_4=style_1[1];
-        $share(items_4);
+        $fromShared(style_1,items_4);
         return [1,items_4,state_2,screen_3];
       }
     case 1:
       {
         const on_5=style_1[1];
         const items_6=style_1[2];
-        $share(items_6);
+        $fromShared(style_1,items_6);
         return [1,items_6,ui_style_classify$stateIndex(on_5),screen_3];
       }
     case 2:
       {
         const at_7=style_1[1];
         const items_8=style_1[2];
-        $share(items_8);
+        $fromShared(style_1,items_8);
         let $t2;
         switch(at_7){
           case 0:
@@ -364,7 +370,7 @@ function ui_style_classify$declared$htol58(ctx_0,style_1,state_2,screen_3){
     case 6:
       {
         const layout_9=style_1[1];
-        $share(layout_9);
+        $fromShared(style_1,layout_9);
         let $t4;
         switch(layout_9[0]){
           case 0:
@@ -390,7 +396,7 @@ function ui_style_classify$declared$htol58(ctx_0,style_1,state_2,screen_3){
           case 4:
             {
               const tracks_88=layout_9[1];
-              $share(tracks_88);
+              $fromShared(layout_9,tracks_88);
               const columns_91=$list_join($list_mapCtx(tracks_88,ctx_0,(c_89,track_90)=>{
                 if(track_90[0]===0){
                   return $str_format(c_89,$str_fromInt(c_89,track_90[1])+'fr');
@@ -777,7 +783,7 @@ function ui_style_classify$declared$htol58(ctx_0,style_1,state_2,screen_3){
     case 41:
       {
         const layers_50=style_1[1];
-        $share(layers_50);
+        $fromShared(style_1,layers_50);
         const text_109=$list_join($list_mapCtx(layers_50,ctx_0,(c_51,layer_52)=>ui_style_classify$shadowCss$htol58(c_51,layer_52)),ctx_0,',');
         return [0,41n,0n,'sh',$str_format(ctx_0,'#'+text_109)];
       }

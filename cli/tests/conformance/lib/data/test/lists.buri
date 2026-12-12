@@ -1964,6 +1964,43 @@ test "a projection out of a nameless temporary answers what a copy would" {
     assert.equal(built, Out { pieces: [0, 1, 2, 3], at: 4 });
 }
 
+/// The pair it was handed, as a value the caller's `match` built.
+fn handedBack(pair: ([Int], Int)): ([Int], Int) {
+    pair
+}
+
+/// One of two pairs, chosen at run time.
+fn either(pick: Bool, a: ([Int], Int), b: ([Int], Int)): ([Int], Int) {
+    if (pick) { a } else { b }
+}
+
+test "a match that takes apart a value it built leaves a list the caller holds alone" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let pair = (list.empty<Int>().push(ctx, 1), 0);
+    let other = (list.empty<Int>().push(ctx, 5), 1);
+    let pushed = match (handedBack(pair)) {
+        (xs, n) => xs.push(ctx, n + 2),
+    };
+    let chosen = match (if (pair.1 == 0) { pair } else { other }) {
+        (xs, _) => xs.push(ctx, 3),
+    };
+    let picked = match (either(false, pair, other)) {
+        (xs, n) => xs.push(ctx, n + 6),
+    };
+    let guarded = match (if (pair.1 == 0) { pair } else { other }) {
+        (xs, n) if n > 0 => xs.push(ctx, 8),
+        (xs, _) => xs.push(ctx, 9),
+    };
+    assert.equal(pushed, [1, 2]);
+    assert.equal(chosen, [1, 3]);
+    assert.equal(picked, [5, 7]);
+    assert.equal(guarded, [1, 9]);
+    assert.equal(pair.0, [1]);
+    assert.equal(other.0, [5]);
+}
+
 // `middle::inline` replaces a call with a `let` per argument and the callee's
 // body, so a parameter whose only consuming use was an inlined call is the
 // ordinary case rather than an exotic one. Calling `wrote` twice on one value
