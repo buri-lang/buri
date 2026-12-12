@@ -165,6 +165,9 @@ impl Jit<'_> {
         tail: Vec<Src>,
     ) {
         let (dslot, dty) = dest;
+        if answer == Answer::Out && self.splice(prog, entry, dest, args) {
+            return;
+        }
         let mut ints: Vec<Src> = Vec::new();
         let mut floats: Vec<Src> = Vec::new();
         let extra = entry.extra();
@@ -1141,6 +1144,66 @@ impl Jit<'_> {
     /// otherwise. Both orders are needed — `list.repeat` mentions `T` only in
     /// its result — and it is the order the LLVM backend reads `Arg::Elems` rows
     /// in.
+    /// `insertAt`, `replaceAt` or `removeAt` of a list whose elements hold no
+    /// counts and are whole words, as one `splice/*` stencil: the write in
+    /// place when the block is held once, and the runtime entry otherwise.
+    /// False, with nothing emitted, for any other row or element.
+    fn splice(
+        &mut self,
+        prog: &ir::Program,
+        entry: &Entry,
+        (dslot, dty): (u32, ir::Type),
+        args: &[(u32, ir::Type)],
+    ) -> bool {
+        let key = match (entry.runs, self.shares) {
+            ("map.insertAt", false) => "splice/ins",
+            ("map.insertAt", true) => "splice/ins/shared",
+            ("map.replaceAt", false) => "splice/put",
+            ("map.replaceAt", true) => "splice/put/shared",
+            ("map.removeAt", false) => "splice/del",
+            ("map.removeAt", true) => "splice/del/shared",
+            _ => return false,
+        };
+        let Some(elem) = self.element_ty(prog, dty, args) else {
+            return false;
+        };
+        let stride = u64::from(self.layouts_of(elem).stride);
+        if stride == 0 || stride % 8 != 0 || self.rc_counted(&elem) {
+            return false;
+        }
+        let (mut list, mut at, mut item) = (None, None, None);
+        let shapes = entry.args.iter().copied().filter(|a| a.consumes());
+        for (shape, (slot, _)) in shapes.zip(args.iter().copied()) {
+            match shape {
+                Arg::Elems => list = Some(slot),
+                Arg::Scalar => at = Some(slot),
+                Arg::Spilled => item = Some(slot),
+                _ => {}
+            }
+        }
+        let (Some(list), Some(at)) = (list, at) else {
+            return false;
+        };
+        let mask = if self.shares {
+            Word::R.ext(runtime::SHARED_MASK)
+        } else {
+            Word::R.lit(0)
+        };
+        self.emit(
+            key,
+            &[
+                Lit::A.of(u64::from(list)),
+                Lit::B.of(u64::from(at)),
+                Lit::C.of(u64::from(item.unwrap_or(0))),
+                Lit::D.of(u64::from(dslot)),
+                Lit::N.of(stride),
+                mask,
+                Jump::Cont0.to(V::Fall),
+            ],
+        );
+        true
+    }
+
     fn element_ty(
         &mut self,
         prog: &ir::Program,

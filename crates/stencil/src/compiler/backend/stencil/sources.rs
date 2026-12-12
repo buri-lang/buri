@@ -350,6 +350,14 @@ void buri_rt_str_concat(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64
 // A template's first join, for every case `strcat/room` leaves to it.
 void buri_rt_str_concat_room(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                              void *);
+// `core/map`'s splices, for every case the `splice/*` stencils leave to them
+// (`cli/runtime/splice.rs`).
+void buri_rt_map_insert_at(uint64_t, uint64_t, int64_t, const void *, uint64_t, void *,
+                           void *, void *, void *);
+void buri_rt_map_replace_at(uint64_t, uint64_t, int64_t, const void *, uint64_t, void *,
+                            void *, void *, void *);
+void buri_rt_map_remove_at(uint64_t, uint64_t, int64_t, uint64_t, void *, void *, void *,
+                           void *);
 // 128-bit division, which is a call on every backend: clang would otherwise
 // reach compiler-rt's `__divti3`, and a Buri artifact links `libburi_rt.a` and
 // the C library and nothing else. The runtime's entry also owns the
@@ -599,6 +607,7 @@ pub fn sources(target: StencilTarget) -> Result<Vec<Out2>, String> {
     runtime_calls(&mut o);
     regmoves(&mut o);
     memory(&mut o);
+    splices(&mut o);
     supernodes(&mut o);
     Ok(shard(o))
 }
@@ -2201,6 +2210,87 @@ fn memory(o: &mut Out) {
         ),
     ] {
         memory_counts(o, suffix, marked);
+    }
+}
+
+/// `insertAt`, `replaceAt` and `removeAt` of a list whose elements hold no
+/// counts and are whole words (`rtcall.rs::splice`), each with a `/shared`
+/// twin as the counts have. `A` is the list, `B` the index, `C` the item, `D`
+/// the answer and `N` the stride in bytes.
+///
+/// Each is its runtime entry's path that calls nothing, written here: an
+/// index inside the list, a block held once (`buri_rt_unique_cap`'s two
+/// tests, the settled mark among them) and, for an insert, room for one
+/// more. Everything else is the entry. The list and the index are read
+/// before the answer is written, which may share their slots. The empty
+/// `asm` keeps clang's loop-idiom pass from turning a shift into a call.
+fn splices(o: &mut Out) {
+    let sole = |mask: &str| {
+        format!(
+            "p && *(uint64_t *)(p - 16) == 1 && \
+             !((*(uint64_t *)(p - 8) | {mask}) & 0xA000000000000000ull)"
+        )
+    };
+    let head = "const uint64_t *l = &AT(uint64_t, _JIT_A); uint64_t p = l[0], n = l[1]; \
+                int64_t a = AT(int64_t, _JIT_B); uint64_t s = OFF(_JIT_N), w = s / 8; \
+                uint64_t *d = &AT(uint64_t, _JIT_D);";
+    let item = "const uint64_t *x = &AT(uint64_t, _JIT_C);";
+    let each = "_Pragma(\"clang loop vectorize(disable) interleave(disable) unroll(disable)\")";
+    // A word loop beats the runtime's call and `memmove` up to about this
+    // many words shifted; past it the call wins, so a long tail takes it.
+    let shifted = 16;
+    for (suffix, mask) in [
+        ("", "0".to_string()),
+        (
+            "/shared",
+            "__atomic_load_n((uint64_t *)(uintptr_t)_JIT_R, __ATOMIC_RELAXED)".to_string(),
+        ),
+    ] {
+        let sole = sole(&mask);
+        o.push(
+            &format!("splice/put{suffix}"),
+            format!(
+                "void $NAME(ARGS0) {{ {head} {item} \
+                 if (__builtin_expect_with_probability((uint64_t)a < n && {sole}, 1, 0.9)) {{ \
+                   uint64_t *at = (uint64_t *)(p + (uint64_t)a * s); \
+                   {each} for (uint64_t k = 0; k < w; k++) {{ \
+                     at[k] = x[k]; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   d[0] = p; d[1] = n; \
+                 }} else {{ buri_rt_map_replace_at(p, n, a, x, s, 0, 0, 0, d); }} TAIL0; }}"
+            ),
+        );
+        o.push(
+            &format!("splice/ins{suffix}"),
+            format!(
+                "void $NAME(ARGS0) {{ {head} {item} \
+                 uint64_t f = a < 0 ? 0 : ((uint64_t)a > n ? n : (uint64_t)a); \
+                 if (__builtin_expect_with_probability({sole} && \
+                     (*(uint64_t *)(p - 8) & 0x1FFFFFFFFFFFFFFFull) >= (n + 1) * s && \
+                     (n - f) * w <= {shifted}, 1, 0.9)) {{ \
+                   uint64_t *b = (uint64_t *)p; \
+                   {each} for (uint64_t k = n * w; k > f * w; k--) {{ \
+                     b[k - 1 + w] = b[k - 1]; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   {each} for (uint64_t k = 0; k < w; k++) {{ \
+                     b[f * w + k] = x[k]; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   d[0] = p; d[1] = n + 1; \
+                 }} else {{ buri_rt_map_insert_at(p, n, a, x, s, 0, 0, 0, d); }} TAIL0; }}"
+            ),
+        );
+        o.push(
+            &format!("splice/del{suffix}"),
+            format!(
+                "void $NAME(ARGS0) {{ {head} \
+                 if (__builtin_expect_with_probability((uint64_t)a < n && n > 1 && {sole} && \
+                     (n - 1 - (uint64_t)a) * w <= {shifted}, 1, 0.9)) {{ \
+                   uint64_t *b = (uint64_t *)p; \
+                   {each} for (uint64_t k = (uint64_t)a * w; k < (n - 1) * w; k++) {{ \
+                     b[k] = b[k + w]; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   {each} for (uint64_t k = 0; k < w; k++) {{ \
+                     b[(n - 1) * w + k] = 0; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   d[0] = p; d[1] = n - 1; \
+                 }} else {{ buri_rt_map_remove_at(p, n, a, s, 0, 0, 0, d); }} TAIL0; }}"
+            ),
+        );
     }
 }
 

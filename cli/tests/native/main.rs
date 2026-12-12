@@ -608,6 +608,11 @@ mod text_compares;
 // built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod shared_splices;
+// `replaceAt`, `insertAt` and `removeAt` on a list nothing else holds: that
+// each answers what the same splice of a held list answers, and what one
+// costs, counted rather than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod unique_splices;
 // A struct of one field compared through its derives, every way an operand is
 // written: what each answers, and what a step costs next to the field itself.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

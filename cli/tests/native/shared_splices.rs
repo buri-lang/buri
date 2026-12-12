@@ -135,7 +135,7 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// | stencil, replace texts | 1,447 | 1,096 | 1,208 |
 /// | stencil, insert texts | 1,531 | 1,253 | 1,373 |
 /// | LLVM, replace `Int`s | 287 | 250 | 268 |
-/// | LLVM, insert `Int`s | 318 | 296 | 307 |
+/// | LLVM, insert `Int`s | 318 | 296 | 312 |
 /// | LLVM, replace texts | 935 | 809 | 872 |
 /// | LLVM, insert texts | 997 | 960 | 978 |
 ///
@@ -143,6 +143,12 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// or more, about 40 times the 0.03% two runs differ by, and the new code
 /// has the same room to grow. The splices are the runtime's, so every
 /// backend is bounded.
+///
+/// Then each backend open-coded the splice of a list held once, and a held
+/// list pays for the test that sends it to the runtime: about 10 instructions
+/// on LLVM, where `replaceAt` went from 250 to 260 and `insertAt` from 296 to
+/// 306. The `insertAt` bound moved halfway between that and the 318 before
+/// the one copy, to 312.
 ///
 /// Copy-and-patch's text rows have a second step. Each text the copy keeps
 /// takes its count through the retain glue, which had a frame and a copy of
@@ -157,7 +163,7 @@ fn a_splice_of_a_held_list_costs_one_copy() {
         let llvm = backend == "llvm";
         for (mode, bound) in [
             ("replace-ints", if llvm { 268.0 } else { 333.0 }),
-            ("insert-ints", if llvm { 307.0 } else { 371.0 }),
+            ("insert-ints", if llvm { 312.0 } else { 371.0 }),
             ("replace-texts", if llvm { 872.0 } else { 1_208.0 }),
             ("insert-texts", if llvm { 978.0 } else { 1_373.0 }),
         ] {
