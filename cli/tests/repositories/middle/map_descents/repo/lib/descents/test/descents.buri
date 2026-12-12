@@ -81,7 +81,7 @@ test "a map changed deep in its tree reads back each change" {
     let replaced = m.insert(ctx, 7, card(ctx, 7, "b"));
     let added = replaced.insert(ctx, 999, card(ctx, 999, "c"));
     let updated = added.updateCtx(ctx, 99, fn(c, x) => renamed(c, x));
-    let (taken, rest) = updated.take(ctx, 150);
+    let (taken, rest) = updated.pop(ctx, 150);
     let removed = rest.remove(ctx, 200);
     assert.equal(nameAt(removed, 7), "b7");
     assert.equal(nameAt(removed, 999), "c999");
@@ -103,7 +103,7 @@ test "a copy of a map held from before its changes reads as it did" {
     let changed = refilled(ctx, m, 0, 400)
         .updateCtx(ctx, 99, fn(c, x) => renamed(c, x))
         .remove(ctx, 200);
-    let (taken, rest) = changed.take(ctx, 150);
+    let (taken, rest) = changed.pop(ctx, 150);
     assert.equal(nameAt(rest, 7), "b7");
     assert.equal(nameAt(rest, 99), "b99!");
     assert.equal(taken.map(fn(c) => c.name), .Some("b150"));

@@ -2307,18 +2307,12 @@ fn a_record_written_back_into_an_ordered_map_keeps_every_readers_view() {
 
 /// A map of two hundred one-element lists, `kind` `core/map` or
 /// `core/orderedmap`, changed `n` times through `how`: `update` with a push, or
-/// `take` (`pop` on an ordered map), a push and an `insert` back. Even steps push a list's length onto
+/// `take`: a `pop`, a push and an `insert` back. Even steps push a list's length onto
 /// it, for one of four keys in turn, and odd steps name a key that isn't
 /// there. The lambda captures nothing, so it allocates nothing. With `kept`, the map as it was
 /// before the changes is printed after them.
 fn changed_in_place(kind: &str, how: &str, n: u32, kept: bool) -> String {
     let ty = if kind == "map" { "Map" } else { "OrderedMap" };
-    // `OrderedMap.pop` hands the map back as `Map.take` does.
-    let (take, some, none) = if kind == "map" {
-        ("take", ".Some((xs, rest))", ".None")
-    } else {
-        ("pop", "(.Some(xs), rest)", "(.None, _)")
-    };
     let keep = if kept {
         "let before = m0;"
     } else {
@@ -2341,7 +2335,7 @@ fn update<C: Allocator>(ctx: C, m: {ty}<Int, [Int]>, k: Int): {ty}<Int, [Int]> {
 }}
 
 fn take<C: Allocator>(ctx: C, m: {ty}<Int, [Int]>, k: Int): {ty}<Int, [Int]> {{
-  let (found, rest) = m.{take}(ctx, k);
+  let (found, rest) = m.pop(ctx, k);
   match (found) {{
     .Some(xs) => rest.insert(ctx, k, xs.push(ctx, xs.length())),
     .None => rest,
@@ -2391,16 +2385,16 @@ fn removed<C: Allocator>(ctx: C, m: {ty}<Int, [Int]>, k: Int): {ty}<Int, [Int]> 
 
 fn popped<C: Allocator>(ctx: C, m: {ty}<Int, [Int]>, k: Int): {ty}<Int, [Int]> {{
   match (m.pop(ctx, k)) {{
-    {some} => rest.insert(ctx, k, xs.push(ctx, xs.length())),
-    {none} => m,
+    (.Some(xs), rest) => rest.insert(ctx, k, xs.push(ctx, xs.length())),
+    (.None, _) => m,
   }}
 }}
 
 fn checked<C: Allocator>(ctx: C, m: {ty}<Int, [Int]>, k: Int): {ty}<Int, [Int]> {{
   if (m.has(k)) {{
     match (m.pop(ctx, k)) {{
-      {some} => rest.insert(ctx, k, xs.push(ctx, xs.length())),
-      {none} => maps.empty<Int, [Int]>(),
+      (.Some(xs), rest) => rest.insert(ctx, k, xs.push(ctx, xs.length())),
+      (.None, _) => maps.empty<Int, [Int]>(),
     }}
   }} else {{
     m

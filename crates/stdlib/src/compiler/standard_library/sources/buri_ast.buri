@@ -854,7 +854,17 @@ fn printDecls<C: Allocator>(ctx: C, out: Out, items: [Item]): Out {
     );
     // Each item beside its index and the index of the declaration it sits on.
     let rows = numbered.map(ctx, fn(e) => (e.0, attachment(declared, e.1), e.1));
-    let derives = map.groupBy(ctx, rows.filter(ctx, fn(r) => r.1 >= 0), fn(r) => r.1);
+    let derives = rows.foldCtx(
+        ctx,
+        fn(c, acc: map.Map<Int, [(Int, Int, Item)]>, r) => {
+            if (r.1 < 0) {
+                acc
+            } else {
+                acc.insert(c, r.1, acc.get(r.1).withDefault([]).push(c, r))
+            }
+        },
+        map.empty<Int, [(Int, Int, Item)]>(),
+    );
     rows.foldCtx(
         ctx,
         fn(c, acc, r) => {

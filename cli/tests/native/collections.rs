@@ -371,6 +371,69 @@ fn report<C: Allocator>(ctx: C): Str {
 }
 "#;
 
+/// A map nothing else holds, grouped into, counted into, altered and popped
+/// ten thousand times each. Each step walks the path to its key once and
+/// writes it in place, so the run allocates a few hundred blocks: the groups
+/// growing and the tree's nodes. A copy of a group per push, or of the path
+/// per step, is tens of thousands.
+#[test]
+fn a_map_nothing_else_holds_changes_in_place() {
+    let source = r#"
+from "platform/effect" import { Allocator };
+from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/str" import * as str;
+
+fn altered<C: Allocator>(ctx: C, m: Map<Int, Int>, i: Int): Map<Int, Int> {
+  if (i == 10000) { m } else { altered(ctx, m.alter(ctx, i * 7 % 64, fn(o) => .Some(o.withDefault(0) + 1)), i + 1) }
+}
+
+fn drained<C: Allocator>(ctx: C, m: Map<Int, Int>, i: Int, acc: Int): Str {
+  if (i == 10000) {
+    str.format(ctx, "${acc} ${m.length()}")
+  } else {
+    let (v, rest) = m.pop(ctx, i % 100);
+    drained(ctx, rest, i + 1, acc + v.withDefault(0))
+  }
+}
+
+fn total(m: Map<Int, Int>, k: Int, acc: Int): Int {
+  if (k == 64) { acc } else { total(m, k + 1, acc + m.get(k).withDefault(0)) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc };
+  let xs = list.range(ctx, 0, 10000);
+  let groups = map.groupBy(ctx, xs, fn(x: Int) => x % 4);
+  let counts = map.countBy(ctx, xs, fn(x: Int) => x % 4);
+  let grouped = groups.get(1).withDefault([]).length();
+  let a = altered(ctx, map.empty<Int, Int>(), 0);
+  let before = total(a, 0, 0);
+  let after = drained(ctx, a, 0, 0);
+  let line = str.format(ctx, "${grouped} ${counts.get(3).withDefault(0)} ${before} ${after}");
+  let _ = io.println(host.stdout, line).ignore();
+  .Ok(())
+}
+"#;
+    for (backend, r) in run_each("map-in-place", source) {
+        assert_eq!(
+            r.stdout, "2500 2500 10000 10000 0\n",
+            "{backend}: stderr: {}",
+            r.stderr
+        );
+        let (blocks, live) = probed(&r.stderr);
+        assert_eq!(live, 0, "{backend}: blocks still live at exit");
+        assert!(
+            blocks < 400,
+            "{backend}: forty thousand map operations allocated {blocks} blocks: \
+             they copied their groups or their paths"
+        );
+    }
+}
+
 /// A shuffle of ten thousand items it owns. Each swap writes into the list in
 /// place, so the run allocates a handful of blocks; a copy or a tree node per
 /// swap is thousands.
