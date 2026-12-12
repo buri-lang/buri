@@ -238,3 +238,33 @@ test "nothing in that module knows where it came from" {
     let m = ast.Module { items: items, docs: ["A generated module."] };
     assert.isEmpty(ast.print(ctx, m).anchors);
 }
+
+fn record(name: Str): ast.Item {
+    item(
+        .Struct(ast.StructDecl {
+            name: n(name),
+            generics: [],
+            body: .Record([coord("x")]),
+            exported: true,
+            docs: [],
+        }),
+    )
+}
+
+fn derived(name: Str): ast.Item {
+    item(.Derive(ast.DeriveDecl { traits: [ty("Equal")], selfTy: ty(name) }))
+}
+
+test "derives print above their declarations among a thousand others" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let names = list
+        .range(ctx, 0, 1025)
+        .mapCtx(ctx, fn(c, i) => "S".concat(c, i.show(c)));
+    let items = names.map(ctx, record).concat(ctx, [derived("S0"), derived("S1024")]);
+    let text = ast.print(ctx, ast.Module { items: items, docs: [] }).text;
+    assert.isTrue(text.startsWith("derive Equal for S0;\nexport struct S0 {"));
+    assert.isTrue(text.contains("}\n\nderive Equal for S1024;\nexport struct S1024 {"));
+    assert.isFalse(text.contains("derive Equal for S1;"));
+}

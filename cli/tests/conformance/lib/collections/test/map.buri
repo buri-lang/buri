@@ -347,6 +347,7 @@ test "a group keeps the order of the list" {
     let m = map.groupBy(ctx, [3, 1, 4, 1, 5], fn(n: Int) => n % 2);
     assert.equal(assert.some(m.get(1)), [3, 1, 1, 5]);
     assert.equal(assert.some(m.get(0)), [4]);
+    assert.equal(m.get(2).withDefault([]), list.empty<Int>());
 }
 
 test "groupBy files numbers under the names it gives them" {
@@ -648,24 +649,41 @@ test "pop answers the value and the map without it" {
         Allocator: alloc(),
     };
     let m = map.of(ctx, [("a", 1), ("b", 2)]);
-    let (v, rest) = assert.some(m.pop(ctx, "a"));
-    assert.equal(v, 1);
+    let (v, rest) = m.pop(ctx, "a");
+    assert.equal(v, .Some(1));
     assert.equal(rest.length(), 1);
     assert.isTrue(rest.get("a").isNone());
-    // The map it came from is untouched.
-    assert.equal(m.length(), 2);
+    assert.equal(rest.get("b"), .Some(2));
 }
 
-test "popping what is not there is nothing" {
+test "popping what is not there answers nothing and the map as it was" {
     let ctx = context {
         Allocator: alloc(),
     };
-    assert.isTrue(map.of(ctx, [("a", 1)]).pop(ctx, "zzz").isNone());
-    assert.isTrue(map.empty<Str, Int>().pop(ctx, "a").isNone());
-    assert.isFalse(map.of(ctx, [("a", 1)]).pop(ctx, "a").isNone());
+    let (missing, same) = map.of(ctx, [("a", 1)]).pop(ctx, "zzz");
+    assert.isTrue(missing.isNone());
+    assert.equal((same.length(), same.get("a")), (1, .Some(1)));
+    let (nothing, empty) = map.empty<Str, Int>().pop(ctx, "a");
+    assert.isTrue(nothing.isNone());
+    assert.isTrue(empty.isEmpty());
 }
 
-// --- update / updateCtx / take -------------------------------------------------------
+test "popping a shared map leaves the other holder's entries as they were" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = map.of(ctx, [("a", 1), ("b", 2)]);
+    let (v, rest) = m.pop(ctx, "a");
+    let grown = rest.insert(ctx, "b", 3).insert(ctx, "a", v.withDefault(0) + 8);
+    assert.equal((grown.get("a"), grown.get("b")), (.Some(9), .Some(3)));
+    assert.equal((m.length(), m.get("a"), m.get("b")), (2, .Some(1), .Some(2)));
+    let (missing, same) = m.pop(ctx, "zzz");
+    assert.isTrue(missing.isNone());
+    assert.equal(same.insert(ctx, "a", 7).get("a"), .Some(7));
+    assert.equal(m.get("a"), .Some(1));
+}
+
+// --- update / updateCtx / pop -------------------------------------------------------
 //
 // These use `Placed` keys (see the deep-trie tests below), whose hashes put a
 // key in every place one can sit: alone at the top, below a branch, and in a
@@ -712,20 +730,60 @@ fn sumOf<V>(m: Map<Placed, V>, look: fn(V) => Int, id: Int): Int {
     }
 }
 
-/// Updates and takes each id from `id` on in `m`, and checks each answer
-/// against what `m` held. `m` is shared by then, so it must still hold it.
+/// Alters `key` in `m` to what `put` answers, to nothing and to what it was,
+/// removes it, and checks each answer against what `m` held, whose values
+/// `look` sums to `total`. `m` is shared, so it must still hold it. `put`
+/// answers the same value whatever it is given.
+fn altersAt<V, C: Allocator>(
+    ctx: C,
+    m: Map<Placed, V>,
+    key: Placed,
+    put: fn(Option<V>) => Option<V>,
+    look: fn(V) => Int,
+    total: Int,
+): () {
+    let set = m.alter(ctx, key, put);
+    let dropped = m.alter(ctx, key, fn(_o) => .None);
+    let kept = m.alter(ctx, key, fn(o) => o);
+    let removed = m.remove(ctx, key);
+    let was = m.get(key).map(look);
+    let held = if (was.isSome()) { 1 } else { 0 };
+    let gone = total - was.withDefault(0);
+    let now = put(.None).map(look).withDefault(0);
+    assert.equal(set.length(), m.length() + 1 - held);
+    assert.equal(
+        (set.get(key).map(look), sumOf(set, look, 0)),
+        (.Some(now), gone + now),
+    );
+    assert.equal(dropped.length(), m.length() - held);
+    assert.equal((dropped.get(key).map(look), sumOf(dropped, look, 0)), (.None, gone));
+    assert.equal(
+        (removed.length(), sumOf(removed, look, 0)),
+        (m.length() - held, gone),
+    );
+    assert.equal(
+        (kept.length(), kept.get(key).map(look), sumOf(kept, look, 0)),
+        (m.length(), was, total),
+    );
+}
+
+/// Updates, pops and alters each id from `id` on in `m`, and checks each
+/// answer against what `m` held. `m` is shared by then, so it must still
+/// hold it.
 fn changesFrom<V, C: Allocator>(
     ctx: C,
     m: Map<Placed, V>,
     id: Int,
     change: fn(C, V) => V,
     look: fn(V) => Int,
+    put: fn(Option<V>) => Option<V>,
 ): () {
     if (id < PLACED) {
         let key = Placed { id: id };
         let total = sumOf(m, look, 0);
+        altersAt(ctx, m, key, put, look, total);
         let updated = m.updateCtx(ctx, key, change);
-        let (taken, rest) = m.take(ctx, key);
+        let (taken, rest) = m.pop(ctx, key);
         assert.equal(updated.length(), m.length());
         match (m.get(key)) {
             .None => {
@@ -737,6 +795,11 @@ fn changesFrom<V, C: Allocator>(
             .Some(v) => {
                 let was = look(v);
                 let now = look(change(ctx, v));
+                let back = match (taken) {
+                    .Some(t) => rest.insert(ctx, key, change(ctx, t)),
+                    .None => rest,
+                };
+                assert.equal(back.get(key).map(look), .Some(now));
                 assert.equal(updated.get(key).map(look), .Some(now));
                 assert.equal(sumOf(updated, look, 0), total - was + now);
                 assert.equal(taken.map(look), .Some(was));
@@ -746,7 +809,7 @@ fn changesFrom<V, C: Allocator>(
             },
         };
         assert.equal(sumOf(m, look, 0), total);
-        changesFrom(ctx, m, id + 1, change, look)
+        changesFrom(ctx, m, id + 1, change, look, put)
     } else {
         ()
     }
@@ -764,7 +827,7 @@ fn drained<V, C: Allocator>(
     match (ids.get(at)) {
         .None => (0, m.length()),
         .Some(id) => {
-            let (value, rest) = m.take(ctx, Placed { id: id });
+            let (value, rest) = m.pop(ctx, Placed { id: id });
             let here = match (value) {
                 .None => 0,
                 .Some(v) => look(v),
@@ -775,13 +838,38 @@ fn drained<V, C: Allocator>(
     }
 }
 
-/// Puts `updateCtx` and `take` through every place a key can sit in, or be
-/// missing from, in maps whose values `make` builds.
+/// `m` with each id of `ids` from `at` on put through `update`, one at a
+/// time.
+fn alteredEach<V, C: Allocator>(
+    ctx: C,
+    m: Map<Placed, V>,
+    ids: [Int],
+    at: Int,
+    update: fn(Option<V>) => Option<V>,
+): Map<Placed, V> {
+    match (ids.get(at)) {
+        .None => m,
+        .Some(id) => {
+            alteredEach(
+                ctx,
+                m.alter(ctx, Placed { id: id }, update),
+                ids,
+                at + 1,
+                update,
+            )
+        },
+    }
+}
+
+/// Puts `updateCtx`, `pop`, `alter` and `remove` through every place a key
+/// can sit in, or be missing from, in maps whose values `make` builds. `put`
+/// answers one value whatever it is given.
 fn everyShape<V, C: Allocator>(
     ctx: C,
     make: fn(C, Int) => V,
     change: fn(C, V) => V,
     look: fn(V) => Int,
+    put: fn(Option<V>) => Option<V>,
 ): () {
     let all = list.range(ctx, 0, PLACED);
     let full = placedOf(ctx, all, 0, make, map.empty<Placed, V>());
@@ -789,30 +877,39 @@ fn everyShape<V, C: Allocator>(
     let some = placedOf(ctx, [0, 1, 4, 5, 6, 7, 10], 0, make, map.empty<Placed, V>());
     // 1 meets the list 0 and 6 make, and 0 and 4 come again.
     let again = placedOf(ctx, [0, 6, 1, 10, 4, 0, 4], 0, make, map.empty<Placed, V>());
-    changesFrom(ctx, full, 0, change, look);
-    changesFrom(ctx, some, 0, change, look);
-    changesFrom(ctx, again, 0, change, look);
+    changesFrom(ctx, full, 0, change, look, put);
+    changesFrom(ctx, some, 0, change, look, put);
+    changesFrom(ctx, again, 0, change, look, put);
     changesFrom(
         ctx,
         placedOf(ctx, [0], 0, make, map.empty<Placed, V>()),
         0,
         change,
         look,
+        put,
     );
-    changesFrom(ctx, map.empty<Placed, V>(), 0, change, look);
+    changesFrom(ctx, map.empty<Placed, V>(), 0, change, look, put);
     let total = sumOf(full, look, 0);
     assert.equal(drained(ctx, full, all, 0, look), (total, 0));
     assert.equal(drained(ctx, full, all.reverse(ctx), 0, look), (total, 0));
+    let built = alteredEach(ctx, map.empty<Placed, V>(), all, 0, put);
+    let now = put(.None).map(look).withDefault(0);
+    assert.equal((built.length(), sumOf(built, look, 0)), (PLACED, PLACED * now));
+    assert.isTrue(
+        alteredEach(ctx, built, all.reverse(ctx), 0, fn(_o) => .None).isEmpty(),
+    );
 }
 
-test "update and take answer as get does wherever the key sits" {
+test "update, pop and alter answer as get does wherever the key sits" {
     let ctx = context {
         Allocator: alloc(),
     };
-    everyShape(ctx, fn(_c, id) => id * 10, fn(_c, v) => v + 1, fn(v) => v);
+    everyShape(ctx, fn(_c, id) => id * 10, fn(_c, v) => v + 1, fn(v) => v, fn(_o) => {
+        .Some(990)
+    });
 }
 
-test "update and take change a map inside a map wherever the key sits" {
+test "update, pop and alter change a map inside a map wherever the key sits" {
     let ctx = context {
         Allocator: alloc(),
     };
@@ -828,6 +925,7 @@ test "update and take change a map inside a map wherever the key sits" {
         fn(inner) => {
             inner.length() * 1000 + inner.get(Placed { id: 0 }).withDefault(-100)
         },
+        fn(_o) => .Some(map.empty<Placed, Int>()),
     );
 }
 
@@ -878,12 +976,12 @@ test "updating a shared map leaves the other holder's value as it was" {
     assert.equal(before.get(Placed { id: 1 }), after.get(Placed { id: 1 }));
 }
 
-test "take answers the value and the map without it" {
+test "pop answers the value and the map without it wherever the key sits" {
     let ctx = context {
         Allocator: alloc(),
     };
     let m = map.of(ctx, [(Placed { id: 1 }, 1), (Placed { id: 2 }, 2)]);
-    let (found, rest) = m.take(ctx, Placed { id: 1 });
+    let (found, rest) = m.pop(ctx, Placed { id: 1 });
     assert.equal(found, .Some(1));
     assert.equal(rest.length(), 1);
     assert.isTrue(rest.get(Placed { id: 1 }).isNone());
@@ -893,27 +991,25 @@ test "take answers the value and the map without it" {
     assert.equal(m.length(), 2);
 }
 
-test "taking a missing key hands the map back as it was" {
+test "popping a missing key hands the map back as it was" {
     let ctx = context {
         Allocator: alloc(),
     };
     let m = map.of(ctx, [(Placed { id: 1 }, 1)]);
-    let (found, same) = m.take(ctx, Placed { id: 2 });
+    let (found, same) = m.pop(ctx, Placed { id: 2 });
     assert.isTrue(found.isNone());
     assert.equal(same.length(), 1);
     assert.equal(same.get(Placed { id: 1 }), .Some(1));
-    let (nothing, empty) = map.empty<Placed, Int>().take(ctx, Placed { id: 1 });
+    let (nothing, empty) = map.empty<Placed, Int>().pop(ctx, Placed { id: 1 });
     assert.isTrue(nothing.isNone());
     assert.equal(empty.length(), 0);
 }
 
-test "taking the only key leaves the empty map" {
+test "popping the only key leaves the empty map" {
     let ctx = context {
         Allocator: alloc(),
     };
-    let (found, rest) = map
-        .of(ctx, [(Placed { id: 1 }, 1)])
-        .take(ctx, Placed { id: 1 });
+    let (found, rest) = map.of(ctx, [(Placed { id: 1 }, 1)]).pop(ctx, Placed { id: 1 });
     assert.equal(found, .Some(1));
     assert.equal(rest.length(), 0);
     assert.equal(rest.insert(ctx, Placed { id: 2 }, 2).get(Placed { id: 2 }), .Some(2));
@@ -1106,11 +1202,9 @@ test "popping the only entry leaves the empty map" {
         Allocator: alloc(),
     };
     let one = map.of(ctx, [("a", 1)]);
-    let (value, rest) = assert.some(one.pop(ctx, "a"));
-    assert.equal(value, 1);
+    let (value, rest) = one.pop(ctx, "a");
+    assert.equal(value, .Some(1));
     assert.isTrue(rest.isEmpty());
-    assert.isTrue(map.empty<Str, Int>().pop(ctx, "a").isNone());
-    // The map it came from still has the entry: a map is a value.
     assert.equal(one.length(), 1);
 }
 
@@ -1350,6 +1444,9 @@ test "a colliding key is removed without disturbing the others in its bucket" {
     assert.equal(assert.some(less.get(Collider { id: 24 })), "d");
     // Removing one that was never there changes nothing.
     assert.isTrue(less.remove(ctx, Collider { id: 99 }).equals(ctx, less));
+    missed(ctx, Collider { id: 0 }, Collider { id: 8 }, "a");
+    missed(ctx, Collider { id: 0 }, Collider { id: 8 }, 1);
+    missed(ctx, AllOne { id: 0 }, AllOne { id: 1 }, 1);
 }
 
 // Keys 0 and 8 share a bucket and 1 has one of its own, so the map holds both
@@ -1827,6 +1924,7 @@ fn found<K: Hash + Equal, V, C: Allocator>(
 /// that is already gone removes nothing.
 fn removed<K: Hash + Equal, V, C: Allocator>(ctx: C, keys: (K, K, K, K), v: V): () {
     let (a, b, c, other) = keys;
+    missed(ctx, a, b, v);
     let four = found(ctx, keys, v);
     let shared = four.remove(ctx, a);
     let one = shared.remove(ctx, other).remove(ctx, c);
@@ -1840,6 +1938,66 @@ fn removed<K: Hash + Equal, V, C: Allocator>(ctx: C, keys: (K, K, K, K), v: V): 
     assert.isTrue(lone.remove(ctx, other).isEmpty());
 }
 
+/// Removing a key that isn't there, from the empty map and from a map whose
+/// one entry sits where `absent` would, changes nothing.
+fn missed<K: Hash + Equal, V, C: Allocator>(ctx: C, present: K, absent: K, v: V): () {
+    assert.isTrue(map.empty<K, V>().remove(ctx, absent).isEmpty());
+    let one = map.empty<K, V>().insert(ctx, present, v);
+    assert.equal(one.remove(ctx, absent).get(present).isSome(), true);
+}
+
+/// `alter` on each kind of slot, with the key there and not: a branch, a
+/// lone entry, and a list of keys that share a hash. `a`, `b` and `c` share
+/// one.
+fn altered<K: Hash + Equal, C: Allocator>(ctx: C, keys: (K, K, K, K)): () {
+    let (a, b, c, other) = keys;
+    let empty = map.empty<K, Int>();
+    assert.isTrue(empty.alter(ctx, a, fn(_n) => .None).isEmpty());
+    let one = empty.alter(ctx, a, fn(n) => .Some(n.withDefault(0) + 1));
+    assert.equal((one.length(), one.get(a)), (1, .Some(1)));
+    assert.isTrue(one.alter(ctx, a, fn(_n) => .None).isEmpty());
+    assert.equal(one.alter(ctx, a, fn(n) => n.map(fn(x) => x + 1)).get(a), .Some(2));
+    assert.equal(one.alter(ctx, b, fn(_n) => .None).length(), 1);
+    let two = one.alter(ctx, b, fn(_n) => .Some(2));
+    assert.equal((two.length(), two.get(a), two.get(b)), (2, .Some(1), .Some(2)));
+    assert.equal(two.alter(ctx, c, fn(_n) => .None).length(), 2);
+    let three = two.alter(ctx, c, fn(_n) => .Some(3)).alter(ctx, a, fn(_n) => .Some(4));
+    assert.equal((three.length(), three.get(a), three.get(c)), (3, .Some(4), .Some(3)));
+    let left = three.alter(ctx, a, fn(_n) => .None).alter(ctx, c, fn(_n) => .None);
+    assert.equal((left.length(), left.get(b), left.get(a)), (1, .Some(2), .None));
+    assert.isTrue(left.alter(ctx, b, fn(_n) => .None).isEmpty());
+    let apart = three.alter(ctx, other, fn(_n) => .Some(5));
+    assert.equal((apart.length(), apart.get(other)), (4, .Some(5)));
+    assert.equal(
+        apart.alter(ctx, other, fn(_n) => .None).alter(ctx, other, fn(n) => n).length(),
+        3,
+    );
+}
+
+/// `countBy` and `groupBy` over keys that share a hash, and one that doesn't,
+/// each element its own key.
+fn tallied<K: Hash + Equal, C: Allocator>(ctx: C, keys: (K, K, K, K)): () {
+    let (a, b, c, other) = keys;
+    let xs = [a, b, c, other, b, a, a];
+    let counts = map.countBy(ctx, xs, fn(x: K) => x);
+    assert.equal(
+        (counts.get(a), counts.get(b), counts.get(c)),
+        (.Some(3), .Some(2), .Some(1)),
+    );
+    assert.equal((counts.get(other), counts.length()), (.Some(1), 4));
+    let groups = map.groupBy(ctx, xs, fn(x: K) => x);
+    let lone = map.groupBy(ctx, [other], fn(x: K) => x);
+    let size = fn(m: Map<K, [K]>, k: K) => m.get(k).map(fn(g) => g.length());
+    assert.equal(
+        (size(groups, a), size(groups, b), size(groups, c)),
+        (.Some(3), .Some(2), .Some(1)),
+    );
+    assert.equal(
+        (size(groups, other), size(lone, other), size(lone, a)),
+        (.Some(1), .Some(1), .None),
+    );
+}
+
 test "strings that share a hash are kept apart" {
     let ctx = context {
         Allocator: alloc(),
@@ -1847,6 +2005,21 @@ test "strings that share a hash are kept apart" {
     let keys = ("costarring", "liquid", "gzwg阵", "word");
     removed(ctx, keys, ());
     removed(ctx, keys, 1);
+    altered(ctx, keys);
+    tallied(ctx, keys);
+    let at = fn(i: Int) => {
+        match (i) {
+            0 => "costarring",
+            1 => "liquid",
+            2 => "gzwg阵",
+            _ => "word",
+        }
+    };
+    let byWord = map.groupBy(ctx, [0, 1, 2, 3, 1], at);
+    assert.equal(
+        (byWord.get("liquid"), byWord.get("gzwg阵")),
+        (.Some([1, 1]), .Some([2])),
+    );
     let _ = found(ctx, keys, "v");
     let _ = found(ctx, keys, [1]);
     let _ = found(ctx, keys, ["v"]);
@@ -1859,6 +2032,8 @@ test "integers that share a hash are kept apart" {
     // A large integer mixes two 32-bit words and a small one mixes one.
     let keys = (-1175966504, 10000000000, 2870713190975804, 24);
     removed(ctx, keys, 1);
+    altered(ctx, keys);
+    tallied(ctx, keys);
     let _ = found(ctx, keys, ());
     let _ = found(ctx, keys, [1]);
 }

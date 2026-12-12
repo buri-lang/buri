@@ -449,42 +449,6 @@ fn remade<K: Hash + Equal, V, C: Allocator, A>(
     Map { root: top, size: if (added) { size + 1 } else { size } }
 }
 
-/// The subtree after removing `key`, or `.None` when that emptied it.
-///
-/// `key` is in the subtree: `remove` asks first, so a removal never descends
-/// for a key that is not there. `shifted` is the key's hash as `n` reads it.
-fn removeNode<K: Equal, V, C: Allocator>(
-    ctx: C,
-    n: Node<K, V>,
-    shifted: U64,
-    key: K,
-): Option<Node<K, V>> {
-    match (n) {
-        // The key is here, so this is its entry.
-        .Entry(_h, _k, _v) => .None,
-        .Collision(h, ks, vs) => {
-            let at = positionOf(ks, key, 0);
-            let rest = removeAt(ctx, ks, at);
-            if (rest.length() == 0) {
-                .None
-            } else {
-                .Some(.Collision(h, rest, removeAt(ctx, vs, at)))
-            }
-        },
-        .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
-            let idx = indexOf(bitmap, bit);
-            // Taken out of the list before the descent and put back after, for
-            // the reason `insertNode` does it. The key is here, so its slot is.
-            let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
-            match (removeNode(ctx, child, below(shifted), key)) {
-                .None => compact(bitmap & ~bit, removeAt(ctx, rest, idx)),
-                .Some(c) => compact(bitmap, replaceAt(ctx, rest, idx, c)),
-            }
-        },
-    }
-}
-
 /// The subtree with `key`'s value put through `change`, or unchanged when
 /// `key` isn't in it. Each node on the way down leaves its list, and an empty
 /// branch holds its place, so a subtree nothing else holds hands `change` a
@@ -520,6 +484,126 @@ fn updateNode<K: Equal, V, C: Allocator>(
                 .Branch(bitmap, replaceAt(ctx, rest, idx, changed))
             } else {
                 .Branch(bitmap, children)
+            }
+        },
+    }
+}
+
+/// The subtree after `update` decides what `key` holds, and how its size
+/// changed: 1 for an entry added, -1 for one removed. `.None` when that
+/// emptied it. Each node on the way down leaves its list, as in `updateNode`,
+/// so `update` gets a value nothing else holds out of a subtree nothing else
+/// holds.
+fn alterNode<K: Equal, V, C: Allocator>(
+    ctx: C,
+    n: Node<K, V>,
+    hash: U64,
+    shifted: U64,
+    key: K,
+    update: fn(Option<V>) => Option<V>,
+    depth: Int,
+): (Option<Node<K, V>>, Int) {
+    match (n) {
+        .Branch(bitmap, children) => {
+            let bit = bitOf(chunkOf(shifted));
+            let idx = indexOf(bitmap, bit);
+            if (hasSlot(bitmap, bit)) {
+                let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
+                let (left, grew) = alterNode(
+                    ctx,
+                    child,
+                    hash,
+                    below(shifted),
+                    key,
+                    update,
+                    depth + 1,
+                );
+                match (left) {
+                    .None => (compact(bitmap & ~bit, removeAt(ctx, rest, idx)), grew),
+                    .Some(c) => (compact(bitmap, replaceAt(ctx, rest, idx, c)), grew),
+                }
+            } else {
+                match (update(.None)) {
+                    .None => (.Some(.Branch(bitmap, children)), 0),
+                    .Some(v) => {
+                        let entry: Node<K, V> = .Entry(hash, key, v);
+                        (
+                            .Some(
+                                .Branch(
+                                    bitmap | bit,
+                                    insertAt(ctx, children, idx, entry),
+                                ),
+                            ),
+                            1,
+                        )
+                    },
+                }
+            }
+        },
+        .Entry(h, k, v) => {
+            if (k == key) {
+                match (update(.Some(v))) {
+                    .None => (.None, -1),
+                    .Some(w) => (.Some(.Entry(h, k, w)), 0),
+                }
+            } else {
+                match (update(.None)) {
+                    .None => (.Some(.Entry(h, k, v)), 0),
+                    .Some(w) => {
+                        let (grown, _added) = insertNode(
+                            ctx,
+                            .Entry(h, k, v),
+                            hash,
+                            shifted,
+                            key,
+                            w,
+                            depth,
+                        );
+                        (.Some(grown), 1)
+                    },
+                }
+            }
+        },
+        .Collision(h, ks, vs) => {
+            // A key that isn't in the slots, with this hash or another, has
+            // `at` past the end, where `get` answers `.None`.
+            let at = positionOf(ks, key, 0);
+            match (vs.get(at)) {
+                .None => {
+                    match (update(.None)) {
+                        .None => (.Some(.Collision(h, ks, vs)), 0),
+                        .Some(w) => {
+                            let (grown, _added) = insertNode(
+                                ctx,
+                                .Collision(h, ks, vs),
+                                hash,
+                                shifted,
+                                key,
+                                w,
+                                depth,
+                            );
+                            (.Some(grown), 1)
+                        },
+                    }
+                },
+                .Some(v) => {
+                    // Out of the list before `update` sees it, as in
+                    // `updateNode`.
+                    let values = removeAt(ctx, vs, at);
+                    match (update(.Some(v))) {
+                        .None => {
+                            let keys = removeAt(ctx, ks, at);
+                            if (keys.isEmpty()) {
+                                (.None, -1)
+                            } else {
+                                (.Some(.Collision(h, keys, values)), -1)
+                            }
+                        },
+                        .Some(w) => {
+                            (.Some(.Collision(h, ks, insertAt(ctx, values, at, w))), 0)
+                        },
+                    }
+                },
             }
         },
     }
@@ -636,19 +720,8 @@ impl<K: Hash + Equal, V> Map<K, V> {
 
     /// Removes `key`, if it is there. Removing what is absent is not an error.
     export fn remove<C: Allocator>(self, ctx: C, key: K): Map<K, V> {
-        // `self` is read once, taken apart, as in `insert`. The key is asked
-        // for first, so an absent one copies nothing of a shared map, and a
-        // present one is removed from a root this call alone holds.
-        let Map { root, size } = self;
-        let hash = key.hash();
-        if (find(root, hash, key).isNone()) {
-            Map { root: root, size: size }
-        } else {
-            match (removeNode(ctx, root, hash, key)) {
-                .None => empty<K, V>(),
-                .Some(r) => Map { root: r, size: size - 1 },
-            }
-        }
+        let (_value, rest) = self.pop(ctx, key);
+        rest
     }
 
     /// Every entry, in no particular order — see the module comment.
@@ -715,9 +788,11 @@ impl<K: Hash + Equal, V> Map<K, V> {
         key: K,
         update: fn(Option<V>) => Option<V>,
     ): Map<K, V> {
-        match (update(self.get(key))) {
-            .Some(v) => self.insert(ctx, key, v),
-            .None => self.remove(ctx, key),
+        let Map { root, size } = self;
+        let hash = key.hash();
+        match (alterNode(ctx, root, hash, hash, key, update, 0)) {
+            (.None, _grew) => empty<K, V>(),
+            (.Some(r), grew) => Map { root: r, size: size + grew },
         }
     }
 
@@ -922,18 +997,9 @@ impl<K: Hash + Equal, V> Map<K, V> {
             )
     }
 
-    /// The value under `key` and the map without it, or `.None` when the key is
-    /// not there. Taking an entry out and using it is one call rather than a
-    /// `get` beside a `remove`.
-    export fn pop<C: Allocator>(self, ctx: C, key: K): Option<(V, Map<K, V>)> {
-        match (self.get(key)) {
-            .None => .None,
-            .Some(v) => .Some((v, self.remove(ctx, key))),
-        }
-    }
-
-    /// The value under `key` and the map without it, or `.None` and the map as
-    /// it was. `pop` that hands the map back when the key is missing.
+    /// The value under `key`, if it is there, and the map without it. Taking an
+    /// entry out and using it is one call rather than a `get` beside a
+    /// `remove`, and a missing key hands the map back as it was.
     ///
     /// On a map nothing else holds, neither answer copies: the value comes out
     /// with nothing else holding it, so taking it, changing it and inserting
@@ -952,8 +1018,8 @@ impl<K: Hash + Equal, V> Map<K, V> {
     ///         Stdout: host.stdout,
     ///     };
     ///     let stock = map.of(ctx, [("pear", 3)]);
-    ///     let (pears, rest) = stock.take(ctx, "pear");
-    ///     let (plums, same) = rest.take(ctx, "plum");
+    ///     let (pears, rest) = stock.pop(ctx, "pear");
+    ///     let (plums, same) = rest.pop(ctx, "plum");
     ///     let n = str.fromInt(ctx, pears.withDefault(0));
     ///     let _ = io.println(ctx, "${n} ${plums.isNone()} ${same.length()}").ignore();
     ///     .Ok(())
@@ -963,7 +1029,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
     /// ```stdout
     /// 3 true 0
     /// ```
-    export fn take<C: Allocator>(self, ctx: C, key: K): (Option<V>, Map<K, V>) {
+    export fn pop<C: Allocator>(self, ctx: C, key: K): (Option<V>, Map<K, V>) {
         let Map { root, size } = self;
         let (value, rest) = takeNode(ctx, root, key.hash(), key);
         let left = if (value.isSome()) { size - 1 } else { size };
@@ -1041,9 +1107,9 @@ export fn groupBy<A, K: Hash + Equal, C: Allocator>(
     items.foldCtx(
         ctx,
         fn(c, acc: Map<K, [A]>, x) => {
-            let k = key(x);
-            let group = acc.get(k).withDefault(list.empty<A>());
-            acc.insert(c, k, group.push(c, x))
+            upserted(c, acc, key(x), list.empty<A>(), x, fn(c2, group, y) => {
+                group.push(c2, y)
+            })
         },
         empty<K, [A]>(),
     )
@@ -1130,8 +1196,7 @@ export fn countBy<A, K: Hash + Equal, C: Allocator>(
     xs.foldCtx(
         ctx,
         fn(c, acc: Map<K, Int>, x) => {
-            let k = key(x);
-            acc.insert(c, k, acc.get(k).withDefault(0) + 1)
+            upserted(c, acc, key(x), 0, (), fn(_c, n, _u) => n + 1)
         },
         empty<K, Int>(),
     )
