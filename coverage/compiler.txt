@@ -3,7 +3,7 @@
 # Branches gate, in total and per area; lines are context.
 
 area                              branches                      lines         
-cli/build                        2177/2177  100.00%       16165/16627   97.22%
+cli/build                        2177/2177  100.00%       16238/16700   97.23%
 cli/documentation                  489/490   99.80%         2831/2901   97.59%
 cli/format                         102/102  100.00%           424/426   99.53%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
@@ -13,7 +13,7 @@ cli/run                              64/64  100.00%           348/358   97.21%
 cli/serve+watch                      66/66  100.00%           376/395   95.19%
 cli/test                           490/500   98.00%         3788/3860   98.13%
 crates/backend                       70/70  100.00%           421/441   95.46%
-crates/diagnostics                 301/302   99.67%         2384/2475   96.32%
+crates/diagnostics                 305/306   99.67%         2485/2577   96.43%
 crates/docs                        296/296  100.00%           888/991   89.61%
 crates/hash                          20/20  100.00%           331/385   85.97%
 crates/js                        1164/1182   98.48%         6056/6292   96.25%
@@ -24,10 +24,10 @@ crates/semantics                 2464/2464  100.00%       15134/15424   98.12%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1618/1624   99.63%       10270/10800   95.09%
 crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          18306/18376   99.62%     118086/121474   97.21%
+total                          18310/18380   99.62%     118260/121649   97.21%
 
 cli/src                           branches                      lines         
-build                            2177/2177  100.00%       16165/16627   97.22%
+build                            2177/2177  100.00%       16238/16700   97.23%
 commands/add                           8/8  100.00%             69/72   95.83%
 commands/arguments                   43/44   97.73%           125/129   96.90%
 commands/build                     130/130  100.00%           760/783   97.06%
