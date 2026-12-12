@@ -856,6 +856,14 @@ fn merge(parts: Vec<Part>) -> Vec<Part> {
     merged
 }
 
+/// Where a worker renders ([`Generator::show`]): the string so far, and the
+/// closing text still owed after the value, innermost last.
+#[derive(Clone)]
+struct Sink {
+    acc: Expr,
+    close: Expr,
+}
+
 /// One side's pattern bindings: each field's index, local and type.
 type Binds = Vec<(FieldId, LocalId, Ty)>;
 
@@ -959,6 +967,9 @@ struct Generator {
     cycles: Cycles,
     /// `str.concat` as a function ([`Generator::concat`]), once minted.
     concat: Option<FuncIdx>,
+    /// The loop that appends a worker's closing text ([`Generator::flush`]),
+    /// once minted.
+    flush: Option<FuncIdx>,
     /// The three helpers every decoder shares ([`Generator::helper`]).
     helpers: HashMap<Helper, FuncIdx>,
     /// How many runtime functions decoders call ([`Generator::rt`]),
@@ -1007,6 +1018,7 @@ impl Generator {
             work: Vec::new(),
             cycles: Cycles::default(),
             concat: None,
+            flush: None,
             helpers: HashMap::default(),
             runtime: 0,
             out,
@@ -1524,7 +1536,8 @@ impl Generator {
                 if self.recursive(desc) {
                     let f = self.worker(desc)?;
                     let (empty, str_ty) = (self.str_lit(""), self.str_ty());
-                    self.call(f, vec![empty, xe], str_ty)
+                    let none = self.closers();
+                    self.call(f, vec![empty, xe, none], str_ty)
                 } else {
                     self.show(desc, None, xe, &mut frame)?
                 }
@@ -1551,15 +1564,21 @@ impl Generator {
         Some((frame, expr))
     }
 
-    /// A worker's parameters, the string it appends to and the value, and its
-    /// body ([`Generator::worker`]).
+    /// A worker's parameters, the string it appends to, the value and the
+    /// closing text it owes, and its body ([`Generator::worker`]).
     fn worker_body(&mut self, desc: usize) -> Option<(Frame, Expr)> {
         let (ty, str_ty) = (self.ty_of(desc), self.str_ty());
+        let strs = Ty::array(str_ty);
         let mut frame = Frame::new();
         let acc = frame.param("acc", &str_ty);
         let x = frame.param("x", &ty);
-        let (acc, x) = (self.local_expr(acc, &str_ty), self.local_expr(x, &ty));
-        let expr = self.show(desc, Some(acc), x, &mut frame)?;
+        let close = frame.param("close", &strs);
+        let sink = Sink {
+            acc: self.local_expr(acc, &str_ty),
+            close: self.local_expr(close, &strs),
+        };
+        let x = self.local_expr(x, &ty);
+        let expr = self.show(desc, Some(sink), x, &mut frame)?;
         Some((frame, expr))
     }
 
@@ -2248,7 +2267,8 @@ impl Generator {
 
     // -- rendering ----------------------------------------------------------
 
-    /// `x`'s rendering, or, under `acc`, `acc` with `x`'s rendering appended.
+    /// `x`'s rendering, or, under a sink, its string with `x`'s rendering and
+    /// then its closing text appended.
     ///
     /// A `show` answers a string of its own, and a field's rendering is a
     /// string its parent copies into its own. That is cheap for a type only as
@@ -2261,7 +2281,14 @@ impl Generator {
     /// written once. `str.concat` takes the string, which is unique, and grows
     /// it in place, doubling when it is full (MEMORY.md §5.3). A field that
     /// can't be deep is rendered by its own `show` and appended.
-    fn show(&mut self, desc: usize, acc: Option<Expr>, x: Expr, frame: &mut Frame) -> Option<Expr> {
+    ///
+    /// Text after a deep field is owed rather than written, so that the field
+    /// is the worker's last act: a call in tail position, which
+    /// `middle::tail_calls` makes a loop. The sink's `close` lists what is
+    /// owed, and [`Generator::flush`] writes it where a value ends with no
+    /// deep field. An `Option`, a tuple or a list on the way is written out
+    /// in place ([`Generator::into`]), so the call is to the worker itself.
+    fn show(&mut self, desc: usize, acc: Option<Sink>, x: Expr, frame: &mut Frame) -> Option<Expr> {
         let str_ty = self.str_ty();
         let descs = std::rc::Rc::clone(&self.descs);
         match descs.get(desc)? {
@@ -2319,16 +2346,16 @@ impl Generator {
                     .entries()
                     .map(|(i, f)| (f.name.clone(), i, f.ty))
                     .collect();
-                self.show_fields(name, *record, &parts, acc, x, false)
+                self.show_fields(name, *record, &parts, acc, x, false, frame)
             }
             Desc::Tuple(es) => {
                 let parts: Vec<(String, FieldId, usize)> =
                     es.entries().map(|(i, d)| (String::new(), i, *d)).collect();
-                self.show_fields("", false, &parts, acc, x, true)
+                self.show_fields("", false, &parts, acc, x, true, frame)
             }
             Desc::Array(elem) => {
                 let elem_ty = self.ty_of(*elem);
-                let Some(acc) = acc else {
+                let Some(sink) = acc else {
                     let f = self.request(Op::Show, *elem)?;
                     let ptr = self.fn_ref(f, vec![elem_ty], str_ty);
                     return Some(self.intrinsic(
@@ -2338,25 +2365,22 @@ impl Generator {
                         str_ty,
                     ));
                 };
-                // The list is deep only through its elements, so they can be
-                // deep too, and each is appended by its own worker.
-                let f = self.worker(*elem)?;
-                let ptr = self.fn_ref(f, vec![str_ty, elem_ty], str_ty);
-                // A function rather than an `ExprKind::Intrinsic`, so that
-                // `middle::rc` hands it the accumulator (`TAKEN_NATIVELY`).
-                Some(self.rt("deriveArrayShowInto", vec![acc, x, ptr], str_ty))
+                self.into(sink, desc, x, frame)
             }
             Desc::Option(inner) => {
+                if let Some(sink) = acc {
+                    return self.into(sink, desc, x, frame);
+                }
                 let ty = self.ty_of(desc);
                 let inner_ty = self.ty_of(*inner);
                 let v = frame.local("v", &inner_ty);
                 let some =
                     self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
                 let value = self.local_expr(v, &inner_ty);
-                let shown = self.part(acc.is_some(), *inner, value)?;
+                let shown = self.part(false, *inner, value)?;
                 let parts = vec![Part::Text(".Some(".into()), shown, Part::Text(")".into())];
-                let body = self.rendered(acc.clone(), parts)?;
-                let none = self.rendered(acc, vec![Part::Text(".None".into())])?;
+                let body = self.rendered(None, parts, frame)?;
+                let none = self.rendered(None, vec![Part::Text(".None".into())], frame)?;
                 Some(self.match_(
                     x,
                     vec![self.arm(some, body), self.arm(self.wild(&ty), none)],
@@ -2400,7 +2424,7 @@ impl Generator {
                             ")".to_string()
                         }));
                     }
-                    let body = self.rendered(acc.clone(), parts)?;
+                    let body = self.rendered(acc.clone(), parts, frame)?;
                     arms.push(self.arm(pat, body));
                 }
                 Some(self.match_(x, arms, str_ty))
@@ -2409,9 +2433,9 @@ impl Generator {
                 let xs = self.members_of(*to, *list, x);
                 match acc {
                     None => self.at(Op::Show, *list, vec![xs]),
-                    Some(acc) => {
+                    Some(sink) => {
                         let f = self.worker(*list)?;
-                        Some(self.call(f, vec![acc, xs], str_ty))
+                        Some(self.call(f, vec![sink.acc, xs, sink.close], str_ty))
                     }
                 }
             }
@@ -2468,25 +2492,231 @@ impl Generator {
         Some(Part::Str(self.at(Op::Show, desc, vec![value])?))
     }
 
-    /// `parts` rendered: joined into a string of their own, or, under `acc`,
-    /// appended to it in order.
-    fn rendered(&mut self, acc: Option<Expr>, parts: Vec<Part>) -> Option<Expr> {
-        let Some(mut acc) = acc else {
+    /// `parts` rendered: joined into a string of their own, or, under a sink,
+    /// appended to its string in order, then its closing text. The last part
+    /// a worker appends is appended last, with what follows it owed.
+    fn rendered(
+        &mut self,
+        sink: Option<Sink>,
+        parts: Vec<Part>,
+        frame: &mut Frame,
+    ) -> Option<Expr> {
+        let Some(Sink { acc, close }) = sink else {
             return Some(self.one_string(parts));
         };
+        // The parts before the last deep one, that one, and the rest.
+        let (mut head, mut last, mut after) = (Vec::new(), None, Vec::new());
+        for p in merge(parts) {
+            match p {
+                Part::Into(d, value) => {
+                    if let Some((d, value)) = last.replace((d, value)) {
+                        head.push(Part::Into(d, value));
+                    }
+                    head.append(&mut after);
+                }
+                p => after.push(p),
+            }
+        }
+        let acc = self.appended(acc, head)?;
+        let Some((d, value)) = last else {
+            let acc = self.append(acc, after);
+            return self.flush(acc, close);
+        };
+        let owed = self.one_string(after);
+        let close = self.pushed(close, owed);
+        self.into(Sink { acc, close }, d, value, frame)
+    }
+
+    /// `acc` with `parts` appended, each deep one by its worker, which owes
+    /// nothing.
+    fn appended(&mut self, mut acc: Expr, parts: Vec<Part>) -> Option<Expr> {
         let str_ty = self.str_ty();
         let mut run: Vec<Part> = Vec::new();
-        for p in merge(parts) {
+        for p in parts {
             match p {
                 Part::Into(d, value) => {
                     acc = self.append(acc, std::mem::take(&mut run));
                     let f = self.worker(d)?;
-                    acc = self.call(f, vec![acc, value], str_ty);
+                    let none = self.closers();
+                    acc = self.call(f, vec![acc, value, none], str_ty);
                 }
                 p => run.push(p),
             }
         }
+        if run.is_empty() {
+            return Some(acc);
+        }
         Some(self.append(acc, run))
+    }
+
+    /// A value of the described type, which can be deep, appended to the
+    /// sink's string, then the sink's closing text. An `Option`, a tuple or a
+    /// list is written out in place, so that the value it holds is appended
+    /// in tail position too, and anything else is its worker's tail call.
+    fn into(&mut self, sink: Sink, desc: usize, x: Expr, frame: &mut Frame) -> Option<Expr> {
+        let descs = std::rc::Rc::clone(&self.descs);
+        match descs.get(desc)? {
+            Desc::Option(inner) => {
+                let (named, sink) = self.named(sink, frame);
+                let ty = self.ty_of(desc);
+                let inner_ty = self.ty_of(*inner);
+                let v = frame.local("v", &inner_ty);
+                let some =
+                    self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
+                let value = self.local_expr(v, &inner_ty);
+                let shown = self.part(true, *inner, value)?;
+                let parts = vec![Part::Text(".Some(".into()), shown, Part::Text(")".into())];
+                let body = self.rendered(Some(sink.clone()), parts, frame)?;
+                let none = vec![Part::Text(".None".into())];
+                let none = self.rendered(Some(sink), none, frame)?;
+                let arms = vec![self.arm(some, body), self.arm(self.wild(&ty), none)];
+                Some(self.block(named, self.match_(x, arms, self.str_ty())))
+            }
+            Desc::Tuple(es) => {
+                let parts: Vec<(String, FieldId, usize)> =
+                    es.entries().map(|(i, d)| (String::new(), i, *d)).collect();
+                self.show_fields("", false, &parts, Some(sink), x, true, frame)
+            }
+            Desc::Array(elem) => self.into_list(sink, *elem, x, frame),
+            _ => {
+                let f = self.worker(desc)?;
+                Some(self.call(f, vec![sink.acc, x, sink.close], self.str_ty()))
+            }
+        }
+    }
+
+    /// [`Generator::into`] for a list: `[` and every element but the last,
+    /// each followed by `, `, through [`Generator::list_init`]'s loop, then
+    /// the last element in tail position, and `]` owed after it.
+    fn into_list(&mut self, sink: Sink, elem: usize, xs: Expr, frame: &mut Frame) -> Option<Expr> {
+        let (str_ty, int) = (self.str_ty(), self.prim_ty(Prim::I64));
+        let open = self.str_lit("[");
+        let f = self.concat();
+        let opened = self.call(f, vec![sink.acc, open], str_ty);
+        let length = self.rt("list.length", vec![xs.clone()], int);
+        let last = frame.local("last", &int);
+        let last_e = self.local_expr(last, &int);
+        let init = self.list_init(Op::Show, elem)?;
+        let walked = self.call(
+            init,
+            vec![opened, xs.clone(), self.int_lit(0), last_e.clone()],
+            str_ty,
+        );
+        let mut named = vec![self.let_(last, int, self.minus_one(length))];
+        let (more, sink) = self.named(
+            Sink {
+                acc: walked,
+                close: sink.close,
+            },
+            frame,
+        );
+        named.extend(more);
+        let x = frame.local("x", &self.ty_of(elem));
+        let value = self.local_expr(x, &self.ty_of(elem));
+        let shown = self.part(true, elem, value)?;
+        let parts = vec![shown, Part::Text("]".into())];
+        let then = self.rendered(Some(sink.clone()), parts, frame)?;
+        let empty = self.rendered(Some(sink), vec![Part::Text("]".into())], frame)?;
+        let body = self.on_index(xs, last_e, x, elem, then, empty)?;
+        Some(self.block(named, body))
+    }
+
+    /// The sink's string and closing text bound to locals, for a body that
+    /// reads them in more than one arm.
+    fn named(&mut self, sink: Sink, frame: &mut Frame) -> (Vec<typed::Stmt>, Sink) {
+        let (str_ty, strs) = (self.str_ty(), Ty::array(self.str_ty()));
+        let acc = frame.local("acc", &str_ty);
+        let close = frame.local("close", &strs);
+        let stmts = vec![
+            self.let_(acc, str_ty, sink.acc),
+            self.let_(close, strs, sink.close),
+        ];
+        let sink = Sink {
+            acc: self.local_expr(acc, &str_ty),
+            close: self.local_expr(close, &strs),
+        };
+        (stmts, sink)
+    }
+
+    /// An empty list of closing text.
+    fn closers(&self) -> Expr {
+        let elem = self.str_ty();
+        Expr::new(
+            ExprKind::Array {
+                elem,
+                elems: Vec::new(),
+            },
+            Ty::array(elem),
+            Span::NONE,
+        )
+    }
+
+    /// `close` with `owed` added, innermost.
+    fn pushed(&mut self, close: Expr, owed: Expr) -> Expr {
+        let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
+        let ty = close.ty;
+        self.rt("list.push", vec![close, unit, owed], ty)
+    }
+
+    /// `acc` with the closing text in `close` appended, innermost first.
+    fn flush(&mut self, acc: Expr, close: Expr) -> Option<Expr> {
+        let str_ty = self.str_ty();
+        let f = self.flusher()?;
+        Some(self.call(f, vec![acc, close, self.int_lit(0)], str_ty))
+    }
+
+    /// `flush(acc, close, i)`, which appends `close`'s text from its `i`th
+    /// last, minted once and written as the loop `middle::tail_calls` makes.
+    fn flusher(&mut self) -> Option<FuncIdx> {
+        if let Some(f) = self.flush {
+            return Some(f);
+        }
+        let (str_ty, int) = (self.str_ty(), self.prim_ty(Prim::I64));
+        let strs = Ty::array(str_ty);
+        let mut frame = Frame::new();
+        let acc = frame.param("acc", &str_ty);
+        let close = frame.param("close", &strs);
+        let i = frame.param("i", &int);
+        let s = frame.local("s", &str_ty);
+        let (acc, close, ie) = (
+            self.local_expr(acc, &str_ty),
+            self.local_expr(close, &strs),
+            self.local_expr(i, &int),
+        );
+        let n = self.rt("list.length", vec![close.clone()], int);
+        let stop = self.prim_test(PrimOp::Ge, Prim::I64, ie.clone(), n.clone());
+        let at = Expr::new(
+            ExprKind::Prim {
+                op: PrimOp::Sub,
+                prim: Prim::I64,
+                args: Box::new([self.minus_one(n), ie.clone()]),
+            },
+            int,
+            Span::NONE,
+        );
+        let f = self.concat();
+        let appended = self.call(f, vec![acc.clone(), self.local_expr(s, &str_ty)], str_ty);
+        let again = Expr::new(
+            ExprKind::Continue {
+                func: None,
+                entry: 0,
+                args: vec![appended, close.clone(), self.plus_one(ie)],
+            },
+            str_ty,
+            Span::NONE,
+        );
+        let step = self.on_index_of(close, at, s, str_ty, again, acc.clone())?;
+        let body = self.choose(stop, acc, step, str_ty);
+        let body = Expr::new(
+            ExprKind::Loop {
+                entries: vec![body],
+            },
+            str_ty,
+            Span::NONE,
+        );
+        let f = self.mint("derive$flush", frame, body, str_ty);
+        self.flush = Some(f);
+        Some(f)
     }
 
     /// `acc` with a run of strings appended. The run is joined first, so it
@@ -2629,9 +2859,10 @@ impl Generator {
         name: &str,
         record: bool,
         fields: &[(String, FieldId, usize)],
-        acc: Option<Expr>,
+        acc: Option<Sink>,
         x: Expr,
         tuple: bool,
+        frame: &mut Frame,
     ) -> Option<Expr> {
         let open = if tuple {
             "(".to_string()
@@ -2655,7 +2886,7 @@ impl Generator {
             parts.push(self.part(acc.is_some(), *d, proj)?);
         }
         parts.push(Part::Text(close.to_string()));
-        self.rendered(acc, parts)
+        self.rendered(acc, parts, frame)
     }
 
     // -- JSON ---------------------------------------------------------------
@@ -4095,7 +4326,19 @@ impl Generator {
         then: Expr,
         otherwise: Expr,
     ) -> Option<Expr> {
-        let elem_ty = self.ty_of(elem);
+        self.on_index_of(xs, i, x, self.ty_of(elem), then, otherwise)
+    }
+
+    /// [`Generator::on_index`], by the element's type.
+    fn on_index_of(
+        &self,
+        xs: Expr,
+        i: Expr,
+        x: LocalId,
+        elem_ty: Ty,
+        then: Expr,
+        otherwise: Expr,
+    ) -> Option<Expr> {
         let at = self.index(xs, i, elem_ty)?;
         let opt = at.ty;
         let some = self.variant_pattern(&opt, OPTION_SOME, &[(FieldId::FIRST, x, elem_ty)])?;
@@ -4122,8 +4365,10 @@ impl Generator {
 
     /// The loop over a list's elements from `i` up to, not including, `k`,
     /// for [`Generator::walk_at`]: `eqi(xs, ys, i, k): Bool` and
-    /// `cmpi(xs, ys, i, k): Order` stop at the first difference, and
-    /// `hashi(h, xs, i, k): U64` mixes each element into `h`. Minted once per
+    /// `cmpi(xs, ys, i, k): Order` stop at the first difference,
+    /// `hashi(h, xs, i, k): U64` mixes each element into `h`, and
+    /// `showi(acc, xs, i, k): Str` appends each element and `, `, each by the
+    /// element's worker ([`Generator::into_list`]). Minted once per
     /// operation and element, written as the loop `middle::tail_calls` makes.
     fn list_init(&mut self, op: Op, elem: usize) -> Option<FuncIdx> {
         if let Some(f) = self.inits.get(&(op, elem)) {
@@ -4134,12 +4379,13 @@ impl Generator {
         let int = self.prim_ty(Prim::I64);
         let ret = self.result_ty(op);
         let mut frame = Frame::new();
-        let first = if op == Op::Hash {
-            frame.param("h", &ret)
-        } else {
-            frame.param("xs", &list_ty)
+        let first = match op {
+            Op::Hash => frame.param("h", &ret),
+            Op::Show => frame.param("acc", &ret),
+            _ => frame.param("xs", &list_ty),
         };
-        let second = frame.param(if op == Op::Hash { "xs" } else { "ys" }, &list_ty);
+        let accumulates = matches!(op, Op::Hash | Op::Show);
+        let second = frame.param(if accumulates { "xs" } else { "ys" }, &list_ty);
         let i = frame.param("i", &int);
         let k = frame.param("k", &int);
         let (ie, ke) = (self.local_expr(i, &int), self.local_expr(k, &int));
@@ -4156,10 +4402,19 @@ impl Generator {
         };
         let x = frame.local("x", &elem_ty);
         let xe = self.local_expr(x, &elem_ty);
-        let (done, step) = if op == Op::Hash {
+        let (done, step) = if accumulates {
             let h = self.local_expr(first, &ret);
             let xs = self.local_expr(second, &list_ty);
-            let mixed = self.at_hash(elem, h.clone(), xe)?;
+            let mixed = if op == Op::Hash {
+                self.at_hash(elem, h.clone(), xe)?
+            } else {
+                let f = self.worker(elem)?;
+                let none = self.closers();
+                let shown = self.call(f, vec![h.clone(), xe, none], ret);
+                let comma = self.str_lit(", ");
+                let f = self.concat();
+                self.call(f, vec![shown, comma], ret)
+            };
             let step = again(self, mixed, xs.clone());
             (h.clone(), self.on_index(xs, ie.clone(), x, elem, step, h)?)
         } else {

@@ -87,7 +87,6 @@ pub(super) fn handles(key: &str) -> bool {
             | "deriveArrayEq"
             | "deriveArrayCompare"
             | "deriveArrayShow"
-            | "deriveArrayShowInto"
             | "deriveArrayHash"
     ) || derive_map(key).is_some()
         || intrinsic_keys::list_call(key).is_some()
@@ -110,9 +109,7 @@ fn derive_map(key: &str) -> Option<intrinsic_keys::ListCall> {
 /// `deriveArray*` calls as `(xs, ys, step)`, `(h, xs, step)` and `(xs, step)`.
 fn step_at(key: &str) -> Option<usize> {
     match key {
-        "deriveArrayEq" | "deriveArrayCompare" | "deriveArrayHash" | "deriveArrayShowInto" => {
-            Some(2)
-        }
+        "deriveArrayEq" | "deriveArrayCompare" | "deriveArrayHash" => Some(2),
         "deriveArrayShow" => Some(1),
         _ => derive_map(key)
             .or_else(|| intrinsic_keys::list_call(key))
@@ -462,7 +459,6 @@ impl FnLower<'_> {
                 return self.derive_array(key == "deriveArrayEq", vals, tys, step, ret)
             }
             "deriveArrayShow" => return self.derive_show(vals, tys, step, ret),
-            "deriveArrayShowInto" => return self.derive_show_into(vals, tys, step, ret),
             "deriveArrayHash" => return self.derive_hash(vals, tys, step, ret),
             _ => {}
         }
@@ -1223,59 +1219,6 @@ impl FnLower<'_> {
         let joined = self.call_intrinsic(ret_t, ret, "show.list", Box::new([strs]));
         self.push(Inst::DecRef { value: strs });
         Some(joined)
-    }
-
-    /// `deriveArrayShowInto`: `[a, b]` appended to the accumulator, each
-    /// element by the element's own generated worker, which appends it too.
-    /// The accumulator arrives owned (`rc::TAKEN_NATIVELY`) and each join takes
-    /// it, so a unique one grows in place. Only a list whose elements can hold
-    /// the list again is shown this way (`middle::derives`'s workers).
-    fn derive_show_into(
-        &mut self,
-        vals: &[ValueId],
-        tys: &[Ty],
-        step: Option<Named>,
-        ret: &Ty,
-    ) -> Option<ValueId> {
-        let (&acc, &xs, &f) = (vals.first()?, vals.get(1)?, vals.get(2)?);
-        let elem = elem_of(tys.get(1)?)?;
-        let (elem_t, ret_t) = (self.type_of(&elem), self.type_of(ret));
-        let callee = self.callee(f, step, 2);
-        let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
-        let concat = |this: &mut Self, acc: ValueId, text: &str| {
-            let s = this.constant(ret_t, Const::Str(text.into()));
-            this.call_intrinsic(ret_t, ret, "str.concat", Box::new([acc, s]))
-        };
-        let opened = concat(self, acc, "[");
-        // The separator before each element: none before the first.
-        let none = self.constant(ret_t, Const::Str("".into()));
-        let w = self.walk(n, &[opened, none]);
-        let (&acc, &sep) = (w.vars.first()?, w.vars.get(1)?);
-        let t = self.list_of(elem);
-        let e = self.emit(elem_t, |dest| Inst::ArrayGet {
-            dest,
-            ty: t,
-            array: xs,
-            index: w.i,
-        });
-        let separated = self.call_intrinsic(ret_t, ret, "str.concat", Box::new([acc, sep]));
-        let args = vec![
-            Arg {
-                value: separated,
-                ty: *ret,
-                owned: true,
-            },
-            Arg {
-                value: e,
-                ty: elem,
-                owned: false,
-            },
-        ];
-        let next = self.step(&callee, args, ret_t);
-        let comma = self.constant(ret_t, Const::Str(", ".into()));
-        self.again(&w, vec![next, comma]);
-        self.end(&w);
-        Some(concat(self, acc, "]"))
     }
 
     /// `sortBy`: a scan for a list already in order, then runs of [`SORT_RUN`]
