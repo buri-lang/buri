@@ -945,11 +945,10 @@ impl Monomorphizer<'_> {
         self.append(d, acc, s)
     }
 
-    /// `acc` with a run of pieces appended, as one string.
+    /// `acc` with a run of pieces appended, as one string. A run is never
+    /// empty: a value's text opens with its name or a bracket, and a worker's
+    /// piece always follows a separator.
     fn flush(&mut self, d: &Deriving, acc: Expr, run: Vec<Piece>) -> Expr {
-        if run.is_empty() {
-            return acc;
-        }
         let s = self.one_string(run);
         self.append(d, acc, s)
     }

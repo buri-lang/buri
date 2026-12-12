@@ -3522,7 +3522,7 @@ impl Generator {
     }
 
     /// `p` with a literal suffix: `$.name`, `$[0]`.
-    fn path(&self, p: Expr, suffix: &str) -> Expr {
+    fn path(&self, p: Expr, suffix: &str) -> Option<Expr> {
         self.path_of(p, self.str_lit(suffix))
     }
 
@@ -3533,7 +3533,7 @@ impl Generator {
     /// deep the value. Written as text it was copied at every level, and a
     /// value 100,000 deep kept 40 GB of paths. Only an error writes it out
     /// ([`Helper::Text`]).
-    fn path_of(&self, p: Expr, suffix: Expr) -> Expr {
+    fn path_of(&self, p: Expr, suffix: Expr) -> Option<Expr> {
         let json = self.json_ty();
         let pair = Ty::tuple([self.str_ty(), json]);
         let member = Expr::new(ExprKind::Tuple(vec![suffix, p]), pair, Span::NONE);
@@ -3545,10 +3545,7 @@ impl Generator {
             Ty::array(pair),
             Span::NONE,
         );
-        let object = self.env.json_variant("Object");
-        object
-            .and_then(|v| self.enum_lit(&json, v, vec![members]))
-            .unwrap_or_else(|| Expr::new(ExprKind::Unit, json, Span::NONE))
+        self.enum_lit(&json, self.env.json_variant("Object")?, vec![members])
     }
 
     /// The text of the path `p`.
@@ -3639,7 +3636,8 @@ impl Generator {
 
     /// `let v = decode(j, p)?;`, and `v`. On the way to a [`Hole`], the
     /// value is decoded in place instead, and at the hole it is the decoded
-    /// level the hole holds, where it holds one.
+    /// level the hole holds, where it holds one. A hole is handed only to
+    /// a part that reaches its target.
     fn decode_into(
         &mut self,
         desc: usize,
@@ -3652,7 +3650,7 @@ impl Generator {
         let ty = self.ty_of(desc);
         let ret = self.decoded(&ty)?;
         let got = match hole {
-            Some(h) if desc != h.target && self.reaches(desc, h.target) => {
+            Some(h) if desc != h.target => {
                 let json = self.json_ty();
                 let (jl, pl) = (frame.local("j", &json), frame.local("p", &json));
                 stmts.push(self.let_(jl, json, j));
@@ -3663,7 +3661,7 @@ impl Generator {
                 let f = self.request(Op::FromJson, desc)?;
                 let call = self.call(f, vec![j, p], ret);
                 match hole {
-                    Some(h) if desc == h.target => {
+                    Some(h) => {
                         let r = frame.local("r", &ret);
                         let some = self.variant_pattern(
                             &h.r.ty,
@@ -3676,7 +3674,7 @@ impl Generator {
                         ];
                         self.match_(h.r.clone(), arms, ret)
                     }
-                    _ => call,
+                    None => call,
                 }
             }
         };
@@ -3961,7 +3959,7 @@ impl Generator {
             let found = self.call(member, args, found_ty);
             let m = frame.local("m", &json);
             stmts.push(self.let_(m, json, self.tried(found, json)));
-            let at = self.path(pe.clone(), &format!(".{name}"));
+            let at = self.path(pe.clone(), &format!(".{name}"))?;
             let m = self.local_expr(m, &json);
             let h = hole.filter(|_| deep == Some(i));
             vals.push(self.decode_into(*d, m, at, &mut stmts, frame, h)?);
@@ -3992,7 +3990,7 @@ impl Generator {
         for (i, d) in items.iter().enumerate() {
             let e = frame.local("e", &json);
             elems.push(self.binding(e, json));
-            let at = self.path(pe.clone(), &format!("[{i}]"));
+            let at = self.path(pe.clone(), &format!("[{i}]"))?;
             let e = self.local_expr(e, &json);
             let h = hole.filter(|_| deep == Some(i));
             vals.push(self.decode_into(*d, e, at, &mut stmts, frame, h)?);
@@ -4064,7 +4062,7 @@ impl Generator {
                     self.local_expr(l, ty)
                 };
                 let e = frame.local("e", &json);
-                let at = self.element_path(pe.clone(), last_e.clone());
+                let at = self.element_path(pe.clone(), last_e.clone())?;
                 let ee = self.local_expr(e, &json);
                 let v = self.decode_into(elem, ee, at, &mut stmts, frame, Some(h))?;
                 let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
@@ -4107,7 +4105,7 @@ impl Generator {
         let opt = at.ty;
         let e = frame.local("e", &json);
         let some = self.variant_pattern(&opt, OPTION_SOME, &[(FieldId::FIRST, e, json)])?;
-        let path = self.element_path(pe.clone(), ie.clone());
+        let path = self.element_path(pe.clone(), ie.clone())?;
         let mut stmts = Vec::new();
         let ee = self.local_expr(e, &json);
         let v = self.decode_into(elem, ee, path, &mut stmts, &mut frame, None)?;
@@ -4149,7 +4147,7 @@ impl Generator {
     }
 
     /// `p[i]`, with `i` shown.
-    fn element_path(&self, p: Expr, i: Expr) -> Expr {
+    fn element_path(&self, p: Expr, i: Expr) -> Option<Expr> {
         let (int, str_ty) = (self.prim_ty(Prim::I64), self.str_ty());
         let shown = self.intrinsic("derivePrimShow", vec![int], vec![i], str_ty);
         let suffix = self.template_of(vec![
@@ -4363,7 +4361,7 @@ impl Generator {
                 let last = frame.local("last", &int);
                 let last_e = self.local_expr(last, &int);
                 let e = frame.local("e", &json);
-                let at = self.element_path(pe, last_e.clone());
+                let at = self.element_path(pe, last_e.clone())?;
                 let ee = self.local_expr(e, &json);
                 let then = self.next_at(*elem, target, ee, at, frame)?;
                 let found = self.on_index_of(xse.clone(), last_e, e, json, then, none.clone())?;
@@ -4394,7 +4392,7 @@ impl Generator {
                     if !parts.iter().any(|(_, d)| self.reaches(*d, target)) {
                         continue;
                     }
-                    let at = self.path(pe.clone(), &format!(".{}", v.name));
+                    let at = self.path(pe.clone(), &format!(".{}", v.name))?;
                     let then = self.next_in(v.record, &parts, target, inner.clone(), at, frame)?;
                     let pat = Pattern {
                         kind: PatKind::Str(Name::new(&v.name)),
@@ -4469,7 +4467,7 @@ impl Generator {
             ];
             let got = self.call(member, args, self.decoded(&json)?);
             let m = frame.local("m", &json);
-            let at = self.path(pe, &format!(".{name}"));
+            let at = self.path(pe, &format!(".{name}"))?;
             let then = self.next_at(*d, target, self.local_expr(m, &json), at, frame)?;
             let result = got.ty;
             let ok = self.variant_pattern(&result, RESULT_OK, &[(FieldId::FIRST, m, json)])?;
@@ -4483,7 +4481,7 @@ impl Generator {
             let xs_ty = Ty::array(json);
             let xs = frame.local("xs", &xs_ty);
             let e = frame.local("e", &json);
-            let at = self.path(pe, &format!("[{k}]"));
+            let at = self.path(pe, &format!("[{k}]"))?;
             let then = self.next_at(*d, target, self.local_expr(e, &json), at, frame)?;
             let xse = self.local_expr(xs, &xs_ty);
             let found = self.on_index_of(xse, self.int_lit(k), e, json, then, none.clone())?;
@@ -4560,7 +4558,7 @@ impl Generator {
                     let items: Vec<usize> = v.fields.iter().map(|f| f.ty).collect();
                     self.decode_array(ty, inner_e.clone(), qe, &items, build, frame, hole)?
                 };
-                let at = self.path(pe.clone(), &format!(".{}", v.name));
+                let at = self.path(pe.clone(), &format!(".{}", v.name))?;
                 self.block(vec![self.let_(q, json, at)], payload)
             };
             arms.push(self.arm(named_pat(&v.name), body));
@@ -5103,11 +5101,8 @@ impl Generator {
             };
             self.choose(same_length, rest, other, ret)
         };
-        Some(if stmts.is_empty() {
-            body
-        } else {
-            self.block(stmts, body)
-        })
+        // A list's length is always named, so there is a statement.
+        Some(self.block(stmts, body))
     }
 
     /// `match xs[i] { .Some(x) => then, _ => otherwise }`, with `x` an
@@ -5432,10 +5427,10 @@ fn rewrite(
             continue;
         };
         if key == JSON_DECODE {
-            let (Some(decoder), Some(root)) = (routed.get(&(Op::FromJson, d)).copied(), root)
-            else {
+            let Some(decoder) = routed.get(&(Op::FromJson, d)).copied() else {
                 continue;
             };
+            let root = root.or_ice("a decoder is generated only where `core/json` is loaded");
             decoder_body(program.funcs.get_mut(i), decoder, root.clone());
             continue;
         }

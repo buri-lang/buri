@@ -6,7 +6,7 @@
 //! with `abort: stack exhausted`.
 
 use super::ready;
-use super::shapes::prints;
+use super::shapes::prints_built_in;
 
 /// How deep every value here goes.
 const DEPTH: usize = 100_000;
@@ -44,7 +44,8 @@ fn program(decls: &str, body: &str, shown: &str) -> String {
 
 fn deep(name: &str, decls: &str, body: &str, shown: &str, expected: &str) {
     let body = body.replace("DEPTH", &DEPTH.to_string());
-    prints(
+    prints_built_in(
+        &[("debug", &[])],
         &format!("e2e-deep-{name}"),
         &program(decls, &body, shown),
         &[expected.to_string()],
@@ -301,7 +302,8 @@ const TAG: &str = "struct Tag {\n    n: Int,\n}\n\n\
                    self.n.show(ctx)\n    }\n}\n\n";
 
 /// Recursive types whose derived `Show` reaches [`TAG`]'s: directly, through
-/// a list, and through an `Option` field, each with its `build(n)`.
+/// a list, through an `Option` field and on both sides of a tree, each with
+/// its `build(n)`.
 const TAGGED: &str = "enum Tags {\n    Nil,\n    Cons(Tag, Tags),\n}\n\n\
                       derive Show for Tags;\n\n\
                       fn tags(n: Int, acc: Tags): Tags {\n    \
@@ -315,7 +317,11 @@ const TAGGED: &str = "enum Tags {\n    Nil,\n    Cons(Tag, Tags),\n}\n\n\
                       fn links(n: Int, acc: Option<Link>): Option<Link> {\n    \
                       if (n == 0) { acc } else { links(n - 1, .Some(Link { tag: Tag { n: n }, next: acc })) }\n}\n\n\
                       struct Bag {\n    tags: [Tag],\n    pairs: [(Tag, Int)],\n}\n\n\
-                      derive Show for Bag;\n";
+                      derive Show for Bag;\n\n\
+                      enum Pine {\n    Twig,\n    Fork(Pine, Tag, Pine),\n}\n\n\
+                      derive Show for Pine;\n\n\
+                      fn pine(n: Int, acc: Pine): Pine {\n    \
+                      if (n == 0) { acc } else { pine(n - 1, .Fork(acc, Tag { n: n }, .Twig)) }\n}\n";
 
 /// How deep the values reaching a hand-written `Show` go. Each level is a
 /// call on JavaScript, so this is deep rather than [`DEPTH`] deep;
@@ -333,11 +339,12 @@ fn values_reaching_a_hand_written_show_are_shown_through_it() {
         "    let a = tags(2, .Nil);\n    let b = bush(2, .Bush(Tag { n: 0 }, []));\n    \
          let c = links(2, .None);\n    \
          let d = Bag { tags: [Tag { n: 1 }, Tag { n: 2 }], pairs: [(Tag { n: 3 }, 4)] };\n    \
-         let e = Bag { tags: [], pairs: [] };\n",
-        "${a.show(ctx)} ${b.show(ctx)} ${c.show(ctx)} ${d.show(ctx)} ${e.show(ctx)}",
+         let e = Bag { tags: [], pairs: [] };\n    let f = pine(2, .Twig);\n",
+        "${a.show(ctx)} ${b.show(ctx)} ${c.show(ctx)} ${d.show(ctx)} ${e.show(ctx)} ${f.show(ctx)}",
         ".Cons(1, .Cons(2, .Nil)) .Bush(1, [.Bush(2, [.Bush(0, [])])]) \
          .Some(Link { tag: 1, next: .Some(Link { tag: 2, next: .None }) }) \
-         Bag { tags: [1, 2], pairs: [(3, 4)] } Bag { tags: [], pairs: [] }",
+         Bag { tags: [1, 2], pairs: [(3, 4)] } Bag { tags: [], pairs: [] } \
+         .Fork(.Fork(.Twig, 2, .Twig), 1, .Twig)",
     );
 }
 
@@ -718,6 +725,151 @@ fn a_long_chain_is_read_back_from_json() {
 fn a_deep_tree_through_lists_is_read_back_from_json() {
     unless_ready!();
     read_back("rose", "Rose");
+}
+
+/// **A value that holds itself fails decoding at its first failing field**,
+/// in order and outermost first: a field before the next level fails before
+/// anything inside it, and one after it fails only once everything inside
+/// decodes. That holds through `Option`s, lists and tuples, and through
+/// another type. Values holding such a type, in an `Option` field or a list,
+/// are written as JSON too.
+#[test]
+fn a_value_that_holds_itself_fails_decoding_at_its_first_failing_field() {
+    unless_ready!();
+    let expected: &str = ".Ok(Link { a: 1, next: .Some(Link { a: 2, next: .None, b: 3 }), b: 4 })\n\
+         .Err(.WrongType { path: \"$.next.next.a\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.next.a\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.a\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.WrongType { path: \"$.next.b\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         .Err(.Missing { path: \"$.next.next\" })\n\
+         .Err(.WrongType { path: \"$.next.next\", wanted: \"an object\", found: \"an array\" })\n\
+         .Err(.Missing { path: \"$.a\" })\n\
+         .Ok(.Node(1, [.Leaf, .Node(2, [], (\"s\", .Leaf))], (\"t\", .Leaf)))\n\
+         .Err(.UnknownVariant { path: \"$.Node[2][1].Node[2][1]\", tag: \"Oak\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][0]\", wanted: \"a string\", found: \"a number\" })\n\
+         .Err(.UnknownVariant { path: \"$.Node[1][0]\", tag: \"Oak\" })\n\
+         .Err(.UnknownVariant { path: \"$.Node[1][0].Node[2][1]\", tag: \"Oak\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][1].Node[2]\", wanted: \"an array of length 2\", found: \"an array\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][1].Node\", wanted: \"an array of length 3\", found: \"an array\" })\n\
+         .Err(.WrongType { path: \"$.Node[2][1]\", wanted: \"an object with one member, naming the variant\", found: \"an object\" })\n\
+         .Ok(Pair(true, .Some(.Some(Pair(false, .Some(.None))))))\n\
+         .Err(.WrongType { path: \"$[1][0][1][0][0]\", wanted: \"a boolean\", found: \"a number\" })\n\
+         .Err(.WrongType { path: \"$[1]\", wanted: \"an array of length 1\", found: \"an array\" })\n\
+         .Ok(Outer { n: 1, inner: Inner { back: .Some(Outer { n: 2, inner: Inner { back: .None } }) } })\n\
+         .Err(.WrongType { path: \"$.inner.back.n\", wanted: \"an integer from -9223372036854775808 to 9223372036854775807\", found: \"a string\" })\n\
+         {\"link\":{\"a\":1,\"next\":{\"a\":2,\"next\":null,\"b\":3},\"b\":4}}\n\
+         {\"trees\":[\"Leaf\",{\"Node\":[1,[\"Leaf\"],[\"s\",\"Leaf\"]]}]}\n\
+         [true,[[false,[null]]]]\n\
+         [true,[null]]\n";
+    let expected: Vec<String> = expected.lines().map(str::to_string).collect();
+    prints_built_in(
+        &[("debug", &[])],
+        "e2e-deep-decode-order",
+        r#"
+from "core/io" import * as io;
+from "core/json" import * as json;
+from "core/json" import { DecodeError, FromJson, Json, ToJson };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+derive FromJson, ToJson, Show for Link;
+struct Link {
+    a: Int,
+    next: Option<Link>,
+    b: Int,
+}
+
+derive FromJson, ToJson, Show for Tree;
+enum Tree {
+    Leaf,
+    Node(Int, [Tree], (Str, Tree)),
+}
+
+derive FromJson, ToJson, Show for Pair;
+struct Pair(Bool, Option<Option<Pair>>);
+
+derive FromJson, Show for Outer;
+struct Outer {
+    n: Int,
+    inner: Inner,
+}
+
+derive FromJson, Show for Inner;
+struct Inner {
+    back: Option<Outer>,
+}
+
+derive ToJson for Holder;
+struct Holder {
+    link: Option<Link>,
+}
+
+derive ToJson for Forest;
+struct Forest {
+    trees: [Tree],
+}
+
+fn doc<C: Allocator>(ctx: C, text: Str): Json {
+    json.parse(ctx, text).withDefault(Json.Null)
+}
+
+fn link<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Link, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+fn tree<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Tree, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+fn pair<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Pair, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+fn outer<C: Allocator + Stdout>(ctx: C, text: Str): () {
+    let r: Result<Outer, DecodeError> = json.decode(ctx, doc(ctx, text));
+    io.println(ctx, "${r.show(ctx)}").ignore()
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":null,\"b\":3},\"b\":4}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":\"y\"}");
+    let _ = link(ctx, "{\"a\":\"z\",\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":null,\"b\":\"x\"},\"b\":\"y\"}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"a\":1,\"next\":{\"a\":2,\"next\":[],\"b\":0},\"b\":0}");
+    let _ = link(ctx, "{\"next\":{\"a\":\"x\",\"next\":null,\"b\":0},\"b\":0}");
+    let _ = tree(ctx, "{\"Node\":[1,[\"Leaf\",{\"Node\":[2,[],[\"s\",\"Leaf\"]]}],[\"t\",\"Leaf\"]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[],[\"t\",\"Oak\"]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[5,{\"Node\":[2,[],[\"t\",\"Oak\"]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[\"Oak\",{\"Node\":[2,[],[\"t\",\"Oak\"]]}],[\"s\",\"Leaf\"]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[{\"Node\":[2,[],[\"t\",\"Oak\"]]}],[\"s\",\"Leaf\"]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[],[\"t\"]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[]]}]]}");
+    let _ = tree(ctx, "{\"Node\":[1,[],[\"s\",{\"Node\":[2,[],[\"t\",\"Leaf\"]],\"x\":0}]]}");
+    let _ = pair(ctx, "[true,[[false,[null]]]]");
+    let _ = pair(ctx, "[true,[[false,[[1,null]]]]]");
+    let _ = pair(ctx, "[true,[[false,[[1,null]]],2]]");
+    let _ = outer(ctx, "{\"n\":1,\"inner\":{\"back\":{\"n\":2,\"inner\":{\"back\":null}}}}");
+    let _ = outer(ctx, "{\"n\":1,\"inner\":{\"back\":{\"n\":\"x\",\"inner\":{\"back\":null}}}}");
+    let held = Holder { link: .Some(Link { a: 1, next: .Some(Link { a: 2, next: .None, b: 3 }), b: 4 }) };
+    let _ = io.println(ctx, json.stringify(ctx, held.toJson(ctx))).ignore();
+    let forest = Forest { trees: [.Leaf, .Node(1, [.Leaf], ("s", .Leaf))] };
+    let _ = io.println(ctx, json.stringify(ctx, forest.toJson(ctx))).ignore();
+    let _ = io.println(ctx, json.stringify(ctx, Pair(true, .Some(.Some(Pair(false, .Some(.None))))).toJson(ctx))).ignore();
+    let _ = io.println(ctx, json.stringify(ctx, Pair(true, .Some(.None)).toJson(ctx))).ignore();
+    .Ok(())
+}
+"#,
+        &expected,
+    );
 }
 
 /// `n` levels of `Json` arrays, each holding the next, around `null`.
