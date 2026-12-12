@@ -951,8 +951,11 @@ struct Generator {
     queue: Vec<(Op, usize, FuncIdx)>,
     /// Arity to the shared string joiner of that arity ([`Generator::joiner`]).
     joiners: HashMap<usize, FuncIdx>,
-    /// A generated `show` to its worker ([`Generator::worker`]).
+    /// A generated `show` or `toJson` to its worker ([`Generator::worker`]).
     workers: HashMap<FuncIdx, FuncIdx>,
+    /// The loop that fills the `Json` values a worker left open
+    /// ([`Generator::fill`]), once minted.
+    filler: Option<FuncIdx>,
     /// An operation at a list's element to the loop over all but the list's
     /// last element ([`Generator::list_init`]).
     inits: HashMap<(Op, usize), FuncIdx>,
@@ -961,8 +964,9 @@ struct Generator {
     component_keys: HashMap<(bool, usize), String>,
     /// A hash of keys to the keys with that hash ([`Generator::component_key`]).
     keys_hashed: HashMap<u64, Vec<String>>,
-    /// Workers whose body is still to be built, with their descriptor.
-    work: Vec<(usize, FuncIdx)>,
+    /// Workers whose body is still to be built, with their operation and
+    /// descriptor.
+    work: Vec<(Op, usize, FuncIdx)>,
     /// Which descriptors are [`Generator::recursive`], found as asked.
     cycles: Cycles,
     /// `str.concat` as a function ([`Generator::concat`]), once minted.
@@ -1019,6 +1023,7 @@ impl Generator {
             cycles: Cycles::default(),
             concat: None,
             flush: None,
+            filler: None,
             helpers: HashMap::default(),
             runtime: 0,
             out,
@@ -1166,8 +1171,8 @@ impl Generator {
         loop {
             let (built, idx) = if let Some((op, desc, idx)) = self.queue.pop() {
                 (self.body(op, desc), idx)
-            } else if let Some((desc, idx)) = self.work.pop() {
-                (self.worker_body(desc), idx)
+            } else if let Some((op, desc, idx)) = self.work.pop() {
+                (self.worker_body(op, desc), idx)
             } else {
                 return;
             };
@@ -1534,7 +1539,7 @@ impl Generator {
                 let x = frame.param("x", &ty);
                 let xe = self.local_expr(x, &ty);
                 if self.recursive(desc) {
-                    let f = self.worker(desc)?;
+                    let f = self.worker(Op::Show, desc)?;
                     let (empty, str_ty) = (self.str_lit(""), self.str_ty());
                     let none = self.closers();
                     self.call(f, vec![empty, xe, none], str_ty)
@@ -1545,7 +1550,14 @@ impl Generator {
             Op::ToJson => {
                 let x = frame.param("x", &ty);
                 let xe = self.local_expr(x, &ty);
-                self.json_of(desc, xe, &mut frame)?
+                if self.recursive(desc) {
+                    let f = self.worker(Op::ToJson, desc)?;
+                    let none = self.no_frames();
+                    let json = self.result_ty(Op::ToJson);
+                    self.call(f, vec![xe, none], json)
+                } else {
+                    self.json_of(desc, xe, &mut frame, None)?
+                }
             }
             Op::Hash => {
                 let acc = self.result_ty(Op::Hash);
@@ -1564,10 +1576,23 @@ impl Generator {
         Some((frame, expr))
     }
 
-    /// A worker's parameters, the string it appends to, the value and the
-    /// closing text it owes, and its body ([`Generator::worker`]).
-    fn worker_body(&mut self, desc: usize) -> Option<(Frame, Expr)> {
+    /// A worker's parameters and its body ([`Generator::worker`]). A `show`
+    /// worker takes the string it appends to, the value and the closing text
+    /// it owes, and a `toJson` worker the value and the `Json` values left
+    /// open around it.
+    fn worker_body(&mut self, op: Op, desc: usize) -> Option<(Frame, Expr)> {
         let (ty, str_ty) = (self.ty_of(desc), self.str_ty());
+        if op == Op::ToJson {
+            let mut frame = Frame::new();
+            let x = frame.param("x", &ty);
+            let open = frame.param("open", &self.frames_ty());
+            let (x, open) = (
+                self.local_expr(x, &ty),
+                self.local_expr(open, &self.frames_ty()),
+            );
+            let expr = self.json_of(desc, x, &mut frame, Some(open))?;
+            return Some((frame, expr));
+        }
         let strs = Ty::array(str_ty);
         let mut frame = Frame::new();
         let acc = frame.param("acc", &str_ty);
@@ -2434,7 +2459,7 @@ impl Generator {
                 match acc {
                     None => self.at(Op::Show, *list, vec![xs]),
                     Some(sink) => {
-                        let f = self.worker(*list)?;
+                        let f = self.worker(Op::Show, *list)?;
                         Some(self.call(f, vec![sink.acc, xs, sink.close], str_ty))
                     }
                 }
@@ -2451,14 +2476,16 @@ impl Generator {
     }
 
     /// The worker that appends a value of the described type to the string it
-    /// is handed ([`Generator::show`]), minted on first use. It is shared by
-    /// every descriptor its `show` is, and named after it.
-    fn worker(&mut self, desc: usize) -> Option<FuncIdx> {
-        let show = self.request(Op::Show, desc)?;
+    /// is handed ([`Generator::show`]), or converts one with `Json` values
+    /// left open around it ([`Generator::json_into`]), minted on first use.
+    /// It is shared by every descriptor its operation's function is, and
+    /// named after it.
+    fn worker(&mut self, op: Op, desc: usize) -> Option<FuncIdx> {
+        let show = self.request(op, desc)?;
         if let Some(f) = self.workers.get(&show) {
             return Some(*f);
         }
-        let str_ty = self.str_ty();
+        let ret = self.result_ty(op);
         let shown = self.funcs.get(show);
         let (symbol, debug_name) = (
             format!("{}$into", shown.symbol),
@@ -2472,13 +2499,13 @@ impl Generator {
             params: Vec::new(),
             locals: typed::Locals::new(),
             kind: FuncKind::Unbuilt,
-            ret: str_ty,
+            ret,
             desc: None,
             env: false,
             span: Span::NONE,
         });
         self.workers.insert(show, idx);
-        self.work.push((desc, idx));
+        self.work.push((op, desc, idx));
         Some(idx)
     }
 
@@ -2536,7 +2563,7 @@ impl Generator {
             match p {
                 Part::Into(d, value) => {
                     acc = self.append(acc, std::mem::take(&mut run));
-                    let f = self.worker(d)?;
+                    let f = self.worker(Op::Show, d)?;
                     let none = self.closers();
                     acc = self.call(f, vec![acc, value, none], str_ty);
                 }
@@ -2579,7 +2606,7 @@ impl Generator {
             }
             Desc::Array(elem) => self.into_list(sink, *elem, x, frame),
             _ => {
-                let f = self.worker(desc)?;
+                let f = self.worker(Op::Show, desc)?;
                 Some(self.call(f, vec![sink.acc, x, sink.close], self.str_ty()))
             }
         }
@@ -2937,58 +2964,288 @@ impl Generator {
     /// its key, its descriptor and its value. Under `tag`, it is the payload
     /// of a one-member object keyed by the variant's name.
     ///
-    /// Where a field's type contains `desc`'s own, the value is recursive, and
-    /// a recursive function's frame is one per level of it. Written out here,
-    /// every list, pair and rendering the value is built from was a temporary
-    /// of that frame, and a list 100,000 deep ran out of stack. So the fields
-    /// that recurse are converted here and everything else is built by a
-    /// function of its own (`which` names it), which the recursion only calls.
+    /// Under a worker, with `open` the `Json` values left open around it, a
+    /// value is as deep as its data, and a frame per level of it ran out of
+    /// stack 100,000 deep. So the last field that can be deep is converted
+    /// last, by a call in tail position ([`Generator::json_into`]), with the
+    /// payload left open around it: written with `null` where the field goes,
+    /// and filled in once the field is converted ([`Generator::fill`]).
     fn json_payload(
         &mut self,
-        desc: usize,
-        which: usize,
         record: bool,
-        fields: Vec<(String, usize, Expr)>,
+        mut fields: Vec<(String, usize, Expr)>,
         tag: Option<&str>,
+        open: Option<Expr>,
+        frame: &mut Frame,
     ) -> Option<Expr> {
-        // Only a type that can hold itself has a field that reaches it, and
-        // most can't, which is asked once a type rather than once a field.
-        let recursive = self.recursive(desc);
-        let reaching: Vec<bool> = fields
-            .iter()
-            .map(|(_, d, _)| recursive && self.reaches(vec![*d], desc))
-            .collect();
-        if !reaching.contains(&true) {
+        let deep = fields.iter().rposition(|(_, d, _)| self.recursive(*d));
+        let (Some(open), Some(k)) = (open.clone(), deep) else {
             let parts = fields
                 .into_iter()
                 .map(|(k, d, v)| (k, Some(d), v))
                 .collect();
-            return self.json_parts(record, parts, tag);
+            let j = self.json_parts(record, parts, tag)?;
+            return self.closed(j, open);
+        };
+        let (key, d, v) = fields.remove(k);
+        let mut parts: Vec<(String, Option<usize>, Expr)> = fields
+            .into_iter()
+            .map(|(k, d, v)| (k, Some(d), v))
+            .collect();
+        parts.insert(k, (key, None, self.json_lit("Null", Vec::new())?));
+        let payload = self.json_parts(record, parts, None)?;
+        let mut open = open;
+        if let Some(name) = tag {
+            let null = self.json_lit("Null", Vec::new())?;
+            let members = self.json_members(vec![(name.to_string(), null)]);
+            let wrapper = self.json_lit("Object", vec![members])?;
+            open = self.opened(open, wrapper, self.int_lit(0));
         }
-        let json = self.result_ty(Op::ToJson);
-        let mut frame = Frame::new();
-        let mut parts: Vec<(String, Option<usize>, Expr)> = Vec::new();
-        let mut args: Vec<Expr> = Vec::new();
-        for ((k, d, v), reaches) in fields.into_iter().zip(reaching) {
-            if reaches {
-                args.push(self.at(Op::ToJson, d, vec![v])?);
-                let p = frame.param("j", &json);
-                parts.push((k, None, self.local_expr(p, &json)));
-            } else {
-                let ty = self.ty_of(d);
-                args.push(v);
-                let p = frame.param("v", &ty);
-                parts.push((k, Some(d), self.local_expr(p, &ty)));
-            }
-        }
-        let body = self.json_parts(record, parts, tag)?;
-        let parent = self.funcs.get(*self.routed.get(&(Op::ToJson, desc))?);
-        let (symbol, debug_name) = (
-            format!("{}$v{which}", parent.symbol),
-            format!("{}$v{which}", parent.debug_name),
+        let open = self.opened(open, payload, self.int_lit(k));
+        self.json_into(open, d, v, frame)
+    }
+
+    /// A value of the described type, which can be deep, converted, and the
+    /// `Json` values left open around it filled in with it. An `Option` or a
+    /// list is written out in place, so that the value it holds is
+    /// converted in tail position too, and anything else is its worker's
+    /// tail call.
+    fn json_into(&mut self, open: Expr, desc: usize, x: Expr, frame: &mut Frame) -> Option<Expr> {
+        let descs = std::rc::Rc::clone(&self.descs);
+        let (json, frames, int) = (
+            self.result_ty(Op::ToJson),
+            self.frames_ty(),
+            self.prim_ty(Prim::I64),
         );
-        let f = self.mint_as(symbol, debug_name, frame, body, json);
-        Some(self.call(f, args, json))
+        // Read in more than one arm, so named.
+        let held = frame.local("open", &frames);
+        let named = self.let_(held, frames, open);
+        let open = self.local_expr(held, &frames);
+        let body = match descs.get(desc)? {
+            Desc::Option(inner) => {
+                let ty = self.ty_of(desc);
+                let inner_ty = self.ty_of(*inner);
+                let v = frame.local("v", &inner_ty);
+                let some =
+                    self.variant_pattern(&ty, OPTION_SOME, &[(FieldId::FIRST, v, inner_ty)])?;
+                // A payload that can itself be `null` is an array of one, so
+                // `.Some(.None)` and `.None` stay apart.
+                let around = if self.json_nullable(*inner) {
+                    let null = self.json_lit("Null", Vec::new())?;
+                    let one = self.json_array(vec![null]);
+                    let one = self.json_lit("Array", vec![one])?;
+                    self.opened(open.clone(), one, self.int_lit(0))
+                } else {
+                    open.clone()
+                };
+                let value = self.local_expr(v, &inner_ty);
+                let body = self.json_into(around, *inner, value, frame)?;
+                let null = self.json_lit("Null", Vec::new())?;
+                let none = self.fill(null, open)?;
+                let arms = vec![self.arm(some, body), self.arm(self.wild(&ty), none)];
+                self.match_(x, arms, json)
+            }
+            // Every element but the last through `list_init`'s loop, then the
+            // last left open in the array of them.
+            Desc::Array(elem) => {
+                let length = self.rt("list.length", vec![x.clone()], int);
+                let last = frame.local("last", &int);
+                let last_e = self.local_expr(last, &int);
+                let init = self.list_init(Op::ToJson, *elem)?;
+                let none = self.json_array(Vec::new());
+                let walked = self.call(
+                    init,
+                    vec![none.clone(), x.clone(), self.int_lit(0), last_e.clone()],
+                    none.ty,
+                );
+                let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
+                let null = self.json_lit("Null", Vec::new())?;
+                let items = self.rt("list.push", vec![walked, unit, null], none.ty);
+                let items = self.json_lit("Array", vec![items])?;
+                let around = self.opened(open.clone(), items, last_e.clone());
+                let elem_ty = self.ty_of(*elem);
+                let e = frame.local("x", &elem_ty);
+                let value = self.local_expr(e, &elem_ty);
+                let then = self.json_into(around, *elem, value, frame)?;
+                let empty = self.json_lit("Array", vec![none])?;
+                let empty = self.fill(empty, open)?;
+                let body = self.on_index(x, last_e, e, *elem, then, empty)?;
+                self.block(vec![self.let_(last, int, self.minus_one(length))], body)
+            }
+            Desc::Tuple(es) => {
+                let mut parts: Vec<(String, usize, Expr)> = Vec::new();
+                for (i, d) in es.entries() {
+                    let fty = self.ty_of(*d);
+                    parts.push((String::new(), *d, self.project(x.clone(), i, true, fty)));
+                }
+                self.json_payload(false, parts, None, Some(open), frame)?
+            }
+            _ => {
+                let f = self.worker(Op::ToJson, desc)?;
+                self.call(f, vec![x, open], json)
+            }
+        };
+        Some(self.block(vec![named], body))
+    }
+
+    /// `(Json, Int)`: a `Json` value left open, and the index in it of the
+    /// `null` that stands for a value still being converted.
+    fn frame_ty(&self) -> Ty {
+        Ty::tuple([self.result_ty(Op::ToJson), self.prim_ty(Prim::I64)])
+    }
+
+    fn frames_ty(&self) -> Ty {
+        Ty::array(self.frame_ty())
+    }
+
+    /// No `Json` values left open.
+    fn no_frames(&self) -> Expr {
+        let elem = self.frame_ty();
+        Expr::new(
+            ExprKind::Array {
+                elem,
+                elems: Vec::new(),
+            },
+            Ty::array(elem),
+            Span::NONE,
+        )
+    }
+
+    /// `j` put in the innermost of the `Json` values left open in `open`, that
+    /// one in the next, and so on out.
+    fn fill(&mut self, j: Expr, open: Expr) -> Option<Expr> {
+        let json = self.result_ty(Op::ToJson);
+        let f = self.filler()?;
+        Some(self.call(f, vec![j, open, self.int_lit(0)], json))
+    }
+
+    /// `j`; under a worker, put in the `Json` values left open around it.
+    fn closed(&mut self, j: Expr, open: Option<Expr>) -> Option<Expr> {
+        match open {
+            Some(open) => self.fill(j, open),
+            None => Some(j),
+        }
+    }
+
+    /// `fill(j, open, i)`, which fills `open`'s frames from its `i`th last,
+    /// minted once and written as the loop `middle::tail_calls` makes.
+    fn filler(&mut self) -> Option<FuncIdx> {
+        if let Some(f) = self.filler {
+            return Some(f);
+        }
+        let (json, int) = (self.result_ty(Op::ToJson), self.prim_ty(Prim::I64));
+        let (pair, frames) = (self.frame_ty(), self.frames_ty());
+        let mut frame = Frame::new();
+        let j = frame.param("j", &json);
+        let open = frame.param("open", &frames);
+        let i = frame.param("i", &int);
+        let at = frame.local("at", &pair);
+        let (j, open, ie, at_e) = (
+            self.local_expr(j, &json),
+            self.local_expr(open, &frames),
+            self.local_expr(i, &int),
+            self.local_expr(at, &pair),
+        );
+        let n = self.rt("list.length", vec![open.clone()], int);
+        let stop = self.prim_test(PrimOp::Ge, Prim::I64, ie.clone(), n.clone());
+        let index = Expr::new(
+            ExprKind::Prim {
+                op: PrimOp::Sub,
+                prim: Prim::I64,
+                args: Box::new([self.minus_one(n), ie.clone()]),
+            },
+            int,
+            Span::NONE,
+        );
+        let parent = self.project(at_e.clone(), FieldId::FIRST, true, json);
+        let k = self.project(at_e, FieldId::declared(1), true, int);
+        let filled = self.filled(parent, k, j.clone(), &mut frame)?;
+        let again = Expr::new(
+            ExprKind::Continue {
+                func: None,
+                entry: 0,
+                args: vec![filled, open.clone(), self.plus_one(ie)],
+            },
+            json,
+            Span::NONE,
+        );
+        let step = self.on_index_of(open, index, at, pair, again, j.clone())?;
+        let body = self.choose(stop, j, step, json);
+        let body = Expr::new(
+            ExprKind::Loop {
+                entries: vec![body],
+            },
+            json,
+            Span::NONE,
+        );
+        let f = self.mint("derive$fill", frame, body, json);
+        self.filler = Some(f);
+        Some(f)
+    }
+
+    /// `parent`, an array or an object, with its `k`th item or member's value
+    /// replaced by `j`.
+    fn filled(&mut self, parent: Expr, k: Expr, j: Expr, frame: &mut Frame) -> Option<Expr> {
+        let json = self.result_ty(Op::ToJson);
+        let items = self.json_array_ty();
+        let member = Ty::tuple([self.str_ty(), json]);
+        let members = Ty::array(member);
+        let (xs, ms, m) = (
+            frame.local("xs", &items),
+            frame.local("ms", &members),
+            frame.local("m", &member),
+        );
+        let unit = || Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
+        let array = self.variant_pattern(
+            &json,
+            self.env.json_variant("Array")?,
+            &[(FieldId::FIRST, xs, items)],
+        )?;
+        let xs = self.local_expr(xs, &items);
+        let replaced = self.rt(
+            "list.replaceAt",
+            vec![xs, unit(), k.clone(), j.clone()],
+            items,
+        );
+        let in_array = self.json_lit("Array", vec![replaced])?;
+        let object = self.variant_pattern(
+            &json,
+            self.env.json_variant("Object")?,
+            &[(FieldId::FIRST, ms, members)],
+        )?;
+        let key = self.project(
+            self.local_expr(m, &member),
+            FieldId::FIRST,
+            true,
+            self.str_ty(),
+        );
+        let pair = Expr::new(ExprKind::Tuple(vec![key, j]), member, Span::NONE);
+        let ms = self.local_expr(ms, &members);
+        let replaced = self.rt(
+            "list.replaceAt",
+            vec![ms.clone(), unit(), k.clone(), pair],
+            members,
+        );
+        let in_object = self.json_lit("Object", vec![replaced])?;
+        let in_object = self.on_index_of(ms, k, m, member, in_object, parent.clone())?;
+        let other = self.arm(self.wild(&json), parent.clone());
+        Some(self.match_(
+            parent,
+            vec![
+                self.arm(array, in_array),
+                self.arm(object, in_object),
+                other,
+            ],
+            json,
+        ))
+    }
+
+    /// `open` with `j` left open at index `at`, innermost.
+    fn opened(&mut self, open: Expr, j: Expr, at: Expr) -> Expr {
+        let pair = Expr::new(ExprKind::Tuple(vec![j, at]), self.frame_ty(), Span::NONE);
+        let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
+        let ty = open.ty;
+        self.rt("list.push", vec![open, unit, pair], ty)
     }
 
     /// [`Generator::json_payload`]'s `Json`, written out. A field with a
@@ -3023,30 +3280,21 @@ impl Generator {
         }
     }
 
-    /// Whether a value described by any of `from` can hold one described by
-    /// `to`.
-    fn reaches(&self, from: Vec<usize>, to: usize) -> bool {
-        let mut seen = crate::hash::Set::default();
-        let mut todo = from;
-        while let Some(d) = todo.pop() {
-            if d == to {
-                return true;
-            }
-            if !seen.insert(d) {
-                continue;
-            }
-            todo.extend(self.desc(d).map(children).unwrap_or_default());
-        }
-        false
-    }
-
     /// Whether a value of the described type can be written as `null`: `()`,
     /// and an `Option`.
     fn json_nullable(&self, desc: usize) -> bool {
         matches!(self.descs.get(desc), Some(Desc::Unit | Desc::Option(_)))
     }
 
-    fn json_of(&mut self, desc: usize, x: Expr, frame: &mut Frame) -> Option<Expr> {
+    /// `x`'s `Json`; under a worker, with `open` the `Json` values left open
+    /// around it, those filled in with it ([`Generator::json_payload`]).
+    fn json_of(
+        &mut self,
+        desc: usize,
+        x: Expr,
+        frame: &mut Frame,
+        open: Option<Expr>,
+    ) -> Option<Expr> {
         let json = self.result_ty(Op::ToJson);
         let descs = std::rc::Rc::clone(&self.descs);
         match descs.get(desc)? {
@@ -3090,7 +3338,7 @@ impl Generator {
                     let proj = self.project(x.clone(), i, false, fty);
                     parts.push((f.name.clone(), f.ty, proj));
                 }
-                self.json_payload(desc, 0, *record, parts, None)
+                self.json_payload(*record, parts, None, open, frame)
             }
             Desc::Tuple(es) => {
                 let mut parts: Vec<(String, usize, Expr)> = Vec::new();
@@ -3099,8 +3347,9 @@ impl Generator {
                     let proj = self.project(x.clone(), i, true, fty);
                     parts.push((String::new(), *d, proj));
                 }
-                self.json_payload(desc, 0, false, parts, None)
+                self.json_payload(false, parts, None, open, frame)
             }
+            Desc::Array(_) if let Some(open) = open => self.json_into(open, desc, x, frame),
             Desc::Array(elem) => {
                 let elem_ty = self.ty_of(*elem);
                 let f = self.request(Op::ToJson, *elem)?;
@@ -3113,6 +3362,7 @@ impl Generator {
                 );
                 self.json_lit("Array", vec![mapped])
             }
+            Desc::Option(_) if let Some(open) = open => self.json_into(open, desc, x, frame),
             Desc::Option(inner) => {
                 let ty = self.ty_of(desc);
                 let inner_ty = self.ty_of(*inner);
@@ -3147,7 +3397,8 @@ impl Generator {
                     // name, and one with a payload is a one-member object.
                     let body = if v.fields.is_empty() {
                         let name = self.str_lit(&v.name);
-                        self.json_lit("Str", vec![name])?
+                        let j = self.json_lit("Str", vec![name])?;
+                        self.closed(j, open.clone())?
                     } else {
                         let mut parts: Vec<(String, usize, Expr)> = Vec::new();
                         for (k, f) in v.fields.iter().enumerate() {
@@ -3155,7 +3406,7 @@ impl Generator {
                             parts.push((f.name.clone(), f.ty, self.local_expr(*l, lt)));
                         }
                         let tag = Some(v.name.as_str());
-                        self.json_payload(desc, vi.index(), v.record, parts, tag)?
+                        self.json_payload(v.record, parts, tag, open.clone(), frame)?
                     };
                     arms.push(self.arm(pat, body));
                 }
@@ -3163,7 +3414,10 @@ impl Generator {
             }
             Desc::Members { list, to, .. } => {
                 let xs = self.members_of(*to, *list, x);
-                self.at(Op::ToJson, *list, vec![xs])
+                match open {
+                    Some(open) => self.json_into(open, *list, xs, frame),
+                    None => self.at(Op::ToJson, *list, vec![xs]),
+                }
             }
             Desc::Opaque(_) => None,
         }
@@ -4377,14 +4631,18 @@ impl Generator {
         let elem_ty = self.ty_of(elem);
         let list_ty = Ty::array(elem_ty);
         let int = self.prim_ty(Prim::I64);
-        let ret = self.result_ty(op);
+        let ret = if op == Op::ToJson {
+            self.json_array_ty()
+        } else {
+            self.result_ty(op)
+        };
         let mut frame = Frame::new();
+        let accumulates = matches!(op, Op::Hash | Op::Show | Op::ToJson);
         let first = match op {
             Op::Hash => frame.param("h", &ret),
-            Op::Show => frame.param("acc", &ret),
+            _ if accumulates => frame.param("acc", &ret),
             _ => frame.param("xs", &list_ty),
         };
-        let accumulates = matches!(op, Op::Hash | Op::Show);
         let second = frame.param(if accumulates { "xs" } else { "ys" }, &list_ty);
         let i = frame.param("i", &int);
         let k = frame.param("k", &int);
@@ -4407,8 +4665,12 @@ impl Generator {
             let xs = self.local_expr(second, &list_ty);
             let mixed = if op == Op::Hash {
                 self.at_hash(elem, h.clone(), xe)?
+            } else if op == Op::ToJson {
+                let j = self.at(Op::ToJson, elem, vec![xe])?;
+                let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
+                self.rt("list.push", vec![h.clone(), unit, j], ret)
             } else {
-                let f = self.worker(elem)?;
+                let f = self.worker(Op::Show, elem)?;
                 let none = self.closers();
                 let shown = self.call(f, vec![h.clone(), xe, none], ret);
                 let comma = self.str_lit(", ");
@@ -4521,7 +4783,7 @@ impl Generator {
                 self.compare(desc, a, b, &mut frame)
             }
             Op::Show => self.show(desc, None, args.next()?, &mut frame),
-            Op::ToJson => self.json_of(desc, args.next()?, &mut frame),
+            Op::ToJson => self.json_of(desc, args.next()?, &mut frame, None),
             Op::Hash => {
                 let (h, x) = (args.next()?, args.next()?);
                 self.hash(desc, h, x, &mut frame)
