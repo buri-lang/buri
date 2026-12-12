@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18316 18386 99.62%
+total 18356 18426 99.62%
 area cli/build 2125 2125 100.00%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -197,10 +197,11 @@ area crates/syntax 1268 1268 100.00%
 54 54 crates/semantics/src/compiler/semantics/consteval.rs
 34 34 crates/semantics/src/compiler/semantics/crossing.rs
 24 24 crates/semantics/src/compiler/semantics/decorative.rs
+22 22 crates/semantics/src/compiler/semantics/derived_walk.rs
 88 88 crates/semantics/src/compiler/semantics/exhaustiveness.rs
-472 472 crates/semantics/src/compiler/semantics/expressions.rs
+474 474 crates/semantics/src/compiler/semantics/expressions.rs
 50 50 crates/semantics/src/compiler/semantics/icons.rs
-280 280 crates/semantics/src/compiler/semantics/inference.rs
+296 296 crates/semantics/src/compiler/semantics/inference.rs
 4 4 crates/semantics/src/compiler/semantics/intern.rs
 6 6 crates/semantics/src/compiler/semantics/layered.rs
 2 2 crates/semantics/src/compiler/semantics/name.rs
