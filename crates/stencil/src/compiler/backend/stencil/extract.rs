@@ -525,24 +525,6 @@ fn branches_to_tail(mut s: Stencil) -> Stencil {
 fn is_ls_reg_offset(w: u32) -> bool {
     w & 0x3b20_0c00 == 0x3820_0800
 }
-/// Any A64 control transfer: `b`/`bl`, `b.cond`, `cbz`/`cbnz`, `tbz`/`tbnz`,
-/// and the register-indirect family `br`/`blr`/`ret`.
-fn is_branch(w: u32) -> bool {
-    w & 0x7c00_0000 == 0x1400_0000
-        || w & 0xff00_0010 == 0x5400_0000
-        || w & 0x7e00_0000 == 0x3400_0000
-        || w & 0x7e00_0000 == 0x3600_0000
-        || w & 0xfe1f_fc00 == 0xd61f_0000
-}
-/// Whether a register-offset access is a **scalar load into `rd`**, which is
-/// the only form in this encoding that overwrites a general-purpose register.
-///
-/// `V` is bit 26 and `opc` is bits 23:22: a SIMD access names a vector register
-/// in `Rt` and never touches an X register, and a scalar store — `opc == 00` —
-/// reads `Rt` rather than writing it. Everything else here is a load.
-fn writes_gpr(w: u32, rd: u32) -> bool {
-    w & (1 << 26) == 0 && (w >> 22) & 3 != 0 && (w & 0x1f) == rd
-}
 /// The access size of a load or store, which is what its unsigned-offset field
 /// is scaled by.
 ///
@@ -747,9 +729,11 @@ pub fn strip_dead_clears(s: &Stencil) -> Option<Stencil> {
         }
         // A `b` with no relocation lands inside the body, where the
         // registers may still be read: `x = c ? 0 : f(y)` clears them there.
+        // A `bl` is no transfer out either: the zeroes before one are its
+        // arguments, as the null glue a runtime call is handed.
         let after = code.get(j + 1).copied().unwrap_or(0);
         let leaves = reloc.get(j + 1).copied().unwrap_or(false);
-        let transfers = (after & 0x7c00_0000 == 0x1400_0000 && leaves) || after == 0xd65f_03c0;
+        let transfers = (after & 0xfc00_0000 == 0x1400_0000 && leaves) || after == 0xd65f_03c0;
         if transfers || clear_unread(&code, i, w & 0x1f) {
             for d in dead.iter_mut().take(j + 1).skip(i) {
                 *d = true;
@@ -820,36 +804,8 @@ pub fn fold_addressing(s: &Stencil) -> Option<Stencil> {
             };
             let rd = adrp & 0x1f;
             // The one load or store that uses the materialised offset. A second
-            // use, or a redefinition first, means this pair is left alone.
-            let mut found: Option<usize> = None;
-            let mut branched = false;
-            for (i, &w) in code.iter().enumerate().skip(bi + 1) {
-                // `reloc` is one flag per word of `code`, so `i` names one.
-                let is_reloc = reloc.get(i).copied().unwrap_or(false);
-                if is_reloc && (w & 0x9f00_0000 == 0x9000_0000) && (w & 0x1f) == rd {
-                    break; // Rd redefined by the next hole's adrp.
-                }
-                branched |= is_branch(w);
-                if is_ls_reg_offset(w) && ((w >> 16) & 0x1f) == rd {
-                    if found.is_some() {
-                        found = None;
-                        break;
-                    }
-                    found = Some(i);
-                    // A load into the very register it indexed by — `ldr x10,
-                    // [x0, x10]`, which is what `AT(t, _JIT_X)` compiles to —
-                    // ends the offset's life here: every later mention of the
-                    // register is the value that was loaded, not the offset.
-                    // So the scan stops rather than counting the loaded index
-                    // as a second use and declining, which is why an `eload`'s
-                    // index hole never folded. Straight-line only: past a
-                    // branch the load may not have run, and the offset may
-                    // still be live on the other arm.
-                    if !branched && writes_gpr(w, rd) {
-                        break;
-                    }
-                }
-            }
+            // use means this pair is left alone.
+            let found = sole_use(&code, &reloc, bi + 1, rd);
             let Some(li) = found else { continue };
             if a_dead || b_dead {
                 continue;
@@ -1372,6 +1328,188 @@ fn may_read(w: u32, r: u32) -> bool {
         (w >> 16) & 0x1f,
     ];
     f.contains(&r)
+}
+
+/// The one register-offset load or store that indexes by `rd` on every path
+/// from word `from` on, while `rd` still holds the offset materialised just
+/// before it, when nothing else reads that offset.
+///
+/// A walk over the body's own control flow: each path ends where `rd` is
+/// written without being read (the next hole's `adrp`, a load into it, a
+/// call, which clobbers `x8`–`x18`) or where the stencil is left (a
+/// relocated `b`, `ret`). Any other read is a second use and answers `None`:
+/// `d = &AT(t, _JIT_D)` stored through and then offset, `str x8, [x0, x9];
+/// add x8, x9, x0`, would leave the `add` reading a stale register once the
+/// store were folded. So do two different accesses, and a register-indirect
+/// branch, whose target the walk cannot follow.
+fn sole_use(code: &[u32], reloc: &[bool], from: usize, rd: u32) -> Option<usize> {
+    let mask = 1u32 << rd;
+    let mut found: Option<usize> = None;
+    let mut seen = vec![false; code.len()];
+    let mut work = vec![from];
+    while let Some(mut i) = work.pop() {
+        while let (Some(&w), Some(false)) = (code.get(i), seen.get(i).copied()) {
+            if let Some(v) = seen.get_mut(i) {
+                *v = true;
+            }
+            let is_reloc = reloc.get(i).copied().unwrap_or(false);
+            let (reads, writes) = if is_ls_reg_offset(w) && (w >> 16) & 0x1f == rd {
+                if found.is_some_and(|f| f != i) {
+                    return None;
+                }
+                found = Some(i);
+                // Everything it reads but the offset is a read.
+                let (reads, writes) = gprs(w)?;
+                (reads & !mask, writes)
+            } else if w & 0xfc00_0000 == 0x9400_0000 {
+                // `bl`: the argument registers in, every caller-saved one out.
+                (0xff, 0x4007_ffff)
+            } else {
+                gprs(w).unwrap_or_else(|| {
+                    let read = may_read(w, rd);
+                    let kill = kills(w, rd);
+                    (if read { mask } else { 0 }, if kill { mask } else { 0 })
+                })
+            };
+            if reads & mask != 0 {
+                return None;
+            }
+            if writes & mask != 0 {
+                break;
+            }
+            let disp = |shift: u32, bits: u32| -> Option<usize> {
+                let raw = i64::from((w >> shift) & ((1 << bits) - 1));
+                let d = if raw & (1 << (bits - 1)) != 0 {
+                    raw - (1 << bits)
+                } else {
+                    raw
+                };
+                usize::try_from(i as i64 + d).ok()
+            };
+            if w & 0xfc00_0000 == 0x1400_0000 {
+                // `b`: out of the stencil when relocated, else to its target.
+                if is_reloc {
+                    break;
+                }
+                i = disp(0, 26)?;
+                continue;
+            }
+            if w == 0xd65f_03c0 {
+                break;
+            }
+            if w & 0xfe1f_fc00 == 0xd61f_0000 {
+                return None;
+            }
+            let cond = if w & 0xff00_0010 == 0x5400_0000 || w & 0x7e00_0000 == 0x3400_0000 {
+                Some(disp(5, 19)?)
+            } else if w & 0x7e00_0000 == 0x3600_0000 {
+                Some(disp(5, 14)?)
+            } else {
+                None
+            };
+            if let Some(t) = cond {
+                if !is_reloc {
+                    work.push(t);
+                }
+            }
+            i += 1;
+        }
+    }
+    found
+}
+
+/// The general registers an instruction reads and writes, as two masks of
+/// `x0`–`x30` (register 31 is `sp` or `xzr`, never an offset), for the
+/// classes a stencil body is made of. `None` for anything else, which
+/// [`may_read`] answers instead, conservatively.
+///
+/// - Data processing, immediate: `Rn`, except that `adr`/`adrp` and
+///   `movz`/`movn` read nothing, and `movk` and `bfm` also read `Rd`, whose
+///   bits they keep. Writes `Rd`.
+/// - Data processing, register: `Rn` and `Rm`, and the three-source
+///   multiplies' `Ra`. Writes `Rd`, except a conditional compare, whose low
+///   bits are flags.
+/// - Floating point and SIMD: no general register, except a conversion to or
+///   from one and the SIMD copies `dup`/`ins` (read `Rn`) and `smov`/`umov`
+///   (write `Rd`).
+/// - A load or store of one register or a pair: the base, a register offset,
+///   a stored general register; a loaded one and a written-back base are
+///   writes. A prefetch names no register.
+fn gprs(w: u32) -> Option<(u32, u32)> {
+    let bit = |r: u32| if r == 31 { 0 } else { 1u32 << r };
+    let (rd, rn, ra, rm) = (
+        w & 0x1f,
+        (w >> 5) & 0x1f,
+        (w >> 10) & 0x1f,
+        (w >> 16) & 0x1f,
+    );
+    if (w >> 26) & 7 == 0b100 {
+        let reads = match (w >> 23) & 7 {
+            0b000 | 0b001 => 0,
+            0b101 if (w >> 29) & 3 == 3 => bit(rd),
+            0b101 => 0,
+            0b110 if (w >> 29) & 3 == 1 => bit(rd) | bit(rn),
+            0b111 => bit(rn) | bit(rm),
+            _ => bit(rn),
+        };
+        return Some((reads, bit(rd)));
+    }
+    if (w >> 25) & 7 == 0b101 {
+        let three = (w >> 24) & 0x1f == 0b1_1011;
+        let reads = bit(rn) | bit(rm) | if three { bit(ra) } else { 0 };
+        let compare = (w >> 21) & 0xff == 0b1101_0010;
+        return Some((reads, if compare { 0 } else { bit(rd) }));
+    }
+    if (w >> 25) & 7 == 0b111 {
+        if w & 0x5f20_fc00 == 0x1e20_0000 {
+            return Some(match (w >> 16) & 7 {
+                0b010 | 0b011 | 0b111 => (bit(rn), 0),
+                _ => (0, bit(rd)),
+            });
+        }
+        if w & 0x9fe0_8400 == 0x0e00_0400 {
+            return Some(match (w >> 11) & 0xf {
+                0b0001 | 0b0011 => (bit(rn), 0),
+                0b0101 | 0b0111 => (0, bit(rd)),
+                _ => (0, 0),
+            });
+        }
+        return Some((0, 0));
+    }
+    if (w >> 25) & 5 != 0b100 {
+        return None;
+    }
+    let simd = w & (1 << 26) != 0;
+    let rt = if simd { 0 } else { bit(rd) };
+    let load = w & (1 << 22) != 0;
+    let (base, back) = match (w >> 27) & 7 {
+        // A pair: `Rt2` beside `Rt`, and bits 24:23 say whether the base is
+        // written back.
+        0b101 => {
+            let rt = rt | if simd { 0 } else { bit(ra) };
+            let back = matches!((w >> 23) & 3, 0b01 | 0b11);
+            return Some(if load {
+                (bit(rn), rt | if back { bit(rn) } else { 0 })
+            } else {
+                (bit(rn) | rt, if back { bit(rn) } else { 0 })
+            });
+        }
+        0b111 if w & (1 << 24) != 0 => (bit(rn), false),
+        0b111 if w & (1 << 21) != 0 && (w >> 10) & 3 == 0b10 => (bit(rn) | bit(rm), false),
+        0b111 if w & (1 << 21) == 0 => (bit(rn), (w >> 10) & 1 == 1),
+        _ => return None,
+    };
+    let opc = (w >> 22) & 3;
+    if !simd && w >> 30 == 3 && opc == 0b10 {
+        return Some((base, if back { bit(rn) } else { 0 }));
+    }
+    let load = if simd { opc & 1 == 1 } else { opc != 0 };
+    let back = if back { bit(rn) } else { 0 };
+    Some(if load {
+        (base, rt | back)
+    } else {
+        (base | rt, back)
+    })
 }
 
 /// Whether an instruction certainly writes `r` and does not read it, so that

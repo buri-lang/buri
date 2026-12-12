@@ -2777,8 +2777,259 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             Some(elem) => (self.reprs.of_ty(&elem).layout.stride, Some(elem)),
             None => self.bare_carrier(code, dest, entry, args),
         };
+        if let (Some(splice), ir::Answer::Out, Some(elem)) =
+            (Splice::of(entry.runs), answer, &carried.1)
+        {
+            let elem = *elem;
+            if self.splice(state, code, dest, (entry, splice), args, &elem) {
+                return;
+            }
+        }
         let argv = self.entry_args(state, code, entry, args, carried);
         self.call_entry(state, code, dest, entry, answer, argv);
+    }
+
+    /// One of `core/map`'s four splices, with the write in place open-coded
+    /// for a block held once and the runtime's entry for the rest
+    /// (`cli/runtime/splice.rs`). Answers `false`, having emitted nothing,
+    /// where the element leaves nothing to open-code.
+    ///
+    /// The paths are the entry's own calls-nothing paths, and ask what they
+    /// ask: an index inside the list, a block no one else holds
+    /// (`buri_rt_unique_cap`), and for an insert, room for one more. Each
+    /// writes the answer into the buffer the entry would have, so both
+    /// paths meet at one read of it.
+    ///
+    /// An insert of an element that holds counts stays a call: the slot past
+    /// the end has to be spare, which is a scan.
+    fn splice(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        dest: ir::ValueId,
+        (entry, splice): (&'static runtime::Entry, Splice),
+        args: &[ir::ValueId],
+        elem: &Ty,
+    ) -> bool {
+        let (stride, slots, align) = {
+            let r = self.reprs.of_ty(elem);
+            (r.layout.stride, r.slots.clone(), r.layout.align)
+        };
+        let release = self.glue(Op::Release, elem);
+        if stride == 0 || (splice == Splice::Insert && release.is_some()) {
+            return false;
+        }
+        let (mut list, mut at, mut item) = (None, None, None);
+        for param in c_params(entry, args) {
+            match param {
+                CParam::Arg(runtime::Arg::Elems, a) => list = Some(a),
+                CParam::Arg(runtime::Arg::Scalar, a) => at = Some(a),
+                CParam::Arg(runtime::Arg::Spilled, a) => item = Some(a),
+                _ => {}
+            }
+        }
+        let (Some(list), Some(at)) = (list, at) else {
+            return false;
+        };
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let value = self.get(state, list);
+        let [base, len] = repr::disassemble_n(b, value);
+        let (base, len) = (ptr(base), int(len));
+        let at = int(self.get(state, at));
+        let item = item.map(|i| self.get(state, i));
+        let (dslots, size, dalign) = self.dest_shape(code, dest);
+        let buf = self.scratch(state, size, dalign);
+        let stride_v = word.const_int(u64::from(stride), false);
+        let one = word.const_int(1, false);
+
+        let probe = self.ctx.append_basic_block(state.value, "splice.probe");
+        let fast = self.ctx.append_basic_block(state.value, "splice.inplace");
+        let slow = self.ctx.append_basic_block(state.value, "splice.call");
+        let join = self.ctx.append_basic_block(state.value, "splice.join");
+
+        // An insert clamps its index to the list; the others write inside
+        // it, and a remove that would empty the list gives its block back.
+        let inside = match splice {
+            Splice::Insert => self.ctx.bool_type().const_all_ones(),
+            Splice::Remove => {
+                let at_ok = b.icmp(IntPredicate::ULT, at, len, "splice.in");
+                let stays = b.icmp(IntPredicate::UGT, len, one, "splice.stays");
+                b.and(at_ok, stays, "splice.ok")
+            }
+            Splice::Replace | Splice::Exchange => b.icmp(IntPredicate::ULT, at, len, "splice.in"),
+        };
+        let some = b.icmp(
+            IntPredicate::NE,
+            b.ptr_to_int(base, word, "splice.addr"),
+            word.const_zero(),
+            "splice.some",
+        );
+        let go = b.and(inside, some, "splice.go");
+        b.cond_br(go, probe, slow);
+
+        b.to_end(probe);
+        // A held list, the likelier miss, branches off on its count alone.
+        let rc_at = b.byte_offset(base, i64::from(HEADER_RC_OFFSET), "splice.rcp");
+        let rc = b.load_int(word, rc_at, Align::of(8), "splice.rc");
+        let sole = b.icmp(IntPredicate::EQ, rc, one, "splice.one");
+        let marks = self.ctx.append_basic_block(state.value, "splice.marks");
+        b.cond_br(sole, marks, slow);
+        b.to_end(marks);
+        let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
+        let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
+        // `buri_rt_unique_cap`'s other half: a block another thread may reach,
+        // or a settled one, is never written in place, whatever its count.
+        let marked = match self.shared_mask(b, "splice") {
+            Some(mask) => b.or(cap_raw, mask, "splice.marked"),
+            None => cap_raw,
+        };
+        let flags = word.const_int(CAP_SHARED_FLAG | layout::CAP_SETTLED_FLAG, false);
+        let unmarked = b.icmp(
+            IntPredicate::EQ,
+            b.and(marked, flags, "splice.flags"),
+            word.const_zero(),
+            "splice.unmarked",
+        );
+        let mut take = unmarked;
+        if splice == Splice::Insert {
+            let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
+            let grown = b.add(len, one, "splice.grown");
+            let needed = b.mul(grown, stride_v, "splice.needed");
+            let room = b.icmp(IntPredicate::UGE, cap, needed, "splice.room");
+            take = b.and(take, room, "splice.take");
+        }
+        b.cond_br(take, fast, slow);
+
+        b.to_end(fast);
+        let elem_align = Align::of(align.max(1));
+        let new_len = match splice {
+            Splice::Insert => {
+                let zero = word.const_zero();
+                let neg = b.icmp(IntPredicate::SLT, at, zero, "splice.neg");
+                let pos = int(b.select(neg, zero, at, "splice.pos"));
+                let past = b.icmp(IntPredicate::UGT, pos, len, "splice.past");
+                let from = int(b.select(past, len, pos, "splice.from"));
+                let slot = self.elem_at(b, base, from, stride, "splice.slot");
+                let next = b.byte_offset(slot, i64::from(stride), "splice.next");
+                let tail = b.mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
+                b.memmove(next, elem_align, slot, elem_align, tail);
+                if let Some(item) = item {
+                    self.store_value(b, slot, &slots, align, item);
+                }
+                b.add(len, one, "splice.len")
+            }
+            Splice::Remove => {
+                let slot = self.elem_at(b, base, at, stride, "splice.slot");
+                if let Some(release) = release {
+                    self.release_held(state, slot, stride, release);
+                }
+                let b = state.b;
+                let next = b.byte_offset(slot, i64::from(stride), "splice.next");
+                let last = b.sub(len, one, "splice.len");
+                let tail = b.mul(b.sub(last, at, "splice.tailn"), stride_v, "splice.tail");
+                b.memmove(slot, elem_align, next, elem_align, tail);
+                // The slot that frees up is zeroed: the block's glue walks its
+                // whole capacity.
+                let freed = self.elem_at(b, base, last, stride, "splice.freed");
+                b.memset(freed, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                last
+            }
+            Splice::Replace | Splice::Exchange => {
+                let slot = self.elem_at(b, base, at, stride, "splice.slot");
+                if splice == Splice::Exchange {
+                    // The old element moves out with the count its slot held.
+                    let old = b.byte_offset(buf, EXCHANGED_AT, "splice.old");
+                    b.memcpy(old, Align::of(dalign), slot, elem_align, stride_v);
+                } else if let Some(release) = release {
+                    self.release_held(state, slot, stride, release);
+                }
+                if let Some(item) = item {
+                    self.store_value(state.b, slot, &slots, align, item);
+                }
+                len
+            }
+        };
+        let b = state.b;
+        if splice == Splice::Exchange {
+            let len_at = b.byte_offset(buf, 8, "splice.lenp");
+            b.store(buf, base, Align::of(8));
+            b.store(len_at, new_len, Align::of(8));
+        }
+        let fast_end = b.block();
+        b.br(join);
+
+        b.to_end(slow);
+        let carried = (stride, Some(*elem));
+        let mut argv = self.entry_args(state, code, entry, args, carried);
+        argv.push(buf.into());
+        let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+            .iter()
+            .map(|a| metadata_type_of(self.ctx, *a))
+            .collect();
+        let f = self.declare_rt(&entry.symbol(), &param_types, None);
+        let b = state.b;
+        self.call_c(b, f, &argv);
+        state.observed.allocates = true;
+        state.observed.opaque = true;
+        // The list's two words, from the buffer the entry wrote; an exchange
+        // reads the whole answer from it after the join.
+        let called = (splice != Splice::Exchange).then(|| {
+            let len_at = b.byte_offset(buf, 8, "splice.lenp");
+            (
+                b.load_ptr(self.ptr_ty(), buf, Align::of(8), "splice.rptr"),
+                b.load_int(word, len_at, Align::of(8), "splice.rlen"),
+            )
+        });
+        let slow_end = b.block();
+        b.br(join);
+
+        b.to_end(join);
+        let value = match called {
+            None => self.adopt(b, buf, &dslots, dalign),
+            Some((called_ptr, called_len)) => {
+                let p = b.phi(self.ptr_ty(), "splice.ptr");
+                p.add_incoming(&[(&base, fast_end), (&called_ptr, slow_end)]);
+                let n = b.phi(word, "splice.n");
+                n.add_incoming(&[(&new_len, fast_end), (&called_len, slow_end)]);
+                let pieces = [p.as_basic_value(), n.as_basic_value()];
+                self.assemble(b, &dslots, &pieces)
+            }
+        };
+        self.set(state, dest, value);
+        true
+    }
+
+    /// `release(slot)`, unless the element there is all zero bytes, which
+    /// holds nothing: the runtime's `holds`, as one `or` per word where the
+    /// element is four words or fewer, and the call alone past that.
+    fn release_held(
+        &mut self,
+        state: &mut Function<'ctx>,
+        slot: PointerValue<'ctx>,
+        stride: u32,
+        release: FunctionValue<'ctx>,
+    ) {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let call = self.ctx.append_basic_block(state.value, "splice.release");
+        let done = self.ctx.append_basic_block(state.value, "splice.released");
+        if stride.is_multiple_of(8) && stride <= 32 {
+            let mut any = word.const_zero();
+            for i in (0..stride).step_by(8) {
+                let at = b.byte_offset(slot, i64::from(i), "splice.wordp");
+                let w = b.load_int(word, at, Align::of(8), "splice.word");
+                any = b.or(any, w, "splice.any");
+            }
+            let holds = b.icmp(IntPredicate::NE, any, word.const_zero(), "splice.holds");
+            b.cond_br(holds, call, done);
+        } else {
+            b.br(call);
+        }
+        b.to_end(call);
+        self.call_c(b, release, &[slot.into()]);
+        b.br(done);
+        b.to_end(done);
     }
 
     /// `Tasks.parallel`: the row's arguments, then the trampoline's four
@@ -4474,6 +4725,32 @@ fn within(align: u32, at: u32) -> u32 {
 fn function_pointer<'ctx>(f: FunctionValue<'ctx>) -> PointerValue<'ctx> {
     f.as_global_value().as_pointer_value()
 }
+
+/// Which of `core/map`'s splices a row runs ([`Unit::splice`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Splice {
+    Insert,
+    Replace,
+    Remove,
+    Exchange,
+}
+
+impl Splice {
+    /// The splice whose archive body `runs` names, if it is one.
+    fn of(runs: &str) -> Option<Splice> {
+        match runs {
+            "map.insertAt" => Some(Splice::Insert),
+            "map.replaceAt" => Some(Splice::Replace),
+            "map.removeAt" => Some(Splice::Remove),
+            "map.exchangeAt" => Some(Splice::Exchange),
+            _ => None,
+        }
+    }
+}
+
+/// Where an `exchangeAt` answer's element sits: after the list's two words,
+/// as `cli/runtime/splice.rs`'s `EXCHANGED_AT` has it.
+const EXCHANGED_AT: i64 = 16;
 
 /// One parameter of a runtime entry's C list: a Buri argument it takes, or
 /// one of §2 rule 4's stride and glue words, which take none.
