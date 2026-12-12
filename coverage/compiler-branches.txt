@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18411 18480 99.63%
+total 18413 18482 99.63%
 area cli/build 2125 2125 100.00%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -136,7 +136,7 @@ area crates/syntax 1268 1268 100.00%
 140 140 crates/js/src/compiler/backend/js/park.rs
 58 58 crates/llvm/src/compiler/backend/llvm/attrs.rs
 10 10 crates/llvm/src/compiler/backend/llvm/build.rs
-456 456 crates/llvm/src/compiler/backend/llvm/emit.rs
+458 458 crates/llvm/src/compiler/backend/llvm/emit.rs
 46 46 crates/llvm/src/compiler/backend/llvm/exits.rs
 16 16 crates/llvm/src/compiler/backend/llvm/mod.rs
 44 44 crates/llvm/src/compiler/backend/llvm/repr.rs
