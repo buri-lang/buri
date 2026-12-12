@@ -69,28 +69,37 @@ fn a_build_file_that_does_not_parse_stops_format_every_time() {
 
 /// Every remembered verdict cut short by a byte, as a crash or a full disk
 /// can leave it: the next run lays the file out again and says what a run
-/// with nothing remembered says.
+/// with nothing remembered says. Each is cut in place, then cut and written
+/// as a new file, as a filesystem without extended attributes leaves it.
 #[test]
 fn a_remembered_verdict_cut_short_is_laid_out_again() {
     let scratch = messy_library("format-verdict-cut-short");
-    scratch
-        .run(&["format", "--check"])
-        .exits(1)
-        .says("lib/a/lib.buri");
-    let mut cut = 0;
-    for entry in cache_entries(&scratch) {
-        let file = std::fs::File::options().write(true).open(&entry).unwrap();
-        let length = file.metadata().unwrap().len();
-        if length > 0 {
-            file.set_len(length - 1).unwrap();
+    for new_file in [false, true] {
+        scratch
+            .run(&["format", "--check"])
+            .exits(1)
+            .says("lib/a/lib.buri");
+        let mut cut = 0;
+        for entry in cache_entries(&scratch) {
+            let bytes = std::fs::read(&entry).unwrap();
+            let Some((_, kept)) = bytes.split_last() else {
+                continue;
+            };
+            if new_file {
+                std::fs::remove_file(&entry).unwrap();
+                std::fs::write(&entry, kept).unwrap();
+            } else {
+                let file = std::fs::File::options().write(true).open(&entry).unwrap();
+                file.set_len(kept.len() as u64).unwrap();
+            }
             cut += 1;
         }
+        assert!(cut > 0, "the check remembered nothing");
+        scratch
+            .run(&["format", "--check"])
+            .exits(1)
+            .says("lib/a/lib.buri");
     }
-    assert!(cut > 0, "the check remembered nothing");
-    scratch
-        .run(&["format", "--check"])
-        .exits(1)
-        .says("lib/a/lib.buri");
     scratch
         .run(&["format"])
         .ok()

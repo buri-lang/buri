@@ -866,6 +866,7 @@ fn a_remembered_verdict_with_no_results_is_run_again() {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         if text.starts_with("reads ") && text.contains("\"ok\":true") {
             let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with('[')).collect();
+            std::fs::remove_file(&file).unwrap();
             std::fs::write(&file, format!("{}\n[]\n", kept.join("\n"))).unwrap();
             emptied += 1;
         }

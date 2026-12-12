@@ -11920,7 +11920,8 @@ A new entry is now made with `O_EXCL`, tagged with its length and hash, then
 written. The tag goes on first, so an entry a crash cut short, or one another
 process is still writing, reads as missing. So does an empty entry with no
 tag, which a crash leaves between making and tagging it. A filesystem without
-tags gets its entries renamed as before. An entry that's already there is
+tags gets its entries renamed as before. A write that fails leaves an entry
+shorter than its tag, and a whole one is renamed over it. An entry that's already there is
 replaced by a rename, so a reader holding it open keeps its bytes. `get` now
 checks the length in the tag, as `entry` does.
 
@@ -11928,6 +11929,8 @@ checks the length in the tag, as `entry` does.
   half the objects short and swaps the rest for empty untagged files.
 - `codegen_sharing::a_build_stores_each_object_without_renaming_it` reads
   `cache entries stored` and `cache entries renamed into place`.
+- `codegen_sharing::a_cache_that_refuses_tags_stores_whole_objects_and_reuses_them`
+  refuses tags with a macOS access list.
 
 One file per object still costs 0.75 M. A file per group would cost about
 0.07 M an object, but needs an index, compaction and its own crash safety.

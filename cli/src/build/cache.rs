@@ -468,10 +468,12 @@ impl Cache {
     /// Stores an entry at `path`, which must be new, by tagging it with `tag`
     /// and then writing `data` into it, and answers it open for reading.
     ///
-    /// `None`, leaving nothing at `path`, when the entry is already there, or
-    /// the file can't be made, tagged or written: a filesystem that keeps no
-    /// tags gets no entry written in place, since nothing could tell one cut
-    /// short.
+    /// `None` when the entry is already there, or the file can't be made,
+    /// tagged or written. A filesystem that keeps no tags gets no entry
+    /// written in place, since nothing could tell one cut short. A write that
+    /// fails leaves the entry shorter than its tag, which reads as missing,
+    /// as one a crash cut short does, until [`Cache::store`] renames a whole
+    /// one over it.
     fn put_in_place(path: &Path, data: &[u8], tag: &[u8]) -> Option<std::fs::File> {
         use std::io::Write as _;
         let create = || {
@@ -491,13 +493,14 @@ impl Cache {
                 create()
             })
             .ok()?;
-        if tag::set_open(&file, tag) && file.write_all(data).is_ok() {
-            crate::build::counted::add(Count::EntriesStored);
-            return Some(file);
+        if !tag::set_open(&file, tag) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return None;
         }
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        None
+        file.write_all(data).ok()?;
+        crate::build::counted::add(Count::EntriesStored);
+        Some(file)
     }
 
     /// Stores an entry and answers it open for reading, or `None` when it

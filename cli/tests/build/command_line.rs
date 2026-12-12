@@ -283,6 +283,7 @@ fn a_damaged_remembered_gen_answer_is_asked_again() {
 
     let damage = |edit: &dyn Fn(&str) -> String| {
         for (path, text) in gen_records(&scratch) {
+            std::fs::remove_file(&path).unwrap();
             std::fs::write(path, edit(&text)).unwrap();
         }
         scratch.run(&["gen", "--check"]).ok();

@@ -208,8 +208,10 @@ fn an_empty_profile_variable_prints_no_profile() {
         .silent_about("buri profile");
 }
 
-/// A native build's record whose link key was damaged is passed over: the
-/// build still finds the executable and the program still runs.
+/// A native build's record whose link key was damaged, and that carries no
+/// tag to show it, as a filesystem without extended attributes leaves it, is
+/// passed over: the build still finds the executable and the program still
+/// runs.
 #[test]
 fn a_damaged_build_record_is_passed_over() {
     let scratch = Scratch::repo("diagnostics-damaged-record");
@@ -236,6 +238,7 @@ fn a_damaged_build_record_is_passed_over() {
                 continue;
             };
             if let Some(rest) = text.strip_prefix("3\n64\n") {
+                std::fs::remove_file(entry.path()).unwrap();
                 std::fs::write(entry.path(), format!("3\n63\n{}", &rest[1..])).unwrap();
                 damaged += 1;
             }

@@ -197,18 +197,36 @@ fn a_build_gives_up_on_a_held_cache_lock_and_goes_on() {
 
 /// Every entry in the cache cut to half its length, as a crash or a full disk
 /// can leave it: the next build rebuilds what it needs, and the program runs.
+/// Each is cut in place, then each record (an entry that isn't an object or
+/// an executable) is cut and written as a new file, as a filesystem without
+/// extended attributes leaves it.
 #[test]
 fn a_truncated_cache_is_rebuilt_without_a_clean() {
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
     scratch.run(&["build", "//cmd/app"]).ok();
-    let entries = cache_entries(&scratch);
-    assert!(!entries.is_empty(), "the build cached nothing");
-    for entry in &entries {
-        let file = std::fs::File::options().write(true).open(entry).unwrap();
-        file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+    for new_file in [false, true] {
+        let entries = cache_entries(&scratch);
+        assert!(!entries.is_empty(), "the build cached nothing");
+        for entry in &entries {
+            let bytes = std::fs::read(entry).unwrap();
+            let half = &bytes[..bytes.len() / 2];
+            let binary = [&b"\x7fELF"[..], &0xfeed_facf_u32.to_le_bytes()]
+                .iter()
+                .any(|magic| bytes.starts_with(magic));
+            if new_file && binary {
+                continue;
+            }
+            if new_file {
+                std::fs::remove_file(entry).unwrap();
+                std::fs::write(entry, half).unwrap();
+            } else {
+                let file = std::fs::File::options().write(true).open(entry).unwrap();
+                file.set_len(half.len() as u64).unwrap();
+            }
+        }
+        scratch.run(&["build", "//cmd/app"]).ok();
+        scratch.run(&["run", "//cmd/app"]).ok().says("native");
     }
-    scratch.run(&["build", "//cmd/app"]).ok();
-    scratch.run(&["run", "//cmd/app"]).ok().says("native");
 }
 
 /// Every object file in the cache overwritten with zeros, its length kept:

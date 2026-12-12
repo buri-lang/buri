@@ -748,6 +748,59 @@ fn a_build_stores_each_object_without_renaming_it() {
     );
 }
 
+/// **A cache that refuses tags stores whole objects and reuses them.** An
+/// access list on `.buri/cache` refuses extended attributes, as a filesystem
+/// without them does: a cold build of `//cmd/a` renames each object into
+/// place and runs right, and `//cmd/b` then restores the objects it shares.
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "not run here: needs macOS access lists to refuse extended attributes"
+)]
+fn a_cache_that_refuses_tags_stores_whole_objects_and_reuses_them() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = repo("codegen-sharing-no-tags");
+    let cache = scratch.path(".buri/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let user = String::from_utf8(
+        std::process::Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let denied = std::process::Command::new("/bin/chmod")
+        .arg("+a")
+        .arg(format!(
+            "user:{} deny writeextattr,file_inherit,directory_inherit",
+            user.trim()
+        ))
+        .arg(&cache)
+        .status()
+        .unwrap();
+    assert!(denied.success(), "chmod +a failed");
+    let cold = counted_build(&scratch, &["//cmd/a"]);
+    let compiled = cold.get("objects compiled").copied().unwrap_or(0);
+    assert!(compiled > 0, "{cold:?}");
+    assert!(
+        cold.get("cache entries renamed into place")
+            .copied()
+            .unwrap_or(0)
+            >= compiled,
+        "{cold:?}"
+    );
+    assert_eq!(printed(&scratch, "cmd/a"), "20\n");
+    let shared = counted_build(&scratch, &["//cmd/b"]);
+    assert!(
+        shared.get("objects restored").copied().unwrap_or(0) > 0,
+        "{shared:?}"
+    );
+}
+
 /// A native program over `//lib/rows` that prints `body`, an `Int`, over the
 /// rows `first` and `second`.
 fn rows_program(body: &str) -> String {
