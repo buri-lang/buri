@@ -381,7 +381,7 @@ impl Find<'_> {
             receiver: a.receiver.clone(),
             key: a.key.clone(),
             insert: a.insert,
-            placeholder: self.empty(&v)?,
+            placeholder: empty(self.shapes, &mut self.counted, &v)?,
         })
     }
 
@@ -431,47 +431,47 @@ impl Find<'_> {
             }
         }
     }
+}
 
-    /// A value of `e`'s type holding none of `e`'s counted parts: each one
-    /// empty, and everything else read off `e`.
-    fn empty(&mut self, e: &Expr) -> Option<Expr> {
-        if self.counted.counted(&e.ty) == Answer::No {
-            return Some(e.clone());
-        }
-        let kind = match e.ty.kind() {
-            TyKind::Array(elem) => ExprKind::Array {
-                elem: *elem,
-                elems: Vec::new(),
-            },
-            TyKind::Con(id, args) => match self.shapes.cons.get(id.index())? {
-                ConShape::Prim(Prim::Str) => ExprKind::Str(Name::new("")),
-                // A struct holds itself only through a list or an enum, so
-                // this ends.
-                ConShape::Struct(declared) => ExprKind::StructUpdate {
-                    con: *id,
-                    base: Box::new(e.clone()),
-                    updates: declared
-                        .iter()
-                        .enumerate()
-                        .map(|(k, d)| {
-                            let read = Expr::new(
-                                ExprKind::Field {
-                                    base: Box::new(e.clone()),
-                                    index: FieldId::declared(k),
-                                },
-                                types::substitute(d, args, None),
-                                e.span,
-                            );
-                            Some((FieldId::declared(k), self.empty(&read)?))
-                        })
-                        .collect::<Option<_>>()?,
-                },
-                _ => return None,
+/// A value of `e`'s type holding none of `e`'s counted parts: each one
+/// empty, and everything else read off `e`.
+pub(crate) fn empty(shapes: &Shapes, counted: &mut dyn Counted, e: &Expr) -> Option<Expr> {
+    if counted.counted(&e.ty) == Answer::No {
+        return Some(e.clone());
+    }
+    let kind = match e.ty.kind() {
+        TyKind::Array(elem) => ExprKind::Array {
+            elem: *elem,
+            elems: Vec::new(),
+        },
+        TyKind::Con(id, args) => match shapes.cons.get(id.index())? {
+            ConShape::Prim(Prim::Str) => ExprKind::Str(Name::new("")),
+            // A struct holds itself only through a list or an enum, so
+            // this ends.
+            ConShape::Struct(declared) => ExprKind::StructUpdate {
+                con: *id,
+                base: Box::new(e.clone()),
+                updates: declared
+                    .iter()
+                    .enumerate()
+                    .map(|(k, d)| {
+                        let read = Expr::new(
+                            ExprKind::Field {
+                                base: Box::new(e.clone()),
+                                index: FieldId::declared(k),
+                            },
+                            types::substitute(d, args, None),
+                            e.span,
+                        );
+                        Some((FieldId::declared(k), empty(shapes, counted, &read)?))
+                    })
+                    .collect::<Option<_>>()?,
             },
             _ => return None,
-        };
-        Some(Expr::new(kind, e.ty, e.span))
-    }
+        },
+        _ => return None,
+    };
+    Some(Expr::new(kind, e.ty, e.span))
 }
 
 /// The arm whose guard or body is child `i` of its match.

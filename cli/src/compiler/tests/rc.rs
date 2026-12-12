@@ -1903,7 +1903,6 @@ export fn main(host: NodeHost): Result<(), Str> {
     assert_eq!(
         named_sites(&program, i, fp),
         vec![
-            "dec xs after n3",
             // `n3` is `takeOne(ctx, xs)`, the value the match built. The
             // `.Some` arm takes it apart, so `t` keeps its count and `rest`
             // goes to the jump with it; the `.None` arm, which binds

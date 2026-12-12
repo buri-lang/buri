@@ -812,46 +812,6 @@ pub unsafe extern "C" fn buri_rt_list_slice(
     }
 }
 
-/// `list.take(self, ctx, n) -> [T]` — the first `n`, clamped.
-///
-/// A separate entry rather than a `slice(0, n)` at the call site, because the
-/// emitter's one rule is "spread the Buri arguments, append the element pair,
-/// append the out-pointer" (`stencil/runtime.rs`) and synthesising a missing
-/// argument would be a second rule for two entries.
-///
-/// # Safety
-/// As [`buri_rt_list_reverse`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn buri_rt_list_take(
-    ptr: *const u8,
-    len: u64,
-    n: i64,
-    stride: u64,
-    retain: Retain,
-    out: *mut BuriList,
-) {
-    // SAFETY: forwarded.
-    unsafe { buri_rt_list_slice(ptr, len, 0, n, stride, retain, out) }
-}
-
-/// `list.drop(self, ctx, n) -> [T]` — everything after the first `n`.
-///
-/// # Safety
-/// As [`buri_rt_list_reverse`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn buri_rt_list_drop(
-    ptr: *const u8,
-    len: u64,
-    n: i64,
-    stride: u64,
-    retain: Retain,
-    out: *mut BuriList,
-) {
-    // SAFETY: forwarded. `len` is an element count and fits an `i64` for any
-    // list that exists, so the cast cannot change which elements are named.
-    unsafe { buri_rt_list_slice(ptr, len, n, len as i64, stride, retain, out) }
-}
-
 /// `list.repeat(ctx, item, times) -> [T]`. A non-positive count is empty.
 ///
 /// # Safety

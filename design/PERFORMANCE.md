@@ -11851,6 +11851,48 @@ pins the markers found in each kind of comment, and
 `profile::lint_lexes_again_only_a_file_that_does_not_parse` counts
 `files lexed again for lint`.
 
+### 6.210 A path changed and written back is changed in place, 2026-12-12
+
+```text
+macOS arm64, dev, instructions for 20,000 steps     before     after
+s.inner.items.replaceAt, written back               24.66 M   18.92 M
+a tuple's list, two deep                            23.31 M   17.71 M
+an Option field's list                              23.20 M   17.63 M
+a list in a list, read and written back             25.58 M   22.31 M
+xs.take(ctx, xs.length() - 1) on 20,000 items      354.61 M   18.41 M
+```
+
+A nested update copied its list every step:
+
+```buri
+let items = s.inner.items.replaceAt(ctx, i, i);
+S { inner: Inner { items, other: s.inner.other }, count: s.count + 1 }
+```
+
+`s` is read again after `s.inner.items`, so that read took a count of its own
+and `replaceAt` found the list shared.
+
+- `middle/split.rs` takes a record or tuple local apart where it's bound,
+  down to the paths the function reads, as `let S { inner: Inner { items: a,
+  .. }, .. } = s`. It only does so where a counted path is two fields deep or
+  the record is read again, the function builds a new one, and nothing reads
+  it whole. Each piece is a local, so `rc` hands on its count at its last
+  read. Without the last two rules, kvstore ran 7% slower.
+- `list.take` and `list.drop` own their receiver natively, so a list held
+  once is cut in place (`buri_rt_list_take`).
+- `middle/elements.rs` empties a list's slot right after an element is read
+  out of it, when the rest of the block writes the element back at that
+  index. It's what `vacate.rs` does for maps.
+
+`native::field_moves::a_path_changed_and_written_back_is_changed_in_place`
+checks that each shape allocates nothing per step, and that a step that keeps
+the old record still copies.
+
+Split costs about 8 M instructions of dev codegen on monorepo-ci. Spelling a
+whole-number JavaScript literal from its digits, instead of through the
+shortest-float search twice, saved 21 M there, so the row still fell.
+`golden_javascript/number_spellings` records the spellings.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

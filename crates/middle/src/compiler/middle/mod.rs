@@ -63,6 +63,7 @@ pub mod dce;
 pub mod decision;
 pub mod derives;
 pub mod edge_values;
+pub mod elements;
 pub mod flags;
 pub mod forward;
 pub mod fuse;
@@ -77,6 +78,7 @@ pub mod narrow;
 pub mod pairs;
 pub mod rc;
 pub mod slices;
+pub mod split;
 pub mod steps;
 pub mod tail_calls;
 pub mod vacate;
@@ -229,6 +231,16 @@ pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Repla
     // After `forward`, which would put a field read back where this names
     // the key, and before `rc`, which the rewrite is for.
     vacate::run(program);
+    // One classifier for these and the analysis, built once: no pass from
+    // here on adds a type it reads. The two rewrites share it, so what they
+    // asked is answered for the passes after them too.
+    let mut counted = rc::Syntactic::new(program);
+    // After `vacate`, whose rewrite reads a field where this would name it,
+    // and before `rc`, which the pieces it names are for.
+    split::run(program, &mut counted);
+    // After `split`, which names a list a record held, and before
+    // `lend_gets`, which would make the read an index.
+    elements::run(program, &mut counted);
     // Before `rc`, which lends a projection and retains what a call answers.
     lower::lend_gets(program);
     // The last thing before the analysis, because it is the analysis's own
@@ -236,11 +248,9 @@ pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Repla
     // `let` pattern skips over has no name, and `rc`'s plan can only release
     // what it can name. `rc::name_discards` is where the argument is.
     //
-    // One classifier for both, built once: it is a walk of every body, and
-    // naming a discard adds patterns and locals, neither of which it reads.
-    // Each pass gets a clone with an empty memo, so each answers exactly as a
-    // classifier of its own would.
-    let counted = rc::Syntactic::new(program);
+    // Naming a discard adds patterns and locals, neither of which the
+    // classifier reads. An answer is the same whoever asked first, so each
+    // clone answers as a classifier of its own would.
     rc::name_discards(program, &mut counted.clone());
     let answers = rc::answers(
         program,

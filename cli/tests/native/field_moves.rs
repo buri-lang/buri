@@ -175,3 +175,407 @@ fn a_field_read_out_of_a_dying_record_costs_what_taking_it_apart_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A path read out of a record, a tuple, an enum's payload or a list, changed
+/// and written back, with and without a second holder of what it was read
+/// from: the values are the same either way, on every backend, and every
+/// block is released once.
+#[test]
+fn a_path_changed_and_written_back_answers_the_same_values() {
+    let test = r#"
+from "core/list" import * as list;
+
+struct Inner { items: [Int], other: Str }
+
+struct Nested { inner: Inner, count: Int }
+
+struct Flat { a: [Int], b: [Int], n: Int }
+
+struct Held { held: Option<[Int]>, count: Int }
+
+struct Grid { rows: [[Int]], count: Int }
+
+fn nested<C: Allocator>(ctx: C, s: Nested, i: Int): Nested {
+    Nested {
+        inner: Inner { items: s.inner.items.replaceAt(ctx, i, i + 10), other: s.inner.other },
+        count: s.count + 1,
+    }
+}
+
+fn updated<C: Allocator>(ctx: C, s: Nested, i: Int): Nested {
+    Nested { ..s, inner: Inner { ..s.inner, items: s.inner.items.push(ctx, i) } }
+}
+
+fn flat<C: Allocator>(ctx: C, f: Flat, i: Int): Flat {
+    Flat { a: f.a.replaceAt(ctx, i, i), b: f.b.replaceAt(ctx, i, f.n), n: f.n + 1 }
+}
+
+fn tupled<C: Allocator>(ctx: C, t: (([Int], Int), Str), i: Int): (([Int], Int), Str) {
+    let inner = t.0;
+    ((inner.0.replaceAt(ctx, i, i), inner.1 + 1), t.1)
+}
+
+fn held<C: Allocator>(ctx: C, h: Held, i: Int): Held {
+    let next: Option<[Int]> = match (h.held) {
+        .Some(xs) => .Some(xs.replaceAt(ctx, i, i)),
+        .None => .None,
+    };
+    Held { held: next, count: h.count + 1 }
+}
+
+fn row<C: Allocator>(ctx: C, g: Grid, r: Int, i: Int): Grid {
+    let line = g.rows.getOr(r, []);
+    Grid { rows: g.rows.replaceAt(ctx, r, line.replaceAt(ctx, i, i)), count: g.count + 1 }
+}
+
+fn cell<C: Allocator>(ctx: C, g: Grid, r: Int, i: Int): Grid {
+    let line = g.rows.get(r).withDefault([]);
+    Grid { rows: g.rows.replaceAt(ctx, r, line.push(ctx, i)), count: g.count }
+}
+
+fn outside<C: Allocator>(ctx: C, g: Grid, i: Int): Grid {
+    let line = g.rows.getOr(9, [7]);
+    Grid { rows: g.rows.replaceAt(ctx, 9, line.push(ctx, i)), count: line.length() }
+}
+
+test "a record two fields deep" {
+    let ctx = context { Allocator: alloc() };
+    let s = Nested { inner: Inner { items: list.repeat(ctx, 0, 3), other: str.format(ctx, "o") }, count: 0 };
+    let once = nested(ctx, s, 1);
+    assert.equal(once.inner.items, [0, 11, 0]);
+    assert.equal(once.inner.other, "o");
+    assert.equal(once.count, 1);
+    let kept = Nested { inner: Inner { items: [1, 2], other: "k" }, count: 5 };
+    let changed = nested(ctx, kept, 0);
+    assert.equal(changed.inner.items, [10, 2]);
+    assert.equal(kept.inner.items, [1, 2]);
+    assert.equal(updated(ctx, kept, 3).inner.items, [1, 2, 3]);
+    assert.equal(kept.inner.items, [1, 2]);
+}
+
+test "two fields of one record" {
+    let ctx = context { Allocator: alloc() };
+    let f = Flat { a: list.repeat(ctx, 0, 2), b: list.repeat(ctx, 0, 2), n: 4 };
+    let g = flat(ctx, f, 1);
+    assert.equal((g.a, g.b, g.n), ([0, 1], [0, 4], 5));
+    assert.equal((f.a, f.b), ([0, 0], [0, 0]));
+}
+
+test "a tuple inside a tuple" {
+    let ctx = context { Allocator: alloc() };
+    let t = ((list.repeat(ctx, 0, 2), 1), str.format(ctx, "t"));
+    let u = tupled(ctx, t, 0);
+    assert.equal(u, (([0, 0], 2), "t"));
+    assert.equal(t, (([0, 0], 1), "t"));
+    let v = tupled(ctx, ((list.repeat(ctx, 5, 2), 1), "v"), 1);
+    assert.equal(v, (([5, 1], 2), "v"));
+}
+
+test "an enum's payload" {
+    let ctx = context { Allocator: alloc() };
+    let h = Held { held: .Some(list.repeat(ctx, 0, 2)), count: 0 };
+    assert.equal(held(ctx, h, 1).held, .Some([0, 1]));
+    assert.equal(h.held, .Some([0, 0]));
+    assert.equal(held(ctx, Held { held: .None, count: 2 }, 0).count, 3);
+}
+
+test "a list inside a list" {
+    let ctx = context { Allocator: alloc() };
+    let g = Grid { rows: [list.repeat(ctx, 0, 2), [3]], count: 0 };
+    let h = row(ctx, g, 0, 1);
+    assert.equal(h.rows, [[0, 1], [3]]);
+    assert.equal(g.rows, [[0, 0], [3]]);
+    assert.equal(row(ctx, Grid { rows: [list.repeat(ctx, 0, 2), [3]], count: 0 }, 1, 0).rows, [[0, 0], [0]]);
+    assert.equal(cell(ctx, g, 1, 4).rows, [[0, 0], [3, 4]]);
+    let gone = outside(ctx, g, 8);
+    assert.equal((gone.rows, gone.count), ([[0, 0], [3]], 1));
+}
+
+test "the front and the back of a list" {
+    let ctx = context { Allocator: alloc() };
+    let words = [str.format(ctx, "a"), str.format(ctx, "b"), str.format(ctx, "c")];
+    assert.equal(words.take(ctx, 2), ["a", "b"]);
+    assert.equal(words.drop(ctx, 1), ["b", "c"]);
+    assert.equal(words, ["a", "b", "c"]);
+    let fresh = [str.format(ctx, "x"), str.format(ctx, "y"), str.format(ctx, "z")];
+    assert.equal(fresh.take(ctx, 1).drop(ctx, 0).take(ctx, 5), ["x"]);
+    assert.equal([str.format(ctx, "p"), str.format(ctx, "q")].take(ctx, 0), []);
+    assert.equal([str.format(ctx, "p"), str.format(ctx, "q")].take(ctx, -1), []);
+    assert.equal([str.format(ctx, "p"), str.format(ctx, "q")].drop(ctx, 2), []);
+    assert.equal([str.format(ctx, "p"), str.format(ctx, "q")].drop(ctx, 7), []);
+    assert.equal(list.repeat(ctx, 1, 3).take(ctx, 2).drop(ctx, 1), [1]);
+}
+"#;
+    passes("path-moves", test, 6);
+}
+
+/// A path read out of a record and written back where that is not the simple
+/// case: past a field kept in a block of its own, as a whole field updated in
+/// place, with the replacements written out of field order, read deeper than
+/// it is replaced in a function that also returns it whole, through two
+/// functions that call each other, and a list element written back at
+/// another index or with an allocator built for the call. The values are the
+/// same on every backend, and every block is released once.
+#[test]
+fn a_path_written_back_another_way_answers_the_same_values() {
+    let test = r#"
+struct Chain { name: [Int], next: Option<Chain> }
+
+struct Linked { chain: Chain, n: [Int] }
+
+struct Halves { a: [Int], b: [Int] }
+
+struct Two { p: Halves, q: [Int] }
+
+struct Flat { a: [Int], b: [Int], n: Int }
+
+struct Grid { rows: [[Int]], count: Int }
+
+struct Counted { p: ([Int], Int), c: Int }
+
+fn deep<C: Allocator>(ctx: C, l: Linked): Linked {
+    Linked { chain: Chain { name: l.chain.name.push(ctx, 1), next: l.chain.next }, n: l.n.push(ctx, 2) }
+}
+
+fn leafy<C: Allocator>(ctx: C, t: Two): Two {
+    Two { p: Halves { ..t.p, a: [9] }, q: t.q.push(ctx, 1) }
+}
+
+fn swapped<C: Allocator>(ctx: C, f: Flat, i: Int): Flat {
+    Flat { ..f, b: f.b.push(ctx, i), a: f.a.push(ctx, f.n) }
+}
+
+fn ping<C: Allocator>(ctx: C, f: Flat, k: Int): Int {
+    if (k == 0) { f.a.length() * 100 + f.b.length() * 10 + f.n } else { pong(ctx, f.a.push(ctx, k), f.b, k - 1) }
+}
+
+fn pong<C: Allocator>(ctx: C, a: [Int], b: [Int], k: Int): Int {
+    ping(ctx, Flat { a, b: b.push(ctx, k), n: k }, k)
+}
+
+fn elsewhere<C: Allocator>(ctx: C, g: Grid, r: Int, k: Int): Grid {
+    let line = g.rows.getOr(r, []);
+    Grid { rows: g.rows.replaceAt(ctx, k, line.push(ctx, 5)), count: g.count }
+}
+
+fn built(g: Grid, r: Int): Grid {
+    let line = g.rows.getOr(r, []);
+    Grid { rows: g.rows.replaceAt(context { Allocator: alloc() }, r, line.push(context { Allocator: alloc() }, 6)), count: g.count }
+}
+
+fn counted<C: Allocator>(ctx: C, t: Counted): Counted {
+    if (t.c > 99) { t } else { Counted { ..t, p: (t.p.0.push(ctx, t.p.0.length()), 0) } }
+}
+
+test "past a field kept in a block of its own" {
+    let ctx = context { Allocator: alloc() };
+    let tail = Chain { name: [7], next: .None };
+    let l = Linked { chain: Chain { name: [0], next: .Some(tail) }, n: [] };
+    let m = deep(ctx, l);
+    assert.equal((m.chain.name, m.n), ([0, 1], [2]));
+    assert.equal(m.chain.next.map(fn(c) => c.name), .Some([7]));
+    assert.equal(l.chain.name, [0]);
+    let fresh = deep(ctx, Linked { chain: Chain { name: [3], next: .None }, n: [4] });
+    assert.equal((fresh.chain.name, fresh.n), ([3, 1], [4, 2]));
+}
+
+test "a whole field updated and replacements out of order" {
+    let ctx = context { Allocator: alloc() };
+    let t = Two { p: Halves { a: [1], b: [2] }, q: [3] };
+    let u = leafy(ctx, t);
+    assert.equal((u.p.a, u.p.b, u.q), ([9], [2], [3, 1]));
+    assert.equal((t.p.a, t.q), ([1], [3]));
+    let f = Flat { a: [1], b: [2], n: 5 };
+    let g = swapped(ctx, f, 8);
+    assert.equal((g.a, g.b, g.n), ([1, 5], [2, 8], 5));
+    assert.equal((f.a, f.b), ([1], [2]));
+    assert.equal(swapped(ctx, Flat { a: [], b: [], n: 2 }, 3).a, [2]);
+}
+
+test "a field read deeper than it is replaced, in a function that returns it whole" {
+    let ctx = context { Allocator: alloc() };
+    let t = Counted { p: ([5], 1), c: 0 };
+    let u = counted(ctx, t);
+    assert.equal((u.p, u.c), (([5, 1], 0), 0));
+    assert.equal(t.p, ([5], 1));
+    assert.equal(counted(ctx, Counted { p: ([], 3), c: 2 }).p, ([0], 0));
+    assert.equal(counted(ctx, Counted { ..t, c: 100 }).p, ([5], 1));
+}
+
+test "two functions that call each other" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(ping(ctx, Flat { a: [], b: [], n: 0 }, 3), 330);
+    assert.equal(ping(ctx, Flat { a: [1], b: [], n: 4 }, 0), 104);
+    assert.equal(pong(ctx, [], [], 0), 10);
+}
+
+test "a list element written back elsewhere or with an allocator built for it" {
+    let ctx = context { Allocator: alloc() };
+    let g = Grid { rows: [[0], [1]], count: 0 };
+    assert.equal(elsewhere(ctx, g, 0, 1).rows, [[0], [0, 5]]);
+    assert.equal(elsewhere(ctx, Grid { rows: [[0], [1]], count: 0 }, 1, 1).rows, [[0], [1, 5]]);
+    assert.equal(built(g, 1).rows, [[0], [1, 6]]);
+    assert.equal(built(Grid { rows: [[2]], count: 0 }, 0).rows, [[2, 6]]);
+    assert.equal(g.rows, [[0], [1]]);
+}
+"#;
+    passes("path-moves-other", test, 5);
+}
+
+/// One step for each shape of path, changed and written back, and one that
+/// keeps what it changed.
+const PATHS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct Inner { items: [Int], other: Str }
+
+struct Nested { inner: Inner, count: Int }
+
+struct Flat { a: [Int], b: [Int], n: Int }
+
+struct Held { held: Option<[Int]>, count: Int }
+
+struct Grid { rows: [[Int]], count: Int }
+
+fn nested<C: Allocator>(ctx: C, s: Nested, i: Int, n: Int): Int {
+  if (i == n) {
+    s.inner.items.length() - 64 + s.count
+  } else {
+    nested(ctx, Nested {
+      inner: Inner { items: s.inner.items.replaceAt(ctx, i % 64, i), other: s.inner.other },
+      count: s.count + 1,
+    }, i + 1, n)
+  }
+}
+
+fn kept<C: Allocator>(ctx: C, s: Nested, i: Int, n: Int, sum: Int): Int {
+  if (i == n) {
+    sum
+  } else {
+    let next = Nested {
+      inner: Inner { items: s.inner.items.replaceAt(ctx, i % 64, i), other: s.inner.other },
+      count: s.count + 1,
+    };
+    kept(ctx, s, i + 1, n, sum + next.inner.items.getOr(i % 64, 0) - i)
+  }
+}
+
+fn flat<C: Allocator>(ctx: C, f: Flat, i: Int, n: Int): Int {
+  if (i == n) {
+    f.a.length() + f.b.length() - 128 + f.n
+  } else {
+    flat(ctx, Flat { a: f.a.replaceAt(ctx, i % 64, i), b: f.b.replaceAt(ctx, i % 64, 0), n: f.n + 1 }, i + 1, n)
+  }
+}
+
+fn tupled<C: Allocator>(ctx: C, t: (([Int], Int), Str), i: Int, n: Int): Int {
+  if (i == n) {
+    let inner = t.0;
+    inner.1
+  } else {
+    let inner = t.0;
+    tupled(ctx, ((inner.0.replaceAt(ctx, i % 64, i), inner.1 + 1), t.1), i + 1, n)
+  }
+}
+
+fn held<C: Allocator>(ctx: C, h: Held, i: Int, n: Int): Int {
+  if (i == n) {
+    h.count
+  } else {
+    let next: Option<[Int]> = match (h.held) {
+      .Some(xs) => .Some(xs.replaceAt(ctx, i % 64, i)),
+      .None => .None,
+    };
+    held(ctx, Held { held: next, count: h.count + 1 }, i + 1, n)
+  }
+}
+
+fn rows<C: Allocator>(ctx: C, g: Grid, i: Int, n: Int): Int {
+  if (i == n) {
+    g.count
+  } else {
+    let line = g.rows.getOr(0, []);
+    rows(ctx, Grid { rows: g.rows.replaceAt(ctx, 0, line.replaceAt(ctx, i % 64, i)), count: g.count + 1 }, i + 1, n)
+  }
+}
+
+fn dropped<C: Allocator>(ctx: C, xs: [Int], n: Int): Int {
+  match (xs.first()) {
+    .None => n,
+    .Some(_) => dropped(ctx, xs.drop(ctx, 1), n + 1),
+  }
+}
+
+fn taken<C: Allocator>(ctx: C, xs: [Int], n: Int): Int {
+  match (xs.last()) {
+    .None => n,
+    .Some(_) => taken(ctx, xs.take(ctx, xs.length() - 1), n + 1),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let ops = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let items = list.repeat(ctx, 0, 64);
+  let other = "o".repeat(ctx, 2);
+  let s = Nested { inner: Inner { items, other }, count: 0 };
+  let answer = if (mode == "nested") {
+    nested(ctx, s, 0, ops) - ops
+  } else if (mode == "kept") {
+    kept(ctx, s, 0, ops, 0)
+  } else if (mode == "flat") {
+    flat(ctx, Flat { a: items, b: list.repeat(ctx, 0, 64), n: 0 }, 0, ops) - ops
+  } else if (mode == "tuple") {
+    tupled(ctx, ((items, 0), other), 0, ops) - ops
+  } else if (mode == "payload") {
+    held(ctx, Held { held: .Some(items), count: 0 }, 0, ops) - ops
+  } else if (mode == "element") {
+    rows(ctx, Grid { rows: [items, [1]], count: 0 }, 0, ops) - ops
+  } else if (mode == "drop") {
+    dropped(ctx, list.repeat(ctx, 0, ops), 0) - ops
+  } else if (mode == "take") {
+    taken(ctx, list.repeat(ctx, 0, ops), 0) - ops
+  } else {
+    0
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **A path changed and written back is changed in place.** Each step wrote
+/// into a list a second holder still held, so the runtime copied it: a block
+/// a step for every shape here. A step now allocates nothing, while the step
+/// that keeps the record it changed still copies the list, one block a step.
+/// `take` and `drop` copied what was left of a list held once, and now cut
+/// it in place: taking a list apart one element at a time allocates nothing.
+#[test]
+fn a_path_changed_and_written_back_is_changed_in_place() {
+    const OPS: u64 = 20_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("path-steps", PATHS);
+        let n = OPS.to_string();
+        let args = [n.as_str()];
+        for mode in [
+            "nested", "flat", "tuple", "payload", "element", "drop", "take",
+        ] {
+            let (_, blocks) = per_op(backend, &binary, mode, &args, OPS, "0\n");
+            if blocks > 4 {
+                failures.push(format!(
+                    "{backend} {mode}: {blocks} blocks over {OPS} steps"
+                ));
+            }
+        }
+        let (_, blocks) = per_op(backend, &binary, "kept", &args, OPS, "0\n");
+        if blocks < OPS {
+            failures.push(format!("{backend} kept: {blocks} blocks over {OPS} steps"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

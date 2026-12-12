@@ -703,6 +703,94 @@ pub unsafe extern "C" fn buri_rt_list_slice_owned(
     }
 }
 
+/// `list.take(self, ctx, n) -> [T]`: the first `n`, clamped. It owns the
+/// list, as the splices do, so a list nothing else holds loses its tail in
+/// place: the elements past `n` are released and their slots zeroed for the
+/// block's glue. A shared one is copied and the count given back.
+///
+/// # Safety
+/// As [`buri_rt_list_slice_owned`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_list_take(
+    ptr: *const u8,
+    len: u64,
+    n: i64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+    out: *mut BuriList,
+) {
+    let (len_, s) = (len as usize, stride as usize);
+    let total = (n.max(0) as usize).min(len_);
+    if ptr.is_null() || s == 0 || total == len_ {
+        // The whole list, or nothing to free: its count is the answer's.
+        // SAFETY: the caller promises `out`.
+        unsafe {
+            out.write(BuriList {
+                ptr: ptr.cast_mut(),
+                len: total as u64,
+            })
+        };
+        return;
+    }
+    // SAFETY: the caller promises a live block.
+    if unsafe { buri_rt_unique_cap(ptr) }.is_some() {
+        let p = ptr.cast_mut();
+        // SAFETY: the block is the caller's alone, and `total < len_`.
+        unsafe {
+            for i in total..len_ {
+                release_one(p.add(i * s), s, release);
+            }
+            std::ptr::write_bytes(p.add(total * s), 0, (len_ - total) * s);
+            if total == 0 {
+                give_back(p, s, release);
+                out.write(BuriList {
+                    ptr: std::ptr::null_mut(),
+                    len: 0,
+                });
+            } else {
+                out.write(BuriList {
+                    ptr: p,
+                    len: total as u64,
+                });
+            }
+        }
+        return;
+    }
+    let fresh = copied_block(total, s, total * s);
+    // SAFETY: the fresh block covers `total` elements, disjoint from the
+    // source; an empty one is null and takes nothing.
+    unsafe {
+        if !fresh.ptr.is_null() {
+            copy_retaining(fresh.ptr, ptr, total, s, retain);
+        }
+        give_back(ptr, s, release);
+        out.write(fresh);
+    }
+}
+
+/// `list.drop(self, ctx, n) -> [T]`: everything after the first `n`. It owns
+/// the list, so a list nothing else holds loses its head in place, as a
+/// `..rest` does ([`buri_rt_list_slice_owned`]).
+///
+/// # Safety
+/// As [`buri_rt_list_slice_owned`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_list_drop(
+    ptr: *const u8,
+    len: u64,
+    n: i64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+    out: *mut BuriList,
+) {
+    // SAFETY: forwarded.
+    unsafe { buri_rt_list_slice_owned(ptr, len, n, stride, retain, release, out) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,381 @@
+// Tests only.
+from "core/orderedmap" import * as orderedmap;
+from "core/orderedmap" import { OrderedMap };
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+// The same updates as `arms.buri` and `updates.buri`, over a record a match
+// arm binds rather than a parameter.
+
+enum Op {
+    Put(Int),
+    Delete(Int),
+}
+
+struct Node {
+    applied: Int,
+    store: OrderedMap<Int, Int>,
+}
+
+fn node<C: Allocator>(ctx: C): Node {
+    Node {
+        applied: 0,
+        store: orderedmap.empty<Int, Int>().insert(ctx, 1, 1).insert(ctx, 2, 1),
+    }
+}
+
+fn direct<C: Allocator>(ctx: C, held: Option<Node>, op: Op): Node {
+    match (held) {
+        .Some(n) => {
+            Node {
+                ..n,
+                applied: n.applied + 1,
+                store: match (op) {
+                    .Put(k) => {
+                        n.store.insert(ctx, k, n.store.get(k).withDefault(0) + 1)
+                    },
+                    .Delete(k) => n.store.remove(ctx, k),
+                },
+            }
+        },
+        .None => node(ctx),
+    }
+}
+
+fn branched<C: Allocator>(ctx: C, held: Option<Node>, op: Op): Node {
+    match (held) {
+        .Some(n) => {
+            Node {
+                ..n,
+                applied: n.applied + 1,
+                store: match (op) {
+                    .Put(k) => {
+                        n
+                            .store
+                            .insert(
+                                ctx,
+                                k,
+                                n.store.get(k).withDefault(0)
+                                    + if (k < 0) { 0 } else { 1 },
+                            )
+                    },
+                    .Delete(k) => {
+                        if (k < 0) { n.store } else { n.store.remove(ctx, k) }
+                    },
+                },
+            }
+        },
+        .None => node(ctx),
+    }
+}
+
+fn guarded<C: Allocator>(ctx: C, held: Option<Node>, op: Op): Node {
+    match (held) {
+        .Some(n) => {
+            Node {
+                ..n,
+                applied: n.applied + 1,
+                store: match (op) {
+                    .Put(k) if n.store.has(k) => {
+                        n.store.insert(ctx, k, n.store.get(k).withDefault(0) + 1)
+                    },
+                    .Put(k) => n.store.insert(ctx, k, 1),
+                    .Delete(k) => n.store.remove(ctx, k),
+                },
+            }
+        },
+        .None => node(ctx),
+    }
+}
+
+fn sized<C: Allocator>(ctx: C, held: Option<Node>, op: Op): Node {
+    match (held) {
+        .Some(n) => {
+            Node {
+                ..n,
+                applied: n.applied + 1,
+                store: match (op) {
+                    .Put(k) => {
+                        n
+                            .store
+                            .insert(
+                                ctx,
+                                k,
+                                n.store.get(k).withDefault(0)
+                                    + match (k) {
+                                        0 => 1,
+                                        _ => k / k,
+                                    },
+                            )
+                    },
+                    .Delete(k) => {
+                        if ([n.store.size].length() < 0) {
+                            n.store
+                        } else {
+                            n.store.remove(ctx, k)
+                        }
+                    },
+                },
+            }
+        },
+        .None => node(ctx),
+    }
+}
+
+fn scrutinized<C: Allocator>(ctx: C, held: Option<Node>, op: Op): Node {
+    match (held) {
+        .Some(n) => {
+            Node {
+                ..n,
+                applied: n.applied + 1,
+                store: match (op) {
+                    .Put(k) => {
+                        n.store.insert(ctx, k, n.store.get(k).withDefault(0) + 1)
+                    },
+                    .Delete(k) => {
+                        match (n.store.size) {
+                            0 => n.store,
+                            _ => n.store.remove(ctx, k),
+                        }
+                    },
+                },
+            }
+        },
+        .None => node(ctx),
+    }
+}
+
+fn holds(m: OrderedMap<Int, Int>, k: Int): Bool {
+    match (m.get(k)) {
+        .Some(v) => v > 0 || k < 0,
+        .None => false,
+    }
+}
+
+fn shared<C: Allocator>(ctx: C, held: Option<Node>, op: Op): Node {
+    match (held) {
+        .Some(n) => {
+            Node {
+                ..n,
+                applied: n.applied + 1,
+                store: match (op) {
+                    .Put(k) => {
+                        if (holds(n.store, k)) {
+                            n.store.insert(ctx, k, n.store.get(k).withDefault(0) + 1)
+                        } else {
+                            orderedmap.empty<Int, Int>()
+                        }
+                    },
+                    .Delete(k) => n.store.remove(ctx, k),
+                },
+            }
+        },
+        .None => node(ctx),
+    }
+}
+
+fn counts(n: Node): [Int] {
+    [
+        n.applied,
+        n.store.length(),
+        n.store.get(1).withDefault(0),
+        n.store.get(2).withDefault(0),
+    ]
+}
+
+test "a map field of a record an arm binds, changed in each arm of a match, keeps the old record's map" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let start = node(ctx);
+    let put = direct(ctx, .Some(start), .Put(1));
+    let gone = direct(ctx, .Some(put), .Delete(2));
+    assert.equal(counts(put), [1, 2, 2, 1]);
+    assert.equal(counts(gone), [2, 1, 2, 0]);
+    assert.equal(counts(direct(ctx, .None, .Put(1))), [0, 2, 1, 1]);
+    let put = branched(ctx, .Some(start), .Put(1));
+    let gone = branched(ctx, .Some(put), .Delete(2));
+    assert.equal(counts(gone), [2, 1, 2, 0]);
+    assert.equal(counts(branched(ctx, .Some(gone), .Delete(-1))), [3, 1, 2, 0]);
+    assert.equal(counts(branched(ctx, .None, .Delete(-1))), [0, 2, 1, 1]);
+    assert.equal(counts(start), [0, 2, 1, 1]);
+}
+
+test "a map field of a record an arm binds, read in a guard, a condition, a scrutinee or a call, keeps every view" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let start = node(ctx);
+    let put = guarded(ctx, .Some(start), .Put(1));
+    assert.equal(counts(guarded(ctx, .Some(put), .Put(3))), [2, 3, 2, 1]);
+    assert.equal(counts(guarded(ctx, .Some(put), .Delete(1))), [2, 1, 0, 1]);
+    let put = sized(ctx, .Some(start), .Put(2));
+    assert.equal(counts(sized(ctx, .Some(put), .Delete(1))), [2, 1, 0, 2]);
+    assert.equal(counts(sized(ctx, .Some(put), .Put(0))), [2, 3, 1, 2]);
+    let put = scrutinized(ctx, .Some(start), .Put(1));
+    let gone = scrutinized(ctx, .Some(put), .Delete(1));
+    assert.equal(counts(scrutinized(ctx, .Some(gone), .Delete(2))), [3, 0, 0, 0]);
+    assert.equal(counts(scrutinized(ctx, .Some(node(ctx)), .Delete(5))), [1, 2, 1, 1]);
+    let put = shared(ctx, .Some(start), .Put(1));
+    assert.equal(holds(put.store, 1), true);
+    assert.equal(counts(shared(ctx, .Some(put), .Put(3))), [2, 0, 0, 0]);
+    assert.equal(counts(shared(ctx, .Some(put), .Delete(1))), [2, 1, 0, 1]);
+    assert.equal(counts(put), [1, 2, 2, 1]);
+    assert.equal(counts(sized(ctx, .None, .Put(0))), [0, 2, 1, 1]);
+    assert.equal(counts(scrutinized(ctx, .None, .Put(0))), [0, 2, 1, 1]);
+    assert.equal(counts(shared(ctx, .None, .Put(0))), [0, 2, 1, 1]);
+    assert.equal(counts(guarded(ctx, .None, .Put(0))), [0, 2, 1, 1]);
+    assert.equal(counts(start), [0, 2, 1, 1]);
+}
+
+struct Bag {
+    items: [Int],
+    label: Str,
+}
+
+fn bag(): Bag {
+    Bag { items: [1, 2], label: "bag" }
+}
+
+fn half(n: Int): Result<Int, Str> {
+    if (n % 2 == 0) { .Ok(n / 2) } else { .Err("odd") }
+}
+
+fn bagGuarded<C: Allocator>(ctx: C, held: Option<Bag>, k: Int): Bag {
+    match (held) {
+        .Some(b) => {
+            Bag {
+                ..b,
+                items: match (k) {
+                    0 if b.items.length() > 1 => b.items.push(ctx, 9),
+                    _ => [],
+                },
+            }
+        },
+        .None => bag(),
+    }
+}
+
+fn uneven<C: Allocator>(ctx: C, held: Option<Bag>, k: Int): Bag {
+    match (held) {
+        .Some(b) => {
+            Bag {
+                ..b,
+                items: match (k) {
+                    0 => b.items.push(ctx, 7),
+                    _ => [k],
+                },
+            }
+        },
+        .None => bag(),
+    }
+}
+
+fn even<C: Allocator>(ctx: C, held: Option<Bag>, k: Int): Bag {
+    match (held) {
+        .Some(b) => {
+            Bag {
+                ..b,
+                items: match (k) {
+                    n if n > 3 => b.items.push(ctx, n),
+                    _ => b.items.push(ctx, 0),
+                },
+            }
+        },
+        .None => bag(),
+    }
+}
+
+fn early<C: Allocator>(ctx: C, held: Option<Bag>, k: Int): Result<Bag, Str> {
+    match (held) {
+        .Some(b) => {
+            .Ok(Bag { ..b, items: b.items.push(ctx, half(k)?), label: "early" })
+        },
+        .None => .Ok(bag()),
+    }
+}
+
+fn late<C: Allocator>(ctx: C, held: Option<Bag>, k: Int): Result<Bag, Str> {
+    match (held) {
+        .Some(b) => {
+            .Ok(Bag { ..b, label: if (half(k)? > 0) { "late" } else { b.label } })
+        },
+        .None => .Ok(bag()),
+    }
+}
+
+fn counted<C: Allocator>(ctx: C, held: Option<Bag>, k: Int): Result<Bag, Str> {
+    match (held) {
+        .Some(b) => .Ok(Bag { ..b, items: [b.items.length(), half(k)?] }),
+        .None => .Ok(bag()),
+    }
+}
+
+fn mix<C: Allocator>(ctx: C, held: Option<Bag>, o: Bag): Bag {
+    match (held) {
+        .Some(b) => {
+            Bag { ..b, items: o.items.push(ctx, b.items.length()), label: o.label }
+        },
+        .None => o,
+    }
+}
+
+test "a functional update over a record an arm binds keeps every field's value" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(bagGuarded(ctx, .Some(bag()), 0).items, [1, 2, 9]);
+    assert.equal(bagGuarded(ctx, .Some(bag()), 1).items, []);
+    assert.equal(bagGuarded(ctx, .None, 1).items, [1, 2]);
+    assert.equal(uneven(ctx, .Some(bag()), 0).items, [1, 2, 7]);
+    assert.equal(uneven(ctx, .Some(bag()), 2).items, [2]);
+    assert.equal(uneven(ctx, .None, 2).items, [1, 2]);
+    assert.equal(even(ctx, .Some(bag()), 5).items, [1, 2, 5]);
+    assert.equal(even(ctx, .Some(bag()), 1).items, [1, 2, 0]);
+    assert.equal(even(ctx, .None, 1).items, [1, 2]);
+    assert.equal(early(ctx, .Some(bag()), 4).map(fn(b) => b.items), .Ok([1, 2, 2]));
+    assert.equal(early(ctx, .Some(bag()), 3).isOk(), false);
+    assert.equal(early(ctx, .None, 3).isOk(), true);
+    assert.equal(late(ctx, .Some(bag()), 4).map(fn(b) => b.label), .Ok("late"));
+    assert.equal(late(ctx, .Some(bag()), 0).map(fn(b) => b.label), .Ok("bag"));
+    assert.equal(late(ctx, .Some(bag()), 3).isOk(), false);
+    assert.equal(late(ctx, .None, 3).isOk(), true);
+    assert.equal(counted(ctx, .Some(bag()), 4).map(fn(b) => b.items), .Ok([2, 2]));
+    assert.equal(counted(ctx, .Some(bag()), 3).isOk(), false);
+    assert.equal(counted(ctx, .None, 3).isOk(), true);
+    let m = mix(ctx, .Some(bag()), Bag { items: [5], label: "other" });
+    assert.equal((m.items, m.label), ([5, 2], "other"));
+    assert.equal(mix(ctx, .None, bag()).items, [1, 2]);
+}
+
+struct Inner {
+    items: [Int],
+    n: Int,
+}
+
+struct Wrap {
+    inner: Inner,
+    tag: Int,
+}
+
+fn grow<C: Allocator>(ctx: C, i: Inner, by: Int): Inner {
+    Inner { items: i.items.push(ctx, by), n: i.n + by }
+}
+
+fn deeper<C: Allocator>(ctx: C, held: Option<Wrap>): Wrap {
+    match (held) {
+        .Some(w) => Wrap { ..w, inner: grow(ctx, w.inner, w.inner.n) },
+        .None => Wrap { inner: Inner { items: [], n: 0 }, tag: 0 },
+    }
+}
+
+test "a field of a record an arm binds, handed whole and through one of its own fields" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let w = deeper(ctx, .Some(Wrap { inner: Inner { items: [1], n: 2 }, tag: 5 }));
+    assert.equal((w.inner.items, w.inner.n, w.tag), ([1, 2], 4, 5));
+    assert.equal(deeper(ctx, .None).tag, 0);
+    assert.equal(grow(ctx, Inner { items: [], n: 1 }, 1).items, [1]);
+}
