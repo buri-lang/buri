@@ -145,7 +145,7 @@ fn analyze(program: &Program, from: usize) -> Plan {
         Vec::with_capacity(program.funcs.len().saturating_sub(from));
     for (f, func) in program.funcs.entries().skip(from) {
         let start = flat.len();
-        if let Some(body) = func.body() {
+        for body in func.body().iter() {
             tail_callees(body, &mut flat);
         }
         local.push((flat.len() > start).then(|| {
