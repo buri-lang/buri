@@ -4458,7 +4458,7 @@ impl Generator {
         let opt = self.option_of(self.level_ty())?;
         let none = self.enum_lit(&opt, OPTION_NONE, Vec::new())?;
         let k = parts.iter().rposition(|(_, d)| self.reaches(*d, target))?;
-        let (name, d) = &parts[k];
+        let (name, d) = parts.get(k)?;
         let pl = frame.local("p", &self.path_ty());
         let pe = self.local_expr(pl, &self.path_ty());
         let found = if record {
