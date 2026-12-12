@@ -856,8 +856,9 @@ mod wire {
     /// either platform, aligned for its header.
     const CONTROL: usize = 4;
 
-    /// Sends a request's fixed part in one message, with `fds` beside it.
-    /// A message this short goes whole or not at all.
+    /// Sends a request's fixed part in one message, with `fds` beside it,
+    /// once the socket has room for it ([`crate::build::writable`]). A message
+    /// this short goes whole or not at all.
     pub fn send(socket: RawFd, head: &[u8], fds: &[RawFd]) -> std::io::Result<()> {
         let len = HEADER.saturating_add(fds.len().saturating_mul(4));
         let mut raw = Vec::with_capacity(CONTROL * 8);
@@ -899,6 +900,7 @@ mod wire {
             controllen: Len::try_from(raw.len()).unwrap_or(0),
             flags: 0,
         };
+        crate::build::writable::wait(socket);
         // SAFETY: the header, its one buffer and its control message live
         // across the call, and the kernel only reads them.
         let sent = unsafe { sendmsg(socket, &msg, 0) };

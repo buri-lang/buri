@@ -88,6 +88,8 @@ pub mod test_host;
 /// and asking one to check, format or generate.
 pub mod tools;
 pub mod workspace;
+/// Waiting until a socket has room for what is written next.
+pub mod writable;
 
 // What a repository declares, which the checker reads too, is `buri-project`'s.
 pub use buri_project::build::{buildfile, platforms, textproto};
