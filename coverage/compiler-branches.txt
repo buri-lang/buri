@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18356 18426 99.62%
+total 18377 18446 99.63%
 area cli/build 2125 2125 100.00%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -23,7 +23,7 @@ area crates/middle 2893 2914 99.28%
 area crates/project 1321 1322 99.92%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
-area crates/stencil 1618 1624 99.63%
+area crates/stencil 1639 1644 99.70%
 area crates/syntax 1268 1268 100.00%
 340 340 cli/src/build/actions.rs
 52 52 cli/src/build/cache.rs
@@ -219,10 +219,10 @@ area crates/syntax 1268 1268 100.00%
 4 4 crates/stencil/src/compiler/backend/stencil/abi.rs
 22 22 crates/stencil/src/compiler/backend/stencil/asm.rs
 39 40 crates/stencil/src/compiler/backend/stencil/elf.rs
-406 406 crates/stencil/src/compiler/backend/stencil/emit.rs
+408 408 crates/stencil/src/compiler/backend/stencil/emit.rs
 122 122 crates/stencil/src/compiler/backend/stencil/glue.rs
 10 10 crates/stencil/src/compiler/backend/stencil/homes.rs
-778 780 crates/stencil/src/compiler/backend/stencil/jit.rs
+797 798 crates/stencil/src/compiler/backend/stencil/jit.rs
 4 4 crates/stencil/src/compiler/backend/stencil/library.rs
 16 16 crates/stencil/src/compiler/backend/stencil/lists.rs
 48 50 crates/stencil/src/compiler/backend/stencil/mod.rs

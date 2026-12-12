@@ -22,9 +22,9 @@ crates/middle                    2893/2914   99.28%       20936/21495   97.40%
 crates/project                   1321/1322   99.92%         6427/6601   97.36%
 crates/semantics                 2504/2504  100.00%       15300/15575   98.23%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
-crates/stencil                   1618/1624   99.63%       10270/10800   95.09%
+crates/stencil                   1639/1644   99.70%       10376/10900   95.19%
 crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          18356/18426   99.62%     118447/121821   97.23%
+total                          18377/18446   99.63%     118553/121921   97.24%
 
 cli/src                           branches                      lines         
 build                            2177/2177  100.00%       16238/16700   97.23%
@@ -63,7 +63,6 @@ uncovered          branches           file
         3             45/48   93.75%  crates/middle/src/compiler/middle/coverage/derived.rs
         3           125/128   97.66%  crates/middle/src/compiler/middle/monomorphize/hand_written.rs
         3           719/722   99.58%  crates/middle/src/compiler/middle/rc.rs
-        2           778/780   99.74%  crates/stencil/src/compiler/backend/stencil/jit.rs
         2             48/50   96.00%  crates/stencil/src/compiler/backend/stencil/mod.rs
         1             43/44   97.73%  cli/src/commands/arguments.rs
         1               1/2   50.00%  cli/src/commands/interrupt.rs
@@ -80,6 +79,7 @@ uncovered          branches           file
         1             27/28   96.43%  crates/middle/src/compiler/backend/intrinsic_keys.rs
         1              9/10   90.00%  crates/project/src/languages/mod.rs
         1             39/40   97.50%  crates/stencil/src/compiler/backend/stencil/elf.rs
+        1           797/798   99.87%  crates/stencil/src/compiler/backend/stencil/jit.rs
         1             41/42   97.62%  crates/stencil/src/compiler/backend/stencil/object.rs
         0           340/340  100.00%  cli/src/build/actions.rs
         0             52/52  100.00%  cli/src/build/cache.rs
