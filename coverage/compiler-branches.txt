@@ -3,16 +3,16 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18456 18524 99.63%
+total 18467 18534 99.64%
 area cli/build 2125 2125 100.00%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
 area cli/language_server 1303 1310 99.47%
 area cli/lint 570 570 100.00%
-area cli/other 646 651 99.23%
+area cli/other 648 653 99.23%
 area cli/run 58 58 100.00%
 area cli/serve+watch 68 68 100.00%
-area cli/test 490 500 98.00%
+area cli/test 489 498 98.19%
 area crates/backend 68 68 100.00%
 area crates/diagnostics 305 306 99.67%
 area crates/docs 246 246 100.00%
@@ -36,6 +36,7 @@ area crates/syntax 1268 1268 100.00%
 146 146 cli/src/build/generators.rs
 238 238 cli/src/build/hosted.rs
 70 70 cli/src/build/image.rs
+12 12 cli/src/build/launcher.rs
 26 26 cli/src/build/libsystem.rs
 211 211 cli/src/build/link.rs
 24 24 cli/src/build/members.rs
@@ -48,7 +49,7 @@ area crates/syntax 1268 1268 100.00%
 2 2 cli/src/build/runtime_src.rs
 18 18 cli/src/build/session.rs
 28 28 cli/src/build/sources.rs
-20 20 cli/src/build/spawn.rs
+18 18 cli/src/build/spawn.rs
 30 30 cli/src/build/splice.rs
 14 14 cli/src/build/test_host.rs
 108 108 cli/src/build/tools.rs
@@ -68,7 +69,7 @@ area crates/syntax 1268 1268 100.00%
 38 38 cli/src/commands/query.rs
 64 64 cli/src/commands/run.rs
 34 34 cli/src/commands/serve.rs
-488 498 cli/src/commands/test.rs
+487 496 cli/src/commands/test.rs
 2 2 cli/src/commands/test_times.rs
 4 4 cli/src/commands/version.rs
 32 32 cli/src/commands/watch.rs
@@ -108,7 +109,7 @@ area crates/syntax 1268 1268 100.00%
 16 16 cli/src/language_server/sweep.rs
 164 164 cli/src/language_server/symbols.rs
 40 40 cli/src/language_server/syntax.rs
-14 15 cli/src/main.rs
+16 17 cli/src/main.rs
 18 18 crates/backend/src/compiler/backend/counts.rs
 6 6 crates/backend/src/compiler/backend/linkage.rs
 34 34 crates/backend/src/compiler/backend/mod.rs
