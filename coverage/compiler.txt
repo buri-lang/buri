@@ -4,14 +4,14 @@
 
 area                              branches                      lines         
 cli/build                        2187/2187  100.00%       16734/17195   97.32%
-cli/documentation                  489/490   99.80%         2831/2901   97.59%
+cli/documentation                  489/490   99.80%         2832/2902   97.59%
 cli/format                         102/102  100.00%           424/426   99.53%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
-cli/lint                           646/646  100.00%         3472/3497   99.29%
-cli/other                          648/653   99.23%         3743/3864   96.87%
+cli/lint                           610/610  100.00%         3422/3447   99.27%
+cli/other                          648/653   99.23%         3744/3865   96.87%
 cli/run                              64/64  100.00%           348/358   97.21%
 cli/serve+watch                      66/66  100.00%           376/395   95.19%
-cli/test                           489/498   98.19%         3785/3856   98.16%
+cli/test                           488/496   98.39%         3784/3855   98.16%
 crates/backend                       70/70  100.00%           421/441   95.46%
 crates/diagnostics                 305/306   99.67%         2491/2583   96.44%
 crates/docs                        296/296  100.00%           888/991   89.61%
@@ -23,8 +23,8 @@ crates/project                   1321/1322   99.92%         6427/6601   97.36%
 crates/semantics                 2504/2504  100.00%       15300/15575   98.23%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1639/1644   99.70%       10376/10900   95.19%
-crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          18467/18534   99.64%     119617/122986   97.26%
+crates/syntax                    1506/1506  100.00%         7696/7853   98.00%
+total                          18446/18512   99.64%     119660/123029   97.26%
 
 cli/src                           branches                      lines         
 build                            2187/2187  100.00%       16734/17195   97.32%
@@ -36,18 +36,18 @@ commands/format                    102/102  100.00%           424/426   99.53%
 commands/generate                    32/32  100.00%           240/241   99.59%
 commands/init                        26/26  100.00%           109/112   97.32%
 commands/interrupt                     1/2   50.00%             16/21   76.19%
-commands/lint                      606/606  100.00%         2965/2984   99.36%
+commands/lint                      570/570  100.00%         2915/2934   99.35%
 commands/lint_cache                  40/40  100.00%           507/513   98.83%
 commands/mod                         20/20  100.00%           276/281   98.22%
 commands/query                       38/38  100.00%           125/126   99.21%
 commands/run                         64/64  100.00%           348/358   97.21%
 commands/serve                       34/34  100.00%           135/140   96.43%
-commands/test                      487/496   98.19%         3747/3818   98.14%
+commands/test                      486/494   98.38%         3746/3817   98.14%
 commands/test_times                    2/2  100.00%             38/38  100.00%
 commands/version                       4/4  100.00%             23/25   92.00%
 commands/watch                       32/32  100.00%           241/255   94.51%
-compiler                           302/304   99.34%         1828/1888   96.82%
-documentation                      489/490   99.80%         2831/2901   97.59%
+compiler                           302/304   99.34%         1829/1889   96.82%
+documentation                      489/490   99.80%         2832/2902   97.59%
 hold                                 18/18  100.00%             67/73   91.78%
 language_server                  1303/1310   99.47%         8254/8412   98.12%
 main                                 16/17   94.12%             75/80   93.75%
@@ -56,7 +56,7 @@ The 30 files with the most uncovered branches:
 
 uncovered          branches           file
        17           575/592   97.13%  crates/js/src/compiler/backend/js/javascript.rs
-        9           487/496   98.19%  cli/src/commands/test.rs
+        8           486/494   98.38%  cli/src/commands/test.rs
         7           201/208   96.63%  crates/middle/src/compiler/middle/monomorphize.rs
         4           300/304   98.68%  crates/middle/src/compiler/middle/derives.rs
         3           157/160   98.12%  cli/src/language_server/mod.rs
