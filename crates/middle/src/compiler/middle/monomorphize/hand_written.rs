@@ -130,6 +130,16 @@ struct Part {
     ty: Ty,
 }
 
+/// What a worker is handed besides the value: for `Show`, the string so far
+/// and the closing text still owed after the value, innermost last
+/// ([`Monomorphizer::rendered`]); for `Hash`, the hash so far
+/// ([`Monomorphizer::hashed`]).
+#[derive(Clone)]
+struct Sink {
+    acc: Expr,
+    close: Option<Expr>,
+}
+
 /// One piece of a `Show`'s rendering ([`Monomorphizer::rendered`]).
 enum Piece {
     Text(String),
@@ -624,7 +634,11 @@ impl Monomorphizer<'_> {
         // level above's.
         let body = if self.shown_by_appending(&d, &ty) {
             let empty = self.str_lit("");
-            self.appending_call(&d, ty, empty, a)
+            let none = self.closers();
+            self.appending_call(&d, ty, empty, a, none)
+        } else if self.hashed_by_mixing(&d, &ty) {
+            let seed = self.hash_of(&d, vec![self.int_lit(0)]);
+            self.mixing_call(&d, ty, seed, a)
         } else {
             self.derived_body(&d, ty, a, b, None, slot)
         };
@@ -632,7 +646,9 @@ impl Monomorphizer<'_> {
         self.finish(f, params, ret, body);
     }
 
-    /// `Key::DerivedInto`: `Show` at `ty`, one level deep, appended to `acc`.
+    /// `Key::DerivedInto`: `Show` at `ty`, one level deep, appended to `acc`,
+    /// and then the closing text `close` owes; or `Hash` at `ty` mixed into
+    /// `acc`.
     pub(super) fn build_derived_into(
         &mut self,
         derive: Derivable,
@@ -647,9 +663,18 @@ impl Monomorphizer<'_> {
         let acc = self.new_local("acc", d.ret, Span::NONE);
         let x = self.new_local("x", ty, Span::NONE);
         let mut params = vec![acc, x];
+        let close = (d.op == Op::Show).then(|| {
+            let strs = Ty::array(d.ret);
+            let close = self.new_local("close", strs, Span::NONE);
+            params.push(close);
+            local(close, strs)
+        });
         params.extend(d.ctx.map(|(c, _)| c));
-        let acc = Some(local(acc, d.ret));
-        let body = self.derived_body(&d, ty, local(x, ty), None, acc, slot);
+        let sink = Sink {
+            acc: local(acc, d.ret),
+            close,
+        };
+        let body = self.derived_body(&d, ty, local(x, ty), None, Some(sink), slot);
         let ret = d.ret;
         self.finish(f, params, ret, body);
     }
@@ -662,7 +687,7 @@ impl Monomorphizer<'_> {
         ty: Ty,
         a: Expr,
         b: Option<Expr>,
-        acc: Option<Expr>,
+        acc: Option<Sink>,
         slot: FuncIdx,
     ) -> Expr {
         match ty.kind() {
@@ -736,8 +761,68 @@ impl Monomorphizer<'_> {
         false
     }
 
-    /// The worker for `Show` at `ty` appending `x` to `acc`.
-    fn appending_call(&mut self, d: &Deriving, ty: Ty, acc: Expr, x: Expr) -> Expr {
+    /// Whether `Hash` at `ty` is a function generated here whose value can
+    /// hold another of its own type, so a worker mixes it into the hash it is
+    /// handed (`Key::DerivedInto`), with the component that can be deep last,
+    /// in tail position.
+    /// A list is hashed by its own loop (`Key::DerivedItems`).
+    fn hashed_by_mixing(&mut self, d: &Deriving, ty: &Ty) -> bool {
+        d.op == Op::Hash
+            && !matches!(ty.kind(), TyKind::Array(_))
+            && !self.hand_written(d.trait_id, ty)
+            && self.reaches_hand_written(d.trait_id, ty, false)
+            && self.holds_itself(ty)
+    }
+
+    /// The worker for `Hash` at `ty` mixing `x` into `h`.
+    fn mixing_call(&mut self, d: &Deriving, ty: Ty, h: Expr, x: Expr) -> Expr {
+        let slot = self.request(Key::DerivedInto {
+            derive: d.derivable(),
+            ty,
+            ctx: None,
+            unbounded: d.unbounded,
+        });
+        call(slot, vec![h, x], d.ret)
+    }
+
+    /// The hash of `values` and then `parts`; under a worker, of the hash it
+    /// was handed first, with the last part that can be deep mixed in last
+    /// by its own worker.
+    fn hashed(
+        &mut self,
+        d: &Deriving,
+        sink: Option<Sink>,
+        mut values: Vec<Expr>,
+        parts: Vec<(Ty, Expr)>,
+    ) -> Expr {
+        let Some(Sink { acc: h, .. }) = sink else {
+            for (ty, x) in parts {
+                values.push(self.hash_proxy(d, ty, x));
+            }
+            return self.hash_of(d, values);
+        };
+        let tail = parts
+            .iter()
+            .rposition(|(ty, _)| self.hashed_by_mixing(d, ty));
+        values.insert(0, h);
+        let mut last = None;
+        for (k, (ty, x)) in parts.into_iter().enumerate() {
+            if Some(k) == tail {
+                last = Some((ty, x));
+            } else {
+                values.push(self.hash_proxy(d, ty, x));
+            }
+        }
+        let h = self.hash_of(d, values);
+        match last {
+            Some((ty, x)) => self.mixing_call(d, ty, h, x),
+            None => h,
+        }
+    }
+
+    /// The worker for `Show` at `ty` appending `x` to `acc`, then what `close`
+    /// owes.
+    fn appending_call(&mut self, d: &Deriving, ty: Ty, acc: Expr, x: Expr, close: Expr) -> Expr {
         let (c, ct) = d.ctx.or_ice("`Show` is handed a context");
         let slot = self.request(Key::DerivedInto {
             derive: d.derivable(),
@@ -745,7 +830,7 @@ impl Monomorphizer<'_> {
             ctx: Some(ct),
             unbounded: d.unbounded,
         });
-        call(slot, vec![acc, x, local(c, ct)], d.ret)
+        call(slot, vec![acc, x, close, local(c, ct)], d.ret)
     }
 
     /// The piece rendering the component `x` of type `ty`: under a worker, one
@@ -758,24 +843,85 @@ impl Monomorphizer<'_> {
         Piece::Shown(self.component(d, ty, vec![x]))
     }
 
-    /// `pieces` as a string of their own, or, under `acc`, appended to it in
-    /// order: each run between two workers is joined first, so it is one
-    /// append.
-    fn rendered(&mut self, d: &Deriving, acc: Option<Expr>, pieces: Vec<Piece>) -> Expr {
-        let Some(mut acc) = acc else {
+    /// `pieces` as a string of their own, or, under a sink, appended to its
+    /// string in order, then its closing text: each run between two workers
+    /// is joined first, so it is one append. What follows the last worker's
+    /// piece is owed, so that worker's call is in tail position, which
+    /// `middle::tail_calls` makes a loop where it is the worker's own.
+    fn rendered(&mut self, d: &Deriving, sink: Option<Sink>, pieces: Vec<Piece>) -> Expr {
+        let Some(Sink { mut acc, close }) = sink else {
             return self.one_string(pieces);
         };
-        let mut run = Vec::new();
+        let close = close.or_ice("a worker's `Show` owes its closing text");
+        // The pieces before the last worker's, that one, and the rest.
+        let (mut last, mut run) = (None, Vec::new());
         for p in pieces {
             match p {
                 Piece::Into(ty, x) => {
+                    if let Some((ty, x)) = last.replace((ty, x)) {
+                        let none = self.closers();
+                        acc = self.appending_call(d, ty, acc, x, none);
+                    }
                     acc = self.flush(d, acc, std::mem::take(&mut run));
-                    acc = self.appending_call(d, ty, acc, x);
                 }
                 p => run.push(p),
             }
         }
-        self.flush(d, acc, run)
+        let Some((ty, x)) = last else {
+            let acc = self.flush(d, acc, run);
+            return self.owed(d, acc, close);
+        };
+        let close = if run.is_empty() {
+            close
+        } else {
+            let s = self.one_string(run);
+            self.pushed(d, close, s)
+        };
+        self.appending_call(d, ty, acc, x, close)
+    }
+
+    /// An empty list of closing text.
+    fn closers(&self) -> Expr {
+        let elem = self.tables().prim(Prim::Str);
+        Expr::new(
+            ExprKind::Array {
+                elem,
+                elems: Vec::new(),
+            },
+            Ty::array(elem),
+            Span::NONE,
+        )
+    }
+
+    /// `[T]`'s method `name` at `Str`, with `Show`'s context.
+    fn closers_method(&mut self, d: &Deriving, name: &str) -> (FuncIdx, Expr) {
+        let (c, ct) = d.ctx.or_ice("`Show` is handed a context");
+        let f = self
+            .tables()
+            .array_methods
+            .get(name)
+            .copied()
+            .or_ice("`[T]` has the method");
+        let str_ty = self.tables().prim(Prim::Str);
+        (self.request(Key::Fn(f, vec![str_ty, ct])), local(c, ct))
+    }
+
+    /// `close.push(ctx, s)`: `s` owed, innermost.
+    fn pushed(&mut self, d: &Deriving, close: Expr, s: Expr) -> Expr {
+        let (push, ctx) = self.closers_method(d, "push");
+        let ty = close.ty;
+        call(push, vec![close, ctx, s], ty)
+    }
+
+    /// `acc` with what `close` owes appended, innermost first.
+    fn owed(&mut self, d: &Deriving, acc: Expr, close: Expr) -> Expr {
+        let (reverse, ctx) = self.closers_method(d, "reverse");
+        let ty = close.ty;
+        let reversed = call(reverse, vec![close, ctx.clone()], ty);
+        let (join, _) = self.closers_method(d, "join");
+        let empty = self.str_lit("");
+        let s = call(join, vec![reversed, ctx, empty], d.ret);
+        self.append(d, acc, s)
     }
 
     /// `acc` with a run of pieces appended, as one string.
@@ -842,7 +988,11 @@ impl Monomorphizer<'_> {
             Op::Show => {
                 let shown = self.piece(&d, elem, local(h, elem), true);
                 let pieces = vec![Piece::Text(", ".into()), shown];
-                self.rendered(&d, Some(local(acc, d.ret)), pieces)
+                let sink = Sink {
+                    acc: local(acc, d.ret),
+                    close: Some(self.closers()),
+                };
+                self.rendered(&d, Some(sink), pieces)
             }
             _ => {
                 let proxy = self.hash_proxy(&d, elem, local(h, elem));
@@ -955,7 +1105,7 @@ impl Monomorphizer<'_> {
         elem: Ty,
         a: Expr,
         b: Option<Expr>,
-        acc: Option<Expr>,
+        acc: Option<Sink>,
         slot: FuncIdx,
     ) -> Expr {
         let list = Ty::array(elem);
@@ -1028,11 +1178,16 @@ impl Monomorphizer<'_> {
                 // the rest; otherwise the rest are appended to the first's
                 // rendering, and `[` and `]` go around them.
                 let body = match acc.clone() {
-                    Some(acc) => {
+                    Some(Sink { acc, close }) => {
                         let first = self.piece(d, elem, local(h, elem), true);
                         let open = vec![Piece::Text("[".into()), first];
-                        let started = self.rendered(d, Some(acc), open);
-                        self.rendered(d, Some(rest(started)), vec![Piece::Text("]".into())])
+                        let none = Some(self.closers());
+                        let started = self.rendered(d, Some(Sink { acc, close: none }), open);
+                        let sink = Sink {
+                            acc: rest(started),
+                            close,
+                        };
+                        self.rendered(d, Some(sink), vec![Piece::Text("]".into())])
                     }
                     None => {
                         let first = self.component(d, elem, vec![local(h, elem)]);
@@ -1094,7 +1249,7 @@ impl Monomorphizer<'_> {
         parts: &[Part],
         a: Expr,
         b: Option<Expr>,
-        acc: Option<Expr>,
+        acc: Option<Sink>,
     ) -> Expr {
         // A struct's parts are its fields and a tuple's its elements, in
         // order, so they take the field ids in order.
@@ -1125,7 +1280,7 @@ impl Monomorphizer<'_> {
         parts: &[Part],
         a: Vec<Expr>,
         b: Option<Vec<Expr>>,
-        acc: Option<Expr>,
+        acc: Option<Sink>,
     ) -> Expr {
         match d.op {
             Op::Show => {
@@ -1189,12 +1344,8 @@ impl Monomorphizer<'_> {
                 acc
             }
             Op::Hash => {
-                let proxies: Vec<Expr> = parts
-                    .iter()
-                    .zip(a)
-                    .map(|(p, x)| self.hash_proxy(d, p.ty, x))
-                    .collect();
-                self.hash_of(d, proxies)
+                let parts = parts.iter().map(|p| p.ty).zip(a).collect();
+                self.hashed(d, acc, Vec::new(), parts)
             }
         }
     }
@@ -1230,7 +1381,7 @@ impl Monomorphizer<'_> {
         ty: Ty,
         a: Expr,
         b: Option<Expr>,
-        acc: Option<Expr>,
+        acc: Option<Sink>,
     ) -> Expr {
         let con = ty
             .head()
@@ -1297,14 +1448,9 @@ impl Monomorphizer<'_> {
                                 self.combine(d, &label, *vrecord, false, payload, a_vals, None, acc)
                             }
                             _ => {
-                                let mut values = vec![self.int_lit(i)];
-                                values.extend(
-                                    payload
-                                        .iter()
-                                        .zip(a_vals)
-                                        .map(|(p, x)| self.hash_proxy(d, p.ty, x)),
-                                );
-                                self.hash_of(d, values)
+                                let parts = payload.iter().map(|p| p.ty).zip(a_vals).collect();
+                                let tag = vec![self.int_lit(i)];
+                                self.hashed(d, acc.clone(), tag, parts)
                             }
                         },
                         Some(b) => {
