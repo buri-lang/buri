@@ -494,7 +494,12 @@ fn compact<C: Allocator>(
                 },
                 .Null => compact(ctx, out.concat(ctx, "null"), rest, order),
                 .Bool(b) => {
-                    compact(ctx, out.concat(ctx, if (b) { "true" } else { "false" }), rest, order)
+                    compact(
+                        ctx,
+                        out.concat(ctx, if (b) { "true" } else { "false" }),
+                        rest,
+                        order,
+                    )
                 },
                 .Num(text) => compact(ctx, out.concat(ctx, text), rest, order),
                 .Str(s) => compact(ctx, out.concat(ctx, quote(ctx, s)), rest, order),

@@ -261,13 +261,12 @@ test "a type that recurses through an Option of a list encodes to the bottom" {
     );
 }
 
+derive ToJson for Nested;
 /// Two fields of one type beside the field it recurses through.
 struct Nested {
     ends: (Int, Int),
     inner: Option<Nested>,
 }
-
-derive ToJson for Nested;
 
 test "a type that recurses writes the fields beside its recursion" {
     let ctx = context {
