@@ -20,6 +20,7 @@ list_pattern_reused: 4693 bytes artifact, 2367 generated
 literals: 4029 bytes artifact, 948 generated
 nested_match: 3162 bytes artifact, 1195 generated
 nested_option: 10802 bytes artifact, 6713 generated
+number_spellings: 3328 bytes artifact, 977 generated
 option_result: 4439 bytes artifact, 2538 generated
 or_patterns: 3095 bytes artifact, 1068 generated
 rebound_scrutinee: 2966 bytes artifact, 631 generated
@@ -44,5 +45,5 @@ ui_theme: 53301 bytes artifact, 13229 generated
 ui_theme_and_computed: 53652 bytes artifact, 8118 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 594926 bytes artifact, 182643 generated
+total: 598254 bytes artifact, 183620 generated
 largest function: 12140 bytes, ui_animation/$tree_render

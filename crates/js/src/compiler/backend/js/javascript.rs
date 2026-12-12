@@ -1715,6 +1715,15 @@ pub fn number(n: f64) -> String {
     if n == 0.0 && n.is_sign_negative() {
         return "-0".into();
     }
+    // Most literals are whole numbers, spelled by their digits, which costs
+    // far less than the shortest-float search below. One ending in no zero is
+    // never shorter as an exponent, which spells every digit and more.
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        let s = (n as i64).to_string();
+        if !s.ends_with('0') {
+            return s;
+        }
+    }
     let mut s = format!("{n}");
     // Shorten `0.5` to `.5`.
     if let Some(rest) = s.strip_prefix("0.") {
@@ -5147,6 +5156,12 @@ const $c = 1;
         assert_eq!(number(0.5), ".5");
         assert_eq!(number(-0.25), "-.25");
         assert_eq!(number(1e21), "1e21");
+        assert_eq!(number(7.0), "7");
+        assert_eq!(number(-123.0), "-123");
+        assert_eq!(number(1000.0), "1e3");
+        assert_eq!(number(-10.0), "-10");
+        assert_eq!(number(999_999_999_999_999.0), "999999999999999");
+        assert_eq!(number(1e15), "1e15");
     }
 
     /// A literal that prints as an operator expression is parenthesised where
