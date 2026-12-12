@@ -4032,21 +4032,18 @@ impl Generator {
             *ty,
             Span::NONE,
         );
-        let length = self.rt("list.length", vec![xse.clone()], int);
         let ret = self.decoded(ty)?;
+        let unit = || Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
         let then = match hole.filter(|h| self.reaches(elem, h.target)) {
             // On the way to a hole, every element but the last through the
             // loop, then the last decoded in place.
             Some(h) => {
+                let length = self.rt("list.length", vec![xse.clone()], int);
                 let last = frame.local("last", &int);
                 let last_e = self.local_expr(last, &int);
-                let args = vec![
-                    xse.clone(),
-                    pe.clone(),
-                    self.int_lit(0),
-                    last_e.clone(),
-                    empty.clone(),
-                ];
+                let take = vec![xse.clone(), unit(), last_e.clone()];
+                let init = self.rt("list.take", take, xs_ty);
+                let args = vec![init, pe.clone(), self.int_lit(0), empty.clone()];
                 let init = self.call(each, args, ret);
                 let mut stmts = vec![];
                 let init = {
@@ -4058,15 +4055,14 @@ impl Generator {
                 let at = self.element_path(pe.clone(), last_e.clone())?;
                 let ee = self.local_expr(e, &json);
                 let v = self.decode_into(elem, ee, at, &mut stmts, frame, Some(h))?;
-                let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
-                let all = self.rt("list.push", vec![init, unit, v], *ty);
+                let all = self.rt("list.push", vec![init, unit(), v], *ty);
                 let step = self.block(stmts, self.ok(ty, all)?);
                 let none = self.ok(ty, empty)?;
                 let body = self.on_index_of(xse, last_e, e, json, step, none)?;
                 self.block(vec![self.let_(last, int, self.minus_one(length))], body)
             }
             None => {
-                let args = vec![xse, pe.clone(), self.int_lit(0), length, empty];
+                let args = vec![xse, pe.clone(), self.int_lit(0), empty];
                 self.call(each, args, ret)
             }
         };
@@ -4074,8 +4070,8 @@ impl Generator {
         self.on_json(je, "Array", Some((xs, xs_ty)), then, otherwise)
     }
 
-    /// `each(xs: [Json], p: Str, i: Int, k: Int, acc: [T]): Result<[T], DecodeError>`,
-    /// which decodes from element `i` up to, not including, element `k`. It is the loop `middle::tail_calls`
+    /// `each(xs: [Json], p: Json, i: Int, acc: [T]): Result<[T], DecodeError>`,
+    /// which decodes from element `i` on. It is the loop `middle::tail_calls`
     /// makes of a function that tail-calls itself, written out because that
     /// pass has already run.
     fn decode_each(&mut self, ty: &Ty, elem: usize) -> Option<FuncIdx> {
@@ -4087,12 +4083,10 @@ impl Generator {
         let xs = frame.param("xs", &xs_ty);
         let p = frame.param("p", &json);
         let i = frame.param("i", &int);
-        let k = frame.param("k", &int);
         let acc = frame.param("acc", ty);
         let xse = self.local_expr(xs, &xs_ty);
         let pe = self.local_expr(p, &json);
         let ie = self.local_expr(i, &int);
-        let ke = self.local_expr(k, &int);
         let acce = self.local_expr(acc, ty);
         let at = self.index(xse.clone(), ie.clone(), json)?;
         let opt = at.ty;
@@ -4106,7 +4100,7 @@ impl Generator {
         // the runtime sees it (`runtime_table::Arg::Dropped`), so `()` stands in.
         let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
         let pushed = self.rt("list.push", vec![acce.clone(), unit, v], *ty);
-        let args = vec![xse, pe, self.plus_one(ie.clone()), ke.clone(), pushed];
+        let args = vec![xse, pe, self.plus_one(ie), pushed];
         let again = Expr::new(
             ExprKind::Continue {
                 func: None,
@@ -4118,13 +4112,8 @@ impl Generator {
         );
         let step = self.block(stmts, again);
         let done = self.ok(ty, acce)?;
-        let arms = vec![
-            self.arm(some, step),
-            self.arm(self.wild(&opt), done.clone()),
-        ];
+        let arms = vec![self.arm(some, step), self.arm(self.wild(&opt), done)];
         let body = self.match_(at, arms, ret);
-        let stop = self.prim_test(PrimOp::Ge, Prim::I64, ie, ke);
-        let body = self.choose(stop, done, body, ret);
         let body = Expr::new(
             ExprKind::Loop {
                 entries: vec![body],
