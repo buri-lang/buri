@@ -18,13 +18,13 @@ crates/docs                        296/296  100.00%           888/991   89.61%
 crates/hash                          20/20  100.00%           331/385   85.97%
 crates/js                        1164/1182   98.48%         6056/6292   96.25%
 crates/llvm                        680/680  100.00%         8122/8333   97.47%
-crates/middle                    2893/2914   99.28%       20936/21495   97.40%
+crates/middle                    2927/2948   99.29%       21220/21782   97.42%
 crates/project                   1321/1322   99.92%         6427/6601   97.36%
 crates/semantics                 2504/2504  100.00%       15300/15575   98.23%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1639/1644   99.70%       10376/10900   95.19%
 crates/syntax                    1490/1490  100.00%         7604/7761   97.98%
-total                          18377/18446   99.63%     118553/121921   97.24%
+total                          18411/18480   99.63%     118837/122208   97.24%
 
 cli/src                           branches                      lines         
 build                            2177/2177  100.00%       16238/16700   97.23%
@@ -58,7 +58,7 @@ uncovered          branches           file
        17           575/592   97.13%  crates/js/src/compiler/backend/js/javascript.rs
        10           488/498   97.99%  cli/src/commands/test.rs
         7           201/208   96.63%  crates/middle/src/compiler/middle/monomorphize.rs
-        4           256/260   98.46%  crates/middle/src/compiler/middle/derives.rs
+        4           290/294   98.64%  crates/middle/src/compiler/middle/derives.rs
         3           157/160   98.12%  cli/src/language_server/mod.rs
         3             45/48   93.75%  crates/middle/src/compiler/middle/coverage/derived.rs
         3           125/128   97.66%  crates/middle/src/compiler/middle/monomorphize/hand_written.rs
