@@ -613,6 +613,10 @@ mod shared_splices;
 // costs, counted rather than timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod unique_splices;
+// A map's `pop` of a key and then an `insert` of it: the answer, and the
+// blocks the pair takes, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod map_pop_insert;
 // A struct of one field compared through its derives, every way an operand is
 // written: what each answers, and what a step costs next to the field itself.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
