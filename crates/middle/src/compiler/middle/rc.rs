@@ -2544,8 +2544,6 @@ enum Branches {
 struct Whole {
     /// What was live at its entry.
     live: HashSet<LocalId>,
-    /// Its back edges, where every path out of it is one of them.
-    exits: Option<Vec<(NodeId, Position)>>,
 }
 
 struct Scan<'a> {
@@ -3306,17 +3304,11 @@ impl Scan<'_> {
             let mut wholes = Vec::with_capacity(rows.len());
             for (_, row) in rows.iter_mut() {
                 let mark = live.mark();
-                let jumps = self.jumps.len();
                 let outer = std::mem::replace(&mut self.diverged, true);
                 scan(self, row, live);
-                let exits = self
-                    .diverged
-                    .then(|| self.jumps.get(jumps..).unwrap_or_default().to_vec())
-                    .filter(|e| !e.is_empty());
                 self.diverged = outer && self.diverged;
                 wholes.push(Whole {
                     live: live.iter().collect(),
-                    exits,
                 });
                 live.undo(mark);
             }
@@ -3351,8 +3343,7 @@ impl Scan<'_> {
     /// `left` is what [`Scan::branches`] answered, `tick` the set's tick before
     /// it ran, and `ids` where each branch's drops go. The union of the
     /// branches is left in `live`, less `token`: a consumed scrutinee, which is
-    /// out of the balancing question. `skips` holds, per branch, a local left
-    /// out of what that branch is balanced against.
+    /// out of the balancing question.
     fn balance(
         &mut self,
         live: &mut Live,
@@ -3360,11 +3351,10 @@ impl Scan<'_> {
         ids: &[NodeId],
         left: Branches,
         token: Option<LocalId>,
-        skips: &[Option<LocalId>],
     ) {
         let left = match left {
             Branches::Whole(wholes) => {
-                self.balance_whole(live, ids, &wholes, token, skips);
+                self.balance_whole(live, ids, &wholes, token);
                 return;
             }
             Branches::Split(left) => left,
@@ -3407,7 +3397,7 @@ impl Scan<'_> {
                 }
                 _ => std::mem::take(&mut kept_extra),
             };
-            self.drop_on_entry(*bid, extra, None);
+            self.drop_on_entry(*bid, extra);
         }
     }
 
@@ -3418,7 +3408,6 @@ impl Scan<'_> {
         ids: &[NodeId],
         left: &[Whole],
         token: Option<LocalId>,
-        skips: &[Option<LocalId>],
     ) {
         let mut union: HashSet<LocalId> = HashSet::default();
         for mine in left {
@@ -3427,9 +3416,9 @@ impl Scan<'_> {
         if let Some(t) = token {
             union.remove(&t);
         }
-        for (i, (bid, mine)) in ids.iter().zip(left).enumerate() {
-            let extra = self.owned_extra(&mine.live, &union, skips.get(i).copied().flatten());
-            self.drop_on_entry(*bid, extra, mine.exits.as_deref());
+        for (bid, mine) in ids.iter().zip(left) {
+            let extra = self.owned_extra(&mine.live, &union);
+            self.drop_on_entry(*bid, extra);
         }
         self.overwrite(live, union);
     }
@@ -3451,44 +3440,18 @@ impl Scan<'_> {
     /// Drops `extra` at the entry of the branch at `node`, which reads none of
     /// it.
     ///
-    /// **Except a root held open, in a branch that always jumps.** Such a
-    /// branch reads none of it by name, and may still read its words: a
-    /// payload an enclosing match bound out of it, handed to the jump. The
-    /// match holds the root live across its arms for that reason, and the
-    /// jump's empty liveness is what forgets it. Dropped at the entry, the
-    /// root freed the payload before the jump retained it:
-    /// `match (xs[i]) { .Some(x) => match (ys[j]) { .Some(y) => f(x, y), .. } }`
-    /// released `xs` and then incremented `x`. So it goes at each of the
-    /// branch's back edges, past every argument, and on each `?` inside the
-    /// branch, which is the other way out of it.
-    fn drop_on_entry(
-        &mut self,
-        node: NodeId,
-        extra: Vec<LocalId>,
-        exits: Option<&[(NodeId, Position)]>,
-    ) {
+    /// A root a match holds open is never among them in a branch that always
+    /// jumps: each jump keeps it live up to the jump ([`Scan::match_`]).
+    fn drop_on_entry(&mut self, node: NodeId, extra: Vec<LocalId>) {
         for l in extra {
-            match exits {
-                Some(exits) if self.held.contains(&l) => {
-                    for (at, position) in exits {
-                        self.push(*at, *position, RcOp::DecRef, Target::Local(l));
-                    }
-                    self.owe_on_escape(node, Target::Local(l));
-                }
-                _ => self.push(node, Position::Before, RcOp::DecRef, Target::Local(l)),
-            }
+            self.push(node, Position::Before, RcOp::DecRef, Target::Local(l));
         }
     }
 
-    /// `(theirs \ mine) ∩ owned`, less `skip`, sorted, reading whichever of
-    /// `theirs` and [`Scan::owned`] is smaller.
-    fn owned_extra(
-        &self,
-        mine: &HashSet<LocalId>,
-        theirs: &HashSet<LocalId>,
-        skip: Option<LocalId>,
-    ) -> Vec<LocalId> {
-        let wanted = |l: &LocalId| Some(*l) != skip && !mine.contains(l);
+    /// `(theirs \ mine) ∩ owned`, sorted, reading whichever of `theirs` and
+    /// [`Scan::owned`] is smaller.
+    fn owned_extra(&self, mine: &HashSet<LocalId>, theirs: &HashSet<LocalId>) -> Vec<LocalId> {
+        let wanted = |l: &LocalId| !mine.contains(l);
         let mut extra: Vec<LocalId> = if self.owned.len() < theirs.len() {
             self.owned
                 .iter()
@@ -3532,16 +3495,16 @@ impl Scan<'_> {
     ///
     /// `held` is [`Scan::owned_live`] of what is live after the `?`, taken
     /// before its operand is scanned, because the scan writes over that set.
+    /// Each is still owned here: what the operand stops owning is a name it
+    /// binds itself, never one live after it.
     fn escape(&mut self, node: NodeId, held: &[LocalId]) {
         for &l in held {
-            if self.owned.contains(&l) {
-                let except = self.escape_except.iter().rev().find(|(r, _)| *r == l);
-                let target = match except {
-                    Some((_, mask)) if *mask != 0 => Target::LocalExcept(l, *mask),
-                    _ => Target::Local(l),
-                };
-                self.push_escape(node, target);
-            }
+            let except = self.escape_except.iter().rev().find(|(r, _)| *r == l);
+            let target = match except {
+                Some((_, mask)) if *mask != 0 => Target::LocalExcept(l, *mask),
+                _ => Target::Local(l),
+            };
+            self.push_escape(node, target);
         }
     }
 
@@ -3738,7 +3701,7 @@ impl Scan<'_> {
                         every &= me.diverged;
                     })
                 });
-                self.balance(live, tick, &ids, left, None, &[]);
+                self.balance(live, tick, &ids, left, None);
                 let cid = self.child(id, 0);
                 self.expr(cond, cid, live, Mode::Borrow);
                 // What the condition read for the last time is dropped after
@@ -3802,6 +3765,20 @@ impl Scan<'_> {
                 };
                 let key = jump_key(id, args, self);
                 live.clear();
+                // **A root [`Scan::match_`] holds open lives until the jump.**
+                // An argument may be a payload bound out of it, and the jump
+                // is what retains that payload, so a drop anywhere before it
+                // frees what the jump is about to retain: a descent that read
+                // `child` out of `children`, and then the sibling before it,
+                // released `children` after that last read. Unless an
+                // argument hands the root on, as `loop(xs.push(ctx, x))` does.
+                let mut holding = self.held.clone();
+                holding.sort_by_key(|l| l.index());
+                holding.dedup();
+                holding.retain(|&r| !self.takes(e, r));
+                for &r in &holding {
+                    self.enliven(live, r);
+                }
                 for (k, arg) in args.iter().enumerate().rev() {
                     let aid = self.child(id, k);
                     let m = match row.get(k) {
@@ -3812,6 +3789,11 @@ impl Scan<'_> {
                     if m == Mode::Borrow {
                         self.drop_temporary(arg, aid, key.0);
                     }
+                }
+                // Still live before the jump: the code ahead of it is not
+                // where the root dies.
+                for r in holding {
+                    self.push(key.0, key.1, RcOp::DecRef, Target::Local(r));
                 }
                 // Everything this iteration still holds and is not passing on
                 // dies here; the drops go before the jump, because after it is
@@ -4120,44 +4102,18 @@ impl Scan<'_> {
         let falls_through = !arms_diverged || arm_jumps.is_empty();
         // **The root held open across the arms is never dropped at an arm's
         // entry.** An arm ending in a `Continue` is scanned against an empty
-        // liveness — nothing after a back edge runs — so it reports the root as
-        // dead where an arm that falls through reports it live, and `balance`
-        // read that difference as "this arm is done with it". The drop it wrote
-        // at the arm's entry freed the block the arm's payload bindings point
-        // into, before the arm read them: `ui/node`'s `nodeLines` released the
-        // node it had matched on and *then* called the closure out of its
-        // `.Computed` payload, so the environment was gone and the retain
-        // inside it wrote through a header the allocator was already using as
-        // free-list storage — a `SIGSEGV` inside `buri_rt_alloc` somewhere else
-        // entirely (issue #65).
-        //
-        // The drop that arm does need goes at its own back edges instead, past
-        // every argument, which is where an argument reading the root still
-        // reads a live one. Per arm, because a jump in the arm beside it is a
-        // different path and the root may be what that one passes on.
-        //
-        // Only an arm under a jump has back edges, so only a construct whose
-        // branches are kept whole has a root to leave out.
-        let skips: Vec<Option<LocalId>> = match &left {
-            Branches::Whole(wholes) => wholes
-                .iter()
-                .zip(&ids)
-                .map(|(b, bid)| {
-                    let skip = kept.filter(|r| b.exits.is_some() && !b.live.contains(r));
-                    if let Some(r) = skip {
-                        self.drop_on_entry(*bid, vec![r], b.exits.as_deref());
-                    }
-                    skip
-                })
-                .collect(),
-            Branches::Split(_) => vec![None; ids.len()],
-        };
+        // liveness, and a drop at its entry freed the block the arm's payload
+        // bindings point into, before the arm read them: `ui/node`'s
+        // `nodeLines` released the node it had matched on and *then* called
+        // the closure out of its `.Computed` payload (issue #65). So each jump
+        // keeps the root live up to itself and drops it there, past every
+        // argument ([`ExprKind::Continue`] in [`Scan::expr_at`]).
         // A consumed scrutinee is disposed of by every arm — at the entry where
         // the arm does not read it, at its own last use where it does — so it
         // is out of the balancing question entirely. Leaving it in made
         // `balance` add, to each arm that was done with it, the drop that arm
         // had already been given: two decrements against one count.
-        self.balance(live, tick, &ids, left, token, &skips);
+        self.balance(live, tick, &ids, left, token);
         self.held.truncate(held);
         let sid = self.child(id, 0);
         // A counted compound scrutinee is owned for `Scan::children`'s reason:
@@ -4574,18 +4530,16 @@ impl Scan<'_> {
         // A jump in the right operand is one path of two: the left one
         // falls through, so the whole expression never diverges.
         let diverged = std::mem::replace(&mut self.diverged, false);
-        let jumps = self.jumps.len();
         self.expr(rhs, rid, live, Mode::Borrow);
         let jumped = self.diverged;
         self.diverged = diverged;
         self.flush(rid);
         if jumped {
-            let exits = self.jumps.get(jumps..).unwrap_or_default().to_vec();
             let dead: Vec<LocalId> = after.into_iter().filter(|l| !live.contains(l)).collect();
             for l in &dead {
                 self.enliven(live, *l);
             }
-            self.drop_on_entry(rid, dead, (!exits.is_empty()).then_some(&exits[..]));
+            self.drop_on_entry(rid, dead);
         }
         for l in &deferred {
             self.push(id, Position::After, RcOp::DecRef, Target::Local(*l));

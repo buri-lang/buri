@@ -238,3 +238,72 @@ fn a_lookup_answer_outlives_the_lookup() {
         );
     }
 }
+
+/// A descent down a tree it owns, through a node taken apart by a pattern:
+/// the child read out of the node's children is handed to the next step, and
+/// so is the sibling before it. Leaf `i`'s name is `leaf <i>`, and `main` takes
+/// the index to follow at each level and prints the leaf it reaches, and the
+/// sibling before it where there is one.
+const SIBLINGS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct Node { names: [Str], children: [Node] }
+
+fn build<C: Allocator>(ctx: C, depth: Int, at: Int): Node {
+  if (depth == 0) {
+    Node { names: [str.format(ctx, "leaf ${at}")], children: [] }
+  } else {
+    Node {
+      names: [str.format(ctx, "branch ${at}")],
+      children: [build(ctx, depth - 1, at * 3), build(ctx, depth - 1, at * 3 + 1), build(ctx, depth - 1, at * 3 + 2)],
+    }
+  }
+}
+
+fn named<C: Allocator>(ctx: C, n: Node, before: Option<Node>): Str {
+  let mine = n.names.get(0).withDefault("?");
+  match (before) {
+    .None => mine,
+    .Some(b) => str.format(ctx, "${mine} after ${b.names.get(0).withDefault("?")}"),
+  }
+}
+
+fn descend<C: Allocator>(ctx: C, n: Node, at: Int, before: Option<Node>): Str {
+  let Node { names: names, children: children } = n;
+  match (children.get(at)) {
+    .None => named(ctx, Node { names: names, children: children }, before),
+    .Some(child) => {
+      let nearer = if (at > 0) { children[at - 1] } else { before };
+      descend(ctx, child, at, nearer)
+    },
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let at = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  io.println(ctx, descend(ctx, build(ctx, 4, 0), at, .None)).mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The child and the sibling a step hands on outlive the children they were
+/// read out of, whichever index each level follows.
+#[test]
+fn a_child_read_out_of_a_node_taken_apart_outlives_its_siblings() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("descents-siblings", SIBLINGS);
+        for (at, want) in [
+            ("0", "leaf 0\n"),
+            ("1", "leaf 40 after leaf 39\n"),
+            ("2", "leaf 80 after leaf 79\n"),
+        ] {
+            let r = ran_command(heap_checked(Command::new(&binary).arg(at)));
+            assert_eq!(r.status, 0, "{backend} {at}: {}", r.stderr);
+            assert_eq!(r.stdout, want, "{backend} {at}: {}", r.stderr);
+        }
+    }
+}
