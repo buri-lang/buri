@@ -91,9 +91,9 @@ impl DenseId for Local {
 }
 
 struct Plan {
-    /// Whether each function tail-calls itself and nothing else in a cycle,
-    /// and so is emitted as a loop.
-    self_loop: Dense<FuncIdx, bool>,
+    /// The functions that tail-call themselves and nothing else in a cycle,
+    /// and so are emitted as loops.
+    self_loops: Vec<FuncIdx>,
     /// Mutually tail-recursive groups, each merged into one function.
     groups: Vec<Vec<Member>>,
 }
@@ -133,46 +133,58 @@ fn tail_callees(e: &Expr, out: &mut Vec<FuncIdx>) {
 /// Whether a call sits in tail position within this expression tree — used to
 /// decide, at each node, whether to recurse with the tail flag still set.
 ///
-/// The graph is over the functions with a body. One without tail-calls
-/// nothing, so it is in no cycle.
+/// The graph is over the functions that tail-call something: one that
+/// tail-calls nothing, with or without a body, is in no cycle.
 fn analyze(program: &Program, from: usize) -> Plan {
-    // Over the functions from `from` on alone, numbered from there.
-    let ids: Vec<FuncIdx> = program.funcs.entries().skip(from).map(|(i, _)| i).collect();
-    let local = |f: FuncIdx| f.index().checked_sub(from).map(Local);
-    let bodies: Dense<Local, Option<&Expr>> = program
-        .funcs
-        .as_slice()
-        .iter()
-        .skip(from)
-        .map(|f| f.body())
-        .collect();
-    let edges: Dense<Local, Vec<Local>> = bodies.map(|body| {
-        let mut callees = Vec::new();
-        for body in body.iter() {
-            tail_callees(body, &mut callees);
+    // The tail callees of the functions from `from` on, end to end. Each one
+    // that tail-calls something is numbered in order, beside where its own
+    // run of callees ends.
+    let mut flat: Vec<FuncIdx> = Vec::new();
+    let mut ids: Vec<(FuncIdx, usize)> = Vec::new();
+    let mut local: Vec<Option<Local>> =
+        Vec::with_capacity(program.funcs.len().saturating_sub(from));
+    for (f, func) in program.funcs.entries().skip(from) {
+        let start = flat.len();
+        if let Some(body) = func.body() {
+            tail_callees(body, &mut flat);
         }
-        let mut callees: Vec<Local> = callees
-            .into_iter()
-            .filter_map(local)
-            .filter(|c| bodies.get(*c).is_some())
-            .collect();
-        callees.sort();
-        callees.dedup();
-        callees
-    });
+        local.push((flat.len() > start).then(|| {
+            let l = Local(ids.len());
+            ids.push((f, flat.len()));
+            l
+        }));
+    }
+    let local_of = |f: FuncIdx| *f.index().checked_sub(from).and_then(|i| local.get(i))?;
+    let edges: Dense<Local, Vec<Local>> = ids
+        .iter()
+        .enumerate()
+        .map(|(l, &(_, end))| {
+            let start = l
+                .checked_sub(1)
+                .and_then(|p| ids.get(p))
+                .map_or(0, |&(_, e)| e);
+            let raw = flat.get(start..end).unwrap_or_default();
+            let mut callees = Vec::with_capacity(raw.len());
+            callees.extend(raw.iter().filter_map(|&c| local_of(c)));
+            callees.sort_unstable();
+            callees.dedup();
+            callees
+        })
+        .collect();
     let func = |l: Local| {
-        *ids.get(l.0)
-            .or_ice("a local index names a function from `from` on")
+        ids.get(l.0)
+            .or_ice("a local index names a function that tail-calls something")
+            .0
     };
 
     let mut plan = Plan {
-        self_loop: program.funcs.map(|_| false),
+        self_loops: Vec::new(),
         groups: Vec::new(),
     };
     for scc in strongly_connected(&edges).iter() {
         if let [f] = *scc {
             if edges.get(f).contains(&f) {
-                *plan.self_loop.get_mut(func(f)) = true;
+                plan.self_loops.push(func(f));
             }
             continue;
         }
@@ -181,9 +193,10 @@ fn analyze(program: &Program, from: usize) -> Plan {
         let group = scc
             .iter()
             .filter_map(|&l| {
+                let func = func(l);
                 Some(Member {
-                    func: func(l),
-                    body: (*bodies.get(l))?.clone(),
+                    func,
+                    body: program.funcs.get(func).body()?.clone(),
                 })
             })
             .collect();
@@ -221,7 +234,7 @@ pub fn rewrite_minted(program: &mut Program, from: usize) {
 fn rewrite_from(program: &mut Program, from: usize, prefix: &str) {
     let plan = analyze(program, from);
 
-    for ((f, func), self_loop) in program.funcs.entries_mut().zip(plan.self_loop.iter()) {
+    for f in plan.self_loops {
         let Func {
             params,
             locals,
@@ -229,13 +242,10 @@ fn rewrite_from(program: &mut Program, from: usize, prefix: &str) {
             ret,
             span,
             ..
-        } = func
+        } = program.funcs.get_mut(f)
         else {
             continue;
         };
-        if !*self_loop {
-            continue;
-        }
         // A self-loop's slots *are* its parameters, in order.
         let identity: Vec<usize> = (0..params.len()).collect();
         rewrite_tails(body, &|callee| (callee == f).then_some((0, &identity[..])));
