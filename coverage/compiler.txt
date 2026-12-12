@@ -19,12 +19,12 @@ crates/hash                          20/20  100.00%           331/385   85.97%
 crates/js                        1174/1192   98.49%         6078/6314   96.26%
 crates/llvm                        682/682  100.00%         8159/8370   97.48%
 crates/middle                    3048/3068   99.35%       22587/23159   97.53%
-crates/project                   1321/1322   99.92%         6427/6601   97.36%
+crates/project                   1320/1320  100.00%         6428/6601   97.38%
 crates/semantics                 2504/2504  100.00%       15300/15575   98.23%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1639/1644   99.70%       10376/10900   95.19%
 crates/syntax                    1506/1506  100.00%         7696/7853   98.00%
-total                          18534/18600   99.65%     120819/124198   97.28%
+total                          18533/18598   99.65%     120820/124198   97.28%
 
 cli/src                           branches                      lines         
 build                            2187/2187  100.00%       16743/17204   97.32%
@@ -77,7 +77,6 @@ uncovered          branches           file
         1             49/50   98.00%  crates/diagnostics/src/profile.rs
         1           333/334   99.70%  crates/js/src/compiler/backend/js/generate.rs
         1             27/28   96.43%  crates/middle/src/compiler/backend/intrinsic_keys.rs
-        1              9/10   90.00%  crates/project/src/languages/mod.rs
         1             39/40   97.50%  crates/stencil/src/compiler/backend/stencil/elf.rs
         1           797/798   99.87%  crates/stencil/src/compiler/backend/stencil/jit.rs
         1             41/42   97.62%  crates/stencil/src/compiler/backend/stencil/object.rs
@@ -85,3 +84,4 @@ uncovered          branches           file
         0             52/52  100.00%  cli/src/build/cache.rs
         0             20/20  100.00%  cli/src/build/counted.rs
         0             92/92  100.00%  cli/src/build/coverage.rs
+        0             62/62  100.00%  cli/src/build/direct.rs

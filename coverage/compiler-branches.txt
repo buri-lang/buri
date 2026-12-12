@@ -3,7 +3,7 @@
 # CI's coverage job raises it on main; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-total 18534 18600 99.65%
+total 18533 18598 99.65%
 area cli/build 2125 2125 100.00%
 area cli/documentation 489 490 99.80%
 area cli/format 94 94 100.00%
@@ -20,7 +20,7 @@ area crates/hash 18 18 100.00%
 area crates/js 1174 1192 98.49%
 area crates/llvm 580 580 100.00%
 area crates/middle 3048 3068 99.35%
-area crates/project 1321 1322 99.92%
+area crates/project 1320 1320 100.00%
 area crates/semantics 2158 2158 100.00%
 area crates/stdlib 12 12 100.00%
 area crates/stencil 1639 1644 99.70%
@@ -190,7 +190,7 @@ area crates/syntax 1268 1268 100.00%
 226 226 crates/project/src/languages/json/schema.rs
 186 186 crates/project/src/languages/json/syntax.rs
 112 112 crates/project/src/languages/json/types.rs
-9 10 crates/project/src/languages/mod.rs
+8 8 crates/project/src/languages/mod.rs
 100 100 crates/project/src/languages/proto/mod.rs
 70 70 crates/project/src/languages/textproto/mod.rs
 80 80 crates/project/src/languages/tokens.rs
