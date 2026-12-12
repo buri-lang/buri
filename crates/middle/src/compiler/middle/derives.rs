@@ -985,10 +985,9 @@ struct Generator {
     flush: Option<FuncIdx>,
     /// The three helpers every decoder shares ([`Generator::helper`]).
     helpers: HashMap<Helper, FuncIdx>,
-    /// How many runtime functions decoders call ([`Generator::rt`]),
-    /// which numbers their symbols. Each decoder is one descriptor's, so no
-    /// two ask for the same operation at the same types.
-    runtime: usize,
+    /// The runtime functions decoders call ([`Generator::rt`]), one per
+    /// operation and types. Their count numbers their symbols.
+    runtime: HashMap<(String, Vec<Ty>, Ty), FuncIdx>,
     out: Derives,
 }
 
@@ -1040,7 +1039,7 @@ impl Generator {
             flush: None,
             filler: None,
             helpers: HashMap::default(),
-            runtime: 0,
+            runtime: HashMap::default(),
             out,
         }
     }
@@ -4788,12 +4787,19 @@ impl Generator {
     /// else, and because `middle::rc` reads how `list.push` treats its
     /// receiver off the function.
     fn rt(&mut self, key: &str, args: Vec<Expr>, ret: Ty) -> Expr {
+        let types = (key.to_string(), args.iter().map(|a| a.ty).collect(), ret);
+        if let Some(f) = self.runtime.get(&types) {
+            return self.call(*f, args, ret);
+        }
         let mut frame = Frame::new();
         for (i, a) in args.iter().enumerate() {
             frame.param(&format!("p{i}"), &a.ty);
         }
-        let symbol = format!("$derive$rt${}${}", key.replace('.', "$"), self.runtime);
-        self.runtime += 1;
+        let symbol = format!(
+            "$derive$rt${}${}",
+            key.replace('.', "$"),
+            self.runtime.len()
+        );
         let f = self.funcs.push(Func {
             symbol: symbol.clone(),
             debug_name: symbol,
@@ -4805,6 +4811,7 @@ impl Generator {
             env: false,
             span: Span::NONE,
         });
+        self.runtime.insert(types, f);
         self.call(f, args, ret)
     }
 
