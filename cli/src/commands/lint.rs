@@ -2321,9 +2321,7 @@ fn check_warning_comments(
     let mut found: Vec<(usize, &'static str)> = Vec::new();
     for (start, marker) in markers_in(text) {
         let end = start + marker.len();
-        let within = |at: &&crate::parsing::flat::Location| {
-            at.start as usize <= start && end <= at.end as usize
-        };
+        let within = |at: &&crate::parsing::flat::Location| end <= at.end as usize;
         // Each list is in order and its entries do not overlap, so the one
         // that can hold the marker is the last to start at or before it.
         let holds = |list: &[crate::parsing::flat::Location]| {
@@ -3976,15 +3974,16 @@ fn extent_of(info: &crate::compiler::semantics::types::FnInfo, body: &typed::Bod
 /// is the trade [`check_unused_imports`] already makes and states: reading
 /// tokens rather than the tree is what leaves no expression form to forget.
 ///
-/// The parameter's own occurrence is excluded by extent rather than by
-/// counting, so a signature written across lines is read like any other.
+/// Only a `ctx` after the parameter counts. Nothing before it in the
+/// declaration can be spelled `ctx`, so the parameter's own occurrence is
+/// excluded by position rather than by counting, and a signature written
+/// across lines is read like any other.
 fn names_ctx(lexical: &Lexical, extent: Span, param: Span) -> bool {
     let width = "ctx".len() as u32;
-    lexical.ctx.iter().any(|&start| {
-        start >= extent.start
-            && start + width <= extent.end
-            && !(start >= param.start && start + width <= param.end)
-    })
+    lexical
+        .ctx
+        .iter()
+        .any(|&start| start >= param.end && start + width <= extent.end)
 }
 
 /// Whether the target being linted is the rule that *compiles* this module.
