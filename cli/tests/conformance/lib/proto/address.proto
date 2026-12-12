@@ -8,13 +8,13 @@ edition = "2026";
 package conformance.proto.v1;
 
 enum Country {
-  COUNTRY_UNSPECIFIED = 0;
-  UK = 1;
-  JP = 81;
+    COUNTRY_UNSPECIFIED = 0;
+    UK = 1;
+    JP = 81;
 }
 
 message Address {
-  string city = 1;
-  int32 zip = 2;
-  Country country = 3;
+    string city = 1;
+    int32 zip = 2;
+    Country country = 3;
 }

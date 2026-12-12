@@ -58,12 +58,13 @@ struct Facts {
 /// [`Monomorphizer::shared_facts`]'s memo: per function, the body its facts
 /// were read from, `None` for an operation the runtime supplies.
 #[derive(Default)]
-struct SharedFacts(std::sync::Mutex<HashMap<FnId, (Option<Arc<typed::Body>>, Arc<Facts>)>>);
+struct SharedFacts(std::sync::Mutex<FactsMemo>);
+
+/// [`SharedFacts`]' table.
+type FactsMemo = HashMap<FnId, (Option<Arc<typed::Body>>, Arc<Facts>)>;
 
 impl SharedFacts {
-    fn lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<FnId, (Option<Arc<typed::Body>>, Arc<Facts>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, FactsMemo> {
         // A panic while held leaves only whole entries behind.
         self.0
             .lock()

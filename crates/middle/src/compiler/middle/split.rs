@@ -477,13 +477,12 @@ impl Node {
     }
 }
 
+/// A struct and its type arguments, `None` for a tuple, and its field types.
+type Fields = (Option<(TyConId, Vec<Ty>)>, Vec<Ty>);
+
 /// The fields of a struct or tuple type this pass may take apart, with the
 /// struct and its type arguments; `None` for anything else.
-fn fields(
-    shapes: &Shapes,
-    counted: &mut dyn Counted,
-    ty: &Ty,
-) -> Option<(Option<(TyConId, Vec<Ty>)>, Vec<Ty>)> {
+fn fields(shapes: &Shapes, counted: &mut dyn Counted, ty: &Ty) -> Option<Fields> {
     let (con, fields) = match ty.kind() {
         TyKind::Tuple(elems) => (None, elems.to_vec()),
         TyKind::Con(id, args) => match shapes.cons.get(id.index())? {
