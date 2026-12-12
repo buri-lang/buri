@@ -84,6 +84,10 @@ pub enum Count {
     /// A cache entry opened to read it back: once a round, since the entry
     /// stays open, and never for one this process stored.
     EntriesOpened,
+    /// A cache entry stored, in place or renamed into place.
+    EntriesStored,
+    /// A cache entry written beside its name, then renamed into place.
+    EntriesRenamed,
     /// A page whose hash a program's signature holds, hashed by `buri`
     /// rather than by a linker (`build/splice.rs`).
     PagesHashed,
@@ -118,6 +122,8 @@ const NAMES: [&str; COUNTS_LEN] = [
     "anchors read as JSON values",
     "bytes keyed",
     "cache entries opened",
+    "cache entries stored",
+    "cache entries renamed into place",
     "pages hashed for signatures",
 ];
 

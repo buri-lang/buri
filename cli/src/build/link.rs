@@ -2406,8 +2406,9 @@ impl CDriver {
                 // whole of what `Cache::entry` adds, against the stored length
                 // rather than the length in hand, so one `stat` answers both
                 // and the entry's tag is not read again. An entry is only ever a
-                // file, arriving by `rename`, so its length is all the `stat`
-                // has to answer. A unit the cache could not take has no entry.
+                // file, and one another process is still writing is shorter
+                // than its bytes, so its length is all the `stat` has to
+                // answer. A unit the cache could not take has no entry.
                 let entry = self
                     .store
                     .as_ref()

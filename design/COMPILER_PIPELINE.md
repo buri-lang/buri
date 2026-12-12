@@ -141,7 +141,8 @@ function reached from the program's roots.
   cleans, merges, drops dead code and mangles, each a full rewrite, then
   prints. The fold and dead-code passes repeat work `inline` and `dce` did on
   the typed tree. 8.8%, of which `minify` is 4.7%.
-- **Cache writes.** One file per unit: open, write, `setxattr`, rename. 7.3%.
+- **Cache writes.** One file per unit: create, `setxattr`, write. 7.3% when
+  each was also renamed into place, which was about half their cost (§6.211).
 - **Link.** `lld` as a child process. 16.4%.
 - **The rest.** Lint 2.0%, dropping typed trees 1.4%, the loader 0.9%, and
   3.9% spread too thin to name.

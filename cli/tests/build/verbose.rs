@@ -433,7 +433,8 @@ fn without_build(text: &str) -> String {
 }
 
 /// Rewrites every verdict record under `cache` with `old`, into the shape an
-/// older toolchain wrote, and says how many it rewrote.
+/// older toolchain wrote, and says how many it rewrote. Each is a new file, so
+/// it keeps no tag of the newer record's length.
 fn make_records_old(cache: &Path, old: impl Fn(&str) -> String) -> usize {
     let mut rewritten = 0;
     for dir in std::fs::read_dir(cache).unwrap() {
@@ -454,6 +455,7 @@ fn make_records_old(cache: &Path, old: impl Fn(&str) -> String) -> usize {
                 older, text,
                 "a verdict record held nothing to take out:\n{text}"
             );
+            std::fs::remove_file(&file).unwrap();
             std::fs::write(&file, older).unwrap();
             rewritten += 1;
         }

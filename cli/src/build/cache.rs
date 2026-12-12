@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::build::buildfile::{self, Platform};
+use crate::build::counted::Count;
 
 // ---------------------------------------------------------------------------
 // SHA-256
@@ -300,14 +301,47 @@ impl Cache {
         self.dir.join(prefix).join(rest)
     }
 
-    /// Reads without the lock, on purpose.
+    /// Reads without the lock, on purpose, or `None` when the entry is shorter
+    /// or longer than it was stored, as a crash, a full disk or a writer still
+    /// at work can leave it. The caller then rebuilds it, as for a miss.
     ///
-    /// An entry appears whole or not at all — `put` renames it into place — so
-    /// a reader has nothing to wait for. Taking the lock here would make every
-    /// cache *hit* serialize behind every cache *write*, which is the opposite
-    /// of what a cache is for.
+    /// A reader checks the entry against its tag rather than waiting for the
+    /// writer. Taking the lock here would make every cache *hit* serialize
+    /// behind every cache *write*, which is the opposite of what a cache is
+    /// for.
+    ///
+    /// Read through one open file: the tag off the descriptor rather than the
+    /// path, and exactly the length the file has, so a hit walks the path once
+    /// and asks for no read past the end.
     pub fn get(&self, key: &ActionKey) -> Option<Vec<u8>> {
-        std::fs::read(self.path(key)).ok()
+        let len = |tag: &[u8], bytes: &[u8]| {
+            tag.get(..8) == Some(&(bytes.len() as u64).to_le_bytes()[..])
+        };
+        Self::read_checked(&self.path(key), None, len).map(|(bytes, _)| bytes)
+    }
+
+    /// The entry at `path` and its open file, while `intact` says its bytes
+    /// match its tag. `opened` is counted once the file is open.
+    ///
+    /// An entry with no tag is taken as it is, as a filesystem without
+    /// extended attributes leaves every entry, unless it's empty. That is
+    /// what a crash leaves between making an entry and tagging it
+    /// ([`Cache::put_in_place`]).
+    fn read_checked(
+        path: &Path,
+        opened: Option<Count>,
+        intact: impl Fn(&[u8], &[u8]) -> bool,
+    ) -> Option<(Vec<u8>, open::Open)> {
+        let file = std::fs::File::open(path).ok()?;
+        opened.into_iter().for_each(crate::build::counted::add);
+        let tag = tag::get_open(&file);
+        let file = open::Open::new(file)?;
+        let bytes = file.read()?;
+        let intact = match tag {
+            Some(tag) => intact(&tag, &bytes),
+            None => !bytes.is_empty(),
+        };
+        intact.then_some((bytes, file))
     }
 
     /// Whether an entry is stored under `key`, without reading it.
@@ -315,35 +349,20 @@ impl Cache {
         self.path(key).exists()
     }
 
-    /// [`Cache::get`] for an entry [`Cache::put_checked`] stored, or `None`
-    /// when its bytes are no longer the ones stored, as a crash or a full disk
-    /// can leave them. The caller then rebuilds it, as for a miss.
-    ///
-    /// Read through one open file: the tag off the descriptor rather than the
-    /// path, and exactly the length the file has, so a hit walks the path once
-    /// and asks for no read past the end. An entry arrives by `rename`, so the
-    /// file opened keeps that length.
-    ///
-    /// The file stays open ([`open`]), so reading the entry again this round,
-    /// as each program built together reads the units they share, opens and
-    /// checks nothing.
+    /// [`Cache::get`] for an entry [`Cache::put_checked`] stored, checked
+    /// against the hash in its tag too, which stays open ([`open`]), so reading the entry again this round, as each program
+    /// built together reads the units they share, opens and checks nothing.
+    /// Nothing writes into an entry once its bytes match its tag, so the file
+    /// opened keeps them.
     pub fn get_checked(&self, key: &ActionKey) -> Option<Vec<u8>> {
         let path = self.path(key);
         if let Some(file) = open::held(&path) {
             return file.read();
         }
-        let file = std::fs::File::open(&path).ok()?;
-        crate::build::counted::add(crate::build::counted::Count::EntriesOpened);
-        let tag = tag::get_open(&file);
-        let file = open::Open::new(file)?;
-        let bytes = file.read()?;
-        match tag {
-            Some(tag) if tag != tag::of(&bytes) => None,
-            _ => {
-                open::hold(path, file);
-                Some(bytes)
-            }
-        }
+        let hash = |tag: &[u8], bytes: &[u8]| tag == tag::of(bytes);
+        let (bytes, file) = Self::read_checked(&path, Some(Count::EntriesOpened), hash)?;
+        open::hold(path, file);
+        Some(bytes)
     }
 
     /// Where an entry is, when there is one, for a reader that would rather
@@ -380,25 +399,30 @@ impl Cache {
     /// Stores an entry, with no lock: any number of processes and threads may
     /// write at once.
     ///
-    /// Written to a temporary and renamed, so a concurrent reader never sees
-    /// half an entry. The temporary is named for this process and a count
-    /// ([`temporary_extension`]), so two writers never share a file; the
+    /// Tagged with its length and hash, so that [`Cache::get`] and
+    /// [`Cache::entry`] notice it cut short and [`Cache::get_checked`] notices
+    /// its bytes changed.
+    ///
+    /// Written in place, when the entry is new: a rename costs more than the
+    /// write, and a build stores one entry per object. The tag goes on before
+    /// the bytes ([`Cache::put_in_place`]), so an entry a crash cut short, or
+    /// one another writer is still writing, reads as missing.
+    ///
+    /// An entry that is already there, damaged or another writer's, is written
+    /// to a temporary and renamed over it, so a reader that has it open keeps
+    /// the bytes it checked. The temporary is named for this process and a
+    /// count ([`temporary_extension`]), so two writers never share a file; the
     /// rename is atomic, and two writers of one key write the same bytes
     /// because the key names them, so whichever rename lands last is right.
-    ///
-    /// Tagged with its length, so that [`Cache::entry`] notices it cut short.
     pub fn put(&self, key: &ActionKey, data: &[u8]) {
-        self.put_tagged(key, data, |_| (data.len() as u64).to_le_bytes().to_vec());
+        self.store(key, data);
     }
 
-    /// [`Cache::put`], tagged with the bytes' hash too, so that
-    /// [`Cache::get_checked`] notices them changed.
-    ///
-    /// The file stays open for [`Cache::get_checked`], which then reads it
-    /// back without opening or checking it.
+    /// [`Cache::put`], and the entry stays open for [`Cache::get_checked`],
+    /// which then reads it back without opening or checking it.
     pub fn put_checked(&self, key: &ActionKey, data: &[u8]) {
         let path = self.path(key);
-        if let Some(file) = self.put_tagged(key, data, |_| tag::of(data).to_vec()) {
+        if let Some(file) = self.store(key, data) {
             open::hold(
                 path,
                 open::Open {
@@ -434,6 +458,48 @@ impl Cache {
         }
     }
 
+    /// [`Cache::put`], answering the entry open for reading.
+    fn store(&self, key: &ActionKey, data: &[u8]) -> Option<std::fs::File> {
+        let tag = tag::of(data);
+        Self::put_in_place(&self.path(key), data, &tag)
+            .or_else(|| self.put_tagged(key, data, |_| tag.to_vec()))
+    }
+
+    /// Stores an entry at `path`, which must be new, by tagging it with `tag`
+    /// and then writing `data` into it, and answers it open for reading.
+    ///
+    /// `None`, leaving nothing at `path`, when the entry is already there, or
+    /// the file can't be made, tagged or written: a filesystem that keeps no
+    /// tags gets no entry written in place, since nothing could tell one cut
+    /// short.
+    fn put_in_place(path: &Path, data: &[u8], tag: &[u8]) -> Option<std::fs::File> {
+        use std::io::Write as _;
+        let create = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path)
+        };
+        // The entry's directory is made only when the file finds it missing.
+        let mut file = create()
+            .or_else(|e| {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e);
+                }
+                crate::build::create_parent(path);
+                create()
+            })
+            .ok()?;
+        if tag::set_open(&file, tag) && file.write_all(data).is_ok() {
+            crate::build::counted::add(Count::EntriesStored);
+            return Some(file);
+        }
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        None
+    }
+
     /// Stores an entry and answers it open for reading, or `None` when it
     /// couldn't be stored.
     fn put_tagged(
@@ -467,6 +533,7 @@ impl Cache {
             .and_then(|file| std::fs::rename(&tmp, &p).map(|()| file));
         // The temporary is left only by a failure.
         stored
+            .inspect(|_| renamed())
             .inspect_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
             })
@@ -519,11 +586,22 @@ impl Cache {
         if staged {
             tag::set(&tmp, &len.to_le_bytes());
             // The temporary is left only by a failure.
-            let _ = std::fs::rename(&tmp, &p).or_else(|_| std::fs::remove_file(&tmp));
+            match std::fs::rename(&tmp, &p) {
+                Ok(()) => renamed(),
+                Err(_) => {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
             return;
         }
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// Counts an entry stored by renaming it into place.
+fn renamed() {
+    crate::build::counted::add(Count::EntriesStored);
+    crate::build::counted::add(Count::EntriesRenamed);
 }
 
 /// A length and a modification time, in nanoseconds since the epoch: what
@@ -540,9 +618,10 @@ fn stamp(len: u64, meta: Option<std::fs::Metadata>) -> Vec<u8> {
 /// The entries this process stored or found intact this round, held open, so
 /// reading one again walks no path and checks nothing.
 ///
-/// An entry arrives by `rename` and is never written in place, so an open one
-/// keeps the bytes it was checked to have, even after a later `rename` or a
-/// `buri clean` replaces or removes its name. Opening an entry costs more than
+/// An entry is written once, by the process that made the file, and never
+/// again once its bytes match its tag, so an open one keeps the bytes it was
+/// checked to have, even after a later `rename` or a `buri clean` replaces or
+/// removes its name. Opening an entry costs more than
 /// reading one the size of an object file, and a build of many programs reads
 /// each unit they share once per program.
 mod open {
@@ -635,8 +714,8 @@ mod open {
 }
 
 /// What an entry was when it was stored, kept beside its bytes as an extended
-/// attribute: its length, then, from [`Cache::put_checked`], its hash, or,
-/// from [`Cache::put_stamped`], its modification time.
+/// attribute: its length, then, from [`Cache::put`], its hash, or, from
+/// [`Cache::put_stamped`], its modification time.
 ///
 /// An attribute rather than a header or a second file, because the linker reads
 /// an object entry where it is (`build::link`), and a second file per entry is
@@ -671,11 +750,11 @@ mod tag {
         });
     }
 
-    /// Tags an open file, best effort.
-    pub fn set_open(file: &std::fs::File, tag: &[u8]) {
+    /// Tags an open file, best effort: whether the tag is on.
+    pub fn set_open(file: &std::fs::File, tag: &[u8]) -> bool {
         // SAFETY: an open descriptor, a NUL-terminated string and a buffer of
         // the length given.
-        unsafe {
+        let status = unsafe {
             fsetxattr(
                 file.as_raw_fd(),
                 NAME.as_ptr(),
@@ -685,6 +764,7 @@ mod tag {
                 0,
             )
         };
+        status == 0
     }
 
     /// The tag on an open file, if it has one.
@@ -1514,6 +1594,31 @@ mod tests {
             leftovers.is_empty(),
             "temporaries left behind: {leftovers:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An entry a writer stopped partway through reads as missing: one cut
+    /// short after its tag went on, and one made but not yet tagged.
+    #[test]
+    fn an_entry_a_writer_left_partway_is_missing() {
+        let root = std::env::temp_dir().join(format!("buri-cache-partway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::open(&root);
+        let (cut, bare) = (ActionKey::of(b"cut short"), ActionKey::of(b"untagged"));
+        cache.put(&cut, b"an entry cut short");
+        cache.put(&bare, b"an untagged entry");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(cache.path(&cut))
+            .expect("the entry");
+        file.set_len(4).expect("cutting the entry short");
+        std::fs::remove_file(cache.path(&bare)).expect("the entry");
+        std::fs::write(cache.path(&bare), b"").expect("an empty entry");
+        assert_eq!(cache.get(&cut), None);
+        assert_eq!(cache.get(&bare), None);
+        assert_eq!(cache.entry(&cut), None);
+        cache.put(&cut, b"an entry cut short");
+        assert_eq!(cache.get(&cut).as_deref(), Some(&b"an entry cut short"[..]));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -632,26 +632,11 @@ fn a_damaged_object_an_unlike_program_stored_is_compiled_again() {
     }
     let scratch = unlike_programs("codegen-sharing-damaged");
     counted_build(&scratch, &["//..."]);
-    let mut zeroed = 0;
-    for dir in std::fs::read_dir(scratch.path(".buri/cache"))
-        .unwrap()
-        .flatten()
-    {
-        let Ok(entries) = std::fs::read_dir(dir.path()) else {
-            continue;
-        };
-        for entry in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
-            let bytes = std::fs::read(&entry).unwrap();
-            let at = |range: std::ops::Range<usize>| bytes.get(range).unwrap_or_default();
-            let object = (at(0..4) == [0xcf, 0xfa, 0xed, 0xfe] && at(12..16) == [1, 0, 0, 0])
-                || (at(0..4) == *b"\x7fELF" && at(16..18) == [1, 0]);
-            if object {
-                std::fs::write(&entry, vec![0; bytes.len()]).unwrap();
-                zeroed += 1;
-            }
-        }
+    let objects = object_entries(&scratch);
+    assert!(!objects.is_empty(), "the cache holds no object files");
+    for (entry, bytes) in objects {
+        std::fs::write(&entry, vec![0; bytes.len()]).unwrap();
     }
-    assert!(zeroed > 0, "the cache holds no object files");
     for package in ["cmd/a", "cmd/b"] {
         let main = format!("{package}/main.buri");
         let source = std::fs::read_to_string(scratch.path(&main)).unwrap();
@@ -672,6 +657,95 @@ fn a_damaged_object_an_unlike_program_stored_is_compiled_again() {
             "//{package} differs built alone"
         );
     }
+}
+
+/// Each object file in the scratch's cache, with its bytes.
+fn object_entries(scratch: &Scratch) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut objects = Vec::new();
+    for dir in std::fs::read_dir(scratch.path(".buri/cache"))
+        .unwrap()
+        .flatten()
+    {
+        let Ok(entries) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for entry in entries.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+            let bytes = std::fs::read(&entry).unwrap();
+            let at = |range: std::ops::Range<usize>| bytes.get(range).unwrap_or_default();
+            let object = (at(0..4) == [0xcf, 0xfa, 0xed, 0xfe] && at(12..16) == [1, 0, 0, 0])
+                || (at(0..4) == *b"\x7fELF" && at(16..18) == [1, 0]);
+            if object {
+                objects.push((entry, bytes));
+            }
+        }
+    }
+    objects
+}
+
+/// **Objects an interrupted build left half written are compiled again.**
+/// After a build of `//cmd/a`, each object in the cache is left as a build
+/// stopped partway leaves one: alternately cut to half its length, or a new
+/// empty file in its place. A comment makes `//cmd/a` build again: it compiles
+/// those objects again, runs right, and is the binary a clean build makes.
+#[test]
+fn objects_an_interrupted_build_left_are_compiled_again() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = repo("codegen-sharing-interrupted");
+    counted_build(&scratch, &["//cmd/a"]);
+    let objects = object_entries(&scratch);
+    assert!(objects.len() > 1, "the cache holds too few object files");
+    for (i, (entry, bytes)) in objects.iter().enumerate() {
+        if i % 2 == 0 {
+            let file = std::fs::OpenOptions::new().write(true).open(entry).unwrap();
+            file.set_len(bytes.len() as u64 / 2).unwrap();
+        } else {
+            std::fs::remove_file(entry).unwrap();
+            std::fs::write(entry, b"").unwrap();
+        }
+    }
+    let main = "cmd/a/main.buri";
+    let source = std::fs::read_to_string(scratch.path(main)).unwrap();
+    scratch.write(main, &format!("// edited\n{source}"));
+    let again = counted_build(&scratch, &["//cmd/a"]);
+    assert!(
+        again.get("objects compiled").copied().unwrap_or(0) >= objects.len() as u64,
+        "{again:?}"
+    );
+    assert_eq!(printed(&scratch, "cmd/a"), "20\n");
+    let built = executable(&scratch, "cmd/a");
+    scratch.run(&["clean"]).ok();
+    counted_build(&scratch, &["//cmd/a"]);
+    assert!(
+        executable(&scratch, "cmd/a") == built,
+        "//cmd/a differs from a clean build"
+    );
+}
+
+/// **A build stores each object it compiles without renaming it into place.**
+/// A cold build of `//...` stores its objects among its cache entries, and
+/// the entries it renamed into place are only the others.
+#[test]
+fn a_build_stores_each_object_without_renaming_it() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = repo("codegen-sharing-in-place");
+    let cold = counted_build(&scratch, &["//..."]);
+    let count = |name: &str| {
+        *cold
+            .get(name)
+            .unwrap_or_else(|| panic!("no `{name}` in {cold:?}"))
+    };
+    let compiled = count("objects compiled");
+    assert!(compiled > 0, "{cold:?}");
+    assert!(
+        count("cache entries stored") >= count("cache entries renamed into place") + compiled,
+        "{cold:?}"
+    );
 }
 
 /// A native program over `//lib/rows` that prints `body`, an `Int`, over the

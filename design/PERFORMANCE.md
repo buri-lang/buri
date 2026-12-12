@@ -7502,6 +7502,8 @@ test processes 1
   signature of a program it wrote itself, rather than lld: a macOS arm64 dev
   build unless `BURI_LINKER` names a linker. Each page is hashed once, apart
   from the few holding the load commands.
+- **cache entries stored, renamed into place**: entries the build cache
+  wrote, and those of them it wrote beside their name and renamed (§6.211).
 
 Load and thread scheduling can't move any of them. `build::work_counts` pins
 them, plus the files a run wrote (new inodes or changed ones under the
@@ -11892,6 +11894,43 @@ Split costs about 8 M instructions of dev codegen on monorepo-ci. Spelling a
 whole-number JavaScript literal from its digits, instead of through the
 shortest-float search twice, saved 21 M there, so the row still fell.
 `golden_javascript/number_spellings` records the spellings.
+
+### 6.211 The build cache writes entries in place, 2026-12-12
+
+```text
+cold BURI_THREADS=1, bench monorepo, best of 3       before     after   change
+build: other instructions a line                    42.02 k   40.02 k     -5%
+test build: other instructions a line               22.54 k   19.42 k    -14%
+build / test: entries renamed into place          1155 / 1672   31 / 1
+```
+
+Every cache entry went to a temporary, got its tag, and was renamed into
+place. On macOS the rename costs more than making and writing the file:
+
+```text
+APFS, a 20 KB entry, instructions each, kernel included
+create, tag, write, rename (before)    1.40 M
+create, write, rename                  1.27 M
+create, tag, write (after)             0.75 M
+create, write                          0.63 M
+append to one open file                0.07 M
+```
+
+A new entry is now made with `O_EXCL`, tagged with its length and hash, then
+written. The tag goes on first, so an entry a crash cut short, or one another
+process is still writing, reads as missing. So does an empty entry with no
+tag, which a crash leaves between making and tagging it. A filesystem without
+tags gets its entries renamed as before. An entry that's already there is
+replaced by a rename, so a reader holding it open keeps its bytes. `get` now
+checks the length in the tag, as `entry` does.
+
+- `codegen_sharing::objects_an_interrupted_build_left_are_compiled_again` cuts
+  half the objects short and swaps the rest for empty untagged files.
+- `codegen_sharing::a_build_stores_each_object_without_renaming_it` reads
+  `cache entries stored` and `cache entries renamed into place`.
+
+One file per object still costs 0.75 M. A file per group would cost about
+0.07 M an object, but needs an index, compaction and its own crash safety.
 
 ## 7. Profiling, on this platform
 

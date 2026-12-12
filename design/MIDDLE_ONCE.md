@@ -205,7 +205,8 @@ Design 1, with design 3's naming fixes as part of phase 2. Each phase lands alon
    Reading the cache was the bigger cost, so phase 2 went there:
    - The cache holds open each entry this process stored or checked, for the round. Programs built together read each
      unit they share once per program, and opening an entry and reading its tag cost more than reading its bytes. An
-     entry arrives by `rename` and is never written in place, so an open one keeps the bytes it was checked to have.
+     entry is written once and never again once its bytes match its tag, so an open one keeps the bytes it was checked
+     to have.
      It holds at most a quarter of the process's open-file limit, capped at 4096, so a low `ulimit -n` still leaves
      room for the linker and tests. New count: `cache entries opened`.
    - A function in a unit another program lowered under another key is kept the first time it's made, not the second.
