@@ -120,77 +120,73 @@ function core_json$compact$htol58(ctx_0,out_1,todo_2,order_3){
       const rest_5=$t1[2];
       $share(v_4);
       $share(rest_5);
-      if(v_4[0]===4){
-        const items_6=v_4[1];
-        $share(items_6);
-        const then_7=core_json$elements(items_6,$list_length(items_6),[1,$k5,rest_5]);
-        out_1=$str_concat(out_1,ctx_0,'[');
-        todo_2=then_7;
-        continue;
-      }else if(v_4[0]===5){
-        const entries_8=v_4[1];
-        $share(entries_8);
-        const members_9=order_3(ctx_0,entries_8);
-        const then_10=core_json$keyed(members_9,$list_length(members_9),[1,$k6,rest_5]);
-        out_1=$str_concat(out_1,ctx_0,'{');
-        todo_2=then_10;
-        continue;
-      }else{
-        let $t3;
-        switch(v_4[0]){
-          case 0:
-            {
-              $t3='null';
-            }
-            break;
-          case 1:
-            {
-              $t3=v_4[1]?'true':'false';
-            }
-            break;
-          case 2:
-            {
-              $t3=v_4[1];
-            }
-            break;
-          case 3:
-            {
-              const inner_20=$list_join($list_mapCtx($str_chars(v_4[1],ctx_0),ctx_0,(c_18,ch_19)=>{
-                if(ch_19==='"'){
-                  return '\\"';
-                }else if(ch_19==='\\'){
-                  return '\\\\';
-                }else if(ch_19==='\n'){
-                  return '\\n';
-                }else if(ch_19==='\r'){
-                  return '\\r';
-                }else if(ch_19==='\t'){
-                  return '\\t';
-                }else if(BigInt($character_toU32(ch_19))<32n){
-                  const n_23=BigInt($character_toU32(ch_19));
-                  return $str_format(c_18,'\\u00'+$str_slice('0123456789abcdef',n_23/16n,$ovI64(n_23/16n+1n))+$str_slice('0123456789abcdef',n_23%16n,$ovI64(n_23%16n+1n)));
-                }else{
-                  return $str_fromChars(c_18,[ch_19]);
-                }
-              }),ctx_0,'');
-              $t3=$str_format(ctx_0,'"'+inner_20+'"');
-            }
-            break;
-          case 4:
-          case 5:
-            {
-              $t3='';
-            }
-            break;
-          default:
-            {
-              $abort('no arm matched');
-            }
-            break;
-        }
-        out_1=$str_concat(out_1,ctx_0,$t3);
-        todo_2=rest_5;
-        continue;
+      switch(v_4[0]){
+        case 4:
+          {
+            const items_6=v_4[1];
+            $share(items_6);
+            const then_7=core_json$elements(items_6,$list_length(items_6),[1,$k5,rest_5]);
+            out_1=$str_concat(out_1,ctx_0,'[');
+            todo_2=then_7;
+            continue;
+          }
+        case 5:
+          {
+            const entries_8=v_4[1];
+            $share(entries_8);
+            const members_9=order_3(ctx_0,entries_8);
+            const then_10=core_json$keyed(members_9,$list_length(members_9),[1,$k6,rest_5]);
+            out_1=$str_concat(out_1,ctx_0,'{');
+            todo_2=then_10;
+            continue;
+          }
+        case 0:
+          {
+            out_1=$str_concat(out_1,ctx_0,'null');
+            todo_2=rest_5;
+            continue;
+          }
+        case 1:
+          {
+            out_1=$str_concat(out_1,ctx_0,v_4[1]?'true':'false');
+            todo_2=rest_5;
+            continue;
+          }
+        case 2:
+          {
+            out_1=$str_concat(out_1,ctx_0,v_4[1]);
+            todo_2=rest_5;
+            continue;
+          }
+        case 3:
+          {
+            const inner_18=$list_join($list_mapCtx($str_chars(v_4[1],ctx_0),ctx_0,(c_16,ch_17)=>{
+              if(ch_17==='"'){
+                return '\\"';
+              }else if(ch_17==='\\'){
+                return '\\\\';
+              }else if(ch_17==='\n'){
+                return '\\n';
+              }else if(ch_17==='\r'){
+                return '\\r';
+              }else if(ch_17==='\t'){
+                return '\\t';
+              }else if(BigInt($character_toU32(ch_17))<32n){
+                const n_21=BigInt($character_toU32(ch_17));
+                return $str_format(c_16,'\\u00'+$str_slice('0123456789abcdef',n_21/16n,$ovI64(n_21/16n+1n))+$str_slice('0123456789abcdef',n_21%16n,$ovI64(n_21%16n+1n)));
+              }else{
+                return $str_fromChars(c_16,[ch_17]);
+              }
+            }),ctx_0,'');
+            out_1=$str_concat(out_1,ctx_0,$str_format(ctx_0,'"'+inner_18+'"'));
+            todo_2=rest_5;
+            continue;
+          }
+        default:
+          {
+            $abort('no arm matched');
+          }
+          break;
       }
     }else{
       $abort('no arm matched');

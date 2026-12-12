@@ -492,20 +492,14 @@ fn compact<C: Allocator>(
                     let then = keyed(members, members.length(), .Next(.Num("}"), rest));
                     compact(ctx, out.concat(ctx, "{"), then, order)
                 },
-                _ => compact(ctx, out.concat(ctx, scalar(ctx, v)), rest, order),
+                .Null => compact(ctx, out.concat(ctx, "null"), rest, order),
+                .Bool(b) => {
+                    compact(ctx, out.concat(ctx, if (b) { "true" } else { "false" }), rest, order)
+                },
+                .Num(text) => compact(ctx, out.concat(ctx, text), rest, order),
+                .Str(s) => compact(ctx, out.concat(ctx, quote(ctx, s)), rest, order),
             }
         },
-    }
-}
-
-/// A value that holds no other, written out.
-fn scalar<C: Allocator>(ctx: C, v: Json): Str {
-    match (v) {
-        .Null => "null",
-        .Bool(b) => if (b) { "true" } else { "false" },
-        .Num(text) => text,
-        .Str(s) => quote(ctx, s),
-        .Array(_) | .Object(_) => "",
     }
 }
 

@@ -2671,20 +2671,7 @@ impl Generator {
             format!("{}$v{which}", parent.symbol),
             format!("{}$v{which}", parent.debug_name),
         );
-        if crate::profile::enabled() {
-            crate::profile::work(crate::profile::Work::DeriveNodesBuilt, nodes(&body));
-        }
-        let f = self.funcs.push(Func {
-            symbol,
-            debug_name,
-            params: frame.params,
-            locals: frame.locals,
-            kind: FuncKind::Body(body),
-            ret: json,
-            desc: None,
-            env: false,
-            span: Span::NONE,
-        });
+        let f = self.mint_as(symbol, debug_name, frame, body, json);
         Some(self.call(f, args, json))
     }
 
@@ -2732,9 +2719,7 @@ impl Generator {
             if !seen.insert(d) {
                 continue;
             }
-            if let Some(desc) = self.desc(d) {
-                todo.extend(children(desc));
-            }
+            todo.extend(self.desc(d).map(children).unwrap_or_default());
         }
         false
     }
@@ -3699,12 +3684,24 @@ impl Generator {
     /// Adds a finished function. Unqualified, so it lands in the root codegen
     /// unit with the joiners.
     fn mint(&mut self, name: &str, frame: Frame, body: Expr, ret: Ty) -> FuncIdx {
+        self.mint_as(name.to_string(), name.to_string(), frame, body, ret)
+    }
+
+    /// [`Generator::mint`], with a debug name of its own.
+    fn mint_as(
+        &mut self,
+        symbol: String,
+        debug_name: String,
+        frame: Frame,
+        body: Expr,
+        ret: Ty,
+    ) -> FuncIdx {
         if crate::profile::enabled() {
             crate::profile::work(crate::profile::Work::DeriveNodesBuilt, nodes(&body));
         }
         self.funcs.push(Func {
-            symbol: name.to_string(),
-            debug_name: name.to_string(),
+            symbol,
+            debug_name,
             params: frame.params,
             locals: frame.locals,
             kind: FuncKind::Body(body),
