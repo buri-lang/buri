@@ -611,6 +611,28 @@ fn a_long_list_of_hand_written_hashes_is_a_map_key() {
     hashed("tags");
 }
 
+/// **Values holding themselves beside a type with its own `Hash` are map
+/// keys**, with the part that holds itself before that type's part or
+/// before a plain one.
+#[test]
+fn values_holding_themselves_beside_a_hand_written_hash_are_map_keys() {
+    unless_ready!();
+    let (decls, _) = shape("tags");
+    deep(
+        "hash-rope",
+        &format!(
+            "{decls}\nenum Rope {{\n    End,\n    Tie(Rope, Tag),\n    Knot(Tag, Rope, Int),\n}}\n\n\
+             derive Equal, Hash for Rope;\n"
+        ),
+        "    let a = Rope.Tie(.Knot(Tag { n: 1 }, .End, 2), Tag { n: 3 });\n    \
+         let b = Rope.Tie(.Knot(Tag { n: 1 }, .End, 2), Tag { n: 3 });\n    \
+         let c = Rope.Tie(.End, Tag { n: 3 });\n    \
+         let m = map.empty().insert(ctx, a, 1).insert(ctx, b, 2).insert(ctx, c, 3);\n",
+        "size ${m.size}",
+        "size 2",
+    );
+}
+
 /// Shows shape `name`, which is `expected` characters long.
 fn shown_shape(name: &str, expected: usize) {
     twice(
