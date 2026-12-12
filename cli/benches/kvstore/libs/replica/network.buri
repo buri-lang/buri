@@ -62,13 +62,13 @@ export fn receive<C: Allocator>(
     link: Str,
 ): (Option<Envelope>, Network) {
     let Network { links, cut, sent, dropped } = net;
-    let (waiting, rest) = links.take(ctx, link);
+    let (waiting, rest) = links.pop(ctx, link);
     let next = match (waiting) {
         .Some(q) => q.pop(ctx),
-        .None => .None,
+        .None => (.None, queue.empty<Envelope>()),
     };
     match (next) {
-        .Some((envelope, left)) => {
+        (.Some(envelope), left) => {
             let kept = if (left.isEmpty()) {
                 rest
             } else {
@@ -80,7 +80,7 @@ export fn receive<C: Allocator>(
             )
         },
         // An empty queue is never kept, so there is nothing to put back.
-        .None => {
+        (.None, _) => {
             (.None, Network { links: rest, cut: cut, sent: sent, dropped: dropped })
         },
     }

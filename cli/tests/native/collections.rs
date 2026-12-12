@@ -290,3 +290,120 @@ export fn main(host: NativeHost): Result<(), Str> {
         assert_eq!(live, 0, "{backend}: blocks still live at exit");
     }
 }
+
+/// Ten thousand pushes and pops on a heap nothing else holds, and twenty
+/// thousand at both ends of a queue. Each writes into its list in place, so
+/// the run allocates a block per doubling. A copy per operation is about
+/// forty thousand blocks.
+#[test]
+fn a_heap_and_a_queue_nothing_else_holds_change_in_place() {
+    let source = format!(
+        "{}{}",
+        IN_PLACE_PROGRAM,
+        r#"
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc };
+  let _ = io.println(host.stdout, report(ctx)).ignore();
+  .Ok(())
+}
+"#
+    );
+    for (backend, r) in run_each("heap-queue-in-place", &source) {
+        assert_eq!(r.stdout, IN_PLACE_OUTPUT, "{backend}: stderr: {}", r.stderr);
+        let (blocks, live) = probed(&r.stderr);
+        assert_eq!(live, 0, "{backend}: blocks still live at exit");
+        assert!(
+            blocks < 150,
+            "{backend}: forty thousand heap and queue operations allocated {blocks} blocks: \
+             they copied their lists"
+        );
+    }
+}
+
+/// What [`IN_PLACE_PROGRAM`]'s `report` prints.
+const IN_PLACE_OUTPUT: &str = "10000 true 99990000\n";
+
+/// A heap filled and drained, and a queue filled at both ends and emptied from
+/// both, each threaded through a loop that never keeps the old value.
+const IN_PLACE_PROGRAM: &str = r#"
+from "platform/effect" import { Allocator };
+from "native" import { NativeHost };
+from "core/heap" import * as heap;
+from "core/heap" import { Heap };
+from "core/io" import * as io;
+from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+from "core/str" import * as str;
+
+fn filled<C: Allocator>(ctx: C, h: Heap<Int>, i: Int): Heap<Int> {
+  if (i == 10000) { h } else { filled(ctx, h.push(ctx, i * 7919 % 10007), i + 1) }
+}
+
+fn drained<C: Allocator>(ctx: C, h: Heap<Int>, last: Int, sorted: Bool): Bool {
+  match (h.pop(ctx)) {
+    (.None, _) => sorted,
+    (.Some(x), rest) => drained(ctx, rest, x, sorted && x >= last),
+  }
+}
+
+fn queued<C: Allocator>(ctx: C, q: Queue<Int>, i: Int): Queue<Int> {
+  if (i == 10000) { q } else { queued(ctx, q.push(ctx, i).pushFront(ctx, i), i + 1) }
+}
+
+fn emptied<C: Allocator>(ctx: C, q: Queue<Int>, acc: Int): Int {
+  match (q.pop(ctx)) {
+    (.None, _) => acc,
+    (.Some(x), rest) => {
+      match (rest.popBack(ctx)) {
+        (.None, _) => acc + x,
+        (.Some(y), left) => emptied(ctx, left, acc + x + y),
+      }
+    },
+  }
+}
+
+fn report<C: Allocator>(ctx: C): Str {
+  let h = filled(ctx, heap.empty<Int>(), 0);
+  let n = h.length();
+  let sorted = drained(ctx, h, -1, true);
+  let total = emptied(ctx, queued(ctx, queue.empty<Int>(), 0), 0);
+  str.format(ctx, "${n} ${sorted} ${total}")
+}
+"#;
+
+/// A shuffle of ten thousand items it owns. Each swap writes into the list in
+/// place, so the run allocates a handful of blocks; a copy or a tree node per
+/// swap is thousands.
+#[test]
+fn a_shuffle_swaps_in_place() {
+    let source = r#"
+from "platform/effect" import { Allocator };
+from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/random" import * as random;
+from "core/str" import * as str;
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc };
+  let (mixed, _) = random.seeded(3).nextShuffle(ctx, list.range(ctx, 0, 10000));
+  let moved = mixed.zip(ctx, list.range(ctx, 0, 10000)).count(fn(p) => p.0 != p.1);
+  let total = mixed.fold(fn(a, b) => a + b, 0);
+  let _ = io.println(host.stdout, str.format(ctx, "${mixed.length()} ${total} ${moved > 9000}")).ignore();
+  .Ok(())
+}
+"#;
+    for (backend, r) in run_each("shuffle-in-place", source) {
+        assert_eq!(
+            r.stdout, "10000 49995000 true\n",
+            "{backend}: stderr: {}",
+            r.stderr
+        );
+        let (blocks, live) = probed(&r.stderr);
+        assert_eq!(live, 0, "{backend}: blocks still live at exit");
+        assert!(
+            blocks < 50,
+            "{backend}: shuffling ten thousand items allocated {blocks} blocks: the swaps copied"
+        );
+    }
+}

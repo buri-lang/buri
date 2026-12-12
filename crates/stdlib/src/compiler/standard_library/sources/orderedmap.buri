@@ -1018,17 +1018,6 @@ fn takeIn<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// `m` without `key`, which is in it, the path down `taken` as in `takeIn`.
-fn removed<K: Ordered, V, C: Allocator>(
-    ctx: C,
-    m: OrderedMap<K, V>,
-    key: K,
-): OrderedMap<K, V> {
-    let OrderedMap { root, size } = m;
-    let (_, rest) = takeIn(ctx, root, key);
-    OrderedMap { root: shrinkRoot(rest), size: size - 1 }
-}
-
 /// A root branch left with no separators has exactly one child, and that child
 /// is the tree. This is the only place the tree gets shallower.
 fn shrinkRoot<K, V>(n: Node<K, V>): Node<K, V> {
@@ -1399,15 +1388,6 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// The value under `key` and the map without it, or `.None` when the key is
-    /// not there.
-    export fn pop<C: Allocator>(self, ctx: C, key: K): Option<(V, OrderedMap<K, V>)> {
-        match (self.get(key)) {
-            .None => .None,
-            .Some(v) => .Some((v, removed(ctx, self, key))),
-        }
-    }
-
     /// `key`'s value put through `change`. A missing key leaves the map as it
     /// is and never calls `change`; reach for `alter` to insert as well.
     /// `core/map` has the same method.
@@ -1486,7 +1466,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
     }
 
     /// The value under `key` and the map without it, or `.None` and the map as
-    /// it was. `pop` that hands the map back when the key is missing.
+    /// it was.
     ///
     /// On a map nothing else holds, neither answer copies: the value comes out
     /// with nothing else holding it, so taking it, changing it and inserting
@@ -1505,7 +1485,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
     ///     };
     ///     let queues = orderedmap.of(ctx, [("a", [1, 2])]);
     ///     // One item off the front, and the rest back under its key.
-    ///     let (waiting, rest) = queues.take(ctx, "a");
+    ///     let (waiting, rest) = queues.pop(ctx, "a");
     ///     let next = match (waiting.withDefault([]).splitFirst(ctx)) {
     ///         .Some((first, others)) => rest.insert(ctx, "a", others.push(ctx, first * 10)),
     ///         .None => rest,
@@ -1519,7 +1499,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
     /// ```stdout
     /// 2 waiting, 12 in all
     /// ```
-    export fn take<C: Allocator>(self, ctx: C, key: K): (Option<V>, OrderedMap<K, V>) {
+    export fn pop<C: Allocator>(self, ctx: C, key: K): (Option<V>, OrderedMap<K, V>) {
         let OrderedMap { root, size } = self;
         let (value, rest) = takeIn(ctx, root, key);
         match (value) {
@@ -1550,12 +1530,8 @@ impl<K: Ordered, V> OrderedMap<K, V> {
     ///     };
     ///     let due = orderedmap.of(ctx, [(30, "c"), (10, "a"), (20, "b")]);
     ///     let (what, left) = match (due.popFirst(ctx)) {
-    ///         .None => ("nothing", 0),
-    ///         .Some(taken) => {
-    ///             let (entry, rest) = taken;
-    ///             let (_at, name) = entry;
-    ///             (name, rest.length())
-    ///         },
+    ///         (.None, _) => ("nothing", 0),
+    ///         (.Some((_at, name)), rest) => (name, rest.length()),
     ///     };
     ///     let _ = io.println(ctx, "${what}, ${left} left").ignore();
     ///     .Ok(())
@@ -1565,24 +1541,36 @@ impl<K: Ordered, V> OrderedMap<K, V> {
     /// ```stdout
     /// a, 2 left
     /// ```
-    export fn popFirst<C: Allocator>(self, ctx: C): Option<((K, V), OrderedMap<K, V>)> {
-        match (leftmost(self.root)) {
-            .None => .None,
+    export fn popFirst<C: Allocator>(self, ctx: C): (Option<(K, V)>, OrderedMap<K, V>) {
+        let OrderedMap { root, size } = self;
+        match (leftmost(root)) {
+            .None => (.None, OrderedMap { root: root, size: size }),
             .Some(e) => {
-                let next = dropFirst(ctx, self.root);
-                .Some((e, OrderedMap { root: shrinkRoot(next), size: self.size - 1 }))
+                (
+                    .Some(e),
+                    OrderedMap {
+                        root: shrinkRoot(dropFirst(ctx, root)),
+                        size: size - 1,
+                    },
+                )
             },
         }
     }
 
     /// The entry with the largest key, and the map without it. `popFirst` from
     /// the other end, and with no comparisons for the same reason.
-    export fn popLast<C: Allocator>(self, ctx: C): Option<((K, V), OrderedMap<K, V>)> {
-        match (rightmost(self.root)) {
-            .None => .None,
+    export fn popLast<C: Allocator>(self, ctx: C): (Option<(K, V)>, OrderedMap<K, V>) {
+        let OrderedMap { root, size } = self;
+        match (rightmost(root)) {
+            .None => (.None, OrderedMap { root: root, size: size }),
             .Some(e) => {
-                let next = dropLast(ctx, self.root);
-                .Some((e, OrderedMap { root: shrinkRoot(next), size: self.size - 1 }))
+                (
+                    .Some(e),
+                    OrderedMap {
+                        root: shrinkRoot(dropLast(ctx, root)),
+                        size: size - 1,
+                    },
+                )
             },
         }
     }

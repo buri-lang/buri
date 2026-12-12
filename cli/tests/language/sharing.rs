@@ -773,6 +773,105 @@ fn a_push_that_reads_its_own_list_copies_nothing() {
     );
 }
 
+/// A heap filled and drained, and a queue filled at both ends and emptied from
+/// both, each threaded through a loop that never keeps the old value.
+const HEAP_AND_QUEUE: &str = r#"
+from "platform/effect" import { Allocator, Stdout };
+from "node" import { NodeHost };
+from "core/heap" import * as heap;
+from "core/heap" import { Heap };
+from "core/io" import * as io;
+from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+
+fn filled<C: Allocator>(ctx: C, h: Heap<Int>, i: Int): Heap<Int> {
+  if (i == 4000) { h } else { filled(ctx, h.push(ctx, i * 7919 % 4001), i + 1) }
+}
+
+fn drained<C: Allocator>(ctx: C, h: Heap<Int>, last: Int, sorted: Bool): Bool {
+  let (found, rest) = h.pop(ctx);
+  match (found) {
+    .None => sorted,
+    .Some(x) => drained(ctx, rest, x, sorted && x >= last),
+  }
+}
+
+fn queued<C: Allocator>(ctx: C, q: Queue<Int>, i: Int): Queue<Int> {
+  if (i == 4000) { q } else { queued(ctx, q.push(ctx, i).pushFront(ctx, i), i + 1) }
+}
+
+fn emptied<C: Allocator>(ctx: C, q: Queue<Int>, acc: Int): Int {
+  let (first, rest) = q.pop(ctx);
+  let (last, left) = rest.popBack(ctx);
+  match ((first, last)) {
+    (.Some(x), .Some(y)) => emptied(ctx, left, acc + x + y),
+    (.Some(x), .None) => acc + x,
+    (.None, _) => acc,
+  }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let h = filled(ctx, heap.empty<Int>(), 0);
+  let n = h.length();
+  let sorted = drained(ctx, h, -1, true);
+  let total = emptied(ctx, queued(ctx, queue.empty<Int>(), 0), 0);
+  let _ = io.println(ctx, "${n} ${sorted} ${total}").ignore();
+  .Ok(())
+}
+"#;
+
+/// Four thousand pushes and pops on a heap, and eight thousand at both ends of
+/// a queue, copy a handful of elements. A copy per operation is several million.
+#[test]
+fn a_heap_and_a_queue_nothing_else_holds_change_in_place() {
+    let scratch = Scratch::repo("js-sharing-heap-queue");
+    scratch.write("cmd/churn/BUILD.buri", JS_BINARY);
+    scratch.write("cmd/churn/main.buri", HEAP_AND_QUEUE);
+    scratch.run(&["build", "//cmd/churn", "--force"]).ok();
+
+    let (copied, stdout) = copied_by_slice(&scratch, "cmd/churn");
+    assert_eq!(stdout, "4000 true 15996000\n");
+    assert!(
+        copied < 40_000,
+        "sixteen thousand heap and queue operations copied {copied} elements"
+    );
+}
+
+/// A shuffle of four thousand items it owns, swapped in place.
+const SHUFFLE: &str = r#"
+from "platform/effect" import { Allocator };
+from "node" import { NodeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/random" import * as random;
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc };
+  let (mixed, _) = random.seeded(3).nextShuffle(ctx, list.range(ctx, 0, 4000));
+  let total = mixed.fold(fn(a, b) => a + b, 0);
+  let _ = io.println(host.stdout, "${mixed.length()} ${total}").ignore();
+  .Ok(())
+}
+"#;
+
+/// Four thousand swaps copy no more than the list once. A copy per swap is
+/// about sixteen million elements.
+#[test]
+fn a_shuffle_swaps_in_place() {
+    let scratch = Scratch::repo("js-sharing-shuffle");
+    scratch.write("cmd/mix/BUILD.buri", JS_BINARY);
+    scratch.write("cmd/mix/main.buri", SHUFFLE);
+    scratch.run(&["build", "//cmd/mix", "--force"]).ok();
+
+    let (copied, stdout) = copied_by_slice(&scratch, "cmd/mix");
+    assert_eq!(stdout, "4000 7998000\n");
+    assert!(
+        copied <= 4_000,
+        "shuffling four thousand items copied {copied} elements"
+    );
+}
+
 /// `core/buri/ast`'s lexer, run over a source of a few thousand tokens that
 /// reaches every scanner: words, numbers in each base, strings, templates,
 /// characters, every kind of comment, and punctuation.

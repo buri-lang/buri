@@ -71,7 +71,8 @@ test "pop takes from the front and returns the rest" {
     let ctx = context {
         Allocator: alloc(),
     };
-    let (v, rest) = assert.some(queue.of([1, 2, 3]).pop(ctx));
+    let (found, rest) = queue.of([1, 2, 3]).pop(ctx);
+    let v = assert.some(found);
     assert.equal(v, 1);
     assert.equal(rest.toList(ctx), [2, 3]);
 }
@@ -80,7 +81,8 @@ test "popBack takes from the back" {
     let ctx = context {
         Allocator: alloc(),
     };
-    let (v, rest) = assert.some(queue.of([1, 2, 3]).popBack(ctx));
+    let (found, rest) = queue.of([1, 2, 3]).popBack(ctx);
+    let v = assert.some(found);
     assert.equal(v, 3);
     assert.equal(rest.toList(ctx), [1, 2]);
 }
@@ -89,9 +91,9 @@ test "pop of an empty queue is None" {
     let ctx = context {
         Allocator: alloc(),
     };
-    assert.isTrue(queue.empty<Int>().pop(ctx).isNone());
-    assert.isTrue(queue.empty<Int>().popBack(ctx).isNone());
-    assert.isFalse(queue.of([1]).pop(ctx).isNone());
+    assert.isTrue(queue.empty<Int>().pop(ctx).0.isNone());
+    assert.isTrue(queue.empty<Int>().popBack(ctx).0.isNone());
+    assert.isFalse(queue.of([1]).pop(ctx).0.isNone());
 }
 
 // The case the two-list representation exists for: everything is pushed to the
@@ -102,9 +104,12 @@ test "pop reverses the back when the front is spent" {
         Allocator: alloc(),
     };
     let q = queue.empty<Int>().push(ctx, 1).push(ctx, 2).push(ctx, 3);
-    let (a, q1) = assert.some(q.pop(ctx));
-    let (b, q2) = assert.some(q1.pop(ctx));
-    let (c, q3) = assert.some(q2.pop(ctx));
+    let (found, q1) = q.pop(ctx);
+    let a = assert.some(found);
+    let (found, q2) = q1.pop(ctx);
+    let b = assert.some(found);
+    let (found, q3) = q2.pop(ctx);
+    let c = assert.some(found);
     assert.equal(a, 1);
     assert.equal(b, 2);
     assert.equal(c, 3);
@@ -116,8 +121,10 @@ test "popBack reverses the front when the back is spent" {
         Allocator: alloc(),
     };
     let q = queue.empty<Int>().pushFront(ctx, 1).pushFront(ctx, 2);
-    let (a, q1) = assert.some(q.popBack(ctx));
-    let (b, q2) = assert.some(q1.popBack(ctx));
+    let (found, q1) = q.popBack(ctx);
+    let a = assert.some(found);
+    let (found, q2) = q1.popBack(ctx);
+    let b = assert.some(found);
     assert.equal(a, 1);
     assert.equal(b, 2);
     assert.isTrue(q2.isEmpty());
@@ -161,9 +168,11 @@ test "pushing and popping at both ends keeps the order" {
     };
     let q = queue.empty<Int>().push(ctx, 2).pushFront(ctx, 1).push(ctx, 3);
     assert.equal(q.toList(ctx), [1, 2, 3]);
-    let (front, rest) = assert.some(q.pop(ctx));
+    let (found, rest) = q.pop(ctx);
+    let front = assert.some(found);
     assert.equal(front, 1);
-    let (back, rest2) = assert.some(rest.popBack(ctx));
+    let (found, rest2) = rest.popBack(ctx);
+    let back = assert.some(found);
     assert.equal(back, 3);
     assert.equal(rest2.toList(ctx), [2]);
 }
@@ -175,7 +184,8 @@ test "a queue of one is both ends at once" {
     let q = queue.empty<Str>().push(ctx, "only");
     assert.equal(assert.some(q.peek()), "only");
     assert.equal(assert.some(q.peekBack()), "only");
-    let (v, rest) = assert.some(q.pop(ctx));
+    let (found, rest) = q.pop(ctx);
+    let v = assert.some(found);
     assert.equal(v, "only");
     assert.isTrue(rest.isEmpty());
 }
@@ -191,11 +201,13 @@ test "a queue built at the front answers from the front" {
     let words = queue.empty<Str>().pushFront(ctx, "b").pushFront(ctx, "a");
     assert.equal(assert.some(words.peek()), "a");
     assert.equal(assert.some(words.peekBack()), "b");
-    let (first, rest) = assert.some(words.pop(ctx));
+    let (found, rest) = words.pop(ctx);
+    let first = assert.some(found);
     assert.equal(first, "a");
-    let (second, spent) = assert.some(rest.pop(ctx));
+    let (found, spent) = rest.pop(ctx);
+    let second = assert.some(found);
     assert.equal(second, "b");
-    assert.none(spent.pop(ctx));
+    assert.none(spent.pop(ctx).0);
 }
 
 test "toList of an empty queue is empty" {

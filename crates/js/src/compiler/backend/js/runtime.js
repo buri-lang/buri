@@ -1081,9 +1081,10 @@ function $share(v) {
 // a search that stops early never reaches: an over-set mark costs one copy, and
 // the record is what saves the walk.
 //
-// Only adding an element can make the record false, so the two operations that
-// add one in place, `$list_push` and `$list_concat`, clear it. Taking elements
-// away or reordering them leaves every element still marked.
+// Only adding an element can make the record false, so the operations that add
+// one in place (`$list_push`, `$list_concat`, `$list_insertAt` and
+// `$list_replaceAt`) clear it. Taking elements away or reordering them leaves
+// every element still marked.
 const $each = Symbol("each");
 
 function $shareEach(xs) {
@@ -1361,11 +1362,11 @@ async function $list_filterMapCtxAwait(xs, c, f) {
   return $own(out);
 }
 
-// The six operations below are the whole of the in-place half. Each is the
-// same shape: ask whether this list is ours and unshared, write through if it
-// is, and otherwise copy exactly as before — where the copy is fresh, so it is
-// ours, so a loop that grows a list pays for at most one copy per sharing
-// event rather than one per iteration.
+// The six operations below, and `core/list`'s three splices, are the whole of
+// the in-place half. Each is the same shape: ask whether this list is ours and
+// unshared, write through if it is, and otherwise copy exactly as before —
+// where the copy is fresh, so it is ours, so a loop that grows a list pays for
+// at most one copy per sharing event rather than one per iteration.
 
 function $list_concat(xs, c, ys) {
   if (xs.$u === true) {
@@ -1451,17 +1452,30 @@ function $map_removeAt(c, xs, at) {
   return $own(out);
 }
 
-// `core/list`'s, which run `core/map`'s bodies natively. They copy here too.
+// `core/list`'s, which run `core/map`'s bodies natively. Like `push`, they
+// write into a list nothing else holds and copy any other.
 function $list_insertAt(xs, c, at, x) {
-  return $map_insertAt(c, xs, at, x);
+  if (xs.$u !== true) return $map_insertAt(c, xs, at, x);
+  if (xs[$each] === true) xs[$each] = false;
+  xs.splice(Math.min(Math.max(0, Number(at)), xs.length), 0, x);
+  return xs;
 }
 
 function $list_replaceAt(xs, c, at, x) {
-  return $map_replaceAt(c, xs, at, x);
+  if (xs.$u !== true) return $map_replaceAt(c, xs, at, x);
+  const k = Number(at);
+  if (k >= 0 && k < xs.length) {
+    if (xs[$each] === true) xs[$each] = false;
+    xs[k] = x;
+  }
+  return xs;
 }
 
 function $list_removeAt(xs, c, at) {
-  return $map_removeAt(c, xs, at);
+  if (xs.$u !== true) return $map_removeAt(c, xs, at);
+  const k = Number(at);
+  if (k >= 0 && k < xs.length) xs.splice(k, 1);
+  return xs;
 }
 
 function $list_take(xs, c, n) {

@@ -89,6 +89,8 @@ test "a shuffle of strings moves the values it was given" {
     assert.equal(dealt.sort(ctx), cards.sort(ctx));
     let (lone, _) = random.seeded(5).nextShuffle(ctx, ["ace"]);
     assert.equal(lone, ["ace"]);
+    let (nothing, _) = random.seeded(5).nextShuffle(ctx, list.empty<Str>());
+    assert.isEmpty(nothing);
 }
 
 // --- nextPick ------------------------------------------------------------------

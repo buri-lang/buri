@@ -1,16 +1,13 @@
 //! core/heap — a priority queue.
 //!
-//! A **pairing heap**: `push` and `merge` are O(1), `peek` is O(1) and pure,
-//! and `pop` is O(log n) amortized. The collection `core/queue` is not — a
-//! deque answers at the ends it was written at, not at the smallest element —
-//! and the one `core/orderedset` is not either, because a set collapses duplicates
-//! and a work queue holds the same priority twice.
+//! A binary heap in one flat list. `peek` is O(1), `push` and `pop` are
+//! O(log n), and `merge` is O(n + m). It holds duplicates, which is why it isn't
+//! an `OrderedSet`.
 //!
-//! **What this costs.** A `Heap` is a value, like everything else, so `push`
-//! answers a new one and the two share every node but the root. The amortized
-//! bound on `pop` is what "amortized" says: one `pop` after a run of pushes
-//! moves every child of the root, and the pairing pass pays for it across the
-//! pops that follow.
+//! A `Heap` is a value: a heap you still hold never changes. When nothing else
+//! holds it, `push` and `pop` write into its list in place. Otherwise they copy
+//! the whole list first, so thread one heap through a loop rather than keeping
+//! the old ones.
 //!
 //! **Smallest first.** `peek` and `pop` answer the least element by `Ordered`. For
 //! largest-first, key the elements by a struct with a `compare` that flips —
@@ -29,172 +26,121 @@
 //!         Stdout: host.stdout,
 //!     };
 //!     let work = heap.of(ctx, [30, 10, 20]).push(ctx, 5);
-//!     let first = str.fromInt(ctx, work.peek().withDefault(0));
-//!     let order = work
+//!     let (first, rest) = work.pop(ctx);
+//!     let order = rest
 //!         .toSortedList(ctx)
 //!         .mapCtx(ctx, fn(c, i) => str.fromInt(c, i))
 //!         .join(ctx, " ");
-//!     let _ = io.println(ctx, "${first} first, then ${order}").ignore();
+//!     let _ = io.println(ctx, "${first.withDefault(0)} first, then ${order}").ignore();
 //!     .Ok(())
 //! }
 //! ```
 //!
 //! ```stdout
-//! 5 first, then 5 10 20 30
+//! 5 first, then 10 20 30
 //! ```
 
-from "core/list" import * as list;
 from "platform/effect" import { Allocator };
-
-/// A node and everything under it, or nothing.
-///
-/// Every child of a node holds an element at least as large as the node's, so
-/// the smallest element of a whole tree is at its root and `peek` reads one
-/// field. The children are in no particular order — a pairing heap does not
-/// balance, it merges.
-enum Tree<T> {
-    Empty,
-    Node(T, [Tree<T>]),
-}
 
 /// A priority queue, as a value.
 ///
-/// `size` is carried rather than walked: callers ask `length` far more often
-/// than the heap changes.
+/// Each element at `i` is at most the ones at `2i + 1` and `2i + 2`, so the
+/// smallest is first.
 export struct Heap<T> {
-    root: Tree<T>,
-    export size: Int,
+    items: [T],
 }
 
 /// The empty heap. Pure: a context type has no name, so a `<T, C>` here could
 /// not be written at a call site (SPEC 11.3).
 export fn empty<T>(): Heap<T> {
-    Heap { root: .Empty, size: 0 }
+    Heap { items: [] }
 }
 
-/// A heap holding every item, duplicates and all.
+/// A heap holding every item, duplicates and all. O(n).
 export fn of<T: Ordered, C: Allocator>(ctx: C, items: [T]): Heap<T> {
-    items.foldCtx(ctx, fn(c, acc: Heap<T>, x) => acc.push(c, x), empty<T>())
+    Heap { items: heapify(ctx, items, items.length() / 2 - 1) }
 }
 
-/// Two trees into one: the larger root becomes a child of the smaller.
-///
-/// This is the whole data structure. `push` melds a one-element tree, `merge`
-/// melds two heaps, and `pop` melds what is left of the root's children — each
-/// of them one comparison and one `push` onto a child list.
-fn meld<T: Ordered, C: Allocator>(ctx: C, a: Tree<T>, b: Tree<T>): Tree<T> {
-    match (a) {
-        .Empty => b,
-        .Node(x, xs) => {
-            match (b) {
-                .Empty => a,
-                .Node(y, ys) => {
-                    if (y.compare(x).isLess()) {
-                        .Node(y, ys.push(ctx, a))
-                    } else {
-                        .Node(x, xs.push(ctx, b))
-                    }
-                },
-            }
-        },
+/// Sifts down every parent from `at` back to the first.
+fn heapify<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int): [T] {
+    match (items.get(at)) {
+        .None => items,
+        .Some(item) => heapify(ctx, siftDown(ctx, items, at, item), at - 1),
     }
 }
 
-/// The children of a popped root, melded in pairs and then right to left.
-///
-/// The two passes are what the O(log n) amortized bound rests on: melding
-/// left to right in one pass leaves a spine as long as the child list, and the
-/// next `pop` walks all of it. Both passes are loops rather than recursion that
-/// waits for its answer, because a root that has just taken n pushes has n
-/// children and a frame per pair would be n/2 frames deep.
-fn mergePairs<T: Ordered, C: Allocator>(ctx: C, children: [Tree<T>]): Tree<T> {
-    pairUp(ctx, children, 0, list.empty<Tree<T>>())
-}
-
-/// The first pass, from `at` on, then the second. An odd child out is where the
-/// right-to-left pass starts.
-fn pairUp<T: Ordered, C: Allocator>(
-    ctx: C,
-    children: [Tree<T>],
-    at: Int,
-    paired: [Tree<T>],
-): Tree<T> {
-    match ((children.get(at), children.get(at + 1))) {
-        (.Some(first), .Some(second)) => {
-            pairUp(ctx, children, at + 2, paired.push(ctx, meld(ctx, first, second)))
-        },
-        (odd, _) => {
-            paired
-                .reverse(ctx)
-                .foldCtx(
-                    ctx,
-                    fn(c, acc: Tree<T>, one) => meld(c, one, acc),
-                    odd.withDefault(.Empty),
-                )
-        },
+/// `item` placed in the hole at `at`, moving each larger parent down into the
+/// hole on the way up.
+fn siftUp<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int, item: T): [T] {
+    let up = (at - 1) / 2;
+    let parent = items.getOr(up, item);
+    if (at > 0 && item.compare(parent).isLess()) {
+        siftUp(ctx, items.replaceAt(ctx, at, parent), up, item)
+    } else {
+        items.replaceAt(ctx, at, item)
     }
 }
 
-/// Pops until there is nothing left, in a tail call rather than a `map` over
-/// something no one has yet.
-fn drain<T: Ordered, C: Allocator>(ctx: C, h: Heap<T>, acc: [T]): [T] {
-    match (h.pop(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let (x, rest) = taken;
-            drain(ctx, rest, acc.push(ctx, x))
-        },
+/// `item` placed in the hole at `at`, moving the smaller child up into the
+/// hole on the way down.
+fn siftDown<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int, item: T): [T] {
+    let left = 2 * at + 1;
+    let l = items.getOr(left, item);
+    let r = items.getOr(left + 1, item);
+    let (child, smaller) = if (r.compare(l).isLess()) {
+        (left + 1, r)
+    } else {
+        (left, l)
+    };
+    if (smaller.compare(item).isLess()) {
+        siftDown(ctx, items.replaceAt(ctx, at, smaller), child, item)
+    } else {
+        items.replaceAt(ctx, at, item)
     }
 }
 
 impl<T: Ordered> Heap<T> {
     export fn length(self): Int {
-        self.size
+        self.items.length()
     }
 
     export fn isEmpty(self): Bool {
-        self.size == 0
+        self.items.isEmpty()
     }
 
-    /// The smallest element, without taking it out. O(1) and pure: it is the
-    /// root, and every child is at least as large.
+    /// The smallest element, without taking it out. O(1).
     export fn peek(self): Option<T> {
-        match (self.root) {
-            .Empty => .None,
-            .Node(x, _children) => .Some(x),
-        }
+        self.items.first()
     }
 
-    /// The heap with `item` in it. O(1): one comparison against the root.
+    /// The heap with `item` in it. O(log n).
     export fn push<C: Allocator>(self, ctx: C, item: T): Heap<T> {
-        Heap {
-            root: meld(ctx, self.root, .Node(item, list.empty<Tree<T>>())),
-            size: self.size + 1,
-        }
+        let Heap { items } = self;
+        let at = items.length();
+        Heap { items: siftUp(ctx, items.push(ctx, item), at, item) }
     }
 
-    /// The smallest element and the heap without it, or `.None` when there is
-    /// nothing left. O(log n) amortized — the root goes and its children are
-    /// melded back together in pairs.
-    export fn pop<C: Allocator>(self, ctx: C): Option<(T, Heap<T>)> {
-        match (self.root) {
-            .Empty => .None,
-            .Node(x, children) => {
-                .Some(
-                    (x, Heap { root: mergePairs(ctx, children), size: self.size - 1 }),
-                )
+    /// The smallest element and the heap without it. On an empty heap,
+    /// `.None` and the empty heap. O(log n).
+    export fn pop<C: Allocator>(self, ctx: C): (Option<T>, Heap<T>) {
+        let Heap { items } = self;
+        match (items.last()) {
+            .None => (.None, Heap { items: items }),
+            .Some(last) => {
+                let top = items.getOr(0, last);
+                let shorter = items.removeAt(ctx, items.length() - 1);
+                (.Some(top), Heap { items: siftDown(ctx, shorter, 0, last) })
             },
         }
     }
 
-    /// Both heaps' elements, duplicates kept. O(1): one comparison between the
-    /// two roots.
+    /// Both heaps' elements, duplicates kept. O(n + m).
     export fn merge<C: Allocator>(self, ctx: C, other: Heap<T>): Heap<T> {
-        Heap { root: meld(ctx, self.root, other.root), size: self.size + other.size }
+        of(ctx, self.items.concat(ctx, other.items))
     }
 
-    /// Every element, smallest first. O(n log n): it is `pop` until empty.
+    /// Every element, smallest first. O(n log n).
     export fn toSortedList<C: Allocator>(self, ctx: C): [T] {
-        drain(ctx, self, list.empty<T>())
+        self.items.sort(ctx)
     }
 }

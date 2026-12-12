@@ -1300,7 +1300,7 @@ pub fn release_then_retain<V: Copy + PartialEq>(ops: &[(RcOp, V)]) -> Option<V> 
 ///
 /// Under [`Options::sharing`] each of these consumes the argument, so a caller
 /// that keeps the value duplicates it and the duplication is a mark the backend
-/// can see. Native needs none of the six receivers: `cli/runtime/list.rs`'s
+/// can see. Native needs none of the nine receivers: `cli/runtime/list.rs`'s
 /// `append_dest` asks the count at run time, and a count is the thing
 /// JavaScript does not have. It does need the folds' seed, for the same reason
 /// with a count in place of a mark, and `str.show`'s receiver
@@ -1308,8 +1308,9 @@ pub fn release_then_retain<V: Copy + PartialEq>(ops: &[(RcOp, V)]) -> Option<V> 
 ///
 /// Three families:
 ///
-///  * **The six that write into their receiver.** What they answer is that
-///    list, changed, and the caller has no use for the one it passed.
+///  * **The nine that write into their receiver**, `core/list`'s three
+///    splices among them. What they answer is that list, changed, and the
+///    caller has no use for the one it passed.
 ///  * **The four folds, and their seed.** A fold answers what its last step
 ///    returned, and the first step is handed the seed. Borrowed, the runtime
 ///    had to mark the seed on the way in — `$list_foldCtx`'s
@@ -1330,6 +1331,9 @@ const TAKEN_BY: &[(&str, usize)] = &[
     ("list.take", 0),
     ("list.drop", 0),
     ("list.slice", 0),
+    ("list.insertAt", 0),
+    ("list.replaceAt", 0),
+    ("list.removeAt", 0),
     ("list.fold", 2),
     ("list.foldCtx", 3),
     ("list.foldResult", 2),
@@ -1344,8 +1348,8 @@ const TAKEN_BY: &[(&str, usize)] = &[
 ///    out of, and the receiver of `core/list`'s three splices, which run the
 ///    same bodies. The runtime writes into it when it holds the only count
 ///    (`cli/runtime/splice.rs`), and a write *inside* a list is only invisible
-///    when the caller gave that count up. JavaScript copies, so it has nothing
-///    to mark.
+///    when the caller gave that count up. JavaScript's `core/map` splices
+///    copy, so they have nothing to mark.
 ///  * **The item `push` and the two map and list splices store.** The runtime
 ///    moves it in without a retain of its own, so a caller done with the item
 ///    hands its count over rather than lending it and releasing it after.

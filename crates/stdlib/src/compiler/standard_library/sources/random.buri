@@ -49,8 +49,6 @@ from "core/bits" import * as bits;
 from "core/list" import * as list;
 from "core/math" import * as math;
 from "core/number" import * as number;
-from "core/orderedmap" import * as orderedmap;
-from "core/orderedmap" import { OrderedMap };
 from "platform/effect" import { Allocator, Random };
 
 /// Uniform in `[lo, hi)`. An empty range aborts: there is no value to return
@@ -270,9 +268,8 @@ fn octets<C: Allocator>(ctx: C, x: U64, take: Int, acc: [U8]): [U8] {
 /// }
 /// ```
 ///
-/// Every permutation is equally likely. Fisher-Yates over an `OrderedMap<Int, T>`,
-/// so it costs `O(n log n)` — a `[T]` has no `O(1)` write for the textbook
-/// array version to use.
+/// Every permutation is equally likely. Fisher-Yates, so it costs `O(n)`: the
+/// swaps write in place once the list is the shuffle's own.
 export fn shuffle<T, C: Allocator + Random>(ctx: C, items: [T]): [T] {
     let (out, _) = generator(ctx).nextShuffle(ctx, items);
     out
@@ -308,8 +305,8 @@ export fn pick<T, C: Random>(ctx: C, items: [T]): Option<T> {
 /// ```
 ///
 /// A `count` past the list's length gives the whole list, shuffled; a negative
-/// one gives nothing. `shuffle` and a `take`, so it costs `O(n log n)` in the
-/// length of the *list* rather than of the sample.
+/// one gives nothing. `shuffle` and a `take`, so it costs `O(n)` in the length
+/// of the *list* rather than of the sample.
 export fn sample<T, C: Allocator + Random>(ctx: C, items: [T], count: Int): [T] {
     let (out, _) = generator(ctx).nextSample(ctx, items, count);
     out
@@ -332,19 +329,10 @@ impl Generator {
     /// Fisher-Yates: walk from the last position down, swapping each with a
     /// uniformly chosen position at or below it. Every permutation is equally
     /// likely, and the same seed replays the same one on every backend.
-    ///
-    /// `O(n log n)`, because the positions live in an `OrderedMap<Int, T>` — a
-    /// `[T]` has no write that costs less than a copy.
     export fn nextShuffle<T, C: Allocator>(self, ctx: C, items: [T]): ([T], Generator) {
-        if (items.length() < 2) {
-            (items, self)
-        } else {
-            let numbered = orderedmap.of(
-                ctx,
-                list.range(ctx, 0, items.length()).zip(ctx, items),
-            );
-            let (mixed, next) = yates(ctx, self, numbered, items.length() - 1);
-            (mixed.values(ctx), next)
+        match (items.first()) {
+            .None => (items, self),
+            .Some(fill) => yates(ctx, self, items, items.length() - 1, fill),
         }
     }
 
@@ -427,32 +415,23 @@ impl Generator {
     }
 }
 
-/// Fisher-Yates, from the last position down.
+/// Fisher-Yates, from the last position down. Both positions are in range, so
+/// `getOr` never answers `fill`.
 fn yates<T, C: Allocator>(
     ctx: C,
     g: Generator,
-    numbered: OrderedMap<Int, T>,
+    items: [T],
     at: Int,
-): (OrderedMap<Int, T>, Generator) {
+    fill: T,
+): ([T], Generator) {
     if (at <= 0) {
-        (numbered, g)
+        (items, g)
     } else {
         let (other, next) = g.nextInt(0, at + 1);
-        yates(ctx, next, exchange(ctx, numbered, at, other), at - 1)
-    }
-}
-
-/// Two positions traded. A key either position does not hold leaves the map
-/// alone, which cannot happen: both come from the range the map was built over.
-fn exchange<T, C: Allocator>(
-    ctx: C,
-    numbered: OrderedMap<Int, T>,
-    here: Int,
-    there: Int,
-): OrderedMap<Int, T> {
-    match ((numbered.get(here), numbered.get(there))) {
-        (.Some(a), .Some(b)) => numbered.insert(ctx, here, b).insert(ctx, there, a),
-        _ => numbered,
+        let here = items.getOr(at, fill);
+        let there = items.getOr(other, fill);
+        let swapped = items.replaceAt(ctx, at, there).replaceAt(ctx, other, here);
+        yates(ctx, next, swapped, at - 1, fill)
     }
 }
 

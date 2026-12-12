@@ -27,11 +27,8 @@
 //!     // arrived — which is the whole claim a queue makes.
 //!     let q = queue.empty<Str>().push(ctx, "first").push(ctx, "second");
 //!     let message = match (q.pop(ctx)) {
-//!         .Some(taken) => {
-//!             let (head, rest) = taken;
-//!             str.format(ctx, "${head}, then ${rest.length()} left")
-//!         },
-//!         .None => "the queue was empty",
+//!         (.Some(head), rest) => str.format(ctx, "${head}, then ${rest.length()} left"),
+//!         (.None, _) => "the queue was empty",
 //!     };
 //!     let _ = io.println(ctx, "${message}").ignore();
 //!     .Ok(())
@@ -80,12 +77,14 @@ impl<T> Queue<T> {
 
     /// Adds to the back.
     export fn push<C: Allocator>(self, ctx: C, item: T): Queue<T> {
-        Queue { front: self.front, back: self.back.push(ctx, item) }
+        let Queue { front, back } = self;
+        Queue { front: front, back: back.push(ctx, item) }
     }
 
     /// Adds to the front.
     export fn pushFront<C: Allocator>(self, ctx: C, item: T): Queue<T> {
-        Queue { front: self.front.push(ctx, item), back: self.back }
+        let Queue { front, back } = self;
+        Queue { front: front.push(ctx, item), back: back }
     }
 
     /// The first element, without removing it.
@@ -104,41 +103,52 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Removes the first element, returning it and the rest.
-    export fn pop<C: Allocator>(self, ctx: C): Option<(T, Queue<T>)> {
-        match (self.front.last()) {
+    /// Removes the first element, returning it and the rest. On an empty
+    /// queue, `.None` and the empty queue.
+    export fn pop<C: Allocator>(self, ctx: C): (Option<T>, Queue<T>) {
+        let Queue { front, back } = self;
+        match (front.last()) {
             .Some(v) => {
-                let rest = self.front.take(ctx, self.front.length() - 1);
-                .Some((v, Queue { front: rest, back: self.back }))
+                (
+                    .Some(v),
+                    Queue {
+                        front: front.removeAt(ctx, front.length() - 1),
+                        back: back,
+                    },
+                )
             },
             // The front is spent, so the back becomes the front, reversed. This is
             // the O(n) step, and it pays for the n pops that follow it.
             .None => {
-                match (self.back.first()) {
+                match (back.first()) {
                     .Some(v) => {
-                        let rest = self.back.drop(ctx, 1).reverse(ctx);
-                        .Some((v, Queue { front: rest, back: list.empty<T>() }))
+                        let rest = back.drop(ctx, 1).reverse(ctx);
+                        (.Some(v), Queue { front: rest, back: list.empty<T>() })
                     },
-                    .None => .None,
+                    .None => (.None, Queue { front: front, back: back }),
                 }
             },
         }
     }
 
-    /// Removes the last element, returning it and the rest.
-    export fn popBack<C: Allocator>(self, ctx: C): Option<(T, Queue<T>)> {
-        match (self.back.last()) {
+    /// Removes the last element, returning it and the rest. On an empty
+    /// queue, `.None` and the empty queue.
+    export fn popBack<C: Allocator>(self, ctx: C): (Option<T>, Queue<T>) {
+        let Queue { front, back } = self;
+        match (back.last()) {
             .Some(v) => {
-                let rest = self.back.take(ctx, self.back.length() - 1);
-                .Some((v, Queue { front: self.front, back: rest }))
+                (
+                    .Some(v),
+                    Queue { front: front, back: back.removeAt(ctx, back.length() - 1) },
+                )
             },
             .None => {
-                match (self.front.first()) {
+                match (front.first()) {
                     .Some(v) => {
-                        let rest = self.front.drop(ctx, 1).reverse(ctx);
-                        .Some((v, Queue { front: list.empty<T>(), back: rest }))
+                        let rest = front.drop(ctx, 1).reverse(ctx);
+                        (.Some(v), Queue { front: list.empty<T>(), back: rest })
                     },
-                    .None => .None,
+                    .None => (.None, Queue { front: front, back: back }),
                 }
             },
         }

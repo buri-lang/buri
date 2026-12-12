@@ -676,16 +676,17 @@ test "pop answers the value and the map without it" {
         Allocator: alloc(),
     };
     let m = orderedmap.of(ctx, [(1, "a"), (2, "b")]);
-    let (v, rest) = assert.some(m.pop(ctx, 1));
+    let (found, rest) = m.pop(ctx, 1);
+    let v = assert.some(found);
     assert.equal(v, "a");
     assert.equal(rest.keys(ctx), [2]);
     assert.equal(m.length(), 2);
-    assert.isTrue(m.pop(ctx, 99).isNone());
-    assert.isTrue(orderedmap.empty<Int, Str>().pop(ctx, 1).isNone());
-    assert.isFalse(m.pop(ctx, 2).isNone());
+    assert.isTrue(m.pop(ctx, 99).0.isNone());
+    assert.isTrue(orderedmap.empty<Int, Str>().pop(ctx, 1).0.isNone());
+    assert.isFalse(m.pop(ctx, 2).0.isNone());
 }
 
-// --- update / updateCtx / take -------------------------------------------------------
+// --- update / updateCtx / pop -------------------------------------------------------
 
 /// A change that must never run: the test fails if it does.
 fn never(_v: Int): Int {
@@ -725,7 +726,7 @@ fn sumFrom<V>(m: OrderedMap<Int, V>, look: fn(V) => Int, key: Int): Int {
     }
 }
 
-/// Updates and takes each key from `key` up to `SPREAD * 2` in `m`, and checks
+/// Updates and pops each key from `key` up to `SPREAD * 2` in `m`, and checks
 /// each answer against what `m` held. `m` is shared by then, so it must still
 /// hold it.
 fn changedFrom<V, C: Allocator>(
@@ -738,7 +739,7 @@ fn changedFrom<V, C: Allocator>(
 ): () {
     if (key <= SPREAD * 2) {
         let updated = m.updateCtx(ctx, key, change);
-        let (taken, rest) = m.take(ctx, key);
+        let (taken, rest) = m.pop(ctx, key);
         assert.equal(updated.length(), m.length());
         match (m.get(key)) {
             .None => {
@@ -778,8 +779,8 @@ fn emptied<V, C: Allocator>(
     match (keys.get(at)) {
         .None => (0, m.length()),
         .Some(key) => {
-            let (value, rest) = m.take(ctx, key);
-            let (again, same) = rest.take(ctx, key);
+            let (value, rest) = m.pop(ctx, key);
+            let (again, same) = rest.pop(ctx, key);
             assert.equal(again.map(look), .None);
             let here = match (value) {
                 .None => 0,
@@ -791,7 +792,7 @@ fn emptied<V, C: Allocator>(
     }
 }
 
-/// Puts `updateCtx` and `take` through every place a key can sit in, or be
+/// Puts `updateCtx` and `pop` through every place a key can sit in, or be
 /// missing from, in ordered maps whose values `make` builds.
 fn everyPlace<V, C: Allocator>(
     ctx: C,
@@ -814,14 +815,14 @@ fn everyPlace<V, C: Allocator>(
     assert.equal(emptied(ctx, full, order, 0, look), (total, 0));
 }
 
-test "update and take answer as get does wherever the key sits" {
+test "update and pop answer as get does wherever the key sits" {
     let ctx = context {
         Allocator: alloc(),
     };
     everyPlace(ctx, fn(_c, key) => key * 10, fn(_c, v) => v + 1, fn(v) => v);
 }
 
-test "update and take change an ordered map inside an ordered map wherever the key sits" {
+test "update and pop change an ordered map inside an ordered map wherever the key sits" {
     let ctx = context {
         Allocator: alloc(),
     };
@@ -866,21 +867,34 @@ test "updating a shared ordered map leaves the other holder's value as it was" {
     assert.equal(before.entries(ctx), [(1, 1), (2, 2)]);
 }
 
-test "take answers the value and the ordered map without it" {
+test "pop on a missing key answers the ordered map as it was" {
     let ctx = context {
         Allocator: alloc(),
     };
     let m = orderedmap.of(ctx, [(1, 10), (2, 20)]);
-    let (found, rest) = m.take(ctx, 1);
+    let (found, rest) = m.pop(ctx, 1);
     assert.equal(found, .Some(10));
     assert.equal(rest.entries(ctx), [(2, 20)]);
     assert.equal(m.length(), 2);
-    let (missing, same) = m.take(ctx, 99);
+    let (missing, same) = m.pop(ctx, 99);
     assert.isTrue(missing.isNone());
     assert.equal(same.entries(ctx), [(1, 10), (2, 20)]);
-    let (nothing, empty) = orderedmap.empty<Int, Int>().take(ctx, 1);
+    let (nothing, empty) = orderedmap.empty<Int, Int>().pop(ctx, 1);
     assert.isTrue(nothing.isNone());
     assert.isTrue(empty.isEmpty());
+}
+
+test "pop on a string-keyed map takes that key and keeps the rest in order" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = orderedmap.of(ctx, [("pear", 4), ("apple", 5), ("fig", 3)]);
+    let (found, rest) = m.pop(ctx, "apple");
+    assert.equal(found, .Some(5));
+    assert.equal(rest.entries(ctx), [("fig", 3), ("pear", 4)]);
+    let (missing, same) = rest.pop(ctx, "kiwi");
+    assert.isTrue(missing.isNone());
+    assert.equal(same.entries(ctx), [("fig", 3), ("pear", 4)]);
 }
 
 test "popFirst and popLast take the ends" {
@@ -888,10 +902,12 @@ test "popFirst and popLast take the ends" {
         Allocator: alloc(),
     };
     let m = orderedmap.of(ctx, [(30, "c"), (10, "a"), (20, "b")]);
-    let (first, withoutFirst) = assert.some(m.popFirst(ctx));
+    let (found, withoutFirst) = m.popFirst(ctx);
+    let first = assert.some(found);
     assert.equal(first, (10, "a"));
     assert.equal(withoutFirst.keys(ctx), [20, 30]);
-    let (last, withoutLast) = assert.some(m.popLast(ctx));
+    let (found, withoutLast) = m.popLast(ctx);
+    let last = assert.some(found);
     assert.equal(last, (30, "c"));
     assert.equal(withoutLast.keys(ctx), [10, 20]);
     // The map they came from is untouched.
@@ -902,9 +918,9 @@ test "popping the ends of an empty map is nothing" {
     let ctx = context {
         Allocator: alloc(),
     };
-    assert.isTrue(orderedmap.empty<Int, Str>().popFirst(ctx).isNone());
-    assert.isTrue(orderedmap.empty<Int, Str>().popLast(ctx).isNone());
-    assert.isFalse(orderedmap.of(ctx, [(1, "a")]).popFirst(ctx).isNone());
+    assert.isTrue(orderedmap.empty<Int, Str>().popFirst(ctx).0.isNone());
+    assert.isTrue(orderedmap.empty<Int, Str>().popLast(ctx).0.isNone());
+    assert.isFalse(orderedmap.of(ctx, [(1, "a")]).popFirst(ctx).0.isNone());
 }
 
 test "popping the last entry leaves the empty map" {
@@ -912,11 +928,12 @@ test "popping the last entry leaves the empty map" {
         Allocator: alloc(),
     };
     let one = orderedmap.of(ctx, [(5, "e")]);
-    let (entry, rest) = assert.some(one.popFirst(ctx));
+    let (found, rest) = one.popFirst(ctx);
+    let entry = assert.some(found);
     assert.equal(entry, (5, "e"));
     assert.equal(rest.length(), 0);
     assert.isTrue(rest.isEmpty());
-    assert.isTrue(rest.popFirst(ctx).isNone());
+    assert.isTrue(rest.popFirst(ctx).0.isNone());
 }
 
 // The one descent has to repair the tree on the way back up, which is the half
@@ -960,9 +977,8 @@ test "popFirst agrees with first and remove, all the way down" {
 /// Every key, taken from the front one at a time.
 fn drainFirst<C: Allocator>(ctx: C, m: OrderedMap<Int, Int>, acc: [Int]): [Int] {
     match (m.popFirst(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let (entry, rest) = taken;
+        (.None, _) => acc,
+        (.Some(entry), rest) => {
             let (k, v) = entry;
             // The value travels with its key, so a descent that took the entry
             // out of the wrong node shows up here rather than in the order.
@@ -980,9 +996,8 @@ fn drainFirst<C: Allocator>(ctx: C, m: OrderedMap<Int, Int>, acc: [Int]): [Int] 
 /// Every key, taken from the back one at a time.
 fn drainLast<C: Allocator>(ctx: C, m: OrderedMap<Int, Int>, acc: [Int]): [Int] {
     match (m.popLast(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let (entry, rest) = taken;
+        (.None, _) => acc,
+        (.Some(entry), rest) => {
             let (k, v) = entry;
             let next = if (v == k * 2) { acc.push(ctx, k) } else { acc };
             if (rest.length() == m.length() - 1) {
@@ -998,9 +1013,8 @@ fn drainLast<C: Allocator>(ctx: C, m: OrderedMap<Int, Int>, acc: [Int]): [Int] {
 /// every step down to empty.
 fn popsAgree<C: Allocator>(ctx: C, m: OrderedMap<Int, Int>): Bool {
     match (m.popFirst(ctx)) {
-        .None => m.isEmpty(),
-        .Some(taken) => {
-            let (entry, rest) = taken;
+        (.None, _) => m.isEmpty(),
+        (.Some(entry), rest) => {
             let (k, _v) = entry;
             let byHand = match (m.first()) {
                 .None => m,
@@ -1221,18 +1235,20 @@ test "popFirst and popLast on a map of one answer it and the empty map" {
         Allocator: alloc(),
     };
     let one = orderedmap.of(ctx, [(5, "e")]);
-    let (first, without) = assert.some(one.popFirst(ctx));
+    let (found, without) = one.popFirst(ctx);
+    let first = assert.some(found);
     assert.equal(first, (5, "e"));
     assert.isTrue(without.isEmpty());
-    let (last, rest) = assert.some(one.popLast(ctx));
+    let (found, rest) = one.popLast(ctx);
+    let last = assert.some(found);
     assert.equal(last, (5, "e"));
     assert.isTrue(rest.isEmpty());
     // Neither moved the map they were called on.
     assert.equal(one.length(), 1);
     // And on the empty map both are nothing, whichever end is asked.
     let none = orderedmap.empty<Int, Str>();
-    assert.isTrue(none.popFirst(ctx).isNone());
-    assert.isTrue(none.popLast(ctx).isNone());
+    assert.isTrue(none.popFirst(ctx).0.isNone());
+    assert.isTrue(none.popLast(ctx).0.isNone());
 }
 
 // Popping from both ends at once meets in the middle, which is what says the
@@ -1255,11 +1271,11 @@ test "draining from both ends meets in the middle" {
 /// Takes the smallest key, then the largest, until nothing is left.
 fn fromBothEnds<C: Allocator>(ctx: C, m: OrderedMap<Int, Int>, acc: [Int]): [Int] {
     match (m.popFirst(ctx)) {
-        .None => acc,
-        .Some((low, withoutLow)) => {
+        (.None, _) => acc,
+        (.Some(low), withoutLow) => {
             match (withoutLow.popLast(ctx)) {
-                .None => acc.push(ctx, low.0),
-                .Some((high, rest)) => {
+                (.None, _) => acc.push(ctx, low.0),
+                (.Some(high), rest) => {
                     fromBothEnds(ctx, rest, acc.push(ctx, low.0).push(ctx, high.0))
                 },
             }
@@ -1718,9 +1734,8 @@ fn named<C: Allocator>(ctx: C, n: Int): OrderedMap<Int, Str> {
 /// its key.
 fn namesFromFront<C: Allocator>(ctx: C, m: OrderedMap<Int, Str>, acc: [Int]): [Int] {
     match (m.popFirst(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let ((k, v), rest) = taken;
+        (.None, _) => acc,
+        (.Some((k, v)), rest) => {
             if (v == nameOf(ctx, k)) {
                 namesFromFront(ctx, rest, acc.push(ctx, k))
             } else {
@@ -1732,9 +1747,8 @@ fn namesFromFront<C: Allocator>(ctx: C, m: OrderedMap<Int, Str>, acc: [Int]): [I
 
 fn namesFromBack<C: Allocator>(ctx: C, m: OrderedMap<Int, Str>, acc: [Int]): [Int] {
     match (m.popLast(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let ((k, v), rest) = taken;
+        (.None, _) => acc,
+        (.Some((k, v)), rest) => {
             if (v == nameOf(ctx, k)) {
                 namesFromBack(ctx, rest, acc.push(ctx, k))
             } else {
@@ -1815,15 +1829,12 @@ test "a map of ints to strings splits, borrows and merges like one of ints" {
         grown,
     );
     assert.equal(shrunk.keys(ctx), odds);
-    let (gone, rest) = assert.some(grown.pop(ctx, 600));
+    let (found, rest) = grown.pop(ctx, 600);
+    let gone = assert.some(found);
     assert.equal(gone, "v600");
     assert.isFalse(rest.has(600));
-    // `take` agrees with `pop`, and a key past every other misses at a leaf
-    // below the branches.
-    let (taken, smaller) = grown.take(ctx, 600);
-    assert.equal(taken, .Some("v600"));
-    assert.equal(smaller.keys(ctx), rest.keys(ctx));
-    let (missing, same) = grown.take(ctx, 5000);
+    // A key past every other misses at a leaf below the branches.
+    let (missing, same) = grown.pop(ctx, 5000);
     assert.isTrue(missing.isNone());
     assert.equal(same.keys(ctx), list.range(ctx, 0, 1200));
     assert.equal(
@@ -1854,9 +1865,8 @@ fn spelled<C: Allocator>(ctx: C, n: Int): [(Str, Int)] {
 
 fn countsFromFront<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, acc: [Int]): [Int] {
     match (m.popFirst(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let ((k, v), rest) = taken;
+        (.None, _) => acc,
+        (.Some((k, v)), rest) => {
             if (k == spelling(ctx, v)) {
                 countsFromFront(ctx, rest, acc.push(ctx, v))
             } else {
@@ -1868,9 +1878,8 @@ fn countsFromFront<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, acc: [Int]): [
 
 fn countsFromBack<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, acc: [Int]): [Int] {
     match (m.popLast(ctx)) {
-        .None => acc,
-        .Some(taken) => {
-            let ((k, v), rest) = taken;
+        (.None, _) => acc,
+        (.Some((k, v)), rest) => {
             if (k == spelling(ctx, v)) {
                 countsFromBack(ctx, rest, acc.push(ctx, v))
             } else {
