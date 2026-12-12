@@ -20,10 +20,10 @@ test "two instantiations whose tags meet" {
 
 // Comparing these two tuples derives two functions whose tags meet.
 test "two derived comparisons whose tags meet" {
-    let a = (true, 'a', 'b', 'c', false, 1.5);
-    let b = (7, true, "s", 8, 2.5, false, 9);
-    assert.equal(a == (true, 'a', 'b', 'c', false, 1.5), true);
-    assert.equal(a == (true, 'a', 'b', 'x', false, 1.5), false);
-    assert.equal(b == (7, true, "s", 8, 2.5, false, 9), true);
-    assert.equal(b == (7, true, "s", 8, 2.5, false, 10), false)
+    let a = (1, "s", 1.5, true, 'a');
+    let b = (2.5, false, "t", 'b', "u", 'c', 3.5);
+    assert.equal(a == (1, "s", 1.5, true, 'a'), true);
+    assert.equal(a == (1, "s", 1.5, true, 'x'), false);
+    assert.equal(b == (2.5, false, "t", 'b', "u", 'c', 3.5), true);
+    assert.equal(b == (2.5, false, "t", 'b', "u", 'c', 4.5), false)
 }

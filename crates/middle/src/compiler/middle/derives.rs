@@ -937,8 +937,8 @@ struct Generator {
     /// Whether a key reads names, and a descriptor, to what stands for its key
     /// in another's ([`Generator::component_key`]).
     component_keys: HashMap<(bool, usize), String>,
-    /// What stands for a key in another's, to that key.
-    keys_hashed: HashMap<String, String>,
+    /// A hash of keys to the keys with that hash ([`Generator::component_key`]).
+    keys_hashed: HashMap<u64, Vec<String>>,
     /// Workers whose body is still to be built, with their descriptor.
     work: Vec<(usize, FuncIdx)>,
     /// Which descriptors are [`Generator::recursive`], found as asked.
@@ -1169,8 +1169,8 @@ impl Generator {
         out
     }
 
-    /// A key that stands for `desc`'s within another's: its key's hash, or
-    /// that with a number where two keys' hashes collide.
+    /// A key that stands for `desc`'s within another's: its key's hash, and
+    /// where its key stands among the keys with that hash.
     fn component_key(&mut self, op: Op, desc: usize) -> String {
         let named = op.reads_names();
         if let Some(k) = self.component_keys.get(&(named, desc)) {
@@ -1178,15 +1178,17 @@ impl Generator {
         }
         let mut key = String::new();
         self.key_into(op, desc, &mut Vec::new(), &mut key);
-        let hash = format!(
-            "#{:x}",
-            crate::hash::fnv1a(crate::hash::FNV1A, key.as_bytes())
-        );
-        let mut k = hash.clone();
-        while self.keys_hashed.get(&k).is_some_and(|other| *other != key) {
-            k = format!("{hash}${}", self.keys_hashed.len());
-        }
-        self.keys_hashed.insert(k.clone(), key);
+        let hash = crate::hash::fnv1a(crate::hash::FNV1A, key.as_bytes());
+        let keys = self.keys_hashed.entry(hash).or_default();
+        let at = keys
+            .iter()
+            .position(|other| *other == key)
+            .unwrap_or_else(|| {
+                let at = keys.len();
+                keys.push(key);
+                at
+            });
+        let k = format!("#{hash:x}${at}");
         self.component_keys.insert((named, desc), k.clone());
         k
     }

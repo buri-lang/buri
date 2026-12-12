@@ -432,7 +432,6 @@ impl Monomorphizer<'_> {
             TyKind::Con(con, _) => match self.tables().impls.get(&(trait_id, *con)) {
                 None => false,
                 Some(imp) if !imp.is_derived() => self.bounds_hold(imp, ty, seen),
-                Some(_) if self.tables().as_prim(ty).is_some() => true,
                 // A derived `Index` asks nothing of its field, as in checking.
                 Some(_) if self.tables().trait_(trait_id).name == "Index" => true,
                 Some(_) => seen.enter(*con, (trait_id, *ty), true, |seen| {
