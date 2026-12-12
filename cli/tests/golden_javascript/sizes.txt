@@ -14,7 +14,7 @@ instantiation_tags: 3513 bytes artifact, 1028 generated
 int_match: 3123 bytes artifact, 861 generated
 interpolation: 3124 bytes artifact, 1079 generated
 interpreter: 7338 bytes artifact, 8387 generated
-json_derive: 17877 bytes artifact, 6164 generated
+json_derive: 18523 bytes artifact, 6164 generated
 lazy_load: 3365 bytes artifact, 746 generated
 list_pattern_reused: 4693 bytes artifact, 2367 generated
 literals: 4029 bytes artifact, 948 generated
@@ -44,5 +44,5 @@ ui_theme: 53301 bytes artifact, 13229 generated
 ui_theme_and_computed: 53652 bytes artifact, 8118 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 594168 bytes artifact, 182643 generated
+total: 594814 bytes artifact, 182643 generated
 largest function: 12140 bytes, ui_animation/$tree_render
