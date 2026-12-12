@@ -235,27 +235,18 @@ fn rewrite_from(program: &mut Program, from: usize, prefix: &str) {
     let plan = analyze(program, from);
 
     for f in plan.self_loops {
-        let Func {
-            params,
-            locals,
-            kind: FuncKind::Body(body),
-            ret,
-            span,
-            ..
-        } = program.funcs.get_mut(f)
-        else {
-            continue;
-        };
+        let func = program.funcs.get_mut(f);
+        // A self-loop tail-calls itself, so it has a body.
+        let mut body = func.take_body().or_ice("a self-loop has a body");
         // A self-loop's slots *are* its parameters, in order.
-        let identity: Vec<usize> = (0..params.len()).collect();
-        rewrite_tails(body, &|callee| (callee == f).then_some((0, &identity[..])));
-        let mut entries = vec![std::mem::replace(
-            body,
-            Expr::new(ExprKind::Unit, Ty::UNIT, *span),
-        )];
-        let owned = [params.len()];
-        snapshot_captures(locals, params, &mut entries, &owned);
-        *body = Expr::new(ExprKind::Loop { entries }, *ret, *span);
+        let identity: Vec<usize> = (0..func.params.len()).collect();
+        rewrite_tails(&mut body, &|callee| {
+            (callee == f).then_some((0, &identity[..]))
+        });
+        let mut entries = vec![body];
+        let owned = [func.params.len()];
+        snapshot_captures(&mut func.locals, &mut func.params, &mut entries, &owned);
+        func.kind = FuncKind::Body(Expr::new(ExprKind::Loop { entries }, func.ret, func.span));
     }
 
     // The merged functions are appended, so every index the plan holds — and
