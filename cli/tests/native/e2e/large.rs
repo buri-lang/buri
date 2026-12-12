@@ -2,7 +2,7 @@
 //! and given back, natively under the heap check and on JavaScript.
 
 use super::ready;
-use super::shapes::prints;
+use super::shapes::{prints, prints_built_in};
 
 const HEAD: &str = r#"from "platform/effect" import { Allocator, Stdout };
 from "native" import { NativeHost };
@@ -80,7 +80,8 @@ fn shown(n: usize, x: usize) -> String {
 const DEPTH: usize = 24;
 
 /// **A list of structs nested two dozen deep, each value megabytes, is
-/// built, read and given back.**
+/// built, read and given back.** Built by `buri build` in each mode this
+/// toolchain has, as a user's program is.
 #[test]
 fn a_list_of_structs_nested_two_dozen_deep_gives_every_block_back() {
     unless_ready!();
@@ -93,7 +94,13 @@ fn a_list_of_structs_nested_two_dozen_deep_gives_every_block_back() {
         say("\"${xs.length()} ${total}\""),
     );
     let total: usize = (0..6).map(|x| read(DEPTH, x)).sum();
-    prints("e2e-large-nested-lists", &source, &[format!("6 {total}")]);
+    let modes = super::build_modes();
+    prints_built_in(
+        &modes,
+        "e2e-large-nested-lists",
+        &source,
+        &[format!("6 {total}")],
+    );
 }
 
 /// **Structs nested two dozen deep compare, order, hash and show through

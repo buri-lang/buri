@@ -5248,7 +5248,8 @@ fn a_list_of_a_type_twice_as_deep_builds_to_a_binary_not_much_larger() {
         "the binary of a list of a deeply nested type",
         |n| {
             let (source, _) = crate::e2e::shapes::nested_lists(n);
-            let (_dir, binary) = shared::buri_built("nested-lists-size", &n.to_string(), &source);
+            let (_dir, binary) =
+                shared::buri_built("nested-lists-size", &n.to_string(), &source, &[]);
             std::fs::metadata(binary).unwrap().len() as usize
         },
         12,

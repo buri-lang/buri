@@ -78,9 +78,14 @@ pub fn ran_command(cmd: &mut Command) -> Ran {
 }
 
 /// `source` as `//cmd/app` of a repository of its own under `tree`/`name`,
-/// built by `buri build` for this host: the binary a user's build writes. The
-/// repository goes when the [`crate::sweep::Owned`] does.
-pub fn buri_built(tree: &str, name: &str, source: &str) -> (crate::sweep::Owned, PathBuf) {
+/// built by `buri build` with `flags` for this host: the binary a user's build
+/// writes. The repository goes when the [`crate::sweep::Owned`] does.
+pub fn buri_built(
+    tree: &str,
+    name: &str,
+    source: &str,
+    flags: &[&str],
+) -> (crate::sweep::Owned, PathBuf) {
     let dir = crate::sweep::owned(tree, name);
     std::fs::write(dir.join("REPO.buri"), "").unwrap();
     std::fs::create_dir_all(dir.join("cmd/app")).unwrap();
@@ -91,7 +96,10 @@ pub fn buri_built(tree: &str, name: &str, source: &str) -> (crate::sweep::Owned,
     .unwrap();
     std::fs::write(dir.join("cmd/app/main.buri"), source).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
-    cmd.current_dir(&dir).args(["build", "//cmd/app"]);
+    cmd.current_dir(&dir)
+        .arg("build")
+        .args(flags)
+        .arg("//cmd/app");
     let ran = ran_command(&mut cmd);
     assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
     let os = if cfg!(target_os = "macos") {

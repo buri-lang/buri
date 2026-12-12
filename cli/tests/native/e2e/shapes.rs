@@ -34,9 +34,23 @@ pub(super) fn prints(name: &str, source: &str, expected: &[String]) {
 
 /// [`prints`], with the native program built by `buri build`, as a user's is.
 fn prints_built_by_buri(name: &str, source: &str, expected: &[String]) {
-    let (_dir, binary) = crate::shared::buri_built("e2e-shapes", name, source);
-    let (stdout, stderr) = heap_checked_run(&binary);
-    assert_eq!(stdout, expected, "native, stderr:\n{stderr}");
+    prints_built_in(&[("debug", &[])], name, source, expected);
+}
+
+/// [`prints_built_by_buri`] once for each of `modes`, a name and the `buri
+/// build` flags that select it.
+pub(super) fn prints_built_in(
+    modes: &[(&str, &[&str])],
+    name: &str,
+    source: &str,
+    expected: &[String],
+) {
+    for (mode, flags) in modes {
+        let (_dir, binary) =
+            crate::shared::buri_built("e2e-shapes", &format!("{name}-{mode}"), source, flags);
+        let (stdout, stderr) = heap_checked_run(&binary);
+        assert_eq!(stdout, expected, "{mode}, stderr:\n{stderr}");
+    }
     prints_on_js(name, source, expected);
 }
 
