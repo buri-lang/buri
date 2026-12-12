@@ -561,7 +561,7 @@ export fn main(host: NodeHost): Result<(), Str> {
     assert!(
         all.iter().any(|s| s.starts_with("$derive$eq$Rose")
             && s.contains("$derive$eqi")
-            && s[1..].contains("$derive$eq$Rose(")),
+            && s.get(1..).is_some_and(|t| t.contains("$derive$eq$Rose("))),
         "{all:?}"
     );
 }
