@@ -179,6 +179,8 @@ pub struct Unit<'ctx, 'a> {
     entries: Map<(Vec<Ty>, Ty, Option<usize>, bool), FunctionValue<'ctx>>,
     /// The C-ABI equality thunks of [`Job::Equal`], one per cell type.
     equals: Map<Ty, FunctionValue<'ctx>>,
+    /// The slow paths of [`Job::Splice`], by runtime entry and element type.
+    splices: Map<(&'static str, Ty), FunctionValue<'ctx>>,
     /// [`Unit::env_glue`]'s release, and its copy.
     env_release: Option<FunctionValue<'ctx>>,
     env_copy: Option<FunctionValue<'ctx>>,
@@ -268,6 +270,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             glues: Map::default(),
             entries: Map::default(),
             equals: Map::default(),
+            splices: Map::default(),
             env_release: None,
             env_copy: None,
             glue_home: GlueHome::Elsewhere,
@@ -3234,11 +3237,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let item = item.map(|i| self.get(state, i));
         let (dslots, size, dalign) = self.dest_shape(code, dest);
-        let buf = self.scratch(state, size, dalign);
+        let buf = (splice == Splice::Exchange).then(|| self.scratch(state, size, dalign));
         let stride_v = word.const_int(u64::from(stride), false);
         let one = word.const_int(1, false);
 
-        let probe = self.ctx.append_basic_block(state.value, "splice.probe");
         let fast = self.ctx.append_basic_block(state.value, "splice.inplace");
         let slow = self.ctx.append_basic_block(state.value, "splice.call");
         let join = self.ctx.append_basic_block(state.value, "splice.join");
@@ -3262,51 +3264,51 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         );
         let go = b.and(inside, some, "splice.go");
         // A list the last splice wrote in place still has a count of one; an
-        // append still needs its room test.
-        match state.sole_before.filter(|(v, _)| *v == list && !appends) {
-            Some((_, wrote)) => {
-                let known = self.ctx.append_basic_block(state.value, "splice.known");
-                b.cond_br(go, known, slow);
-                b.to_end(known);
-                b.cond_br(wrote, fast, probe);
-            }
-            None => {
-                b.cond_br(go, probe, slow);
-            }
-        }
-
-        b.to_end(probe);
-        // A held list, the likelier miss, branches off on its count alone.
+        // append still needs its room test. Where the last one called the
+        // runtime instead, this one does too, rather than test the count: a
+        // list that needed a copy has already paid for one, and the test it
+        // skips is most of what keeps the function holding a `swap` small
+        // enough to inline.
         let rc_at = b.byte_offset(base, i64::from(HEADER_RC_OFFSET), "splice.rcp");
-        let rc = b.load_int(word, rc_at, Align::of(8), "splice.rc");
-        let sole = b.icmp(IntPredicate::EQ, rc, one, "splice.one");
-        let marks = self.ctx.append_basic_block(state.value, "splice.marks");
-        b.cond_br(sole, marks, slow);
-        b.to_end(marks);
-        let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
-        let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
-        // `buri_rt_unique_cap`'s other half: a block another thread may reach,
-        // or a settled one, is never written in place, whatever its count.
-        let marked = match self.shared_mask(b, "splice") {
-            Some(mask) => b.or(cap_raw, mask, "splice.marked"),
-            None => cap_raw,
-        };
-        let flags = word.const_int(CAP_SHARED_FLAG | layout::CAP_SETTLED_FLAG, false);
-        let unmarked = b.icmp(
-            IntPredicate::EQ,
-            b.and(marked, flags, "splice.flags"),
-            word.const_zero(),
-            "splice.unmarked",
-        );
-        let mut take = unmarked;
-        if appends {
-            let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
-            let grown = b.add(len, one, "splice.grown");
-            let needed = b.mul(grown, stride_v, "splice.needed");
-            let room = b.icmp(IntPredicate::UGE, cap, needed, "splice.room");
-            take = b.and(take, room, "splice.take");
+        let known = state.sole_before.filter(|(v, _)| *v == list && !appends);
+        if let Some((_, wrote)) = known {
+            let take = b.and(go, wrote, "splice.known");
+            b.cond_br(take, fast, slow);
+        } else {
+            let probe = self.ctx.append_basic_block(state.value, "splice.probe");
+            b.cond_br(go, probe, slow);
+            b.to_end(probe);
+            // A held list, the likelier miss, branches off on its count alone.
+            let rc = b.load_int(word, rc_at, Align::of(8), "splice.rc");
+            let sole = b.icmp(IntPredicate::EQ, rc, one, "splice.one");
+            let marks = self.ctx.append_basic_block(state.value, "splice.marks");
+            b.cond_br(sole, marks, slow);
+            b.to_end(marks);
+            let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
+            let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
+            // `buri_rt_unique_cap`'s other half: a block another thread may reach,
+            // or a settled one, is never written in place, whatever its count.
+            let marked = match self.shared_mask(b, "splice") {
+                Some(mask) => b.or(cap_raw, mask, "splice.marked"),
+                None => cap_raw,
+            };
+            let flags = word.const_int(CAP_SHARED_FLAG | layout::CAP_SETTLED_FLAG, false);
+            let unmarked = b.icmp(
+                IntPredicate::EQ,
+                b.and(marked, flags, "splice.flags"),
+                word.const_zero(),
+                "splice.unmarked",
+            );
+            let mut take = unmarked;
+            if appends {
+                let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
+                let grown = b.add(len, one, "splice.grown");
+                let needed = b.mul(grown, stride_v, "splice.needed");
+                let room = b.icmp(IntPredicate::UGE, cap, needed, "splice.room");
+                take = b.and(take, room, "splice.take");
+            }
+            b.cond_br(take, fast, slow);
         }
-        b.cond_br(take, fast, slow);
 
         b.to_end(fast);
         let elem_align = Align::of(align.max(1));
@@ -3353,8 +3355,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Splice::Replace | Splice::Exchange => {
                 let slot = self.elem_at(b, base, at, stride, "splice.slot");
-                if splice == Splice::Exchange {
-                    // The old element moves out with the count its slot held.
+                if let Some(buf) = buf {
+                    // An exchange: the old element moves out with the count
+                    // its slot held.
                     let old = b.byte_offset(buf, EXCHANGED_AT, "splice.old");
                     b.memcpy(old, Align::of(dalign), slot, elem_align, stride_v);
                 } else if let Some(release) = release {
@@ -3367,7 +3370,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
         };
         let b = state.b;
-        if splice == Splice::Exchange {
+        if let Some(buf) = buf {
             let len_at = b.byte_offset(buf, 8, "splice.lenp");
             b.store(buf, base, Align::of(8));
             b.store(len_at, new_len, Align::of(8));
@@ -3377,27 +3380,26 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
         b.to_end(slow);
         let carried = (stride, Some(*elem));
-        let mut argv = self.entry_args(state, code, entry, args, carried);
-        argv.push(buf.into());
-        let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
-            .iter()
-            .map(|a| metadata_type_of(self.ctx, *a))
-            .collect();
-        let f = self.declare_rt(&entry.symbol(), &param_types, None);
-        let b = state.b;
         // A copy of a shared list is the rare path: a loop writes in place.
-        self.call_cold(b, f, &argv);
+        // An exchange reads the whole answer from the buffer after the join;
+        // the others get the list's two words back from an out-of-line call.
+        let called = match buf {
+            Some(buf) => {
+                let mut argv = self.entry_args(state, code, entry, args, carried);
+                argv.push(buf.into());
+                let param_types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+                    .iter()
+                    .map(|a| metadata_type_of(self.ctx, *a))
+                    .collect();
+                let f = self.declare_rt(&entry.symbol(), &param_types, None);
+                self.call_cold(state.b, f, &argv);
+                None
+            }
+            None => Some(self.splice_slow(state, code, entry, args, elem, (size, dalign))),
+        };
         state.observed.allocates = true;
         state.observed.opaque = true;
-        // The list's two words, from the buffer the entry wrote; an exchange
-        // reads the whole answer from it after the join.
-        let called = (splice != Splice::Exchange).then(|| {
-            let len_at = b.byte_offset(buf, 8, "splice.lenp");
-            (
-                b.load_ptr(self.ptr_ty(), buf, Align::of(8), "splice.rptr"),
-                b.load_int(word, len_at, Align::of(8), "splice.rlen"),
-            )
-        });
+        let b = state.b;
         let slow_end = b.block();
         b.br(join);
 
@@ -3410,9 +3412,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             wrote.add_incoming(&[(&yes, fast_end), (&no, slow_end)]);
             wrote.as_basic_value().into_int_value()
         });
-        let value = match called {
-            None => self.adopt(b, buf, &dslots, dalign),
-            Some((called_ptr, called_len)) => {
+        let value = match (buf, called) {
+            (Some(buf), _) => self.adopt(b, buf, &dslots, dalign),
+            (None, called) => {
+                let (called_ptr, called_len) =
+                    called.or_ice("a splice with no buffer calls out of line");
                 let p = b.phi(self.ptr_ty(), "splice.ptr");
                 p.add_incoming(&[(&base, fast_end), (&called_ptr, slow_end)]);
                 let n = b.phi(word, "splice.n");
@@ -3426,6 +3430,143 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         }
         self.set(state, dest, value);
         true
+    }
+
+    /// A splice's runtime call, through a function of its own that takes the
+    /// list, the index and the item as values and answers the list's two
+    /// words: one call of a few arguments at the splice rather than the
+    /// entry's nine, its spilled item and its answer buffer. LLVM's inliner
+    /// counts every one of those against the function holding the splice,
+    /// cold or not, and two splices put a `swap` over its threshold.
+    ///
+    /// One function per entry and element type in a unit. It is `noinline`,
+    /// or the inliner would put a function with one caller straight back.
+    fn splice_slow(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        entry: &'static runtime::Entry,
+        args: &[ir::ValueId],
+        elem: &Ty,
+        out: (u32, u32),
+    ) -> (PointerValue<'ctx>, IntValue<'ctx>) {
+        let carried = (self.reprs.of_ty(elem).layout.stride, Some(*elem));
+        let mut plan: Vec<SlowArg<'ctx>> = Vec::new();
+        let mut argv: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+        for param in c_params(entry, args) {
+            match param {
+                CParam::Extra(mode) => {
+                    let one = self.entry_extra(mode, carried);
+                    plan.push(SlowArg::Fixed(one));
+                }
+                CParam::Arg(runtime::Arg::Dropped, _) => {}
+                CParam::Arg(runtime::Arg::Spilled, a) => {
+                    let ir_ty = code.ty_of(a);
+                    let slots = repr::ir_slots(&mut self.reprs, self.program, ir_ty);
+                    let (size, align) = self.spill_shape(ir_ty);
+                    argv.push(self.get(state, a).into());
+                    plan.push(SlowArg::Spilled { slots, size, align });
+                }
+                CParam::Arg(_, a) => {
+                    let slots = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(a));
+                    let value = self.get(state, a);
+                    let pieces = self.pieces(state.b, &slots, value);
+                    plan.push(SlowArg::Passed(pieces.len()));
+                    argv.extend(pieces.into_iter().map(BasicMetadataValueEnum::from));
+                }
+            }
+        }
+        let key = (entry.runs, *elem);
+        let f = match self.splices.get(&key) {
+            Some(f) => *f,
+            None => {
+                let params: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+                    .iter()
+                    .map(|a| metadata_type_of(self.ctx, *a))
+                    .collect();
+                let word = self.ctx.i64_type();
+                let ret = self
+                    .ctx
+                    .struct_type(&[self.ptr_ty().into(), word.into()], false);
+                let name = format!("buri.splice.{}", self.helpers);
+                self.helpers = self.helpers.saturating_add(1);
+                let f = self.module.add_function(
+                    &name,
+                    ret.fn_type(&params, false),
+                    Some(Linkage::Private),
+                );
+                attrs::mark_out_of_line(self.ctx, f);
+                self.splices.insert(key, f);
+                self.pending.push(Job::Splice {
+                    value: f,
+                    entry,
+                    args: plan,
+                    out,
+                });
+                f
+            }
+        };
+        let call = self.call_c(state.b, f, &argv);
+        attrs::cold_call(self.ctx, call);
+        let both = call
+            .try_as_basic_value()
+            .basic()
+            .or_ice("a splice's slow path answers the list");
+        let b = state.b;
+        let pair = both.into_struct_value();
+        (
+            ptr(b.extract(pair, 0, "splice.rptr")),
+            int(b.extract(pair, 1, "splice.rlen")),
+        )
+    }
+
+    /// [`Unit::splice_slow`]'s function: the entry's arguments rebuilt from
+    /// the values it was given, the call, and the answer read back.
+    fn build_splice_slow(
+        &mut self,
+        state: &mut Function<'ctx>,
+        value: FunctionValue<'ctx>,
+        entry: &'static runtime::Entry,
+        args: &[SlowArg<'ctx>],
+        (size, align): (u32, u32),
+    ) {
+        let mut params = value.get_param_iter();
+        let mut argv: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
+        for arg in args {
+            match arg {
+                SlowArg::Fixed(one) => argv.push(*one),
+                SlowArg::Passed(n) => {
+                    argv.extend(params.by_ref().take(*n).map(BasicMetadataValueEnum::from));
+                }
+                SlowArg::Spilled { slots, size, align } => {
+                    let item = params.next().or_ice("a spilled item is passed");
+                    let buf = self.scratch(state, *size, *align);
+                    self.store_value(state.b, buf, slots, *align, item);
+                    argv.push(buf.into());
+                }
+            }
+        }
+        let buf = self.scratch(state, size, align);
+        argv.push(buf.into());
+        let types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+            .iter()
+            .map(|a| metadata_type_of(self.ctx, *a))
+            .collect();
+        let f = self.declare_rt(&entry.symbol(), &types, None);
+        let b = state.b;
+        self.call_c(b, f, &argv);
+        let word = self.ctx.i64_type();
+        let len_at = b.byte_offset(buf, 8, "splice.lenp");
+        let list = b.load_ptr(self.ptr_ty(), buf, Align::of(8), "splice.rptr");
+        let len = b.load_int(word, len_at, Align::of(8), "splice.rlen");
+        let ret = value
+            .get_type()
+            .get_return_type()
+            .or_ice("a splice's slow path answers the list")
+            .into_struct_type();
+        let pair = b.insert_field(ret.get_undef(), list, 0, "splice.r0");
+        let pair = b.insert_field(pair, len, 1, "splice.r1");
+        b.ret(pair);
     }
 
     /// `release(slot)`, unless the element there is all zero bytes, which
@@ -3777,6 +3918,28 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// The walk is over the *C* list ([`c_params`]), because §2 rule 4's
     /// `stride` and `retain` sit inside it at positions that no Buri argument
     /// corresponds to.
+    /// An entry argument the row adds rather than takes: the stride, or a
+    /// glue, of the `T` the row carries. A bare scalar has no `Ty` behind it,
+    /// and holds no counted pointer, so its glue is null.
+    fn entry_extra(
+        &mut self,
+        mode: runtime::Arg,
+        (stride, glue_ty): (u32, Option<Ty>),
+    ) -> BasicMetadataValueEnum<'ctx> {
+        let glue = match mode {
+            runtime::Arg::Stride => {
+                let word = self.ctx.i64_type();
+                return word.const_int(u64::from(stride), false).into();
+            }
+            runtime::Arg::Release => glue_ty.and_then(|t| self.glue(Op::Release, &t)),
+            runtime::Arg::Equal => glue_ty.and_then(|t| self.equal_glue(&t)),
+            _ => glue_ty.and_then(|t| self.glue(Op::Retain, &t)),
+        };
+        glue.map(function_pointer)
+            .unwrap_or_else(|| self.ptr_ty().const_null())
+            .into()
+    }
+
     fn entry_args(
         &mut self,
         state: &mut Function<'ctx>,
@@ -3785,29 +3948,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         args: &[ir::ValueId],
         carried: (u32, Option<Ty>),
     ) -> Vec<BasicMetadataValueEnum<'ctx>> {
-        // The stride and glue type of the `T` the row carries. A bare scalar
-        // has no `Ty` behind it, and holds no counted pointer, so its glue is
-        // null.
-        let (stride, glue_ty) = carried;
         let mut argv: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
         for param in c_params(entry, args) {
             let (mode, a) = match param {
                 CParam::Arg(mode, a) => (mode, a),
                 CParam::Extra(mode) => {
-                    let glue = match mode {
-                        runtime::Arg::Stride => {
-                            let word = self.ctx.i64_type();
-                            argv.push(word.const_int(u64::from(stride), false).into());
-                            continue;
-                        }
-                        runtime::Arg::Release => glue_ty.and_then(|t| self.glue(Op::Release, &t)),
-                        runtime::Arg::Equal => glue_ty.and_then(|t| self.equal_glue(&t)),
-                        _ => glue_ty.and_then(|t| self.glue(Op::Retain, &t)),
-                    };
-                    let glue = glue
-                        .map(function_pointer)
-                        .unwrap_or_else(|| self.ptr_ty().const_null());
-                    argv.push(glue.into());
+                    argv.push(self.entry_extra(mode, carried));
                     continue;
                 }
             };
@@ -5045,7 +5191,31 @@ fn calls_glue(inst: inkwell::values::InstructionValue<'_>) -> bool {
 }
 
 /// A helper whose declaration exists and whose body does not yet.
+/// One of a runtime entry's arguments, as [`Unit::splice_slow`]'s function
+/// rebuilds it.
+enum SlowArg<'ctx> {
+    /// A stride or a glue pointer, the same at every call.
+    Fixed(BasicMetadataValueEnum<'ctx>),
+    /// The next `n` parameters, as they are.
+    Passed(usize),
+    /// The next parameter, copied into a buffer the entry gets a pointer to.
+    Spilled {
+        slots: Vec<Slot>,
+        size: u32,
+        align: u32,
+    },
+}
+
 enum Job<'ctx> {
+    /// The slow path of an open-coded splice ([`Unit::splice_slow`]): the
+    /// runtime entry's call, out of line, so that the function holding the
+    /// splice stays small enough to inline.
+    Splice {
+        value: FunctionValue<'ctx>,
+        entry: &'static runtime::Entry,
+        args: Vec<SlowArg<'ctx>>,
+        out: (u32, u32),
+    },
     /// A closure's `code`: converts an environment *pointer* into the
     /// environment *leaves* the lifted lambda declares.
     Thunk {
@@ -5922,7 +6092,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             Job::Thunk { value, .. }
             | Job::Glue { value, .. }
             | Job::Env { value, .. }
-            | Job::Kept { value, .. } => *value,
+            | Job::Kept { value, .. }
+            | Job::Splice { value, .. } => *value,
             Job::Entry { value, .. } | Job::Equal { value, .. } => value.value(),
         };
         let entry = self.ctx.append_basic_block(value, "entry");
@@ -5965,6 +6136,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Job::Equal { value, func, ty } => {
                 self.build_equal(&mut state, value.params(), func, &ty);
+                return;
+            }
+            Job::Splice {
+                value,
+                entry,
+                args,
+                out,
+            } => {
+                self.build_splice_slow(&mut state, value, entry, &args, out);
                 return;
             }
             Job::Glue {

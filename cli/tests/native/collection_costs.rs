@@ -516,6 +516,165 @@ fn the_second_write_of_a_swap_skips_the_count_test() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A list of 64 records, and `mode` done to it `k` times. `swap` swaps two
+/// records through a generic `swap` called from two places, as a partition
+/// does, and `write` writes one. Both print the list's length plus `k`.
+/// `held` swaps while reading the list it swapped from, so every write copies,
+/// and `edge` writes two places with chained `replaceAt`s, either of which may
+/// be past the end; both print the sum of each place times its record's `at`.
+const RECORD_SWAPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct Pair {
+  cost: Float,
+  at: Int,
+}
+
+fn filled<C: Allocator>(ctx: C, n: Int, acc: [Pair]): [Pair] {
+  if (n == 0) { acc } else { filled(ctx, n - 1, acc.push(ctx, Pair { cost: 1.0, at: n })) }
+}
+
+fn swap<T, C: Allocator>(ctx: C, xs: [T], i: Int, j: Int): [T] {
+  match ((xs.get(i), xs.get(j))) {
+    (.Some(a), .Some(b)) => xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a),
+    _ => xs,
+  }
+}
+
+fn swaps<C: Allocator>(ctx: C, xs: [Pair], k: Int): [Pair] {
+  if (k == 0) { xs } else if (k % 2 == 0) {
+    swaps(ctx, swap(ctx, xs, k % 64, k * 7 % 64), k - 1)
+  } else {
+    swaps(ctx, swap(ctx, xs, k * 5 % 64, k % 64), k - 1)
+  }
+}
+
+fn writes<C: Allocator>(ctx: C, xs: [Pair], k: Int): [Pair] {
+  let none = Pair { cost: 0.0, at: 0 };
+  if (k == 0) { xs } else if (k % 2 == 0) {
+    writes(ctx, xs.replaceAt(ctx, k % 64, xs.get(k * 7 % 64).withDefault(none)), k - 1)
+  } else {
+    writes(ctx, xs.replaceAt(ctx, k * 5 % 64, xs.get(k % 64).withDefault(none)), k - 1)
+  }
+}
+
+fn held<C: Allocator>(ctx: C, xs: [Pair], k: Int, read: Int): ([Pair], Int) {
+  if (k == 0) { (xs, read) } else {
+    let ys = swap(ctx, xs, k % 64, k * 7 % 64);
+    held(ctx, ys, k - 1, read + xs.length())
+  }
+}
+
+fn edges<C: Allocator>(ctx: C, xs: [Pair], k: Int): [Pair] {
+  if (k == 0) { xs } else {
+    let a = Pair { cost: 2.0, at: k };
+    let b = Pair { cost: 3.0, at: 0 - k };
+    edges(ctx, xs.replaceAt(ctx, k % 70, a).replaceAt(ctx, k * 3 % 67, b), k - 1)
+  }
+}
+
+fn sum(xs: [Pair], i: Int, acc: Int): Int {
+  match (xs.get(i)) {
+    .Some(p) => sum(xs, i + 1, acc + (i + 1) * p.at),
+    .None => acc,
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let k = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let xs = filled(ctx, 64, []);
+  let answer = if (mode == "swap") {
+    swaps(ctx, xs, k).length() + k
+  } else if (mode == "write") {
+    writes(ctx, xs, k).length() + k
+  } else if (mode == "held") {
+    let (ys, read) = held(ctx, xs, k, 0);
+    sum(ys, 0, read)
+  } else if (mode == "edge") {
+    sum(edges(ctx, xs, k), 0, 0)
+  } else {
+    0
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`RECORD_SWAPS`] prints for `held` or `edge` over `k` steps, worked
+/// out with a `Vec` of each record's `at`.
+pub(crate) fn record_swapped(mode: &str, k: i64) -> String {
+    let mut xs: Vec<i64> = (1..=64).rev().collect();
+    let mut read = 0;
+    for s in (1..=k).rev() {
+        if mode == "held" {
+            read += 64;
+            xs.swap((s % 64) as usize, (s * 7 % 64) as usize);
+        } else {
+            if let Some(slot) = xs.get_mut((s % 70) as usize) {
+                *slot = s;
+            }
+            if let Some(slot) = xs.get_mut((s * 3 % 67) as usize) {
+                *slot = -s;
+            }
+        }
+    }
+    let sum: i64 = xs.iter().zip(1..).map(|(at, i)| i * at).sum();
+    format!("{}\n", read + sum)
+}
+
+/// **A swap of records through a generic helper called from two places
+/// answers as a `Vec` would, on every backend.** Swaps of a list that is read
+/// after each, so every write copies, and pairs of writes either of which may
+/// be past the end, under the heap check.
+#[test]
+fn a_swap_of_records_answers_whether_held_or_past_the_end() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("record_swaps", RECORD_SWAPS);
+        for mode in ["held", "edge"] {
+            let ran = ran_command(heap_checked(
+                std::process::Command::new(&binary).args([mode, "500"]),
+            ));
+            assert_eq!(ran.status, 0, "{backend} {mode}: {}", ran.stderr);
+            assert_eq!(ran.stdout, record_swapped(mode, 500), "{backend} {mode}");
+        }
+    }
+}
+
+/// **A generic swap called from two places costs about one write, on LLVM.**
+/// Its two `replaceAt`s each kept their whole slow path in the body, which put
+/// it over LLVM's inlining threshold once it had two callers: a swap step cost
+/// 52 instructions against 33 for a write. The slow paths are now one shared
+/// out-of-line call, the swap inlines, and a step is 35. The bound is 1.3
+/// times a write.
+#[test]
+fn a_generic_swap_with_two_callers_costs_about_one_write() {
+    const STEPS: u64 = 1_000_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("record_swap_costs", RECORD_SWAPS);
+        let steps = STEPS.to_string();
+        let args = [steps.as_str()];
+        let want = format!("{}\n", STEPS + 64);
+        let (swap, _) = per_op(backend, &binary, "swap", &args, STEPS, &want);
+        let (write, _) = per_op(backend, &binary, "write", &args, STEPS, &want);
+        eprintln!("{backend}: swap {swap:?}, write {write:?} instructions a step");
+        let (Some(swap), Some(write)) = (swap, write) else {
+            continue;
+        };
+        if backend == "llvm" && swap * 10 > write * 13 {
+            failures.push(format!(
+                "{backend}: a swap step is {swap} instructions against {write} for one write"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A search tree of the keys 0 to 1023, each holding twice its key, and
 /// `mode` asked of it for `ops` keys in turn: `get` answers the number a node
 /// holds, and `has` answers whether the key is there. `main` takes the mode and

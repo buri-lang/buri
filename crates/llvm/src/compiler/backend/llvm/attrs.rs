@@ -826,6 +826,14 @@ pub fn no_tail(call: CallSiteValue<'_>) {
     call.set_tail_call_kind(inkwell::values::LLVMTailCallKind::LLVMTailCallKindNoTail);
 }
 
+/// `cold`, `noinline` and `nounwind` on a function that holds a rare path
+/// out of line: see `emit::Unit::splice_slow`.
+pub fn mark_out_of_line(ctx: &Context, f: FunctionValue<'_>) {
+    enum_attr(ctx, f, known().cold, 0);
+    enum_attr(ctx, f, known().noinline, 0);
+    enum_attr(ctx, f, known().nounwind, 0);
+}
+
 pub fn mark_noreturn(ctx: &Context, f: FunctionValue<'_>) {
     enum_attr(ctx, f, known().noreturn, 0);
     enum_attr(ctx, f, known().cold, 0);

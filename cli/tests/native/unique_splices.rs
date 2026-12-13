@@ -428,3 +428,74 @@ const BOUNDS: [(f64, f64); 7] = [
     (513.0, 664.0),
     (450.0, 776.0),
 ];
+
+/// The record swaps of `collection_costs`' `RECORD_SWAPS`, as a test: a
+/// generic `swap` with two callers, over a list read after each swap, and
+/// pairs of `replaceAt`s either of which may be past the end. `HELD` and
+/// `EDGE` are what each answers.
+const RECORD_SWAP_TEST: &str = r#"
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Pair {
+    cost: Float,
+    at: Int,
+}
+
+fn filled<C: Allocator>(ctx: C, n: Int, acc: [Pair]): [Pair] {
+    if (n == 0) { acc } else { filled(ctx, n - 1, acc.push(ctx, Pair { cost: 1.0, at: n })) }
+}
+
+fn swap<T, C: Allocator>(ctx: C, xs: [T], i: Int, j: Int): [T] {
+    match ((xs.get(i), xs.get(j))) {
+        (.Some(a), .Some(b)) => xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a),
+        _ => xs,
+    }
+}
+
+fn held<C: Allocator>(ctx: C, xs: [Pair], k: Int, read: Int): ([Pair], Int) {
+    if (k == 0) { (xs, read) } else {
+        let ys = swap(ctx, xs, k % 64, k * 7 % 64);
+        held(ctx, ys, k - 1, read + xs.length())
+    }
+}
+
+fn edges<C: Allocator>(ctx: C, xs: [Pair], k: Int): [Pair] {
+    if (k == 0) { xs } else {
+        let a = Pair { cost: 2.0, at: k };
+        let b = Pair { cost: 3.0, at: 0 - k };
+        edges(ctx, swap(ctx, xs.replaceAt(ctx, k % 70, a).replaceAt(ctx, k * 3 % 67, b), 0, 0), k - 1)
+    }
+}
+
+fn sum(xs: [Pair], i: Int, acc: Int): Int {
+    match (xs.get(i)) {
+        .Some(p) => sum(xs, i + 1, acc + (i + 1) * p.at),
+        .None => acc,
+    }
+}
+
+test "record swaps" {
+    let ctx = context { Allocator: alloc() };
+    let (ys, read) = held(ctx, filled(ctx, 64, []), 500, 0);
+    assert.equal(sum(ys, 0, read), HELD);
+    assert.equal(sum(edges(ctx, filled(ctx, 64, []), 500), 0, 0), EDGE);
+}
+"#;
+
+/// **A swap of records answers the same through `buri test` on every
+/// backend**, whether the list is read after each swap, so every write
+/// copies, or either write of a pair is past the end.
+#[test]
+fn a_record_swap_answers_the_same_under_buri_test() {
+    let answer = |mode| {
+        crate::collection_costs::record_swapped(mode, 500)
+            .trim()
+            .to_string()
+    };
+    let test = RECORD_SWAP_TEST
+        .replace("HELD", &answer("held"))
+        .replace("EDGE", &answer("edge"));
+    crate::odd_sizes::passes("unique-splices-record-swaps", &test, 1);
+}
