@@ -1164,7 +1164,6 @@ fn unlisted(
     let workspace = &session.workspace;
     // A path is hashed once, for the rules that list it, rather than once for
     // each rule that might.
-    let mut all_read = false;
     let listed = |rule_paths: &RulePaths, path: &Path, package: Option<PackageId>| {
         crate::profile::work(crate::profile::Work::ReadPathsLookedUp, 1);
         rule_paths.listers.get(path).is_some_and(|listers| {
@@ -1185,17 +1184,13 @@ fn unlisted(
                     .targets_of(package)
                     .filter(|m| members.contains(m)),
             ),
-            None if !all_read => {
-                rule_paths.read(workspace, members.iter().copied());
-                all_read = true;
-            }
-            None => {}
+            None => rule_paths.read(workspace, members.iter().copied()),
         }
         if !listed(rule_paths, &path, package) {
             unkeyed.push(path);
         }
     }
-    if !worked.is_empty() && !all_read {
+    if !worked.is_empty() {
         rule_paths.read(workspace, members.iter().copied());
     }
     for path in worked {
@@ -1266,11 +1261,14 @@ impl RulePaths {
 /// [`unkeyed_reads`] as an entry records them: each file's repository-relative
 /// path and the digest of its bytes, one per line.
 pub fn encode_reads(session: &Session, files: &[PathBuf]) -> String {
+    let root = session.workspace.root.as_path();
+    let rels: Vec<String> = files.iter().map(|p| session.workspace.rel_of(p)).collect();
+    let at: Vec<(&Path, &str)> = rels.iter().map(|rel| (root, rel.as_str())).collect();
     let mut out = String::new();
-    for path in files {
-        out.push_str(&session.workspace.rel_of(path));
+    for (rel, digest) in rels.iter().zip(recorded_digests(&at)) {
+        out.push_str(rel);
         out.push('\t');
-        out.push_str(digest_of(path).as_deref().unwrap_or("absent"));
+        out.push_str(digest.as_deref().unwrap_or("absent"));
         out.push('\n');
     }
     out
@@ -1282,40 +1280,24 @@ pub fn reads_hold(root: &Path, record: &str) -> bool {
         let Some((rel, digest)) = line.split_once('\t') else {
             return false;
         };
-        digest_of(&root.join(rel)).as_deref().unwrap_or("absent") == digest
+        recorded_digests(&[(root, rel)])
+            .pop()
+            .flatten()
+            .as_deref()
+            .unwrap_or("absent")
+            == digest
     })
 }
 
-/// The digest of every byte of the file at `path`, or `None` for one that
-/// can't be read: read once a run where [`remember_reads`] was called, since
-/// suites and artifacts over one closure record the same files.
-fn digest_of(path: &Path) -> Option<std::sync::Arc<str>> {
-    let read = || {
-        let bytes = crate::build::read_source(path).ok()?;
-        crate::profile::work(crate::profile::Work::RecordedReadsDigested, 1);
-        Some(std::sync::Arc::<str>::from(hash_bytes(&bytes)))
-    };
-    let key = (path.to_path_buf(), Content::Bytes);
-    let known = READS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|memo| memo.reads.get(&key).cloned());
-    match known {
-        Some(Some(digest)) => digest,
-        Some(None) => {
-            let digest = read();
-            if let Some(memo) = READS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_mut()
-            {
-                memo.reads.insert(key, digest.clone());
-            }
-            digest
-        }
-        None => read(),
-    }
+/// The [`digests`] of every byte of files an entry records: read once a run
+/// where [`remember_reads`] was called, since suites and artifacts over one
+/// closure record the same files.
+fn recorded_digests(files: &[(&Path, &str)]) -> Vec<Option<std::sync::Arc<str>>> {
+    digests(
+        files,
+        Content::Bytes,
+        crate::profile::Work::RecordedReadsDigested,
+    )
 }
 
 /// The key a library's clean check is recorded under: the build graph and its
@@ -1584,7 +1566,7 @@ fn parts(session: &Session, members: &[TargetId], content: Content) -> Vec<Actio
             sources.iter().map(move |rel| (dir, rel.as_str()))
         })
         .collect();
-    let digests = digests(&files, content);
+    let digests = digests(&files, content, crate::profile::Work::SourcesHashedForKeys);
     let mut digests = digests.iter();
     let fresh: Vec<ActionKey> = rules
         .iter()
@@ -1626,10 +1608,11 @@ fn parts(session: &Session, members: &[TargetId], content: Content) -> Vec<Actio
 fn digests(
     files: &[(&std::path::Path, &str)],
     content: Content,
+    work: crate::profile::Work,
 ) -> Vec<Option<std::sync::Arc<str>>> {
     let read = |&(dir, rel): &(&std::path::Path, &str)| -> Option<std::sync::Arc<str>> {
         let bytes = crate::build::read_source(&dir.join(rel)).ok()?;
-        crate::profile::work(crate::profile::Work::SourcesHashedForKeys, 1);
+        crate::profile::work(work, 1);
         let bytes = match content {
             Content::Bytes => bytes,
             Content::Program => read_as(rel, bytes),
@@ -1981,7 +1964,11 @@ fn suite_key(
     let own: Vec<(&std::path::Path, &str)> = (files.iter())
         .map(|rel| (package.dir.as_path(), rel.as_str()))
         .collect();
-    for (rel, digest) in files.iter().zip(digests(&own, Content::Program)) {
+    for (rel, digest) in files.iter().zip(digests(
+        &own,
+        Content::Program,
+        crate::profile::Work::SourcesHashedForKeys,
+    )) {
         k.file(rel, digest.as_deref().map(str::as_bytes));
     }
     k

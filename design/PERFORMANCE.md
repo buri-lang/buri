@@ -12031,7 +12031,7 @@ digests. The records cost too much in three places:
   the path once a rule. `RulePaths` now maps each path to the rules that list
   it, so a path is hashed once.
 - `encode_reads` read and hashed each recorded file again for every suite. It
-  now takes the digest from the run's read memo (`digest_of`).
+  now takes the digest from the run's read memo (`recorded_digests`).
 - `worked_out_from` walked a generating rule, its inputs and its tools' files
   once per generated module and once per suite. `generators::Store` now keeps
   each rule's answer until another outcome is recorded.

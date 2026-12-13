@@ -405,11 +405,12 @@ struct Inner {
     /// Canonical module path -> the module, for [`Workspace::resolve_module`]
     /// and for the loader.
     by_path: BTreeMap<String, (TargetId, Arc<GeneratedModule>)>,
-    /// Per rule, [`worked_out_from`]'s answer. A rule's walk reads other
-    /// rules' outcomes, so any record empties it.
-    worked: BTreeMap<TargetId, Arc<[PathBuf]>>,
-    /// How many outcomes have been recorded, so a walk that a record overtook
-    /// isn't kept.
+    /// Per rule, [`worked_out_from`]'s answer, under the count of outcomes
+    /// recorded when its walk began. A rule's walk reads other rules'
+    /// outcomes, so any record empties it, and a walk a record overtook is
+    /// kept under a count no lookup asks for.
+    worked: BTreeMap<(u64, TargetId), Arc<[PathBuf]>>,
+    /// How many outcomes have been recorded.
     records: u64,
 }
 
@@ -1328,7 +1329,7 @@ pub fn worked_out_from(workspace: &Workspace, rule: TargetId) -> Arc<[PathBuf]> 
     let store = &workspace.generated;
     let records = {
         let inner = store.read();
-        if let Some(files) = inner.worked.get(&rule) {
+        if let Some(files) = inner.worked.get(&(inner.records, rule)) {
             return Arc::clone(files);
         }
         inner.records
@@ -1340,10 +1341,10 @@ pub fn worked_out_from(workspace: &Workspace, rule: TargetId) -> Arc<[PathBuf]> 
     files.sort();
     files.dedup();
     let files: Arc<[PathBuf]> = files.into();
-    let mut inner = store.read();
-    if inner.records == records {
-        inner.worked.insert(rule, Arc::clone(&files));
-    }
+    store
+        .read()
+        .worked
+        .insert((records, rule), Arc::clone(&files));
     files
 }
 
