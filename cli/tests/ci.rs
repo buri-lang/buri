@@ -721,8 +721,10 @@ fn the_release_build_keeps_its_measured_settings() {
     assert_eq!(have, want, "Cargo.toml's [profile.release] changed");
 
     let nightly = read(".github/workflows/nightly.yml");
+    let musl = read(".github/musl.sh");
     let steps: Vec<&str> = nightly
         .lines()
+        .chain(musl.lines())
         .map(str::trim)
         .filter(|l| !l.starts_with('#'))
         .collect();
@@ -745,11 +747,11 @@ fn the_release_build_keeps_its_measured_settings() {
             "run: sh .github/pgo.sh aarch64-apple-darwin instrument",
             "run: sh .github/pgo.sh aarch64-apple-darwin train ${{ matrix.shard }}/3",
             "sh .github/pgo.sh aarch64-apple-darwin use \\",
-            "sh .github/pgo.sh \"$TARGET\"",
+            "PATH=\"$PWD/$out:$PATH\" sh .github/pgo.sh \"$target\"",
         ],
         "every nightly build goes through `.github/pgo.sh`: macOS instruments in \
          `pgo-instrument`, trains in three `pgo-train` shards and builds with their profiles, \
-         and Linux does it all in Alpine"
+         and Linux does it all in Alpine (`.github/musl.sh`)"
     );
 
     let jobs = jobs(&nightly);
@@ -815,13 +817,16 @@ fn the_pgo_training_runs_no_wider_than_the_machine() {
     );
 }
 
-/// The nightly's PGO training has the tools the `test` matrix has, and says how
-/// its suites did.
+/// The nightly's PGO training has the tools the `test` matrix has, says how
+/// its suites did, and fails the build when one of its tests fails.
 ///
 /// Its suites' output is dropped, so a test that failed for a missing tool
 /// showed nowhere, and the profile covered less: run 43287290664 trained
 /// without bun, node, the Linux target or the ELF tools. One action installs
-/// them for both jobs, and the training prints its passed and failed counts.
+/// them for macOS, and the training prints its passed and failed counts. The
+/// Linux legs train in Alpine, where the action can't run, and trained with
+/// 600 tests failing until `.github/musl.sh` installed the same tools and
+/// stopped building as root.
 #[test]
 fn the_pgo_training_has_the_test_jobs_tools() {
     let read = |path: &str| std::fs::read_to_string(repo_root().join(path)).unwrap();
@@ -838,6 +843,31 @@ fn the_pgo_training_has_the_test_jobs_tools() {
         script.contains("training: %d passed, %d failed"),
         "pgo.sh no longer prints how its training suites did"
     );
+    assert!(
+        script.contains("exit n[\"failed;\"] + crashed > 0"),
+        "pgo.sh no longer fails when a training test fails"
+    );
+    let build = &jobs(&read(".github/workflows/nightly.yml"))["build"];
+    assert!(
+        build.contains("alpine:edge sh .github/musl.sh"),
+        "nightly.yml's Linux `build` no longer runs `.github/musl.sh` in Alpine:\n{build}"
+    );
+    let musl = read(".github/musl.sh");
+    for tool in [
+        ".node-version",
+        ".bun-version",
+        "mold",
+        "procps-ng",
+        "util-linux-misc",
+        "rustup target add x86_64-unknown-linux-musl",
+        "su-exec builder",
+        "PATH=\"$PWD/$out:$PATH\" sh .github/pgo.sh",
+    ] {
+        assert!(
+            musl.contains(tool),
+            "`.github/musl.sh` no longer gives the training `{tool}`"
+        );
+    }
 }
 
 /// The nightly's PGO training names its pooled profile, and every test that
@@ -1209,6 +1239,76 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
             );
         }
     }
+}
+
+/// **The nightly packages a build tree it can't write to.**
+///
+/// The Linux legs built in a container as root, so `target/` belonged to root
+/// and the runner's user packaged it. Nightlies 48435738890 to 49049283824
+/// staged the archive under `target/<target>/` and failed with `Permission
+/// denied`. This runs the action's `package` step against a read-only tree and
+/// reads the archive it writes.
+#[test]
+fn the_nightly_packages_a_build_tree_it_cannot_write_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let action =
+        std::fs::read_to_string(repo_root().join(".github/actions/release-tarball/action.yml"))
+            .unwrap();
+    let step = action
+        .split("\n    - ")
+        .find(|step| step.starts_with("name: package\n"))
+        .expect("the release-tarball action has no step named `package`");
+    let script: String = step
+        .split_once("run: |\n")
+        .expect("the `package` step has no `run: |` block")
+        .1
+        .lines()
+        .map(|l| l.strip_prefix("        ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("${{ inputs.version }}", "0.0.1")
+        .replace("${{ inputs.target }}", "some-target");
+
+    let dir = std::env::temp_dir().join(format!("buri-ci-package-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let release = dir.join("target/some-target/release");
+    std::fs::create_dir_all(release.join("libexec")).unwrap();
+    std::fs::write(release.join("buri"), "buri").unwrap();
+    std::fs::write(release.join("libexec/ld.lld"), "lld").unwrap();
+    let locked = ["target", "target/some-target", "target/some-target/release"];
+    let lock = |mode: u32| {
+        for path in locked {
+            let path = dir.join(path);
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    lock(0o555);
+    let out = std::process::Command::new("bash")
+        .args(["-c", &script])
+        .current_dir(&dir)
+        .env("GITHUB_OUTPUT", dir.join("output"))
+        .output()
+        .unwrap();
+    let listed = std::process::Command::new("tar")
+        .args(["-tzf", "buri-0.0.1-some-target.tar.gz"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    lock(0o755);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "the `package` step fails on a build tree it can't write to:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let mut entries: Vec<&str> = listed.lines().filter(|l| !l.ends_with('/')).collect();
+    entries.sort_unstable();
+    assert_eq!(
+        entries,
+        ["bin/buri", "libexec/buri/ld.lld"],
+        "the archive holds: {listed}"
+    );
 }
 
 /// **The nightly refuses to publish while main's Memcheck is red.**

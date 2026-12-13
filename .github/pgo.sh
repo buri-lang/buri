@@ -101,14 +101,15 @@ if [ "$step" = all ] || [ "$step" = train ]; then
     sed -n "s|^ *Executable .* (\(.*/$unit-[0-9a-f]*\))\$|\1|p" "$work/suites.log" >> "$work/units.txt"
     grep -q "/$unit-[0-9a-f]*\$" "$work/units.txt" || { echo "no $unit suite to train on" >&2; exit 1; }
   done
-  # Only the profile matters here, so a failing test doesn't stop the build. The
-  # suites share one run name, so their cases share one pool as wide as the
-  # machine; each suite apart opens a pool that wide, and six at once starved the
+  # A failing test doesn't stop the other tests. The suites share one run
+  # name, so their cases share one pool as wide as the machine; each suite apart opens a pool that wide, and six at once starved the
   # 3-core macOS runner until it stopped answering.
   #
   # A test that fails often stops early, for a tool the machine lacks, and the
   # profile then covers less. So each suite's result line is kept, and one line
-  # sums them; a suite that ends without one counts as a crash.
+  # sums them; a suite that ends without one counts as a crash. A failure or a
+  # crash fails the build: the Linux legs trained with 600 tests failing for
+  # tools Alpine lacked, and nothing said so but this line.
   #
   # Each finished test's line goes to the log as it happens, named by suite, and
   # so does libtest's "has been running for over 60 seconds", so a stall names
@@ -143,8 +144,9 @@ if [ "$step" = all ] || [ "$step" = train ]; then
     < "$work/units.txt" >> "$work/results.txt"
   awk '/crashed/ { crashed++ }
     { for (i = 1; i < NF; i++) if ($(i+1) ~ /^(passed|failed);$/) n[$(i+1)] += $i }
-    END { printf "training: %d passed, %d failed, %d suites without a result\n", n["passed;"], n["failed;"], crashed }' \
-    "$work/results.txt"
+    END { printf "training: %d passed, %d failed, %d suites without a result\n", n["passed;"], n["failed;"], crashed
+      exit n["failed;"] + crashed > 0 }' \
+    "$work/results.txt" || { echo "training failed: the FAILED lines above name each test" >&2; exit 1; }
 
   "$profdata" merge -o "$work/buri.profdata" "$work/raw"
   rm -rf "$work/suites" "$work/raw"

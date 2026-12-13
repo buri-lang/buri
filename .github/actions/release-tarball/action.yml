@@ -57,9 +57,9 @@ runs:
         t="${{ inputs.target }}"
         tarball="buri-$v-$t.tar.gz"
         # bin/buri, and libexec/buri/ with lld and its resident symlink, which
-        # buri finds beside its own real path.
-        stage="target/$t/stage"
-        rm -rf "$stage"
+        # buri finds beside its own real path. Staged outside target/, which
+        # need not be the runner's to write.
+        stage="$(mktemp -d)"
         mkdir -p "$stage/bin" "$stage/libexec"
         cp "target/$t/release/buri" "$stage/bin/"
         cp -R "target/$t/release/libexec" "$stage/libexec/buri"
