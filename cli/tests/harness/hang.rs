@@ -590,25 +590,33 @@ pub fn drain(child: &mut Child) -> (Pipe, Pipe) {
 }
 
 /// One pipe, read to the end on a thread, collected with [`Pipe::take`].
-pub struct Pipe(Option<std::thread::JoinHandle<Vec<u8>>>);
+pub struct Pipe(Option<std::thread::JoinHandle<(Vec<u8>, Option<std::io::Error>)>>);
 
 impl Pipe {
     fn of<R: Read + Send + 'static>(stream: Option<R>) -> Self {
         Self(stream.map(|mut stream| {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
-                let _ = stream.read_to_end(&mut bytes);
-                bytes
+                let failed = stream.read_to_end(&mut bytes).err();
+                (bytes, failed)
             })
         }))
     }
 
     /// What the child wrote. Empty if the pipe was never piped, or if the
     /// reader died with it — a killed child's bytes are not the report.
+    ///
+    /// A read that failed panics, naming the error: its output would
+    /// otherwise read as whatever came before the failure, often nothing.
     pub fn take(self) -> Vec<u8> {
-        self.0
-            .map(|h| h.join().unwrap_or_default())
-            .unwrap_or_default()
+        match self.0.map(|h| h.join()) {
+            Some(Ok((bytes, None))) => bytes,
+            Some(Ok((bytes, Some(e)))) => panic!(
+                "reading a child's output failed after {} bytes: {e}",
+                bytes.len()
+            ),
+            Some(Err(_)) | None => Vec::new(),
+        }
     }
 }
 
@@ -1182,6 +1190,24 @@ fn tree(pid: u32) -> Vec<u32> {
 #[cfg(test)]
 mod hang_tests {
     use super::*;
+
+    /// A child's output that could not be read is a failure that says why,
+    /// not output that reads as empty.
+    #[test]
+    #[should_panic(expected = "reading a child's output failed after 2 bytes: bad descriptor")]
+    fn a_failed_read_of_a_childs_output_says_so() {
+        struct Failing(bool);
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::Error::other("bad descriptor"));
+                }
+                buf[..2].copy_from_slice(b"hi");
+                Ok(2)
+            }
+        }
+        Pipe::of(Some(Failing(false))).take();
+    }
 
     #[test]
     fn the_cap_fires_and_names_what_it_killed() {

@@ -1282,10 +1282,12 @@ fn drive_session(case: &str, dir: &Path, args: &[&str], session: &str) -> super:
         .read_to_end(&mut rest)
         .expect("reading the rest of the session");
     let status = child.capped_wait().expect("the buri binary finishes");
-    let mut stderr = String::new();
+    let mut stderr = Vec::new();
     if let Some(mut e) = child.stderr.take() {
-        let _ = e.read_to_string(&mut stderr);
+        e.read_to_end(&mut stderr)
+            .expect("reading the server's stderr");
     }
+    let stderr = String::from_utf8_lossy(&stderr);
     super::Run {
         code: status.code().unwrap_or(-1),
         stdout: super::strip_ansi(&format!("{read_early}{}", String::from_utf8_lossy(&rest))),
