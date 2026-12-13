@@ -1402,7 +1402,7 @@ mod tests {
                     .filter_map(|k| lib.fold_twin(i, k))
                     .map(|f| &f.name)
                     .collect();
-                let all: Vec<&String> = lib.fold_twins(i).map(|f| &f.name).collect();
+                let all: Vec<&String> = lib.fold_twins(st).map(|f| &f.name).collect();
                 assert_eq!(all, each, "{} {}", t.slug(), st.name);
             }
             // A library with no twins at all would make the assertion above

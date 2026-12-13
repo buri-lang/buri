@@ -784,6 +784,35 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert_eq!(ran.status, 0, "{}", ran.stderr);
 }
 
+/// Each hole of a copied stencil takes the value its call site gave that hole,
+/// whatever order the call site gave them in: a call of thirteen arguments, ints
+/// and floats mixed, literals that fit a `movz` and ones that need the pool,
+/// and offsets small enough to fold into a load's `imm12`.
+#[test]
+fn every_hole_takes_its_own_value() {
+    if !supported() {
+        return;
+    }
+    let ran = run(
+        "holes",
+        r#"
+from "native" import { NativeHost };
+from "core/io" import * as io;
+fn mix(host: NativeHost, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int, x: Float, y: Float): () {
+  let n = a * 1 + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10;
+  io.println(host.stdout, "${n} ${x * 0.5 - y}").ignore()
+}
+export fn main(host: NativeHost): Result<(), Str> {
+  let () = mix(host, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 3.0, 0.25);
+  let () = mix(host, 70000, 1, 0, 0, 0, 0, 0, 0, 0, 5000000000, 0.0, 1.0);
+  .Ok(())
+}
+"#,
+    );
+    assert_eq!(ran.stdout, "385 1.25\n50000070002 -1.0\n");
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+}
+
 /// A narrow **signed** integer crossing to the runtime.
 ///
 /// A frame slot holds every integer zero-extended (`sources.rs::write`), so an

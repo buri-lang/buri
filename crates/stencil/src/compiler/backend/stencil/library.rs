@@ -201,6 +201,10 @@ pub struct Stencil {
     /// which nothing copies.
     pub lo12_holes: Vec<u32>,
     pub movz_holes: Vec<u32>,
+    /// The library indices of the [`FOLD_SUFFIXES`] twins, or [`NO_TWIN`]
+    /// where there is none, read out of the stencil's row once rather than
+    /// on every copy. A narrow twin has none.
+    pub folds: [u32; FOLD_SUFFIXES_LEN],
 }
 
 impl Stencil {
@@ -219,6 +223,7 @@ impl Stencil {
             narrow: None,
             lo12_holes: Vec::new(),
             movz_holes: Vec::new(),
+            folds: [NO_TWIN; FOLD_SUFFIXES_LEN],
         }
     }
 }
@@ -237,7 +242,7 @@ pub const FOLD_SUFFIXES_LEN: usize = 3;
 pub const FOLD_PLAIN: usize = 1;
 
 /// The slot of [`Library::fold_twins`] that names no stencil.
-const NO_TWIN: u32 = u32::MAX;
+pub const NO_TWIN: u32 = u32::MAX;
 
 /// The suffix of a two-target stencil's twin whose arms are laid out the other
 /// way round (`extract::swap_arms`).
@@ -490,7 +495,11 @@ impl Library {
             .get_or_init(|| {
                 STENCILS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (record, code) = (self.index.row(i, 2)?, self.index.row(i, 3)?);
-                read_stencil(self.index.bytes, record, code).ok()
+                let mut s = read_stencil(self.index.bytes, record, code).ok()?;
+                s.folds = std::array::from_fn(|k| {
+                    self.index.row(i, k.wrapping_add(4)).unwrap_or(NO_TWIN)
+                });
+                Some(s)
             })
             .as_ref()
     }
@@ -520,10 +529,14 @@ impl Library {
         self.twin(i, k).map(|(_, s)| s)
     }
 
-    /// The [`FOLD_SUFFIXES`] twins of the stencil at `i` that the library has,
-    /// in that order: [`Library::fold_twin`] for every `k`.
-    pub fn fold_twins(&self, i: usize) -> impl Iterator<Item = &Stencil> {
-        (0..FOLD_SUFFIXES_LEN).filter_map(move |k| self.fold_twin(i, k))
+    /// The [`FOLD_SUFFIXES`] twins of `s` that the library has, in that
+    /// order: [`Library::fold_twin`] for every `k`, by the indices `s` keeps
+    /// ([`Stencil::folds`]). [`NO_TWIN`] is past every stencil, so it reads
+    /// as none.
+    pub fn fold_twins(&self, s: &Stencil) -> impl Iterator<Item = &Stencil> {
+        s.folds
+            .into_iter()
+            .filter_map(move |j| self.stencil(j as usize))
     }
 
     /// The [`SWAP_SUFFIX`] twin of the stencil at `i`, and its index, if the
@@ -762,6 +775,7 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
         code,
         lo12_holes: having(|h| !h.lo12.is_empty()),
         movz_holes: having(|h| !h.movz.is_empty()),
+        folds: [NO_TWIN; FOLD_SUFFIXES_LEN],
         holes,
         consts,
         consts_align,
@@ -924,6 +938,7 @@ mod tests {
             tail: Some(0),
             lo12_holes: Vec::new(),
             movz_holes: Vec::new(),
+            folds: [NO_TWIN; FOLD_SUFFIXES_LEN],
             narrow: Some(Box::new(Stencil {
                 name: String::from("bin/add/i64/ff/f+narrow"),
                 code: vec![1, 2, 3, 4],

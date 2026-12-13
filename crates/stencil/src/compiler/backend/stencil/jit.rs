@@ -144,10 +144,6 @@ impl Jump {
 }
 
 impl Bind {
-    /// Whether this binds `slot`. Compared class by class: building a
-    /// [`Slot`] per bind to compare whole was a third of the time the emitter
-    /// spends copying and patching stencils.
-    #[inline]
     fn binds(&self, slot: &Slot) -> bool {
         match (self, slot) {
             (Bind::Lit(l, _), Slot::Lit(s)) => l == s,
@@ -2323,8 +2319,8 @@ impl<'a> Jit<'a> {
     /// [`Jit::emit`], once for every spelling of a key.
     fn emit_key(&mut self, key: KeyArg<'_>, binds: &[Bind]) {
         let lib: &'static Library = self.lib;
-        let found = self.index_of(key).and_then(|i| Some((i, lib.stencil(i)?)));
-        let (at, mut s) = match found {
+        let found = self.index_of(key).and_then(|i| lib.stencil(i));
+        let mut s = match found {
             Some(found) => found,
             None => crate::diagnostics::ice(&format!(
                 "stencil: no stencil {} in {}",
@@ -2361,7 +2357,7 @@ impl<'a> Jit<'a> {
         let holes = |s: &'static Stencil, at: &'static [u32]| {
             at.iter().filter_map(move |i| s.holes.get(*i as usize))
         };
-        for f in lib.fold_twins(at) {
+        for f in lib.fold_twins(s) {
             let fits = holes(f, &f.lo12_holes).all(|h| {
                 bind_of(binds, h).and_then(Bind::literal).is_some_and(|v| {
                     h.lo12
@@ -2396,9 +2392,10 @@ impl<'a> Jit<'a> {
         // trailing branch is not patched, it is dropped. One A64 instruction,
         // or the five bytes of an x86-64 `jmp rel32`.
         let tail_bytes = if self.target.is_arm64() { 4 } else { 5 };
-        let mut elide = false;
+        // The hole whose branch is dropped, or none past every hole.
+        let mut elided = usize::MAX;
         if let Some(Bind::Jump(_, V::Fall)) = tail.and_then(|h| bind_of(binds, h)) {
-            elide = true;
+            elided = s.tail.unwrap_or(usize::MAX);
             len = len.saturating_sub(tail_bytes);
         }
         let (bytes, _) = s.code.split_at(len);
@@ -2419,7 +2416,7 @@ impl<'a> Jit<'a> {
         }
         self.patched += s.holes.len() as u64;
         for (i, h) in s.holes.iter().enumerate() {
-            if elide && s.tail == Some(i) {
+            if i == elided {
                 // The branches to the dropped tail go where it would have.
                 for off in h.branches.iter().filter(|o| at + u64::from(**o) < end) {
                     self.patch_branch(at + u64::from(*off), end);
