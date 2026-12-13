@@ -595,6 +595,12 @@ struct Function<'ctx> {
     site: Option<Box<str>>,
     /// The function's abort blocks, one per runtime entry ([`Unit::abort_when`]).
     aborts: Vec<SharedAbort<'ctx>>,
+    /// A list a splice wrote in place, with the flag that says it did, for as
+    /// long as nothing since could have taken a count on it ([`keeps_sole`]):
+    /// the next splice on it skips the count test.
+    sole: Option<(ir::ValueId, IntValue<'ctx>)>,
+    /// [`Function::sole`] as it was before the instruction being emitted.
+    sole_before: Option<(ir::ValueId, IntValue<'ctx>)>,
 }
 
 /// A block every check of one reason in a function branches to: a call to
@@ -734,6 +740,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             reads: Map::default(),
             site: None,
             aborts: Vec::new(),
+            sole: None,
+            sole_before: None,
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -759,7 +767,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mut sizes: Vec<(u32, usize)> = Vec::new();
         for size in freed {
             match sizes.last_mut() {
-                Some((s, n)) if *s == size => *n = (*n + 1).min(SPARES),
+                Some((s, n)) if *s == size => *n = n.saturating_add(1).min(SPARES),
                 _ => sizes.push((size, 1)),
             }
         }
@@ -823,12 +831,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let block = code.get(id);
             b.to_end(state.block(id).start);
             let cancelled = self.cancelled_counts(&block.insts, &projections);
+            state.sole = None;
             for (inst, cancelled) in block.insts.iter().zip(cancelled) {
+                let held = state.sole.take();
                 if cancelled {
                     self.observe_cancelled(&mut state, code, inst);
                     continue;
                 }
+                state.sole_before = held;
                 self.inst(&mut state, code, inst);
+                state.sole_before = None;
+                if state.sole.is_none() && keeps_sole(inst) {
+                    state.sole = held;
+                }
             }
             state.block(id).end.set(b.block());
             self.terminator(&mut state, code, id.index(), &block.term);
@@ -1709,11 +1724,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// the payload's own words.
     ///
     /// The last of each is [`Unit::fieldless_mask`]'s answer for a boxed one.
-    fn boxed_payload(
-        &mut self,
-        id: ir::TypeId,
-        variant: VariantId,
-    ) -> Vec<(bool, u32, u32, u64)> {
+    fn boxed_payload(&mut self, id: ir::TypeId, variant: VariantId) -> Vec<(bool, u32, u32, u64)> {
         let owner = self.program.type_info(id).ty;
         let fields =
             crate::compiler::semantics::types::variant_types(self.tables, &owner, variant.index());
@@ -1921,8 +1932,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         if let Some((_, slots)) = reuse.slots.iter().find(|(s, _)| *s == size) {
             return Some(slots.clone());
         }
-        let slots: Vec<PointerValue<'ctx>> =
-            (0..*n).map(|_| b.entry_null_slot("reuse")).collect();
+        let slots: Vec<PointerValue<'ctx>> = (0..*n).map(|_| b.entry_null_slot("reuse")).collect();
         reuse.slots.push((size, slots.clone()));
         Some(slots)
     }
@@ -2490,7 +2500,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let value = if repr::in_memory(&want) {
             let buf = self.value_buffer(b, &want);
             let bytes = word.const_int(u64::from(size), false);
-            b.memcpy(buf, Align::of(HEAP_ALIGN), block, Align::of(align.max(1)), bytes);
+            b.memcpy(
+                buf,
+                Align::of(HEAP_ALIGN),
+                block,
+                Align::of(align.max(1)),
+                bytes,
+            );
             buf.into()
         } else {
             self.load_value(b, block, &want, align)
@@ -3241,7 +3257,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             "splice.some",
         );
         let go = b.and(inside, some, "splice.go");
-        b.cond_br(go, probe, slow);
+        // A list the last splice wrote in place still has a count of one; an
+        // append still needs its room test.
+        match state.sole_before.filter(|(v, _)| *v == list && !appends) {
+            Some((_, wrote)) => {
+                let known = self.ctx.append_basic_block(state.value, "splice.known");
+                b.cond_br(go, known, slow);
+                b.to_end(known);
+                b.cond_br(wrote, fast, probe);
+            }
+            None => {
+                b.cond_br(go, probe, slow);
+            }
+        }
 
         b.to_end(probe);
         // A held list, the likelier miss, branches off on its count alone.
@@ -3353,7 +3381,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .collect();
         let f = self.declare_rt(&entry.symbol(), &param_types, None);
         let b = state.b;
-        self.call_c(b, f, &argv);
+        // A copy of a shared list is the rare path: a loop writes in place.
+        self.call_cold(b, f, &argv);
         state.observed.allocates = true;
         state.observed.opaque = true;
         // The list's two words, from the buffer the entry wrote; an exchange
@@ -3369,6 +3398,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.br(join);
 
         b.to_end(join);
+        // Phis first: whether this splice wrote in place, for the next one.
+        let wrote = matches!(splice, Splice::Replace | Splice::Remove).then(|| {
+            let bit = self.ctx.bool_type();
+            let wrote = b.phi(bit, "splice.wrote");
+            let (yes, no) = (bit.const_all_ones(), bit.const_zero());
+            wrote.add_incoming(&[(&yes, fast_end), (&no, slow_end)]);
+            wrote.as_basic_value().into_int_value()
+        });
         let value = match called {
             None => self.adopt(b, buf, &dslots, dalign),
             Some((called_ptr, called_len)) => {
@@ -3380,6 +3417,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.assemble(b, &dslots, &pieces)
             }
         };
+        if let Some(wrote) = wrote {
+            state.sole = Some((dest, wrote));
+        }
         self.set(state, dest, value);
         true
     }
@@ -5883,6 +5923,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             reads: Map::default(),
             site: None,
             aborts: Vec::new(),
+            sole: None,
+            sole_before: None,
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)
@@ -10237,6 +10279,21 @@ type Projection = (ir::ValueId, Member);
 enum Member {
     Field(ir::RecTy, FieldId),
     Payload(ir::EnumTy, VariantId, FieldId),
+}
+
+/// Whether a list a splice just wrote in place still has a count of one after
+/// `inst`: an instruction that only reads or computes takes no count on it.
+fn keeps_sole(inst: &ir::Inst) -> bool {
+    matches!(
+        inst,
+        ir::Inst::Const { .. }
+            | ir::Inst::Unary { .. }
+            | ir::Inst::Binary { .. }
+            | ir::Inst::GetField { .. }
+            | ir::Inst::GetPayload { .. }
+            | ir::Inst::GetTag { .. }
+            | ir::Inst::ArrayLen { .. }
+    )
 }
 
 /// Every `GetField` and `GetPayload` in a body, by the value it defines.

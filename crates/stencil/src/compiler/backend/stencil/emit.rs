@@ -562,9 +562,12 @@ impl<'a> Jit<'a> {
                 };
                 self.unbox_from(d, block, w);
                 self.rc(prog, code, st, *dest, Op::Retain);
-                let glue = self
-                    .rc_counted(&field_ty)
-                    .then(|| self.helper(Helper::Walk { ty: field_ty, op: Op::Release }));
+                let glue = self.rc_counted(&field_ty).then(|| {
+                    self.helper(Helper::Walk {
+                        ty: field_ty,
+                        op: Op::Release,
+                    })
+                });
                 self.count_block(st, block, None, Op::Release, glue);
             }
             Inst::GetTag { dest, agg, ty } => self.get_tag(prog, st, *dest, *agg, *ty),

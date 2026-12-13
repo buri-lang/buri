@@ -443,6 +443,79 @@ fn stepping_down_a_lent_chain_costs_less_than_reading_it_from_a_list() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A list of 64 numbers, and `mode` done to it `k` times: `swap` swaps two
+/// elements with two chained `replaceAt`s, and `write` writes one. `main`
+/// takes the mode and `k`, and prints the list's length plus `k`.
+const LIST_SWAPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn filled<C: Allocator>(ctx: C, n: Int, acc: [Int]): [Int] {
+  if (n == 0) { acc } else { filled(ctx, n - 1, acc.push(ctx, n)) }
+}
+
+fn swap<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+  let a = xs.getOr(i, 0);
+  let b = xs.getOr(j, 0);
+  xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a)
+}
+
+fn swaps<C: Allocator>(ctx: C, xs: [Int], k: Int): [Int] {
+  if (k == 0) { xs } else { swaps(ctx, swap(ctx, xs, k % 64, k * 7 % 64), k - 1) }
+}
+
+fn writes<C: Allocator>(ctx: C, xs: [Int], k: Int): [Int] {
+  if (k == 0) { xs } else { writes(ctx, xs.replaceAt(ctx, k % 64, xs.getOr(k * 7 % 64, 0)), k - 1) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let k = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let xs = filled(ctx, 64, []);
+  let answer = if (mode == "swap") {
+    swaps(ctx, xs, k).length() + k
+  } else if (mode == "write") {
+    writes(ctx, xs, k).length() + k
+  } else {
+    0
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **The second write of a swap doesn't test the count again, on LLVM.** The
+/// first `replaceAt` found the list's count at one and wrote in place, and
+/// nothing between the two takes a count, so the second goes straight to its
+/// write. A swap step cost 40 instructions against 27 for a step of one write;
+/// it is now 33. The bound is 1.3 times a write.
+#[test]
+fn the_second_write_of_a_swap_skips_the_count_test() {
+    const STEPS: u64 = 1_000_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("list_swaps", LIST_SWAPS);
+        let steps = STEPS.to_string();
+        let args = [steps.as_str()];
+        let want = format!("{}\n", STEPS + 64);
+        let (swap, _) = per_op(backend, &binary, "swap", &args, STEPS, &want);
+        let (write, _) = per_op(backend, &binary, "write", &args, STEPS, &want);
+        eprintln!("{backend}: swap {swap:?}, write {write:?} instructions a step");
+        let (Some(swap), Some(write)) = (swap, write) else {
+            continue;
+        };
+        if backend == "llvm" && swap * 10 > write * 13 {
+            failures.push(format!(
+                "{backend}: a swap step is {swap} instructions against {write} for one write"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A search tree of the keys 0 to 1023, each holding twice its key, and
 /// `mode` asked of it for `ops` keys in turn: `get` answers the number a node
 /// holds, and `has` answers whether the key is there. `main` takes the mode and
