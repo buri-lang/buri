@@ -473,6 +473,31 @@ impl<'ctx> At<'ctx> {
         }
     }
 
+    /// A pointer slot in the entry block that holds null on entry, built
+    /// there whichever block this builder is in.
+    pub fn entry_null_slot(self, name: &str) -> PointerValue<'ctx> {
+        let here = self.block();
+        let ctx = here.get_context();
+        let own = ctx.create_builder();
+        // SAFETY: as in `entry_buffer`; the store goes after the `alloca` it
+        // writes and before everything the entry block already held.
+        unsafe {
+            let entry =
+                llvm::LLVMGetEntryBasicBlock(llvm::LLVMGetBasicBlockParent(here.as_mut_ptr()));
+            llvm::LLVMPositionBuilder(
+                own.as_mut_ptr(),
+                entry,
+                llvm::LLVMGetFirstInstruction(entry),
+            );
+            let pt = ctx.ptr_type(inkwell::AddressSpace::default()).as_type_ref();
+            let slot = llvm::LLVMBuildAlloca(own.as_mut_ptr(), pt, NONE);
+            llvm::LLVMSetAlignment(slot, 8);
+            let store = llvm::LLVMBuildStore(own.as_mut_ptr(), llvm::LLVMConstNull(pt), slot);
+            llvm::LLVMSetAlignment(store, 8);
+            PointerValue::new(named(slot, name))
+        }
+    }
+
     pub fn load(
         self,
         ty: impl BasicType<'ctx>,

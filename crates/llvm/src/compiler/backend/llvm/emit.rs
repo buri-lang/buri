@@ -86,7 +86,7 @@ use crate::compiler::backend::task_thread;
 use crate::compiler::middle::ir;
 use crate::compiler::middle::layout::{
     self, EnumLayout, EnumRepr, Layouts, Repr as LayoutRepr, Scalar, CAP_MASK, CAP_SHARED_FLAG,
-    HEADER_CAP_OFFSET, HEADER_RC_OFFSET, IMMORTAL, STR_ASCII_FLAG, STR_LEN_MASK,
+    HEADER_BYTES, HEADER_CAP_OFFSET, HEADER_RC_OFFSET, IMMORTAL, STR_ASCII_FLAG, STR_LEN_MASK,
 };
 use crate::compiler::middle::rc::{self, Counted as _};
 use crate::compiler::semantics::builtins::conversion_is_exact;
@@ -200,7 +200,32 @@ pub struct Unit<'ctx, 'a> {
     /// The classifier `middle::rc` decided its own operations with — see
     /// [`Unit::rc_counted`].
     rc: std::rc::Rc<std::cell::RefCell<rc::Syntactic>>,
+    /// The boxes the function being defined frees and may build into again.
+    reuse: Option<Reuse<'ctx>>,
 }
+
+/// One function's spare box blocks, by size.
+///
+/// An [`ir::Inst::Unbox`] that finds its box unique keeps the block in the
+/// slot for its size rather than freeing it, and the next box of that size
+/// the function builds takes it rather than allocating: a node rebuilt in
+/// the arm that took it apart costs no allocation. A block is kept only
+/// while its count is 1 and its flags are clear, so its header is already
+/// what a new block's is. Whatever a slot still holds is freed at the
+/// return. A size has a slot for each `Unbox` of it, up to [`SPARES`], so
+/// a node that took two children apart rebuilds both; `mem2reg` turns the
+/// slots into registers, and a unique box with every slot full is freed.
+struct Reuse<'ctx> {
+    func: FunctionValue<'ctx>,
+    /// The sizes some `Unbox` in the function frees, and how many slots each
+    /// gets.
+    sizes: Vec<(u32, usize)>,
+    /// The slots built so far, in the entry block.
+    slots: Vec<(u32, Vec<PointerValue<'ctx>>)>,
+}
+
+/// The most spare blocks [`Reuse`] keeps of one size.
+const SPARES: usize = 4;
 
 impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// `observed` is [`observe`] over the same program, and
@@ -249,6 +274,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             bodies: Vec::new(),
             helpers: 0,
             rc,
+            reuse: None,
         }
     }
 
@@ -715,6 +741,33 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
 
         self.bind_entry_params(&mut state, func, code);
+        let mut freed: Vec<u32> = Vec::new();
+        for block in code.blocks() {
+            for inst in &block.insts {
+                if let ir::Inst::Unbox {
+                    ty, variant, field, ..
+                } = inst
+                {
+                    let shape = self.boxed_payload(ty.id(), *variant);
+                    if let Some((_, size, _, _)) = shape.get(field.index()) {
+                        freed.push(*size);
+                    }
+                }
+            }
+        }
+        freed.sort_unstable();
+        let mut sizes: Vec<(u32, usize)> = Vec::new();
+        for size in freed {
+            match sizes.last_mut() {
+                Some((s, n)) if *s == size => *n = (*n + 1).min(SPARES),
+                _ => sizes.push((size, 1)),
+            }
+        }
+        self.reuse = (!sizes.is_empty()).then(|| Reuse {
+            func: value,
+            sizes,
+            slots: Vec::new(),
+        });
 
         let blocks = code.map_blocks(|(id, block)| {
             let start = *starts.get(id);
@@ -782,6 +835,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         }
 
         self.fill_phis(&mut state, code);
+        self.reuse = None;
 
         // The attributes are rewritten from the same whole-program answer the
         // declaration used, so that a caller in another unit and the definition
@@ -1035,6 +1089,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     fn ret(&mut self, state: &mut Function<'ctx>, code: &ir::Code, v: ir::ValueId) {
         let slots = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(v));
         let value = self.get(state, v);
+        self.free_spares(state.b);
         // A result held in memory goes into the caller's buffer, by one copy.
         if let Some(out) = state.sret {
             self.store_value(state.b, out, &slots, HEAP_ALIGN, value);
@@ -1186,6 +1241,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             },
             ir::Inst::IncRef { value } => self.incref(state, code, *value),
             ir::Inst::DecRef { value } => self.decref(state, code, *value),
+            ir::Inst::Unbox {
+                dest,
+                agg,
+                ty,
+                variant,
+                field,
+            } => self.unbox(state, code, *dest, *agg, *ty, *variant, *field),
             ir::Inst::Abort { message } => {
                 self.abort(state, message);
             }
@@ -1645,7 +1707,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// Link(Box) }` whose `Box` names `Chain` back keeps its payload behind an
     /// indirection, so the variant's slot in the blob is one pointer and not
     /// the payload's own words.
-    fn boxed_payload(&mut self, id: ir::TypeId, variant: VariantId) -> Vec<(bool, u32, u32)> {
+    ///
+    /// The last of each is [`Unit::fieldless_mask`]'s answer for a boxed one.
+    fn boxed_payload(
+        &mut self,
+        id: ir::TypeId,
+        variant: VariantId,
+    ) -> Vec<(bool, u32, u32, u64)> {
         let owner = self.program.type_info(id).ty;
         let fields =
             crate::compiler::semantics::types::variant_types(self.tables, &owner, variant.index());
@@ -1654,9 +1722,43 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .map(|f| {
                 let boxed = self.reprs.boxes(&owner, f);
                 let layout = self.reprs.of_ty(f).layout.clone();
-                (boxed, layout.size, layout.align)
+                let mask = if boxed {
+                    self.fieldless_mask(f, layout.size)
+                } else {
+                    0
+                };
+                (boxed, layout.size, layout.align, mask)
             })
             .collect()
+    }
+
+    /// Bit `t` set for each variant `t` of `ty` that has no fields and a
+    /// `buri_rt_fieldless` block, or `0` when `ty` isn't a tagged enum with
+    /// one, or a box of `size` bytes is wider than the blocks. The variants
+    /// are no more than 64, so a shift by the tag stays in range.
+    ///
+    /// `stencil/emit.rs`'s `fieldless_mask` is the same question.
+    fn fieldless_mask(&mut self, ty: &Ty, size: u32) -> u64 {
+        if size > runtime::FIELDLESS_BYTES {
+            return 0;
+        }
+        let layout = self.reprs.of_ty(ty).layout.clone();
+        let LayoutRepr::Enum {
+            repr: EnumRepr::Tagged { .. },
+            variants,
+        } = &layout.repr
+        else {
+            return 0;
+        };
+        if variants.len() > 64 {
+            return 0;
+        }
+        variants
+            .iter()
+            .take(runtime::FIELDLESS_TAGS as usize)
+            .enumerate()
+            .filter(|(_, fields)| fields.is_empty())
+            .fold(0, |m, (t, _)| m | 1 << t)
     }
 
     /// One value in a block of its own, and the pointer that stands for it.
@@ -1689,24 +1791,193 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A variant field's block, from its part as [`Unit::build_variant`] takes
     /// it: a field held in memory is given as its address.
+    ///
+    /// A value whose variant has a bit in `mask` ([`Unit::fieldless_mask`]) is
+    /// `buri_rt_fieldless`'s `IMMORTAL` block for its tag rather than a block
+    /// of its own, as `stencil/emit.rs`'s `box_into` does: a tree's `.Leaf`
+    /// child costs no allocation. The tag of a variant built here is a
+    /// constant, so the test folds away.
     fn block_of_part(
         &mut self,
         b: At<'ctx>,
-        size: u32,
-        align: u32,
+        (size, align, mask): (u32, u32, u64),
         slots: &[Slot],
         pieces: &[BasicValueEnum<'ctx>],
     ) -> PointerValue<'ctx> {
-        match (repr::in_memory(slots), pieces) {
+        let in_memory = repr::in_memory(slots);
+        let tag = match (mask, in_memory, pieces) {
+            (0, _, _) => None,
+            (_, true, [one]) => {
+                let at = ptr(*one);
+                Some(b.load_int(self.ctx.i8_type(), at, Align::of(1), "fl.tag"))
+            }
+            _ => slots
+                .iter()
+                .zip(pieces)
+                .find(|(s, _)| s.offset == 0)
+                .and_then(|(_, piece)| match piece {
+                    BasicValueEnum::IntValue(t) => Some(*t),
+                    _ => None,
+                }),
+        };
+        let Some(tag) = tag else {
+            return match (in_memory, pieces) {
+                (true, [one]) => self.block_with(b, size, align, slots, *one),
+                _ => self.block_of(b, size, align, slots, pieces),
+            };
+        };
+        let word = self.ctx.i64_type();
+        let t = b.zext(tag, word, "fl.t");
+        let bits = b.lshr(word.const_int(mask, false), t, "fl.bits");
+        let bit = b.and(bits, word.const_int(1, false), "fl.bit");
+        let is_fieldless = b.icmp(IntPredicate::NE, bit, word.const_zero(), "fl.is");
+        let here = b.block();
+        let func = here.get_parent().or_ice("a block is in a function");
+        let shared = self.ctx.append_basic_block(func, "fl.shared");
+        let own = self.ctx.append_basic_block(func, "fl.own");
+        let done = self.ctx.append_basic_block(func, "fl.done");
+        b.cond_br(is_fieldless, shared, own);
+        b.to_end(shared);
+        let blocks = self.fieldless_blocks();
+        let stride = u64::from(HEADER_BYTES + runtime::FIELDLESS_BYTES);
+        let off = b.add(
+            b.mul(t, word.const_int(stride, false), "fl.off"),
+            word.const_int(u64::from(HEADER_BYTES), false),
+            "fl.at",
+        );
+        let base = b.ptr_to_int(blocks, word, "fl.base");
+        let at = b.add(base, off, "fl.addr");
+        let fieldless = b.int_to_ptr(at, self.ptr_ty(), "fl.p");
+        b.br(done);
+        b.to_end(own);
+        let block = match (in_memory, pieces) {
             (true, [one]) => self.block_with(b, size, align, slots, *one),
             _ => self.block_of(b, size, align, slots, pieces),
-        }
+        };
+        let own_end = b.block();
+        b.br(done);
+        b.to_end(done);
+        let phi = b.phi(self.ptr_ty(), "fl.box");
+        phi.add_incoming(&[(&fieldless, shared), (&block, own_end)]);
+        phi.as_basic_value().into_pointer_value()
+    }
+
+    /// `buri_rt_fieldless`, the runtime's `IMMORTAL` blocks for variants with
+    /// no fields, declared on first use.
+    fn fieldless_blocks(&self) -> PointerValue<'ctx> {
+        let global = match self.module.get_global(runtime::FIELDLESS) {
+            Some(g) => g,
+            None => {
+                let word = self.ctx.i64_type();
+                let g = self.module.add_global(word, None, runtime::FIELDLESS);
+                g.set_linkage(Linkage::External);
+                g.set_alignment(16);
+                g
+            }
+        };
+        global.as_pointer_value()
     }
 
     /// `buri_rt_alloc(size)`: a fresh block.
     fn alloc_block(&mut self, b: At<'ctx>, size: u32) -> PointerValue<'ctx> {
         let bytes = self.ctx.i64_type().const_int(u64::from(size.max(1)), false);
-        self.alloc(b, bytes, "box")
+        let Some(slots) = self.spare_slots(b, size) else {
+            return self.alloc(b, bytes, "box");
+        };
+        // The last slot first, so the slots fill and empty as a stack.
+        let p = self.ptr_ty();
+        let func = b.block().get_parent().or_ice("a block is in a function");
+        let done = self.ctx.append_basic_block(func, "reuse.done");
+        let mut incoming: Vec<(PointerValue<'ctx>, BasicBlock<'ctx>)> = Vec::new();
+        for slot in slots.iter().rev() {
+            let spare = ptr(b.load(p, *slot, Align::of(8), "reuse.spare"));
+            let none = b.is_null(spare, "reuse.none");
+            let take = self.ctx.append_basic_block(func, "reuse.take");
+            let next = self.ctx.append_basic_block(func, "reuse.next");
+            b.cond_br(none, next, take);
+            b.to_end(take);
+            b.store(*slot, p.const_null(), Align::of(8));
+            incoming.push((spare, take));
+            b.br(done);
+            b.to_end(next);
+        }
+        let new = self.alloc(b, bytes, "box");
+        incoming.push((new, b.block()));
+        b.br(done);
+        b.to_end(done);
+        let phi = b.phi(p, "reuse.box");
+        for (v, from) in &incoming {
+            phi.add_incoming(&[(v, *from)]);
+        }
+        phi.as_basic_value().into_pointer_value()
+    }
+
+    /// The function's slots for spare boxes of `size` ([`Reuse`]), built on
+    /// first use, or `None` where nothing in it frees one.
+    fn spare_slots(&mut self, b: At<'ctx>, size: u32) -> Option<Vec<PointerValue<'ctx>>> {
+        let func = b.block().get_parent()?;
+        let reuse = self.reuse.as_mut().filter(|r| r.func == func)?;
+        let (_, n) = reuse.sizes.iter().find(|(s, _)| *s == size)?;
+        if let Some((_, slots)) = reuse.slots.iter().find(|(s, _)| *s == size) {
+            return Some(slots.clone());
+        }
+        let slots: Vec<PointerValue<'ctx>> =
+            (0..*n).map(|_| b.entry_null_slot("reuse")).collect();
+        reuse.slots.push((size, slots.clone()));
+        Some(slots)
+    }
+
+    /// Keeps the unique box `block` in the first empty slot of `slots`, or
+    /// frees it when every slot is full.
+    fn keep_spare(&mut self, b: At<'ctx>, slots: &[PointerValue<'ctx>], block: PointerValue<'ctx>) {
+        let p = self.ptr_ty();
+        let func = b.block().get_parent().or_ice("a block is in a function");
+        let done = self.ctx.append_basic_block(func, "reuse.kept");
+        for slot in slots {
+            let spare = ptr(b.load(p, *slot, Align::of(8), "reuse.held"));
+            let empty = b.is_null(spare, "reuse.empty");
+            let keep = self.ctx.append_basic_block(func, "reuse.keep");
+            let next = self.ctx.append_basic_block(func, "reuse.full");
+            b.cond_br(empty, keep, next);
+            b.to_end(keep);
+            b.store(*slot, block, Align::of(8));
+            b.br(done);
+            b.to_end(next);
+        }
+        let rt_free = self.rt_free();
+        self.call_c(b, rt_free, &[block.into()]);
+        b.br(done);
+        b.to_end(done);
+    }
+
+    /// Frees each spare box the function still holds, before it returns.
+    fn free_spares(&mut self, b: At<'ctx>) {
+        let Some(func) = b.block().get_parent() else {
+            return;
+        };
+        let slots: Vec<PointerValue<'ctx>> = match &self.reuse {
+            Some(r) if r.func == func => r.slots.iter().flat_map(|(_, s)| s.clone()).collect(),
+            _ => return,
+        };
+        for slot in slots {
+            self.free_spare(b, slot);
+        }
+    }
+
+    /// Frees the block in `slot`, if it holds one.
+    fn free_spare(&mut self, b: At<'ctx>, slot: PointerValue<'ctx>) {
+        let p = self.ptr_ty();
+        let spare = ptr(b.load(p, slot, Align::of(8), "reuse.left"));
+        let none = b.is_null(spare, "reuse.empty");
+        let func = b.block().get_parent().or_ice("a block is in a function");
+        let free = self.ctx.append_basic_block(func, "reuse.free");
+        let done = self.ctx.append_basic_block(func, "reuse.freed");
+        b.cond_br(none, done, free);
+        b.to_end(free);
+        let rt_free = self.rt_free();
+        self.call_c(b, rt_free, &[spare.into()]);
+        b.br(done);
+        b.to_end(done);
     }
 
     /// A **boxed** field's value: one block holding the field's bytes, and the
@@ -1942,7 +2213,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         if self
             .boxed_payload(e.id(), variant)
             .iter()
-            .any(|(boxed, _, _)| *boxed)
+            .any(|(boxed, _, _, _)| *boxed)
         {
             state.observed.allocates = true;
         }
@@ -2013,8 +2284,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     Vec::with_capacity(fields.len());
                 for (i, (fs, pieces)) in fields.iter().enumerate() {
                     match boxes.get(i).copied() {
-                        Some((true, size, align)) => {
-                            let block = self.block_of_part(b, size, align, fs, pieces);
+                        Some((true, size, align, mask)) => {
+                            let block = self.block_of_part(b, (size, align, mask), fs, pieces);
                             owned.push((
                                 vec![Slot {
                                     offset: 0,
@@ -2104,8 +2375,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 repr::in_memory(fs),
                 pieces.as_slice(),
             ) {
-                (Some((true, size, falign)), _, _) => {
-                    let block = self.block_of_part(b, size, falign, fs, pieces);
+                (Some((true, size, falign, mask)), _, _) => {
+                    let block = self.block_of_part(b, (size, falign, mask), fs, pieces);
                     let slot = [Slot {
                         offset: 0,
                         ty: SlotTy::Scalar(Scalar::Ptr),
@@ -2171,6 +2442,105 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             taken
         };
         self.set(state, dest, value);
+    }
+
+    /// `Inst::Unbox`: the boxed payload field's value, which takes the box's
+    /// count. A box nothing else holds is freed without touching what is in
+    /// it, since its counts are the value's now. A shared one gives the value
+    /// counts of its own and is released, which never reaches zero unless
+    /// another thread let go of it at the same time, and then its glue runs.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the `Unbox` instruction's operands, its enum among them"
+    )]
+    fn unbox(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        dest: ir::ValueId,
+        of: ir::ValueId,
+        e: ir::EnumTy,
+        variant: VariantId,
+        field: FieldId,
+    ) {
+        let slots = self.reprs.of(self.program, e.id()).slots.clone();
+        let layout = self.reprs.of_enum(self.program, e);
+        let at = layout.variants.get(variant).get(field).bytes();
+        let enum_repr = layout.repr.clone();
+        let whole = self.get(state, of);
+        let want = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(dest));
+        let head = self.program.types.enum_head(e);
+        let field_ty = head.payload(self.tables, variant, field);
+        let (_, size, align) = self.dest_shape(code, dest);
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let pointer = Slot {
+            offset: 0,
+            ty: SlotTy::Scalar(Scalar::Ptr),
+        };
+        let block = match (repr::in_memory(&slots), whole) {
+            (true, BasicValueEnum::PointerValue(base)) => {
+                let p = b.byte_offset(base, i64::from(at), "unbox.at");
+                ptr(self.load_one(b, p, pointer, 8))
+            }
+            _ => ptr(self.payload_of(b, &enum_repr, at, &[pointer], whole)),
+        };
+        // A value held in memory is copied out first: the box it was read
+        // from may be gone before its last read.
+        let value = if repr::in_memory(&want) {
+            let buf = self.value_buffer(b, &want);
+            let bytes = word.const_int(u64::from(size), false);
+            b.memcpy(buf, Align::of(HEAP_ALIGN), block, Align::of(align.max(1)), bytes);
+            buf.into()
+        } else {
+            self.load_value(b, block, &want, align)
+        };
+        self.set(state, dest, value);
+        state.observed.opaque = true;
+        let rc_at = b.byte_offset(block, i64::from(HEADER_RC_OFFSET), "unbox.rcp");
+        let rc = b.load_int(word, rc_at, Align::of(8), "unbox.rc");
+        let cap_at = b.byte_offset(block, i64::from(HEADER_CAP_OFFSET), "unbox.capp");
+        let cap = b.load_int(word, cap_at, Align::of(8), "unbox.cap");
+        let marked = match self.shared_mask(b, "unbox") {
+            Some(mask) => b.or(cap, mask, "unbox.marked"),
+            None => cap,
+        };
+        let one = word.const_int(1, false);
+        let sole = b.icmp(IntPredicate::EQ, rc, one, "unbox.one");
+        // Every flag clear: a block kept for reuse ([`Reuse`]) has a new
+        // block's header. An arena's block is the arena's to give back, and a
+        // settled one vouches for contents the reuse replaces.
+        let flags = !CAP_MASK;
+        let unmarked = b.icmp(
+            IntPredicate::EQ,
+            b.and(marked, word.const_int(flags, false), "unbox.mark"),
+            word.const_zero(),
+            "unbox.unmarked",
+        );
+        let unique = b.and(sole, unmarked, "unbox.unique");
+        let take = self.ctx.append_basic_block(state.value, "unbox.take");
+        let keep = self.ctx.append_basic_block(state.value, "unbox.keep");
+        let done = self.ctx.append_basic_block(state.value, "unbox.done");
+        b.cond_br(unique, take, keep);
+        b.to_end(take);
+        let box_size = self
+            .boxed_payload(e.id(), variant)
+            .get(field.index())
+            .map_or(size, |(_, s, _, _)| *s);
+        match self.spare_slots(b, box_size) {
+            Some(slots) => self.keep_spare(b, &slots, block),
+            None => {
+                let free = self.rt_free();
+                self.call_c(b, free, &[block.into()]);
+            }
+        }
+        b.br(done);
+        b.to_end(keep);
+        self.rc(state, code, dest, Count::Retain);
+        let glue = self.glue(Op::Release, &field_ty).map(function_pointer);
+        self.decref_pointer(state, block, Counted::NonNull, glue);
+        state.b.br(done);
+        state.b.to_end(done);
     }
 
     /// One variant field, from the value rather than from a `ValueId`.
@@ -9751,6 +10121,7 @@ fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
                         set(&mut based, *dest, false, &mut changed);
                     }
                     ir::Inst::ShowPrim { dest, .. }
+                    | ir::Inst::Unbox { dest, .. }
                     | ir::Inst::Call { dest, .. }
                     | ir::Inst::CallIndirect { dest, .. }
                     | ir::Inst::CallIntrinsic { dest, .. } => {
@@ -9999,6 +10370,10 @@ fn local(code: &ir::Code, boxes: &Boxes<'_>) -> Observed {
                         o.reads_far = true;
                         o.writes_far = true;
                     }
+                }
+                // A `decref` of the box, or its free.
+                ir::Inst::Unbox { .. } => {
+                    o.join(Observed::opaque());
                 }
                 ir::Inst::DecRef { value, .. } => {
                     o.opaque = true;

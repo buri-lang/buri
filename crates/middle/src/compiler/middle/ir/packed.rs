@@ -781,6 +781,20 @@ impl Writer {
                 self.len(variant.index());
                 self.len(field.index());
             }
+            Inst::Unbox {
+                dest,
+                agg,
+                ty,
+                variant,
+                field,
+            } => {
+                self.byte(25);
+                self.value(*dest);
+                self.value(*agg);
+                self.row(ty.row);
+                self.len(variant.index());
+                self.len(field.index());
+            }
             Inst::GetTag { dest, agg, ty } => {
                 self.byte(9);
                 self.value(*dest);
@@ -1446,6 +1460,13 @@ impl Reader<'_> {
             },
             23 => Inst::DecRef {
                 value: self.value(),
+            },
+            25 => Inst::Unbox {
+                dest: self.value(),
+                agg: self.value(),
+                ty: self.enum_ty(),
+                variant: self.variant(),
+                field: self.field(),
             },
             _ => Inst::Abort {
                 message: self.str(),

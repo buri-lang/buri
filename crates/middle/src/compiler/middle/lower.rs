@@ -891,6 +891,9 @@ struct Sites {
     /// [`rc::FuncPlan::moved`]: the replaced fields whose old value an update
     /// does not release, because the one read of it took the base's count.
     moved: Vec<(rc::NodeId, FieldId)>,
+    /// [`rc::FuncPlan::unboxes`]: the arm bodies whose boxed names take
+    /// their box's count ([`FnLower::unbox`]).
+    unboxes: Vec<rc::NodeId>,
 }
 
 impl Sites {
@@ -898,11 +901,12 @@ impl Sites {
         let Some(body) = body else {
             return Sites::default();
         };
-        if plan.sites.is_empty() && plan.moved.is_empty() {
+        if plan.sites.is_empty() && plan.moved.is_empty() && plan.unboxes.is_empty() {
             return Sites::default();
         }
         let mut sites = Sites {
             moved: plan.moved.clone(),
+            unboxes: plan.unboxes.clone(),
             ..Sites::default()
         };
         // Only a node the plan names needs its id: every other one has no
@@ -915,6 +919,7 @@ impl Sites {
             }
         }
         wanted.extend(plan.moved.iter().map(|(n, _)| n.0));
+        wanted.extend(plan.unboxes.iter().map(|n| n.0));
         wanted.sort_unstable();
         wanted.dedup();
         sites.ids.reserve(wanted.len());
@@ -944,6 +949,13 @@ impl Sites {
     /// Whether the update at `node` moved field `index` out of its base.
     fn moved(&self, node: Option<rc::NodeId>, index: FieldId) -> bool {
         node.is_some_and(|n| self.moved.binary_search(&(n, index)).is_ok())
+    }
+
+    /// Whether the arm with this body moves its boxed names out of their
+    /// boxes.
+    fn unboxes(&self, body: &Expr) -> bool {
+        self.id_of(body)
+            .is_some_and(|n| self.unboxes.binary_search(&n).is_ok())
     }
 
     fn get(&self, node: rc::NodeId, at: rc::Position) -> &[rc::Site] {
@@ -2529,6 +2541,11 @@ impl FnLower<'_> {
                 let fail = self.unmatched();
                 self.matched(v, &f.pattern, fail);
             }
+            if self.sites.unboxes(body) {
+                for f in fields {
+                    self.unbox_field(s, (ty, enum_ty), variant, f);
+                }
+            }
             let v = self.expr(body);
             self.set_term(Term::Jump(Target::new(join, vec![v])));
         }
@@ -2536,6 +2553,7 @@ impl FnLower<'_> {
             self.cur = block;
             let fail = self.unmatched();
             self.matched(s, &arm.pattern, fail);
+            self.unbox(s, arm);
             let v = self.expr(&arm.body);
             self.set_term(Term::Jump(Target::new(join, vec![v])));
         }
@@ -2586,9 +2604,98 @@ impl FnLower<'_> {
                 }
                 self.cur = body_b;
             }
+            self.unbox(s, arm);
             let v = self.expr(&arm.body);
             self.set_term(Term::Jump(Target::new(join, vec![v])));
             self.cur = self.arm_entry(&mut entries, i.saturating_add(1));
+        }
+    }
+
+    /// For an arm [`rc::FuncPlan::unboxes`] names, binds each boxed field its
+    /// pattern names again, to the value moved out of the box with
+    /// [`Inst::Unbox`]. Here, past every test, because the move frees a box
+    /// nothing else holds and an arm that went on to fail would leave the
+    /// next one reading it.
+    fn unbox(&mut self, s: ValueId, arm: &Arm) {
+        if self.sites.unboxes(&arm.body) {
+            self.unbox_in(s, &arm.pattern);
+        }
+    }
+
+    fn unbox_in(&mut self, val: ValueId, pat: &Pattern) {
+        match &pat.kind {
+            PatKind::Bind { sub: Some(s), .. } => self.unbox_in(val, s),
+            PatKind::Tuple(ps) => {
+                let rec = self.record_of(&pat.ty);
+                let elements: Dense<FieldId, &Pattern> = ps.iter().collect();
+                for (i, p) in elements.entries() {
+                    if !self.holds_box(p) {
+                        continue;
+                    }
+                    let ty = self.type_of(&p.ty);
+                    let f = self.emit(ty, |dest| Inst::GetField {
+                        dest,
+                        agg: val,
+                        ty: rec,
+                        field: i,
+                    });
+                    self.unbox_in(f, p);
+                }
+            }
+            PatKind::Variant {
+                con,
+                variant,
+                fields,
+            } => {
+                let enum_ty = self.enum_of(&pat.ty, *con);
+                for f in fields {
+                    self.unbox_field(val, (&pat.ty, enum_ty), *variant, f);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `p` has a variant pattern under it, the only kind
+    /// [`rc::FuncPlan::unboxes`] moves boxes out of.
+    fn holds_box(&self, p: &Pattern) -> bool {
+        match &p.kind {
+            PatKind::Variant { .. } => true,
+            PatKind::Bind { sub: Some(s), .. } => self.holds_box(s),
+            PatKind::Tuple(ps) => ps.iter().any(|q| self.holds_box(q)),
+            _ => false,
+        }
+    }
+
+    /// One field of [`FnLower::unbox_in`]'s variant: a boxed name moves its
+    /// value out of the box, and a pattern under it is walked for more.
+    fn unbox_field(
+        &mut self,
+        val: ValueId,
+        (owner, enum_ty): (&Ty, EnumTy),
+        variant: VariantId,
+        f: &FieldPat,
+    ) {
+        let ty = self.type_of(&f.pattern.ty);
+        let boxed = self.cycles.boxes(owner, &f.pattern.ty);
+        if let (true, PatKind::Bind { local, .. }) = (boxed, &f.pattern.kind) {
+            let v = self.emit(ty, |dest| Inst::Unbox {
+                dest,
+                agg: val,
+                ty: enum_ty,
+                variant,
+                field: f.index,
+            });
+            self.bind(*local, v);
+        } else if self.holds_box(&f.pattern) {
+            let v = self.emit(ty, |dest| Inst::GetPayload {
+                dest,
+                agg: val,
+                ty: enum_ty,
+                variant,
+                field: f.index,
+            });
+            self.unbox_in(v, &f.pattern);
         }
     }
 

@@ -260,6 +260,90 @@ test "the parts a match keeps whole" {
     passes("whole", test, 1);
 }
 
+/// A recursive enum's children, each in a box of its own, named by an arm
+/// that is done with the node: rebuilt around a new child, swapped, dropped
+/// unread, under a payload of a payload, two trees matched as a pair, and a
+/// node something else still holds, which keeps its children.
+#[test]
+fn boxed_children_move_out_of_a_node_the_arm_is_done_with() {
+    let test = r#"
+enum Tree { Leaf, Node(Tree, Str, Tree) }
+
+fn insert<C: Allocator>(ctx: C, t: Tree, k: Str): Tree {
+    match (t) {
+        .Leaf => .Node(.Leaf, k, .Leaf),
+        .Node(l, v, r) => if (k < v) {
+            .Node(insert(ctx, l, k), v, r)
+        } else if (v < k) {
+            .Node(l, v, insert(ctx, r, k))
+        } else {
+            .Node(l, k, r)
+        },
+    }
+}
+
+fn filled<C: Allocator>(ctx: C, n: Int, t: Tree): Tree {
+    if (n == 0) { t } else { filled(ctx, n - 1, insert(ctx, t, str.format(ctx, "k${n * 7 % 11}"))) }
+}
+
+fn keys<C: Allocator>(ctx: C, t: Tree): Str {
+    match (t) {
+        .Leaf => str.format(ctx, ""),
+        .Node(l, v, r) => str.format(ctx, "${keys(ctx, l)}${v},${keys(ctx, r)}"),
+    }
+}
+
+fn mirror(t: Tree): Tree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node(l, v, r) => .Node(mirror(r), v, mirror(l)),
+    }
+}
+
+fn left(t: Tree): Tree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node(l, _v, _r) => l,
+    }
+}
+
+fn grand(t: Tree): Str {
+    match (t) {
+        .Node(.Node(_, v, _), _, _) => v,
+        .Node(_, v, _) => v,
+        .Leaf => "none",
+    }
+}
+
+fn both<C: Allocator>(ctx: C, a: Tree, b: Tree): Tree {
+    match ((a, b)) {
+        (.Node(l, v, _), .Node(_, w, r)) => .Node(l, str.format(ctx, "${v}${w}"), r),
+        (x, .Leaf) => x,
+        (_, y) => y,
+    }
+}
+
+test "children moved out of their boxes" {
+    let ctx = context { Allocator: alloc() };
+    let t = filled(ctx, 12, .Leaf);
+    assert.equal(keys(ctx, t), "k0,k1,k10,k2,k3,k4,k5,k6,k7,k8,k9,");
+    let kept = t;
+    assert.equal(keys(ctx, mirror(t)), "k9,k8,k7,k6,k5,k4,k3,k2,k10,k1,k0,");
+    assert.equal(keys(ctx, insert(ctx, kept, str.format(ctx, "k55"))), "k0,k1,k10,k2,k3,k4,k5,k55,k6,k7,k8,k9,");
+    assert.equal(keys(ctx, kept), "k0,k1,k10,k2,k3,k4,k5,k6,k7,k8,k9,");
+    assert.equal(keys(ctx, left(filled(ctx, 5, .Leaf))), "k10,");
+    assert.equal(grand(filled(ctx, 5, .Leaf)), "k10");
+    assert.equal(grand(filled(ctx, 1, .Leaf)), "k7");
+    assert.equal(grand(.Leaf), "none");
+    let joined = both(ctx, filled(ctx, 3, .Leaf), filled(ctx, 4, .Leaf));
+    assert.equal(keys(ctx, joined), "k10k6,k7,");
+    assert.equal(keys(ctx, both(ctx, filled(ctx, 2, .Leaf), .Leaf)), "k3,k7,");
+    assert.equal(keys(ctx, both(ctx, .Leaf, filled(ctx, 1, .Leaf))), "k7,");
+}
+"#;
+    passes("boxed-children", test, 1);
+}
+
 /// Two payloads swapped through a tail call, `ops` times, against the same two
 /// carried as arguments: a value built only to be taken apart again.
 const SWAPS: &str = r#"
@@ -327,6 +411,91 @@ fn taking_apart_a_dying_value_costs_about_what_carrying_its_parts_does() {
             failures.push(format!(
                 "{backend}: a step through a value taken apart is {swapped} instructions \
                  against {carried} for carrying its parts"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A tree of [`TREE_DEPTH`] built once, then bumped as many times as the
+/// argument says: each bump takes apart every node on the leftmost path and
+/// builds it again with its value one higher. `built` bumps it none.
+const BUMPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+
+fn build(d: Int, v: Int): Tree {
+  if (d == 0) { .Leaf } else { .Node(build(d - 1, v * 2), v, build(d - 1, v * 2 + 1)) }
+}
+
+fn bump(t: Tree): Tree {
+  match (t) {
+    .Leaf => .Leaf,
+    .Node(l, v, r) => .Node(bump(l), v + 1, r),
+  }
+}
+
+fn bumped(t: Tree, k: Int): Tree {
+  if (k == 0) { t } else { bumped(bump(t), k - 1) }
+}
+
+fn first(t: Tree): Int {
+  match (t) {
+    .Leaf => 0,
+    .Node(.Leaf, v, _) => v,
+    .Node(l, _, _) => first(l),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let k = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let answer = if (mode == "bump") {
+    first(bumped(build(DEPTH, 1), k))
+  } else if (mode == "built") {
+    first(bumped(build(DEPTH, 1), 0)) + k
+  } else {
+    0
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The depth of [`BUMPS`]'s tree.
+const TREE_DEPTH: u32 = 12;
+
+/// **A node rebuilt in the arm that took it apart costs no block, on
+/// LLVM.** Each node boxes its two children, so a bump allocated two blocks
+/// a node on the path and freed the old two; the old boxes are unique, so
+/// the new node is built in them. Leaves cost no block either way. The count
+/// is exact, so the bound needs no headroom: an eighth of a block a node.
+/// The copy-and-patch backend still frees the old boxes and allocates new
+/// ones.
+#[test]
+fn a_node_rebuilt_from_its_own_parts_reuses_their_blocks() {
+    const BUMPS_RUN: u64 = 1000;
+    let path = u64::from(TREE_DEPTH);
+    let program = BUMPS.replace("DEPTH", &TREE_DEPTH.to_string());
+    // The value of the deepest node on the leftmost path, bumped each time.
+    let want = format!("{}\n", (1u64 << (TREE_DEPTH - 1)) + BUMPS_RUN);
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("bumps", &program);
+        let k = BUMPS_RUN.to_string();
+        let (_, bumps) = per_op(backend, &binary, "bump", &[&k], 1, &want);
+        let (_, built) = per_op(backend, &binary, "built", &[&k], 1, &want);
+        let each = bumps.saturating_sub(built) * 8 / (BUMPS_RUN * path);
+        eprintln!("{backend}: {bumps} blocks bumped, {built} built");
+        if backend == "llvm" && each > 0 {
+            failures.push(format!(
+                "{backend}: {} blocks for {BUMPS_RUN} bumps of a {path}-node path",
+                bumps.saturating_sub(built)
             ));
         }
     }

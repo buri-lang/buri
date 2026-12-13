@@ -5827,7 +5827,8 @@ fn keeps_callee_frame(i: &ir::Inst, routes: &super::route::Routes<'_>) -> bool {
         // A count is open-coded, and a dying block's glue runs on the
         // machine stack (`glue.rs`).
         | ir::Inst::IncRef { .. }
-        | ir::Inst::DecRef { .. } => true,
+        | ir::Inst::DecRef { .. }
+        | ir::Inst::Unbox { .. } => true,
         _ => false,
     }
 }
@@ -5976,6 +5977,8 @@ fn is_barrier(i: &ir::Inst) -> bool {
         | ir::Inst::MakeArray { .. }
         | ir::Inst::ArraySlice { .. }
         | ir::Inst::ArrayAlloc { .. }
+        // A box that isn't unique is released, which may run its glue.
+        | ir::Inst::Unbox { .. }
         | ir::Inst::DecRef { .. } => true,
         _ => false,
     }

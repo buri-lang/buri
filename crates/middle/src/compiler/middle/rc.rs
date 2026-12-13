@@ -416,6 +416,12 @@ pub struct FuncPlan {
     /// released by nobody. Nothing is placed for it, so this is what tells a
     /// reader of the plan where those counts went. Sorted. See [`Scan::arm`].
     pub taken_apart: Vec<NodeId>,
+    /// Those of [`FuncPlan::taken_apart`] whose pattern binds a boxed field:
+    /// the name takes the box's count for the value inside it, which `lower`
+    /// moves out with `ir::Inst::Unbox` once the arm's tests have passed, so
+    /// a box nothing else holds is freed without touching what it held.
+    /// Sorted. Native only.
+    pub unboxes: Vec<NodeId>,
     /// Under [`Options::sharing`], the names those arms bind that can reach a
     /// list. Each takes the scrutinee's mark rather than one of its own, as a
     /// `let`'s names do. Sorted.
@@ -436,6 +442,7 @@ impl Default for FuncPlan {
             inherits: Vec::new(),
             moved: Vec::new(),
             taken_apart: Vec::new(),
+            unboxes: Vec::new(),
             inherited: Vec::new(),
         }
     }
@@ -1109,6 +1116,7 @@ fn scan_func(
             inherits: Vec::new(),
             moved: Vec::new(),
             taken_apart: Vec::new(),
+            unboxes: Vec::new(),
             inherited: Vec::new(),
         };
         if let Some(body) = body {
@@ -1153,6 +1161,8 @@ fn scan_func(
                 escape_except: Vec::new(),
                 moved: Vec::new(),
                 taken_apart: Vec::new(),
+                unboxes: Vec::new(),
+                boxed: false,
                 inherited: Vec::new(),
                 plain: f.params.iter().copied().collect(),
                 tries: Vec::new(),
@@ -1233,6 +1243,8 @@ fn scan_func(
             plan.moved.dedup();
             plan.taken_apart = scan.taken_apart;
             plan.taken_apart.sort_unstable();
+            plan.unboxes = scan.unboxes;
+            plan.unboxes.sort_unstable();
             plan.inherited = scan.inherited;
             plan.inherited.sort_unstable();
             // By node, so `lower` can find one `?`'s list by a binary search
@@ -2658,6 +2670,10 @@ struct Scan<'a> {
     moved: Vec<(NodeId, FieldId)>,
     /// [`FuncPlan::taken_apart`], as it fills.
     taken_apart: Vec<NodeId>,
+    /// [`FuncPlan::unboxes`], as it fills.
+    unboxes: Vec<NodeId>,
+    /// Whether the last [`Scan::apart`] met a boxed field.
+    boxed: bool,
     /// [`FuncPlan::inherited`], as it fills.
     inherited: Vec<LocalId>,
     /// The function's parameters and every local a `let` binds: the locals
@@ -4427,6 +4443,9 @@ impl Scan<'_> {
             && self.apart(&a.pattern);
         if moves {
             self.taken_apart.push(bid);
+            if self.boxed {
+                self.unboxes.push(bid);
+            }
             if self.opts.sharing {
                 for b in &bound {
                     if self.is_counted(*b) {
@@ -4508,6 +4527,7 @@ impl Scan<'_> {
         let mut names: Vec<LocalId> = Vec::new();
         p.binds(&mut names);
         names.retain(|n| self.is_counted(*n));
+        self.boxed = false;
         names.len() <= 4 && self.takes_apart(p)
     }
 
@@ -4515,15 +4535,26 @@ impl Scan<'_> {
     /// straight out of the scrutinee's own value: what [`Scan::arm`] needs to
     /// take a scrutinee apart instead of releasing it.
     ///
-    /// A position with no name holds nothing counted. A boxed field is a
-    /// block of its own, which the scrutinee's release frees and no name
-    /// does. An array pattern reads elements out of a list's block, and an
-    /// alternative names what one side matched and not the other's.
+    /// A position with no name holds nothing counted. A boxed field of a
+    /// variant is a block of its own: its name takes the block's count and
+    /// `lower` moves the value out of it ([`FuncPlan::unboxes`]), so it needs
+    /// a name of its own. A boxed struct field, or one under `sharing`, is
+    /// left to the scrutinee's release. An array pattern reads elements out
+    /// of a list's block, and an alternative names what one side matched and
+    /// not the other's.
     fn takes_apart(&mut self, p: &Pattern) -> bool {
         match &p.kind {
             PatKind::Bind { sub: None, .. } => true,
             PatKind::Bind { sub: Some(s), .. } => !binds_something(s),
             PatKind::Tuple(ps) => ps.iter().all(|q| self.takes_apart(q)),
+            PatKind::Variant { fields, .. } if !self.opts.sharing => fields.iter().all(|f| {
+                if self.counted.boxes(&p.ty, &f.pattern.ty) {
+                    self.boxed = true;
+                    matches!(f.pattern.kind, PatKind::Bind { .. }) && self.takes_apart(&f.pattern)
+                } else {
+                    self.takes_apart(&f.pattern)
+                }
+            }),
             PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => fields
                 .iter()
                 .all(|f| !self.counted.boxes(&p.ty, &f.pattern.ty) && self.takes_apart(&f.pattern)),

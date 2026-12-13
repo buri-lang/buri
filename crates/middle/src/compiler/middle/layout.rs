@@ -128,7 +128,8 @@ pub const CAP_SHARED_FLAG: u64 = 1 << 63;
 /// Set and read by the **runtime** alone
 /// (`cli/runtime/memory.rs`'s `BURI_RT_CAP_ARENA`): a scope's `free` does the
 /// accounting and returns, and the pages go back in one `munmap` when the scope
-/// ends. Nothing a backend emits tests it. It is declared here because
+/// ends. A backend tests it only to keep such a block out of its own reuse
+/// (LLVM's `Reuse`). It is declared here because
 /// [`CAP_MASK`] is, and every reader of a `cap` word in emitted code masks with
 /// that — so the bit cannot be spent twice and an element count cannot pick it
 /// up.

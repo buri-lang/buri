@@ -250,7 +250,7 @@ fn fieldless_variants_in_boxed_fields_read_back_as_built() {
     }
 }
 
-/// **A tree's `.Leaf` costs no block on the copy-and-patch backend.** Each
+/// **A tree's `.Leaf` costs no block, on every native backend.** Each
 /// node's two children are boxed, so a tree of depth 10 boxed 2,046 values,
 /// 1,024 of them leaves. A leaf is now `buri_rt_fieldless`'s block for its
 /// tag. Each tree is built twice, so a tree cost 4,092 blocks and now costs
@@ -275,11 +275,9 @@ fn a_leaf_in_a_boxed_field_costs_no_block() {
         let each = blocks / TREES;
         eprintln!("{backend}: {n:?} instructions and {each} blocks a tree");
         assert!(each >= boxes / 4, "{backend}: {each} blocks a tree");
-        if backend == "stencil" {
-            assert!(
-                each <= bound,
-                "{backend}: {each} blocks a tree, over {bound}"
-            );
-        }
+        assert!(
+            each <= bound,
+            "{backend}: {each} blocks a tree, over {bound}"
+        );
     }
 }

@@ -816,6 +816,22 @@ pub enum Inst {
         variant: VariantId,
         field: FieldId,
     },
+    /// [`Inst::GetPayload`] of a **boxed** field (VALUE-MODEL.md §5.2) that
+    /// also takes the box's count: `dest` owns the counts inside the value,
+    /// and the box is gone. `middle::rc` has a match arm take its scrutinee
+    /// apart this way, so nothing releases the scrutinee after it.
+    ///
+    /// A backend frees a box nothing else holds without touching what is in
+    /// it, or keeps it for the next box of its size; one that is shared gives
+    /// the value counts of its own and releases the box. Emitted once the
+    /// arm's tests have passed, so it is never undone.
+    Unbox {
+        dest: ValueId,
+        agg: ValueId,
+        ty: EnumTy,
+        variant: VariantId,
+        field: FieldId,
+    },
     /// The discriminant, as an `i32`. The width it is *stored* at is the
     /// layout table's answer (VALUE-MODEL.md §6) and widening on load is the
     /// backend's; the IR names the variant number, which is what a `Switch`
@@ -1105,6 +1121,7 @@ impl Inst {
             | Inst::MakeClosure { dest, .. }
             | Inst::GetField { dest, .. }
             | Inst::GetPayload { dest, .. }
+            | Inst::Unbox { dest, .. }
             | Inst::GetTag { dest, .. }
             | Inst::ArrayLen { dest, .. }
             | Inst::ArrayGet { dest, .. }
@@ -1141,6 +1158,7 @@ impl Inst {
             Inst::MakeClosure { env, .. } => out.extend(env.iter().map(|e| e.value)),
             Inst::GetField { agg, .. }
             | Inst::GetPayload { agg, .. }
+            | Inst::Unbox { agg, .. }
             | Inst::GetTag { agg, .. } => out.push(*agg),
             Inst::ArrayLen { array, .. } => out.push(*array),
             Inst::ArrayGet {
@@ -1194,6 +1212,7 @@ impl Inst {
             Inst::Unary { arg: v, .. }
             | Inst::GetField { agg: v, .. }
             | Inst::GetPayload { agg: v, .. }
+            | Inst::Unbox { agg: v, .. }
             | Inst::GetTag { agg: v, .. }
             | Inst::ArrayLen { array: v, .. }
             | Inst::ArrayAlloc { len: v, .. }
@@ -1248,6 +1267,7 @@ impl Inst {
             | Inst::MakeClosure { dest, .. }
             | Inst::GetField { dest, .. }
             | Inst::GetPayload { dest, .. }
+            | Inst::Unbox { dest, .. }
             | Inst::GetTag { dest, .. }
             | Inst::ArrayLen { dest, .. }
             | Inst::ArrayGet { dest, .. }
@@ -1652,6 +1672,7 @@ impl Code {
                 } => *ty = remap.rec(*ty),
                 Inst::MakeEnum { ty, .. }
                 | Inst::GetPayload { ty, .. }
+                | Inst::Unbox { ty, .. }
                 | Inst::GetTag { ty, .. } => *ty = remap.enum_ty(*ty),
                 Inst::MakeArray { ty, .. }
                 | Inst::ArrayGet { ty, .. }
@@ -2633,6 +2654,21 @@ impl Program {
             } => {
                 dest(out, d);
                 out.push_str("payload.#");
+                num(out, variant.index() as u64);
+                out.push('.');
+                num(out, field.index() as u64);
+                out.push(' ');
+                value(out, *agg);
+            }
+            Inst::Unbox {
+                dest: d,
+                agg,
+                variant,
+                field,
+                ..
+            } => {
+                dest(out, d);
+                out.push_str("unbox.#");
                 num(out, variant.index() as u64);
                 out.push('.');
                 num(out, field.index() as u64);
