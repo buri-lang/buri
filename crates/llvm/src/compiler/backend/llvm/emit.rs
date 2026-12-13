@@ -757,20 +757,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 } = inst
                 {
                     let shape = self.boxed_payload(ty.id(), *variant);
-                    if let Some((_, size, _, _)) = shape.get(field.index()) {
-                        freed.push(*size);
-                    }
+                    freed.extend(shape.get(field.index()).map(|f| f.1));
                 }
             }
         }
         freed.sort_unstable();
-        let mut sizes: Vec<(u32, usize)> = Vec::new();
-        for size in freed {
-            match sizes.last_mut() {
-                Some((s, n)) if *s == size => *n = n.saturating_add(1).min(SPARES),
-                _ => sizes.push((size, 1)),
-            }
-        }
+        let sizes: Vec<(u32, usize)> = freed
+            .chunk_by(|a, b| a == b)
+            .filter_map(|run| run.first().map(|s| (*s, run.len().min(SPARES))))
+            .collect();
         self.reuse = (!sizes.is_empty()).then(|| Reuse {
             func: value,
             sizes,
@@ -1962,13 +1957,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// Frees each spare box the function still holds, before it returns.
     fn free_spares(&mut self, b: At<'ctx>) {
-        let Some(func) = b.block().get_parent() else {
-            return;
-        };
-        let slots: Vec<PointerValue<'ctx>> = match &self.reuse {
-            Some(r) if r.func == func => r.slots.iter().flat_map(|(_, s)| s.clone()).collect(),
-            _ => return,
-        };
+        let func = b.block().get_parent().or_ice("a block is in a function");
+        let slots: Vec<PointerValue<'ctx>> = self
+            .reuse
+            .iter()
+            .filter(|r| r.func == func)
+            .flat_map(|r| r.slots.iter().flat_map(|(_, s)| s.clone()))
+            .collect();
         for slot in slots {
             self.free_spare(b, slot);
         }

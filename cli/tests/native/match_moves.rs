@@ -262,8 +262,9 @@ test "the parts a match keeps whole" {
 
 /// A recursive enum's children, each in a box of its own, named by an arm
 /// that is done with the node: rebuilt around a new child, swapped, dropped
-/// unread, under a payload of a payload, two trees matched as a pair, and a
-/// node something else still holds, which keeps its children.
+/// unread, under a payload of a payload, two trees matched as a pair, a tree
+/// matched beside a number, a node too wide to fit in registers, and a node
+/// something else still holds, which keeps its children.
 #[test]
 fn boxed_children_move_out_of_a_node_the_arm_is_done_with() {
     let test = r#"
@@ -315,6 +316,60 @@ fn grand(t: Tree): Str {
     }
 }
 
+fn nth(t: Tree, k: Int): Str {
+    match ((t, k)) {
+        (.Node(_, v, _), 0) => v,
+        (.Node(l, _, _), n) => nth(l, n - 1),
+        (.Leaf, _) => "none",
+    }
+}
+
+struct Q { a: Int, b: Int, c: Int, d: Int }
+
+struct O { x: Q, y: Q }
+
+struct S { x: O, y: O }
+
+struct T { x: S, y: S }
+
+fn q(n: Int): Q {
+    Q { a: n, b: n * 2, c: n * 3, d: n * 4 }
+}
+
+fn spread(n: Int): T {
+    let o = O { x: q(n), y: q(n + 1) };
+    let s = S { x: o, y: o };
+    T { x: s, y: s }
+}
+
+fn qs(v: Q): Int {
+    v.a + v.b + v.c + v.d
+}
+
+fn ts(v: T): Int {
+    qs(v.x.x.x) + qs(v.x.x.y) + qs(v.x.y.x) + qs(v.x.y.y) + qs(v.y.x.x) + qs(v.y.x.y) + qs(v.y.y.x) + qs(v.y.y.y)
+}
+
+enum Wide { Tip, Fork(Wide, T, Wide) }
+
+fn widen(n: Int): Wide {
+    if (n == 0) { .Tip } else { .Fork(widen(n - 1), spread(n), .Tip) }
+}
+
+fn bumped(w: Wide): Wide {
+    match (w) {
+        .Tip => .Tip,
+        .Fork(l, v, r) => .Fork(bumped(l), v, .Fork(.Tip, v, r)),
+    }
+}
+
+fn total(w: Wide): Int {
+    match (w) {
+        .Tip => 0,
+        .Fork(l, v, r) => ts(v) + total(l) + total(r),
+    }
+}
+
 fn both<C: Allocator>(ctx: C, a: Tree, b: Tree): Tree {
     match ((a, b)) {
         (.Node(l, v, _), .Node(_, w, r)) => .Node(l, str.format(ctx, "${v}${w}"), r),
@@ -339,6 +394,11 @@ test "children moved out of their boxes" {
     assert.equal(keys(ctx, joined), "k10k6,k7,");
     assert.equal(keys(ctx, both(ctx, filled(ctx, 2, .Leaf), .Leaf)), "k3,k7,");
     assert.equal(keys(ctx, both(ctx, .Leaf, filled(ctx, 1, .Leaf))), "k7,");
+    assert.equal(nth(filled(ctx, 12, .Leaf), 0), "k7");
+    assert.equal(nth(filled(ctx, 12, .Leaf), 1), "k0");
+    assert.equal(nth(filled(ctx, 12, .Leaf), 9), "none");
+    assert.equal(total(widen(3)), 600);
+    assert.equal(total(bumped(widen(3))), 1200);
 }
 "#;
     passes("boxed-children", test, 1);

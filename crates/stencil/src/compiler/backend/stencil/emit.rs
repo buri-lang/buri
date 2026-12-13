@@ -550,17 +550,12 @@ impl<'a> Jit<'a> {
                 let w = self.width_of(prog, code.ty_of(*dest));
                 let head = prog.types.enum_head(*ty);
                 let field_ty = head.payload(self.tables, *variant, *field);
-                // The value may take the slot the box's pointer is in, so a
-                // pointer under it is kept in scratch first: the first word,
-                // which no retain or release writes (the spare is a walk's).
-                let d = st.at(*dest);
-                let block = if d < src + 8 && src < d + w {
-                    self.mv(st.scratch, src, 8);
-                    st.scratch
-                } else {
-                    src
-                };
-                self.unbox_from(d, block, w);
+                // The value may take the slot the box's pointer is in, so the
+                // pointer is kept in scratch first: the first word, which no
+                // retain or release writes (the spare is a walk's).
+                self.mv(st.scratch, src, 8);
+                let block = st.scratch;
+                self.unbox_from(st.at(*dest), block, w);
                 self.rc(prog, code, st, *dest, Op::Retain);
                 let glue = self.rc_counted(&field_ty).then(|| {
                     self.helper(Helper::Walk {

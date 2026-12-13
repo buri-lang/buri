@@ -250,6 +250,38 @@ fn fieldless_variants_in_boxed_fields_read_back_as_built() {
     }
 }
 
+/// `Many`'s variants boxed, read back and taken apart through `buri test`:
+/// the tags from the first to the last, past every bit of a 64-bit word.
+#[test]
+fn every_variant_of_an_enum_wider_than_64_reads_back_from_a_box() {
+    let test = format!(
+        r#"{}
+
+fn wrapped(k: Int, d: Int): Many {{
+    if (d == 0) {{ pick(k) }} else {{ .Wrap(wrapped(k, d - 1)) }}
+}}
+
+fn unwrapped(m: Many): Int {{
+    match (m) {{
+        .Wrap(inner) => 1000 + unwrapped(inner),
+        _ => index(m),
+    }}
+}}
+
+test "boxed variants of a wide enum" {{
+    assert.equal(unwrapped(wrapped(0, 2)), 2000);
+    assert.equal(unwrapped(wrapped(15, 1)), 1015);
+    assert.equal(unwrapped(wrapped(16, 2)), 2016);
+    assert.equal(unwrapped(wrapped(63, 3)), 3063);
+    assert.equal(unwrapped(wrapped(64, 1)), 1064);
+    assert.equal(unwrapped(wrapped(69, 2)), 2069);
+}}
+"#,
+        many()
+    );
+    crate::match_moves::passes("wide-boxed", &test, 1);
+}
+
 /// **A tree's `.Leaf` costs no block, on every native backend.** Each
 /// node's two children are boxed, so a tree of depth 10 boxed 2,046 values,
 /// 1,024 of them leaves. A leaf is now `buri_rt_fieldless`'s block for its
