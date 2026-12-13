@@ -289,11 +289,15 @@ whether those alone add untested branches. It gates on the counts alone;
 the per-file lines are there to find the gaps.
 
 A changed line may run on Linux alone. Then a macOS shard can't judge it, so
-`--against-ci` exits 3 and names it:
+`--against-ci` exits 3 and names it. Both cases are in a file no shard here
+built or one with a `target_os`, `target_env` or `target_vendor` cfg:
 
 - a branch side in a changed line that no test here takes;
-- a changed line of code no shard here built, in a file none built or one
-  with a `target_os`, `target_env` or `target_vendor` cfg.
+- a changed line of code no shard here built.
+
+Anywhere else, Linux runs the code as macOS does, so an untaken side fails.
+It fails too when the gate would fail even with Linux taking every side it
+could.
 
 Measure an aarch64 Linux shard, put both in one directory and gate them
 together. With a Linux shard there, its changed lines count, and its
