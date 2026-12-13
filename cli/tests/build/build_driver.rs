@@ -1466,16 +1466,28 @@ fn buri_musl_forces_the_libc_of_a_linux_link() {
     }
 }
 
-/// Under `BURI_MUSL=system`, a C driver that targets musl itself links the
-/// program through the machine's musl driver.
+/// A C driver that targets musl itself, as Alpine's gcc does, links the
+/// program through the machine's musl driver: under `BURI_MUSL=system`, and
+/// under a named linker, which links through the driver too.
 #[cfg_attr(not(target_os = "linux"), ignore = "not run here: needs a Linux host")]
 #[test]
 fn a_c_driver_that_is_musl_s_own_links_the_program() {
     let musl = std::process::Command::new("sh")
-        .args(["-c", "command -v musl-gcc || command -v musl-clang"])
+        .args([
+            "-c",
+            "command -v musl-gcc || command -v musl-clang || \
+             { cc -dumpmachine | grep -q musl && command -v cc; }",
+        ])
         .capped_output()
         .unwrap();
     let musl = String::from_utf8_lossy(&musl.stdout).trim().to_string();
+    if musl.is_empty() {
+        ci::missing(
+            "build::build_driver",
+            "neither a musl driver nor a musl `cc` is on PATH",
+        );
+        return;
+    }
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);
     // A driver that says it targets musl, as Alpine's `cc` does, and can't be
     // pointed at another target.
@@ -1489,31 +1501,24 @@ fn a_c_driver_that_is_musl_s_own_links_the_program() {
         )
         .display()
         .to_string();
-    let built = scratch.run_with_env(
-        &["build", "//cmd/app"],
-        &[("CC", &cc), ("BURI_MUSL", "system")],
-    );
-    // A toolchain whose runtime was built against glibc links no musl
-    // program, through this driver or any other.
-    if built
-        .all()
-        .contains("this toolchain's runtime archive was built against glibc")
-    {
-        built.exits(1);
-        return;
+    for forced in [[("BURI_MUSL", "system")].as_slice(), A_LINKER] {
+        let env = [[("CC", cc.as_str())].as_slice(), forced].concat();
+        let built = scratch.run_with_env(&["build", "--force", "//cmd/app"], &env);
+        // A toolchain whose runtime was built against glibc links no musl
+        // program, through this driver or any other.
+        if built
+            .all()
+            .contains("this toolchain's runtime archive was built against glibc")
+        {
+            built.exits(1);
+            return;
+        }
+        built.ok();
+        scratch
+            .run_with_env(&["run", "//cmd/app"], &env)
+            .ok()
+            .says("native");
     }
-    if musl.is_empty() {
-        built.exits(1).says("error: the link failed (");
-        return;
-    }
-    built.ok();
-    scratch
-        .run_with_env(
-            &["run", "//cmd/app"],
-            &[("CC", &cc), ("BURI_MUSL", "system")],
-        )
-        .ok()
-        .says("native");
 }
 
 /// A C driver that finds no GCC installation for the musl triple, such as
