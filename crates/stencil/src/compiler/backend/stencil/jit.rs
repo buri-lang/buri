@@ -1971,7 +1971,7 @@ impl<'a> Jit<'a> {
             self.helper_at.push((at, self.region.code_addr()));
             i += 1;
         }
-        self.resolve(prog);
+        self.resolve();
     }
 
     /// One drop or copy glue body ([`super::glue::shared_symbol`]), laid out
@@ -2810,7 +2810,7 @@ impl<'a> Jit<'a> {
     /// any object writer emits for the same edge; the linker resolves an
     /// intra-section `BRANCH26` to the same instruction the bake would have
     /// produced, so it costs nothing and it keeps the atom alive.
-    fn resolve(&mut self, prog: &ir::Program) {
+    fn resolve(&mut self) {
         let fixups = std::mem::take(&mut self.fixups);
         for f in fixups {
             let (at, callee) = match f {
@@ -2818,8 +2818,7 @@ impl<'a> Jit<'a> {
                 // Block fixups are resolved per function, in `resolve_blocks`.
                 Fix::Block { .. } | Fix::BlockCond { .. } => continue,
             };
-            let name = symbol_of(prog, callee);
-            self.branch_reloc(at, Target::Symbol(String::from(name).into()));
+            self.branch_reloc(at, Target::Func(callee));
         }
     }
 

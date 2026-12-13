@@ -2560,11 +2560,7 @@ fn unit_hashes(
             Some(known) => known.clone(),
             None => UnitHashes {
                 ir,
-                layout: hash_bytes(
-                    shapes
-                        .closure_signature(types.iter().map(|id| program.types.get(*id).ty))
-                        .as_bytes(),
-                ),
+                layout: shapes.closure_signature(types.iter().map(|id| program.types.get(*id).ty)),
                 compared,
             },
         })
@@ -3286,8 +3282,9 @@ fn agrees_with_full_making(
 
 /// One type's line in a unit's layout term, and the types it reaches.
 struct Shape {
-    /// `show(ty) layout`, a line of [`Shapes::closure_signature`].
-    line: String,
+    /// The digest of `show(ty) layout`, one entry of
+    /// [`Shapes::closure_signature`].
+    line: [u8; 32],
     /// Its type arguments and constituent parts, then — for a nominal type —
     /// the types of its fields or its variants' fields, which is where a shape
     /// reached only across a pointer lives.
@@ -3316,7 +3313,8 @@ impl<'a> Shapes<'a> {
     }
 
     /// The layout term for one unit: the computed layout of every type in the
-    /// transitive closure of the types the unit names, rendered as sorted text.
+    /// transitive closure of the types the unit names, as the digest of each
+    /// type's rendered line, sorted.
     ///
     /// Seeded with the aggregates a unit's functions name ([`collect_types`])
     /// and then walked through every type each of those reaches — type
@@ -3332,8 +3330,10 @@ impl<'a> Shapes<'a> {
     /// A `HashSet` of the visited `Ty` bounds the walk: a recursive type (a
     /// `Tree` whose `Node` holds a `Tree`) is entered once. Each type is
     /// rendered by `types::show`, which is derived from the type and not from
-    /// its interning index, so — like the sort being on text — the string moves
-    /// only when a layout it names moves.
+    /// its interning index, so — like the sort being on the line's digest —
+    /// the term moves only when a layout it names moves. Sorting digests
+    /// rather than lines compares a byte or two where lines share long
+    /// prefixes, and the line is rendered and digested once per program.
     fn closure_signature(
         &mut self,
         seeds: impl Iterator<Item = crate::compiler::semantics::types::Ty>,
@@ -3357,13 +3357,17 @@ impl<'a> Shapes<'a> {
             }
             stack.extend(self.shape(ty).reaches.iter().copied());
         }
-        let mut lines: Vec<&str> = seen
+        let mut lines: Vec<[u8; 32]> = seen
             .iter()
             .filter_map(|ty| self.memo.get(ty))
-            .map(|shape| shape.line.as_str())
+            .map(|shape| shape.line)
             .collect();
         lines.sort_unstable();
-        lines.concat()
+        let mut h = crate::build::cache::Sha256::new();
+        for line in &lines {
+            h.update(line);
+        }
+        h.finish()
     }
 
     fn shape(&mut self, ty: crate::compiler::semantics::types::Ty) -> &Shape {
@@ -3373,11 +3377,16 @@ impl<'a> Shapes<'a> {
         let layouts = &mut self.layouts;
         self.memo.entry(ty).or_insert_with(|| {
             crate::profile::work(crate::profile::Work::TypeLayoutsKeyed, 1);
-            let line = format!(
-                "{} {:?}\n",
-                types::show(tables, None, &[], &ty),
-                layouts.of(ty)
+            let mut line = crate::build::cache::Sha256::new();
+            line.update(
+                format!(
+                    "{} {:?}\n",
+                    types::show(tables, None, &[], &ty),
+                    layouts.of(ty)
+                )
+                .as_bytes(),
             );
+            let line = line.finish_bytes();
             let mut reaches = Vec::new();
             match ty.kind() {
                 TyKind::Con(id, args) => {

@@ -973,19 +973,25 @@ fn assemble_unit(
     // gets an anchor of its own, defined at the slot. Every reference into the pool, a pool word's
     // included, names the last anchor at or before the byte it reaches, so a
     // linker that splits the pool at its symbols keeps each piece whole.
-    let mut slots: Vec<i64> = emitted
+    // A pool no longer than that has the one anchor, and needs no sort to say
+    // so: most units' pools are far shorter.
+    let pool_slot =
+        |r: &region::Reloc| matches!(r.target, region::Target::Pool).then_some(r.addend);
+    let mut anchors: Vec<i64> = vec![0];
+    if emitted
         .code_relocs
         .iter()
-        .filter(|r| matches!(r.target, region::Target::Pool))
-        .map(|r| r.addend)
-        .collect();
-    slots.sort_unstable();
-    let mut anchors: Vec<i64> = vec![0];
-    let mut last = 0;
-    for slot in slots {
-        if slot.saturating_sub(last) > object::MAX_ADDEND {
-            anchors.push(slot);
-            last = slot;
+        .filter_map(pool_slot)
+        .any(|slot| slot > object::MAX_ADDEND)
+    {
+        let mut slots: Vec<i64> = emitted.code_relocs.iter().filter_map(pool_slot).collect();
+        slots.sort_unstable();
+        let mut last = 0;
+        for slot in slots {
+            if slot.saturating_sub(last) > object::MAX_ADDEND {
+                anchors.push(slot);
+                last = slot;
+            }
         }
     }
     // Most relocations name the pool or a function of the program, so those

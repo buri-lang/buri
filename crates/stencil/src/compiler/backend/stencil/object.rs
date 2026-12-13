@@ -591,11 +591,18 @@ fn group_relocs(
     slots.sort_unstable();
     let slot: Vec<u32> = slots.into_iter().map(|(_, new)| new).collect();
 
-    let mut sorted: Vec<usize> = (0..relocs.len()).collect();
-    sorted.sort_by_key(|i| relocs.get(*i).map(|r| (r.section, r.offset)));
+    // The key travels with the index, so the comparison reads no `relocs`.
+    // The stable sort is the one that finds the ascending runs the emitter
+    // already wrote them in.
+    let mut sorted: Vec<(usize, u64, usize)> = relocs
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.section, r.offset, i))
+        .collect();
+    sorted.sort();
 
     let mut out: Vec<Vec<RawReloc>> = (0..sections.len()).map(|_| Vec::new()).collect();
-    for i in sorted {
+    for (_, _, i) in sorted {
         let r = relocs
             .get(i)
             .ok_or_else(|| "relocation index is out of range".to_string())?;

@@ -72,8 +72,8 @@ pub const POOL_ALIGN_X86_64: u32 = 4;
 /// Where a relocation's value comes from.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Target {
-    /// A function of this program, by `FuncIdx`. Resolved inside the object
-    /// when the callee is in this unit and left to the linker when it is not.
+    /// A function of this program, by `FuncIdx`: a relocation against its
+    /// symbol, which the object spells once however many calls name it.
     Func(FuncIdx),
     /// A symbol outside this program: the runtime archive's, or the C
     /// library's. Borrowed when the name is the stencil library's or a
