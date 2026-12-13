@@ -1521,6 +1521,26 @@ test "inserting an existing colliding key replaces rather than duplicating" {
     assert.equal(assert.some(m.get(Collider { id: 8 })), 2);
 }
 
+test "a key absent from a bucket of keys that share a hash pops nothing" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let (small, large, near) = (0 - 2079276582, 1099511627776, 26);
+    assert.equal(
+        (small.hash() == large.hash(), near.hash() & 31 == large.hash() & 31),
+        (true, true),
+    );
+    let ints = map.of(ctx, [(small, 1), (large, 2)]);
+    let (none, same) = ints.pop(ctx, near);
+    assert.equal((none, same.length(), same.get(large)), (.None, 2, .Some(2)));
+    let (a, b, c) = ("k32728", "k261234", "k31");
+    assert.equal((a.hash() == b.hash(), c.hash() & 31 == a.hash() & 31), (true, true));
+    let texts = map.of(ctx, [(a, 1), (b, 2)]);
+    let (gone, kept) = texts.pop(ctx, c);
+    assert.equal((gone, kept.length(), kept.get(b)), (.None, 2, .Some(2)));
+    assert.equal(set.of(ctx, [a, b]).remove(ctx, c).length(), 2);
+}
+
 /// Ids 0 and 8 share a bucket and 1 has its own: each kind of slot answers a
 /// lookup, an insert and a removal for itself, and so does the bucket left as
 /// the whole map once the others are gone.
