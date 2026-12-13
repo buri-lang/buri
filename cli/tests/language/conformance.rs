@@ -170,6 +170,14 @@ fn rejected_case(case: &std::path::Path, corpus: &[std::path::PathBuf]) -> Golde
         g.fail(format!("{name}: compiled, but should not have"));
         return g;
     }
+    if run.code != 1 {
+        g.fail(format!(
+            "{name}: exited {} rather than 1, after printing:\n{}",
+            run.code,
+            indent(&printed)
+        ));
+        return g;
+    }
     if !printed.contains(&expect) {
         g.fail(format!(
             "{name}: expected a diagnostic containing {expect:?}, got:\n{}",
@@ -177,9 +185,17 @@ fn rejected_case(case: &std::path::Path, corpus: &[std::path::PathBuf]) -> Golde
         ));
         return g;
     }
-    let json = scratch
-        .run(&["build", &target, "--error-format=json", "--force"])
-        .all();
+    let json_run = scratch.run(&["build", &target, "--error-format=json", "--force"]);
+    let json = json_run.all();
+    // A refusal exits 1 in either format; -1 is a run a signal ended.
+    if json_run.code != 1 {
+        g.fail(format!(
+            "{name}: `--error-format=json` exited {} rather than 1, after printing:\n{}",
+            json_run.code,
+            indent(&json)
+        ));
+        return g;
+    }
 
     // Every diagnostic answers "what do I do about it?".
     for (i, line) in json.lines().enumerate() {
