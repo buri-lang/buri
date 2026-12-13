@@ -297,7 +297,8 @@ It also counts what `--coverage` leaves out:
 - each integer `/` and `%`, and each `core/bits` shift, which went on or
   aborted. Dividing by a nonzero constant can't abort, so `n / 2` and
   `n / (ROWS + 1)` count nothing. Neither does a shift by a constant
-  inside its value's width, such as `bits.shiftRightU64(n, 56)`. A constant
+  inside its value's width, such as `bits.shiftRightU64(n, 56)`, or by a
+  count masked inside it, such as `bits.shiftLeft(1, n & 63)`. A constant
   here is a literal, a `let` holding one, or `-`, `+` and `*` over those;
 - the code a `derive` stands for, on the `derive`'s line, per operation and
   type: which variant, whether the other value is the same variant, and which
