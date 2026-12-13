@@ -1959,8 +1959,9 @@ impl CDriver {
     ///
     /// Eleven files under `musl/lib/` for a baked host link (`-B musl/lib -L
     /// musl/lib`) or a cross link (`-L musl/lib` and the crt objects by name),
-    /// only `libunwind.a` for a link through the machine's own musl driver, and
-    /// nothing otherwise. The baked bytes come from this binary; the cross bytes
+    /// only `libunwind.a` for a link through the machine's own musl driver (an
+    /// empty one, which the flags don't name, on a toolchain that baked none),
+    /// and nothing otherwise. The baked bytes come from this binary; the cross bytes
     /// come from `runtime_cross`'s `~/.buri` cache.
     ///
     /// One function for every link that runs these flags, the product's and a
@@ -1972,9 +1973,7 @@ impl CDriver {
     pub fn stage_libc(&self) -> std::io::Result<()> {
         match (self.libc, &self.cross) {
             (LibcMode::MuslBaked, _) => stage_sysroot(&self.dir, self.store.as_ref()),
-            (LibcMode::MuslSystem, _) if musl::BAKED => {
-                stage_unwinder(&self.dir, self.store.as_ref())
-            }
+            (LibcMode::MuslSystem, _) => stage_unwinder(&self.dir, self.store.as_ref()),
             (LibcMode::MuslCross, Some(cross)) => stage_cross_sysroot(cross, &self.dir),
             _ => Ok(()),
         }
@@ -2467,7 +2466,8 @@ impl CDriver {
             }
         }
 
-        if let Err(e) = self.stage_libc() {
+        let staged_sysroot = self.stage_libc();
+        if let Err(e) = staged_sysroot {
             diagnostics.push(Diagnostic::error(
                 Span::NONE,
                 format!(
