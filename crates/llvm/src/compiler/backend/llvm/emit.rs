@@ -2831,14 +2831,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let (Some(list), true) = (list, fits) else {
             return false;
         };
-        if at.is_none() && splice != Splice::Push {
-            return false;
-        }
         let b = state.b;
         let word = self.ctx.i64_type();
         let value = self.get(state, list);
         let [base, len] = repr::disassemble_n(b, value);
         let (base, len) = (ptr(base), int(len));
+        // Every map splice takes an index; a push, which takes none, writes
+        // at the end.
         let at = match at {
             Some(at) => int(self.get(state, at)),
             None => len,
