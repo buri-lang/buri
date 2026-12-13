@@ -36,8 +36,8 @@ pub enum Time {
     /// The identifier right after a `let`.
     Named(Location),
     /// An identifier multiplied by a thousand (`steps` 1) or a million
-    /// (`steps` 2), either way round. `span` runs from the first operand to
-    /// the second.
+    /// (`steps` 2), either way round, each alone or in parentheses. `span`
+    /// runs from the first operand to the second, parentheses and all.
     Product {
         count: Location,
         steps: u8,
@@ -108,9 +108,11 @@ impl Lexical {
 }
 
 /// `count * factor` or `factor * count` around the `*` at `star`, with
-/// `count` an identifier and `factor` a thousand or a million.
+/// `count` an identifier and `factor` a thousand or a million, either one
+/// alone or in any number of parentheses of its own.
 fn product(tokens: &Tokens<'_>, star: usize) -> Option<Time> {
-    let (before, after) = (star.checked_sub(1)?, star.saturating_add(1));
+    let (first, before) = operand_before(tokens, star)?;
+    let (after, last) = operand_after(tokens, star)?;
     let steps = |factor: usize| match tokens.int(factor) {
         1_000 => Some(1),
         1_000_000 => Some(2),
@@ -125,10 +127,71 @@ fn product(tokens: &Tokens<'_>, star: usize) -> Option<Time> {
         count: tokens.loc(count),
         steps,
         span: Location {
-            start: tokens.loc(before).start,
-            end: tokens.loc(after).end,
+            start: tokens.loc(first).start,
+            end: tokens.loc(last).end,
         },
     })
+}
+
+/// The operand that ends just before `star`: the index of its first token and
+/// of the one identifier or integer inside it. `(x)` and `((x))` are `x`, and
+/// `f(x)` is a call, not `x`.
+fn operand_before(tokens: &Tokens<'_>, star: usize) -> Option<(usize, usize)> {
+    let mut at = star.checked_sub(1)?;
+    let mut depth = 0usize;
+    while tokens.kind(at) == TokenKind::RParen {
+        depth = depth.saturating_add(1);
+        at = at.checked_sub(1)?;
+    }
+    let inner = at;
+    let mut first = inner;
+    for _ in 0..depth {
+        first = first.checked_sub(1)?;
+        if tokens.kind(first) != TokenKind::LParen {
+            return None;
+        }
+    }
+    let called = depth > 0
+        && first.checked_sub(1).is_some_and(|callee| {
+            matches!(
+                tokens.kind(callee),
+                TokenKind::Ident
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::Gt
+                    | TokenKind::Question
+                    | TokenKind::KeywordSelfValue
+                    | TokenKind::KeywordSelfType
+                    | TokenKind::KeywordFn
+            )
+        });
+    (!called).then_some((first, inner))
+}
+
+/// The operand that starts just after `star`: the index of the one identifier
+/// or integer inside it and of its last token. `(x)` and `((x))` are `x`, and
+/// `(x).y` is not.
+fn operand_after(tokens: &Tokens<'_>, star: usize) -> Option<(usize, usize)> {
+    let mut at = star.saturating_add(1);
+    let mut depth = 0usize;
+    while tokens.kind(at) == TokenKind::LParen {
+        depth = depth.saturating_add(1);
+        at = at.saturating_add(1);
+    }
+    let inner = at;
+    let mut last = inner;
+    for _ in 0..depth {
+        last = last.saturating_add(1);
+        if tokens.kind(last) != TokenKind::RParen {
+            return None;
+        }
+    }
+    let followed = depth > 0
+        && matches!(
+            tokens.kind(last.saturating_add(1)),
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::Dot | TokenKind::Question
+        );
+    (!followed).then_some((inner, last))
 }
 
 /// The index just past a run of the sixteen digits as character literals, or

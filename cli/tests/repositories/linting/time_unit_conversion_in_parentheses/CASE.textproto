@@ -1,0 +1,10 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a unit-named count multiplied by a thousand or a million in parentheses: time-unit-conversion with the count in one or two pairs of parentheses, on either side, with the factor in parentheses, and inside a larger sum, beside a parenthesised count with no unit and a parenthesised thousand nanoseconds that are not findings"
+
+run {
+  args: ["lint", "//cmd/app"]
+  exit: 1
+  golden: "lint.txt"
+}
