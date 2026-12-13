@@ -24,13 +24,14 @@
 //! turn into a silently short answer — and a short answer is exactly the shape
 //! that would corrupt a `link` key.
 //!
-//! # Why threads rather than a thread pool
+//! # Helpers kept for the life of the process
 //!
-//! Two calls per build, of about a hundred milliseconds each. Starting ten
-//! threads costs tens of microseconds; a pool would cost a dependency and a
-//! piece of global state whose lifetime nothing here has an opinion about.
-//! [`pool`] is the exception: `buri test` hands it jobs that are not a pure
-//! function of an index, and its workers live only as long as one call.
+//! A build makes hundreds of [`map`] calls and a test build runs thousands of
+//! helper threads' worth of them, so each call borrows helpers that live as
+//! long as the process rather than starting threads of its own
+//! (`map_items_with`). [`pool`] starts its own workers: `buri build` and
+//! `buri test` hand it jobs that are not a pure function of an index, once a
+//! command, and its workers live only as long as that call.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -247,59 +248,38 @@ where
             .map(|(i, item)| f(&mut state, i, item))
             .collect();
     }
-    let next = AtomicUsize::new(0);
-    let phase = crate::profile::current();
-    let tally = crate::profile::tally();
+    let job = Job {
+        items,
+        init: &init,
+        f: &f,
+        next: AtomicUsize::new(0),
+        phase: crate::profile::current(),
+        tally: crate::profile::tally(),
+        done: std::sync::Mutex::new(Vec::new()),
+        state: std::marker::PhantomData,
+    };
+    {
+        // The calling thread takes items beside the helpers. However it
+        // leaves, by returning or by unwinding, `_lent` takes the job back and
+        // waits for every helper still inside it first: they borrow `items`,
+        // `init` and `f` from this frame.
+        let _lent = HELPERS.lend(&job, width.saturating_sub(1));
+        job.take_items();
+    }
     let mut slots: Vec<Option<R>> = Vec::with_capacity(len);
     slots.resize_with(len, || None);
-    std::thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(width);
-        for _ in 0..width {
-            let cursor = &next;
-            let each = &f;
-            let start = &init;
-            let tally = tally.clone();
-            let worker = std::thread::Builder::new()
-                .name("buri-worker".into())
-                .stack_size(STACK)
-                .spawn_scoped(scope, move || {
-                    let _phase = crate::profile::adopt(phase);
-                    crate::profile::tallied(tally, || {
-                        let mut done: Vec<(usize, R)> = Vec::new();
-                        let mut state = start();
-                        loop {
-                            let i = cursor.fetch_add(1, Ordering::Relaxed);
-                            let Some(item) = items.get(i) else {
-                                return done;
-                            };
-                            done.push((i, each(&mut state, i, item)));
-                        }
-                    })
-                });
-            match worker {
-                Ok(worker) => workers.push(worker),
-                // No thread to be had is a machine problem, and the items this
-                // worker would have taken are still in the cursor: the workers
-                // that did start take them, and whatever is left is computed
-                // below.
-                Err(_) => break,
-            }
+    for (i, value) in job
+        .done
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        if let Some(slot) = slots.get_mut(i) {
+            *slot = Some(value);
         }
-        for worker in workers {
-            // A worker that did not return left its indices to the loop below.
-            for (i, value) in worker.join().unwrap_or_default() {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "a worker takes only indices below `len`, and `slots` holds `len`"
-                )]
-                let slot = &mut slots[i];
-                *slot = Some(value);
-            }
-        }
-    });
-    // Every index that has no result — because no worker started, or because
-    // one did not return — is computed here. This is what makes the fallback a
-    // slower path rather than a different answer.
+    }
+    // Every index that has no result — because a helper did not return — is
+    // computed here. This is what makes the fallback a slower path rather than
+    // a different answer.
     let mut out = Vec::with_capacity(len);
     let mut spare: Option<S> = None;
     for (i, (slot, item)) in slots.into_iter().zip(items).enumerate() {
@@ -312,6 +292,229 @@ where
         });
     }
     out
+}
+
+/// One [`map_items_with`] call, as its calling thread and its helpers see it.
+struct Job<'a, T, S, R, I, F> {
+    items: &'a [T],
+    init: &'a I,
+    f: &'a F,
+    /// The next index nobody has taken.
+    next: AtomicUsize,
+    phase: Option<crate::profile::Phase>,
+    tally: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// What each thread made, handed over as it leaves the job.
+    done: std::sync::Mutex<Vec<(usize, R)>>,
+    /// The scratch table each thread builds with `init`.
+    state: std::marker::PhantomData<fn() -> S>,
+}
+
+impl<T, S, R, I, F> Job<'_, T, S, R, I, F>
+where
+    T: Sync,
+    R: Send,
+    I: Fn() -> S + Sync,
+    F: Fn(&mut S, usize, &T) -> R + Sync,
+{
+    /// Takes items off the shared cursor until there are none, with a scratch
+    /// table of this thread's own, built once it has an item to use it on.
+    fn take_items(&self) {
+        let mut done: Vec<(usize, R)> = Vec::new();
+        let mut state: Option<S> = None;
+        loop {
+            let i = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = self.items.get(i) else {
+                break;
+            };
+            let state = state.get_or_insert_with(self.init);
+            done.push((i, (self.f)(state, i, item)));
+        }
+        if !done.is_empty() {
+            self.done
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append(&mut done);
+        }
+    }
+
+    /// [`take_items`](Self::take_items) on a helper, in the phase and tally of
+    /// the thread that made the job. A helper that panics hands back nothing,
+    /// and the calling thread computes what it had taken.
+    ///
+    /// # Safety
+    ///
+    /// `job` points at a live `Job` of exactly this type.
+    unsafe fn help(job: *const ()) {
+        // SAFETY: the caller's contract.
+        let job = unsafe { &*job.cast::<Self>() };
+        let _phase = crate::profile::adopt(job.phase);
+        crate::profile::tallied(std::sync::Arc::clone(&job.tally), || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.take_items()));
+        });
+    }
+}
+
+/// The threads that help [`map_items_with`] calls, started as the calls first
+/// want them and kept for the life of the process.
+///
+/// A build makes hundreds of these calls and a test build thousands of threads'
+/// worth of them. Each thread started with a [`STACK`]-sized stack cost about
+/// 400k instructions, most of them in the kernel, so starting them afresh for
+/// every call cost one to two billion instructions a build. There are at most
+/// [`cores`] of them, less the calling thread, which always takes items itself.
+/// So a call another call holds the helpers from still finishes, on its own
+/// thread, and a call made from inside a helper's item can never wait on a
+/// helper waiting on it.
+struct Helpers {
+    state: std::sync::Mutex<HelperState>,
+    /// A job was lent.
+    lent: std::sync::Condvar,
+    /// A helper left a job.
+    left: std::sync::Condvar,
+}
+
+struct HelperState {
+    jobs: Vec<Lent>,
+    /// Ids for [`Lent`].
+    next: u64,
+    /// Helpers started, and those waiting for a job or about to.
+    started: usize,
+    idle: usize,
+}
+
+/// A job lent to the helpers: the address of a [`Job`], the function that runs
+/// it, how many more helpers it wants, and how many are inside it.
+struct Lent {
+    id: u64,
+    job: *const (),
+    run: unsafe fn(*const ()),
+    wanted: usize,
+    inside: usize,
+}
+
+// SAFETY: `job` points at a `Job` whose fields are `Sync`, and it is read only
+// while the thread that lent it is waiting for it in `Lending::drop`.
+unsafe impl Send for Lent {}
+
+static HELPERS: Helpers = Helpers {
+    state: std::sync::Mutex::new(HelperState {
+        jobs: Vec::new(),
+        next: 0,
+        started: 0,
+        idle: 0,
+    }),
+    lent: std::sync::Condvar::new(),
+    left: std::sync::Condvar::new(),
+};
+
+/// A job [`Helpers::lend`] lent. Dropping it takes the job back.
+struct Lending {
+    id: u64,
+}
+
+impl Helpers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HelperState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Offers `job` to up to `wanted` helpers, starting helpers until the jobs
+    /// lent want no more than are idle, or there are [`cores`] less one.
+    fn lend<T, S, R, I, F>(&'static self, job: &Job<'_, T, S, R, I, F>, wanted: usize) -> Lending
+    where
+        T: Sync,
+        R: Send,
+        I: Fn() -> S + Sync,
+        F: Fn(&mut S, usize, &T) -> R + Sync,
+    {
+        let mut state = self.lock();
+        state.next = state.next.wrapping_add(1);
+        let id = state.next;
+        state.jobs.push(Lent {
+            id,
+            job: std::ptr::from_ref(job).cast(),
+            run: Job::<T, S, R, I, F>::help,
+            wanted,
+            inside: 0,
+        });
+        let unclaimed: usize = state.jobs.iter().map(|j| j.wanted).sum();
+        let room = cores().saturating_sub(1).saturating_sub(state.started);
+        let start = unclaimed.saturating_sub(state.idle).min(room);
+        state.started = state.started.saturating_add(start);
+        state.idle = state.idle.saturating_add(start);
+        drop(state);
+        for _ in 0..start {
+            let spawned = std::thread::Builder::new()
+                .name("buri-worker".into())
+                .stack_size(STACK)
+                .spawn(|| HELPERS.serve());
+            if spawned.is_ok() {
+                crate::profile::work(crate::profile::Work::HelperThreadsStarted, 1);
+            } else {
+                // No thread to be had is a machine problem: the helpers that
+                // are running take the items, and the calling thread the rest.
+                let mut state = self.lock();
+                state.started = state.started.saturating_sub(1);
+                state.idle = state.idle.saturating_sub(1);
+            }
+        }
+        for _ in 0..wanted {
+            self.lent.notify_one();
+        }
+        Lending { id }
+    }
+
+    /// A helper's life: take a lent job that wants one, run it, and again.
+    fn serve(&self) {
+        let mut state = self.lock();
+        loop {
+            let found = state.jobs.iter_mut().find(|j| j.wanted > 0).map(|j| {
+                j.wanted = j.wanted.saturating_sub(1);
+                j.inside = j.inside.saturating_add(1);
+                (j.id, j.job, j.run)
+            });
+            let Some((id, job, run)) = found else {
+                state = self
+                    .lent
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            };
+            state.idle = state.idle.saturating_sub(1);
+            drop(state);
+            // SAFETY: `run` is the `help` of the type `job` points at, and the
+            // job stays where it is until `inside` is back to 0 below.
+            unsafe { run(job) };
+            state = self.lock();
+            state.idle = state.idle.saturating_add(1);
+            if let Some(j) = state.jobs.iter_mut().find(|j| j.id == id) {
+                j.inside = j.inside.saturating_sub(1);
+            }
+            self.left.notify_all();
+        }
+    }
+}
+
+impl Drop for Lending {
+    /// Wants no more helpers for the job, waits for those inside it to leave,
+    /// and forgets it.
+    fn drop(&mut self) {
+        let mut state = HELPERS.lock();
+        while let Some(at) = state.jobs.iter().position(|j| j.id == self.id) {
+            if let Some(job) = state.jobs.get_mut(at) {
+                job.wanted = 0;
+                if job.inside > 0 {
+                    state = HELPERS
+                        .left
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    continue;
+                }
+            }
+            state.jobs.swap_remove(at);
+        }
+    }
 }
 
 /// How much memory this machine has, in bytes, where it can say.
@@ -975,6 +1178,30 @@ mod tests {
         for (i, value) in out.iter().enumerate() {
             assert_eq!(*value, i * 2);
         }
+    }
+
+    /// A call made from inside another's item finishes, even with every
+    /// helper busy: the thread that makes a call always takes its items too.
+    #[test]
+    fn a_call_inside_an_item_finishes() {
+        let out = map(64, |i| map(64, |j| i * j).iter().sum::<usize>());
+        let expected: Vec<usize> = (0..64).map(|i| i * (0..64).sum::<usize>()).collect();
+        assert_eq!(out, expected);
+    }
+
+    /// Calls from many threads at once share the helpers, and each gets its
+    /// own answer.
+    #[test]
+    fn calls_from_many_threads_get_their_own_answers() {
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..16)
+                .map(|t| scope.spawn(move || map(500, |i| i * t)))
+                .collect();
+            for (t, call) in calls.into_iter().enumerate() {
+                let out = call.join().unwrap();
+                assert!(out.iter().enumerate().all(|(i, v)| *v == i * t), "{t}");
+            }
+        });
     }
 
     /// The degenerate widths, which are the ones a small repository takes.

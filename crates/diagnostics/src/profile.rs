@@ -315,9 +315,12 @@ pub enum Work {
     /// Files a load read that were looked for among the files its key's
     /// rules list, one lookup a file (`build/actions.rs`).
     ReadPathsLookedUp,
+    /// Threads started to help whole-program work, which live as long as the
+    /// process (`parallel.rs`).
+    HelperThreadsStarted,
 }
 
-const WORKS: usize = Work::ReadPathsLookedUp as usize + 1;
+const WORKS: usize = Work::HelperThreadsStarted as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -380,6 +383,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "recorded reads digested",
     "generated code's files walked",
     "read paths looked up",
+    "helper threads started",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

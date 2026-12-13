@@ -583,6 +583,50 @@ fn a_build_on_many_threads_keys_each_types_layout_once() {
     assert_eq!(keyed("8"), alone, "type layouts keyed");
 }
 
+/// **A build starts its helper threads once, however many programs it
+/// builds.** Every spread of whole-program work over the cores started fresh
+/// threads with a 256 MB stack, about 400k instructions each: thousands per
+/// large build. Now the threads that help are kept, at most one fewer than
+/// the cores, so six programs start as many as one does. Every program runs.
+#[test]
+fn a_build_starts_its_helper_threads_once_however_many_programs_it_builds() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let (items, body) = many_recursive(60);
+    let started = |programs: usize| {
+        let scratch = large_shape("native", &items, &body);
+        let build = scratch.read("app/BUILD.buri");
+        let main = scratch.read("app/main.buri");
+        for k in 1..programs {
+            scratch.write(&format!("app{k}/BUILD.buri"), &build);
+            scratch.write(&format!("app{k}/main.buri"), &main);
+        }
+        let run = scratch.run_with_env(
+            &["build", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "4")],
+        );
+        run.ok();
+        for k in 0..programs {
+            let name = if k == 0 {
+                "app".to_string()
+            } else {
+                format!("app{k}")
+            };
+            let binary = scratch.path(&format!(
+                ".buri/out/native/{}/{name}/{name}",
+                host_variant()
+            ));
+            let ran = std::process::Command::new(binary).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "1830\n", "{name}");
+        }
+        work_count(&run.all(), "helper threads started").unwrap()
+    };
+    assert_eq!(started(1), 3.0, "one program");
+    assert_eq!(started(6), 3.0, "six programs");
+}
+
 /// **Lint looks each identifier a module writes up once.** It looked each up
 /// in two tables, one for the names written outside an import and one for
 /// the names counted as undeclared. A function of [`many_recursive`] writes
