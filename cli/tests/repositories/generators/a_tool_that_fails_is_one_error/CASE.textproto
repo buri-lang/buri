@@ -1,0 +1,22 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a generator whose tool fails is one error, where the entry is written: no name a library re-exports from it is reported again where a program reads it, as a member, as a struct literal's head or as a type"
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "run.txt"
+}
+
+edit {
+  file: "tools/gen/tool.buri"
+  replace: "let modules = [wrote(ctx, ROWS)];"
+  with: "let modules = [wrote(ctx, ROWS)] + 1;"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "failed.txt"
+}

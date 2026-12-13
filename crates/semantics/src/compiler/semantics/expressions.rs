@@ -622,7 +622,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     }
                     _ => {
                         if self.is_unsolved(&bty) {
-                            self.report_untyped_receiver(&index.to_string(), index_span);
+                            self.report_untyped_receiver(&bty, &index.to_string(), index_span);
                         } else if !bty.is_error() {
                             let shown = self.show_ty(&bty);
                             self.templated("not-tuple", span).bind("type", shown);
@@ -2086,7 +2086,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             return;
         }
         if self.is_unsolved(recv) {
-            return self.report_untyped_receiver(name, span);
+            return self.report_untyped_receiver(recv, name, span);
         }
         let shown = self.show_ty(recv);
         let mut notes = Vec::new();
@@ -2390,7 +2390,7 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     fn report_no_field(&mut self, ty: &Ty, name: &str, span: Span) {
         if self.is_unsolved(ty) {
-            return self.report_untyped_receiver(name, span);
+            return self.report_untyped_receiver(ty, name, span);
         }
         let shown = self.show_ty(ty);
         let mut near = None;
@@ -2494,7 +2494,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // names no enum either.
         let exp = expected.map(|t| self.resolve(t));
         let Some(exp) = exp.filter(|t| !self.is_unsolved(t)) else {
-            self.report_untyped_variant(name, dot_span);
+            self.report_untyped_variant(exp.as_ref(), name, dot_span);
             return self.error_expr(span);
         };
         // Only an enum has variants; any other position gets the mismatch
@@ -2708,12 +2708,14 @@ impl<'a, 'b> Infer<'a, 'b> {
             V::Generic { args, .. } => Some(self.elaborate_all(args)),
             _ => None,
         };
-        let Some(con) = self.struct_lit_head(head) else {
-            if self.head_import_failed(head) {
+        let con = match self.struct_lit_head(head) {
+            Ok(con) => con,
+            Err(answered) => {
+                if !answered && !self.head_import_failed(head) {
+                    self.templated("struct-literal-head", head_span);
+                }
                 return self.error_expr(span);
             }
-            self.templated("struct-literal-head", head_span);
-            return self.error_expr(span);
         };
         // The fields are what this needs; copying the `TyCon` for them copied
         // its name and its generics too, per literal.
@@ -2976,24 +2978,40 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
-    fn struct_lit_head(&mut self, head: ExprId) -> Option<TyConId> {
+    /// The struct a literal's head names. `Err(true)` when it names nothing
+    /// and that is already answered: `ns.Name`, with `ns` a namespace import
+    /// whose module exports no `Name`, is reported as the missing member it
+    /// is, or not at all when what the module would re-export failed to load.
+    fn struct_lit_head(&mut self, head: ExprId) -> Result<TyConId, bool> {
         match self.tree().expr(head) {
-            V::Ident { name, .. } => match self.c.scope(self.module).name(name)? {
-                Sym::Ty(c) => Some(*c),
-                _ => None,
+            V::Ident { name, .. } => match self.c.scope(self.module).name(name) {
+                Some(Sym::Ty(c)) => Ok(*c),
+                _ => Err(false),
             },
             V::Generic { base, .. } => self.struct_lit_head(base),
-            V::Field { base, name, .. } => {
+            V::Field {
+                base,
+                name,
+                name_span,
+                ..
+            } => {
                 let V::Ident { name: head, .. } = self.tree().expr(base) else {
-                    return None;
+                    return Err(false);
                 };
-                let ns = self.c.scope(self.module).namespaces.get(head).copied()?;
-                match self.c.lookup_export(ns, name)? {
-                    Sym::Ty(c) => Some(c),
-                    _ => None,
+                let Some(ns) = self.c.scope(self.module).namespaces.get(head).copied() else {
+                    return Err(false);
+                };
+                match self.c.lookup_export(ns, name) {
+                    Some(Sym::Ty(c)) => Ok(c),
+                    Some(_) => Err(false),
+                    None => {
+                        self.c
+                            .report_no_such_member(ns, name, name_span, Sym::is_type);
+                        Err(true)
+                    }
                 }
             }
-            _ => None,
+            _ => Err(false),
         }
     }
 

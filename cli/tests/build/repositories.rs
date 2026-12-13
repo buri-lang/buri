@@ -150,6 +150,10 @@ fn proto_schemas() {
 /// `a_restored_input_is_read_again` is about the cache rather than the rule:
 /// a lint answer worked out while an input was missing, or under an older
 /// tool, is not served once the input is back or the tool has moved.
+///
+/// `a_tool_that_fails_is_one_error` is about diagnostics: a library that
+/// re-exports from a generator whose tool failed reports only the failure, not
+/// each name a program reads through it.
 #[test]
 fn generators() {
     run_corpus(

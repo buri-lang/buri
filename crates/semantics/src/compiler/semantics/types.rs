@@ -1844,6 +1844,9 @@ struct Var<L> {
     class: Option<Class<L>>,
     /// The span the variable was created at, for defaulting diagnostics.
     span: Span,
+    /// Whether the variable met `Error`, which unifies without binding it: a
+    /// failed name or expression already reported is why nothing knows it.
+    met_error: bool,
 }
 
 /// What a numeric literal's variable is constrained to. An integer one carries
@@ -1902,6 +1905,7 @@ impl<L> Subst<L> {
             ty: None,
             class,
             span,
+            met_error: false,
         });
         Ty::var(id)
     }
@@ -1950,7 +1954,17 @@ impl<L> Subst<L> {
     }
 
     fn set(&mut self, id: TyVarId, ty: Ty) {
+        let met_error = self.var(id).met_error;
+        if let TyKind::Var(other) = ty.kind() {
+            self.var_mut(*other).met_error |= met_error;
+        }
         self.var_mut(id).ty = Some(ty);
+    }
+
+    /// Whether `t` is a variable nothing has bound because it met `Error`:
+    /// what doesn't know its type was already reported where it failed.
+    pub fn met_error(&self, t: &Ty) -> bool {
+        matches!(self.shallow(t).kind(), TyKind::Var(id) if self.var(*id).met_error)
     }
 
     /// This body's variables.
@@ -2027,6 +2041,10 @@ impl<L> Subst<L> {
             return Ok(());
         }
         match (a.kind(), b.kind()) {
+            (TyKind::Error, TyKind::Var(id)) | (TyKind::Var(id), TyKind::Error) => {
+                self.var_mut(*id).met_error = true;
+                Ok(())
+            }
             (TyKind::Error, _) | (_, TyKind::Error) => Ok(()),
             (TyKind::Var(x), _) => self.bind(tables, *x, &b),
             // `bind` answers a refusal variable first; this side's variable is

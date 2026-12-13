@@ -1914,6 +1914,11 @@ impl<'a> Checker<'a> {
         span: Span,
         wanted: fn(&Sym) -> bool,
     ) {
+        // What the module would re-export under the name was reported where
+        // it failed to load, such as a generator that stopped.
+        if self.reexported_from_nothing(ns, name) {
+            return;
+        }
         if self.scope(ns).own.contains_key(name) {
             let path = self.import_path(ns);
             self.report_private(name, &path, span);

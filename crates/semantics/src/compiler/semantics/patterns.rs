@@ -324,7 +324,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if ty.is_error() {
                     // Already reported.
                 } else if self.is_unsolved(ty) {
-                    self.report_untyped_variant(head, span);
+                    self.report_untyped_variant(Some(ty), head, span);
                 } else {
                     let shown = self.show_ty(ty);
                     self.report_dot_form_against(&shown, head, span);

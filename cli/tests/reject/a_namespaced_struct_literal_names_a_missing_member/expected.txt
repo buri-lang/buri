@@ -1,0 +1,16 @@
+error: "core/order" does not export `Point` [unknown-export]
+ --> cmd/a_namespaced_struct_literal_names_a_missing_member/main.buri:5:21
+  |
+5 |   let point = order.Point { x: 1 };
+  |                     ^^^^^
+  |
+  = the module exports 19 names
+  = fix: correct the member name, or check `buri docs core/order`
+
+    A re-export names only what its module exports, so a library's surface is
+    never wider than the modules behind it. A namespace like fs stands for the
+    module its import named, and only that module's exports may follow the dot.
+    This covers types, bounds and impl heads too, such as list.Vector<Int> and
+    <T: order.Comparable>. If no import bound the namespace at all, the error is
+    unknown-name instead.
+

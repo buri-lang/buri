@@ -1312,8 +1312,12 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// A `.Variant` — as an expression or as a pattern — where nothing says
     /// which enum it belongs to. When exactly one enum in scope declares it,
-    /// the fix names that enum.
-    pub(crate) fn report_untyped_variant(&mut self, variant: &str, span: Span) {
+    /// the fix names that enum. Nothing, when what should have said met a
+    /// failure already reported.
+    pub(crate) fn report_untyped_variant(&mut self, ty: Option<&Ty>, variant: &str, span: Span) {
+        if ty.is_some_and(|t| self.subst.met_error(t)) {
+            return;
+        }
         let tables = &self.c.tables;
         let owners: Vec<(&str, TyConId, VariantId)> = self
             .c
@@ -1343,8 +1347,12 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     /// A `.member` read from a value nothing has given a type yet, such as a
-    /// closure's parameter with no annotation.
-    pub(crate) fn report_untyped_receiver(&mut self, member: &str, span: Span) {
+    /// closure's parameter with no annotation. Nothing, when the value met a
+    /// failure already reported, such as a type from a failed import.
+    pub(crate) fn report_untyped_receiver(&mut self, ty: &Ty, member: &str, span: Span) {
+        if self.subst.met_error(ty) {
+            return;
+        }
         self.templated("untyped-receiver", span)
             .bind("member", member.to_string());
     }

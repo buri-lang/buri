@@ -1,0 +1,21 @@
+//! A generator that writes one module, `rows`: a struct, an enum and a
+//! function that makes the struct.
+
+from "core/buri/ast" import * as ast;
+from "core/tool" import { Generated, GenerateRequest };
+from "platform/effect" import { Allocator };
+
+let ROWS: Str =
+    "export struct Row {\n    export id: Int,\n}\n\nexport enum Kind {\n    Plain,\n    Fancy,\n}\n\nexport fn first(): Row {\n    Row { id: 1 }\n}\n";
+
+export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generated {
+    let modules = [wrote(ctx, ROWS)];
+    Generated { modules: modules, diagnostics: [], needs: [] }
+}
+
+fn wrote<C: Allocator>(ctx: C, text: Str): (Str, ast.Module) {
+    match (ast.parse(ctx, "", text)) {
+        .Ok(parsed) => ("rows", parsed),
+        .Err(_) => ("rows", ast.Module { items: [], docs: [] }),
+    }
+}

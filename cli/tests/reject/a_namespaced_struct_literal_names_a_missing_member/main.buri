@@ -1,0 +1,7 @@
+// EXPECT: "core/order" does not export `Point`
+from "core/order" import * as order;
+
+fn make(): Int {
+  let point = order.Point { x: 1 };
+  point.x
+}
