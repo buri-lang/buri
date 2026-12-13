@@ -128,6 +128,13 @@
         # `cc-rs` spells its per-target variables with underscores:
         # `CC_aarch64_unknown_linux_musl`. Same string, one substitution.
         muslKey = builtins.replaceStrings [ "-" ] [ "_" ] muslTarget;
+        # A `cc` that is musl's own gcc, as Alpine's is, for
+        # `cli/tests/native/link.rs` to link through on Linux. musl's wrapper
+        # runs the unwrapped gcc, as Debian's runs the system's: through the
+        # stdenv's wrapper the link took glibc's `libc.so` instead of musl's.
+        muslGcc = pkgs.writeShellScriptBin "musl-gcc" ''
+          REALGCC=${pkgs.gcc.cc}/bin/gcc exec ${pkgs.musl.dev}/bin/musl-gcc "$@"
+        '';
 
         # The compiler this package and the dev shell are built by, on every
         # system: the one `rust-toolchain.toml` pins, which is also the one CI
@@ -813,12 +820,14 @@
           # mold is ELF-only -- it fails with "mold does not support macOS",
           # and the Mach-O fork was archived in November 2024 with its author
           # recommending Apple's linker (BUILD-AND-WATCH.md §3).
-          ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.mold;
+          ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+            pkgs.mold
+            muslGcc
+          ];
         }
         # On Linux, `cc` and `CC` are clang, as on macOS. The stdenv's are gcc,
         # which has no `--target=`: `cli/build.rs` then writes an empty stencil
-        # library and runtime archive, and a link finds no C driver for musl,
-        # since nixpkgs has no `musl-gcc`. `PATH`, because the toolchain
+        # library and runtime archive. `PATH`, because the toolchain
         # propagates gcc's wrapper ahead of every package here.
         #
         # No `NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING`: with it, the wrapper puts
@@ -907,6 +916,7 @@
             lld
             pkgs.mold
             pkgs.valgrind
+            muslGcc
             # `taskset`, which pins a measured process to one core.
             pkgs.util-linux
             # What runs the build-time generators of the goals' monorepo
