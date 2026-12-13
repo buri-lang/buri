@@ -2443,7 +2443,7 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// glue can be sized from, reached across the pointers and erased carriers a
 /// one-level `Layout` stops at. An inlined field was already caught by the
 /// owner's own computed layout; a field behind a pointer, a list element, or an
-/// erased carrier's element is caught now. See [`Shapes::closure`].
+/// erased carrier's element is caught now. See [`Shapes::closure_signature`].
 ///
 /// The shape lines are sorted **as text**, not by `TypeId`. A `TypeId` is a
 /// program-global interning index, so ordering by it makes an unrelated unit's
@@ -2471,13 +2471,14 @@ fn unit_hashes(
     // returns in index order, which is what keeps `keys` in unit order for
     // `codegen_units_for` and in link order for `link_key`.
     let units: Vec<_> = program.units.iter().zip(known).collect();
+    let owned = Owned::of(program);
     let named = crate::parallel::map_items_with(&units, String::new, |text, _, &(unit, known)| {
         if known.is_some() {
-            return (String::new(), Vec::new(), false);
+            return (String::new(), Vec::new(), Vec::new());
         }
         text.clear();
         let mut types: Vec<ir::TypeId> = Vec::new();
-        let mut reads = false;
+        let mut compared = Vec::new();
         for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
             program.render_func_into(func, text);
             // The places its aborts print are in the object too.
@@ -2490,12 +2491,14 @@ fn unit_hashes(
             if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {
                 text.push_str("named elsewhere\n");
             }
-            reads |= beyond_rendering(program, at, declared, text);
+            beyond_rendering(program, &owned, at, declared, text, &mut compared);
             collect_types(func, &mut types);
         }
         types.sort_unstable();
         types.dedup();
-        (hash_bytes(text.as_bytes()), types, reads)
+        compared.sort_unstable_by_key(|ty: &crate::compiler::semantics::types::Ty| ty.identity());
+        compared.dedup();
+        (hash_bytes(text.as_bytes()), types, compared)
     });
     // Then each unit's layout term, on this thread, so that one [`Shapes`]
     // memo renders each type once. The units of a program reach mostly the
@@ -2504,69 +2507,96 @@ fn unit_hashes(
     known
         .iter()
         .zip(named)
-        .map(|(known, (ir, types, reads))| match known {
+        .map(|(known, (ir, types, compared))| match known {
             Some(known) => known.clone(),
-            None => {
-                let reached = shapes.closure(types.iter().map(|id| program.types.get(*id).ty));
-                let layout = hash_bytes(shapes.signature_of(&reached).as_bytes());
-                let mut compared: Vec<_> = if reads {
-                    reached.into_iter().collect()
-                } else {
-                    Vec::new()
-                };
-                compared.sort_unstable_by_key(|ty| ty.identity());
-                UnitHashes {
-                    ir,
-                    layout,
-                    compared,
-                }
-            }
+            None => UnitHashes {
+                ir,
+                layout: hash_bytes(
+                    shapes
+                        .closure_signature(types.iter().map(|id| program.types.get(*id).ty))
+                        .as_bytes(),
+                ),
+                compared,
+            },
         })
         .collect()
 }
 
 /// Appends to `text` what function `at`'s object reads that its rendering
-/// leaves out, and answers whether it calls a row that compares what it keeps
-/// ([`Extra::Owned`], [`UnitHashes::compared`]).
+/// leaves out, and to `compared` the types whose comparison it may hand a row
+/// that keeps what it's given ([`Extra::Owned`]).
 ///
 /// - A closure's thunk passes each argument the way the target takes it
 ///   (`ir::Facts::params`), which rc decides from the target's body.
 /// - The backend's [`declared`](backend::Backend::declared) term, for `at`
 ///   and for each function it names from another unit.
+/// - Such a row carries the type of an argument, of the answer, or of a list
+///   element of either, called here or as `at`'s own body.
 ///
 /// [`Extra::Owned`]: crate::compiler::backend::runtime_table::Extra::Owned
 fn beyond_rendering(
     program: &ir::Program,
+    owned: &Owned,
     at: FuncIdx,
     declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
     text: &mut String,
-) -> bool {
-    use crate::compiler::backend::runtime_table::{entry, Extra};
+    compared: &mut Vec<crate::compiler::semantics::types::Ty>,
+) {
+    use crate::compiler::semantics::types::TyKind;
     use std::fmt::Write as _;
-    let owned = |key: &str| entry(key).is_some_and(|e| e.extra() == Extra::Owned);
-    let runtime = |f: &ir::Func| program.runtime_key(f).is_some_and(owned);
+    let runtime = |f: &ir::Func| f.runtime().is_some_and(|r| *owned.runtimes.get(r.key));
+    let mut carried = |types: &mut dyn Iterator<Item = ir::Type>| {
+        for t in types {
+            let ir::Type::Agg(agg) = t else { continue };
+            let ty = program.types.get(agg.id()).ty;
+            compared.push(ty);
+            if let TyKind::Array(element) = ty.kind() {
+                compared.push(*element);
+            }
+        }
+    };
     let func = program.funcs.get(at);
-    let mut reads = runtime(func);
+    if runtime(func) {
+        carried(&mut func.sig.params.iter().copied().chain([func.sig.ret]));
+    }
     if let Some(declared) = declared {
         let _ = writeln!(text, "declared {}", declared.get(at));
     }
-    let Some(code) = func.code() else {
-        return reads;
-    };
+    let Some(code) = func.code() else { return };
     for inst in code.blocks().iter().flat_map(|b| &b.insts) {
         let named = match inst {
-            ir::Inst::Call { func: callee, .. } => {
-                reads |= runtime(program.funcs.get(*callee));
+            ir::Inst::Call {
+                dest,
+                func: callee,
+                args,
+            } => {
+                if runtime(program.funcs.get(*callee)) {
+                    carried(&mut std::iter::once(dest).chain(args).map(|v| code.ty_of(*v)));
+                }
                 *callee
             }
-            ir::Inst::MakeClosure { func: target, .. } => {
-                let target_func = program.funcs.get(*target);
-                let _ = writeln!(text, "closure params {:?}", target_func.facts.params);
-                *target
-            }
-            ir::Inst::CallIntrinsic { key, .. } => {
-                reads |= owned(program.intrinsic(*key));
+            ir::Inst::CallIntrinsic {
+                dest, key, args, ..
+            } => {
+                if *owned.intrinsics.get(*key) {
+                    carried(
+                        &mut std::iter::once(dest)
+                            .chain(args.iter())
+                            .map(|v| code.ty_of(*v)),
+                    );
+                }
                 continue;
+            }
+            ir::Inst::MakeClosure { func: target, .. } => {
+                text.push_str("closure params ");
+                for passing in &program.funcs.get(*target).facts.params {
+                    text.push(match passing {
+                        ir::Passing::Own => 'o',
+                        ir::Passing::Borrow(_) => 'b',
+                    });
+                }
+                text.push('\n');
+                *target
             }
             _ => continue,
         };
@@ -2575,7 +2605,27 @@ fn beyond_rendering(
             let _ = writeln!(text, "uses {} {}", callee.symbol, declared.get(named));
         }
     }
-    reads
+}
+
+/// Whether each runtime key and intrinsic key a program names is a row that
+/// keeps what it's given ([`Extra::Owned`]), asked once per key rather than
+/// once per call.
+///
+/// [`Extra::Owned`]: crate::compiler::backend::runtime_table::Extra::Owned
+struct Owned {
+    runtimes: crate::compiler::semantics::layered::Dense<ir::RuntimeId, bool>,
+    intrinsics: crate::compiler::semantics::layered::Dense<ir::IntrinsicId, bool>,
+}
+
+impl Owned {
+    fn of(program: &ir::Program) -> Self {
+        use crate::compiler::backend::runtime_table::{entry, Extra};
+        let owned = |key: &str| entry(key).is_some_and(|e| e.extra() == Extra::Owned);
+        Owned {
+            runtimes: program.runtimes.map(|key| owned(key)),
+            intrinsics: program.intrinsics.map(|key| owned(key)),
+        }
+    }
 }
 
 /// A unit's [`unit_hashes`]: its rendered IR, its layout term, and the types
@@ -2584,12 +2634,12 @@ fn beyond_rendering(
 struct UnitHashes {
     ir: String,
     layout: String,
-    /// Every type the unit reaches if it calls a runtime row that compares
-    /// what it keeps, else none. The row gets `ir::Program::cell_equal`'s
-    /// comparison for the value's type, which is the whole program's choice:
-    /// a derived one is named after the first type that reached its shape. So
-    /// [`UnitKeys::key`] folds in this program's comparison for each, memo
-    /// hit or not.
+    /// Every type the unit's calls to a runtime row that compares what it
+    /// keeps can carry ([`beyond_rendering`]). The row gets
+    /// `ir::Program::cell_equal`'s comparison for the value's type, which is
+    /// the whole program's choice: a derived one is named after the first
+    /// type that reached its shape. So [`UnitKeys::key`] folds in this
+    /// program's comparison for each, memo hit or not.
     compared: Vec<crate::compiler::semantics::types::Ty>,
 }
 
@@ -3199,7 +3249,7 @@ fn agrees_with_full_making(
 
 /// One type's line in a unit's layout term, and the types it reaches.
 struct Shape {
-    /// `show(ty) layout`, a line of [`Shapes::closure`].
+    /// `show(ty) layout`, a line of [`Shapes::closure_signature`].
     line: String,
     /// Its type arguments and constituent parts, then — for a nominal type —
     /// the types of its fields or its variants' fields, which is where a shape
@@ -3228,8 +3278,8 @@ impl<'a> Shapes<'a> {
         }
     }
 
-    /// The transitive closure of the types a unit names, whose computed
-    /// layouts are its layout term ([`Shapes::signature_of`]).
+    /// The layout term for one unit: the computed layout of every type in the
+    /// transitive closure of the types the unit names, rendered as sorted text.
     ///
     /// Seeded with the aggregates a unit's functions name ([`collect_types`])
     /// and then walked through every type each of those reaches — type
@@ -3243,11 +3293,14 @@ impl<'a> Shapes<'a> {
     /// served stale.
     ///
     /// A `HashSet` of the visited `Ty` bounds the walk: a recursive type (a
-    /// `Tree` whose `Node` holds a `Tree`) is entered once.
-    fn closure(
+    /// `Tree` whose `Node` holds a `Tree`) is entered once. Each type is
+    /// rendered by `types::show`, which is derived from the type and not from
+    /// its interning index, so — like the sort being on text — the string moves
+    /// only when a layout it names moves.
+    fn closure_signature(
         &mut self,
         seeds: impl Iterator<Item = crate::compiler::semantics::types::Ty>,
-    ) -> crate::hash::Set<crate::compiler::semantics::types::Ty> {
+    ) -> String {
         use crate::compiler::semantics::types::{Ty, TyKind};
 
         let mut seen: crate::hash::Set<Ty> = crate::hash::Set::default();
@@ -3267,17 +3320,6 @@ impl<'a> Shapes<'a> {
             }
             stack.extend(self.shape(ty).reaches.iter().copied());
         }
-        seen
-    }
-
-    /// The layout term of the types [`Shapes::closure`] reached, as sorted
-    /// text. Each type is rendered by `types::show`, which is derived from the
-    /// type and not from its interning index, so — like the sort being on
-    /// text — the string moves only when a layout it names moves.
-    fn signature_of(
-        &self,
-        seen: &crate::hash::Set<crate::compiler::semantics::types::Ty>,
-    ) -> String {
         let mut lines: Vec<&str> = seen
             .iter()
             .filter_map(|ty| self.memo.get(ty))
