@@ -4050,8 +4050,8 @@ const GENERIC_INTRINSICS: &[&str] = &[
     // type and given its stride and glue by `Extra::Owned` (`runtime_table`).
     "map.exchangeAt",
     "map.insertAt",
-    "map.removeAt",
     "map.putAt",
+    "map.removeAt",
     "map.replaceAt",
     "map.swapRemove",
     "map.takeAt",
@@ -4550,8 +4550,8 @@ mod tests {
         list.insertAt list.join list.length list.map list.mapCtx list.push \
         list.range list.removeAt \
         list.repeat list.replaceAt list.reverse list.slice list.sortBy list.take list.zip \
-        map.exchangeAt map.insertAt map.removeAt map.replaceAt \
-        map.putAt map.swapRemove map.takeAt \
+        map.exchangeAt map.insertAt map.putAt map.removeAt \
+        map.replaceAt map.swapRemove map.takeAt \
         number.maxValue number.minValue \
         orderedmap.exchangeAt \
         platforms_testing_state.stateNew platforms_testing_state.statePut \
