@@ -317,7 +317,8 @@ impl Cache {
         let len = |tag: &[u8], bytes: &[u8]| {
             tag.get(..8) == Some(&(bytes.len() as u64).to_le_bytes()[..])
         };
-        Self::read_checked(&self.path(key), None, len).map(|(bytes, _)| bytes)
+        self.read_checked(&self.path(key), None, len)
+            .map(|(bytes, _)| bytes)
     }
 
     /// The entry at `path` and its open file, while `intact` says its bytes
@@ -327,7 +328,11 @@ impl Cache {
     /// extended attributes leaves every entry, unless it's empty. That is
     /// what a crash leaves between making an entry and tagging it
     /// ([`Cache::put_in_place`]).
+    ///
+    /// An entry found is marked used ([`in_use`]), so no sweep removes it
+    /// while this build may still read it.
     fn read_checked(
+        &self,
         path: &Path,
         opened: Option<Count>,
         intact: impl Fn(&[u8], &[u8]) -> bool,
@@ -335,18 +340,21 @@ impl Cache {
         let file = std::fs::File::open(path).ok()?;
         opened.into_iter().for_each(crate::build::counted::add);
         let tag = tag::get_open(&file);
-        let file = open::Open::new(file)?;
+        let meta = file.metadata().ok()?;
+        let file = open::Open::new(file, &meta)?;
         let bytes = file.read()?;
         let intact = match tag {
             Some(tag) => intact(&tag, &bytes),
             None => !bytes.is_empty(),
         };
-        intact.then_some((bytes, file))
+        (intact && in_use(&self.dir, path, &meta)).then_some((bytes, file))
     }
 
-    /// Whether an entry is stored under `key`, without reading it.
+    /// Whether an entry is stored under `key`, without reading it. One found
+    /// is marked used ([`in_use`]).
     pub fn has(&self, key: &ActionKey) -> bool {
-        self.path(key).exists()
+        let path = self.path(key);
+        std::fs::metadata(&path).is_ok_and(|meta| in_use(&self.dir, &path, &meta))
     }
 
     /// [`Cache::get`] for an entry [`Cache::put_checked`] stored, checked
@@ -360,7 +368,7 @@ impl Cache {
             return file.read();
         }
         let hash = |tag: &[u8], bytes: &[u8]| tag == tag::of(bytes);
-        let (bytes, file) = Self::read_checked(&path, Some(Count::EntriesOpened), hash)?;
+        let (bytes, file) = self.read_checked(&path, Some(Count::EntriesOpened), hash)?;
         open::hold(path, file);
         Some(bytes)
     }
@@ -383,16 +391,16 @@ impl Cache {
     ///
     /// An entry that no longer has the length it was stored with is not there.
     /// Only the length, so the check is one call beside the `stat`, and an
-    /// artifact of a hundred megabytes is not read.
+    /// artifact of a hundred megabytes is not read. One found is marked used
+    /// ([`in_use`]).
     pub fn entry(&self, key: &ActionKey) -> Option<PathBuf> {
         let path = self.path(key);
-        let len = std::fs::metadata(&path)
+        let meta = std::fs::metadata(&path)
             .ok()
-            .filter(std::fs::Metadata::is_file)?
-            .len();
+            .filter(std::fs::Metadata::is_file)?;
         match tag::get(&path) {
-            Some(tag) if tag.get(..8) != Some(&len.to_le_bytes()[..]) => None,
-            _ => Some(path),
+            Some(tag) if tag.get(..8) != Some(&meta.len().to_le_bytes()[..]) => None,
+            _ => in_use(&self.dir, &path, &meta).then_some(path),
         }
     }
 
@@ -453,8 +461,8 @@ impl Cache {
             .ok()
             .filter(std::fs::Metadata::is_file)?;
         match tag::get(&path) {
-            Some(tag) if tag != stamp(meta.len(), Some(meta)) => None,
-            _ => Some(path),
+            Some(tag) if tag != stamp(meta.len(), Some(meta.clone())) => None,
+            _ => in_use(&self.dir, &path, &meta).then_some(path),
         }
     }
 
@@ -638,8 +646,8 @@ mod open {
     }
 
     impl Open {
-        pub fn new(file: std::fs::File) -> Option<Open> {
-            let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        pub fn new(file: std::fs::File, meta: &std::fs::Metadata) -> Option<Open> {
+            let len = usize::try_from(meta.len()).ok()?;
             Some(Open { file, len })
         }
 
@@ -929,6 +937,191 @@ mod tag {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Removing what no build has used
+// ---------------------------------------------------------------------------
+
+/// How long an entry may go unused before a sweep removes it: long enough
+/// that what was last built before a long weekend is still there after it.
+const UNUSED: std::time::Duration = std::time::Duration::from_secs(4 * 24 * 60 * 60);
+
+/// How old an entry's last use may be before a build that uses it marks it
+/// again. Marking costs a write to the entry's metadata, so a build marks each
+/// entry at most once an hour.
+const MARK_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// How often a cache is swept.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// The file whose modification time is when the cache was last swept, kept
+/// beside the entries like [`TOOLCHAIN_MARKER`]. The first sweep writes it, so
+/// a build that never sweeps writes no file for it.
+const SWEEP_MARKER: &str = ".sweep";
+
+/// The caches this process has opened, in the order it opened them.
+static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// When an entry was last used: the later of when it was last written and
+/// when a build last marked it ([`in_use`]).
+fn last_use(meta: &std::fs::Metadata) -> std::time::SystemTime {
+    let written = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+    meta.accessed()
+        .map_or(written, |marked| marked.max(written))
+}
+
+/// Whether an entry last used at `last` is older than `limit` at `now`. One
+/// used in the future, as a clock set back leaves it, is not.
+fn older_than(
+    last: std::time::SystemTime,
+    now: std::time::SystemTime,
+    limit: std::time::Duration,
+) -> bool {
+    now.duration_since(last).is_ok_and(|age| age >= limit)
+}
+
+/// Whether the entry at `path` in the cache at `dir`, whose metadata is
+/// `meta`, is still there, after marking it used.
+///
+/// An entry used within [`MARK_AFTER`] is left alone: a sweep removes only
+/// entries unused for [`UNUSED`], so it is safe for days. An older one is
+/// marked under the sweep's lock, held shared, by setting its access time to
+/// now. A sweep checks each entry again under that lock, held exclusive,
+/// before removing it ([`sweep`]), so the two never cross: either the mark
+/// comes first and the sweep keeps the entry, or the sweep comes first and the
+/// entry reads as missing here, and the build makes it again.
+///
+/// The access time, not the modification time: [`Cache::put_stamped`] tags an
+/// entry with its modification time. The kernel moves the access time on its
+/// own at times too, which only keeps an entry longer.
+fn in_use(dir: &Path, path: &Path, meta: &std::fs::Metadata) -> bool {
+    let now = std::time::SystemTime::now();
+    if !older_than(last_use(meta), now, MARK_AFTER) {
+        return true;
+    }
+    #[cfg(feature = "test-hooks")]
+    {
+        static MARKING: crate::hold::Point = crate::hold::Point::new("cache-marking");
+        MARKING.held();
+    }
+    let _shared = SweepLock::take(dir, false);
+    // Opened by name under the lock, so an entry a sweep removed isn't marked.
+    let marked = std::fs::File::open(path)
+        .and_then(|file| file.set_times(std::fs::FileTimes::new().set_accessed(now)));
+    if marked.is_err() {
+        return false;
+    }
+    crate::build::counted::add(Count::EntriesMarked);
+    true
+}
+
+/// The sweep's lock on a cache: shared by builds marking entries, exclusive
+/// for a sweep removing them. Released when dropped, as the file closes.
+struct SweepLock {
+    _file: std::fs::File,
+}
+
+impl SweepLock {
+    /// Waits for the lock on `dir`, taken on its [`TOOLCHAIN_MARKER`], which
+    /// every cache has from its first build on. `None` when the marker can't be
+    /// opened or the filesystem can't lock it: a build then marks without it,
+    /// and a sweep removes nothing.
+    fn take(dir: &Path, exclusive: bool) -> Option<SweepLock> {
+        use std::os::fd::AsRawFd as _;
+        const LOCK_SH: i32 = 1;
+        const LOCK_EX: i32 = 2;
+        unsafe extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        let file = std::fs::File::open(dir.join(TOOLCHAIN_MARKER)).ok()?;
+        let operation = if exclusive { LOCK_EX } else { LOCK_SH };
+        // SAFETY: an open descriptor and an operation.
+        (unsafe { flock(file.as_raw_fd(), operation) } == 0).then_some(SweepLock { _file: file })
+    }
+}
+
+/// Sweeps each cache this process opened, once it is done with them.
+///
+/// A cache is swept at most once a [`SWEEP_EVERY`], by whichever build is
+/// done first after that; a new cache's first sweep is a day after its first
+/// build. A sweep removes each entry no build has used for [`UNUSED`]. Every
+/// other build costs one `stat` of [`SWEEP_MARKER`].
+pub fn sweep_opened() {
+    let opened = OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for dir in opened {
+        sweep(&dir);
+    }
+}
+
+/// How many entries a sweep removes under one hold of the lock, so a build
+/// marking an entry waits for a few milliseconds at most.
+const SWEEP_BATCH: usize = 256;
+
+/// Sweeps the cache at `dir` if it is due.
+fn sweep(dir: &Path) {
+    let marker = dir.join(SWEEP_MARKER);
+    let now = std::time::SystemTime::now();
+    // Before its first sweep, a cache counts from when this toolchain first
+    // wrote it.
+    let swept = std::fs::metadata(&marker)
+        .or_else(|_| std::fs::metadata(dir.join(TOOLCHAIN_MARKER)))
+        .and_then(|meta| meta.modified())
+        .unwrap_or(now);
+    if !older_than(swept, now, SWEEP_EVERY) {
+        return;
+    }
+    // Claimed before the scan, so builds finishing meanwhile don't sweep too.
+    // Two that both claim it remove only what either would have alone.
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&marker)
+        .and_then(|file| file.set_modified(now));
+    let mut unused = Vec::new();
+    for prefix in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        // Entries are `<prefix>/<rest>`; the markers and the lock are files
+        // beside them.
+        if !prefix.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        for entry in std::fs::read_dir(prefix.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let old = entry
+                .metadata()
+                .is_ok_and(|meta| older_than(last_use(&meta), now, UNUSED));
+            if old {
+                unused.push(entry.path());
+            }
+        }
+    }
+    #[cfg(feature = "test-hooks")]
+    {
+        static SCANNED: crate::hold::Point = crate::hold::Point::new("cache-swept");
+        SCANNED.held();
+    }
+    for batch in unused.chunks(SWEEP_BATCH) {
+        let Some(_exclusive) = SweepLock::take(dir, true) else {
+            return;
+        };
+        for path in batch {
+            // Checked again under the lock: a build may have marked it since.
+            let removed = std::fs::symlink_metadata(path)
+                .is_ok_and(|meta| older_than(last_use(&meta), now, UNUSED))
+                .then(|| std::fs::remove_file(path))
+                .is_some_and(|removed| removed.is_ok());
+            if removed {
+                crate::build::counted::add(Count::EntriesRemoved);
+            }
+        }
+    }
+}
+
 /// The current toolchain's name for the cache, kept beside the lock so it is
 /// never mistaken for one of the `<prefix>/<rest>` entries.
 const TOOLCHAIN_MARKER: &str = ".toolchain";
@@ -960,9 +1153,8 @@ const TOOLCHAIN_MARKER: &str = ".toolchain";
 /// open that could not take the lock: the process holding it is wiping
 /// already, or is too slow to race without removing what it is using.
 fn reconcile_toolchain(dir: &Path) {
-    static RECONCILED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     let set_aside = {
-        let mut reconciled = RECONCILED
+        let mut reconciled = OPENED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if reconciled.iter().any(|d| d == dir) {

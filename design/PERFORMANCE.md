@@ -11972,6 +11972,47 @@ The shared run is untouched, so check moved only within noise.
 What's left is the escape fixpoint: `reach`, redrawing callers and
 `Edges::redraw` take most of a restyle.
 
+### 6.213 The build cache removes entries no build used for four days, 2026-12-12
+
+```text
+bench monorepo, BURI_THREADS=1, instructions          fresh    marked    change
+no-op build (352 entries marked)                     2.00 B    2.08 B   +75 M
+edit build (953 entries marked)                     45.21 B   45.45 B  +240 M
+no-op build, sweep due, nothing to remove          +52-65 M over not due
+edit build, sweep removes 214 of 1,354 entries       +220 M over not due
+cold build or test build                          two `stat`s, no marks
+```
+
+Nothing removed a cache entry but `buri clean` and a new toolchain. At 100
+edit builds a day that's about 17 GB of dead objects a week.
+
+- **Use.** A build marks an entry used by setting its access time, once it's
+  an hour old. Every read path has the entry's metadata already, so a fresh
+  entry costs a clock read. A mark costs 0.21-0.25 M: open, shared `flock`,
+  `futimens`. Not the modification time: stamped entries are tagged with it.
+  Not the kernel's access time: APFS moves it only while it's older than the
+  modification time.
+- **When.** After `build`, `test`, `lint` and `gen`, once a day. `.sweep`'s
+  modification time is the last sweep. Before the first, the cache counts from
+  `.toolchain`, so a build that doesn't sweep writes no new file. The sweeper
+  moves the time before it scans, so builds finishing meanwhile skip.
+- **What.** Each entry whose later of access and modification time is four
+  days old. Four days keeps a long weekend's cache. At 100 edit builds a day of
+  the private repository (52 MB each, executables included) it holds about
+  21-26 GB, against 36 GB a week and growing.
+- **Safety.** The sweep checks each entry again under an exclusive `flock` on
+  `.toolchain`, in batches of 256, before it unlinks it. A mark holds the same
+  lock shared and opens the entry by name. So either the mark lands first and
+  the entry stays, or the unlink does and the build makes the entry again. An
+  entry used within the hour isn't locked: the sweep leaves it for four days
+  less an hour, which covers the linker reading objects in place and constants
+  hard-linked into link directories.
+
+`cache_cleanup` tests each case with times set by `File::set_times`, and holds
+a sweep between scan and unlink (`BURI_HOLD`) while another build uses the old
+entries. The profile counts `cache entries marked used` and `cache entries
+removed`.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

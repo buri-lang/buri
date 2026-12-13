@@ -562,6 +562,7 @@ fn once(args: &Args, command: fn(&Args) -> i32) -> i32 {
 )]
 fn counted(args: &Args, command: fn(&Args) -> i32) -> i32 {
     let code = command(args);
+    crate::build::cache::sweep_opened();
     if crate::profile::enabled() {
         eprintln!("graph work {}", crate::build::workspace::graph_work());
         eprintln!(

@@ -16,6 +16,7 @@
 //! | [`custom_platforms`] | `repositories/custom-platforms/` | That a repository platform's artifact answers when the host it was written for calls it, and that editing its `js` file rebuilds it. |
 //! | [`build_command`] | scratch | What `buri build` itself answers: `--check-reproducible` with nowhere to write its rounds, beside a broken build file and on a library alone, and two pages in one run. |
 //! | [`build_driver`] | scratch | What `buri build` does around the compiler: `--check-reproducible` on a native artifact, an output this machine can't build, an artifact path something else holds, a cache that rotted, the C driver and linker a link runs through, the debug information a Linux artifact leaves out, and the macOS program store. |
+//! | [`cache_cleanup`] | scratch | That a build removes cache entries no build has used for days, at most once a day, and keeps what it or a build beside it uses. |
 //! | [`build_rules`] | scratch | The build graph's rarer shapes — misplaced platform rules, imports that name no module, outputs that collide — and what `gen` leaves alone or keeps from an unsaved editor buffer. |
 //! | [`closed_stdout`] | `example/` | That a reader leaving early, as `head -1` does, ends every command by `SIGPIPE`, quietly, and that a pipe left open prints what a file would. |
 //! | [`example`] | `example/` | The worked monorepo — the largest body of Buri here — builds, tests, lints and formats clean. |
@@ -85,6 +86,7 @@ mod build_corners;
 mod build_driver;
 mod build_files;
 mod build_rules;
+mod cache_cleanup;
 mod check_reproducible;
 mod checking;
 mod closed_stdout;

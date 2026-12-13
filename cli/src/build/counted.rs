@@ -91,6 +91,10 @@ pub enum Count {
     EntriesStored,
     /// A cache entry written beside its name, then renamed into place.
     EntriesRenamed,
+    /// A cache entry found unused for an hour or more, and marked used again.
+    EntriesMarked,
+    /// A cache entry a sweep removed, unused for longer than it keeps one.
+    EntriesRemoved,
     /// A page whose hash a program's signature holds, hashed by `buri`
     /// rather than by a linker (`build/splice.rs`).
     PagesHashed,
@@ -128,6 +132,8 @@ const NAMES: [&str; COUNTS_LEN] = [
     "cache entries opened",
     "cache entries stored",
     "cache entries renamed into place",
+    "cache entries marked used",
+    "cache entries removed",
     "pages hashed for signatures",
 ];
 
