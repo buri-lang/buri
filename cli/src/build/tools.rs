@@ -883,18 +883,21 @@ fn does_not_build(
     map: &crate::diagnostics::SourceMap,
     d: crate::diagnostics::Diagnostics,
 ) -> Failed {
-    let why = match d.items.first() {
-        Some(first) => format!("the tool does not build: {}", map.render(first, false)),
-        None => "the tool does not build".to_string(),
-    };
-    let on_disk = |span: &Span| !map.get(span.file).abs_path.as_os_str().is_empty();
     fn spans(d: &Diagnostic) -> impl Iterator<Item = &Span> {
         let secondary = d.secondary_spans.iter().map(|s| &s.span);
         std::iter::once(&d.span)
             .chain(secondary)
             .chain(d.edits.iter().map(|e| &e.at))
     }
-    let build = (!d.items.is_empty() && d.items.iter().flat_map(spans).all(on_disk)).then(|| {
+    let on_disk = |span: &Span| !map.get(span.file).abs_path.as_os_str().is_empty();
+    let (why, in_repository) = match d.items.first() {
+        Some(first) => (
+            format!("the tool does not build: {}", map.render(first, false)),
+            d.items.iter().flat_map(spans).all(on_disk),
+        ),
+        None => ("the tool does not build".to_string(), false),
+    };
+    let build = in_repository.then(|| {
         Arc::new(DidNotBuild {
             tool: tool.to_string(),
             report: Report::Compiled {
