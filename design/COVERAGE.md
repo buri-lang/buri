@@ -290,12 +290,18 @@ the per-file lines are there to find the gaps.
 
 A changed line may run on Linux alone. Then a macOS shard can't judge it, so
 `--against-ci` exits 3 and names it. Both cases are in a file no shard here
-built or one with a `target_os`, `target_env` or `target_vendor` cfg:
+built, or in code under a `target_os`, `target_env` or `target_vendor`
+condition:
 
 - a branch side in a changed line that no test here takes;
 - a changed line of code no shard here built.
 
-Anywhere else, Linux runs the code as macOS does, so an untaken side fails.
+Code under a condition is the item a `#[cfg(..)]` names, through its `;` or
+closing brace; a whole file after `#![cfg(..)]`; and the line of a `cfg!(..)`,
+with any blocks it opens, `else` blocks included. A `cfg_attr` changes no code.
+
+Anywhere else, Linux runs the code as macOS does, so an untaken side fails,
+even in a file with such a condition elsewhere.
 It fails too when the gate would fail even with Linux taking every side it
 could.
 
