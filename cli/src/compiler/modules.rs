@@ -30,6 +30,8 @@ pub struct Loader<'a> {
     by_path: HashMap<String, ModuleId>,
     /// The rules whose generators this compilation has already reported on.
     generated_rules: std::collections::BTreeSet<TargetId>,
+    /// The generator tools whose broken build this compilation has reported.
+    broken_tools: std::collections::BTreeSet<String>,
     /// The packages, by label, whose missing root file this compilation has
     /// reported, with the file: an import of one says nothing more.
     rootless: std::collections::BTreeSet<(String, &'static str)>,
@@ -82,6 +84,7 @@ impl<'a> Loader<'a> {
             modules: Modules::default(),
             by_path: HashMap::default(),
             generated_rules: std::collections::BTreeSet::new(),
+            broken_tools: std::collections::BTreeSet::new(),
             rootless: std::collections::BTreeSet::new(),
             rooted: Default::default(),
             test_sources: Vec::new(),
@@ -542,6 +545,23 @@ impl<'a> Loader<'a> {
             let reported = self.generator_diagnostic(d, *span);
             self.diags.push(reported);
         }
+        for build in &outcome.broken_tools {
+            if !self.broken_tools.insert(build.tool.clone()) {
+                continue;
+            }
+            match &build.report {
+                crate::build::tools::Report::Compiled { diagnostics, map } => {
+                    for d in diagnostics {
+                        let reported = self.refiled(map, d);
+                        self.diags.push(reported);
+                    }
+                }
+                crate::build::tools::Report::Contract(t) => {
+                    let found = crate::build::tools::contract_of(ws, *t, self.map);
+                    self.diags.extend(found);
+                }
+            }
+        }
         for (finding, entry) in &outcome.findings {
             let origin = crate::build::generators::Origin {
                 file: finding.file.clone(),
@@ -629,6 +649,31 @@ impl<'a> Loader<'a> {
         let start = origin.span.0.min(len);
         let end = origin.span.1.min(len).max(start);
         Some(Span::new(file, start, end))
+    }
+
+    /// `d`, spanned against `from`, as the same diagnostic spanned against
+    /// this compilation's map: a tool's build reports against a map of its
+    /// own, on the same files.
+    fn refiled(&mut self, from: &SourceMap, d: &Diagnostic) -> Diagnostic {
+        let mut d = d.clone();
+        let map = &mut *self.map;
+        let mut refile = |span: &mut Span| {
+            if span.file == crate::diagnostics::FileId::NONE || span.file.is_standard() {
+                return;
+            }
+            let file = from.get(span.file);
+            span.file = map.find(&file.name).unwrap_or_else(|| {
+                map.add(file.name.clone(), file.abs_path.clone(), file.text.clone())
+            });
+        };
+        refile(&mut d.span);
+        for s in &mut d.secondary_spans {
+            refile(&mut s.span);
+        }
+        for e in &mut d.edits {
+            refile(&mut e.at);
+        }
+        d
     }
 
     /// A module a generator produced. Its text comes from the store, and it

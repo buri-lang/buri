@@ -1,0 +1,9 @@
+error: expected `[(Str, Module)]`, found an integer literal [type-mismatch]
+ --> tools/gen/tool.buri:9:40
+  |
+9 |     let modules = [wrote(ctx, ROWS)] + 1;
+  |                                        ^ the left operand's type is `[(Str, Module)]`
+  |
+  = expected: `[(Str, Module)]`
+  = actual: an integer literal
+  = an integer literal defaults to `Int` but takes any integer type, and `[(Str, Module)]` is not one

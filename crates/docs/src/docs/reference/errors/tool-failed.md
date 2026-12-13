@@ -12,8 +12,11 @@ reproduction: none
   abort: stack exhausted
 ```
 
-The note says what went wrong: the tool didn't build, exited non-zero, was
-killed by a signal, wrote nothing, or wrote something that isn't an answer.
+The note says what went wrong: the tool exited non-zero, was killed by a
+signal, wrote nothing, or wrote something that isn't an answer.
+
+A tool whose own source doesn't build isn't this error. Its errors show up
+once, where its source is wrong, however many `generators` entries run it.
 
 A killed tool names its signal: `SIGSEGV` for a crash, `SIGKILL` for a
 machine out of memory. The last four kilobytes of its standard

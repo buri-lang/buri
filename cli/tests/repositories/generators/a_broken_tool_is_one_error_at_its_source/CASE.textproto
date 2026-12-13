@@ -1,0 +1,76 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a generator tool that does not build is one error, at the tool's own source, however many generators entries run it and whichever targets are built: a type error in its tool.buri, then a block its tool.buri does not export, and an entry whose own input is missing is still its own error"
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "run.txt"
+}
+
+edit {
+  file: "tools/gen/tool.buri"
+  replace: "let modules = [wrote(ctx, ROWS)];"
+  with: "let modules = [wrote(ctx, ROWS)] + 1;"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "type_error.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "type_error_everything.txt"
+}
+
+run {
+  args: ["build", "//cmd/app", "--error-format=json"]
+  exit: 1
+  golden: "type_error.json"
+}
+
+edit {
+  file: "lib/wire3/BUILD.buri"
+  replace: "inputs: []"
+  with: "inputs: [\"missing.txt\"]"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "type_error_and_missing_input.txt"
+}
+
+edit {
+  file: "lib/wire3/BUILD.buri"
+  replace: "inputs: [\"missing.txt\"]"
+  with: "inputs: []"
+}
+
+edit {
+  file: "tools/gen/tool.buri"
+  replace: "let modules = [wrote(ctx, ROWS)] + 1;"
+  with: "let modules = [wrote(ctx, ROWS)];"
+}
+
+edit {
+  file: "tools/gen/BUILD.buri"
+  replace: "generate {}"
+  with: "check {}\n    generate {}"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "not_exported.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "not_exported_everything.txt"
+}

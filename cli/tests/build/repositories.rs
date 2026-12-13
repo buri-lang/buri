@@ -154,6 +154,10 @@ fn proto_schemas() {
 /// `a_tool_that_fails_is_one_error` is about diagnostics: a library that
 /// re-exports from a generator whose tool failed reports only the failure, not
 /// each name a program reads through it.
+///
+/// `a_broken_tool_is_one_error_at_its_source` is about diagnostics too: a
+/// tool that does not build is reported once, where its own source says why,
+/// and not again at each `generators` entry that runs it.
 #[test]
 fn generators() {
     run_corpus(

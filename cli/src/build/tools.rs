@@ -38,6 +38,7 @@ use crate::json::Value;
 use crate::languages::{Finding, Kind, Language, Said};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The entry points a tool may export, one per block.
 pub const ENTRY_POINTS: [&str; 3] = ["check", "format", "generate"];
@@ -766,10 +767,19 @@ fn compile(
     session: &Session,
     tool: Tool,
     (package, main_name, main): Source,
-) -> Result<Compiled, String> {
+) -> Result<Compiled, Failed> {
     let name = tool.name(&session.workspace);
     if let Some(why) = broken_contract(&session.workspace, tool) {
-        return Err(format!("the tool does not build: {why}"));
+        let Tool::Repo(t) = tool else {
+            return Err(format!("the tool does not build: {why}").into());
+        };
+        return Err(Failed {
+            why: format!("the tool does not build: {why}"),
+            build: Some(Arc::new(DidNotBuild {
+                tool: name,
+                report: Report::Contract(t),
+            })),
+        });
     }
     if let Tool::Repo(t) = tool {
         let failed = session
@@ -780,7 +790,8 @@ fn compile(
         if failed {
             return Err(format!(
                 "its contract's types did not generate; `buri build {name}` says why"
-            ));
+            )
+            .into());
         }
     }
     let mut map = crate::diagnostics::SourceMap::new();
@@ -792,7 +803,7 @@ fn compile(
         &main,
         Some(buildfile::host_native_platform()),
     )
-    .map_err(|d| does_not_build(&map, &d))?;
+    .map_err(|d| does_not_build(&name, &map, d))?;
     Ok(Compiled {
         program,
         analysis,
@@ -802,7 +813,7 @@ fn compile(
 
 /// Generates the code of a compiled tool and links it into the executable at
 /// `path`, settled so macOS checks its first launch once per bytes.
-fn link(session: &Session, tool: Tool, compiled: &mut Compiled, path: &Path) -> Result<(), String> {
+fn link(session: &Session, tool: Tool, compiled: &mut Compiled, path: &Path) -> Result<(), Failed> {
     crate::build::create_parent(path);
     crate::build::actions::link_for_host(
         &session.root,
@@ -812,27 +823,95 @@ fn link(session: &Session, tool: Tool, compiled: &mut Compiled, path: &Path) -> 
         &compiled.analysis.checked.tables,
         path,
     )
-    .map_err(|d| does_not_build(&compiled.map, &d))?;
+    .map_err(|d| does_not_build(&tool.name(&session.workspace), &compiled.map, d))?;
     crate::build::programs::settle(path);
     Ok(())
 }
 
-/// What a note says about a tool whose program did not build.
-fn does_not_build(
-    map: &crate::diagnostics::SourceMap,
-    d: &crate::diagnostics::Diagnostics,
-) -> String {
-    match d.items.first() {
-        Some(first) => format!("the tool does not build: {}", map.render(first, false)),
-        None => "the tool does not build".to_string(),
+/// Why a tool did not answer: the note a `tool-failed` carries, and, for a
+/// program that did not build in the repository's own files, what its build
+/// reported there.
+#[derive(Clone, Debug)]
+pub struct Failed {
+    pub why: String,
+    pub build: Option<Arc<DidNotBuild>>,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed { why, build: None }
     }
 }
 
+/// A tool whose program did not build, and where that is reported. One
+/// broken tool is one mistake, however many `generators` entries run it, so
+/// it is reported once, at the tool's own source, rather than at each entry.
+#[derive(Clone, Debug)]
+pub struct DidNotBuild {
+    /// The tool, as [`Tool::name`] spells it.
+    pub tool: String,
+    pub report: Report,
+}
+
+/// What a tool's build has to say, wherever it is reported.
+#[derive(Clone)]
+pub enum Report {
+    /// What compiling the program reported, spanned against `map`.
+    Compiled {
+        diagnostics: Vec<Diagnostic>,
+        map: crate::diagnostics::SourceMap,
+    },
+    /// The tool's blocks and exports disagree: what [`contract_of`] says.
+    Contract(TargetId),
+}
+
+impl std::fmt::Debug for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Report::Compiled { diagnostics, .. } => f
+                .debug_struct("Compiled")
+                .field("diagnostics", &diagnostics.len())
+                .finish_non_exhaustive(),
+            Report::Contract(t) => f.debug_tuple("Contract").field(t).finish(),
+        }
+    }
+}
+
+/// What a note says about a tool whose program did not build, and what the
+/// build said where every one of its diagnostics points into a file of the
+/// repository. One that points into the `main` the build wrote for the tool
+/// has no source to be reported at, so the note is all there is.
+fn does_not_build(
+    tool: &str,
+    map: &crate::diagnostics::SourceMap,
+    d: crate::diagnostics::Diagnostics,
+) -> Failed {
+    let why = match d.items.first() {
+        Some(first) => format!("the tool does not build: {}", map.render(first, false)),
+        None => "the tool does not build".to_string(),
+    };
+    let on_disk = |span: Span| {
+        span.file != crate::diagnostics::FileId::NONE
+            && !span.file.is_standard()
+            && !map.get(span.file).abs_path.as_os_str().is_empty()
+    };
+    let build = (!d.items.is_empty() && d.items.iter().all(|d| on_disk(d.span))).then(|| {
+        Arc::new(DidNotBuild {
+            tool: tool.to_string(),
+            report: Report::Compiled {
+                diagnostics: d.items,
+                map: map.clone(),
+            },
+        })
+    });
+    Failed { why, build }
+}
+
 /// The executable a tool is built to, once per [`program_key`] and kept.
-pub fn artifact(session: &Session, tool: Tool) -> Result<PathBuf, String> {
+pub fn artifact(session: &Session, tool: Tool) -> Result<PathBuf, Failed> {
     let name = tool.name(&session.workspace);
     let Some(source) = source(&session.workspace, tool) else {
-        return Err(format!("`{name}` runs in-tree and has no program"));
+        return Err(format!("`{name}` runs in-tree and has no program").into());
     };
     let path = artifact_path(session, tool, &program_key(session, tool));
     if path.is_file() {
@@ -848,10 +927,28 @@ pub fn artifact(session: &Session, tool: Tool) -> Result<PathBuf, String> {
 /// `main` that could not call it.
 fn broken_contract(workspace: &Workspace, tool: Tool) -> Option<String> {
     let Tool::Repo(t) = tool else { return None };
+    let mut map = crate::diagnostics::SourceMap::new();
+    contract_of(workspace, t, &mut map)
+        .first()
+        .map(|d| d.message.clone())
+}
+
+/// What [`contract`] says about the tool `t`, with its `tool.buri` read into
+/// `map`.
+pub fn contract_of(
+    workspace: &Workspace,
+    t: TargetId,
+    map: &mut crate::diagnostics::SourceMap,
+) -> Vec<Diagnostic> {
     let package = workspace.package(t.package);
-    let rule = package.build.tool()?;
-    let text = std::fs::read_to_string(package.dir.join("tool.buri")).ok()?;
-    let parsed = crate::parsing::parser::parse(&text, crate::diagnostics::FileId(0));
+    let Some(rule) = package.build.tool() else {
+        return Vec::new();
+    };
+    let disk = package.dir.join("tool.buri");
+    let Ok(file) = map.load(&workspace.rel_of(&disk), &disk) else {
+        return Vec::new();
+    };
+    let parsed = crate::parsing::parser::parse(map.text(file), file);
     let roots = |path: &str| {
         workspace
             .generated
@@ -859,8 +956,6 @@ fn broken_contract(workspace: &Workspace, tool: Tool) -> Option<String> {
             .and_then(|m| root_of(&m.text))
     };
     contract(&parsed.module, rule, &package.label(), &roots)
-        .first()
-        .map(|d| d.message.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -933,7 +1028,7 @@ pub fn exchange(
     ask: &Ask<'_>,
     read: &dyn Fn(&str) -> Option<String>,
     flags: &Flags,
-) -> Result<Answer, String> {
+) -> Result<Answer, Failed> {
     let program = program_key(session, ask.tool);
     let cache = Cache::open(&session.root);
     let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -1004,7 +1099,7 @@ pub fn exchange(
             });
         }
     }
-    Err("the tool kept asking for more files".to_string())
+    Err("the tool kept asking for more files".to_string().into())
 }
 
 /// A repository path, or `None` for one that leaves the repository: a URL, an
@@ -1092,6 +1187,7 @@ pub fn check_file(
         label: rel,
     };
     let answer = exchange(session, &ask, read, flags)
+        .map_err(|f| f.why)
         .and_then(|a| Ok((crate::build::generators::diagnostics(&a.value)?, a)));
     Some(match answer {
         Ok((diagnostics, answer)) => {

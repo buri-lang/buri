@@ -99,8 +99,9 @@ repository `path`, its `language`, and its text as `value`. Under a
   [`generators.md`](./generators.md).
 
 A diagnostic prints under its `code`'s catalogue page if there is one, else as
-[`tool-diagnostic`](../errors/tool-diagnostic.md). A tool that doesn't build or
-doesn't answer is [`tool-failed`](../errors/tool-failed.md).
+[`tool-diagnostic`](../errors/tool-diagnostic.md). A tool that doesn't build
+reports its errors once, in its own source. One that doesn't answer is
+[`tool-failed`](../errors/tool-failed.md).
 
 ## Input contracts
 

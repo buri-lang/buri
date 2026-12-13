@@ -373,6 +373,20 @@ pub struct Outcome {
     /// check, or the tool failed. Its own diagnostic says why, so a module
     /// path in the package that names nothing is not reported again.
     pub stopped: bool,
+    /// The tools an entry ran whose program did not build, each once. What
+    /// their builds reported is the whole report, at the tools' own source:
+    /// the entries that run one say nothing more.
+    pub broken_tools: Vec<Arc<tools::DidNotBuild>>,
+}
+
+impl Outcome {
+    /// An entry generated nothing because its tool did not build.
+    fn broke(&mut self, build: Arc<tools::DidNotBuild>) {
+        self.stopped = true;
+        if !self.broken_tools.iter().any(|b| b.tool == build.tool) {
+            self.broken_tools.push(build);
+        }
+    }
 }
 
 /// Every module the generators in this repository produced.
@@ -1506,7 +1520,13 @@ fn run_contracts(session: &Session, target: TargetId, flags: &Flags, overlay: &O
                             (_, false) => answers.push(Err(problems)),
                         }
                     }
-                    Err(why) => answers.push(Err(vec![(failed(why), a.type_schema.span)])),
+                    Err(tools::Failed {
+                        build: Some(build), ..
+                    }) => {
+                        outcome.broke(build);
+                        answers.push(Err(Vec::new()));
+                    }
+                    Err(why) => answers.push(Err(vec![(failed(why.why), a.type_schema.span)])),
                 }
             }
         }
@@ -1768,13 +1788,16 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
                 }
                 outcome.generated_reads.extend(asked);
             }
+            Err(tools::Failed {
+                build: Some(build), ..
+            }) => outcome.broke(build),
             Err(why) => {
                 outcome.stopped = true;
                 outcome.diagnostics.push((
                     Diagnostic {
                         code: "tool-failed".to_string(),
                         message: entry.generator.tool.value.clone(),
-                        note: Some(why),
+                        note: Some(why.why),
                         fix: None,
                         origin: None,
                     },
@@ -1914,12 +1937,12 @@ fn answer(
     entry: &Entry,
     read: &dyn Fn(&str) -> Option<String>,
     flags: &Flags,
-) -> Result<Answered, String> {
+) -> Result<Answered, tools::Failed> {
     let name = &entry.generator.tool.value;
     let tool = tools::resolve(workspace, name).map_err(|_| format!("`{name}` names no tool"))?;
     if let Tool::Repo(t) = tool {
         if let Some(path) = cycle(workspace, target, t) {
-            return Err(cycle_sentence(workspace, &path));
+            return Err(cycle_sentence(workspace, &path).into());
         }
         // Said here, on this entry, in the words the tool's own lint uses, so a
         // run that lints both reports it once.
