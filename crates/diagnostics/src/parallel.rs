@@ -66,12 +66,26 @@ pub fn width(len: usize) -> usize {
 pub fn cores() -> usize {
     static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CORES.get_or_init(|| {
-        let set = std::env::var("BURI_THREADS")
+        threads().unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |c| c.get()))
+    })
+}
+
+/// `BURI_THREADS`, where it's set to a count.
+fn threads() -> Option<usize> {
+    static SET: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        std::env::var("BURI_THREADS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .filter(|&n| n > 0);
-        set.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |c| c.get()))
+            .filter(|&n| n > 0)
     })
+}
+
+/// Whether `BURI_THREADS=1` asked for one thread. Threads running at once
+/// interleave by the clock, even under callgrind, which moves a counted build's
+/// cache misses from run to run (`design/PERFORMANCE.md` §6.82).
+pub fn one_thread() -> bool {
+    threads() == Some(1)
 }
 
 /// Runs `f` once fewer than [`cores`] calls of this are running in the whole
@@ -652,6 +666,16 @@ impl<J> Queue<J> {
     /// heavy one the budget has room for, whichever is queued first; and only
     /// when there is neither, the highest-ranked run.
     fn take(&self) -> Option<(J, Held<'_>)> {
+        self.take_or(true)
+    }
+
+    /// The job [`Queue::take`] would start, without waiting for one: `None`
+    /// when there is none to start now.
+    fn take_now(&self) -> Option<(J, Held<'_>)> {
+        self.take_or(false)
+    }
+
+    fn take_or(&self, wait: bool) -> Option<(J, Held<'_>)> {
         let mut state = self.lock();
         loop {
             let held = state.held;
@@ -676,7 +700,7 @@ impl<J> Queue<J> {
             if let Some((_, job)) = state.later.pop_first() {
                 return Some((job, Held { room: None }));
             }
-            if state.closed {
+            if state.closed || !wait {
                 return None;
             }
             state = self
@@ -1031,11 +1055,15 @@ mod os {
 /// way with the [`Tell`] it is given. A job that panics hands back its panic,
 /// which [`Results::recv`] raises again on `drive`'s thread, so `drive` never
 /// waits for a result that will not come.
+///
+/// Under [`one_thread`], a pool one job wide starts no worker: `drive`'s
+/// thread runs each job when it waits for a result, in the order a worker
+/// would have taken them.
 pub fn pool<J, R, T>(
     width: usize,
     budget: u64,
     work: impl Fn(J, Held<'_>, &Queue<J>, &Tell<'_, R>) -> R + Sync,
-    drive: impl FnOnce(&Queue<J>, &Results<R>) -> T,
+    drive: impl FnOnce(&Queue<J>, &Results<'_, R>) -> T,
 ) -> Option<T>
 where
     J: Send,
@@ -1066,8 +1094,25 @@ where
     let results = Results {
         inbox: std::sync::Mutex::new(std::collections::VecDeque::new()),
         arrived: std::sync::Condvar::new(),
+        inline: std::sync::OnceLock::new(),
     };
     let phase = crate::profile::current();
+    if width <= 1 && one_thread() {
+        let next = || {
+            let Some((job, held)) = queue.take_now() else {
+                return false;
+            };
+            let _phase = crate::profile::adopt(phase);
+            let tell = Tell { results: &results };
+            results.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || work(job, held, &queue, &tell),
+            )));
+            true
+        };
+        let _ = results.inline.set(&next);
+        let _closing = Closing(&queue);
+        return Some(drive(&queue, &results));
+    }
     let tally = crate::profile::tally();
     std::thread::scope(|scope| {
         // A worker the machine has no thread for leaves its jobs to the ones
@@ -1128,22 +1173,38 @@ impl<J> Drop for Closing<'_, J> {
 }
 
 /// The results of a [`pool`]'s jobs, in the order they were handed back.
-pub struct Results<R> {
+pub struct Results<'a, R> {
     inbox: std::sync::Mutex<std::collections::VecDeque<std::thread::Result<R>>>,
     arrived: std::sync::Condvar,
+    /// Under [`one_thread`], runs the next job on the thread that waits for a
+    /// result, and says whether there was one.
+    inline: std::sync::OnceLock<&'a (dyn Fn() -> bool + Sync)>,
 }
 
-impl<R> Results<R> {
+impl<R> Results<'_, R> {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::VecDeque<std::thread::Result<R>>> {
+        self.inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The next result, waiting for one. A job that panicked raises its panic
     /// here.
     pub fn recv(&self) -> R {
-        let mut inbox = self
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inbox = self.lock();
         loop {
             if let Some(next) = inbox.pop_front() {
                 return next.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            }
+            if let Some(next) = self.inline.get() {
+                drop(inbox);
+                let ran = next();
+                inbox = self.lock();
+                if ran {
+                    continue;
+                }
             }
             inbox = self
                 .arrived
@@ -1153,17 +1214,14 @@ impl<R> Results<R> {
     }
 
     fn send(&self, result: std::thread::Result<R>) {
-        self.inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_back(result);
+        self.lock().push_back(result);
         self.arrived.notify_one();
     }
 }
 
 /// How a job hands back a result before its last one.
 pub struct Tell<'r, R> {
-    results: &'r Results<R>,
+    results: &'r Results<'r, R>,
 }
 
 impl<R> Tell<'_, R> {

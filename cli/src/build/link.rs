@@ -682,10 +682,16 @@ fn identity_of(flavour: Flavour, programs: Vec<PathBuf>) -> std::sync::Arc<Ident
     }
     let fresh = || {
         let probed = programs.clone();
-        let started = std::thread::Builder::new()
-            .name("buri-linker-version".into())
-            .spawn(move || probe(&probed))
-            .ok();
+        // Under `BURI_THREADS=1` the first `link` key asks it instead, on its
+        // own thread, so a counted build counts the same every time.
+        let started = (!crate::parallel::one_thread())
+            .then(|| {
+                std::thread::Builder::new()
+                    .name("buri-linker-version".into())
+                    .spawn(move || probe(&probed))
+                    .ok()
+            })
+            .flatten();
         std::sync::Arc::new(Identity {
             flavour: flavour.name(),
             programs,
