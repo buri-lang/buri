@@ -701,14 +701,33 @@ fn total(c: Chain, acc: Int): Int {
 }
 "#;
 
-/// An arm that takes apart the node it is done with, moving its boxed
-/// children out, and calls itself with one of them: by itself, between two
-/// functions, and dropping the other child.
+/// `buri test` on every backend with `functions` after [`DEEP`] and one test
+/// asserting `call` answers `answer`, at [`FRAMES`] deep. One structure per
+/// run: on JavaScript each takes about 2 GB, and a run that built several kept
+/// them all, past the suite's 4 GB ceiling.
+fn deep(name: &str, functions: &str, call: &str, answer: &str) {
+    let test =
+        format!("{DEEP}{functions}\ntest \"{name}\" {{\n    assert.equal({call}, {answer});\n}}\n")
+            .replace("FRAMES", FRAMES);
+    passes(name, &test, 1);
+}
+
+/// An arm that takes apart the node it is done with, moving its boxed child
+/// out, and calls itself with it.
 #[test]
 fn a_tail_call_with_a_child_moved_out_of_its_box_runs_ten_million_deep() {
-    let test = format!(
-        "{DEEP}{}",
-        r#"
+    deep(
+        "moved-deep",
+        "",
+        "total(chain(FRAMES, .End), 0)",
+        "50000005000000",
+    );
+}
+
+/// The same between two functions.
+#[test]
+fn a_tail_call_between_two_functions_with_a_child_moved_out_runs_ten_million_deep() {
+    let functions = r#"
 fn evens(c: Chain, acc: Int): Int {
     match (c) {
         .End => acc,
@@ -722,40 +741,58 @@ fn odds(c: Chain, acc: Int): Int {
         .Link(_v, rest) => evens(rest, acc),
     }
 }
+"#;
+    deep(
+        "moved-mutual-deep",
+        functions,
+        "evens(chain(FRAMES, .End), 0)",
+        "25000000000000",
+    );
+}
 
+/// The same dropping the other child.
+#[test]
+fn a_tail_call_that_drops_the_other_child_runs_ten_million_deep() {
+    let functions = r#"
 fn leftmost(t: Tree, acc: Int): Int {
     match (t) {
         .Leaf => acc,
         .Node(l, v, _r) => leftmost(l, acc + v),
     }
 }
-
-test "the sum of every link, of every other link, and down the left spine" {
-    assert.equal(total(chain(FRAMES, .End), 0), 50000005000000);
-    assert.equal(evens(chain(FRAMES, .End), 0), 25000000000000);
-    assert.equal(leftmost(spine(FRAMES, .Leaf), 0), 50000005000000);
-}
-"#
-    )
-    .replace("FRAMES", FRAMES);
-    passes("moved-deep", &test, 1);
+"#;
+    deep(
+        "moved-dropped-deep",
+        functions,
+        "leftmost(spine(FRAMES, .Leaf), 0)",
+        "50000005000000",
+    );
 }
 
 /// An arm that builds a new node in the blocks of the one it took apart and
-/// hands it to its own tail call: by itself, between two functions, and with
-/// both children's blocks rebuilt.
+/// hands it to its own tail call.
 #[test]
 fn a_tail_call_with_a_node_rebuilt_in_reused_blocks_runs_ten_million_deep() {
-    let test = format!(
-        "{DEEP}{}",
-        r#"
+    let functions = r#"
 fn bumped(c: Chain, acc: Chain): Chain {
     match (c) {
         .End => acc,
         .Link(v, rest) => bumped(rest, .Link(v + 1, acc)),
     }
 }
+"#;
+    deep(
+        "reused-deep",
+        functions,
+        "total(bumped(chain(FRAMES, .End), .End), 0)",
+        "50000015000000",
+    );
+}
 
+/// The same between two functions.
+#[test]
+fn a_tail_call_between_two_functions_with_a_node_rebuilt_runs_ten_million_deep() {
+    let functions = r#"
 fn ping(c: Chain, acc: Chain): Chain {
     match (c) {
         .End => acc,
@@ -769,7 +806,19 @@ fn pong(c: Chain, acc: Chain): Chain {
         .Link(v, rest) => ping(rest, .Link(v, acc)),
     }
 }
+"#;
+    deep(
+        "reused-mutual-deep",
+        functions,
+        "total(ping(chain(FRAMES, .End), .End), 0)",
+        "75000005000000",
+    );
+}
 
+/// The same with both children's blocks rebuilt.
+#[test]
+fn a_tail_call_with_both_children_rebuilt_runs_ten_million_deep() {
+    let functions = r#"
 fn flipped(t: Tree, acc: Tree): Tree {
     match (t) {
         .Leaf => acc,
@@ -783,14 +832,11 @@ fn rightmost(t: Tree, acc: Int): Int {
         .Node(_l, v, r) => rightmost(r, acc + v),
     }
 }
-
-test "every link bumped, every other link doubled, and the spine flipped" {
-    assert.equal(total(bumped(chain(FRAMES, .End), .End), 0), 50000015000000);
-    assert.equal(total(ping(chain(FRAMES, .End), .End), 0), 75000005000000);
-    assert.equal(rightmost(flipped(spine(FRAMES, .Leaf), .Leaf), 0), 50000005000000);
-}
-"#
-    )
-    .replace("FRAMES", FRAMES);
-    passes("reused-deep", &test, 1);
+"#;
+    deep(
+        "reused-flipped-deep",
+        functions,
+        "rightmost(flipped(spine(FRAMES, .Leaf), .Leaf), 0)",
+        "50000005000000",
+    );
 }
