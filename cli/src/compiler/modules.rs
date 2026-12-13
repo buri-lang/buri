@@ -28,10 +28,12 @@ pub struct Loader<'a> {
     cache: &'a mut crate::parsing::parser::Cache,
     modules: Modules,
     by_path: HashMap<String, ModuleId>,
-    /// The rules whose generators this compilation has already reported on.
+    /// The rules whose generated modules this compilation has loaded.
     generated_rules: std::collections::BTreeSet<TargetId>,
-    /// The generator tools whose broken build this compilation has reported.
+    /// The tools whose fault this compilation has reported.
     broken_tools: std::collections::BTreeSet<String>,
+    /// The rules whose generators' outcome this compilation has reported.
+    reported_rules: std::collections::BTreeSet<TargetId>,
     /// The packages, by label, whose missing root file this compilation has
     /// reported, with the file: an import of one says nothing more.
     rootless: std::collections::BTreeSet<(String, &'static str)>,
@@ -85,6 +87,7 @@ impl<'a> Loader<'a> {
             by_path: HashMap::default(),
             generated_rules: std::collections::BTreeSet::new(),
             broken_tools: std::collections::BTreeSet::new(),
+            reported_rules: std::collections::BTreeSet::new(),
             rootless: std::collections::BTreeSet::new(),
             rooted: Default::default(),
             test_sources: Vec::new(),
@@ -538,6 +541,23 @@ impl<'a> Loader<'a> {
             );
             return;
         }
+        self.report_outcome(ws, target);
+        let Some(outcome) = ws.generated.outcome(target) else {
+            return;
+        };
+        let pkg = ws.package(target.package);
+        for module in &outcome.modules {
+            let path = pkg.module_path(&module.name);
+            self.load_generated(&path, Role::Source);
+        }
+    }
+
+    /// What one rule's generators reported, once per compilation: by the rule
+    /// itself, or by a rule whose tool's contract types are this rule's.
+    fn report_outcome(&mut self, ws: &Workspace, target: TargetId) {
+        if !self.reported_rules.insert(target) {
+            return;
+        }
         let Some(outcome) = ws.generated.outcome(target) else {
             return;
         };
@@ -545,11 +565,11 @@ impl<'a> Loader<'a> {
             let reported = self.generator_diagnostic(d, *span);
             self.diags.push(reported);
         }
-        for build in &outcome.broken_tools {
-            if !self.broken_tools.insert(build.tool.clone()) {
+        for fault in &outcome.broken_tools {
+            if !self.broken_tools.insert(fault.tool.clone()) {
                 continue;
             }
-            match &build.report {
+            match &fault.report {
                 crate::build::tools::Report::Compiled { diagnostics, map } => {
                     for d in diagnostics {
                         let reported = self.refiled(map, d);
@@ -560,6 +580,17 @@ impl<'a> Loader<'a> {
                     let found = crate::build::tools::contract_of(ws, *t, self.map);
                     self.diags.extend(found);
                 }
+                crate::build::tools::Report::Generated(t) => self.report_outcome(ws, *t),
+                crate::build::tools::Report::Failed { at, .. } => {
+                    let mut whys = ws.generated.failures_of(&fault.tool).into_iter();
+                    let mut reported = Diagnostic::templated("tool-failed", *at)
+                        .with_bind("tool", fault.tool.clone())
+                        .with_bind("why", whys.next().unwrap_or_default());
+                    for why in whys {
+                        reported = reported.with_note(why);
+                    }
+                    self.diags.push(reported);
+                }
             }
         }
         for (finding, entry) in &outcome.findings {
@@ -569,11 +600,6 @@ impl<'a> Loader<'a> {
             };
             let span = self.generator_origin(Some(&origin)).unwrap_or(*entry);
             self.diags.push(finding.diagnostic(span));
-        }
-        let pkg = ws.package(target.package);
-        for module in &outcome.modules {
-            let path = pkg.module_path(&module.name);
-            self.load_generated(&path, Role::Source);
         }
     }
 

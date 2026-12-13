@@ -1,0 +1,29 @@
+error: `prefixItems` has no Buri type [json-untyped-keyword]
+ --> tools/b/b.schema.json:5:49
+  |
+5 |     "properties": { "names": { "type": "array", "prefixItems": [{ "type": "string" }], "items": { "type": "string" } } },
+  |                                                 ^^^^^^^^^^^^^
+  |
+  = `prefixItems` gives each position of an array its own type
+  = fix: describe the value with a construct that has a type
+
+    For example:
+
+      { "if": { "required": ["port"] }, "then": { "required": ["host"] } }
+
+    A schema that generates types, for a contract or a generators entry, can't
+    use keywords that change a value's shape in a way no one type follows. Value
+    keywords such as pattern, minimum and format are fine; they stay checks.
+    These are refused:
+
+    - if, then and else;
+    - allOf, and an anyOf that is not one type or null;
+    - a oneOf whose branches no const string tells apart;
+    - patternProperties and dependentSchemas;
+    - additionalProperties holding a schema beside properties;
+    - unevaluatedProperties and unevaluatedItems holding a schema;
+    - prefixItems and $dynamicRef;
+    - an enum of anything but strings, and a type of several types.
+
+    buri docs guides/json has the whole mapping.
+

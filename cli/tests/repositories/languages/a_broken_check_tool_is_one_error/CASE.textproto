@@ -1,0 +1,58 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a check tool that does not build, or that crashes the same way on every file, is one error however many files it checks, whichever targets are built and in JSON too"
+
+run {
+  args: ["run", "//cmd/app"]
+  exit: 0
+  golden: "run.txt"
+}
+
+edit {
+  file: "tools/lines/tool.buri"
+  replace: "needs: [] }"
+  with: "needs: 1 }"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "type_error.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "type_error_everything.txt"
+}
+
+run {
+  args: ["build", "//cmd/app", "--error-format=json"]
+  exit: 1
+  golden: "type_error.json"
+}
+
+edit {
+  file: "tools/lines/tool.buri"
+  replace: "    Checked { diagnostics: [], needs: 1 }"
+  with: "    let size = request.inputs.fold(fn(n: Int, input) => n + input.value.length(), 0);\n    Checked { diagnostics: [], needs: if (1 / (size - size) == 0) { [] } else { [] } }"
+}
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "crashed.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "crashed_everything.txt"
+}
+
+run {
+  args: ["build", "//cmd/app", "--error-format=json"]
+  exit: 1
+  golden: "crashed.json"
+}

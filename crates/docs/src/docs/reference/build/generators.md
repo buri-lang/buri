@@ -122,8 +122,9 @@ on the `generators` entry.
 
 A tool that exits non-zero, is killed by a signal, or writes something that
 isn't an answer is [`tool-failed`](../errors/tool-failed.md), with the reason
-and the tail of stderr in the note. A tool that doesn't build reports its own
-errors once, in its own source, and the entries that run it say nothing more. A tool built from the
+and the tail of stderr in the note, once, at the tool's `generate {}` block. A
+tool that doesn't build reports its own errors once, in its own source. Either
+way the entries that run it say nothing more. A tool built from the
 target that declares it is [`circular-generator`](../errors/circular-generator.md).
 
 There's no timeout: the build waits as long as a tool runs.

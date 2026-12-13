@@ -1,0 +1,5 @@
+library {
+    generators: [{ tool: "//tools/count", inputs: ["warm.lines", "cool.lines"] }]
+
+    visibility: ["//visibility:public"]
+}

@@ -1,0 +1,9 @@
+error: expected `[Str]`, found an integer literal [type-mismatch]
+ --> tools/lines/tool.buri:5:39
+  |
+5 |     Checked { diagnostics: [], needs: 1 }
+  |                                       ^ the field type is `[Str]`
+  |
+  = expected: `[Str]`
+  = actual: an integer literal
+  = an integer literal defaults to `Int` but takes any integer type, and `[Str]` is not one

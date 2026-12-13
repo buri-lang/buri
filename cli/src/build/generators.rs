@@ -373,17 +373,25 @@ pub struct Outcome {
     /// check, or the tool failed. Its own diagnostic says why, so a module
     /// path in the package that names nothing is not reported again.
     pub stopped: bool,
-    /// The tools an entry ran whose program did not build. What
-    /// their builds reported is the whole report, at the tools' own source:
-    /// the entries that run one say nothing more.
-    pub broken_tools: Vec<Arc<tools::DidNotBuild>>,
+    /// The faults of the tools this rule's checks and entries ran. Each is
+    /// reported once, at the tool: the files and entries it failed on say
+    /// nothing more.
+    pub broken_tools: Vec<Arc<tools::Fault>>,
 }
 
 impl Outcome {
-    /// An entry generated nothing because its tool did not build.
-    fn broke(&mut self, build: Arc<tools::DidNotBuild>) {
+    /// An entry generated nothing because its tool failed: the tool's fault
+    /// is kept to be reported at the tool, or else why comes back for the
+    /// entry to say.
+    fn failed(&mut self, failed: tools::Failed) -> Option<String> {
         self.stopped = true;
-        self.broken_tools.push(build);
+        match failed.fault {
+            Some(fault) => {
+                self.broken_tools.push(fault);
+                None
+            }
+            None => Some(failed.why),
+        }
     }
 }
 
@@ -436,6 +444,20 @@ impl Store {
     /// The outcome recorded for a target, if one has been.
     pub fn outcome(&self, target: TargetId) -> Option<Outcome> {
         self.read().by_target.get(&target).map(|(_, o)| o.clone())
+    }
+
+    /// Every way the tool `tool` failed to answer, over every rule's
+    /// outcome, so each compilation that reports it reports the same error.
+    pub fn failures_of(&self, tool: &str) -> BTreeSet<String> {
+        let inner = self.read();
+        let faults = inner.by_target.values().flat_map(|(_, o)| &o.broken_tools);
+        faults
+            .filter(|f| f.tool == tool)
+            .filter_map(|f| match &f.report {
+                tools::Report::Failed { why, .. } => Some(why.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The paths the checks and the tools of a target's generators read
@@ -1518,13 +1540,12 @@ fn run_contracts(session: &Session, target: TargetId, flags: &Flags, overlay: &O
                             (_, false) => answers.push(Err(problems)),
                         }
                     }
-                    Err(tools::Failed {
-                        build: Some(build), ..
-                    }) => {
-                        outcome.broke(build);
-                        answers.push(Err(Vec::new()));
+                    Err(why) => {
+                        let said = outcome
+                            .failed(why)
+                            .map(|why| (failed(why), a.type_schema.span));
+                        answers.push(Err(said.into_iter().collect()));
                     }
-                    Err(why) => answers.push(Err(vec![(failed(why.why), a.type_schema.span)])),
                 }
             }
         }
@@ -1711,10 +1732,15 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
                         .insert(rel.clone(), (identity, generator.tool.value.clone()));
                 }
             }
-            let (key, found) = checks.check(session, rel, text, contract.as_ref(), &read, flags);
+            let (key, found, fault) =
+                checks.check(session, rel, text, contract.as_ref(), &read, flags);
             if let Some(key) = key {
                 fingerprint.push_str(key.as_str());
                 fingerprint.push('\n');
+            }
+            if let Some(fault) = fault {
+                failed = true;
+                checks.faults.push(fault);
             }
             if !found.is_empty() {
                 failed = true;
@@ -1759,6 +1785,7 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
         findings: checks.findings,
         reads: checks.reads.into_iter().collect(),
         stopped,
+        broken_tools: checks.faults,
         ..Outcome::default()
     };
     let mut produced: Vec<(GeneratedModule, Span)> = Vec::new();
@@ -1786,21 +1813,19 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
                 }
                 outcome.generated_reads.extend(asked);
             }
-            Err(tools::Failed {
-                build: Some(build), ..
-            }) => outcome.broke(build),
-            Err(why) => {
-                outcome.stopped = true;
-                outcome.diagnostics.push((
-                    Diagnostic {
-                        code: "tool-failed".to_string(),
-                        message: entry.generator.tool.value.clone(),
-                        note: Some(why.why),
-                        fix: None,
-                        origin: None,
-                    },
-                    entry.generator.span,
-                ));
+            Err(failed) => {
+                if let Some(why) = outcome.failed(failed) {
+                    outcome.diagnostics.push((
+                        Diagnostic {
+                            code: "tool-failed".to_string(),
+                            message: entry.generator.tool.value.clone(),
+                            note: Some(why),
+                            fix: None,
+                            origin: None,
+                        },
+                        entry.generator.span,
+                    ));
+                }
             }
         }
     }
@@ -1813,8 +1838,13 @@ fn run_rule(session: &Session, target: TargetId, flags: &Flags, overlay: &Overla
         .record(&workspace, target, fingerprint, outcome);
 }
 
-/// A check's key, where it has one, and what it found.
-type Verdict = (Option<ActionKey>, Vec<crate::languages::Finding>);
+/// A check's key, where it has one, what it found, and the checking tool's
+/// fault, if it failed.
+type Verdict = (
+    Option<ActionKey>,
+    Vec<crate::languages::Finding>,
+    Option<Arc<tools::Fault>>,
+);
 
 /// The checks of one rule's inputs, each file once however many entries list
 /// it.
@@ -1824,6 +1854,8 @@ struct Checks {
     /// The contract each file was first read under, and by which tool.
     contracts: BTreeMap<String, (Option<String>, String)>,
     findings: Vec<(crate::languages::Finding, Span)>,
+    /// The faults of the tools that checked the inputs.
+    faults: Vec<Arc<tools::Fault>>,
     reads: BTreeSet<String>,
     /// Checks run ahead of [`Checks::check`] by [`Checks::start`].
     started: BTreeMap<(String, Option<tools::Contract>), Option<tools::Checked>>,
@@ -1915,9 +1947,9 @@ impl Checks {
         let answer = match checked {
             Some(checked) => {
                 self.reads.extend(checked.asked);
-                (Some(checked.key), checked.findings)
+                (Some(checked.key), checked.findings, checked.fault)
             }
-            None => (None, Vec::new()),
+            None => (None, Vec::new(), None),
         };
         self.done.insert(at, answer.clone());
         answer

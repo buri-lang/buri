@@ -1,0 +1,33 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a tool whose contract's types did not generate is one error, the tool's own, however many generators entries run it, whichever targets are built and in JSON too"
+
+run {
+  args: ["build", "//..."]
+  exit: 0
+}
+
+edit {
+  file: "tools/b/b.schema.json"
+  replace: "\"type\": \"array\","
+  with: "\"type\": \"array\", \"prefixItems\": [{ \"type\": \"string\" }],"
+}
+
+run {
+  args: ["build", "//lib/x"]
+  exit: 1
+  golden: "consumer.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "everything.txt"
+}
+
+run {
+  args: ["build", "//lib/x", "//lib/y", "--error-format=json"]
+  exit: 1
+  golden: "consumers.json"
+}

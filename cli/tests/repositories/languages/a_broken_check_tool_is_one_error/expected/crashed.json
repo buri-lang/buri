@@ -1,0 +1,1 @@
+{"severity":"error","message":"`//tools/lines` did not answer","code":"tool-failed","location":{"file":"tools/lines/BUILD.buri","line":2,"column":11,"endLine":2,"endColumn":13,"text":"    check {}"},"fix":"fix what the note names; `buri test` on the tool runs its own tests","notes":["the tool exited with 70\nabort: division by zero"],"related":[]}

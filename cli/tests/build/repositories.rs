@@ -157,7 +157,9 @@ fn proto_schemas() {
 ///
 /// `a_broken_tool_is_one_error_at_its_source` is about diagnostics too: a
 /// tool that does not build is reported once, where its own source says why,
-/// and not again at each `generators` entry that runs it.
+/// and not again at each `generators` entry that runs it;
+/// `a_tool_that_crashes_is_one_error` is the same for a tool that builds and
+/// then fails.
 #[test]
 fn generators() {
     run_corpus(
@@ -175,7 +177,8 @@ fn generators() {
 /// JSON5's backslash before a line break, which JSON refuses;
 /// `repo_languages` is `REPO.buri`'s `language` block, and each way one is
 /// refused; `custom_language` is a language of the repository's own, checked
-/// and formatted by its tool rule;
+/// and formatted by its tool rule; `a_broken_check_tool_is_one_error` is one
+/// that fails the same way on every file it checks;
 /// `tool_layout` is how a tool's document is laid out at the margin.
 /// `textproto_values` is a text format file's value through `textproto`,
 /// and a `.proto` edit re-checking it; `textproto_errors` is every way the
@@ -198,7 +201,8 @@ fn syntax() {
 /// `contract_errors` every way a contract is refused, `json_generate` is
 /// the `json` tool generating types and a data file's value, and
 /// `textproto_contract` is a tool with a textproto contract reading typed
-/// messages.
+/// messages; `a_tool_whose_types_did_not_generate_is_one_error` is a tool
+/// whose contract's types did not generate, reported once.
 #[test]
 fn tools() {
     run_corpus(&tests_dir().join("repositories/tools"), "tools", 4);

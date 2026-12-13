@@ -772,7 +772,7 @@ fn compile(
     if let Some((t, why)) = broken_contract(&session.workspace, tool) {
         return Err(Failed {
             why: format!("the tool does not build: {why}"),
-            build: Some(Arc::new(DidNotBuild {
+            fault: Some(Arc::new(Fault {
                 tool: name,
                 report: Report::Contract(t),
             })),
@@ -785,10 +785,13 @@ fn compile(
             .outcome(t)
             .is_some_and(|o| !o.diagnostics.is_empty() || !o.findings.is_empty());
         if failed {
-            return Err(format!(
-                "its contract's types did not generate; `buri build {name}` says why"
-            )
-            .into());
+            return Err(Failed {
+                why: format!("its contract's types did not generate; `buri build {name}` says why"),
+                fault: Some(Arc::new(Fault {
+                    tool: name,
+                    report: Report::Generated(t),
+                })),
+            });
         }
     }
     let mut map = crate::diagnostics::SourceMap::new();
@@ -826,31 +829,50 @@ fn link(session: &Session, tool: Tool, compiled: &mut Compiled, path: &Path) -> 
 }
 
 /// Why a tool did not answer: the note a `tool-failed` carries, and, for a
-/// program that did not build in the repository's own files, what its build
-/// reported there.
-#[derive(Clone, Debug)]
+/// tool of the repository, the one report it makes however many asks failed.
+#[derive(Clone)]
 pub struct Failed {
     pub why: String,
-    pub build: Option<Arc<DidNotBuild>>,
+    pub fault: Option<Arc<Fault>>,
 }
 
 impl From<String> for Failed {
     fn from(why: String) -> Failed {
-        Failed { why, build: None }
+        Failed { why, fault: None }
     }
 }
 
-/// A tool whose program did not build, and where that is reported. One
-/// broken tool is one mistake, however many `generators` entries run it, so
-/// it is reported once, at the tool's own source, rather than at each entry.
+impl Failed {
+    /// The failure of an ask of `tool`'s `entry`, where the tool is one of the
+    /// repository's and nothing more particular says where it is reported: a
+    /// `tool-failed` at the tool's block for that entry, in its `BUILD.buri`.
+    fn at_tool(mut self, workspace: &Workspace, tool: Tool, entry: &str) -> Failed {
+        if let (None, Tool::Repo(t)) = (&self.fault, tool) {
+            let rule = workspace.package(t.package).build.tool();
+            let at = rule.map_or(Span::default(), |r| r.block(entry).unwrap_or(r.span));
+            self.fault = Some(Arc::new(Fault {
+                tool: tool.name(workspace),
+                report: Report::Failed {
+                    why: self.why.clone(),
+                    at,
+                },
+            }));
+        }
+        self
+    }
+}
+
+/// A tool that failed for every ask alike, and where that is reported. One
+/// broken tool is one mistake, however many files or `generators` entries it
+/// failed on, so it is reported once, at the tool, rather than at each.
 #[derive(Clone, Debug)]
-pub struct DidNotBuild {
+pub struct Fault {
     /// The tool, as [`Tool::name`] spells it.
     pub tool: String,
     pub report: Report,
 }
 
-/// What a tool's build has to say, wherever it is reported.
+/// What a tool's fault has to say, wherever it is reported.
 #[derive(Clone)]
 pub enum Report {
     /// What compiling the program reported, spanned against `map`.
@@ -860,17 +882,18 @@ pub enum Report {
     },
     /// The tool's blocks and exports disagree: what [`contract_of`] says.
     Contract(TargetId),
+    /// The types of the tool's contract did not generate: what the tool's own
+    /// generation reported.
+    Generated(TargetId),
+    /// The tool did not answer, for no reason its source shows: one
+    /// `tool-failed` at the tool's block, `at`, with a note for each way it
+    /// failed, `why` among them.
+    Failed { why: String, at: Span },
 }
 
 impl std::fmt::Debug for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Report::Compiled { diagnostics, .. } => f
-                .debug_struct("Compiled")
-                .field("diagnostics", &diagnostics.len())
-                .finish_non_exhaustive(),
-            Report::Contract(t) => f.debug_tuple("Contract").field(t).finish(),
-        }
+        f.debug_struct("Report").finish_non_exhaustive()
     }
 }
 
@@ -897,8 +920,8 @@ fn does_not_build(
         ),
         None => ("the tool does not build".to_string(), false),
     };
-    let build = in_repository.then(|| {
-        Arc::new(DidNotBuild {
+    let fault = in_repository.then(|| {
+        Arc::new(Fault {
             tool: tool.to_string(),
             report: Report::Compiled {
                 diagnostics: d.items,
@@ -906,7 +929,7 @@ fn does_not_build(
             },
         })
     });
-    Failed { why, build }
+    Failed { why, fault }
 }
 
 /// The executable a tool is built to, once per [`program_key`] and kept.
@@ -1024,7 +1047,20 @@ pub fn typed_input(
 /// Asks, and asks again for as long as the answer needs files it has not
 /// been handed. A path that names no file is left out of `files`, and a tool
 /// that asks for nothing new has its answer.
+///
+/// A tool of the repository that fails is reported at the tool, once, however
+/// many asks it failed.
 pub fn exchange(
+    session: &Session,
+    ask: &Ask<'_>,
+    read: &dyn Fn(&str) -> Option<String>,
+    flags: &Flags,
+) -> Result<Answer, Failed> {
+    exchanged(session, ask, read, flags)
+        .map_err(|f| f.at_tool(&session.workspace, ask.tool, ask.entry))
+}
+
+fn exchanged(
     session: &Session,
     ask: &Ask<'_>,
     read: &dyn Fn(&str) -> Option<String>,
@@ -1133,6 +1169,9 @@ pub struct Checked {
     pub findings: Vec<Finding>,
     /// Every other repository path the check looked for, found or not.
     pub asked: BTreeSet<String>,
+    /// The checking tool's fault, reported once at the tool rather than as a
+    /// finding in each file it checks.
+    pub fault: Option<Arc<Fault>>,
 }
 
 /// Checks one file a rule references, keyed and cached. `None` for a file in
@@ -1187,9 +1226,11 @@ pub fn check_file(
         fields: vec![("inputs", Value::Array(vec![one]))],
         label: rel,
     };
-    let answer = exchange(session, &ask, read, flags)
-        .map_err(|f| f.why)
-        .and_then(|a| Ok((crate::build::generators::diagnostics(&a.value)?, a)));
+    let answer = exchange(session, &ask, read, flags).and_then(|a| {
+        let diagnostics = crate::build::generators::diagnostics(&a.value)
+            .map_err(|why| Failed::from(why).at_tool(&session.workspace, tool, "check"))?;
+        Ok((diagnostics, a))
+    });
     Some(match answer {
         Ok((diagnostics, answer)) => {
             let mut findings: Vec<Finding> = diagnostics
@@ -1223,22 +1264,33 @@ pub fn check_file(
                 key: answer.key,
                 findings,
                 asked: answer.asked,
+                fault: None,
             }
         }
-        Err(why) => {
+        Err(failed) => {
             let mut k = KeyBuilder::new(Action::Check, flags.mode);
             k.rule_identity(rel, "failed", &[]);
             k.input(rel, text.as_bytes());
-            let failed = Finding::new(
-                "tool-failed",
-                rel,
-                (0, 0),
-                vec![("tool", name), ("why", why)],
-            );
+            // Only a toolchain tool has no fault of its own to report.
+            let why = failed.why;
+            let findings = failed
+                .fault
+                .is_none()
+                .then(|| {
+                    Finding::new(
+                        "tool-failed",
+                        rel,
+                        (0, 0),
+                        vec![("tool", name), ("why", why)],
+                    )
+                })
+                .into_iter()
+                .collect();
             Checked {
                 key: k.finish(),
-                findings: vec![failed],
+                findings,
                 asked: BTreeSet::new(),
+                fault: failed.fault,
             }
         }
     })
@@ -1275,6 +1327,7 @@ fn check_json(
                 key: k.finish(),
                 findings: vec![finding],
                 asked: BTreeSet::new(),
+                fault: None,
             };
         }
         Some(Some(schema)) => Some(schema),
@@ -1311,6 +1364,7 @@ fn check_json(
         key,
         findings,
         asked: check.asked,
+        fault: None,
     }
 }
 

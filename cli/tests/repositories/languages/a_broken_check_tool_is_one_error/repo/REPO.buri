@@ -1,0 +1,5 @@
+language {
+    name: "lines"
+    extensions: [".lines"]
+    check: "//tools/lines"
+}

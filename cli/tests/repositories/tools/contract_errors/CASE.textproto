@@ -1,7 +1,7 @@
 # Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
 # but not a Buri file: only repo/ below is a Buri repository.
 
-doc: "every way a contract is refused: two tools with different contracts reading one file, an accepts entry missing a field, naming an unknown language, a language twice, a language with no generate, or proto, a type_schema outside the repository or not there, and a type_schema with no Buri type, which the tool reports and its consumer sees as a tool that did not build"
+doc: "every way a contract is refused: two tools with different contracts reading one file, an accepts entry missing a field, naming an unknown language, a language twice, a language with no generate, or proto, a type_schema outside the repository or not there, and a type_schema with no Buri type, which the tool reports once, however many targets consume it"
 
 # `//tools/a` reads `config.json` under `//schemas/names.schema.json`, a `//`
 # type_schema.
@@ -127,8 +127,8 @@ edit {
   with: "type_schema: \"b.schema.json\""
 }
 
-# A schema with no Buri type is the tool's error, and a consumer's tool did not
-# build.
+# A schema with no Buri type is the tool's error, reported once, whoever
+# consumes it.
 edit {
   file: "tools/b/b.schema.json"
   replace: "\"type\": \"array\","

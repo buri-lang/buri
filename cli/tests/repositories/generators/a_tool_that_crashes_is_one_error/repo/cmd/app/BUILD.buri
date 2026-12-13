@@ -1,0 +1,5 @@
+binary {
+    dependencies: ["//lib/wire", "//lib/wire2"]
+
+    outputs: [{ platform: "node" }]
+}

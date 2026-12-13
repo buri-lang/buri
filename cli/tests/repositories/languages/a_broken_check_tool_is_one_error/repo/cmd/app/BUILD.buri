@@ -1,0 +1,5 @@
+binary {
+    dependencies: ["//lib/colors", "//lib/shades"]
+
+    outputs: [{ platform: "node" }]
+}
