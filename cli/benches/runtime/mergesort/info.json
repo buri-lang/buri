@@ -1,7 +1,7 @@
 {
- "area": "Algorithms",
- "what": "Sorts 3M random integers three times with the same hand-written bottom-up merge sort and checks the order.",
- "why": "Sorting by hand measures plain array loops and branches without a library in the way.",
- "from_roc": false,
- "notes": ""
+    "area": "Algorithms",
+    "what": "Sorts 3M random integers three times with the same hand-written bottom-up merge sort and checks the order.",
+    "why": "Sorting by hand measures plain array loops and branches without a library in the way.",
+    "from_roc": false,
+    "notes": ""
 }

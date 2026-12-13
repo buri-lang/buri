@@ -1,7 +1,7 @@
 {
- "area": "Data structures",
- "what": "Runs 6M get-or-insert requests over 200k keys through a 100k-entry LRU cache (hash map plus index-linked recency list).",
- "why": "Caches mix hash-map churn (insert plus evict) with linked-list relinking.",
- "from_roc": false,
- "notes": "Containers differ by language: Rust std HashMap (SipHash), Go map, Zig std.AutoHashMap, C a hand-written open-addressing table (linear probing, backward-shift deletion). Zig's AutoHashMap leaves tombstones on remove, and this insert/evict churn makes its lookups probe long tombstone runs."
+    "area": "Data structures",
+    "what": "Runs 6M get-or-insert requests over 200k keys through a 100k-entry LRU cache (hash map plus index-linked recency list).",
+    "why": "Caches mix hash-map churn (insert plus evict) with linked-list relinking.",
+    "from_roc": false,
+    "notes": "Containers differ by language: Rust std HashMap (SipHash), Go map, Zig std.AutoHashMap, C a hand-written open-addressing table (linear probing, backward-shift deletion). Zig's AutoHashMap leaves tombstones on remove, and this insert/evict churn makes its lookups probe long tombstone runs."
 }

@@ -1,1 +1,7 @@
-{"area": "Benchmarks Game", "what": "Fasta for n = 10,000,000: emits the ALU repeat and two weighted random nucleotide sequences (100 MB in all) from the classic linear congruential generator, and prints the byte count and a hash.", "why": "Byte-at-a-time generation with a float weighted pick per byte, and a buffered output path.", "from_roc": false, "notes": "Hashes its 100 MB output instead of writing it, so the measurement is generation, not the pipe; linear search over cumulative probabilities."}
+{
+    "area": "Benchmarks Game",
+    "what": "Fasta for n = 10,000,000: emits the ALU repeat and two weighted random nucleotide sequences (100 MB in all) from the classic linear congruential generator, and prints the byte count and a hash.",
+    "why": "Byte-at-a-time generation with a float weighted pick per byte, and a buffered output path.",
+    "from_roc": false,
+    "notes": "Hashes its 100 MB output instead of writing it, so the measurement is generation, not the pipe; linear search over cumulative probabilities."
+}

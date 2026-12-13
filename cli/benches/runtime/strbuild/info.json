@@ -1,1 +1,7 @@
-{"area": "Text", "what": "Formats 2 million lines mixing literals, integers and a conditional word into one growing string, runs two replace-all passes over it, and hashes the result with FNV-1a.", "why": "String formatting, appends and substring replacement are the everyday string work of most programs.", "from_roc": false, "notes": "Rust, Go and Zig use their standard formatting and replace functions; C uses snprintf and a hand-written replace."}
+{
+    "area": "Text",
+    "what": "Formats 2 million lines mixing literals, integers and a conditional word into one growing string, runs two replace-all passes over it, and hashes the result with FNV-1a.",
+    "why": "String formatting, appends and substring replacement are the everyday string work of most programs.",
+    "from_roc": false,
+    "notes": "Rust, Go and Zig use their standard formatting and replace functions; C uses snprintf and a hand-written replace."
+}

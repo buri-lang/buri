@@ -1,7 +1,7 @@
 {
- "area": "buri kernels",
- "what": "Multiplies two generated 260x260 integer matrices and sums the result modulo 1e9+7.",
- "why": "One of buri's six runtime kernels, with its exact workload.",
- "from_roc": false,
- "notes": "C and Rust come from buri's kernels; the workload is kept exact, so it runs well under 0.3 s in C."
+    "area": "buri kernels",
+    "what": "Multiplies two generated 260x260 integer matrices and sums the result modulo 1e9+7.",
+    "why": "One of buri's six runtime kernels, with its exact workload.",
+    "from_roc": false,
+    "notes": "C and Rust come from buri's kernels; the workload is kept exact, so it runs well under 0.3 s in C."
 }

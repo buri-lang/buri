@@ -1,1 +1,7 @@
-{"area": "Interpreters", "what": "Lexes and parses an embedded program in a small C-like language to an AST with slot-resolved variables, then tree-walks it (Collatz step totals below 300,000 and a trial-division prime count).", "why": "Recursive evaluation over heap-allocated tagged nodes: the shape of tree-walking interpreters and of a compiler's constant folder.", "from_roc": false, "notes": "Rust and Zig use tagged enums, C and Go a struct with a kind field; the AST shape and evaluation order are the same."}
+{
+    "area": "Interpreters",
+    "what": "Lexes and parses an embedded program in a small C-like language to an AST with slot-resolved variables, then tree-walks it (Collatz step totals below 300,000 and a trial-division prime count).",
+    "why": "Recursive evaluation over heap-allocated tagged nodes: the shape of tree-walking interpreters and of a compiler's constant folder.",
+    "from_roc": false,
+    "notes": "Rust and Zig use tagged enums, C and Go a struct with a kind field; the AST shape and evaluation order are the same."
+}

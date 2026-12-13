@@ -1,7 +1,7 @@
 {
- "area": "From Roc",
- "what": "Inserts keys into a persistent red-black tree, keeping every 5th version alive, and folds the final tree.",
- "why": "Roc's rbtree-ck benchmark: persistent tree with many live versions.",
- "from_roc": true,
- "notes": "Roc's input 80000 gives 8000 here too (checked). This runs 1,000,000 keys. C uses a bump arena (about 1.2 GB peak), Zig an ArenaAllocator, Rust Rc, Go the GC."
+    "area": "From Roc",
+    "what": "Inserts keys into a persistent red-black tree, keeping every 5th version alive, and folds the final tree.",
+    "why": "Roc's rbtree-ck benchmark: persistent tree with many live versions.",
+    "from_roc": true,
+    "notes": "Roc's input 80000 gives 8000 here too (checked). This runs 1,000,000 keys. C uses a bump arena (about 1.2 GB peak), Zig an ArenaAllocator, Rust Rc, Go the GC."
 }

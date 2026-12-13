@@ -1,1 +1,7 @@
-{"area": "Benchmarks Game", "what": "Renders a 4000 x 4000 Mandelbrot set to a 1-bit bitmap (50 iterations, escape at 4) and prints a count of set pixels and a hash of the bitmap.", "why": "Branchy float iteration with an early exit per pixel, plus bit packing into bytes.", "from_roc": false, "notes": "Prints a checksum of the PBM bitmap rather than the bitmap itself."}
+{
+    "area": "Benchmarks Game",
+    "what": "Renders a 4000 x 4000 Mandelbrot set to a 1-bit bitmap (50 iterations, escape at 4) and prints a count of set pixels and a hash of the bitmap.",
+    "why": "Branchy float iteration with an early exit per pixel, plus bit packing into bytes.",
+    "from_roc": false,
+    "notes": "Prints a checksum of the PBM bitmap rather than the bitmap itself."
+}

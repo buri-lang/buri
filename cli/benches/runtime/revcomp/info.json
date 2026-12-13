@@ -1,1 +1,7 @@
-{"area": "Benchmarks Game", "what": "Reverse-complement: generates a 50 MB fasta text in memory with the fasta generator (n = 5,000,000), then reverse-complements every sequence four times over, re-wrapping at 60 columns, printing a hash after each pass.", "why": "Large byte-buffer traffic: table lookups, reversal, line splitting and growable output buffers.", "from_roc": false, "notes": "Generates its input in-process instead of reading stdin; four passes so the transform, not generation, carries most of the time."}
+{
+    "area": "Benchmarks Game",
+    "what": "Reverse-complement: generates a 50 MB fasta text in memory with the fasta generator (n = 5,000,000), then reverse-complements every sequence four times over, re-wrapping at 60 columns, printing a hash after each pass.",
+    "why": "Large byte-buffer traffic: table lookups, reversal, line splitting and growable output buffers.",
+    "from_roc": false,
+    "notes": "Generates its input in-process instead of reading stdin; four passes so the transform, not generation, carries most of the time."
+}

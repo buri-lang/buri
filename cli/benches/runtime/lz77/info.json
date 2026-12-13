@@ -1,1 +1,7 @@
-{"area": "Numeric and bytes", "what": "LZ77-style compression of 16 MiB of word-like text with a hash-chain match finder, then decompression and a byte-for-byte check, three times.", "why": "Tight byte loops, hash-table indexing and growing byte buffers dominate real compressors.", "from_roc": false, "notes": "Hash chains of depth 16 over a 64 KiB window; output is varint lengths plus 2-byte offsets, no entropy coding."}
+{
+    "area": "Numeric and bytes",
+    "what": "LZ77-style compression of 16 MiB of word-like text with a hash-chain match finder, then decompression and a byte-for-byte check, three times.",
+    "why": "Tight byte loops, hash-table indexing and growing byte buffers dominate real compressors.",
+    "from_roc": false,
+    "notes": "Hash chains of depth 16 over a 64 KiB window; output is varint lengths plus 2-byte offsets, no entropy coding."
+}

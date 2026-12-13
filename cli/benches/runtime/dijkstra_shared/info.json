@@ -1,8 +1,8 @@
 {
- "area": "Algorithms",
- "what": "dijkstra, with the search reading the heap through its record (`s.queue.pop(ctx)`) instead of taking the record apart first.",
- "why": "Both forms should cost the same: the record is held once and never used whole after the pop.",
- "from_roc": false,
- "notes": "Buri only: the other languages are dijkstra's.",
- "same_as": "dijkstra"
+    "area": "Algorithms",
+    "what": "dijkstra, with the search reading the heap through its record (`s.queue.pop(ctx)`) instead of taking the record apart first.",
+    "why": "Both forms should cost the same: the record is held once and never used whole after the pop.",
+    "from_roc": false,
+    "notes": "Buri only: the other languages are dijkstra's.",
+    "same_as": "dijkstra"
 }

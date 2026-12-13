@@ -1,1 +1,7 @@
-{"area": "Interpreters", "what": "A stack bytecode VM with call frames running recursive fib(32) and a 30-million-iteration arithmetic loop, both hand-assembled.", "why": "Switch dispatch over an integer code array plus call/return frames: the core of any bytecode interpreter.", "from_roc": false, "notes": ""}
+{
+    "area": "Interpreters",
+    "what": "A stack bytecode VM with call frames running recursive fib(32) and a 30-million-iteration arithmetic loop, both hand-assembled.",
+    "why": "Switch dispatch over an integer code array plus call/return frames: the core of any bytecode interpreter.",
+    "from_roc": false,
+    "notes": ""
+}

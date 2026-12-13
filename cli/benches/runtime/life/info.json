@@ -1,1 +1,7 @@
-{"area": "Numeric", "what": "Conway's game of life on a 1024 x 1024 torus for 300 generations from a PRNG-seeded 30% fill; prints the live count and a hash.", "why": "A 2-D stencil over byte arrays with wrap-around index arithmetic: memory-bound array code with many bounds checks.", "from_roc": false, "notes": ""}
+{
+    "area": "Numeric",
+    "what": "Conway's game of life on a 1024 x 1024 torus for 300 generations from a PRNG-seeded 30% fill; prints the live count and a hash.",
+    "why": "A 2-D stencil over byte arrays with wrap-around index arithmetic: memory-bound array code with many bounds checks.",
+    "from_roc": false,
+    "notes": ""
+}

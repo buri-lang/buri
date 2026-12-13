@@ -243,7 +243,7 @@ fn writeJson<C: Allocator + FileSystemRead + FileSystemWrite>(
     };
     fail(
         ctx,
-        fs.writeText(ctx, at, json.stringifyPretty(ctx, value, 1).concat(ctx, "\n")),
+        fs.writeText(ctx, at, layout(ctx, value, 0, 0, 0).concat(ctx, "\n")),
         "write",
         at,
     )
@@ -1111,8 +1111,10 @@ fn geomeans<C: Allocator>(ctx: C, rows: [Json], present: [Lang]): Json {
                 });
                 (m, maybeFloat(c2, geomean(ratios), 3))
             });
-            let fastest = rows.count(fn(r) => text(field(r, "fastest")) == l.key);
-            let count = rows.count(fn(r) => hasLang(r, l.key));
+            let fastest = rows.count(fn(r) => {
+                hasLang(r, BASE) && text(field(r, "fastest")) == l.key
+            });
+            let count = rows.count(fn(r) => hasLang(r, l.key) && hasLang(r, BASE));
             (
                 l.key,
                 .Object(
@@ -1532,5 +1534,76 @@ fn family(lang: Lang): Str {
         "c_o3" => "C",
         "buri_dev" => "Buri",
         _ => lang.name,
+    }
+}
+
+/// `value` as `buri format` lays out a JSON file, so a written result is
+/// already formatted: a list on one line when it and the `after` characters
+/// behind it fit the 88-column margin from `column`, else one item per line.
+fn layout<C: Allocator>(ctx: C, value: Json, depth: Int, column: Int, after: Int): Str {
+    let one = flat(ctx, value);
+    let items = match (value) {
+        .Array(xs) => xs.mapCtx(ctx, fn(c, x) => ("", x)),
+        .Object(ms) => {
+            ms.mapCtx(ctx, fn(c, m) => (json.quote(c, m.0).concat(c, ": "), m.1))
+        },
+        _ => [],
+    };
+    if (items.isEmpty() || one.length() + after <= 88 - column) {
+        one
+    } else {
+        let (open, close) = match (value) {
+            .Array(_) => ("[", "]"),
+            _ => ("{", "}"),
+        };
+        let head = items
+            .take(ctx, items.length() - 1)
+            .mapCtx(ctx, fn(c, it) => member(c, it, depth, 1).concat(c, ",\n"))
+            .join(ctx, "");
+        let last = match (items.last()) {
+            .Some(it) => member(ctx, it, depth, 0),
+            .None => "",
+        };
+        open
+            .concat(ctx, "\n")
+            .concat(ctx, head)
+            .concat(ctx, last)
+            .concat(ctx, "\n")
+            .concat(ctx, "    ".repeat(ctx, depth))
+            .concat(ctx, close)
+    }
+}
+
+/// One item of a broken list, on its own line: its key, if any, then its value.
+fn member<C: Allocator>(ctx: C, item: (Str, Json), depth: Int, after: Int): Str {
+    let indent = "    ".repeat(ctx, depth + 1);
+    let value = layout(
+        ctx,
+        item.1,
+        depth + 1,
+        indent.length() + item.0.length(),
+        after,
+    );
+    indent.concat(ctx, item.0).concat(ctx, value)
+}
+
+/// `value` on one line, spaced as `buri format` spaces it.
+fn flat<C: Allocator>(ctx: C, value: Json): Str {
+    match (value) {
+        .Array([]) => "[]",
+        .Array(xs) => {
+            let inner = xs.mapCtx(ctx, fn(c, x) => flat(c, x)).join(ctx, ", ");
+            "[".concat(ctx, inner).concat(ctx, "]")
+        },
+        .Object([]) => "{}",
+        .Object(ms) => {
+            let inner = ms
+                .mapCtx(ctx, fn(c, m) => {
+                    json.quote(c, m.0).concat(c, ": ").concat(c, flat(c, m.1))
+                })
+                .join(ctx, ", ");
+            "{ ".concat(ctx, inner).concat(ctx, " }")
+        },
+        _ => json.stringify(ctx, value),
     }
 }

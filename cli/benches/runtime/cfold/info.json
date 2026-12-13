@@ -1,7 +1,7 @@
 {
- "area": "From Roc",
- "what": "Builds a nested Add/Mul expression tree, reassociates it, folds constants, and evaluates both trees.",
- "why": "Roc's cfold benchmark: allocation-heavy tree rewriting with unique trees.",
- "from_roc": true,
- "notes": "Roc input 17 overflows the 8 MB default C stack (eval and folding recurse 2^n deep), so this runs n=16 for 200 rounds. C uses a bump arena reset per round, Zig an ArenaAllocator, Rust Rc, Go the GC."
+    "area": "From Roc",
+    "what": "Builds a nested Add/Mul expression tree, reassociates it, folds constants, and evaluates both trees.",
+    "why": "Roc's cfold benchmark: allocation-heavy tree rewriting with unique trees.",
+    "from_roc": true,
+    "notes": "Roc input 17 overflows the 8 MB default C stack (eval and folding recurse 2^n deep), so this runs n=16 for 200 rounds. C uses a bump arena reset per round, Zig an ArenaAllocator, Rust Rc, Go the GC."
 }

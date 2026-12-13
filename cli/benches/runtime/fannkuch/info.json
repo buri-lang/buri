@@ -1,1 +1,7 @@
-{"area": "Benchmarks Game", "what": "Fannkuch-redux for n = 11: walks every permutation of 11 items, counting pancake flips, and prints the checksum and the most flips.", "why": "Small-array integer shuffling with data-dependent loops and no allocation; stresses bounds checks and array copies.", "from_roc": false, "notes": "Single-threaded version of the classic algorithm; n = 11 instead of 12."}
+{
+    "area": "Benchmarks Game",
+    "what": "Fannkuch-redux for n = 11: walks every permutation of 11 items, counting pancake flips, and prints the checksum and the most flips.",
+    "why": "Small-array integer shuffling with data-dependent loops and no allocation; stresses bounds checks and array copies.",
+    "from_roc": false,
+    "notes": "Single-threaded version of the classic algorithm; n = 11 instead of 12."
+}

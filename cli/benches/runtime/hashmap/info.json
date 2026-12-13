@@ -1,7 +1,7 @@
 {
- "area": "Data structures",
- "what": "Inserts 4M random keys with counting, looks up 4M random keys (about half miss), deletes every third key, then sums the rest.",
- "why": "Hash-map insert, lookup and delete are the core of most real programs.",
- "from_roc": false,
- "notes": "Containers differ by language: Rust std HashMap (SipHash), Go map, Zig std.AutoHashMap, C a hand-written open-addressing table (linear probing, backward-shift deletion)."
+    "area": "Data structures",
+    "what": "Inserts 4M random keys with counting, looks up 4M random keys (about half miss), deletes every third key, then sums the rest.",
+    "why": "Hash-map insert, lookup and delete are the core of most real programs.",
+    "from_roc": false,
+    "notes": "Containers differ by language: Rust std HashMap (SipHash), Go map, Zig std.AutoHashMap, C a hand-written open-addressing table (linear probing, backward-shift deletion)."
 }

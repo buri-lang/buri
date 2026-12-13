@@ -1,1 +1,7 @@
-{"area": "Benchmarks Game", "what": "Spectral norm of the infinite matrix A(i,j) = 1/((i+j)(i+j+1)/2+i+1), truncated to 3000, by 10 power-iteration rounds.", "why": "Dense float dot products with an integer-to-float conversion and a division in the inner loop.", "from_roc": false, "notes": "n = 3000 (classic runs 5500, multi-threaded); single-threaded."}
+{
+    "area": "Benchmarks Game",
+    "what": "Spectral norm of the infinite matrix A(i,j) = 1/((i+j)(i+j+1)/2+i+1), truncated to 3000, by 10 power-iteration rounds.",
+    "why": "Dense float dot products with an integer-to-float conversion and a division in the inner loop.",
+    "from_roc": false,
+    "notes": "n = 3000 (classic runs 5500, multi-threaded); single-threaded."
+}

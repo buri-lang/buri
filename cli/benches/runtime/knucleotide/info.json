@@ -1,1 +1,7 @@
-{"area": "Benchmarks Game", "what": "K-nucleotide: counts every 1-, 2-, 3-, 4-, 6-, 12- and 18-mer in a 12,500,000-base sequence with a hash map, then prints sorted frequencies and five specific counts.", "why": "Hash-map insert and update heavy with integer keys, plus a sort with a two-key comparator.", "from_roc": false, "notes": "Generates its input in-process with the fasta generator (n = 2,500,000; the >THREE section) instead of reading a file; k-mers are packed 2 bits per base into a u64 key; C uses a small hand-written open-addressing map since libc has none."}
+{
+    "area": "Benchmarks Game",
+    "what": "K-nucleotide: counts every 1-, 2-, 3-, 4-, 6-, 12- and 18-mer in a 12,500,000-base sequence with a hash map, then prints sorted frequencies and five specific counts.",
+    "why": "Hash-map insert and update heavy with integer keys, plus a sort with a two-key comparator.",
+    "from_roc": false,
+    "notes": "Generates its input in-process with the fasta generator (n = 2,500,000; the >THREE section) instead of reading a file; k-mers are packed 2 bits per base into a u64 key; C uses a small hand-written open-addressing map since libc has none."
+}

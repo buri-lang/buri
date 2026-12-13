@@ -1,7 +1,7 @@
 {
- "area": "Algorithms",
- "what": "Computes the Levenshtein distance of 10 pairs of random 5,000\u20137,000 letter DNA strings with a two-row dynamic program.",
- "why": "Tight nested DP loops over integer arrays, as in diff and alignment tools.",
- "from_roc": false,
- "notes": ""
+    "area": "Algorithms",
+    "what": "Computes the Levenshtein distance of 10 pairs of random 5,000\u20137,000 letter DNA strings with a two-row dynamic program.",
+    "why": "Tight nested DP loops over integer arrays, as in diff and alignment tools.",
+    "from_roc": false,
+    "notes": ""
 }

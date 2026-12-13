@@ -1,7 +1,7 @@
 {
- "area": "From Roc",
- "what": "Symbolically differentiates x^x eight-plus times, simplifying the expression each time, and prints node counts.",
- "why": "Roc's deriv benchmark: persistent trees shared between steps.",
- "from_roc": true,
- "notes": "Roc's input is 8; this runs n=10 (Koka's original input). The line for step 8 matches Roc's output. C uses a bump arena (about 1.5 GB peak), Zig an ArenaAllocator, Rust Rc, Go the GC."
+    "area": "From Roc",
+    "what": "Symbolically differentiates x^x eight-plus times, simplifying the expression each time, and prints node counts.",
+    "why": "Roc's deriv benchmark: persistent trees shared between steps.",
+    "from_roc": true,
+    "notes": "Roc's input is 8; this runs n=10 (Koka's original input). The line for step 8 matches Roc's output. C uses a bump arena (about 1.5 GB peak), Zig an ArenaAllocator, Rust Rc, Go the GC."
 }

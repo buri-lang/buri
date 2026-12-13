@@ -1,7 +1,7 @@
 {
- "area": "From Roc",
- "what": "Inserts 4,200,000 keys into a red-black tree with unique ownership and counts the true values.",
- "why": "Koka's rbtree benchmark, using Roc's rbtree-ck insert: in-place updates of a unique tree.",
- "from_roc": true,
- "notes": "Replaces Roc's r_b_tree_insert, which inserts a single key. C and Zig reuse nodes from a free list, Rust moves Boxes, Go uses the GC."
+    "area": "From Roc",
+    "what": "Inserts 4,200,000 keys into a red-black tree with unique ownership and counts the true values.",
+    "why": "Koka's rbtree benchmark, using Roc's rbtree-ck insert: in-place updates of a unique tree.",
+    "from_roc": true,
+    "notes": "Replaces Roc's r_b_tree_insert, which inserts a single key. C and Zig reuse nodes from a free list, Rust moves Boxes, Go uses the GC."
 }

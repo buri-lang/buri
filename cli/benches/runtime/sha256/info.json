@@ -1,1 +1,7 @@
-{"area": "Numeric and bytes", "what": "A hand-written SHA-256 hashing an 8 MiB generated buffer 41 times, feeding each digest back into the buffer.", "why": "Pure u32 rotate/xor/add arithmetic in a fixed-size block function: tests how well a compiler keeps a hot loop in registers.", "from_roc": false, "notes": ""}
+{
+    "area": "Numeric and bytes",
+    "what": "A hand-written SHA-256 hashing an 8 MiB generated buffer 41 times, feeding each digest back into the buffer.",
+    "why": "Pure u32 rotate/xor/add arithmetic in a fixed-size block function: tests how well a compiler keeps a hot loop in registers.",
+    "from_roc": false,
+    "notes": ""
+}
