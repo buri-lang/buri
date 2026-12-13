@@ -51,7 +51,7 @@ use crate::compiler::middle::ir;
 use crate::compiler::middle::monomorphize::Program;
 use crate::compiler::semantics::layered::{Dense, DenseId};
 use crate::compiler::semantics::typed;
-use crate::compiler::semantics::types::Tables;
+use crate::compiler::semantics::types::{FuncIdx, Tables};
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 
 /// Which build this run is for.
@@ -281,6 +281,18 @@ pub trait Backend {
     ///
     /// No default, for [`Backend::forks_read_shared_mask`]'s reason.
     fn reads_linkage(&self) -> bool;
+
+    /// What an object reads of each function of `lowered` wherever it
+    /// declares or defines it, beyond the function's rendered IR, as text; or
+    /// `None` where this backend reads nothing more.
+    ///
+    /// An answer that is a function of the whole program, such as what a
+    /// function's callees do, can move while the unit that calls it renders
+    /// the same. The build folds the answer for each function a unit defines
+    /// or names from another unit into the unit's cache key.
+    ///
+    /// No default, for [`Backend::forks_read_shared_mask`]'s reason.
+    fn declared(&self, lowered: &ir::Program, tables: &Tables) -> Option<Dense<FuncIdx, String>>;
 }
 
 /// A backend that emits from the lowered IR: `stencil` and `llvm`.

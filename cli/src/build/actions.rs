@@ -2443,7 +2443,7 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// glue can be sized from, reached across the pointers and erased carriers a
 /// one-level `Layout` stops at. An inlined field was already caught by the
 /// owner's own computed layout; a field behind a pointer, a list element, or an
-/// erased carrier's element is caught now. See [`Shapes::closure_signature`].
+/// erased carrier's element is caught now. See [`Shapes::closure`].
 ///
 /// The shape lines are sorted **as text**, not by `TypeId`. A `TypeId` is a
 /// program-global interning index, so ordering by it makes an unrelated unit's
@@ -2460,6 +2460,7 @@ fn unit_hashes(
     program: &ir::Program,
     tables: &Tables,
     linkage: bool,
+    declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
     known: &[Option<UnitHashes>],
 ) -> Vec<UnitHashes> {
     let elsewhere = linkage.then(|| crate::compiler::backend::linkage::named_elsewhere(program));
@@ -2472,10 +2473,11 @@ fn unit_hashes(
     let units: Vec<_> = program.units.iter().zip(known).collect();
     let named = crate::parallel::map_items_with(&units, String::new, |text, _, &(unit, known)| {
         if known.is_some() {
-            return (String::new(), Vec::new());
+            return (String::new(), Vec::new(), false);
         }
         text.clear();
         let mut types: Vec<ir::TypeId> = Vec::new();
+        let mut reads = false;
         for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
             program.render_func_into(func, text);
             // The places its aborts print are in the object too.
@@ -2488,11 +2490,12 @@ fn unit_hashes(
             if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {
                 text.push_str("named elsewhere\n");
             }
+            reads |= beyond_rendering(program, at, declared, text);
             collect_types(func, &mut types);
         }
         types.sort_unstable();
         types.dedup();
-        (hash_bytes(text.as_bytes()), types)
+        (hash_bytes(text.as_bytes()), types, reads)
     });
     // Then each unit's layout term, on this thread, so that one [`Shapes`]
     // memo renders each type once. The units of a program reach mostly the
@@ -2501,25 +2504,93 @@ fn unit_hashes(
     known
         .iter()
         .zip(named)
-        .map(|(known, (ir, types))| match known {
+        .map(|(known, (ir, types, reads))| match known {
             Some(known) => known.clone(),
-            None => UnitHashes {
-                ir,
-                layout: hash_bytes(
-                    shapes
-                        .closure_signature(types.iter().map(|id| program.types.get(*id).ty))
-                        .as_bytes(),
-                ),
-            },
+            None => {
+                let reached = shapes.closure(types.iter().map(|id| program.types.get(*id).ty));
+                let layout = hash_bytes(shapes.signature_of(&reached).as_bytes());
+                let mut compared: Vec<_> = if reads {
+                    reached.into_iter().collect()
+                } else {
+                    Vec::new()
+                };
+                compared.sort_unstable_by_key(|ty| ty.identity());
+                UnitHashes {
+                    ir,
+                    layout,
+                    compared,
+                }
+            }
         })
         .collect()
 }
 
-/// A unit's two [`unit_hashes`]: its rendered IR and its layout term.
+/// Appends to `text` what function `at`'s object reads that its rendering
+/// leaves out, and answers whether it calls a row that compares what it keeps
+/// ([`Extra::Owned`], [`UnitHashes::compared`]).
+///
+/// - A closure's thunk passes each argument the way the target takes it
+///   (`ir::Facts::params`), which rc decides from the target's body.
+/// - The backend's [`declared`](backend::Backend::declared) term, for `at`
+///   and for each function it names from another unit.
+///
+/// [`Extra::Owned`]: crate::compiler::backend::runtime_table::Extra::Owned
+fn beyond_rendering(
+    program: &ir::Program,
+    at: FuncIdx,
+    declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
+    text: &mut String,
+) -> bool {
+    use crate::compiler::backend::runtime_table::{entry, Extra};
+    use std::fmt::Write as _;
+    let owned = |key: &str| entry(key).is_some_and(|e| e.extra() == Extra::Owned);
+    let runtime = |f: &ir::Func| program.runtime_key(f).is_some_and(owned);
+    let func = program.funcs.get(at);
+    let mut reads = runtime(func);
+    if let Some(declared) = declared {
+        let _ = writeln!(text, "declared {}", declared.get(at));
+    }
+    let Some(code) = func.code() else {
+        return reads;
+    };
+    for inst in code.blocks().iter().flat_map(|b| &b.insts) {
+        let named = match inst {
+            ir::Inst::Call { func: callee, .. } => {
+                reads |= runtime(program.funcs.get(*callee));
+                *callee
+            }
+            ir::Inst::MakeClosure { func: target, .. } => {
+                let target_func = program.funcs.get(*target);
+                let _ = writeln!(text, "closure params {:?}", target_func.facts.params);
+                *target
+            }
+            ir::Inst::CallIntrinsic { key, .. } => {
+                reads |= owned(program.intrinsic(*key));
+                continue;
+            }
+            _ => continue,
+        };
+        let callee = program.funcs.get(named);
+        if let Some(declared) = declared.filter(|_| callee.unit != func.unit) {
+            let _ = writeln!(text, "uses {} {}", callee.symbol, declared.get(named));
+        }
+    }
+    reads
+}
+
+/// A unit's [`unit_hashes`]: its rendered IR, its layout term, and the types
+/// whose equality its object may hold.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct UnitHashes {
     ir: String,
     layout: String,
+    /// Every type the unit reaches if it calls a runtime row that compares
+    /// what it keeps, else none. The row gets `ir::Program::cell_equal`'s
+    /// comparison for the value's type, which is the whole program's choice:
+    /// a derived one is named after the first type that reached its shape. So
+    /// [`UnitKeys::key`] folds in this program's comparison for each, memo
+    /// hit or not.
+    compared: Vec<crate::compiler::semantics::types::Ty>,
 }
 
 /// What the native programs over one `Tables` have made: the [`UnitHashes`]
@@ -2559,6 +2630,9 @@ struct Made {
     seen: crate::hash::Set<u128>,
     /// The name of each unit a program has lowered.
     lowered: crate::hash::Set<String>,
+    /// The [`UnitKeys::equals`] term of each comparison a program has
+    /// lowered, by its symbol.
+    equals: crate::hash::Map<String, String>,
 }
 
 /// One function a program made: its `rc` answers, its lowered code, and what
@@ -2628,6 +2702,11 @@ struct UnitKeys<'a> {
     /// out, on both native backends, so the answer is in every unit's key
     /// (buri-lang/buri#243).
     shares: bool,
+    /// `ir::Program::cell_equal`'s comparison for each type: its symbol and
+    /// how it takes its parameters, which the glue calling it reads. Folded
+    /// into the key of each unit that compares the type
+    /// ([`UnitHashes::compared`]).
+    equals: crate::hash::Map<crate::compiler::semantics::types::Ty, String>,
 }
 
 impl UnitKeys<'_> {
@@ -2637,6 +2716,18 @@ impl UnitKeys<'_> {
                 hash_bytes(format!("{}\n{sig}", hashes.ir).as_bytes())
             }
             _ => hashes.ir.clone(),
+        };
+        let mut equals: Vec<&str> = hashes
+            .compared
+            .iter()
+            .filter_map(|ty| self.equals.get(ty))
+            .map(String::as_str)
+            .collect();
+        let ir_hash = if equals.is_empty() {
+            ir_hash
+        } else {
+            equals.sort_unstable();
+            hash_bytes(format!("{ir_hash}\nequal {}", equals.join("\n")).as_bytes())
         };
         let ir_hash = if self.shares {
             hash_bytes(format!("{ir_hash}\nshares-counts").as_bytes())
@@ -2730,13 +2821,14 @@ fn lower_unbuilt<'a>(
     // output, or for a program that shares counts where this one doesn't, and
     // finding that out after lowering means lowering again.
     if let Some(func_keys) = &func_keys {
+        let mut memo = tables.later::<UnitMemo>().lock();
+        let memo = &mut *memo;
         let guess = UnitKeys {
             base,
             entry: test_entry_signature(program, &units, middle::rc::reaches_a_crossing(program)),
             shares: crate::compiler::backend::runtime_table::fans_out(program),
+            equals: guessed_equals(program, memo),
         };
-        let mut memo = tables.later::<UnitMemo>().lock();
-        let memo = &mut *memo;
         // The members of each unit another program lowered under another
         // key, whose functions are kept the first time they're made.
         let mut eager: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
@@ -2869,6 +2961,7 @@ fn lower_unbuilt<'a>(
             base,
             entry: test_entry_signature(program, &lowered.units, lowered.crosses_tasks),
             shares: crate::compiler::backend::runtime_table::shares_counts(&lowered),
+            equals: equals(&lowered, None),
         };
         let known_keys: Vec<Option<ActionKey>> = unit_known
             .iter()
@@ -2902,6 +2995,15 @@ fn lower_unbuilt<'a>(
             }
             if let Some(func_keys) = &func_keys {
                 remember_funcs(program, tables, func_keys, &planned, &minted, kept);
+                let mut memo = tables.later::<UnitMemo>().lock();
+                for (ty, f) in &lowered.cell_equal {
+                    let symbol = &lowered.funcs.get(*f).symbol;
+                    if let Some(term) = keys.equals.get(ty) {
+                        memo.equals
+                            .entry(symbol.clone())
+                            .or_insert_with(|| term.clone());
+                    }
+                }
             }
             return Lowered {
                 lowered,
@@ -2932,6 +3034,47 @@ fn lower_unbuilt<'a>(
             .collect();
         planned = middle::native_except(program, &mut again, middle::Replays::default());
     }
+}
+
+/// [`UnitKeys::equals`] for a lowered program, with the backend's
+/// [`declared`](backend::Backend::declared) term for each comparison where it
+/// has one.
+fn equals(
+    program: &ir::Program,
+    declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
+) -> crate::hash::Map<crate::compiler::semantics::types::Ty, String> {
+    program
+        .cell_equal
+        .iter()
+        .map(|(ty, at)| {
+            let f = program.funcs.get(*at);
+            let mut term = format!("{} {:?}", f.symbol, f.facts.params);
+            if let Some(declared) = declared {
+                term.push(' ');
+                term.push_str(declared.get(*at));
+            }
+            (*ty, term)
+        })
+        .collect()
+}
+
+/// [`UnitKeys::equals`] before lowering: each comparison's term as the first
+/// program to lower it found it ([`Made::equals`]). One nobody has lowered
+/// gets a term no lowered program gives, so no unit comparing its type is
+/// restored before lowering.
+fn guessed_equals(
+    program: &monomorphize::Program,
+    made: &Made,
+) -> crate::hash::Map<crate::compiler::semantics::types::Ty, String> {
+    program
+        .cell_equal
+        .iter()
+        .map(|(ty, f)| {
+            let symbol = &program.funcs.get(*f).symbol;
+            let term = made.equals.get(symbol).cloned();
+            (*ty, term.unwrap_or_else(|| format!("{symbol} unlowered")))
+        })
+        .collect()
 }
 
 /// Whether each function is in `fixed`: a table, because it is asked of every
@@ -3039,8 +3182,8 @@ fn agrees_with_full_making(
     };
     let none = vec![None; full.units.len()];
     assert_eq!(
-        named(lowered, unit_hashes(lowered, tables, false, known)),
-        named(&full, unit_hashes(&full, tables, false, &none)),
+        named(lowered, unit_hashes(lowered, tables, false, None, known)),
+        named(&full, unit_hashes(&full, tables, false, None, &none)),
         "a unit's key matched another program's, but its code did not"
     );
     assert_eq!(
@@ -3056,7 +3199,7 @@ fn agrees_with_full_making(
 
 /// One type's line in a unit's layout term, and the types it reaches.
 struct Shape {
-    /// `show(ty) layout`, a line of [`Shapes::closure_signature`].
+    /// `show(ty) layout`, a line of [`Shapes::closure`].
     line: String,
     /// Its type arguments and constituent parts, then — for a nominal type —
     /// the types of its fields or its variants' fields, which is where a shape
@@ -3085,8 +3228,8 @@ impl<'a> Shapes<'a> {
         }
     }
 
-    /// The layout term for one unit: the computed layout of every type in the
-    /// transitive closure of the types the unit names, rendered as sorted text.
+    /// The transitive closure of the types a unit names, whose computed
+    /// layouts are its layout term ([`Shapes::signature_of`]).
     ///
     /// Seeded with the aggregates a unit's functions name ([`collect_types`])
     /// and then walked through every type each of those reaches — type
@@ -3100,14 +3243,11 @@ impl<'a> Shapes<'a> {
     /// served stale.
     ///
     /// A `HashSet` of the visited `Ty` bounds the walk: a recursive type (a
-    /// `Tree` whose `Node` holds a `Tree`) is entered once. Each type is
-    /// rendered by `types::show`, which is derived from the type and not from
-    /// its interning index, so — like the sort being on text — the string moves
-    /// only when a layout it names moves.
-    fn closure_signature(
+    /// `Tree` whose `Node` holds a `Tree`) is entered once.
+    fn closure(
         &mut self,
         seeds: impl Iterator<Item = crate::compiler::semantics::types::Ty>,
-    ) -> String {
+    ) -> crate::hash::Set<crate::compiler::semantics::types::Ty> {
         use crate::compiler::semantics::types::{Ty, TyKind};
 
         let mut seen: crate::hash::Set<Ty> = crate::hash::Set::default();
@@ -3127,6 +3267,17 @@ impl<'a> Shapes<'a> {
             }
             stack.extend(self.shape(ty).reaches.iter().copied());
         }
+        seen
+    }
+
+    /// The layout term of the types [`Shapes::closure`] reached, as sorted
+    /// text. Each type is rendered by `types::show`, which is derived from the
+    /// type and not from its interning index, so — like the sort being on
+    /// text — the string moves only when a layout it names moves.
+    fn signature_of(
+        &self,
+        seen: &crate::hash::Set<crate::compiler::semantics::types::Ty>,
+    ) -> String {
         let mut lines: Vec<&str> = seen
             .iter()
             .filter_map(|ty| self.memo.get(ty))
@@ -3690,7 +3841,7 @@ fn objects_named(
     let Lowered {
         lowered,
         planned,
-        keys: unit_keys,
+        keys: mut unit_keys,
         prints,
         fixed,
         known,
@@ -3747,7 +3898,11 @@ fn objects_named(
     // Rendering and hashing every unit is codegen's work whether or not a unit
     // turns out to be cached, so `BURI_PROFILE` bills it to `emit`.
     let keying = crate::profile::enter(crate::profile::Phase::Emit);
-    let hashes = unit_hashes(&lowered, tables, linkage, &known);
+    let declared = backend.backend().declared(&lowered, tables);
+    if declared.is_some() {
+        unit_keys.equals = equals(&lowered, declared.as_ref());
+    }
+    let hashes = unit_hashes(&lowered, tables, linkage, declared.as_ref(), &known);
     let mut keys: Vec<(String, ActionKey)> = lowered
         .units
         .iter()

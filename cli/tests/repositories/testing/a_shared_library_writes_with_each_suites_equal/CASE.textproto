@@ -1,0 +1,41 @@
+doc: "a library that writes a signal compares with the equal of the suite it runs in, after another suite built it and after an edit renamed the type that first reached it"
+
+run {
+  args: ["test", "//lib/a"]
+  exit: 0
+  golden: "a.txt"
+  stream: OUT
+}
+
+run {
+  args: ["test", "//lib/b"]
+  exit: 0
+  golden: "b.txt"
+  stream: OUT
+}
+
+edit {
+  file: "lib/a/test/cell.buri"
+  replace: "derive Equal for Cat;\nstruct Cat(Str, Int);\n\ntest \"a local record compares by shape\" {\n    assert.isTrue(Cat(\"tom\", 3) == Cat(\"tom\", 3));\n}\n"
+  with: ""
+}
+
+run {
+  args: ["test", "//lib/a"]
+  exit: 0
+  golden: "a_edited.txt"
+  stream: OUT
+}
+
+edit {
+  file: "lib/ops/lib.buri"
+  replace: "Person(name, age))"
+  with: "Person(name, age + 1))"
+}
+
+run {
+  args: ["test", "//lib/a"]
+  exit: 1
+  golden: "a_changed.txt"
+  stream: OUT
+}

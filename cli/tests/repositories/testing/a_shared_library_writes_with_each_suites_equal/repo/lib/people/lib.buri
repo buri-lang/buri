@@ -1,0 +1,2 @@
+derive Equal for Person;
+export struct Person(export Str, export Int);

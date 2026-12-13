@@ -1,0 +1,8 @@
+library {
+    sources: []
+    dependencies: ["//lib/ops", "//lib/people"]
+
+    test {
+        sources: ["test/cell.buri"]
+    }
+}

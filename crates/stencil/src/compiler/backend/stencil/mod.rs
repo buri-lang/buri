@@ -340,6 +340,11 @@ impl Backend for Stencil {
         false
     }
 
+    /// A call is emitted from the callee's signature alone.
+    fn declared(&self, _: &ir::Program, _: &Tables) -> Option<Dense<FuncIdx, String>> {
+        None
+    }
+
     fn identity(&self) -> String {
         let mut id = String::from("stencil");
         for t in abi::StencilTarget::ALL {

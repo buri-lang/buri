@@ -1698,3 +1698,55 @@ fn programs_built_together_build_alike_whichever_asks_about_a_recursive_type_fir
         }
     }
 }
+
+/// The repository of `repositories/testing/a_shared_library_writes_with_each_suites_equal`:
+/// `//lib/ops` writes a signal of a `Person`, and the suites of `//lib/a` and
+/// `//lib/b` each derive `Equal` for a type of their own with `Person`'s shape,
+/// so each program names the comparison `//lib/ops`'s write needs after a
+/// different type.
+fn equal_writes(name: &str) -> Scratch {
+    Scratch::copy_of(
+        name,
+        &tests_dir()
+            .join("repositories/testing/a_shared_library_writes_with_each_suites_equal/repo"),
+    )
+}
+
+/// **Programs built in one process write with each one's own comparison.**
+/// Each suite is a program of its own, so the second restores `//lib/ops`'s
+/// unit from what the first lowered, and the unit must call the comparison
+/// the second program defines rather than the first's.
+#[test]
+fn suites_built_together_write_with_each_ones_own_comparison() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = equal_writes("codegen-sharing-equal-writes");
+    scratch
+        .run_with_env(&["test", "//lib/..."], &[("BURI_TEST_BATCH_BYTES", "1")])
+        .ok()
+        .says("4 passed, 0 failed");
+}
+
+/// **A release suite writes with its own comparison after another suite's
+/// build.** The optimizing backend keys `//lib/ops`'s object the same way, so
+/// `//lib/b` must not restore the object `//lib/a` stored.
+#[test]
+fn a_release_suite_writes_with_its_own_comparison_after_another_suites_build() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = equal_writes("codegen-sharing-equal-writes-release");
+    let first = scratch.run(&["test", "--release", "//lib/a"]);
+    if first.stderr.contains("built without `backend-llvm`") {
+        first.exits(1);
+        return;
+    }
+    first.ok().says("2 passed, 0 failed");
+    scratch
+        .run(&["test", "--release", "//lib/b"])
+        .ok()
+        .says("2 passed, 0 failed");
+}

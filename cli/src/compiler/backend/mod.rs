@@ -167,6 +167,19 @@ impl<B: Backend> Backend for WithRuntime<B> {
     fn reads_linkage(&self) -> bool {
         self.0.reads_linkage()
     }
+
+    fn declared(
+        &self,
+        lowered: &ir::Program,
+        tables: &Tables,
+    ) -> Option<
+        crate::compiler::semantics::layered::Dense<
+            crate::compiler::semantics::types::FuncIdx,
+            String,
+        >,
+    > {
+        self.0.declared(lowered, tables)
+    }
 }
 
 impl<B: Native> Native for WithRuntime<B> {

@@ -1,0 +1,30 @@
+from "core/testing/assert" import * as assert;
+from "platform/effect/testing" import { alloc as testAlloc, headless, recorder };
+from "platform/effect" import { Allocator, Ui };
+from "ui/signal" import { signal, watch };
+from "//lib/ops" import { rename };
+from "//lib/people" import { Person };
+
+derive Equal for Cat;
+struct Cat(Str, Int);
+
+test "a local record compares by shape" {
+    assert.isTrue(Cat("tom", 3) == Cat("tom", 3));
+}
+
+fn named<C: Allocator>(ctx: C): Str {
+    "ada lovelace, countess of".concat(ctx, " lovelace")
+}
+
+test "writing an equal record is not a change" {
+    let ctx = context {
+        Ui: headless(),
+        Allocator: testAlloc(),
+    };
+    let log = recorder();
+    let who = signal(ctx, Person(named(ctx), 36));
+    let _ = watch(ctx, fn(s) => log.record(who.get(s).0));
+    rename(ctx, who, named(ctx), 36);
+    rename(ctx, who, named(ctx), 36);
+    assert.equal(log.recorded(), ["ada lovelace, countess of lovelace"]);
+}

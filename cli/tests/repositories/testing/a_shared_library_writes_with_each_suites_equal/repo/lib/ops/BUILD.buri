@@ -1,0 +1,4 @@
+library {
+    visibility: ["//visibility:public"]
+    dependencies: ["//lib/people"]
+}

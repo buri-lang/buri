@@ -67,6 +67,20 @@ impl Backend for Js {
         false
     }
 
+    /// One bundle, emitted from the monomorphized tree.
+    fn declared(
+        &self,
+        _: &crate::compiler::middle::ir::Program,
+        _: &Tables,
+    ) -> Option<
+        crate::compiler::semantics::layered::Dense<
+            crate::compiler::semantics::types::FuncIdx,
+            String,
+        >,
+    > {
+        None
+    }
+
     /// Which intrinsics this backend has no body for, asked of the program
     /// rather than accumulated as a side effect of a failed emission.
     ///

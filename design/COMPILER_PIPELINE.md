@@ -557,6 +557,11 @@ members keep their bodies out of the passes, and `rc` takes their answers as
 they are. If an object turns out missing after lowering, those members go
 through the passes, and the program lowers again.
 
+A signal's write hands the runtime the comparison `cell_equal` holds for the
+value's type. That's the whole program's choice: a derived comparison is named
+after the first type that reached its shape. So a unit calling such a row also
+keys on this program's comparison for each type it reaches, memo hit or not.
+
 The memo has three limits:
 
 - **Stencil only.** An LLVM key depends on which functions other units name,

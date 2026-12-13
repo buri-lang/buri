@@ -227,6 +227,22 @@ impl Backend for Llvm {
     fn reads_linkage(&self) -> bool {
         true
     }
+
+    /// A declaration's and a definition's attributes are written from the
+    /// function's [`ir::Facts`] and from what [`emit::observe`] found of it,
+    /// and both are fixpoints over the call graph.
+    fn declared(&self, lowered: &ir::Program, tables: &Tables) -> Option<Dense<FuncIdx, String>> {
+        let layouts =
+            layout::Layouts::with_cycles(tables, std::sync::Arc::new(layout::Cycles::new(tables)));
+        let observed = emit::observe(lowered, &emit::Boxes::new(lowered, tables, &layouts));
+        Some(
+            lowered
+                .funcs
+                .entries()
+                .map(|(f, func)| format!("{:?} {:?}", func.facts, observed.get(f)))
+                .collect(),
+        )
+    }
 }
 
 impl Native for Llvm {

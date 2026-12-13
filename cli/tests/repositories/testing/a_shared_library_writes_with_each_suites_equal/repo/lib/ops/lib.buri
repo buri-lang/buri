@@ -1,0 +1,11 @@
+from "platform/effect" import { Ui };
+from "ui/signal" import { Signal };
+from "//lib/people" import { Person };
+
+export fn rename<C: Ui>(ctx: C, who: Signal<Person>, name: Str, age: Int): () {
+    if (age > 0) {
+        who.set(ctx, Person(name, age))
+    } else {
+        who.set(ctx, Person(name, 0))
+    }
+}
