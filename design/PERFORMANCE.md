@@ -7759,7 +7759,17 @@ For each goal phase, the job holds instructions per line and cost per line to
 fails, and so does a toolchain change, since rustc, clang and valgrind move the
 counts. `--bless` only ever lowers a figure. The job uploads this run's
 lowered file as `goals-baseline`, ready to commit. Run to run, instructions
-move by under 0.01% and cost by under 0.5%.
+move by under 0.01% and cost by under 0.05%.
+
+**`BURI_THREADS=1` runs a build on one thread, which keeps the cost still.** A
+build used to load its programs on the main thread while a worker built them,
+and a thread probed the linker beside both. Callgrind runs one thread at a
+time but switches between them by the clock, so the order they took and freed
+memory moved from run to run. On one binary, last-level misses in the `whole`
+and `other` runs moved by 0.7%, and dev codegen's cost by 0.15 points. Now a
+pool one job wide runs each job on the thread that waits for it, and the first
+`link` key asks the linker itself. Five runs of one binary read the same cost
+to within 0.01%.
 
 Callgrind, not cachegrind, because only callgrind can start and stop counting
 from inside the process. Four runs go side by side, each in its own copy of

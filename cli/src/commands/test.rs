@@ -1117,7 +1117,7 @@ fn drive(
     plans: &[Plan],
     slots: &mut Slots,
     queue: &Queue,
-    done: &crate::parallel::Results<Done>,
+    done: &crate::parallel::Results<'_, Done>,
     out: &mut Out,
 ) -> Tally {
     RULE_PATHS.with(|paths| paths.borrow_mut().clear());

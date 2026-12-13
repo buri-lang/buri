@@ -92,6 +92,40 @@ fn two_suites_run_side_by_side() {
     );
 }
 
+/// **On one thread, one job at a time, suites run one after the other, even
+/// while one waits.** `BURI_THREADS=1` keeps a pass's work on one thread, so
+/// a profile's counts hold still. A suite whose process had waited a second
+/// with nothing to run used to let a spare worker start the next suite beside
+/// it.
+///
+/// Each suite's runtime notes its start, waits two seconds, and notes its end.
+#[cfg(unix)]
+#[test]
+fn on_one_thread_suites_run_one_at_a_time_even_while_one_waits() {
+    let scratch = Scratch::repo("one-thread-suites");
+    suite(&scratch, "a", 1);
+    suite(&scratch, "b", 1);
+    let log = scratch.path("log").display().to_string();
+    let js = js_path();
+    let script = runtime_script(
+        &scratch,
+        &format!(
+            "echo start >> '{log}'\n/bin/sleep 2\n'{js}' \"$@\"\nstatus=$?\necho end >> '{log}'\nexit $status\n"
+        ),
+    );
+    let run = scratch.run_with_env(
+        &["test", "//...", "--output=js", "--jobs=1"],
+        &[("BURI_JS", &script), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    assert_eq!(run.tests_passed(), 2, "{}", indent(&run.all()));
+    assert_eq!(
+        scratch.read("log"),
+        "start\nend\nstart\nend\n",
+        "the two suites' runs overlapped"
+    );
+}
+
 /// Suites are reported in label order whichever finishes first, and the same
 /// tree reports the same way twice.
 ///
