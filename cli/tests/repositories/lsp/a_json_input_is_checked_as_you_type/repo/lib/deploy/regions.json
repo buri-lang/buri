@@ -1,4 +1,1 @@
-{
-    "$schema": "regions.schema.json",
-    "primary": "eu-west"
-}
+{ "$schema": "regions.schema.json", "primary": "eu-west" }

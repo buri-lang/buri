@@ -3,6 +3,6 @@ syntax = "proto3";
 package legacy.v1;
 
 message Shape {
-  string name = 1;
-  optional int32 sides = 2;
+    string name = 1;
+    optional int32 sides = 2;
 }

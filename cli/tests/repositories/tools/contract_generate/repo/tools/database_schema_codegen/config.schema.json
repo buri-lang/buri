@@ -33,7 +33,10 @@
                     ]
                 },
                 "comment": { "type": ["string", "null"] },
-                "tags": { "type": "object", "additionalProperties": { "type": "integer" } },
+                "tags": {
+                    "type": "object",
+                    "additionalProperties": { "type": "integer" }
+                },
                 "extra": {}
             },
             "required": ["name", "columns"],

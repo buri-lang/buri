@@ -1,7 +1,7 @@
 error: `9090` is greater than the maximum, `8999` [json-schema-violation]
  --> lib/deploy/ports.jsonc:5:14
   |
-5 |     "admin": 9090,
+5 |     "admin": 9090
   |              ^^^^
   |
   = the schema says so at `schemas/ports.schema.json#/additionalProperties/maximum`

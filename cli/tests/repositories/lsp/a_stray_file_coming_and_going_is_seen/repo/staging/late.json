@@ -1,4 +1,1 @@
-{
-    "$schema": "//libs/shapes/square.schema.json",
-    "side": 3
-}
+{ "$schema": "//libs/shapes/square.schema.json", "side": 3 }

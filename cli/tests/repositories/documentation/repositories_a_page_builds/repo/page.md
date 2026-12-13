@@ -98,9 +98,7 @@ export fn stock(): I64 {
 ```textproto file=cmd/page/BUILD.buri repo=apps
 binary {
     tags: ["browser"]
-    outputs: [
-        { platform: "native", variant: "linux-x86_64" },
-    ]
+    outputs: [{ platform: "native", variant: "linux-x86_64" }]
 }
 ```
 
@@ -114,9 +112,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 ```textproto file=cmd/quiet/BUILD.buri repo=apps
 binary {
-    outputs: [
-        { platform: "native", variant: "linux-x86_64" },
-    ]
+    outputs: [{ platform: "native", variant: "linux-x86_64" }]
 }
 ```
 
@@ -128,9 +124,7 @@ export fn helper(): I64 {
 
 ```textproto file=cmd/broken/BUILD.buri repo=apps
 binary {
-    outputs: [
-        { platform: "native", variant: "linux-x86_64" },
-    ]
+    outputs: [{ platform: "native", variant: "linux-x86_64" }]
 }
 ```
 
@@ -144,9 +138,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 ```textproto file=cmd/node/BUILD.buri repo=apps
 binary {
-    outputs: [
-        { platform: "node" },
-    ]
+    outputs: [{ platform: "node" }]
 }
 ```
 

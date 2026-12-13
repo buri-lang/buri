@@ -272,9 +272,9 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
          a label; it is indented wrongly on purpose so both forms have something to find",
     ),
     (
-        "cli/tests/repositories/cli/nested_repository/repo/lib/rate/clock/lib/tick",
-        "a nested repository's source laid out wrongly on purpose: `build::repositories::cli` \
-         checks that `buri format --check` finds it from inside and not from the repository around it",
+        "cli/tests/repositories/cli/nested_repository/repo/lib/rate/clock",
+        "a nested repository's source and page laid out wrongly on purpose: `build::repositories::cli` \
+         checks that `buri format --check` finds them from inside and not from the repository around it",
     ),
     (
         "cli/tests/repositories/syntax/a_late_module_doc_moves_to_the_top/repo/lib/notes",
@@ -364,6 +364,67 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
         "cli/tests/repositories/checking/a_stray_token_first_in_a_file/repo/cmd/app",
         "a file whose first token is a stray `@`, which is the case's subject",
     ),
+    (
+        "cli/tests/repositories/documentation/documents_laid_out_by_format/repo",
+        "the case runs `buri format` on a page and a doc comment whose examples are laid out \
+         wrongly on purpose, and its goldens record what the command rewrote",
+    ),
+    (
+        "cli/tests/repositories/documentation/examples_that_lie/repo",
+        "a page whose fence out of layout is one of the lies `buri docs test` must report",
+    ),
+    (
+        "cli/tests/repositories/documentation/examples_at_the_edges_of_a_file/repo",
+        "examples at the start and end of a page, laid out wrongly on purpose for the case's \
+         `buri format` to end",
+    ),
+    (
+        "cli/tests/repositories/documentation/what_is_built_is_not_documentation/repo/staged",
+        "a page standing in for what a build wrote, laid out wrongly on purpose so the case \
+         shows `buri format` leaves it as written",
+    ),
+    (
+        "cli/tests/proto/repo/lib/conformance",
+        "protobuf's two conformance schemas, kept as they ship so that \
+         `vectors::proto::formatting_the_schemas_changes_no_answer` has a layout to change",
+    ),
+    (
+        "cli/tests/repositories/languages/format_edges/repo/lib/fmt",
+        "files in each language that do not read, which the case asks `buri format` to leave \
+         as they are",
+    ),
+    (
+        "cli/tests/repositories/languages/json_format/repo",
+        "the case runs `buri format --check` on JSON checked in misformatted on purpose, and \
+         its goldens record what the command found",
+    ),
+    (
+        "cli/tests/repositories/languages/textproto_format/repo",
+        "the case runs `buri format --check` on text format checked in misformatted on \
+         purpose, and its goldens record what the command found",
+    ),
+    (
+        "cli/tests/repositories/proto/formatted/repo",
+        "the case runs `buri format --check` on schemas checked in misformatted on purpose, \
+         and its goldens record what the command found",
+    ),
+    (
+        "cli/tests/repositories/languages/json_errors/repo/lib/bad",
+        "JSON in syntaxes its language refuses, which the case asks the check to report",
+    ),
+    (
+        "cli/tests/repositories/languages/json_line_continuations/repo/lib/plain",
+        "JSON5's line continuations written in `.json` files, which JSON refuses and the case \
+         asks the check to say so",
+    ),
+    (
+        "cli/tests/repositories/languages/textproto_errors/repo/lib/bad",
+        "a text format file with a syntax error, which the case asks the check to report",
+    ),
+    (
+        "cli/tests/repositories/proto/malformed_schema/repo/lib/bad",
+        "a schema that does not read, which the case asks `buri lint` to report",
+    ),
 ];
 
 /// Where a `.buri` file is checked but must not be **rewritten** here, and how
@@ -435,10 +496,19 @@ fn is_golden(rel: &str) -> bool {
 /// body — a syntax error anywhere else, and the reason this test knows a fact
 /// about a path that the command does not need to.
 fn canonical(rel: &str, name: &str, text: &str) -> Option<String> {
-    if rel.starts_with("crates/stdlib/src/compiler/standard_library/sources/") {
-        return buri::formatting::std_source(text);
+    use buri::documentation::layout;
+    if name.ends_with(".md") {
+        return Some(layout::format_document(rel, text).unwrap_or_else(|| text.to_string()));
     }
-    buri::commands::format::file(name, text)
+    let out = if rel.starts_with("crates/stdlib/src/compiler/standard_library/sources/") {
+        buri::formatting::std_source(text)?
+    } else {
+        buri::commands::format::file(name, text)?
+    };
+    if !name.ends_with(".buri") {
+        return Some(out);
+    }
+    Some(layout::format_doc_comments(&out).unwrap_or(out))
 }
 
 /// Every file the repository *has*, which is not the same question as every
@@ -524,37 +594,56 @@ fn git_names(root: &Path, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Every `.buri` file in the repository, and the reason the exempt ones are
+/// Every file `buri format` lays out, and the reason the exempt ones are
 /// exempt.
+///
+/// That is every `.buri` file, wherever it is, and, inside a Buri repository
+/// (a directory with a `REPO.buri`), what `buri format` run there also lays
+/// out: each markdown page, and each file in a language it formats — JSON,
+/// JSONC, JSON5, `.proto` and text format. Outside every repository, such a
+/// file is somebody else's: a vendored test suite, an npm manifest, a case's
+/// own `CASE.textproto`.
 fn every_buri_file(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let all = repository_files(root);
+    let languages = buri::languages::Languages::default();
+    let repositories: Vec<&Path> = all
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == "REPO.buri"))
+        .filter_map(|p| p.parent())
+        .collect();
+    let in_a_repository = |p: &Path| repositories.iter().any(|r| p.starts_with(r));
     let mut checked = Vec::new();
     let mut exempt = Vec::new();
-    for path in all {
-        if path.extension().is_none_or(|x| x != "buri") {
+    for path in &all {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let laid_out = path.extension().is_some_and(|x| x == "buri")
+            || ((path.extension().is_some_and(|x| x == "md") || languages.of(&name).is_some())
+                && in_a_repository(path));
+        if !laid_out {
             continue;
         }
         let rel = path
             .strip_prefix(root)
-            .unwrap_or(&path)
+            .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
         if UNFORMATTED_BY_DESIGN
             .iter()
             .any(|(dir, _)| rel.starts_with(&format!("{dir}/")))
             || is_golden(&rel)
-            || std::fs::read_to_string(&path).is_ok_and(|t| is_template(&t))
+            || std::fs::read_to_string(path).is_ok_and(|t| is_template(&t))
         {
-            exempt.push(path);
+            exempt.push(path.clone());
         } else {
-            checked.push(path);
+            checked.push(path.clone());
         }
     }
     (checked, exempt)
 }
 
-/// **Every `.buri` file in the repository is already what `buri format` would
-/// write.**
+/// **Every file `buri format` lays out is already what it would write**: each
+/// `.buri` file, and in each Buri repository its pages, schemas and data files
+/// ([`every_buri_file`]).
 ///
 /// This is `buri format --check` over the tree, as a test: one indentation, one
 /// line width, one place a comment sits, in the standard library, in the
@@ -562,9 +651,9 @@ fn every_buri_file(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// like. A repository whose own sources are laid out four different ways is one
 /// where the formatter's answer is a matter of which file you opened.
 ///
-/// It goes through `commands::format::file`, which is the same entry point the
-/// command uses, so this and `buri format` cannot disagree about which of the
-/// two printers a file goes through — source or textproto, decided by the name.
+/// It goes through `commands::format::file` and `documentation::layout`, the
+/// entry points the command uses, so this and `buri format` cannot disagree
+/// about which printer a file goes through.
 /// The one file this knows about and the command does not is a **standard
 /// library module**, where a `fn` may be declared without a body: no repository
 /// but this one holds one, and `formatting::Dialect` is what says so.
@@ -650,7 +739,7 @@ fn every_source_in_the_repository_is_formatted() {
     );
     assert!(
         drifted.is_empty(),
-        "{} of {} `.buri` file(s) are not what `buri format` would write:\n  {}\n\
+        "{} of {} file(s) are not what `buri format` would write:\n  {}\n\
          Run `buri format` in the repository, or add the corpus to \
          `UNFORMATTED_BY_DESIGN` with the reason its files are laid out by hand.",
         drifted.len(),

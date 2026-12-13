@@ -2,5 +2,5 @@
 {
     "$schema": "//schemas/ports.schema.json",
     "web": 8080, // the public one
-    "admin": 9090,
+    "admin": 9090
 }

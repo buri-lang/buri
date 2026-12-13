@@ -7,6 +7,6 @@ edition = "2026";
 package google.protobuf;
 
 message Any {
-  string type_url = 1 [features.field_presence = IMPLICIT];
-  bytes value = 2 [features.field_presence = IMPLICIT];
+    string type_url = 1 [features.field_presence = IMPLICIT];
+    bytes value = 2 [features.field_presence = IMPLICIT];
 }

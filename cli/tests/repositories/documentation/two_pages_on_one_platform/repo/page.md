@@ -4,9 +4,7 @@ A home page.
 
 ```textproto file=cmd/home/BUILD.buri
 binary {
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 }
 ```
 
@@ -22,9 +20,7 @@ An about page, on the same platform.
 
 ```textproto file=cmd/about/BUILD.buri
 binary {
-    outputs: [
-        { platform: "web" },
-    ]
+    outputs: [{ platform: "web" }]
 }
 ```
 

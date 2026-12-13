@@ -3,5 +3,5 @@
 syntax = "proto3";
 
 message Price {
-  int64 cents = 1;
+    int64 cents = 1;
 }

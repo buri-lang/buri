@@ -18,8 +18,8 @@ edit {
 
 edit {
   file: "lib/wire/shape.proto"
-  replace: "    double radius = 4;\n  }\n}"
-  with: "    double radius = 3;\n  }\n  string name = 5;\n  int64 area = 11;\n  bool legacy = 6;\n  Texture texture = 8;\n  int32 = 9;\n}"
+  replace: "        double radius = 4;\n    }\n}"
+  with: "        double radius = 3;\n    }\n    string name = 5;\n    int64 area = 11;\n    bool legacy = 6;\n    Texture texture = 8;\n    int32 = 9;\n}"
 }
 
 # Every finding at its own line, the generator does not run, and the module it
@@ -44,8 +44,8 @@ edit {
 
 edit {
   file: "lib/wire/shape.proto"
-  replace: "    double radius = 3;\n  }\n  string name = 5;\n  int64 area = 11;\n  bool legacy = 6;\n  Texture texture = 8;\n  int32 = 9;\n}"
-  with: "    double radius = 4;\n  }\n}"
+  replace: "        double radius = 3;\n    }\n    string name = 5;\n    int64 area = 11;\n    bool legacy = 6;\n    Texture texture = 8;\n    int32 = 9;\n}"
+  with: "        double radius = 4;\n    }\n}"
 }
 
 run {

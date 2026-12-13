@@ -3,6 +3,6 @@ edition = "2026";
 package wire.v1;
 
 message Point {
-  int32 x = 1;
-  int32 y = 2;
+    int32 x = 1;
+    int32 y = 2;
 }

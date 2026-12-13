@@ -13,7 +13,5 @@
     },
     "required": ["regions"],
     "additionalProperties": false,
-    "$defs": {
-        "region": { "type": "string", "pattern": "^[a-z]+-[a-z]+$" }
-    }
+    "$defs": { "region": { "type": "string", "pattern": "^[a-z]+-[a-z]+$" } }
 }
