@@ -1057,9 +1057,20 @@ impl RefusedPort {
             fn bind(fd: i32, addr: *const SockaddrIn, len: u32) -> i32;
             fn connect(fd: i32, addr: *const SockaddrIn, len: u32) -> i32;
             fn getsockname(fd: i32, addr: *mut SockaddrIn, len: *mut u32) -> i32;
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         }
         const AF_INET: Family = 2;
         const SOCK_STREAM: i32 = 1;
+        // Close-on-exec, as std opens every socket: a process another test
+        // starts meanwhile must not hold the connection. Linux sets it in the
+        // `socket` call; macOS has no such flag, so it's set straight after.
+        const SOCK_CLOEXEC: i32 = if cfg!(target_vendor = "apple") {
+            0
+        } else {
+            0o2_000_000
+        };
+        const F_SETFD: i32 = 2;
+        const FD_CLOEXEC: i32 = 1;
         let size = std::mem::size_of::<SockaddrIn>() as u32;
         let loopback = |port: u16| SockaddrIn {
             #[cfg(target_vendor = "apple")]
@@ -1073,8 +1084,14 @@ impl RefusedPort {
         let to = loopback(listener.local_addr().expect("its address").port());
         let mut from = loopback(0);
         // SAFETY: a plain `socket` call; the descriptor is owned at once.
-        let fd = unsafe { socket(AF_INET.into(), SOCK_STREAM, 0) };
+        let fd = unsafe { socket(AF_INET.into(), SOCK_STREAM | SOCK_CLOEXEC, 0) };
         assert!(fd >= 0, "a socket: {}", std::io::Error::last_os_error());
+        // SAFETY: sets the flag of the descriptor just opened.
+        assert_eq!(
+            unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) },
+            0,
+            "close-on-exec"
+        );
         // SAFETY: `fd` is a new descriptor nothing else owns.
         let client = unsafe { std::net::TcpStream::from_raw_fd(fd) };
         let mut len = size;
@@ -1093,6 +1110,28 @@ impl RefusedPort {
         RefusedPort {
             port: u16::from_be(from.port),
             _held: (listener, client, server),
+        }
+    }
+}
+
+#[cfg(test)]
+mod refused_port_tests {
+    /// None of the sockets holding a refused port is handed to the processes
+    /// other tests start.
+    #[test]
+    fn its_sockets_are_close_on_exec() {
+        use std::os::fd::AsRawFd as _;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_GETFD: i32 = 1;
+        const FD_CLOEXEC: i32 = 1;
+        let held = super::RefusedPort::hold();
+        let (listener, client, server) = &held._held;
+        for fd in [listener.as_raw_fd(), client.as_raw_fd(), server.as_raw_fd()] {
+            // SAFETY: `fcntl` only reads the descriptor's flags.
+            let flags = unsafe { fcntl(fd, F_GETFD) };
+            assert_eq!(flags & FD_CLOEXEC, FD_CLOEXEC, "descriptor {fd}");
         }
     }
 }
