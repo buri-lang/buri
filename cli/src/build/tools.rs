@@ -769,10 +769,7 @@ fn compile(
     (package, main_name, main): Source,
 ) -> Result<Compiled, Failed> {
     let name = tool.name(&session.workspace);
-    if let Some(why) = broken_contract(&session.workspace, tool) {
-        let Tool::Repo(t) = tool else {
-            return Err(format!("the tool does not build: {why}").into());
-        };
+    if let Some((t, why)) = broken_contract(&session.workspace, tool) {
         return Err(Failed {
             why: format!("the tool does not build: {why}"),
             build: Some(Arc::new(DidNotBuild {
@@ -878,7 +875,7 @@ impl std::fmt::Debug for Report {
 }
 
 /// What a note says about a tool whose program did not build, and what the
-/// build said where every one of its diagnostics points into a file of the
+/// build said where every span of its diagnostics points into a file of the
 /// repository. One that points into the `main` the build wrote for the tool
 /// has no source to be reported at, so the note is all there is.
 fn does_not_build(
@@ -890,12 +887,14 @@ fn does_not_build(
         Some(first) => format!("the tool does not build: {}", map.render(first, false)),
         None => "the tool does not build".to_string(),
     };
-    let on_disk = |span: Span| {
-        span.file != crate::diagnostics::FileId::NONE
-            && !span.file.is_standard()
-            && !map.get(span.file).abs_path.as_os_str().is_empty()
-    };
-    let build = (!d.items.is_empty() && d.items.iter().all(|d| on_disk(d.span))).then(|| {
+    let on_disk = |span: &Span| !map.get(span.file).abs_path.as_os_str().is_empty();
+    fn spans(d: &Diagnostic) -> impl Iterator<Item = &Span> {
+        let secondary = d.secondary_spans.iter().map(|s| &s.span);
+        std::iter::once(&d.span)
+            .chain(secondary)
+            .chain(d.edits.iter().map(|e| &e.at))
+    }
+    let build = (!d.items.is_empty() && d.items.iter().flat_map(spans).all(on_disk)).then(|| {
         Arc::new(DidNotBuild {
             tool: tool.to_string(),
             report: Report::Compiled {
@@ -925,12 +924,12 @@ pub fn artifact(session: &Session, tool: Tool) -> Result<PathBuf, Failed> {
 /// The first thing [`contract`] says about a tool, so a tool whose blocks and
 /// exports disagree is refused in those words rather than in the words of the
 /// `main` that could not call it.
-fn broken_contract(workspace: &Workspace, tool: Tool) -> Option<String> {
+fn broken_contract(workspace: &Workspace, tool: Tool) -> Option<(TargetId, String)> {
     let Tool::Repo(t) = tool else { return None };
     let mut map = crate::diagnostics::SourceMap::new();
     contract_of(workspace, t, &mut map)
         .first()
-        .map(|d| d.message.clone())
+        .map(|d| (t, d.message.clone()))
 }
 
 /// What [`contract`] says about the tool `t`, with its `tool.buri` read into
@@ -940,22 +939,21 @@ pub fn contract_of(
     t: TargetId,
     map: &mut crate::diagnostics::SourceMap,
 ) -> Vec<Diagnostic> {
-    let package = workspace.package(t.package);
-    let Some(rule) = package.build.tool() else {
-        return Vec::new();
+    let mut read = || {
+        let package = workspace.package(t.package);
+        let rule = package.build.tool()?;
+        let disk = package.dir.join("tool.buri");
+        let file = map.load(&workspace.rel_of(&disk), &disk).ok()?;
+        let parsed = crate::parsing::parser::parse(map.text(file), file);
+        let roots = |path: &str| {
+            workspace
+                .generated
+                .module(path)
+                .and_then(|m| root_of(&m.text))
+        };
+        Some(contract(&parsed.module, rule, &package.label(), &roots))
     };
-    let disk = package.dir.join("tool.buri");
-    let Ok(file) = map.load(&workspace.rel_of(&disk), &disk) else {
-        return Vec::new();
-    };
-    let parsed = crate::parsing::parser::parse(map.text(file), file);
-    let roots = |path: &str| {
-        workspace
-            .generated
-            .module(path)
-            .and_then(|m| root_of(&m.text))
-    };
-    contract(&parsed.module, rule, &package.label(), &roots)
+    read().unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------

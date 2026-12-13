@@ -373,7 +373,7 @@ pub struct Outcome {
     /// check, or the tool failed. Its own diagnostic says why, so a module
     /// path in the package that names nothing is not reported again.
     pub stopped: bool,
-    /// The tools an entry ran whose program did not build, each once. What
+    /// The tools an entry ran whose program did not build. What
     /// their builds reported is the whole report, at the tools' own source:
     /// the entries that run one say nothing more.
     pub broken_tools: Vec<Arc<tools::DidNotBuild>>,
@@ -383,9 +383,7 @@ impl Outcome {
     /// An entry generated nothing because its tool did not build.
     fn broke(&mut self, build: Arc<tools::DidNotBuild>) {
         self.stopped = true;
-        if !self.broken_tools.iter().any(|b| b.tool == build.tool) {
-            self.broken_tools.push(build);
-        }
+        self.broken_tools.push(build);
     }
 }
 

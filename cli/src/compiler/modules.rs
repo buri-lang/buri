@@ -658,9 +658,6 @@ impl<'a> Loader<'a> {
         let mut d = d.clone();
         let map = &mut *self.map;
         let mut refile = |span: &mut Span| {
-            if span.file == crate::diagnostics::FileId::NONE || span.file.is_standard() {
-                return;
-            }
             let file = from.get(span.file);
             span.file = map.find(&file.name).unwrap_or_else(|| {
                 map.add(file.name.clone(), file.abs_path.clone(), file.text.clone())
