@@ -1,4 +1,4 @@
 library {
-    visibility: ["//visibility:public"]
     dependencies: ["//lib/people"]
+    visibility: ["//visibility:public"]
 }

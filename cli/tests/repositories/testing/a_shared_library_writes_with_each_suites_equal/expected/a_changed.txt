@@ -1,7 +1,7 @@
-FAIL //lib/a  test/cell.buri  "writing an equal record is not a change"
+FAIL //lib/a  test/writes.buri  "writing an equal record is not a change"
   assert.equal failed
     actual:   ["ada lovelace, countess of lovelace", "ada lovelace, countess of lovelace"]
     expected: ["ada lovelace, countess of lovelace"]
-  --> lib/a/test/cell.buri:23:5
+  --> lib/a/test/writes.buri:23:5
 
 0 passed, 1 failed, 0 skipped (0.0s)

@@ -15,7 +15,7 @@ run {
 }
 
 edit {
-  file: "lib/a/test/cell.buri"
+  file: "lib/a/test/writes.buri"
   replace: "derive Equal for Cat;\nstruct Cat(Str, Int);\n\ntest \"a local record compares by shape\" {\n    assert.isTrue(Cat(\"tom\", 3) == Cat(\"tom\", 3));\n}\n"
   with: ""
 }
