@@ -2789,10 +2789,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.call_entry(state, code, dest, entry, answer, argv);
     }
 
-    /// One of `core/map`'s four splices, with the write in place open-coded
-    /// for a block held once and the runtime's entry for the rest
-    /// (`cli/runtime/splice.rs`). Answers `false`, having emitted nothing,
-    /// where the element leaves nothing to open-code.
+    /// One of `core/map`'s four splices, or `list.push`, with the write in
+    /// place open-coded for a block held once and the runtime's entry for the
+    /// rest (`cli/runtime/splice.rs`, `cli/runtime/list.rs`). Answers
+    /// `false`, having emitted nothing, where the element leaves nothing to
+    /// open-code.
     ///
     /// The paths are the entry's own calls-nothing paths, and ask what they
     /// ask: an index inside the list, a block no one else holds
@@ -2800,8 +2801,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// writes the answer into the buffer the entry would have, so both
     /// paths meet at one read of it.
     ///
-    /// An insert of an element that holds counts stays a call: the slot past
-    /// the end has to be spare, which is a scan.
+    /// An insert or a push of an element that holds counts stays a call: the
+    /// slot past the end has to be spare, which is a scan.
     fn splice(
         &mut self,
         state: &mut Function<'ctx>,
@@ -2816,7 +2817,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             (r.layout.stride, r.slots.clone(), r.layout.align)
         };
         let release = self.glue(Op::Release, elem);
-        let fits = stride != 0 && (splice != Splice::Insert || release.is_none());
+        let appends = matches!(splice, Splice::Insert | Splice::Push);
+        let fits = stride != 0 && (!appends || release.is_none());
         let (mut list, mut at, mut item) = (None, None, None);
         for param in c_params(entry, args) {
             match param {
@@ -2826,15 +2828,21 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 _ => {}
             }
         }
-        let (Some(list), Some(at), true) = (list, at, fits) else {
+        let (Some(list), true) = (list, fits) else {
             return false;
         };
+        if at.is_none() && splice != Splice::Push {
+            return false;
+        }
         let b = state.b;
         let word = self.ctx.i64_type();
         let value = self.get(state, list);
         let [base, len] = repr::disassemble_n(b, value);
         let (base, len) = (ptr(base), int(len));
-        let at = int(self.get(state, at));
+        let at = match at {
+            Some(at) => int(self.get(state, at)),
+            None => len,
+        };
         let item = item.map(|i| self.get(state, i));
         let (dslots, size, dalign) = self.dest_shape(code, dest);
         let buf = self.scratch(state, size, dalign);
@@ -2849,7 +2857,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // An insert clamps its index to the list; the others write inside
         // it, and a remove that would empty the list gives its block back.
         let inside = match splice {
-            Splice::Insert => self.ctx.bool_type().const_all_ones(),
+            Splice::Insert | Splice::Push => self.ctx.bool_type().const_all_ones(),
             Splice::Remove => {
                 let at_ok = b.icmp(IntPredicate::ULT, at, len, "splice.in");
                 let stays = b.icmp(IntPredicate::UGT, len, one, "splice.stays");
@@ -2890,7 +2898,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             "splice.unmarked",
         );
         let mut take = unmarked;
-        if splice == Splice::Insert {
+        if appends {
             let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
             let grown = b.add(len, one, "splice.grown");
             let needed = b.mul(grown, stride_v, "splice.needed");
@@ -2902,6 +2910,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.to_end(fast);
         let elem_align = Align::of(align.max(1));
         let new_len = match splice {
+            Splice::Push => {
+                // The answer's reference, which the lent list's own leaves
+                // to its holder.
+                b.store(rc_at, word.const_int(2, false), Align::of(8));
+                let slot = self.elem_at(b, base, len, stride, "splice.slot");
+                item.into_iter()
+                    .for_each(|item| self.store_value(b, slot, &slots, align, item));
+                b.add(len, one, "splice.len")
+            }
             Splice::Insert => {
                 let zero = word.const_zero();
                 let neg = b.icmp(IntPredicate::SLT, at, zero, "splice.neg");
@@ -4729,6 +4746,9 @@ fn function_pointer<'ctx>(f: FunctionValue<'ctx>) -> PointerValue<'ctx> {
 /// Which of `core/map`'s splices a row runs ([`Unit::splice`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Splice {
+    /// `list.push`, which lends its list: an insert at the end that, in
+    /// place, takes the second reference `buri_rt_claim_unique` would.
+    Push,
     Insert,
     Replace,
     Remove,
@@ -4739,6 +4759,7 @@ impl Splice {
     /// The splice whose archive body `runs` names, if it is one.
     fn of(runs: &str) -> Option<Splice> {
         match runs {
+            "list.push" => Some(Splice::Push),
             "map.insertAt" => Some(Splice::Insert),
             "map.replaceAt" => Some(Splice::Replace),
             "map.removeAt" => Some(Splice::Remove),
