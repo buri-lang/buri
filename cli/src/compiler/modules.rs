@@ -542,11 +542,8 @@ impl<'a> Loader<'a> {
             return;
         }
         self.report_outcome(ws, target);
-        let Some(outcome) = ws.generated.outcome(target) else {
-            return;
-        };
         let pkg = ws.package(target.package);
-        for module in &outcome.modules {
+        for module in ws.generated.outcome(target).iter().flat_map(|o| &o.modules) {
             let path = pkg.module_path(&module.name);
             self.load_generated(&path, Role::Source);
         }
