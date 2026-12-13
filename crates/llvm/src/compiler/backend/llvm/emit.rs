@@ -202,6 +202,9 @@ pub struct Unit<'ctx, 'a> {
     rc: std::rc::Rc<std::cell::RefCell<rc::Syntactic>>,
     /// The boxes the function being defined frees and may build into again.
     reuse: Option<Reuse<'ctx>>,
+    /// A glue body is being defined: a block that dies in it goes through
+    /// `buri_rt_drop` ([`Unit::decref_pointer`]).
+    in_glue: bool,
 }
 
 /// One function's spare box blocks, by size.
@@ -275,6 +278,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             helpers: 0,
             rc,
             reuse: None,
+            in_glue: false,
         }
     }
 
@@ -487,6 +491,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     fn rt_free(&mut self) -> FunctionValue<'ctx> {
         let p = self.ptr_ty().into();
         self.declare_rt(runtime::FREE, &[p], None)
+    }
+
+    fn rt_drop(&mut self) -> FunctionValue<'ctx> {
+        let p = self.ptr_ty();
+        self.declare_rt(runtime::DROP, &[p.into(), p.into()], None)
     }
 
     // === G2 begin: the two shared arms =====================================
@@ -4838,15 +4847,29 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.br(join);
         // === G2 end =========================================================
 
+        // In a glue body, a block with glue dies through `buri_rt_drop`, which
+        // walks the glue in bounded stack: a glue that called the next glue
+        // itself recursed once per block, and a long list ran out of stack at
+        // its last use. Outside one, the walk is one level deep.
         b.to_end(free_block);
-        if let Some(glue) = glue {
-            let ty = self.ctx.void_type().fn_type(&[self.ptr_ty().into()], false);
-            let call = b.indirect_call(ty, glue, &[p.into()]);
-            attrs::set_call_convention(call, attrs::C);
-            attrs::cold_call(self.ctx, call);
+        match glue {
+            Some(glue) if self.in_glue => {
+                let drop = self.rt_drop();
+                self.call_cold(b, drop, &[p.into(), glue.into()]);
+            }
+            Some(glue) => {
+                let ty = self.ctx.void_type().fn_type(&[self.ptr_ty().into()], false);
+                let call = b.indirect_call(ty, glue, &[p.into()]);
+                attrs::set_call_convention(call, attrs::C);
+                attrs::cold_call(self.ctx, call);
+                let free = self.rt_free();
+                self.call_cold(b, free, &[p.into()]);
+            }
+            None => {
+                let free = self.rt_free();
+                self.call_cold(b, free, &[p.into()]);
+            }
         }
-        let free = self.rt_free();
-        self.call_cold(b, free, &[p.into()]);
         b.br(join);
 
         b.to_end(live_block);
@@ -5951,7 +5974,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 ..
             } => {
                 let align = self.reprs.of_ty(&ty).layout.align;
+                self.in_glue = true;
                 self.walk_memory(&mut state, &ty, first, align, op);
+                self.in_glue = false;
             }
             // The count is `cap / stride`, and `cap` is the second header word
             // (VALUE-MODEL.md §2) — which is what makes a glue taking only a
@@ -5968,7 +5993,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             } => {
                 let stride = self.reprs.stride_of(&ty);
                 let count = self.block_element_count(b, first, stride);
+                self.in_glue = true;
                 self.each_element(&mut state, first, count, stride, &ty, op);
+                self.in_glue = false;
             }
             Job::Env { word, .. } => self.build_env_glue(&mut state, first, word),
             Job::Kept { body, ctx, at, .. } => {
