@@ -1162,7 +1162,13 @@ fn the_three_switch_blocks_assemble_for_their_targets() {
     for (slug, triple, source) in SWITCH_BLOCKS {
         let src = dir.join(format!("{slug}.s"));
         let obj = dir.join(format!("{slug}.o"));
-        std::fs::write(&src, source).unwrap();
+        // `global_asm!` defaults to Intel syntax on x86-64 and `cc` to AT&T.
+        let prelude = if slug == "linux-x86_64" {
+            ".intel_syntax noprefix\n"
+        } else {
+            ""
+        };
+        std::fs::write(&src, format!("{prelude}{source}")).unwrap();
         let _ = std::fs::remove_file(&obj);
 
         let out = Command::new(&cc)

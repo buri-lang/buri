@@ -1,8 +1,8 @@
 // The machine-stack switch, x86-64 SysV on Linux.
 //
-// Intel syntax, which is what `global_asm!` selects on this architecture; the
-// directive is spelled out anyway so that the file assembles on its own — the
-// cross-target test hands it to `cc -x assembler` and nothing wraps it there.
+// Intel syntax, which is what `global_asm!` selects on this architecture. The
+// file leaves the directive out, since rustc warns on it; the cross-target
+// test, which hands the file to `cc -x assembler`, puts it in front.
 //
 // ## The frame is eight words, and one of them is reserved
 //
@@ -43,8 +43,6 @@
 // than by an indirect call, which indirect-branch tracking does not police, but
 // a function whose address is taken and never marked is the kind of asymmetry
 // that costs an afternoon later.
-
-.intel_syntax noprefix
 
 .set BURI_RT_FRAME_WORDS,  8
 .set BURI_RT_PAD_WORD,     0
