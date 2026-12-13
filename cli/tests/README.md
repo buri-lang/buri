@@ -340,26 +340,24 @@ nix develop .#coverage -c cargo run -p buri-compiler-coverage             # the 
 ```
 
 The gate builds `buri` with branch coverage, runs `buri`'s tests uninstrumented
-against it, and holds the compiler's branch coverage to
+against it, and holds the compiler's untested branches to
 `coverage/compiler-branches.txt`. Only `buri` processes count: a test that calls
 the compiler in-process adds nothing, and every `buri` it starts adds its
 profile.
 
-Coverage only goes up, in total and in each area. An area is a compiler crate
-or a part of the CLI (`lint`, `format`, `test`, `run`, `serve+watch`,
-`language_server`, `build`, `documentation`, and `other` for the rest of
-`cli/src`), and `AREAS` in `coverage/compiler/src/main.rs` maps every counted
-file to one. A run fails when the total's covered share falls, or any area's
-does, and names the area and the files in it that lost branches. A file in no
-area fails too, so a new crate needs a row. An area with no branches never
-fails. Shares compare as exact fractions.
+The count of untested branches never goes up, in total or in any area.
+Deleting tested code always passes; one new untested branch fails. An area is
+a compiler crate or a part of the CLI (`lint`, `format`, `test`, `run`,
+`serve+watch`, `language_server`, `build`, `documentation`, and `other` for the
+rest of `cli/src`), and `AREAS` in `coverage/compiler/src/main.rs` maps every
+counted file to one. A failing run names the area and its files that gained
+untested branches. A file in no area fails too, so a new crate needs a row.
 
-A run on main commits a new baseline to main itself (`coverage: raise the
-baseline … [skip ci]`): the total and each area that rose take this run's
-numbers, the rest keep theirs, and the per-file counts follow the run. Branches
-and pull requests print that commit and push nothing. A file covering fewer
-branches only warns, since moving or deleting code does that without lowering
-coverage.
+Each landing runs the ratchet on CI's last measurement of main and commits it
+in its own pull request: the total and each area with fewer untested branches
+take the new count, the rest keep theirs, and the per-file counts follow the
+run. A file with more untested branches only warns, since code moves between
+files.
 
 The baseline merges x86_64 Linux, arm64 Linux and arm64 macOS: a branch counts
 when any of them took it (`design/COVERAGE.md`). A local run measures one host,

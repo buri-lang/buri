@@ -1,11 +1,12 @@
 //! The standard library's MC/DC gate: the conformance corpus under
-//! `buri test --coverage=mcdc` on four backends, merged, and held to
-//! `coverage/stdlib-mcdc.txt`.
+//! `buri test --coverage=mcdc` on four backends, merged, and held to the
+//! unshown conditions in `coverage/stdlib-mcdc.txt`. Deleting shown
+//! conditions always passes; one more unshown condition fails.
 //!
 //! ```text
 //! cargo run -p buri-stdlib-coverage              # measure and check
 //! cargo run -p buri-stdlib-coverage -- --bless   # and rewrite the baseline
-//! cargo run -p buri-stdlib-coverage -- --raise   # CI: a rise becomes the baseline
+//! cargo run -p buri-stdlib-coverage -- --raise   # the landing ratchet: fewer unshown becomes the baseline
 //! ```
 //!
 //! `BURI_COVERAGE_STD=1` is what makes `buri` count the standard library as
@@ -130,7 +131,7 @@ impl Gate {
     }
 
     /// The ratchet: replaces the checked-in baseline and summary with the last
-    /// measurement's when a module or the total shows more of its conditions.
+    /// measurement's when a module or the total has fewer unshown conditions.
     fn raise(&self) {
         let checked_in = self.root.join("coverage").join("stdlib-mcdc.txt");
         let measured = self.target.join("stdlib-mcdc.txt");
@@ -138,10 +139,10 @@ impl Gate {
         let now = Baseline::parse(&std::fs::read_to_string(&measured).unwrap_or_else(|e| {
             panic!("{} can't be read ({e}); measure first", measured.display())
         }));
-        if compare(&was, &now).failed || !rises(&was, &now) {
+        if compare(&was, &now).failed || !fewer(&was, &now) {
             println!(
-                "MC/DC didn't rise above {}; the baseline stays",
-                percent(was.total())
+                "no module or total has fewer than {} unshown conditions; the baseline stays",
+                unshown(was.total())
             );
             return;
         }
@@ -152,9 +153,9 @@ impl Gate {
         )
         .unwrap();
         println!(
-            "raised the baseline from {} to {}",
-            percent(was.total()),
-            percent(now.total())
+            "lowered the baseline from {} to {} unshown conditions",
+            unshown(was.total()),
+            unshown(now.total())
         );
     }
 
@@ -443,8 +444,8 @@ fn summary(modules: &BTreeMap<String, Stats>) -> String {
     }
     let mut out = String::from(
         "# The standard library's MC/DC from the conformance corpus on four backends\n\
-         # (coverage/stdlib/src/main.rs). Conditions gate; decisions and branches are\n\
-         # context.\n\n",
+         # (coverage/stdlib/src/main.rs). Unshown conditions gate; decisions and branches\n\
+         # are context.\n\n",
     );
     let row = |name: &str, s: &Stats| {
         format!(
@@ -531,12 +532,14 @@ impl Baseline {
         let total = self.total();
         let mut out = format!(
             "# The standard library's MC/DC conditions shown, per module: shown, total,\n\
-             # module. CI's stdlib-coverage job raises it on main; never edit a count\n\
-             # by hand. coverage/stdlib/src/main.rs has the rest.\n\
-             # total {} {} ({})\n",
+             # module. The gate fails when the total or a module has more unshown\n\
+             # conditions than here. Each landing lowers it to what CI's\n\
+             # stdlib-coverage job measured; never edit a count by hand.\n\
+             # coverage/stdlib/src/main.rs has the rest.\n\
+             # total {} {} ({} unshown)\n",
             total.0,
             total.1,
-            percent(total)
+            unshown(total)
         );
         for (module, (shown, total)) in &self.modules {
             out.push_str(&format!("{shown} {total} {module}\n"));
@@ -545,19 +548,24 @@ impl Baseline {
     }
 }
 
-/// `a` against `b` as fractions, exactly: less, equal or greater.
-fn cmp((a, at): (u64, u64), (b, bt): (u64, u64)) -> std::cmp::Ordering {
-    (u128::from(a) * u128::from(bt)).cmp(&(u128::from(b) * u128::from(at)))
+/// The conditions no test shows deciding, of `(shown, total)`.
+fn unshown((shown, total): (u64, u64)) -> u64 {
+    total.saturating_sub(shown)
 }
 
-/// Whether a module or the total shows a larger share than the baseline did.
-fn rises(was: &Baseline, now: &Baseline) -> bool {
-    cmp(now.total(), was.total()).is_gt()
-        || now.modules.iter().any(|(m, &s)| {
-            was.modules
-                .get(m)
-                .is_some_and(|&w| w.1 > 0 && s.1 > 0 && cmp(s, w).is_gt())
-        })
+/// Unshown conditions of all: `1 of 2`.
+fn of(counts: (u64, u64)) -> String {
+    format!("{} of {}", unshown(counts), counts.1)
+}
+
+/// Whether the total or a module has fewer unshown conditions than the
+/// baseline did.
+fn fewer(was: &Baseline, now: &Baseline) -> bool {
+    unshown(now.total()) < unshown(was.total())
+        || now
+            .modules
+            .iter()
+            .any(|(m, &s)| was.modules.get(m).is_some_and(|&w| unshown(s) < unshown(w)))
 }
 
 struct Verdict {
@@ -565,44 +573,42 @@ struct Verdict {
     failed: bool,
 }
 
-/// The total and every module that has conditions in both: a smaller share of
-/// them shown fails. A module that's new, or has none, has nothing to fall from.
+/// The total and every module the baseline has: more unshown conditions
+/// fails. Deleting shown conditions never does, however it moves the shown
+/// share. A new module is held by the total alone.
 fn compare(baseline: &Baseline, now: &Baseline) -> Verdict {
     let mut report = format!(
-        "MC/DC: {} ({}) in the baseline, {} ({}) now\n",
-        percent(baseline.total()),
-        fraction(baseline.total()),
-        percent(now.total()),
-        fraction(now.total())
+        "MC/DC: {} conditions unshown in the baseline, {} now\n",
+        of(baseline.total()),
+        of(now.total())
     );
-    let mut fell = Vec::new();
-    if baseline.total().1 > 0 && cmp(now.total(), baseline.total()).is_lt() {
-        fell.push("the total".to_string());
+    let mut gained = Vec::new();
+    if unshown(now.total()) > unshown(baseline.total()) {
+        gained.push(format!(
+            "the total: {} -> {}",
+            of(baseline.total()),
+            of(now.total())
+        ));
     }
     for (module, &s) in &now.modules {
         let Some(&w) = baseline.modules.get(module) else {
             continue;
         };
-        if w.1 > 0 && s.1 > 0 && cmp(s, w).is_lt() {
-            fell.push(format!(
-                "{module}: {} ({}) -> {} ({})",
-                percent(w),
-                fraction(w),
-                percent(s),
-                fraction(s)
-            ));
+        if unshown(s) > unshown(w) {
+            gained.push(format!("{module}: {} -> {}", of(w), of(s)));
         }
     }
-    let failed = !fell.is_empty();
+    let failed = !gained.is_empty();
     if failed {
         report.push_str(&format!(
-            "\nMC/DC fell:\n  {}\n\nAdd conformance tests that show the new or unshown \
-             conditions deciding. Never lower the baseline to pass.\n",
-            fell.join("\n  ")
+            "\nMore conditions are unshown:\n  {}\n\nAdd conformance tests that show the new or \
+             unshown conditions deciding. Never raise the baseline to pass.\n",
+            gained.join("\n  ")
         ));
-    } else if rises(baseline, now) {
+    } else if fewer(baseline, now) {
         report.push_str(
-            "\nMC/DC rose. The next landing raises the baseline to this run's numbers.\n",
+            "\nFewer conditions are unshown. The next landing lowers the baseline to this run's \
+             counts.\n",
         );
     }
     Verdict { report, failed }
@@ -629,31 +635,61 @@ mod tests {
     }
 
     #[test]
-    fn a_module_showing_a_smaller_share_fails() {
+    fn a_module_with_more_unshown_conditions_fails() {
         let was = baseline(&[("core/list", 3, 4), ("core/map", 1, 4)]);
         let now = baseline(&[("core/list", 2, 4), ("core/map", 3, 4)]);
-        assert!(compare(&was, &now).failed);
+        let verdict = compare(&was, &now);
+        assert!(verdict.failed, "{}", verdict.report);
+        assert!(
+            verdict
+                .report
+                .contains("More conditions are unshown:\n  core/list: 1 of 4 -> 2 of 4\n"),
+            "{}",
+            verdict.report
+        );
     }
 
     #[test]
-    fn a_new_or_vanished_module_has_nothing_to_fall_from() {
+    fn deleting_shown_conditions_passes_though_the_share_falls() {
+        // 99.7% to 99.67%: the same 3 unshown of fewer conditions.
+        let was = baseline(&[("core/list", 997, 1000), ("core/map", 4, 4)]);
+        let verdict = compare(&was, &baseline(&[("core/list", 897, 900)]));
+        assert!(!verdict.failed, "{}", verdict.report);
+        assert!(!fewer(&was, &baseline(&[("core/list", 897, 900)])));
+    }
+
+    #[test]
+    fn one_new_unshown_condition_fails_though_the_share_rises() {
+        let was = baseline(&[("core/list", 997, 1000)]);
+        let verdict = compare(&was, &baseline(&[("core/list", 1996, 2000)]));
+        assert!(verdict.failed, "{}", verdict.report);
+        assert!(
+            verdict.report.contains("the total: 3 of 1000 -> 4 of 2000"),
+            "{}",
+            verdict.report
+        );
+    }
+
+    #[test]
+    fn a_new_or_vanished_module_is_held_by_the_total_alone() {
         let was = baseline(&[("core/list", 3, 4), ("core/gone", 1, 4)]);
         let now = baseline(&[("core/list", 3, 4), ("core/new", 2, 2)]);
         assert!(!compare(&was, &now).failed);
     }
 
     #[test]
-    fn a_new_module_that_lowers_the_total_fails() {
+    fn a_new_module_with_unshown_conditions_fails() {
         let was = baseline(&[("core/list", 3, 4)]);
-        let now = baseline(&[("core/list", 3, 4), ("core/new", 0, 9)]);
+        let now = baseline(&[("core/list", 3, 4), ("core/new", 8, 9)]);
         assert!(compare(&was, &now).failed);
     }
 
     #[test]
-    fn only_a_larger_share_raises_the_baseline() {
+    fn only_fewer_unshown_conditions_lower_the_baseline() {
         let was = baseline(&[("core/list", 3, 4)]);
-        assert!(!rises(&was, &baseline(&[("core/list", 6, 8)])));
-        assert!(rises(&was, &baseline(&[("core/list", 4, 4)])));
+        assert!(!fewer(&was, &baseline(&[("core/list", 7, 8)])));
+        assert!(fewer(&was, &baseline(&[("core/list", 4, 4)])));
+        assert!(fewer(&was, &baseline(&[("core/list", 2, 2)])));
     }
 
     #[test]

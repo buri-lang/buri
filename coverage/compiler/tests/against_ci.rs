@@ -38,7 +38,9 @@ impl Repo {
         // macOS; line 5's took both on Linux alone.
         std::fs::write(
             root.join("coverage/compiler-branches.txt"),
-            format!("hosts {MAC} {ARM} {X86}\ntotal 4 4\narea cli/build 4 4\n4 4 {LINK}\n"),
+            format!(
+                "hosts {MAC} {ARM} {X86}\nuntested 0 of 4\narea cli/build 0 of 4\n0 of 4 {LINK}\n"
+            ),
         )
         .unwrap();
         let repo = Repo { root };
@@ -191,7 +193,23 @@ fn the_other_platforms_counts_move_with_the_lines_and_still_count() {
         text(&out)
     );
     assert!(
-        text(&out).contains("branch coverage: 100.00% (4/4) in the baseline, 100.00% (4/4) now"),
+        text(&out).contains("untested branches: 0 of 4 in the baseline, 0 of 4 now"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn deleting_a_tested_branch_passes() {
+    let repo = Repo::new("deleted");
+    // Line 5's `if`, whose sides Linux took, goes.
+    let path = repo.root.join(LINK);
+    let source = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, source.replace("line 5\n", "")).unwrap();
+    let out = repo.against_ci(&[(3, 0, 1)]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("untested branches: 0 of 4 in the baseline, 0 of 2 now"),
         "{}",
         text(&out)
     );
@@ -276,7 +294,7 @@ fn a_changed_side_no_test_here_takes_waits_for_a_linux_shard() {
     let out = repo.against_ci_with_linux(&[(3, 0, 1), (5, 1, 0)], &[(3, 1, 0), (5, 1, 0)]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(
-        text(&out).contains("Branch coverage fell"),
+        text(&out).contains("More branches are untested"),
         "{}",
         text(&out)
     );
@@ -307,7 +325,7 @@ fn a_line_built_on_linux_alone_waits_for_a_linux_shard() {
     let out = repo.against_ci_with_linux(&[(3, 0, 1), (5, 0, 0)], &linux);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(
-        text(&out).contains("(4/4) in the baseline, 83.33% (5/6) now"),
+        text(&out).contains("0 of 4 in the baseline, 1 of 6 now"),
         "{}",
         text(&out)
     );

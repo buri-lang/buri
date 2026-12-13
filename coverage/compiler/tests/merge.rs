@@ -148,13 +148,13 @@ fn a_branch_counts_as_covered_if_any_platform_took_it() {
     let measured = repo.read("target/coverage/compiler-branches.txt");
     assert!(measured.starts_with("# "), "{measured}");
     assert!(measured.contains(THREE), "{measured}");
-    assert!(measured.contains("\ntotal 2 2 100.00%\n"), "{measured}");
+    assert!(measured.contains("\nuntested 0 of 2\n"), "{measured}");
     assert!(
-        measured.contains("\narea crates/syntax 2 2 100.00%\n"),
+        measured.contains("\narea crates/syntax 0 of 2\n"),
         "{measured}"
     );
     assert!(
-        measured.contains("\n2 2 crates/syntax/src/lexer.rs\n"),
+        measured.contains("\n0 of 2 crates/syntax/src/lexer.rs\n"),
         "{measured}"
     );
 }
@@ -172,10 +172,7 @@ fn a_branch_one_platform_compiles_counts_once() {
     repo.everywhere(&shared, &shared, &mac);
     passed(&repo.merge());
     let measured = repo.read("target/coverage/compiler-branches.txt");
-    assert!(
-        measured.contains("\narea cli/build 3 4 75.00%\n"),
-        "{measured}"
-    );
+    assert!(measured.contains("\narea cli/build 1 of 4\n"), "{measured}");
 }
 
 #[test]
@@ -192,7 +189,7 @@ fn a_folded_side_never_counts() {
     passed(&repo.merge());
     let measured = repo.read("target/coverage/compiler-branches.txt");
     assert!(
-        measured.contains("\n3 3 crates/syntax/src/lexer.rs\n"),
+        measured.contains("\n0 of 3 crates/syntax/src/lexer.rs\n"),
         "{measured}"
     );
 }
@@ -229,7 +226,7 @@ fn every_shard_of_every_platform_must_be_there() {
 #[test]
 fn a_platform_the_baseline_has_must_be_there() {
     let repo = Repo::new("missing_platform");
-    repo.baseline(&format!("{THREE}total 1 1 100.00%\n"));
+    repo.baseline(&format!("{THREE}untested 0 of 1\n"));
     let shard = file(LEXER, &[(1, 1)], &[(1, 0, 0, 1)]);
     repo.shard(X86, "1/1", &shard);
     repo.shard(ARM, "1/1", &shard);
@@ -243,27 +240,52 @@ fn a_platform_the_baseline_has_must_be_there() {
 }
 
 #[test]
-fn a_fall_in_an_area_fails_and_names_it() {
-    let repo = Repo::new("fall");
+fn a_new_untested_branch_fails_and_names_its_area() {
+    let repo = Repo::new("gain");
     repo.baseline(&format!(
-        "{THREE}total 2 2 100.00%\narea crates/syntax 2 2 100.00%\n2 2 crates/syntax/src/lexer.rs\n"
+        "{THREE}untested 0 of 2\narea crates/syntax 0 of 2\n0 of 2 crates/syntax/src/lexer.rs\n"
     ));
     let half = file(LEXER, &[(3, 1)], &[(3, 0, 0, 1), (3, 0, 1, 0)]);
     repo.everywhere(&half, &half, &half);
     let out = failed(&repo.merge());
     assert!(
-        out.contains("Branch coverage fell:\n  the total: 100.00% (2/2) -> 50.00% (1/2)"),
+        out.contains("More branches are untested:\n  the total: 0 of 2 -> 1 of 2"),
         "{out}"
     );
+    assert!(out.contains("crates/syntax: 0 of 2 -> 1 of 2"), "{out}");
+}
+
+#[test]
+fn deleting_tested_branches_passes_and_the_ratchet_keeps_the_count() {
+    let repo = Repo::new("delete");
+    let all = file(
+        LEXER,
+        &[(3, 1), (5, 1)],
+        &[(3, 0, 0, 1), (3, 0, 1, 0), (5, 0, 0, 1), (5, 0, 1, 1)],
+    );
+    repo.everywhere(&all, &all, &all);
+    passed(&repo.merge());
+    passed(&repo.run("--raise"));
+    // Line 5's `if`, both of whose sides a test took, is deleted: 75% to 50%.
+    let left = file(LEXER, &[(3, 1)], &[(3, 0, 0, 1), (3, 0, 1, 0)]);
+    repo.everywhere(&left, &left, &left);
+    let out = passed(&repo.merge());
     assert!(
-        out.contains("crates/syntax: 100.00% (2/2) -> 50.00% (1/2)"),
+        out.contains("untested branches: 1 of 4 in the baseline, 1 of 2 now"),
+        "{out}"
+    );
+    let out = passed(&repo.run("--raise"));
+    assert!(
+        out.contains(
+            "neither the total nor an area has fewer untested branches; the baseline stays"
+        ),
         "{out}"
     );
 }
 
 #[test]
-fn a_rise_names_what_rose_and_the_ratchet_commits_it() {
-    let repo = Repo::new("rise");
+fn fewer_untested_branches_are_named_and_the_ratchet_commits_them() {
+    let repo = Repo::new("fewer_untested");
     let half = file(LEXER, &[(3, 1)], &[(3, 0, 0, 1), (3, 0, 1, 0)]);
     let both = file(LEXER, &[(3, 1)], &[(3, 0, 0, 1), (3, 0, 1, 1)]);
     repo.everywhere(&half, &half, &half);
@@ -271,23 +293,23 @@ fn a_rise_names_what_rose_and_the_ratchet_commits_it() {
     passed(&repo.run("--raise"));
     assert!(repo
         .read("coverage/compiler-branches.txt")
-        .contains("\narea crates/syntax 1 2 50.00%\n"));
+        .contains("\narea crates/syntax 1 of 2\n"));
 
     repo.everywhere(&half, &both, &half);
     let out = passed(&repo.merge());
     assert!(
-        out.contains("Branch coverage rose: the total, crates/syntax."),
+        out.contains("Fewer branches are untested: the total, crates/syntax."),
         "{out}"
     );
 
     let out = passed(&repo.run("--raise"));
     assert!(
-        out.contains("raised the baseline of the total, crates/syntax\n"),
+        out.contains("lowered the baseline of the total, crates/syntax\n"),
         "{out}"
     );
     let checked_in = repo.read("coverage/compiler-branches.txt");
     assert!(
-        checked_in.contains("\narea crates/syntax 2 2 100.00%\n"),
+        checked_in.contains("\narea crates/syntax 0 of 2\n"),
         "{checked_in}"
     );
     assert_eq!(
@@ -296,10 +318,33 @@ fn a_rise_names_what_rose_and_the_ratchet_commits_it() {
     );
 }
 
+#[test]
+fn the_ratchet_reads_a_measurement_of_covered_counts() {
+    let repo = Repo::new("covered_counts");
+    repo.baseline(&format!(
+        "{THREE}untested 1 of 2\narea crates/syntax 1 of 2\n1 of 2 crates/syntax/src/lexer.rs\n"
+    ));
+    // What CI's coverage job wrote before the gate counted untested branches.
+    let both = file(LEXER, &[(3, 1)], &[(3, 0, 0, 1), (3, 0, 1, 1)]);
+    repo.everywhere(&both, &both, &both);
+    passed(&repo.merge());
+    std::fs::write(
+        repo.root.join("target/coverage/compiler-branches.txt"),
+        format!("{THREE}total 2 2 100.00%\narea crates/syntax 2 2 100.00%\n2 2 {LEXER}\n"),
+    )
+    .unwrap();
+    let out = passed(&repo.run("--raise"));
+    assert!(
+        out.contains("lowered the baseline of the total, crates/syntax\n"),
+        "{out}"
+    );
+    let checked_in = repo.read("coverage/compiler-branches.txt");
+    assert!(checked_in.contains("\nuntested 0 of 2\n"), "{checked_in}");
+}
+
 /// The baseline before this gate merged platforms: x86_64 Linux's alone.
-const OLD: &str =
-    "host x86_64-unknown-linux-gnu\ntotal 1 2 50.00%\narea crates/syntax 1 2 50.00%\n\
-                   1 2 crates/syntax/src/lexer.rs\n";
+const OLD: &str = "host x86_64-unknown-linux-gnu\nuntested 1 of 2\narea crates/syntax 1 of 2\n\
+                   1 of 2 crates/syntax/src/lexer.rs\n";
 
 #[test]
 fn a_baseline_of_fewer_platforms_is_held_to_those_platforms_alone() {
@@ -316,16 +361,16 @@ fn a_baseline_of_fewer_platforms_is_held_to_those_platforms_alone() {
         "{out}"
     );
     assert!(
-        out.contains("branch coverage: 50.00% (1/2) in the baseline, 50.00% (1/2) now"),
+        out.contains("untested branches: 1 of 2 in the baseline, 1 of 2 now"),
         "{out}"
     );
 
     // On main, the ratchet's first run writes the merged baseline outright.
     let out = passed(&repo.run("--raise"));
-    assert!(out.contains("raised the baseline to merge aarch64-apple-darwin, aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu"), "{out}");
+    assert!(out.contains("replaced the baseline to merge aarch64-apple-darwin, aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu"), "{out}");
     let checked_in = repo.read("coverage/compiler-branches.txt");
     assert!(checked_in.contains(THREE), "{checked_in}");
-    assert!(checked_in.contains("\ntotal 2 2 100.00%\n"), "{checked_in}");
+    assert!(checked_in.contains("\nuntested 0 of 2\n"), "{checked_in}");
     assert!(!checked_in.contains("\nhost "), "{checked_in}");
 }
 
@@ -337,10 +382,7 @@ fn a_baseline_of_fewer_platforms_still_fails_a_fall_on_them() {
     let both = file(LEXER, &[(3, 1)], &[(3, 0, 0, 1), (3, 0, 1, 1)]);
     repo.everywhere(&none, &both, &both);
     let out = failed(&repo.merge());
-    assert!(
-        out.contains("crates/syntax: 50.00% (1/2) -> 0.00% (0/2)"),
-        "{out}"
-    );
+    assert!(out.contains("crates/syntax: 1 of 2 -> 2 of 2"), "{out}");
 }
 
 #[test]
@@ -350,13 +392,13 @@ fn the_ratchet_never_takes_a_run_of_fewer_platforms() {
     repo.shard(X86, "1/1", &shard);
     passed(&repo.merge());
     repo.baseline(&format!(
-        "{THREE}total 1 2 50.00%\narea crates/syntax 1 2 50.00%\n"
+        "{THREE}untested 1 of 2\narea crates/syntax 1 of 2\n"
     ));
     let out = passed(&repo.run("--raise"));
     assert!(out.contains("this run has no shard from aarch64-apple-darwin, aarch64-unknown-linux-gnu; the baseline stays"), "{out}");
     assert!(repo
         .read("coverage/compiler-branches.txt")
-        .contains("total 1 2 50.00%"));
+        .contains("untested 1 of 2"));
 }
 
 #[test]

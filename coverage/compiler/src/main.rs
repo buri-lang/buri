@@ -1,5 +1,6 @@
-//! The coverage gate: the compiler's branch coverage, counted from end-to-end
-//! tests only, merged across platforms, and held to `compiler-branches.txt`.
+//! The coverage gate: the compiler's branches no end-to-end test takes,
+//! merged across platforms, and held to the counts in `compiler-branches.txt`.
+//! Deleting tested code always passes; one more untested branch fails.
 //!
 //! ```text
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage                  # this host's tests, measured
@@ -59,7 +60,7 @@ fn main() {
     let root = root();
     let release = args.iter().any(|a| a == "--release");
     if args.iter().any(|a| a == "--raise") {
-        raise(&root);
+        lower(&root);
         return;
     }
     if args.iter().any(|a| a == "--build") {
@@ -173,10 +174,10 @@ fn check(root: &Path, shards: &BTreeMap<String, Measured>, ci: bool) -> bool {
     !verdict.failed
 }
 
-/// The ratchet: raises the checked-in baseline to the last measurement
-/// wherever the total or an area rose, and takes its per-file counts and
-/// summary with it.
-fn raise(root: &Path) {
+/// The ratchet: lowers the checked-in baseline to the last measurement
+/// wherever the total or an area has fewer untested branches, and takes its
+/// per-file counts and summary with it.
+fn lower(root: &Path) {
     let checked_in = root.join("coverage").join("compiler-branches.txt");
     let measured = target(root).join("compiler-branches.txt");
     let was = Baseline::parse(&std::fs::read_to_string(&checked_in).unwrap_or_default());
@@ -184,17 +185,17 @@ fn raise(root: &Path) {
         Baseline::parse(&std::fs::read_to_string(&measured).unwrap_or_else(|e| {
             panic!("{} can't be read ({e}); measure first", measured.display())
         }));
-    let raised = match raised(&was, &now) {
-        Ok((raised, said)) => {
+    let ratcheted = match ratcheted(&was, &now) {
+        Ok((ratcheted, said)) => {
             println!("{said}");
-            raised
+            ratcheted
         }
         Err(why) => {
             println!("{why}; the baseline stays");
             return;
         }
     };
-    std::fs::write(&checked_in, raised.render()).unwrap();
+    std::fs::write(&checked_in, ratcheted.render()).unwrap();
     std::fs::copy(
         target(root).join("compiler.txt"),
         root.join("coverage").join("compiler.txt"),
@@ -203,15 +204,22 @@ fn raise(root: &Path) {
 }
 
 /// What the ratchet makes of `was` given `now`, and what to say of it, or why
-/// it stays. It never lowers the total or an area: a measurement that merges
-/// more platforms replaces the baseline only where neither falls.
-fn raised(was: &Baseline, now: &Baseline) -> Result<(Baseline, String), String> {
-    if was.hosts == now.hosts {
-        let (raised, rose) =
-            ratchet(was, now).ok_or("neither the total nor an area rose".to_string())?;
+/// it stays. It never lets the total or an area gain untested branches: a
+/// measurement that merges more platforms replaces the baseline only where
+/// neither gains any.
+fn ratcheted(was: &Baseline, now: &Baseline) -> Result<(Baseline, String), String> {
+    if was.hosts.is_empty() {
         return Ok((
-            raised,
-            format!("raised the baseline of {}", rose.join(", ")),
+            now.clone(),
+            format!("wrote the baseline of {}", list(&now.hosts)),
+        ));
+    }
+    if was.hosts == now.hosts {
+        let (ratcheted, fewer) =
+            ratchet(was, now).ok_or("neither the total nor an area has fewer untested branches")?;
+        return Ok((
+            ratcheted,
+            format!("lowered the baseline of {}", fewer.join(", ")),
         ));
     }
     let missing: Vec<&String> = was.hosts.difference(&now.hosts).collect();
@@ -223,13 +231,13 @@ fn raised(was: &Baseline, now: &Baseline) -> Result<(Baseline, String), String> 
     }
     if compare(was, now).failed {
         return Err(format!(
-            "merging {} would lower the total or an area",
+            "merging {} would add untested branches to the total or an area",
             list(&now.hosts)
         ));
     }
     Ok((
         now.clone(),
-        format!("raised the baseline to merge {}", list(&now.hosts)),
+        format!("replaced the baseline to merge {}", list(&now.hosts)),
     ))
 }
 
@@ -857,28 +865,25 @@ fn merge(platforms: &BTreeMap<String, Measured>) -> BTreeMap<String, Counts> {
     files
 }
 
-/// `a` against `b` as fractions, exactly.
-fn cmp((a, at): (u64, u64), (b, bt): (u64, u64)) -> std::cmp::Ordering {
-    (u128::from(a) * u128::from(bt)).cmp(&(u128::from(b) * u128::from(at)))
+/// The branches no test takes, of `(covered, total)`.
+fn untested((covered, total): (u64, u64)) -> u64 {
+    total.saturating_sub(covered)
 }
 
-/// Whether `now` sets a new baseline over `was`: there is none, there were no
-/// branches, or now a larger share is covered.
-fn rises(was: Option<(u64, u64)>, now: (u64, u64)) -> bool {
-    match was {
-        None => true,
-        Some((_, 0)) => now.1 > 0,
-        Some(was) => now.1 > 0 && cmp(now, was).is_gt(),
-    }
+/// Whether `now` sets a new baseline over `was`: there is none, or now fewer
+/// branches are untested.
+fn lowers(was: Option<(u64, u64)>, now: (u64, u64)) -> bool {
+    was.is_none_or(|was| untested(now) < untested(was))
 }
 
-/// `was` raised by `now`, measured on the same platforms: each of the total
-/// and the areas that rose takes its new count, the rest keep theirs, and the
-/// per-file counts are `now`'s. `None` when nothing rose. Also says what rose.
+/// `was` lowered by `now`, measured on the same platforms: each of the total
+/// and the areas with fewer untested branches takes its new count, the rest
+/// keep theirs, and the per-file counts are `now`'s. `None` when none has
+/// fewer. Also says which have.
 fn ratchet(was: &Baseline, now: &Baseline) -> Option<(Baseline, Vec<String>)> {
-    let mut rose = Vec::new();
-    let total = if rises(Some(was.total), now.total) {
-        rose.push("the total".to_string());
+    let mut fewer = Vec::new();
+    let total = if lowers(Some(was.total), now.total) {
+        fewer.push("the total".to_string());
         now.total
     } else {
         was.total
@@ -886,14 +891,14 @@ fn ratchet(was: &Baseline, now: &Baseline) -> Option<(Baseline, Vec<String>)> {
     let mut areas = BTreeMap::new();
     for (area, &counts) in &now.areas {
         let old = was.areas.get(area).copied();
-        if rises(old, counts) {
-            rose.push(area.clone());
+        if lowers(old, counts) {
+            fewer.push(area.clone());
             areas.insert(area.clone(), counts);
         } else {
             areas.insert(area.clone(), old.unwrap_or(counts));
         }
     }
-    if rose.is_empty() {
+    if fewer.is_empty() {
         return None;
     }
     Some((
@@ -903,7 +908,7 @@ fn ratchet(was: &Baseline, now: &Baseline) -> Option<(Baseline, Vec<String>)> {
             areas,
             total,
         },
-        rose,
+        fewer,
     ))
 }
 
@@ -1025,7 +1030,7 @@ fn summary(hosts: &BTreeSet<String>, files: &BTreeMap<String, Counts>) -> String
     let mut out = format!(
         "# The compiler's coverage from end-to-end tests only (coverage/compiler/src/main.rs),\n\
          # merged from {}.\n\
-         # Branches gate, in total and per area; lines are context.\n\n",
+         # Untested branches gate, in total and per area; lines are context.\n\n",
         list(hosts)
     );
     out.push_str(&format!(
@@ -1085,12 +1090,13 @@ fn summary(hosts: &BTreeSet<String>, files: &BTreeMap<String, Counts>) -> String
     out
 }
 
-/// `compiler-branches.txt`: the platforms merged, the total's and each area's covered and
-/// total branches, then each file's.
+/// `compiler-branches.txt`: the platforms merged, then the total's and each
+/// area's untested branches of all, then each file's.
 #[derive(Clone)]
 struct Baseline {
     /// Host triples. A baseline from before platforms merged names one, as `host`.
     hosts: BTreeSet<String>,
+    /// Covered and total branches, here and below.
     total: (u64, u64),
     areas: BTreeMap<String, (u64, u64)>,
     files: BTreeMap<String, (u64, u64)>,
@@ -1121,6 +1127,9 @@ impl Baseline {
         }
     }
 
+    /// Reads `render`'s `<untested> of <total>` counts, and the covered and
+    /// total counts the baseline had before it held untested branches, which
+    /// CI's artifacts from before then still have.
     fn parse(text: &str) -> Baseline {
         let mut hosts = BTreeSet::new();
         let mut total = None;
@@ -1128,6 +1137,10 @@ impl Baseline {
         let mut files = BTreeMap::new();
         let counts =
             |covered: &str, total: &str| Some((covered.parse().ok()?, total.parse().ok()?));
+        let untested = |untested: &str, total: &str| {
+            let (untested, total): (u64, u64) = (untested.parse().ok()?, total.parse().ok()?);
+            Some((total.saturating_sub(untested), total))
+        };
         for line in text
             .lines()
             .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -1137,10 +1150,22 @@ impl Baseline {
                 ["host" | "hosts", names @ ..] => {
                     hosts = names.iter().map(|h| h.trim().to_string()).collect()
                 }
+                ["untested", u, "of", t] => total = untested(u, t),
                 ["total", c, t, ..] => total = counts(c, t),
+                ["area", area, u, "of", t] => {
+                    if let Some(counts) = untested(u, t) {
+                        areas.insert(area.to_string(), counts);
+                    }
+                }
                 ["area", area, c, t, ..] => {
                     if let Some(counts) = counts(c, t) {
                         areas.insert(area.to_string(), counts);
+                    }
+                }
+                [u, "of", t, ..] => {
+                    let path = line.splitn(4, ' ').nth(3).unwrap_or_default();
+                    if let Some(counts) = untested(u, t).filter(|_| !path.is_empty()) {
+                        files.insert(path.to_string(), counts);
                     }
                 }
                 _ => {
@@ -1167,29 +1192,25 @@ impl Baseline {
 
     fn render(&self) -> String {
         let mut out = format!(
-            "# Branches covered by end-to-end tests: covered, total, then what. The\n\
-             # gate holds the total and each area to their share; files only warn.\n\
-             # CI's coverage job raises it on main; never edit a count by hand.\n\
+            "# Branches no end-to-end test takes: untested of all branches, then what.\n\
+             # The gate fails when the total or an area has more untested branches\n\
+             # than here; files only warn. Each landing lowers it to what CI's\n\
+             # coverage job measured; never edit a count by hand.\n\
              # coverage/compiler/src/main.rs has the rest.\n\
              hosts {}\n\
-             total {} {} {}\n",
+             untested {}\n",
             self.hosts
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(" "),
-            self.total.0,
-            self.total.1,
-            percent(self.total.0, self.total.1)
+            of(self.total)
         );
-        for (area, &(covered, total)) in &self.areas {
-            out.push_str(&format!(
-                "area {area} {covered} {total} {}\n",
-                percent(covered, total)
-            ));
+        for (area, &counts) in &self.areas {
+            out.push_str(&format!("area {area} {}\n", of(counts)));
         }
-        for (path, (covered, total)) in &self.files {
-            out.push_str(&format!("{covered} {total} {path}\n"));
+        for (path, &counts) in &self.files {
+            out.push_str(&format!("{} {path}\n", of(counts)));
         }
         out
     }
@@ -1199,9 +1220,9 @@ fn sum<'a>(counts: impl Iterator<Item = &'a (u64, u64)>) -> (u64, u64) {
     counts.fold((0, 0), |(c, t), &(fc, ft)| (c + fc, t + ft))
 }
 
-/// A share as its percentage and fraction: `50.00% (1/2)`.
-fn share((covered, total): (u64, u64)) -> String {
-    format!("{} ({covered}/{total})", percent(covered, total))
+/// Untested branches of all: `1 of 2`.
+fn of(counts: (u64, u64)) -> String {
+    format!("{} of {}", untested(counts), counts.1)
 }
 
 struct Verdict {
@@ -1209,46 +1230,45 @@ struct Verdict {
     failed: bool,
 }
 
-/// The total and every area block: a smaller covered share fails, compared as
-/// exact fractions. An area with no branches, then or now, has nothing to fall
-/// from. Per-file drops only warn: code that moves between files, or covered
-/// code that is deleted, lowers a file's count without lowering coverage.
+/// The total and every area: more untested branches than the baseline fails.
+/// Deleting tested code never does, however it moves the covered share. An
+/// area the baseline lacks is held by the total alone. A file with more
+/// untested branches only warns, since code moves between files, unless its
+/// area fails, which names it.
 fn compare(baseline: &Baseline, now: &Baseline) -> Verdict {
     let mut report = format!(
-        "branch coverage: {} in the baseline, {} now\n",
-        share(baseline.total),
-        share(now.total)
+        "untested branches: {} in the baseline, {} now\n",
+        of(baseline.total),
+        of(now.total)
     );
-    let falls = |was: (u64, u64), now: (u64, u64)| was.1 > 0 && now.1 > 0 && cmp(now, was).is_lt();
+    let gains = |was: (u64, u64), now: (u64, u64)| untested(now) > untested(was);
 
-    let mut lost: Vec<(&str, String)> = Vec::new();
-    for (path, &(covered, _)) in &now.files {
-        let was = baseline.files.get(path).map_or(0, |&(c, _)| c);
-        if covered < was {
-            lost.push((path, format!("{path}: {was} -> {covered}")));
-        }
-    }
-    for (path, &(was, _)) in &baseline.files {
-        if was > 0 && !now.files.contains_key(path) {
-            lost.push((path, format!("{path}: {was} -> gone")));
+    let mut gained: Vec<(&str, String)> = Vec::new();
+    for (path, &counts) in &now.files {
+        let was = baseline
+            .files
+            .get(path)
+            .map_or(0, |&counts| untested(counts));
+        if untested(counts) > was {
+            gained.push((path, format!("{path}: {was} -> {}", untested(counts))));
         }
     }
 
     let mut fell = Vec::new();
-    if falls(baseline.total, now.total) {
+    if gains(baseline.total, now.total) {
         fell.push(format!(
             "the total: {} -> {}",
-            share(baseline.total),
-            share(now.total)
+            of(baseline.total),
+            of(now.total)
         ));
     }
     for (area, &counts) in &now.areas {
         let Some(&was) = baseline.areas.get(area) else {
             continue;
         };
-        if falls(was, counts) {
-            fell.push(format!("{area}: {} -> {}", share(was), share(counts)));
-            for (_, line) in lost
+        if gains(was, counts) {
+            fell.push(format!("{area}: {} -> {}", of(was), of(counts)));
+            for (_, line) in gained
                 .iter()
                 .filter(|(path, _)| area_of(path) == Some(area.as_str()))
             {
@@ -1258,12 +1278,13 @@ fn compare(baseline: &Baseline, now: &Baseline) -> Verdict {
     }
     let failed = !fell.is_empty();
 
-    if !lost.is_empty() {
+    if !gained.is_empty() {
         report.push_str(&format!(
-            "\nwarning: {} file(s) cover fewer branches than the baseline. Fine if the code moved \
-             or was deleted; otherwise a test stopped reaching it:\n  {}\n",
-            lost.len(),
-            lost.iter()
+            "\nwarning: {} file(s) have more untested branches than the baseline. Fine if \
+             untested code moved there; otherwise no test reaches some of it:\n  {}\n",
+            gained.len(),
+            gained
+                .iter()
                 .map(|(_, line)| line.as_str())
                 .collect::<Vec<_>>()
                 .join("\n  ")
@@ -1271,14 +1292,15 @@ fn compare(baseline: &Baseline, now: &Baseline) -> Verdict {
     }
     if failed {
         report.push_str(&format!(
-            "\nBranch coverage fell:\n  {}\n\nAdd end-to-end tests that reach the new or untested \
-             branches. Never lower the baseline to pass.\n",
+            "\nMore branches are untested:\n  {}\n\nAdd end-to-end tests that reach the new or \
+             untested branches. Never raise the baseline to pass.\n",
             fell.join("\n  ")
         ));
-    } else if let Some((_, rose)) = ratchet(baseline, now) {
+    } else if let Some((_, fewer)) = ratchet(baseline, now) {
         report.push_str(&format!(
-            "\nBranch coverage rose: {}. The next landing raises the baseline to this run's numbers.\n",
-            rose.join(", ")
+            "\nFewer branches are untested: {}. The next landing lowers the baseline to this \
+             run's counts.\n",
+            fewer.join(", ")
         ));
     }
     Verdict { report, failed }
@@ -1454,20 +1476,42 @@ mod tests {
     }
 
     #[test]
-    fn a_lower_total_share_fails_however_small() {
-        // 66.67% either way, to two places, but 666_666/1_000_000 is under 2/3.
-        let was = baseline(&[(SYNTAX, 2, 3)]);
-        let verdict = compare(&was, &baseline(&[(SYNTAX, 666_666, 1_000_000)]));
+    fn deleting_covered_branches_passes_though_the_share_falls() {
+        // 3 untested of 1,000 is 99.70%; deleting 100 covered is 99.67%.
+        let was = baseline(&[(SYNTAX, 997, 1000)]);
+        let verdict = compare(&was, &baseline(&[(SYNTAX, 897, 900)]));
+        assert!(!verdict.failed, "{}", verdict.report);
+        assert!(
+            verdict
+                .report
+                .contains("untested branches: 3 of 1000 in the baseline, 3 of 900 now"),
+            "{}",
+            verdict.report
+        );
+        // A whole file of covered branches deleted.
+        let was = baseline(&[(SYNTAX, 5, 10), (LINT, 4, 4)]);
+        let verdict = compare(&was, &baseline(&[(SYNTAX, 5, 10)]));
+        assert!(!verdict.failed, "{}", verdict.report);
+    }
+
+    #[test]
+    fn one_new_untested_branch_fails_though_the_share_rises() {
+        // 99.70% to 99.80%, but 4 untested branches where there were 3.
+        let was = baseline(&[(SYNTAX, 997, 1000)]);
+        let verdict = compare(&was, &baseline(&[(SYNTAX, 1996, 2000)]));
         assert!(verdict.failed, "{}", verdict.report);
         assert!(
-            verdict.report.contains("the total: 66.67% (2/3) -> 66.67%"),
+            verdict.report.contains(
+                "More branches are untested:\n  the total: 3 of 1000 -> 4 of 2000\n  \
+                 crates/syntax: 3 of 1000 -> 4 of 2000\n    crates/syntax/src/lexer.rs: 3 -> 4\n"
+            ),
             "{}",
             verdict.report
         );
     }
 
     #[test]
-    fn an_area_falling_fails_though_the_total_rises() {
+    fn an_area_gaining_an_untested_branch_fails_though_the_total_falls() {
         let was = baseline(&[
             (SYNTAX, 5, 10),
             ("crates/syntax/src/parser.rs", 5, 10),
@@ -1482,8 +1526,8 @@ mod tests {
         assert!(verdict.failed, "{}", verdict.report);
         assert!(
             verdict.report.contains(
-                "Branch coverage fell:\n  crates/syntax: 50.00% (10/20) -> 45.00% (9/20)\n    \
-                 crates/syntax/src/lexer.rs: 5 -> 4\n\n"
+                "More branches are untested:\n  crates/syntax: 10 of 20 -> 11 of 20\n    \
+                 crates/syntax/src/lexer.rs: 5 -> 6\n\n"
             ),
             "{}",
             verdict.report
@@ -1492,22 +1536,17 @@ mod tests {
     }
 
     #[test]
-    fn an_equal_share_of_more_branches_passes() {
-        let verdict = compare(&baseline(&[(SYNTAX, 1, 2)]), &baseline(&[(SYNTAX, 5, 10)]));
-        assert!(!verdict.failed, "{}", verdict.report);
-    }
-
-    #[test]
-    fn an_area_with_no_branches_never_fails() {
+    fn an_area_with_no_branches_fails_on_its_first_untested_one() {
         let was = baseline(&[(SYNTAX, 5, 10), (LINT, 1, 2)]);
         // Lint's code deleted, then new lint code that no test reaches yet.
         assert!(!compare(&was, &baseline(&[(SYNTAX, 5, 10)])).failed);
         let empty = baseline(&[(SYNTAX, 5, 10), (LINT, 0, 0)]);
-        assert!(!compare(&empty, &baseline(&[(SYNTAX, 10, 10), (LINT, 0, 5)])).failed);
+        assert!(compare(&empty, &baseline(&[(SYNTAX, 10, 10), (LINT, 0, 5)])).failed);
+        assert!(!compare(&empty, &baseline(&[(SYNTAX, 5, 10), (LINT, 5, 5)])).failed);
     }
 
     #[test]
-    fn code_moving_between_files_warns_and_passes() {
+    fn untested_code_moving_between_files_warns_and_passes() {
         let was = baseline(&[(SYNTAX, 6, 10), ("crates/syntax/src/b.rs", 0, 0)]);
         let verdict = compare(
             &was,
@@ -1515,62 +1554,64 @@ mod tests {
         );
         assert!(!verdict.failed, "{}", verdict.report);
         assert!(
-            verdict.report.contains("warning: 1 file(s)"),
-            "{}",
-            verdict.report
-        );
-        assert!(
-            verdict.report.contains("lexer.rs: 6 -> 3"),
+            verdict.report.contains(
+                "warning: 1 file(s) have more untested branches than the baseline. Fine if \
+                 untested code moved there; otherwise no test reaches some of it:\n  \
+                 crates/syntax/src/b.rs: 0 -> 2\n"
+            ),
             "{}",
             verdict.report
         );
     }
 
     #[test]
-    fn a_gain_passes_and_names_what_rose() {
+    fn fewer_untested_branches_pass_and_are_named() {
         let was = baseline(&[(SYNTAX, 5, 10), (LINT, 5, 10)]);
         let verdict = compare(&was, &baseline(&[(SYNTAX, 6, 10), (LINT, 5, 10)]));
         assert!(!verdict.failed);
         assert!(
-            verdict
-                .report
-                .contains("rose: the total, crates/syntax. The next landing"),
+            verdict.report.contains(
+                "Fewer branches are untested: the total, crates/syntax. The next landing lowers"
+            ),
             "{}",
             verdict.report
         );
     }
 
     #[test]
-    fn the_ratchet_raises_what_rose_and_keeps_the_rest() {
+    fn the_ratchet_lowers_what_has_fewer_and_keeps_the_rest() {
         let was = baseline(&[(SYNTAX, 5, 10), (LINT, 5, 10)]);
-        // Only syntax rises. Lint and the total fall, which fails the gate, but
-        // the ratchet keeps their baselines anyway.
+        // Only syntax has fewer. Lint and the total have more, which fails
+        // the gate, but the ratchet keeps their baselines anyway.
         let now = baseline(&[(SYNTAX, 6, 10), (LINT, 1, 10)]);
-        let (raised, rose) = ratchet(&was, &now).unwrap();
-        assert_eq!(rose, ["crates/syntax"]);
-        assert_eq!(raised.total, (10, 20));
-        assert_eq!(raised.areas["crates/syntax"], (6, 10));
-        assert_eq!(raised.areas["cli/lint"], (5, 10));
-        assert_eq!(raised.areas["cli/format"], (0, 0));
-        assert_eq!(raised.files, now.files);
+        let (ratcheted, fewer) = ratchet(&was, &now).unwrap();
+        assert_eq!(fewer, ["crates/syntax"]);
+        assert_eq!(ratcheted.total, (10, 20));
+        assert_eq!(ratcheted.areas["crates/syntax"], (6, 10));
+        assert_eq!(ratcheted.areas["cli/lint"], (5, 10));
+        assert_eq!(ratcheted.areas["cli/format"], (0, 0));
+        assert_eq!(ratcheted.files, now.files);
 
-        let (raised, rose) = ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 9, 10)])).unwrap();
-        assert_eq!(rose, ["the total", "cli/lint"]);
+        // Deleting tested lint code lowers nothing; deleting untested code does.
+        assert!(ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 1, 6)])).is_none());
+        let (ratcheted, fewer) =
+            ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 5, 6)])).unwrap();
+        assert_eq!(fewer, ["the total", "cli/lint"]);
         assert_eq!(
-            (raised.total, raised.areas["cli/lint"]),
-            ((14, 20), (9, 10))
+            (ratcheted.total, ratcheted.areas["cli/lint"]),
+            ((10, 16), (5, 6))
         );
     }
 
     #[test]
-    fn nothing_rising_leaves_the_baseline() {
+    fn nothing_having_fewer_leaves_the_baseline() {
         let was = baseline(&[(SYNTAX, 5, 10), (LINT, 5, 10)]);
-        assert!(ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 10, 20)])).is_none());
-        assert!(ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 0, 0)])).is_none());
+        assert!(ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 15, 20)])).is_none());
+        assert!(ratchet(&was, &baseline(&[(SYNTAX, 5, 10), (LINT, 6, 12)])).is_none());
     }
 
     #[test]
-    fn merging_more_platforms_replaces_the_baseline_only_where_nothing_falls() {
+    fn merging_more_platforms_replaces_the_baseline_only_where_nothing_gains() {
         let was = baseline(&[(SYNTAX, 5, 10), (LINT, 5, 10)]);
         let merged = |files: &[(&str, u64, u64)]| {
             let mut now = baseline(files);
@@ -1578,24 +1619,29 @@ mod tests {
             now
         };
         // The other platform compiles lint branches no test takes.
-        let lower = merged(&[(SYNTAX, 6, 10), (LINT, 5, 12)]);
-        let why = raised(&was, &lower).err().unwrap();
-        assert_eq!(why, "merging h, h2 would lower the total or an area");
+        let more = merged(&[(SYNTAX, 6, 10), (LINT, 5, 12)]);
+        let why = ratcheted(&was, &more).err().unwrap();
+        assert_eq!(
+            why,
+            "merging h, h2 would add untested branches to the total or an area"
+        );
 
-        let higher = merged(&[(SYNTAX, 6, 10), (LINT, 6, 12)]);
-        let (raised, said) = raised(&was, &higher).unwrap();
-        assert_eq!(said, "raised the baseline to merge h, h2");
-        assert_eq!(raised.render(), higher.render());
+        let same = merged(&[(SYNTAX, 6, 10), (LINT, 7, 12)]);
+        let (ratcheted, said) = ratcheted(&was, &same).unwrap();
+        assert_eq!(said, "replaced the baseline to merge h, h2");
+        assert_eq!(ratcheted.render(), same.render());
 
-        let (_, said) = super::raised(&Baseline::parse(""), &lower).unwrap();
-        assert_eq!(said, "raised the baseline to merge h, h2");
+        let (_, said) = super::ratcheted(&Baseline::parse(""), &more).unwrap();
+        assert_eq!(said, "wrote the baseline of h, h2");
     }
 
     #[test]
     fn the_ratchet_never_takes_a_run_missing_a_platform() {
         let mut was = baseline(&[(SYNTAX, 5, 10)]);
         was.hosts.insert("h2".to_string());
-        let why = raised(&was, &baseline(&[(SYNTAX, 10, 10)])).err().unwrap();
+        let why = ratcheted(&was, &baseline(&[(SYNTAX, 10, 10)]))
+            .err()
+            .unwrap();
         assert_eq!(why, "this run has no shard from h2");
     }
 
@@ -1605,9 +1651,10 @@ mod tests {
         let was = Baseline::parse(old);
         assert_eq!(was.total, (5, 10));
         assert!(compare(&was, &baseline(&[(SYNTAX, 4, 10)])).failed);
-        let (raised, rose) = ratchet(&was, &baseline(&[(SYNTAX, 5, 10)])).unwrap();
-        assert_eq!(rose.len(), raised.areas.len());
-        assert!(ratchet(&Baseline::parse(""), &was).is_some());
+        let (ratcheted, fewer) = ratchet(&was, &baseline(&[(SYNTAX, 5, 10)])).unwrap();
+        assert_eq!(fewer.len(), ratcheted.areas.len());
+        let (_, said) = super::ratcheted(&Baseline::parse(""), &was).unwrap();
+        assert_eq!(said, "wrote the baseline of h");
     }
 
     #[test]
@@ -1619,11 +1666,25 @@ mod tests {
         assert_eq!(again.total, (7, 9));
         assert_eq!(again.areas, was.areas);
         assert_eq!(again.files, was.files);
-        assert!(
-            was.render().contains("\narea cli/other 1 2 50.00%\n"),
-            "{}",
-            was.render()
+        let rendered = was.render();
+        assert!(rendered.contains("\nuntested 2 of 9\n"), "{rendered}");
+        assert!(rendered.contains("\narea cli/other 1 of 2\n"), "{rendered}");
+        assert!(rendered.contains("\n1 of 2 cli/src/a b.rs\n"), "{rendered}");
+    }
+
+    #[test]
+    fn a_baseline_of_covered_counts_reads_as_untested_ones() {
+        // CI's artifacts from before the gate counted untested branches.
+        let old = Baseline::parse(
+            "hosts h\ntotal 7 9 77.78%\narea cli/other 1 2 50.00%\n1 2 cli/src/a b.rs\n",
         );
+        let new = Baseline::parse(
+            "hosts h\nuntested 2 of 9\narea cli/other 1 of 2\n1 of 2 cli/src/a b.rs\n",
+        );
+        assert_eq!(old.total, new.total);
+        assert_eq!(old.areas, new.areas);
+        assert_eq!(old.files, new.files);
+        assert_eq!(old.render(), new.render());
     }
 
     #[test]

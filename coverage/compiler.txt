@@ -1,9 +1,9 @@
 # The compiler's coverage from end-to-end tests only (coverage/compiler/src/main.rs),
 # merged from aarch64-apple-darwin, aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, x86_64-unknown-linux-gnu+release.
-# Branches gate, in total and per area; lines are context.
+# Untested branches gate, in total and per area; lines are context.
 
 area                              branches                      lines         
-cli/build                        2187/2187  100.00%       16743/17204   97.32%
+cli/build                        2189/2189  100.00%       16795/17259   97.31%
 cli/documentation                  489/490   99.80%         2832/2902   97.59%
 cli/format                         102/102  100.00%           424/426   99.53%
 cli/language_server              1303/1310   99.47%         8254/8412   98.12%
@@ -24,10 +24,10 @@ crates/semantics                 2504/2504  100.00%       15300/15575   98.23%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1639/1644   99.70%       10376/10900   95.19%
 crates/syntax                    1506/1506  100.00%         7696/7853   98.00%
-total                          18686/18750   99.66%     121469/124860   97.28%
+total                          18688/18752   99.66%     121521/124915   97.28%
 
 cli/src                           branches                      lines         
-build                            2187/2187  100.00%       16743/17204   97.32%
+build                            2189/2189  100.00%       16795/17259   97.31%
 commands/add                           8/8  100.00%             69/72   95.83%
 commands/arguments                   43/44   97.73%           125/129   96.90%
 commands/build                     130/130  100.00%           760/783   97.06%
@@ -81,7 +81,7 @@ uncovered          branches           file
         1           797/798   99.87%  crates/stencil/src/compiler/backend/stencil/jit.rs
         1             41/42   97.62%  crates/stencil/src/compiler/backend/stencil/object.rs
         0           340/340  100.00%  cli/src/build/actions.rs
-        0             52/52  100.00%  cli/src/build/cache.rs
+        0             54/54  100.00%  cli/src/build/cache.rs
         0             20/20  100.00%  cli/src/build/counted.rs
         0             92/92  100.00%  cli/src/build/coverage.rs
         0             62/62  100.00%  cli/src/build/direct.rs

@@ -1,7 +1,7 @@
 //! `--against-ci`: this host's shard merged with the other platforms' shards
 //! from the newest CI run of a commit `HEAD` contains whose `coverage` job
-//! passed, and gated as CI's `coverage` job gates. So a drop only this host's
-//! tests show is caught before it lands.
+//! passed, and gated as CI's `coverage` job gates. So an untested branch only
+//! this host's tests show is caught before it lands.
 //!
 //! The other shards measured that run's commit. Each of their lines moves to
 //! where `git diff` from that commit puts it, and a line the diff changed is
@@ -138,14 +138,10 @@ pub(crate) fn against_ci(
                     .unwrap_or_default(),
             );
             let hosts = taken.keys().cloned().collect();
-            let falls = compare(&baseline, &Baseline::of(&hosts, &merge(&taken))).failed;
+            let gains = compare(&baseline, &Baseline::of(&hosts, &merge(&taken))).failed;
             println!(
-                "\nIf the other platforms took every one of them, coverage {}.",
-                if falls {
-                    "would still fall"
-                } else {
-                    "wouldn't fall"
-                }
+                "\nIf the other platforms took every one of them, {} branches would be untested.",
+                if gains { "still more" } else { "no more" }
             );
         }
     }
@@ -497,7 +493,7 @@ impl Changes {
 /// `then`, and returns them. `then` holds only unchanged lines, so this
 /// machine taking a side CI's runner for it didn't is most likely a
 /// difference between the two, which CI would never count. Without it, a
-/// side only this machine takes hides a fall CI sees.
+/// side only this machine takes hides an untested branch CI sees.
 fn hold_to_ci(
     then: &BTreeMap<String, Measured>,
     here: &mut BTreeMap<String, Measured>,

@@ -804,8 +804,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The compiler's branch coverage from end-to-end tests only, which must never
-  # fall, in total or in any area (coverage/compiler/src/main.rs). Measured on
+  # The compiler's branches no end-to-end test takes, whose count must never
+  # rise, in total or in any area (coverage/compiler/src/main.rs). Measured on
   # three platforms and merged, since some branches only run on one: a branch
   # counts when any platform's tests took it (design/COVERAGE.md). A release
   # `buri` on x86_64 Linux is one more platform, so a branch on
@@ -893,8 +893,8 @@ jobs:
       # What this run measured, and each platform's lcov, so the uncovered
       # branches can be read without running the suite. It's also the
       # ratchet: the next landing runs `--raise` on the `coverage-baseline`
-      # of the run that passed main's tree, and commits any rise in its own
-      # pull request (/tmp/buri-land.sh). No job here writes to main, so main
+      # of the run that passed main's tree, and commits any drop in untested
+      # branches in its own pull request (/tmp/buri-land.sh). No job here writes to main, so main
       # only ever gets a tree that passed.
       - if: always()
         uses: actions/upload-artifact@v7
@@ -1024,9 +1024,9 @@ jobs:
           fi
 
   # The standard library's MC/DC from the conformance corpus on JavaScript,
-  # JavaScript --release, the stencil backend and LLVM --release, which must
-  # never fall, in total or in any module (coverage/stdlib/src/main.rs). The
-  # backends must also cover alike.
+  # JavaScript --release, the stencil backend and LLVM --release, whose count
+  # of unshown conditions must never rise, in total or in any module
+  # (coverage/stdlib/src/main.rs). The backends must also cover alike.
   stdlib-coverage:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
@@ -1080,7 +1080,7 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: keep
-      # What this run measured. The next landing raises the baseline from it,
+      # What this run measured. The next landing lowers the baseline from it,
       # as the compiler coverage job's `coverage-baseline`.
       - if: always()
         uses: actions/upload-artifact@v7

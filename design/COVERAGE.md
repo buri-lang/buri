@@ -240,15 +240,14 @@ fails: a difference is a coverage bug. Their records merge into `coverage/stdlib
 decisions and branches and the 30 with the most unshown conditions, and
 `coverage/stdlib-mcdc.txt`, the baseline: conditions shown per module.
 
-A smaller share of conditions shown, in total or in any module, fails. A module
-that's new, or that has no conditions, has nothing to fall from, though a new
-one's conditions count in the total. Conditions are every decision's, not only
+More unshown conditions, in total or in any module, fail. Deleting shown
+conditions always passes, even though the shown share falls. A new module is
+held by the total alone. Conditions are every decision's, not only
 `&&`/`||` chains. The baseline was reset when `if`, `match`, `?`, aborts,
 derived code and built-ins joined it, so it's a different measure from
-before. A larger share
-anywhere is a rise. CI's `stdlib-coverage` job uploads what it measured as
-`stdlib-coverage-baseline`, and the next landing commits the rise in its own
-pull request, as it does the compiler's.
+before. CI's `stdlib-coverage` job uploads what it measured as
+`stdlib-coverage-baseline`, and the next landing commits any drop in unshown
+conditions in its own pull request, as it does the compiler's.
 The counts don't depend on the host: a Mac measures what CI's x86_64 Linux
 does, so the gate compares on any machine.
 
@@ -279,14 +278,15 @@ Those shards measured the green run's commit, so:
   between this machine and CI's macOS runner can do it too.
 - A side this host takes in an unchanged line that CI's runner for this host
   didn't take counts as untaken. A physical Mac has instruction counters and
-  CI's virtual one doesn't, so a branch on them would hide a fall CI sees. A
+  CI's virtual one doesn't, so a branch on them would hide an untested branch CI sees. A
   new test reaching an old branch is held back too; CI counts it.
 - A change that names `target_os = "linux"`, or changes a branch only the
   other platforms took, gets a warning that their shards are stale.
 
 It lists the sides no test takes that the green run took, then the untaken
 sides in changed lines, which the old shards can't vouch for, and says
-whether those alone make coverage fall.
+whether those alone add untested branches. It gates on the counts alone;
+the per-file lines are there to find the gaps.
 
 A changed line may run on Linux alone. Then a macOS shard can't judge it, so
 `--against-ci` exits 3 and names it:
@@ -360,7 +360,7 @@ platform:
 - A side counts as covered when any platform took it.
 - A side only some platforms compile counts once.
 - A file's folded sides are the fewest any platform has. Fewer is safe: a side
-  counted that isn't there only lowers the share.
+  counted that isn't there only adds to the untested count.
 
 So the merged total is every side some platform compiles, and nothing counts as
 covered unless a platform ran it.
@@ -374,12 +374,27 @@ changes how long it takes and not which branches it has. It also has
 `alloc-counter`, so the allocations column of `BURI_PROFILE=1` counts both
 ways too.
 
+The gate counts untested branches, not the covered share:
+
+```text
+untested 64 of 18752
+area crates/js 18 of 1210
+0 of 340 cli/src/build/actions.rs
+```
+
+More untested branches in the total or in any area fail. Deleting tested code
+always passes, even though it lowers the share: 3 untested of 1,000 is 99.70%,
+and 3 of 900 is 99.67%. The ratchet lowers the total and each area whose count
+fell, and keeps the rest. It still reads the older `covered total` lines, which
+CI artifacts from before the switch carry.
+
 `coverage/compiler-branches.txt` names the platforms it merges on its `hosts`
 line, and a run is held to the baseline over those platforms alone. A
 baseline from before the merge names one `host`, so the first merged run
 compares x86_64 Linux's own numbers against it. The ratchet then
-writes the merged baseline, unless its total or an area is lower: the ratchet
-never lowers either. A run missing a platform the baseline has fails in CI, and
-the ratchet never takes it. Per-file counts only warn, so the ratchet takes
-them as measured, deleted code included. A local run measures one host,
-so it prints its numbers and compares nothing.
+writes the merged baseline, unless the total or an area has more untested
+branches. A run missing a platform the baseline has fails in CI, and
+the ratchet never takes it. A file with more untested branches only warns,
+since code moves between files, so the ratchet takes per-file counts as
+measured. A local run measures one host, so it prints its numbers and
+compares nothing.

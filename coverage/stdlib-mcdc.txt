@@ -1,7 +1,9 @@
 # The standard library's MC/DC conditions shown, per module: shown, total,
-# module. CI's stdlib-coverage job raises it on main; never edit a count
-# by hand. coverage/stdlib/src/main.rs has the rest.
-# total 10361 10454 (99.1%)
+# module. The gate fails when the total or a module has more unshown
+# conditions than here. Each landing lowers it to what CI's
+# stdlib-coverage job measured; never edit a count by hand.
+# coverage/stdlib/src/main.rs has the rest.
+# total 10361 10454 (93 unshown)
 274 274 core/actor
 6 6 core/alloc
 82 84 core/bigint
