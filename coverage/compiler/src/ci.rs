@@ -393,11 +393,12 @@ impl Changes {
     /// The changed lines `here` can't vouch for and a Linux shard might, with
     /// why, and the branch sides among them: a branch side no shard here
     /// takes, and a line of code no shard here built, in a file none built or
-    /// one with a platform `cfg`. The other platforms' shards measured the
-    /// code before the change, so without a Linux shard such a side counts as
-    /// untaken, and a branch built on Linux alone isn't counted at all. A
-    /// file every platform builds alike runs the same on Linux, so a side no
-    /// test here takes there is untested.
+    /// under a platform `cfg` (see [`platform_lines`]). The other platforms'
+    /// shards measured the code before the change, so without a Linux shard
+    /// such a side counts as untaken, and a branch built on Linux alone isn't
+    /// counted at all. Code every platform builds alike runs the same on
+    /// Linux, so a side no test here takes there is untested, even beside a
+    /// platform `cfg` in the same file.
     fn unvouched(
         &self,
         root: &Path,
@@ -415,15 +416,11 @@ impl Changes {
                     .iter()
                     .any(|r| r.branches.get(side).is_some_and(|&t| t > 0))
             };
-            let platform = records.is_empty()
-                || ["target_os", "target_env", "target_vendor"]
-                    .iter()
-                    .any(|key| source.contains(key));
-            if !platform {
-                continue;
-            }
+            let spans = platform_lines(&source);
+            let platform =
+                |line: u32| records.is_empty() || spans.iter().any(|s| s.contains(&line));
             for side in records.iter().flat_map(|r| r.branches.keys()) {
-                if self.changed(path, side) && !taken(side) {
+                if self.changed(path, side) && !taken(side) && platform(side.1[0]) {
                     let which = if side.3 == 0 { "true" } else { "false" };
                     let why = format!("column {}: no test here takes the {which} side", side.1[1]);
                     unvouched.insert((path.clone(), side.1[0], why));
@@ -438,7 +435,10 @@ impl Changes {
                 for line in new..new + count {
                     let text = lines.get(line as usize - 1).map_or("", |l| l.trim());
                     let code = !text.is_empty() && !text.starts_with("//");
-                    if code && !records.iter().any(|r| r.lines.contains_key(&line)) {
+                    let built = records.iter().any(|r| {
+                        r.lines.contains_key(&line) || r.branches.keys().any(|b| b.1[0] == line)
+                    });
+                    if code && !built && platform(line) {
                         let why = "built on no platform here".to_string();
                         unvouched.insert((path.clone(), line, why));
                     }
@@ -489,6 +489,140 @@ impl Changes {
             })
             .collect()
     }
+}
+
+/// The lines of `source` under a `target_os`, `target_env` or `target_vendor`
+/// condition, which another platform may build or run differently: the item a
+/// `#[cfg(..)]` names, through its `;` or closing brace, a whole file after
+/// `#![cfg(..)]`, and the line of a `cfg!(..)` with any block it opens, `else`
+/// blocks included. A `cfg_attr` changes no code, so it's left out.
+fn platform_lines(source: &str) -> Vec<std::ops::RangeInclusive<u32>> {
+    let bytes = source.as_bytes();
+    let line_at = |at: usize| 1 + bytes[..at].iter().filter(|&&b| b == b'\n').count() as u32;
+    let platform = |text: &[u8]| {
+        let text = String::from_utf8_lossy(text);
+        ["target_os", "target_env", "target_vendor"]
+            .iter()
+            .any(|key| text.contains(key))
+    };
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        at = skip(bytes, at);
+        let rest = &bytes[at.min(bytes.len())..];
+        let (open, attribute) = if rest.starts_with(b"#![cfg(") {
+            (2, None)
+        } else if rest.starts_with(b"#[cfg(") {
+            (1, Some(true))
+        } else if rest.starts_with(b"cfg!(") {
+            (4, Some(false))
+        } else {
+            at += 1;
+            continue;
+        };
+        let end = close(bytes, at + open);
+        if platform(&bytes[at..end]) {
+            let last = match attribute {
+                None => line_at(bytes.len()),
+                Some(attribute) => line_at(extent(bytes, end, attribute)),
+            };
+            spans.push(line_at(at)..=last);
+        }
+        at = end;
+    }
+    spans
+}
+
+/// Past a comment or a string or character literal at `at`, or `at` itself.
+fn skip(bytes: &[u8], at: usize) -> usize {
+    let rest = &bytes[at..];
+    let find = |from: usize, end: &[u8]| {
+        (from..bytes.len())
+            .find(|&i| bytes[i..].starts_with(end))
+            .map_or(bytes.len(), |i| i + end.len())
+    };
+    if rest.starts_with(b"//") {
+        find(at, b"\n") - 1
+    } else if rest.starts_with(b"/*") {
+        find(at + 2, b"*/")
+    } else if rest.starts_with(b"\"") {
+        let mut i = at + 1;
+        while i < bytes.len() && bytes[i] != b'"' {
+            i += if bytes[i] == b'\\' { 2 } else { 1 };
+        }
+        i + 1
+    } else if rest.starts_with(b"'\\") {
+        find(at + 3, b"'")
+    } else if rest.len() > 2 && rest[0] == b'\'' && rest[2] == b'\'' {
+        at + 3
+    } else {
+        at
+    }
+}
+
+/// Just past the bracket that closes the one opened at `open`.
+fn close(bytes: &[u8], open: usize) -> usize {
+    let mut depth = 0i32;
+    let mut at = open;
+    while at < bytes.len() {
+        let next = skip(bytes, at);
+        if next != at {
+            at = next;
+            continue;
+        }
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    bytes.len()
+}
+
+/// Where the code a condition ending at `from` covers ends: an attribute's
+/// item at its `;` or closing brace, a `cfg!` at the end of its line unless it
+/// opens a block there. A block followed by `else` goes on to the next one.
+fn extent(bytes: &[u8], from: usize, attribute: bool) -> usize {
+    let mut depth = 0i32;
+    let mut at = from;
+    while at < bytes.len() {
+        let next = skip(bytes, at);
+        if next != at {
+            at = next;
+            continue;
+        }
+        match bytes[at] {
+            b'\n' if depth == 0 && !attribute => return at,
+            b';' if depth == 0 => return at,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' if depth == 0 => return at,
+            b')' | b']' => depth -= 1,
+            b'}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return at;
+                }
+                if depth == 0 {
+                    let after = bytes[at + 1..]
+                        .iter()
+                        .position(|b| !b.is_ascii_whitespace())
+                        .map_or(bytes.len(), |i| at + 1 + i);
+                    if !bytes[after..].starts_with(b"else") {
+                        return at;
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    bytes.len().saturating_sub(1)
 }
 
 /// Zeroes each side `here` takes that the same platform left untaken in
@@ -653,6 +787,40 @@ deleted file mode 100644
         of.iter()
             .map(|(host, m)| (host.to_string(), m.clone()))
             .collect()
+    }
+
+    #[test]
+    fn platform_lines_cover_the_code_a_platform_condition_names() {
+        let source = "fn plain() {
+    if a { b() }
+}
+fn sizes() {
+    #[cfg(target_os = \"macos\")]
+    const PAGES: i32 = 200;
+    let s = \"#[cfg(target_os = \\\"linux\\\")] {\";
+    // cfg!(target_os = \"linux\")
+    let n = if cfg!(target_os = \"linux\") {
+        17
+    } else {
+        20
+    };
+    let m = cfg!(target_env = \"gnu\") && a;
+}
+#[cfg(not(target_os = \"macos\"))]
+mod os {
+    fn f() -> char { '}' }
+}
+#[cfg_attr(target_os = \"linux\", inline)]
+fn everywhere() {}
+";
+        assert_eq!(
+            platform_lines(source),
+            vec![5..=6, 9..=13, 14..=14, 16..=19]
+        );
+        assert_eq!(
+            platform_lines("#![cfg(target_os = \"linux\")]\nfn f() {}\n"),
+            vec![1..=3]
+        );
     }
 
     #[test]

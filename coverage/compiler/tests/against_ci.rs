@@ -312,10 +312,25 @@ fn a_failure_no_linux_shard_could_mend_fails_beside_a_line_built_on_linux_alone(
 }
 
 #[test]
+fn a_changed_side_outside_a_platform_cfg_fails_in_a_file_with_one() {
+    let repo = Repo::new("changed-side-beside-cfg");
+    repo.change_line(5, "fn plain() { if ready() { go() } }");
+    repo.change_line(8, "#[cfg(target_os = \"linux\")]");
+    repo.change_line(9, "fn on_linux() { if ready() { go() } }");
+    let out = repo.against_ci(&[(3, 0, 1), (5, 1, 0)]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains(":\n  cli/src/build/link.rs:5:4, the false side\n"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn a_changed_side_no_test_here_takes_waits_for_a_linux_shard() {
     let repo = Repo::new("changed-side");
-    repo.change_line(5, "line 5, changed");
-    repo.change_line(9, "#[cfg(target_os = \"linux\")]");
+    repo.change_line(4, "#[cfg(target_os = \"linux\")]");
+    repo.change_line(5, "fn on_linux() { if ready() { go() } }");
     let out = repo.against_ci(&[(3, 0, 1), (5, 1, 0)]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     assert!(
