@@ -134,7 +134,7 @@ Given `//cmd/server` → `//lib/ledger` → `//lib/money`:
 | Edit | Reruns |
 |---|---|
 | A comment in `lib/money/parse.buri` | Nothing. The AST hash excludes comments. |
-| A function body in `lib/money/parse.buri` | `compile(//lib/money)`, `link` of each binary that reaches it. `//lib/ledger` does not recheck. |
+| A function body in `lib/money/parse.buri` | `compile(//lib/money)`, `link` of each binary that reaches it. `//lib/ledger` does not recheck. A JavaScript binary that doesn't call the edited function comes out as it was, and the build takes its minified text from the cache. |
 | A signature in `lib/money/lib.buri` | `interface(//lib/money)`, then `compile` of `//lib/money`, `//lib/ledger`, `//cmd/server`, then `link`. |
 | Adding a file to `sources` | `compile(//lib/money)` and downstream links. The interface stays put unless `lib.buri` re-exports from that file. |
 | Adding a `tag` to `//lib/store` | No compilation. The tag check is a graph pass over cached facts that passes or fails a link. |

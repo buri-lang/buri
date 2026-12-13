@@ -1794,13 +1794,27 @@ pub fn quote(s: &str) -> String {
 /// sometimes would be two programs. `places` names where each check was
 /// written; [`merge_identical`] looks past them.
 pub fn minify(stmts: Vec<Stmt>, roots: &[String], mangle: bool, places: &Places) -> Vec<Stmt> {
+    minify_live(eliminate_dead(stmts, roots), roots, mangle, places, None)
+}
+
+/// [`minify`] over statements [`eliminate_dead`] has been over. `hashes`, when
+/// given, is a hash of each function's parameters, body and `async`, by
+/// position, which the caller already took: [`merge_identical`] then walks
+/// no body to take its own.
+pub fn minify_live(
+    stmts: Vec<Stmt>,
+    roots: &[String],
+    mangle: bool,
+    places: &Places,
+    hashes: Option<&[u64]>,
+) -> Vec<Stmt> {
     // Folding is most of the work here, and most of the functions a program
     // declares never need it: about six in ten in a large web build are
     // unreachable, or the same body as one declared before them. Two bodies
     // that are the same before folding are the same after it, and folding
     // removes references rather than adding them, so dropping those first
     // leaves the same program for the passes below.
-    let mut stmts = merge_identical(eliminate_dead(stmts, roots), roots, places);
+    let mut stmts = merge_identical(stmts, roots, places, hashes);
     crate::profile::work(
         crate::profile::Work::JsFunctionsFolded,
         stmts
@@ -1839,7 +1853,7 @@ pub fn minify(stmts: Vec<Stmt>, roots: &[String], mangle: bool, places: &Places)
         });
         // Last, so that two instances which only became the same through
         // folding and inlining are still seen as the same.
-        stmts = merge_identical(stmts, roots, places);
+        stmts = merge_identical(stmts, roots, places, None);
     }
     stmts = eliminate_dead(stmts, roots);
     lower_places(&mut stmts, places);
@@ -3778,32 +3792,57 @@ impl<'a> Visit<'a> for CountNodes {
 /// Twins that differ only in the places their checks name, `placed`, are
 /// still one body: it moves to a function that takes each place as a
 /// parameter, and each twin becomes a call to it that passes its own places.
-fn merge_identical(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> Vec<Stmt> {
+///
+/// `hashes`, when given, is each function's [`FuncKey`] hash, by position.
+fn merge_identical(
+    stmts: Vec<Stmt>,
+    roots: &[String],
+    places: &Places,
+    hashes: Option<&[u64]>,
+) -> Vec<Stmt> {
     let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
     raw_idents(&stmts, &mut pinned);
 
     // Part of the key: two bodies that are the same are the same function only
     // if they suspend the same way. Making a key hashes the whole body, so the
     // keys are made on the workers.
-    fn key<'a>(s: &'a Stmt, pinned: &HashSet<&str>) -> Option<FuncKey<'a>> {
+    fn key<'a>(s: &'a Stmt, pinned: &HashSet<&str>, hash: Option<u64>) -> Option<FuncKey<'a>> {
         match s {
             Stmt::Func {
                 name,
                 params,
                 body,
                 is_async,
-            } if !pinned.contains(name.as_str()) => Some(FuncKey::new(params, body, *is_async)),
+            } if !pinned.contains(name.as_str()) => Some(match hash {
+                Some(hash) => FuncKey {
+                    hash,
+                    params,
+                    body,
+                    is_async: *is_async,
+                },
+                None => FuncKey::new(params, body, *is_async),
+            }),
             _ => None,
         }
     }
-    let functions = stmts
-        .iter()
-        .filter(|s| matches!(s, Stmt::Func { .. }))
-        .count();
-    let keys: Vec<Option<FuncKey<'_>>> = if worth_workers(functions) {
-        crate::parallel::map(stmts.len(), |i| stmts.get(i).and_then(|s| key(s, &pinned)))
-    } else {
-        stmts.iter().map(|s| key(s, &pinned)).collect()
+    let keys: Vec<Option<FuncKey<'_>>> = match hashes {
+        Some(hashes) => stmts
+            .iter()
+            .zip(hashes)
+            .map(|(s, &hash)| key(s, &pinned, Some(hash)))
+            .collect(),
+        None if worth_workers(
+            stmts
+                .iter()
+                .filter(|s| matches!(s, Stmt::Func { .. }))
+                .count(),
+        ) =>
+        {
+            crate::parallel::map(stmts.len(), |i| {
+                stmts.get(i).and_then(|s| key(s, &pinned, None))
+            })
+        }
+        None => stmts.iter().map(|s| key(s, &pinned, None)).collect(),
     };
 
     // First by emission order wins, so the result does not depend on hash
@@ -4113,7 +4152,7 @@ impl Eq for FuncKey<'_> {}
 /// Drops top-level declarations nothing reachable from `roots` names. Since
 /// the backend emits one top-level function per reachable instance, this is
 /// what removes the parts of `core/*` a program does not use.
-fn eliminate_dead(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
+pub fn eliminate_dead(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
     let (keep, read) = reachable(&stmts, roots);
     crate::profile::work(crate::profile::Work::JsDeadCodeNames, read);
     stmts

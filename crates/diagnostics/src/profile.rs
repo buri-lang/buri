@@ -321,9 +321,14 @@ pub enum Work {
     /// Threads started to help whole-program work, which live as long as the
     /// process (`parallel.rs`).
     HelperThreadsStarted,
+    /// JavaScript programs minified and printed (`build/actions.rs`).
+    JsProgramsRendered,
+    /// JavaScript programs whose minified text an earlier build's cache
+    /// held, for the same generated code (`build/actions.rs`).
+    JsProgramsReused,
 }
 
-const WORKS: usize = Work::HelperThreadsStarted as usize + 1;
+const WORKS: usize = Work::JsProgramsReused as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -388,6 +393,8 @@ const WORK_NAMES: [&str; WORKS] = [
     "generated code's files walked",
     "read paths looked up",
     "helper threads started",
+    "javascript programs rendered",
+    "javascript programs reused",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

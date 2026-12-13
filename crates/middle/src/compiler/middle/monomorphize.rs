@@ -337,11 +337,18 @@ impl AbortSites {
         self.0.contains_key(&span.file)
     }
 
+    /// `span`'s start as its file's name, line and column, or `None` outside
+    /// the program's own source: what [`AbortSites::place`] spells out.
+    pub fn line_col(&self, span: Span) -> Option<(&str, usize, usize)> {
+        let file = self.0.get(&span.file)?;
+        let (line, col) = file.line_col(span.start);
+        Some((&file.name, line, col))
+    }
+
     /// `span`'s start as `file:line:col`, or `None` outside the program's own
     /// source.
     pub fn place(&self, span: Span) -> Option<String> {
-        let file = self.0.get(&span.file)?;
-        let (line, col) = file.line_col(span.start);
+        let (name, line, col) = self.line_col(span)?;
         // By hand rather than `format!`: one exact allocation and no
         // formatter, since a build places every checked operation it lowers.
         let width = |n: usize| {
@@ -358,13 +365,12 @@ impl AbortSites {
             }
         };
         let mut place = String::with_capacity(
-            file.name
-                .len()
+            name.len()
                 .saturating_add(width(line))
                 .saturating_add(width(col))
                 .saturating_add(2),
         );
-        place.push_str(&file.name);
+        place.push_str(name);
         place.push(':');
         push(&mut place, line);
         place.push(':');

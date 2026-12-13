@@ -112,6 +112,7 @@ mod incrementality;
 mod init;
 mod instances;
 mod javascript;
+mod javascript_reuse;
 mod json_patterns;
 mod json_schema_suite;
 mod json_schemas;

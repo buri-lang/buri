@@ -337,7 +337,15 @@ pub fn finish_output(
             return finish_native(session, target, output, flags, native, program, diagnostics);
         }
     };
-    let compiled = compile_analyzed(session, target, output, flags, program, &mut diagnostics)?;
+    let compiled = compile_analyzed(
+        session,
+        target,
+        output,
+        flags,
+        program,
+        Some((&cache, &key)),
+        &mut diagnostics,
+    )?;
     let reads = encode_reads(session, &compiled.unkeyed);
     let parts = [&reads, &compiled.module, &compiled.stylesheet]
         .into_iter()
@@ -573,17 +581,21 @@ pub fn compile_artifact(
         output,
         flags,
         (&analysis, &share),
+        None,
         diagnostics,
     )
 }
 
-/// [`compile_artifact`] over the entry's program, checked.
+/// [`compile_artifact`] over the entry's program, checked, taking what the
+/// program renders to from the cache where it holds it ([`emit_reusing`]).
+/// `link` is the cache and the key the caller stores the result under.
 fn compile_analyzed(
     session: &mut Session,
     target: TargetId,
     output: &Output,
     flags: &Flags,
     (analysis, share): Checked<'_>,
+    link: Option<(&Cache, &ActionKey)>,
     diagnostics: &mut Diagnostics,
 ) -> Result<Compiled, Diagnostics> {
     let platform = output.platform();
@@ -622,23 +634,16 @@ fn compile_analyzed(
             .cloned()
             .collect();
     }
-    // The arch is `None` until a native backend has one to vary on: every
-    // `Output` carries it and it is already in every key, but nothing below
-    // here reads it while the only backend is JavaScript.
-    let target = Target {
-        platform,
-        arch: None,
-    };
     // Read before `emit`, which takes the program by `&mut`. It is the same
     // text the backend is about to write into the module as `$ui_sheet`, so
     // the `.css` a WEB output writes and the `<style>` `mount` installs are
     // one string produced once.
     let stylesheet = program.stylesheet.clone();
-    let (module, chunks) = emit_all(
+    let (module, chunks) = emit_reusing(
         &mut program,
         &analysis.checked.tables,
-        target,
         flags,
+        link.map(|(cache, key)| (cache, key, host_file.is_none())),
         diagnostics,
     )?;
     let module = match host_file {
@@ -2071,29 +2076,63 @@ pub fn emit_test_bundle(
 /// Two functions rather than one because the chunks are a build-system
 /// concern — they are files, written and cached beside the artifact — and every
 /// caller that only wants a program to run wants [`emit`].
+///
+/// The JavaScript backend reads nothing of `_target` but the platform it is
+/// for, which only a native build varies.
 pub fn emit_all(
     program: &mut monomorphize::Program,
     tables: &crate::compiler::semantics::types::Tables,
-    target: Target,
+    _target: Target,
     flags: &Flags,
+    diagnostics: &mut Diagnostics,
+) -> Result<(String, Vec<String>), Diagnostics> {
+    emit_reusing(program, tables, flags, None, diagnostics)
+}
+
+/// [`emit_all`], taking what the program renders to from `cache` when an
+/// earlier build rendered the same generated code ([`Generated::key`]).
+///
+/// An edit moves the `link` key of every program whose closure holds the
+/// edited file, and most of those programs reach nothing the edit changed:
+/// their generated code is the code they had, and the minifier is most of
+/// what emitting it costs.
+///
+/// `link` is the cache, the `link` key the module goes in under, and whether
+/// it goes in as emitted: then the entry here names that one rather than
+/// holding a second copy of the text.
+///
+/// [`Generated::key`]: crate::compiler::backend::js::Generated::key
+fn emit_reusing(
+    program: &mut monomorphize::Program,
+    tables: &crate::compiler::semantics::types::Tables,
+    flags: &Flags,
+    link: Option<(&Cache, &ActionKey, bool)>,
     diagnostics: &mut Diagnostics,
 ) -> Result<(String, Vec<String>), Diagnostics> {
     let profile = profile_of(flags);
     prepare_for_js(program);
-    let opts = BackendOptions { profile, target };
     let emitting = crate::profile::enter(crate::profile::Phase::Emit);
-    let units = match backend::Backend::emit(
-        &mut crate::compiler::backend::js::Js,
-        program,
-        tables,
-        &opts,
-    ) {
-        Ok(units) => units,
-        Err(errors) => {
-            diagnostics.extend(errors.items);
-            return Err(std::mem::take(diagnostics));
+    let mut generated =
+        match crate::compiler::backend::js::Js.generate(program, tables, profile, true) {
+            Ok(generated) => generated,
+            Err(errors) => {
+                diagnostics.extend(errors.items);
+                return Err(std::mem::take(diagnostics));
+            }
+        };
+    let key = link.map(|_| {
+        let mut k = KeyBuilder::new(Action::Codegen, flags.mode);
+        k.input("javascript", &generated.key().to_le_bytes());
+        k.finish()
+    });
+    if let Some(((cache, ..), key)) = link.zip(key.as_ref()) {
+        if let Some((module, chunks)) = emitted_before(cache, key) {
+            crate::profile::work(crate::profile::Work::JsProgramsReused, 1);
+            return Ok((module, chunks));
         }
-    };
+    }
+    crate::profile::work(crate::profile::Work::JsProgramsRendered, 1);
+    let units = generated.render();
     drop(emitting);
     // Unit zero is the module; anything after it is a `core/lazy` chunk, in
     // `$lazy`'s own numbering. The vector is the shape because a native build
@@ -2112,6 +2151,14 @@ pub fn emit_all(
             }
         }
     }
+    if let Some(((cache, link, as_emitted), key)) = link.zip(key.as_ref()) {
+        if as_emitted {
+            cache.put(key, &encode_parts(["link", link.as_str()].into_iter()));
+        } else {
+            let parts = std::iter::once("text").chain(text.iter().map(String::as_str));
+            cache.put(key, &encode_parts(parts));
+        }
+    }
     let mut text = text.into_iter();
     match text.next() {
         Some(module) => Ok((module, text.collect())),
@@ -2122,6 +2169,26 @@ pub fn emit_all(
             ));
             Err(std::mem::take(diagnostics))
         }
+    }
+}
+
+/// The module and chunks [`emit_reusing`] stored under `key`: as text, or as
+/// the `link` entry that holds them as emitted, which [`finish_output`] lays
+/// out as reads, module, stylesheet and chunks.
+fn emitted_before(cache: &Cache, key: &ActionKey) -> Option<(String, Vec<String>)> {
+    let parts = decode_parts(&cache.get(key)?)?;
+    match parts.split_first()? {
+        (tag, [link]) if tag == "link" => {
+            let parts = decode_parts(&cache.get(&ActionKey::parse(link)?)?)?;
+            match parts.as_slice() {
+                [_reads, module, _stylesheet, chunks @ ..] => {
+                    Some((module.clone(), chunks.to_vec()))
+                }
+                _ => None,
+            }
+        }
+        (_text, [module, chunks @ ..]) => Some((module.clone(), chunks.to_vec())),
+        _ => None,
     }
 }
 
