@@ -4922,30 +4922,6 @@ export fn main(host: NativeHost): Result<(), Str> {
 // Many senders, one actor
 // ---------------------------------------------------------------------------
 
-/// Run a program to its end under the heap check, or fail after `within`.
-///
-/// Bounded because the two rows below are about waits: a sender that waits for
-/// an actor, and a step that must not. A regression in either is a program
-/// that hangs, and a hang here is a failing row with a sentence rather than a
-/// job CI has to kill.
-fn ran_within(binary: &std::path::Path, within: std::time::Duration) -> crate::shared::Ran {
-    let mut child = crate::shared::spawned(binary);
-    let status = crate::shared::waited(&mut child, within);
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = std::io::Read::read_to_string(&mut pipe, &mut stdout);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
-    }
-    crate::shared::Ran {
-        status: status.code().unwrap_or(-1),
-        stdout,
-        stderr,
-    }
-}
-
 /// Sixteen tasks, each sending eight messages to one counter, and a step that
 /// sleeps for two milliseconds while it holds the state.
 ///
@@ -5043,7 +5019,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 fn every_sender_gets_its_answer_when_many_post_at_once() {
     unless_ready!();
     let binary = built("e2e-many-senders", &many_senders());
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5159,13 +5135,13 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// wait for itself. Now that a sender *does* wait for a state another task is
 /// holding, this is the row that says the wait knows the difference: a step's
 /// own fan-out answers in a moment rather than waiting for the step that is
-/// waiting for it. The deadline is far below the runtime's own thirty-second
-/// bound on an actor wait, so a send that waited it out fails this row.
+/// waiting for it. A send that waited out the runtime's thirty-second bound on
+/// an actor wait answers `.TimedOut`, which prints `0` rather than `2`.
 #[test]
 fn a_step_sending_to_its_own_actor_is_refused_at_once() {
     unless_ready!();
     let binary = built("e2e-reentering-senders", &reentering_senders());
-    let out = ran_within(&binary, std::time::Duration::from_secs(20));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5312,7 +5288,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 fn a_spawned_task_runs_beside_the_body_that_spawned_it() {
     unless_ready!();
     let binary = built("e2e-beside-the-body", &beside_the_body());
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5417,7 +5393,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 fn a_task_that_wakes_on_another_thread_still_finishes() {
     unless_ready!();
     let binary = built("e2e-waking-on-another-thread", &waking_on_another_thread());
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5509,9 +5485,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// The program aborted inside tokio, crashed, or hung, in every run of 240
 /// rounds on macOS.
 ///
-/// Memcheck once took 172 s on one CPU, past the minute the row allows. Queued
-/// steps held stacks past the pool's 64, so stacks were unmapped and mapped
-/// again, and memcheck clears its record of all 65 MiB at each.
+/// Memcheck once took 172 s on one CPU. Queued steps held stacks past the
+/// pool's 64, so stacks were unmapped and mapped again, and memcheck clears its
+/// record of all 65 MiB at each.
 #[test]
 fn a_task_that_fans_out_and_wakes_on_another_thread_still_finishes() {
     unless_ready!();
@@ -5520,7 +5496,7 @@ fn a_task_that_fans_out_and_wakes_on_another_thread_still_finishes() {
         "e2e-fanning-out-on-another-thread",
         &fanning_out_on_another_thread(rounds),
     );
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5628,7 +5604,7 @@ fn a_task_that_sends_to_an_actor_and_wakes_on_another_thread_still_finishes() {
         "e2e-sending-on-another-thread",
         &sending_on_another_thread(),
     );
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5733,7 +5709,7 @@ fn a_server_worker_that_wakes_on_another_thread_still_answers() {
         "e2e-accepting-on-another-thread",
         &accepting_on_another_thread(each),
     );
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5863,7 +5839,7 @@ fn websockets_whose_ends_wake_on_other_threads_still_carry_every_message() {
         "e2e-talking-on-another-thread",
         &talking_on_another_thread(each),
     );
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",
@@ -5974,7 +5950,7 @@ fn an_actor_keeps_what_fanned_out_steps_posted_inside_a_scope() {
         "e2e-fanned-out-inside-a-scope",
         &fanned_out_inside_a_scope(),
     );
-    let out = ran_within(&binary, std::time::Duration::from_secs(60));
+    let out = crate::shared::ran(&binary);
     assert_eq!(
         out.status, 0,
         "stdout:\n{}\nstderr:\n{}",

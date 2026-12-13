@@ -10,16 +10,13 @@
 //! The program's own streams go to files rather than pipes, so a child a failed
 //! run left behind cannot hold this harness open.
 
+use crate::hang::CappedChild;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const SOURCE: &str = include_str!("started.buri");
-
-/// Long enough for a loaded machine; a run that takes longer is hung.
-const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The native executable, built once.
 fn native() -> Option<&'static Path> {
@@ -64,7 +61,7 @@ enum On {
 }
 
 /// Runs one scenario and answers its standard output, having asserted it
-/// exited 0 within the deadline and, natively, gave back every block.
+/// exited 0 and, natively, gave back every block.
 fn ran(on: On, mode: &str) -> Option<String> {
     let mut command = match on {
         On::Native => {
@@ -92,7 +89,7 @@ fn ran(on: On, mode: &str) -> Option<String> {
         .stderr(std::fs::File::create(&err).unwrap());
     let mut child = command.spawn().unwrap();
     let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::shared::waited(&mut child, DEADLINE)
+        child.capped_wait().unwrap()
     }));
     let stdout = std::fs::read_to_string(&out).unwrap();
     let Ok(status) = waited else {

@@ -15,36 +15,13 @@
 //! exit audit.
 
 use crate::shared::{probed, Ran};
-use std::time::Duration;
-
-/// Runs a program to its end under the heap check, or fails after a minute.
-///
-/// Bounded because an actor's sender waits, and a regression there is a
-/// program that hangs. A hang here is a failing row with a sentence.
-fn ran_bounded(binary: &std::path::Path) -> Ran {
-    let mut child = crate::shared::spawned(binary);
-    let status = crate::shared::waited(&mut child, Duration::from_secs(60));
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let _ = std::io::Read::read_to_string(&mut pipe, &mut stdout);
-    }
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
-    }
-    Ran {
-        status: status.code().unwrap_or(-1),
-        stdout,
-        stderr,
-    }
-}
 
 /// One program on every native backend built in, each with the allocation
 /// probe linked in.
 fn run_each(name: &str, source: &str) -> Vec<(&'static str, Ran)> {
     crate::e2e::probed_backends()
         .into_iter()
-        .map(|(backend, build)| (backend, ran_bounded(&build(name, source))))
+        .map(|(backend, build)| (backend, crate::shared::ran(&build(name, source))))
         .collect()
 }
 

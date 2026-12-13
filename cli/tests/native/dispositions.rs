@@ -14,16 +14,13 @@
 //! the kernel discards them for a child in an orphaned process group, which is
 //! where a child of a test run is, so no test here could tell.
 
+use crate::hang::CappedChild;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const SOURCE: &str = include_str!("dispositions.buri");
-
-/// Long enough for a loaded machine; a run that takes longer is hung.
-const DEADLINE: Duration = Duration::from_secs(120);
 
 unsafe extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
@@ -156,7 +153,7 @@ fn ran(on: On, args: &[&str], ignoring: Option<i32>) -> Option<Ran> {
         std::io::Read::read_to_string(&mut stderr, &mut text).unwrap();
         text
     });
-    let status = crate::shared::waited(&mut child, DEADLINE);
+    let status = child.capped_wait().unwrap();
     let stdout = reading.join().unwrap();
     let stderr = reading_err.join().unwrap();
     Some(Ran {

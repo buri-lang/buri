@@ -6,10 +6,9 @@
 //! gives up after its bound and the row fails on what the program printed. No
 //! row reads a clock.
 
-use crate::hang::{Capped, CappedChild};
+use crate::hang::Capped;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
 use crate::shared::{heap_checked, probed, Ran, ALLOC_PROBE};
 
@@ -46,26 +45,14 @@ fn at(source: &str, dir: &Path) -> String {
     source.replace("DIR", &dir.display().to_string())
 }
 
-/// Builds and runs `source` under the heap check. A run that hasn't finished
-/// after two minutes is killed and fails the row: its steps are stuck waiting
-/// for each other.
-fn ran_within(row: &str, source: &str) -> Option<Ran> {
+/// Builds and runs `source` under the heap check. Steps stuck waiting for each
+/// other end on the barrier's own bound, and a program that hangs anyway is the
+/// hang cap's to fail (`harness/hang.rs`).
+fn ran_row(row: &str, source: &str) -> Option<Ran> {
     let binary = crate::e2e::built_probed(row, source, ALLOC_PROBE)?;
-    let mut child = heap_checked(&mut Command::new(&binary))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let out = heap_checked(&mut Command::new(&binary))
+        .capped_output()
         .unwrap();
-    let until = Instant::now() + Duration::from_secs(120);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.capped_wait();
-            panic!("{row}: still running after 120 s, so its steps never met");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let out = child.capped_wait_with_output().unwrap();
     let ran = Ran {
         status: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
@@ -106,7 +93,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         &dir,
     );
-    let Some(r) = ran_within("side-run", &source) else {
+    let Some(r) = ran_row("side-run", &source) else {
         return;
     };
     assert_eq!(r.stdout, "0 0 0 0\n");
@@ -147,7 +134,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         &dir,
     );
-    let Some(r) = ran_within("side-wait", &source) else {
+    let Some(r) = ran_row("side-wait", &source) else {
         return;
     };
     assert_eq!(r.stdout, "0 0 0 0\n");
@@ -210,7 +197,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         &dir,
     );
-    let Some(r) = ran_within("side-sleep", &source) else {
+    let Some(r) = ran_row("side-sleep", &source) else {
         return;
     };
     assert_eq!(r.stdout, "true true true true\n");
@@ -264,7 +251,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         &dir,
     );
-    let Some(r) = ran_within("side-fifo", &source) else {
+    let Some(r) = ran_row("side-fifo", &source) else {
         return;
     };
     assert_eq!(r.stdout, "read hello, wrote\n");
@@ -307,7 +294,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         &dir,
     );
-    let Some(r) = ran_within("side-scope", &source) else {
+    let Some(r) = ran_row("side-scope", &source) else {
         return;
     };
     assert_eq!(r.stdout, "body 0\n");
@@ -360,7 +347,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
         &dir,
     );
-    let Some(r) = ran_within("side-free", &source) else {
+    let Some(r) = ran_row("side-free", &source) else {
         return;
     };
     assert_eq!(r.stdout, "body 0\n");
@@ -405,7 +392,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     .Ok(())
 }
 "#;
-    let Some(r) = ran_within("side-shared", source) else {
+    let Some(r) = ran_row("side-shared", source) else {
         return;
     };
     assert_eq!(r.stdout, "6281920\n");
