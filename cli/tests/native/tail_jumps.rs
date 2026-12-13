@@ -674,3 +674,123 @@ test "the leaf at the bottom, and a bool refused" {
     );
     passes("refused", &test, 1);
 }
+
+/// Ten million frames, which no stack holds: each recursion below runs only
+/// because its tail calls are jumps.
+const FRAMES: &str = "10000000";
+
+/// A chain and a left spine of ten million links each, built by tail calls.
+const DEEP: &str = r#"
+enum Chain { End, Link(Int, Chain) }
+
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+
+fn chain(n: Int, acc: Chain): Chain {
+    if (n == 0) { acc } else { chain(n - 1, .Link(n, acc)) }
+}
+
+fn spine(n: Int, acc: Tree): Tree {
+    if (n == 0) { acc } else { spine(n - 1, .Node(acc, n, .Leaf)) }
+}
+
+fn total(c: Chain, acc: Int): Int {
+    match (c) {
+        .End => acc,
+        .Link(v, rest) => total(rest, acc + v),
+    }
+}
+"#;
+
+/// An arm that takes apart the node it is done with, moving its boxed
+/// children out, and calls itself with one of them: by itself, between two
+/// functions, and dropping the other child.
+#[test]
+fn a_tail_call_with_a_child_moved_out_of_its_box_runs_ten_million_deep() {
+    let test = format!(
+        "{DEEP}{}",
+        r#"
+fn evens(c: Chain, acc: Int): Int {
+    match (c) {
+        .End => acc,
+        .Link(v, rest) => odds(rest, acc + v),
+    }
+}
+
+fn odds(c: Chain, acc: Int): Int {
+    match (c) {
+        .End => acc,
+        .Link(_v, rest) => evens(rest, acc),
+    }
+}
+
+fn leftmost(t: Tree, acc: Int): Int {
+    match (t) {
+        .Leaf => acc,
+        .Node(l, v, _r) => leftmost(l, acc + v),
+    }
+}
+
+test "the sum of every link, of every other link, and down the left spine" {
+    assert.equal(total(chain(FRAMES, .End), 0), 50000005000000);
+    assert.equal(evens(chain(FRAMES, .End), 0), 25000000000000);
+    assert.equal(leftmost(spine(FRAMES, .Leaf), 0), 50000005000000);
+}
+"#
+    )
+    .replace("FRAMES", FRAMES);
+    passes("moved-deep", &test, 1);
+}
+
+/// An arm that builds a new node in the blocks of the one it took apart and
+/// hands it to its own tail call: by itself, between two functions, and with
+/// both children's blocks rebuilt.
+#[test]
+fn a_tail_call_with_a_node_rebuilt_in_reused_blocks_runs_ten_million_deep() {
+    let test = format!(
+        "{DEEP}{}",
+        r#"
+fn bumped(c: Chain, acc: Chain): Chain {
+    match (c) {
+        .End => acc,
+        .Link(v, rest) => bumped(rest, .Link(v + 1, acc)),
+    }
+}
+
+fn ping(c: Chain, acc: Chain): Chain {
+    match (c) {
+        .End => acc,
+        .Link(v, rest) => pong(rest, .Link(v * 2, acc)),
+    }
+}
+
+fn pong(c: Chain, acc: Chain): Chain {
+    match (c) {
+        .End => acc,
+        .Link(v, rest) => ping(rest, .Link(v, acc)),
+    }
+}
+
+fn flipped(t: Tree, acc: Tree): Tree {
+    match (t) {
+        .Leaf => acc,
+        .Node(l, v, r) => flipped(l, .Node(r, v, acc)),
+    }
+}
+
+fn rightmost(t: Tree, acc: Int): Int {
+    match (t) {
+        .Leaf => acc,
+        .Node(_l, v, r) => rightmost(r, acc + v),
+    }
+}
+
+test "every link bumped, every other link doubled, and the spine flipped" {
+    assert.equal(total(bumped(chain(FRAMES, .End), .End), 0), 50000015000000);
+    assert.equal(total(ping(chain(FRAMES, .End), .End), 0), 75000005000000);
+    assert.equal(rightmost(flipped(spine(FRAMES, .Leaf), .Leaf), 0), 50000005000000);
+}
+"#
+    )
+    .replace("FRAMES", FRAMES);
+    passes("reused-deep", &test, 1);
+}
