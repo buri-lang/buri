@@ -524,7 +524,11 @@ fn a_tree_lookup_that_answers_a_number_costs_what_a_membership_test_does() {
         let (get, get_blocks) = per_op(backend, &binary, "get", &[&ops], OPS, "1072693248\n");
         let (has, has_blocks) = per_op(backend, &binary, "has", &[&ops], OPS, &format!("{OPS}\n"));
         eprintln!("{backend}: get {get:?}, has {has:?} instructions a lookup");
-        assert_eq!((get_blocks, has_blocks), (0, 0), "{backend}: a lookup took a block");
+        assert_eq!(
+            (get_blocks, has_blocks),
+            (0, 0),
+            "{backend}: a lookup took a block"
+        );
         let (Some(get), Some(has)) = (get, has) else {
             continue;
         };
