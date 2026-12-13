@@ -49,10 +49,6 @@ struct Terminal {
 }
 
 unsafe extern "C" {
-    fn posix_openpt(flags: i32) -> i32;
-    fn grantpt(fd: i32) -> i32;
-    fn unlockpt(fd: i32) -> i32;
-    fn ptsname(fd: i32) -> *const std::ffi::c_char;
     fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
     fn signal(sig: i32, handler: usize) -> usize;
@@ -108,39 +104,14 @@ impl Terminal {
         (cols, rows): (u16, u16),
         with: impl FnOnce(&mut std::process::Command),
     ) -> Terminal {
-        use std::os::fd::{AsRawFd as _, FromRawFd as _};
-        use std::os::unix::fs::OpenOptionsExt as _;
-        const O_RDWR: i32 = 2;
-        const O_NOCTTY: i32 = if cfg!(target_os = "linux") {
-            0o400
-        } else {
-            0x20000
-        };
+        use std::os::fd::AsRawFd as _;
         const TIOCSWINSZ: std::ffi::c_ulong = if cfg!(target_os = "linux") {
             0x5414
         } else {
             0x8008_7467
         };
-        // SAFETY: plain calls on a descriptor this test owns; `ptsname`'s
-        // string is copied before anything else can call it.
-        let (main, name) = unsafe {
-            let fd = posix_openpt(O_RDWR | O_NOCTTY);
-            assert!(fd >= 0, "posix_openpt failed");
-            assert_eq!(grantpt(fd), 0, "grantpt failed");
-            assert_eq!(unlockpt(fd), 0, "unlockpt failed");
-            let name = std::ffi::CStr::from_ptr(ptsname(fd))
-                .to_string_lossy()
-                .into_owned();
-            (std::fs::File::from_raw_fd(fd), name)
-        };
-        let side = || {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(O_NOCTTY)
-                .open(&name)
-                .expect("the terminal's other side opens")
-        };
+        let (main, name) = crate::harness::pty::open();
+        let side = || crate::harness::pty::side(&name);
         let first = side();
         let size = Winsize {
             rows,

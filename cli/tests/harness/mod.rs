@@ -24,6 +24,8 @@ pub mod hang;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod inherited;
 pub mod pool;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod pty;
 pub mod restricted;
 pub mod shape;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

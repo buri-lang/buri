@@ -1593,39 +1593,10 @@ struct Terminal {
 
 impl Terminal {
     fn open() -> Terminal {
-        use std::os::fd::FromRawFd as _;
-        unsafe extern "C" {
-            fn openpty(
-                controller: *mut i32,
-                device: *mut i32,
-                name: *mut std::ffi::c_char,
-                termios: *const std::ffi::c_void,
-                size: *const std::ffi::c_void,
-            ) -> i32;
-        }
-        let (mut controller, mut device) = (-1, -1);
-        // SAFETY: two out-pointers, and no name, settings or size.
-        let opened = unsafe {
-            openpty(
-                &mut controller,
-                &mut device,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        assert_eq!(
-            opened,
-            0,
-            "openpty failed: {}",
-            std::io::Error::last_os_error()
-        );
-        // SAFETY: two descriptors `openpty` just opened, owned by nothing else.
-        unsafe {
-            Terminal {
-                _controller: std::fs::File::from_raw_fd(controller),
-                device: std::fs::File::from_raw_fd(device),
-            }
+        let (controller, name) = crate::harness::pty::open();
+        Terminal {
+            _controller: controller,
+            device: crate::harness::pty::side(&name),
         }
     }
 
