@@ -84,6 +84,10 @@
 //! idle one does. A child looping for ever used to run until the job's runner
 //! died, and that leaves no log naming anything.
 //!
+//! The memory ceiling never passes half the machine, and it counts what this
+//! process has read off the child's pipes. A killed child's report ends with
+//! the last lines it printed, so a hung test binary names its hung test.
+//!
 //! `fuzz.rs` passes tighter ceilings of its own, because "this input loops for
 //! ever" is a finding that suite records rather than a failed test.
 //!
@@ -145,6 +149,25 @@ fn memory() -> u64 {
 /// program tens of times slower, and keeps a shadow of its memory.
 const VALGRIND: (u32, u64) = (20, 4);
 
+/// The machine's physical memory, where the host says. No ceiling goes past
+/// half of it: Valgrind's 16 GiB on a 16 GB runner let a swelling child kill
+/// the runner first, which left no log at all (run 48205813999).
+fn machine() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    const NAMES: (i32, i32) = (200, 29);
+    #[cfg(not(target_os = "macos"))]
+    const NAMES: (i32, i32) = (85, 30);
+    unsafe extern "C" {
+        fn sysconf(name: i32) -> i64;
+    }
+    // SAFETY: `sysconf` takes an integer and answers one.
+    let (pages, size) = unsafe { (sysconf(NAMES.0), sysconf(NAMES.1)) };
+    let bytes = u64::try_from(pages)
+        .ok()?
+        .checked_mul(u64::try_from(size).ok()?)?;
+    (bytes > 0).then_some(bytes)
+}
+
 /// What one wait allows a child's whole process tree before it is killed.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
@@ -180,7 +203,9 @@ impl Bounds {
         Self {
             idle,
             work: WORK.saturating_mul(more_work),
-            memory: memory().saturating_mul(more_memory),
+            memory: memory()
+                .saturating_mul(more_memory)
+                .min(machine().map_or(u64::MAX, |m| m / 2)),
         }
     }
 
@@ -317,8 +342,26 @@ pub fn watch_until(
     child: &mut Child,
     what: &str,
     bounds: Bounds,
-    mut exited: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
+    exited: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
 ) -> Result<ExitStatus, Killed> {
+    let pid = child.id();
+    let verdict = watched(child, what, bounds, exited).map_err(|(ran, why)| Killed {
+        what: what.to_string(),
+        ran,
+        why,
+        said: last_words(pid),
+    });
+    forget(pid);
+    verdict
+}
+
+/// [`watch_until`]'s loop: how long the child ran and why, when it was killed.
+fn watched(
+    child: &mut Child,
+    what: &str,
+    bounds: Bounds,
+    mut exited: impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
+) -> Result<ExitStatus, (Duration, Why)> {
     let cap = bounds.idle;
     let pid = child.id();
     launched(child, &mut exited);
@@ -326,11 +369,7 @@ pub fn watch_until(
     // first would let a child that exits within the launch poll through.
     if cap.is_zero() {
         stop(child);
-        return Err(Killed {
-            what: what.to_string(),
-            ran: Duration::ZERO,
-            why: Why::NoTime,
-        });
+        return Err((Duration::ZERO, Why::NoTime));
     }
     let start = Instant::now();
     let (busy, every) = (busy_enough(cap), sample_every(cap));
@@ -350,28 +389,21 @@ pub fn watch_until(
         let now = Instant::now();
         if now >= progress.next {
             progress.next = now + every;
-            let reading = look(pid);
+            let reading = look(pid).map(|seen| Look {
+                memory: seen.memory.saturating_add(held_from(pid)),
+                ..seen
+            });
             if let Some(why) = reading.and_then(|seen| bounds.passed(seen)) {
                 stop(child);
-                return Err(Killed {
-                    what: what.to_string(),
-                    ran: start.elapsed(),
-                    why,
-                });
+                return Err((start.elapsed(), why));
             }
             progress.note(now, reading, busy);
         }
         let idle = now.saturating_duration_since(progress.at);
         if idle >= cap {
             stop(child);
-            return Err(Killed {
-                what: what.to_string(),
-                ran: start.elapsed(),
-                why: Why::Stuck {
-                    idle,
-                    spent: progress.spent,
-                },
-            });
+            let spent = progress.spent;
+            return Err((start.elapsed(), Why::Stuck { idle, spent }));
         }
         std::thread::sleep(nap.min(cap.saturating_sub(idle)));
         nap = (nap * 2).min(Duration::from_millis(10));
@@ -459,8 +491,13 @@ fn signal(pid: u32, sig: i32) {
 /// two processes waiting on each other — a deadlock the cap would report as a
 /// hang, truthfully but unhelpfully. Standard input is closed, which is what
 /// `output` does and what a CLI under test should see.
-pub fn capped_output(mut cmd: std::process::Command, what: &str, cap: Duration) -> Output {
+pub fn capped_output(cmd: std::process::Command, what: &str, cap: Duration) -> Output {
     let bounds = Bounds::of(&cmd, cap);
+    output_within(cmd, what, bounds)
+}
+
+/// [`capped_output`] with ceilings of the caller's own.
+pub fn output_within(mut cmd: std::process::Command, what: &str, bounds: Bounds) -> Output {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -585,37 +622,119 @@ pub fn named(pid: u32) -> String {
 }
 
 /// Both of a child's pipes, being read on threads of their own.
+///
+/// What they collect counts toward the child's memory ceiling, since this
+/// process holds it: a child printing for ever is runnable and small, so
+/// nothing else stops it swelling this process until the runner dies. A killed
+/// child's report ends with the last lines it wrote, which for a test binary
+/// names the test that hung.
 pub fn drain(child: &mut Child) -> (Pipe, Pipe) {
-    (Pipe::of(child.stdout.take()), Pipe::of(child.stderr.take()))
+    let pid = child.id();
+    (
+        Pipe::of(pid, "stdout", child.stdout.take()),
+        Pipe::of(pid, "stderr", child.stderr.take()),
+    )
+}
+
+/// What a child has written so far, shared with the thread reading it.
+type Said = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+/// The pipes [`drain`] is reading, by the child's process id, for [`watch`].
+static DRAINED: std::sync::Mutex<Vec<(u32, &str, Said)>> = std::sync::Mutex::new(Vec::new());
+
+fn drained() -> std::sync::MutexGuard<'static, Vec<(u32, &'static str, Said)>> {
+    DRAINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn bytes_of(said: &Said) -> std::sync::MutexGuard<'_, Vec<u8>> {
+    said.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The bytes this process holds from `pid`'s pipes.
+fn held_from(pid: u32) -> u64 {
+    drained()
+        .iter()
+        .filter(|(p, ..)| *p == pid)
+        .map(|(.., said)| u64::try_from(bytes_of(said).len()).unwrap_or(u64::MAX))
+        .sum()
+}
+
+/// The last lines of each of `pid`'s pipes, for a report.
+fn last_words(pid: u32) -> String {
+    const LINES: usize = 20;
+    let mut words = String::new();
+    for (_, name, said) in drained().iter().filter(|(p, ..)| *p == pid) {
+        let bytes = bytes_of(said);
+        let tail = bytes
+            .get(bytes.len().saturating_sub(64 << 10)..)
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(tail);
+        let lines: Vec<&str> = text.lines().collect();
+        if let Some(last) = lines.get(lines.len().saturating_sub(LINES)..) {
+            if !last.is_empty() {
+                words.push_str(&format!("\n\nThe last of its {name}:\n{}", last.join("\n")));
+            }
+        }
+    }
+    words
+}
+
+/// Stop counting `pid`'s pipes, once its wait is over.
+fn forget(pid: u32) {
+    drained().retain(|(p, ..)| *p != pid);
 }
 
 /// One pipe, read to the end on a thread, collected with [`Pipe::take`].
-pub struct Pipe(Option<std::thread::JoinHandle<(Vec<u8>, Option<std::io::Error>)>>);
+pub struct Pipe(Option<(Said, std::thread::JoinHandle<Option<std::io::Error>>)>);
 
 impl Pipe {
-    fn of<R: Read + Send + 'static>(stream: Option<R>) -> Self {
+    fn of<R: Read + Send + 'static>(pid: u32, name: &'static str, stream: Option<R>) -> Self {
         Self(stream.map(|mut stream| {
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let failed = stream.read_to_end(&mut bytes).err();
-                (bytes, failed)
-            })
+            let said = Said::default();
+            {
+                let mut drained = drained();
+                // An id the kernel handed out again is a new child's.
+                drained.retain(|(p, n, _)| (*p, *n) != (pid, name));
+                drained.push((pid, name, said.clone()));
+            }
+            let into = said.clone();
+            let reader = std::thread::spawn(move || {
+                let mut chunk = vec![0u8; 64 << 10];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => return None,
+                        Ok(n) => {
+                            bytes_of(&into).extend_from_slice(chunk.get(..n).unwrap_or_default())
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => return Some(e),
+                    }
+                }
+            });
+            (said, reader)
         }))
     }
 
-    /// What the child wrote. Empty if the pipe was never piped, or if the
-    /// reader died with it — a killed child's bytes are not the report.
+    /// What the child wrote. Empty if the pipe was never piped.
     ///
     /// A read that failed panics, naming the error: its output would
     /// otherwise read as whatever came before the failure, often nothing.
     pub fn take(self) -> Vec<u8> {
-        match self.0.map(|h| h.join()) {
-            Some(Ok((bytes, None))) => bytes,
-            Some(Ok((bytes, Some(e)))) => panic!(
+        let Some((said, reader)) = self.0 else {
+            return Vec::new();
+        };
+        let failed = reader.join().ok().flatten();
+        drained().retain(|(.., s)| !std::sync::Arc::ptr_eq(s, &said));
+        let bytes = std::mem::take(&mut *bytes_of(&said));
+        match failed {
+            None => bytes,
+            Some(e) => panic!(
                 "reading a child's output failed after {} bytes: {e}",
                 bytes.len()
             ),
-            Some(Err(_)) | None => Vec::new(),
         }
     }
 }
@@ -633,6 +752,8 @@ pub struct Killed {
     /// How long it had been running when it was killed.
     ran: Duration,
     why: Why,
+    /// The last lines the child wrote to the pipes [`drain`] read.
+    said: String,
 }
 
 /// The two ways [`watch`] ends a child.
@@ -722,8 +843,9 @@ fn report(killed: &Killed) -> String {
          \n\
          The test is `{who}`. Reproduce it with that argv alone; `BURI_HANG_SECS` moves the cap. \
          Without this the job would have run to its `timeout-minutes` and been killed by GitHub \
-         with no test named at all.",
-        killed.verdict()
+         with no test named at all.{}",
+        killed.verdict(),
+        killed.said
     )
 }
 
@@ -1206,7 +1328,7 @@ mod hang_tests {
                 Ok(2)
             }
         }
-        Pipe::of(Some(Failing(false))).take();
+        Pipe::of(0, "stdout", Some(Failing(false))).take();
     }
 
     #[test]
@@ -1260,9 +1382,35 @@ mod hang_tests {
     fn a_command_under_valgrind_gets_valgrinds_ceilings() {
         let cap = Duration::from_secs(1);
         let under = Bounds::of(&std::process::Command::new("/usr/bin/valgrind"), cap);
-        assert_eq!(under.memory, memory() * VALGRIND.1);
+        let half = machine().map_or(u64::MAX, |m| m / 2);
+        assert_eq!(under.memory, (memory() * VALGRIND.1).min(half));
         assert_eq!(under.work, WORK * VALGRIND.0);
         assert_eq!(under.idle, cap);
+    }
+
+    /// No tree may hold more than half the machine, so a swelling one is
+    /// killed by name before it takes the runner, and its log, with it.
+    #[test]
+    fn no_ceiling_lets_a_tree_hold_more_than_half_the_machine() {
+        let machine = machine().expect("the host says how much memory it has");
+        let cap = Duration::from_secs(1);
+        for (which, bounds) in [
+            (
+                "standard",
+                Bounds::of(&std::process::Command::new("buri"), cap),
+            ),
+            (
+                "Valgrind's",
+                Bounds::of(&std::process::Command::new("/usr/bin/valgrind"), cap),
+            ),
+        ] {
+            assert!(
+                bounds.memory <= machine / 2,
+                "the {which} ceiling is {} MiB on a machine of {} MiB",
+                bounds.memory >> 20,
+                machine >> 20
+            );
+        }
     }
 
     /// A zero cap fires however fast the child is. Here the child has already

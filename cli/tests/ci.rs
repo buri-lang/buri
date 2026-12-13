@@ -2149,6 +2149,46 @@ fn a_test_whose_child_swells_fails_naming_itself() {
     gone(id);
 }
 
+/// **A child that prints for ever is a swelling one too**: what it prints is
+/// held here, while the child itself stays small and runnable. The work
+/// ceiling only bounds the run if the memory ceiling never fires.
+#[test]
+fn a_test_whose_child_prints_for_ever_fails_naming_itself() {
+    use std::time::Duration;
+
+    let mut cmd = std::process::Command::new("yes");
+    cmd.arg("a line nothing reads");
+    let bounds = hang::Bounds {
+        memory: 32 << 20,
+        work: Duration::from_secs(5),
+        ..hang::Bounds::idle(Duration::from_secs(60))
+    };
+    let said = panicked(|| hang::output_within(cmd, "yes printing", bounds));
+    for what in [
+        "a_test_whose_child_prints_for_ever_fails_naming_itself",
+        "`yes printing`",
+        "past a ceiling of 32 MiB",
+    ] {
+        assert!(said.contains(what), "the report lacks {what:?}: {said}");
+    }
+}
+
+/// **A killed test binary's report names the test it was running**, from the
+/// last lines it printed. Memcheck runs the runtime's tests as one program, so
+/// the program's name alone doesn't say which test hung.
+#[test]
+fn a_killed_test_binary_names_the_test_it_was_running() {
+    use std::time::Duration;
+
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c")
+        .arg("echo 'test rt::waits_for_ever ... '; sleep 600; :");
+    let said = panicked(|| hang::capped_output(cmd, "a test binary", Duration::from_secs(1)));
+    for what in ["`a test binary`", "test rt::waits_for_ever ..."] {
+        assert!(said.contains(what), "the report lacks {what:?}: {said}");
+    }
+}
+
 /// **Memory a tree shares is counted once.** A forked child shares its
 /// parent's pages until one of them writes, and every process mapping one
 /// binary shares its code. A build with 96 tools running at once held about
