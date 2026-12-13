@@ -716,13 +716,14 @@ impl Error {
         }
         for stack in &self.stacks {
             for frame in stack.iter().take(NEAR) {
-                if let Some((_, why)) = UNSEEN.iter().find(|(p, _)| frame.contains(p)) {
+                // The name, and the file where there's one, say whose code a
+                // frame is; the object it's in, a path under the checkout,
+                // says nothing.
+                let name = frame.split_once(" in /").map_or(frame.as_str(), |(n, _)| n);
+                if let Some((_, why)) = UNSEEN.iter().find(|(p, _)| name.contains(p)) {
                     return Some(why);
                 }
-                // Below our own code is only where it was called from. The
-                // name says whose code a frame is; the object it's in, a
-                // path under the checkout, says nothing.
-                let name = frame.split_once(" in /").map_or(frame.as_str(), |(n, _)| n);
+                // Below our own code is only where it was called from.
                 if name.contains("buri") {
                     break;
                 }
@@ -1083,6 +1084,15 @@ fn a_race_ordered_by_code_helgrind_cannot_see_is_not_ours() {
         &(checkout("buri_rt::net::sockets::retire") + &checkout("tokio::runtime::task::raw::poll")),
     ));
     assert_eq!(ours[0].unseen_order(), None);
+    // Nor does the object say whose code a frame is when its path holds the
+    // name of code helgrind can't see.
+    let elsewhere = |name: &str| {
+        format!(
+            "<frame><obj>/home/runner/work/tokio/tokio/target/program</obj><fn>{name}</fn></frame>"
+        )
+    };
+    let moved = errors(&race(&elsewhere("buri_rt::net::sockets::retire")));
+    assert_eq!(moved[0].unseen_order(), None);
     // The `std` inlined into a caller isn't the culprit; the caller is.
     let inlined = errors(
         "<error><kind>Race</kind><stack>\
@@ -1161,7 +1171,9 @@ fn a_race_on_a_crates_cached_static_is_theirs_and_one_beside_it_is_ours() {
     // The same frames on a static of ours, or one a name merely ends like.
     assert_eq!(race("_RNvNtCs1a2b3c_7buri_rt3net7PENDING"), None);
     assert_eq!(
-        race("_RNvNtNtNtNtCs1a2b3c_7buri_rt3net9getrandom8backends27linux_android_with_fallback12GETRANDOM_FN"),
+        race(
+            "_RNvNtNtNtNtCs1a2b3c_7buri_rt3net9getrandom8backends27linux_android_with_fallback12GETRANDOM_FN"
+        ),
         None
     );
 }
