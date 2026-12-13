@@ -69,8 +69,14 @@ fn a_pop_then_an_insert_of_the_same_key_takes_no_block() {
         for (n, most) in [(1u64, POPS), (2, 0), (64, 0)] {
             let size = n.to_string();
             let pops = POPS.to_string();
-            let (instructions, blocks) =
-                per_op(backend, &binary, "pop", &[&pops, &size], POPS, &format!("{POPS}\n"));
+            let (instructions, blocks) = per_op(
+                backend,
+                &binary,
+                "pop",
+                &[&pops, &size],
+                POPS,
+                &format!("{POPS}\n"),
+            );
             eprintln!("{backend}, {n} keys: {instructions:?} instructions and {blocks} blocks");
             if blocks > most {
                 failures.push(format!("{backend}, {n} keys: {blocks} blocks, over {most}"));

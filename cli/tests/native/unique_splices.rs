@@ -278,6 +278,80 @@ fn a_splice_of_a_list_tasks_share_leaves_it_to_the_others() {
     }
 }
 
+/// `main` splices a list of 6 records of a text and four `Int`s, wider than
+/// four words, 40 times, each step's answer feeding the next: once with the
+/// list read after each step, so every splice copies, and once alone. It
+/// prints both lists and the lengths it read.
+const RECORDS: &str = r#"
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Rec { name: Str, a: Int, b: Int, c: Int, d: Int }
+
+fn recs<C: Allocator>(ctx: C, i: Int, acc: [Rec]): [Rec] {
+  if (i == 6) { acc } else {
+    recs(ctx, i + 1, acc.push(ctx, Rec { name: str.format(ctx, "r${i}"), a: i, b: 1, c: 2, d: 3 }))
+  }
+}
+
+fn step<C: Allocator>(ctx: C, xs: [Rec], k: Int): [Rec] {
+  let put = Rec { name: str.format(ctx, "n${k}"), a: k, b: 0, c: 0, d: 0 };
+  let pushed = Rec { name: str.format(ctx, "p${k}"), a: k, b: 1, c: 1, d: 1 };
+  xs.replaceAt(ctx, k % 6, put).removeAt(ctx, k % 5).push(ctx, pushed)
+}
+
+fn alone<C: Allocator>(ctx: C, xs: [Rec], k: Int): [Rec] {
+  if (k == 0) { xs } else { alone(ctx, step(ctx, xs, k), k - 1) }
+}
+
+fn held<C: Allocator>(ctx: C, xs: [Rec], k: Int, read: Int): ([Rec], Int) {
+  if (k == 0) { (xs, read) } else {
+    let ys = step(ctx, xs, k);
+    held(ctx, ys, k - 1, read + xs.length())
+  }
+}
+
+fn shown<C: Allocator>(ctx: C, xs: [Rec]): Str {
+  xs.mapCtx(ctx, fn(c, r) => str.format(c, "${r.name}:${r.a + r.b + r.c + r.d}")).join(ctx, ",")
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let (kept, read) = held(ctx, recs(ctx, 0, []), 40, 0);
+  let line = str.format(ctx, "${shown(ctx, alone(ctx, recs(ctx, 0, []), 40))} ${shown(ctx, kept)} ${read}");
+  io.println(ctx, line).mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **A splice of a list of records wider than four words answers the same
+/// whether or not the list is held.** Each replace and remove releases the
+/// text in the record it drops, so the heap is checked too.
+#[test]
+fn a_splice_of_wide_records_answers_the_same_whether_or_not_the_list_is_held() {
+    let mut v: Vec<(String, i64)> = (0..6).map(|i| (format!("r{i}"), i + 6)).collect();
+    for k in (1..=40i64).rev() {
+        v[(k % 6) as usize] = (format!("n{k}"), k);
+        v.remove((k % 5) as usize);
+        v.push((format!("p{k}"), k + 3));
+    }
+    let shown = v
+        .iter()
+        .map(|(name, sum)| format!("{name}:{sum}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let expected = format!("{shown} {shown} {}\n", 6 * 40);
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("unique-splices-records", RECORDS);
+        let ran = crate::shared::ran_command(crate::shared::heap_checked(
+            &mut std::process::Command::new(&binary),
+        ));
+        assert_eq!(ran.status, 0, "{backend}: {}", ran.stderr);
+        assert_eq!(ran.stdout, expected, "{backend}");
+    }
+}
+
 /// The two step counts [`SPLICED`] runs at, alone.
 const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 
