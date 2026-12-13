@@ -578,6 +578,32 @@ fn ctrl_c_erases_the_block() {
     assert!(!screen.has_block(), "{}", indent(&screen.text()));
 }
 
+/// Ctrl-C while the first frame is reaching the screen still leaves no block
+/// behind: the frame lands before the erase, not after it.
+#[test]
+fn ctrl_c_during_a_frame_erases_it() {
+    if !native() {
+        return;
+    }
+    let scratch = Scratch::repo("progress-ctrl-c-frame");
+    suite(&scratch, "a", 1);
+    let held = Held::new("progress-ctrl-c-frame");
+    clock(&held, 0);
+    held.hold("begun", "test-lib_a");
+    held.hold("drawn", 1);
+    let term = Terminal::start(&held, &scratch, &["test"], &[], ROOMY);
+    let running = held.reached("begun", "test-lib_a");
+    let frame = held.reached("drawn", 1);
+    term.until("the first frame", Screen::has_block);
+    // SAFETY: a signal to the child this test started.
+    assert_eq!(unsafe { kill(term.child.id() as i32, 2) }, 0);
+    frame.go();
+    let (status, screen) = term.finish();
+    drop(running);
+    assert!(!status.success());
+    assert!(!screen.has_block(), "{}", indent(&screen.text()));
+}
+
 /// Piped, nothing is drawn, and work that runs a minute is named once a
 /// minute.
 #[test]

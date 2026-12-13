@@ -28,7 +28,7 @@
 
 use std::io::Write as _;
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -52,12 +52,14 @@ impl Kind {
     }
 }
 
-/// What a test may hook in: the clock rows are timed by, and a call on each
-/// side of a row's start, so a test can hold the work there.
+/// What a test may hook in: the clock rows are timed by, a call on each side
+/// of a row's start, so a test can hold the work there, and a call once a
+/// frame is on the screen and before it is counted as drawn.
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub clock: fn() -> Option<Duration>,
     pub starting: fn(Kind, &str, bool),
+    pub drawn: fn(),
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -71,6 +73,7 @@ fn hooks() -> Hooks {
     HOOKS.get().copied().unwrap_or(Hooks {
         clock: || None,
         starting: |_, _, _| {},
+        drawn: || {},
     })
 }
 
@@ -150,6 +153,54 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Set once the block must never be drawn again: the run is ending.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
+/// A pipe holding one byte while no frame is being drawn, read end then
+/// write end. The thread takes the byte to draw a frame and puts it back once
+/// the frame is on the screen and in [`DRAWN`]; Ctrl-C's handler takes it to
+/// erase, so a frame begun before the stop lands before the erase, not after.
+/// A pipe because a `read` may block in a signal handler, where a lock may not.
+static TOKEN: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+
+/// Makes [`TOKEN`]'s pipe, once, with its byte in it.
+fn token() {
+    static MADE: OnceLock<()> = OnceLock::new();
+    MADE.get_or_init(|| {
+        unsafe extern "C" {
+            fn pipe(fds: *mut i32) -> i32;
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_SETFD: i32 = 2;
+        const FD_CLOEXEC: i32 = 1;
+        let mut fds = [-1i32; 2];
+        // SAFETY: room for the two descriptors `pipe` writes, which are ours.
+        unsafe { pipe(fds.as_mut_ptr()) };
+        let [read_end, write_end] = fds;
+        // SAFETY: flags on descriptors this function just made.
+        unsafe {
+            fcntl(read_end, F_SETFD, FD_CLOEXEC);
+            fcntl(write_end, F_SETFD, FD_CLOEXEC);
+        }
+        let [r, w] = &TOKEN;
+        r.store(read_end, Relaxed);
+        w.store(write_end, Relaxed);
+        put_token();
+    });
+}
+
+/// Takes [`TOKEN`]'s byte, waiting while a frame is drawn. Async-signal-safe.
+fn take_token() {
+    let [r, _] = &TOKEN;
+    let mut byte = [0u8; 1];
+    // SAFETY: one byte, into `byte`.
+    unsafe { read(r.load(Relaxed), byte.as_mut_ptr().cast(), 1) };
+}
+
+/// Puts [`TOKEN`]'s byte back.
+fn put_token() {
+    let [_, w] = &TOKEN;
+    // SAFETY: one byte, from a constant.
+    unsafe { write(w.load(Relaxed), b"t".as_ptr().cast(), 1) };
+}
+
 /// Lines of the block on the screen now. An atomic, so the signal handler,
 /// which can't take a lock, can erase them.
 static DRAWN: AtomicUsize = AtomicUsize::new(0);
@@ -182,10 +233,14 @@ pub fn start(color: bool, testing: bool) -> Reporter {
         t.color = color;
     }
     DRAWN.store(0, Relaxed);
+    token();
     interrupt::listen();
     STOPPED.store(false, Relaxed);
     ACTIVE.store(true, Relaxed);
     std::thread::spawn(|| {
+        // Ctrl-C's handler waits for this thread's frame, so it must never
+        // run on this thread.
+        interrupt::block_here();
         while !STOPPED.load(Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
             tick();
@@ -216,6 +271,7 @@ pub fn abandon() {
 
 unsafe extern "C" {
     fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
 }
 
 /// Erases whatever block is on the screen. Async-signal-safe: an atomic swap
@@ -432,9 +488,15 @@ pub fn failed(n: usize) {
 /// One redraw.
 fn tick() {
     let t = term();
-    if STOPPED.load(Relaxed) {
-        return;
+    take_token();
+    if !STOPPED.load(Relaxed) {
+        draw(&t);
     }
+    put_token();
+}
+
+/// One redraw, under the terminal's lock and holding [`TOKEN`]'s byte.
+fn draw(t: &Term) {
     let at = now();
     if t.live {
         let (cols, lines) = size();
@@ -446,6 +508,9 @@ fn tick() {
             text.push(b'\n');
         }
         let _ = std::io::stderr().lock().write_all(&text);
+        if !block.is_empty() {
+            (hooks().drawn)();
+        }
         DRAWN.store(block.len(), Relaxed);
     } else {
         let mut text = String::new();
@@ -581,27 +646,49 @@ fn cut(line: &str, width: usize) -> String {
 /// Ctrl-C while the block is up: erase it, then let the signal do what it
 /// did before the reporter started.
 mod interrupt {
-    use super::{erase, STOPPED};
+    use super::{erase, take_token, STOPPED};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     unsafe extern "C" {
         fn signal(sig: i32, handler: usize) -> usize;
         fn raise(sig: i32) -> i32;
+        fn sigemptyset(set: *mut u64) -> i32;
+        fn sigaddset(set: *mut u64, sig: i32) -> i32;
+        fn pthread_sigmask(how: i32, set: *const u64, old: *mut u64) -> i32;
     }
 
     const SIGINT: i32 = 2;
+    #[cfg(target_os = "linux")]
+    const SIG_BLOCK: i32 = 0;
+    #[cfg(not(target_os = "linux"))]
+    const SIG_BLOCK: i32 = 1;
 
     /// The handler [`listen`] replaced, at first the default one.
     static BEFORE: AtomicUsize = AtomicUsize::new(0);
 
-    /// A store, an erase, `signal` and `raise`, all async-signal-safe.
+    /// A store, a `read`, an erase, `signal` and `raise`, all
+    /// async-signal-safe. The `read` waits out a frame being drawn.
     extern "C" fn erased(sig: i32) {
         STOPPED.store(true, Relaxed);
+        take_token();
         erase();
         // SAFETY: the handler from before back, then the signal again.
         unsafe {
             signal(sig, BEFORE.load(Relaxed));
             raise(sig);
+        }
+    }
+
+    /// Blocks `SIGINT` on the calling thread, so its handler runs elsewhere.
+    pub fn block_here() {
+        // Room for either platform's `sigset_t`: 4 bytes on macOS, 128 on Linux.
+        let mut set = [0u64; 16];
+        // SAFETY: `set` is larger than a `sigset_t`, and only this thread's
+        // mask changes.
+        unsafe {
+            sigemptyset(set.as_mut_ptr());
+            sigaddset(set.as_mut_ptr(), SIGINT);
+            pthread_sigmask(SIG_BLOCK, set.as_ptr(), std::ptr::null_mut());
         }
     }
 
