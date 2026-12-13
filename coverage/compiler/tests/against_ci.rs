@@ -275,16 +275,52 @@ fn the_pull_request_run_of_mains_tree_is_taken_when_mains_own_run_skipped_covera
 }
 
 #[test]
+fn a_changed_side_no_test_here_takes_fails_in_a_file_every_platform_builds_alike() {
+    let repo = Repo::new("changed-side-everywhere");
+    repo.change_line(5, "line 5, changed");
+    let out = repo.against_ci(&[(3, 0, 1), (5, 1, 0)]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(!text(&out).contains("Linux alone"), "{}", text(&out));
+    assert!(
+        text(&out).contains("lines changed since ")
+            && text(&out).contains(":\n  cli/src/build/link.rs:5:4, the false side\n"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn a_failure_no_linux_shard_could_mend_fails_beside_a_line_built_on_linux_alone() {
+    let repo = Repo::new("changed-side-and-linux-file");
+    repo.change_line(5, "line 5, changed");
+    let only = "crates/js/src/only_linux.rs";
+    let path = repo.root.join(only);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "#[cfg(target_os = \"linux\")]\nfn only_linux() {}\n").unwrap();
+    repo.git(&["add", only]);
+    let out = repo.against_ci(&[(3, 0, 1), (5, 1, 0)]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains(
+            "crates/js/src/only_linux.rs:2, built on no platform here\n\n\
+             Even if an aarch64 Linux shard took every side above, more branches would be \
+             untested, so this fails here."
+        ),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
 fn a_changed_side_no_test_here_takes_waits_for_a_linux_shard() {
     let repo = Repo::new("changed-side");
     repo.change_line(5, "line 5, changed");
+    repo.change_line(9, "#[cfg(target_os = \"linux\")]");
     let out = repo.against_ci(&[(3, 0, 1), (5, 1, 0)]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     assert!(
-        text(&out).contains(
-            "and gate both with `--against-ci=<dir> --run=7`:\n  \
-             cli/src/build/link.rs:5, column 4: no test here takes the false side\n"
-        ),
+        text(&out)
+            .contains("\n  cli/src/build/link.rs:5, column 4: no test here takes the false side\n"),
         "{}",
         text(&out)
     );

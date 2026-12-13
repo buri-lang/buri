@@ -22,6 +22,9 @@ use crate::{
     check, compare, counted, merge, output, run, shards, Baseline, Gate, Measured, Record, Side,
 };
 
+/// A branch side in a file.
+type Sided = (String, Side);
+
 /// What the gate made of this host's shards.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -124,29 +127,18 @@ pub(crate) fn against_ci(
             named(&changed)
         );
         if !passed {
-            let mut taken = now;
-            for (path, side) in &changed {
-                for host in here.keys() {
-                    let record = taken.get_mut(host).and_then(|m| m.files.get_mut(path));
-                    if let Some(count) = record.and_then(|r| r.branches.get_mut(side)) {
-                        *count = 1;
-                    }
-                }
-            }
-            let baseline = Baseline::parse(
-                &std::fs::read_to_string(root.join("coverage").join("compiler-branches.txt"))
-                    .unwrap_or_default(),
-            );
-            let hosts = taken.keys().cloned().collect();
-            let gains = compare(&baseline, &Baseline::of(&hosts, &merge(&taken))).failed;
             println!(
                 "\nIf the other platforms took every one of them, {} branches would be untested.",
-                if gains { "still more" } else { "no more" }
+                if fails_if_taken(root, &now, &here, &changed) {
+                    "still more"
+                } else {
+                    "no more"
+                }
             );
         }
     }
     if !here.keys().any(|host| host.contains("-linux")) {
-        let unvouched = changes.unvouched(root, &here);
+        let (unvouched, sides) = changes.unvouched(root, &here);
         if !unvouched.is_empty() {
             println!(
                 "\nThese {} changed line(s) may run on Linux alone, and no shard here is Linux's, \
@@ -159,7 +151,13 @@ pub(crate) fn against_ci(
                     .map(|(path, line, why)| format!("\n  {path}:{line}, {why}"))
                     .collect::<String>()
             );
-            return Verdict::NeedsLinux;
+            if passed || !fails_if_taken(root, &now, &here, &sides) {
+                return Verdict::NeedsLinux;
+            }
+            println!(
+                "\nEven if an aarch64 Linux shard took every side above, more branches would be \
+                 untested, so this fails here."
+            );
         }
     }
     if passed {
@@ -393,17 +391,20 @@ impl Changes {
     }
 
     /// The changed lines `here` can't vouch for and a Linux shard might, with
-    /// why: a branch side no shard here takes, and a line of code no shard
-    /// here built, in a file none built or one with a platform `cfg`. The
-    /// other platforms' shards measured the code before the change, so
-    /// without a Linux shard such a side counts as untaken, and a branch
-    /// built on Linux alone isn't counted at all.
+    /// why, and the branch sides among them: a branch side no shard here
+    /// takes, and a line of code no shard here built, in a file none built or
+    /// one with a platform `cfg`. The other platforms' shards measured the
+    /// code before the change, so without a Linux shard such a side counts as
+    /// untaken, and a branch built on Linux alone isn't counted at all. A
+    /// file every platform builds alike runs the same on Linux, so a side no
+    /// test here takes there is untested.
     fn unvouched(
         &self,
         root: &Path,
         here: &BTreeMap<String, Measured>,
-    ) -> Vec<(String, u32, String)> {
+    ) -> (Vec<(String, u32, String)>, Vec<Sided>) {
         let mut unvouched = BTreeSet::new();
+        let mut sides = BTreeSet::new();
         for (path, hunks) in self.hunks.iter().filter(|(path, _)| counted(path)) {
             let Ok(source) = std::fs::read_to_string(root.join(path)) else {
                 continue;
@@ -414,19 +415,20 @@ impl Changes {
                     .iter()
                     .any(|r| r.branches.get(side).is_some_and(|&t| t > 0))
             };
-            for side in records.iter().flat_map(|r| r.branches.keys()) {
-                if self.changed(path, side) && !taken(side) {
-                    let which = if side.3 == 0 { "true" } else { "false" };
-                    let why = format!("column {}: no test here takes the {which} side", side.1[1]);
-                    unvouched.insert((path.clone(), side.1[0], why));
-                }
-            }
             let platform = records.is_empty()
                 || ["target_os", "target_env", "target_vendor"]
                     .iter()
                     .any(|key| source.contains(key));
             if !platform {
                 continue;
+            }
+            for side in records.iter().flat_map(|r| r.branches.keys()) {
+                if self.changed(path, side) && !taken(side) {
+                    let which = if side.3 == 0 { "true" } else { "false" };
+                    let why = format!("column {}: no test here takes the {which} side", side.1[1]);
+                    unvouched.insert((path.clone(), side.1[0], why));
+                    sides.insert((path.clone(), *side));
+                }
             }
             let lines: Vec<&str> = source.lines().collect();
             for &Hunk {
@@ -443,7 +445,7 @@ impl Changes {
                 }
             }
         }
-        unvouched.into_iter().collect()
+        (unvouched.into_iter().collect(), sides.into_iter().collect())
     }
 
     /// Why CI's shards from the platforms not `here` are stale for this
@@ -549,6 +551,31 @@ fn stop_everywhere(
             }
         }
     }
+}
+
+/// Whether the gate still fails on `now` with `sides` taken on the hosts
+/// `here`.
+fn fails_if_taken(
+    root: &Path,
+    now: &BTreeMap<String, Measured>,
+    here: &BTreeMap<String, Measured>,
+    sides: &[Sided],
+) -> bool {
+    let mut taken = now.clone();
+    for (path, side) in sides {
+        for host in here.keys() {
+            let record = taken.get_mut(host).and_then(|m| m.files.get_mut(path));
+            if let Some(count) = record.and_then(|r| r.branches.get_mut(side)) {
+                *count = 1;
+            }
+        }
+    }
+    let baseline = Baseline::parse(
+        &std::fs::read_to_string(root.join("coverage").join("compiler-branches.txt"))
+            .unwrap_or_default(),
+    );
+    let hosts = taken.keys().cloned().collect();
+    compare(&baseline, &Baseline::of(&hosts, &merge(&taken))).failed
 }
 
 /// The sides `now` leaves untaken that `then`, the same platforms before,
