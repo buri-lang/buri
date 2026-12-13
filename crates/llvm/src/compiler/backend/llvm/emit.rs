@@ -3183,7 +3183,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.call_entry(state, code, dest, entry, answer, argv);
     }
 
-    /// One of `core/map`'s four splices, or `list.push`, with the write in
+    /// One of `core/map`'s splices, or `list.push`, with the write in
     /// place open-coded for a block held once and the runtime's entry for the
     /// rest (`cli/runtime/splice.rs`, `cli/runtime/list.rs`). Answers
     /// `false`, having emitted nothing, where the element leaves nothing to
@@ -3213,6 +3213,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let release = self.glue(Op::Release, elem);
         let appends = matches!(splice, Splice::Insert | Splice::Push);
         let fits = stride != 0 && (!appends || release.is_none());
+        // A `putAt` past the end appends, which is open-coded only where the
+        // element holds no counts, as an insert's is; inside, it replaces.
+        let moves_out = matches!(splice, Splice::Exchange | Splice::TakeAt);
         let (mut list, mut at, mut item) = (None, None, None);
         for param in c_params(entry, args) {
             match param {
@@ -3238,7 +3241,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let item = item.map(|i| self.get(state, i));
         let (dslots, size, dalign) = self.dest_shape(code, dest);
-        let buf = (splice == Splice::Exchange).then(|| self.scratch(state, size, dalign));
+        let buf = moves_out.then(|| self.scratch(state, size, dalign));
         let stride_v = word.const_int(u64::from(stride), false);
         let one = word.const_int(1, false);
 
@@ -3249,13 +3252,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // An insert clamps its index to the list; the others write inside
         // it, and a remove that would empty the list gives its block back.
         let inside = match splice {
-            Splice::Insert | Splice::Push => self.ctx.bool_type().const_all_ones(),
-            Splice::Remove => {
+            Splice::Insert | Splice::Push | Splice::PutAt => self.ctx.bool_type().const_all_ones(),
+            Splice::Remove | Splice::SwapRemove => {
                 let at_ok = b.icmp(IntPredicate::ULT, at, len, "splice.in");
                 let stays = b.icmp(IntPredicate::UGT, len, one, "splice.stays");
                 b.and(at_ok, stays, "splice.ok")
             }
-            Splice::Replace | Splice::Exchange => b.icmp(IntPredicate::ULT, at, len, "splice.in"),
+            Splice::Replace | Splice::Exchange | Splice::TakeAt => {
+                b.icmp(IntPredicate::ULT, at, len, "splice.in")
+            }
         };
         let some = b.icmp(
             IntPredicate::NE,
@@ -3272,8 +3277,29 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // enough to inline.
         let rc_at = b.byte_offset(base, i64::from(HEADER_RC_OFFSET), "splice.rcp");
         let known = state.sole_before.filter(|(v, _)| *v == list && !appends);
+        // A `putAt` past the end needs room for one more, where it may append.
+        let puts_past = splice == Splice::PutAt && release.is_none();
+        let room_for_one = |b: At<'ctx>, cap_raw: IntValue<'ctx>| {
+            let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
+            let grown = b.add(len, one, "splice.grown");
+            let needed = b.mul(grown, stride_v, "splice.needed");
+            b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
+        };
         if let Some((_, wrote)) = known {
-            let take = b.and(go, wrote, "splice.known");
+            let mut take = b.and(go, wrote, "splice.known");
+            if splice == Splice::PutAt {
+                let within = b.icmp(IntPredicate::ULT, at, len, "splice.within");
+                if puts_past {
+                    let fits = self.ctx.append_basic_block(state.value, "splice.fits");
+                    b.cond_br(take, fits, slow);
+                    b.to_end(fits);
+                    let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
+                    let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
+                    take = b.or(within, room_for_one(b, cap_raw), "splice.fine");
+                } else {
+                    take = b.and(take, within, "splice.take");
+                }
+            }
             b.cond_br(take, fast, slow);
         } else {
             let probe = self.ctx.append_basic_block(state.value, "splice.probe");
@@ -3302,11 +3328,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             );
             let mut take = unmarked;
             if appends {
-                let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
-                let grown = b.add(len, one, "splice.grown");
-                let needed = b.mul(grown, stride_v, "splice.needed");
-                let room = b.icmp(IntPredicate::UGE, cap, needed, "splice.room");
-                take = b.and(take, room, "splice.take");
+                take = b.and(take, room_for_one(b, cap_raw), "splice.take");
+            }
+            if splice == Splice::PutAt {
+                let within = b.icmp(IntPredicate::ULT, at, len, "splice.within");
+                let fine = if puts_past {
+                    b.or(within, room_for_one(b, cap_raw), "splice.fine")
+                } else {
+                    within
+                };
+                take = b.and(take, fine, "splice.take");
             }
             b.cond_br(take, fast, slow);
         }
@@ -3367,6 +3398,42 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let b = state.b;
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
+                len
+            }
+            Splice::PutAt => {
+                // Only an index inside the list reaches here holding counts.
+                let within = b.icmp(IntPredicate::ULT, at, len, "splice.within");
+                let pos = int(b.select(within, at, len, "splice.pos"));
+                let slot = self.elem_at(b, base, pos, stride, "splice.slot");
+                if let Some(release) = release {
+                    self.release_held(state, slot, stride, release);
+                }
+                let b = state.b;
+                item.into_iter()
+                    .for_each(|item| self.store_value(b, slot, &slots, align, item));
+                let grown = b.add(len, one, "splice.grown");
+                int(b.select(within, len, grown, "splice.len"))
+            }
+            Splice::SwapRemove => {
+                let slot = self.elem_at(b, base, at, stride, "splice.slot");
+                if let Some(release) = release {
+                    self.release_held(state, slot, stride, release);
+                }
+                let b = state.b;
+                let last = b.sub(len, one, "splice.len");
+                let freed = self.elem_at(b, base, last, stride, "splice.freed");
+                b.memmove(slot, elem_align, freed, elem_align, stride_v);
+                b.memset(freed, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                last
+            }
+            Splice::TakeAt => {
+                // The element moves out with its counts; the slot is zeroed,
+                // as the block's glue walks its whole capacity.
+                let slot = self.elem_at(b, base, at, stride, "splice.slot");
+                let buf = buf.or_ice("a takeAt moves its element out through a buffer");
+                let old = b.byte_offset(buf, EXCHANGED_AT, "splice.old");
+                b.memcpy(old, Align::of(dalign), slot, elem_align, stride_v);
+                b.memset(slot, elem_align, self.ctx.i8_type().const_zero(), stride_v);
                 len
             }
         };
@@ -5378,6 +5445,12 @@ enum Splice {
     Replace,
     Remove,
     Exchange,
+    /// `core/map`'s `putAt`: a replace inside the list, and a push past it.
+    PutAt,
+    /// `core/map`'s `swapRemove`: the last element moves into the hole.
+    SwapRemove,
+    /// `core/map`'s `takeAt`: the element moves out and its slot is zeroed.
+    TakeAt,
 }
 
 impl Splice {
@@ -5389,6 +5462,9 @@ impl Splice {
             "map.replaceAt" => Some(Splice::Replace),
             "map.removeAt" => Some(Splice::Remove),
             "map.exchangeAt" => Some(Splice::Exchange),
+            "map.putAt" => Some(Splice::PutAt),
+            "map.swapRemove" => Some(Splice::SwapRemove),
+            "map.takeAt" => Some(Splice::TakeAt),
             _ => None,
         }
     }
@@ -5400,7 +5476,12 @@ impl Splice {
         match self {
             Splice::Insert => Some("buri_rt_map_insert_at_slow"),
             Splice::Replace => Some("buri_rt_map_replace_at_slow"),
-            Splice::Push | Splice::Remove | Splice::Exchange => None,
+            Splice::Push
+            | Splice::Remove
+            | Splice::Exchange
+            | Splice::PutAt
+            | Splice::SwapRemove
+            | Splice::TakeAt => None,
         }
     }
 }

@@ -61,12 +61,24 @@ const POPS: u64 = 50_000;
 /// | 1 | 1 | 1 |
 /// | 2 | 2 | 0 |
 /// | 64 | 2 | 0 |
+///
+/// The flat map's pop moves its last entry into the hole and its insert puts
+/// the key back at the end, both in place. The instructions a round are
+/// bounded 5% above what they cost then:
+///
+/// | keys | copy-and-patch | LLVM |
+/// | --- | --- | --- |
+/// | 1 | 1636 | 729 |
+/// | 2 | 1377 | 403 |
+/// | 64 | 1516 | 442 |
 #[test]
 fn a_pop_then_an_insert_of_the_same_key_takes_no_block() {
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("map-pop-insert", POPPED);
-        for (n, most) in [(1u64, POPS), (2, 0), (64, 0)] {
+        let llvm = backend == "llvm";
+        for (n, most, (on_llvm, on_stencil)) in ROUNDS {
+            let bound = if llvm { on_llvm } else { on_stencil };
             let size = n.to_string();
             let pops = POPS.to_string();
             let (instructions, blocks) = per_op(
@@ -81,7 +93,20 @@ fn a_pop_then_an_insert_of_the_same_key_takes_no_block() {
             if blocks > most {
                 failures.push(format!("{backend}, {n} keys: {blocks} blocks, over {most}"));
             }
+            if instructions.is_some_and(|i| i > bound) {
+                failures.push(format!(
+                    "{backend}, {n} keys: {instructions:?} instructions a round, over {bound}"
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Each map size: the most blocks the rounds may take, and the most
+/// instructions a round may cost on LLVM and on copy-and-patch.
+const ROUNDS: [(u64, u64, (u64, u64)); 3] = [
+    (1, POPS, (765, 1718)),
+    (2, 0, (423, 1446)),
+    (64, 0, (464, 1592)),
+];

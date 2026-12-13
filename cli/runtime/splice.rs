@@ -906,7 +906,9 @@ pub unsafe extern "C" fn buri_rt_map_put_at(
         if at >= 0 && (at as u64) < len {
             buri_rt_map_replace_at(p, len, at, item, stride, retain, release, equal, out)
         } else {
-            buri_rt_map_insert_at(p, len, len as i64, item, stride, retain, release, equal, out)
+            buri_rt_map_insert_at(
+                p, len, len as i64, item, stride, retain, release, equal, out,
+            )
         }
     }
 }
@@ -931,7 +933,11 @@ pub unsafe extern "C" fn buri_rt_map_swap_remove(
 ) {
     let (n, s) = (len as usize, stride as usize);
     if at < 0 || at as usize >= n || s == 0 {
-        let len = if at < 0 || at as usize >= n { len } else { len - 1 };
+        let len = if at < 0 || at as usize >= n {
+            len
+        } else {
+            len - 1
+        };
         // SAFETY: the caller promises `out`; the answer takes the call's count.
         unsafe {
             out.write(BuriList {

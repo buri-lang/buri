@@ -390,6 +390,9 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// it by 4% or more. A remove step pushes too, and LLVM's push then wrote in
 /// place itself as well, from 217 to 182, so its bound sits halfway there. The rows copy-and-patch leaves to the runtime sit 5%
 /// above what they cost, so they cannot grow either.
+///
+/// The flat map's insert is one `putAt`, written in place by both backends:
+/// 444 on copy-and-patch and 121 on LLVM. Their bounds sit 5% above that.
 #[test]
 fn a_splice_of_a_list_held_once_costs_a_write() {
     let (fewer, more) = SPLICE_COUNTS;
@@ -426,7 +429,7 @@ const BOUNDS: [(f64, f64); 7] = [
     (322.0, 473.0),
     (516.0, 695.0),
     (513.0, 664.0),
-    (450.0, 776.0),
+    (127.0, 466.0),
 ];
 
 /// The record swaps of `collection_costs`' `RECORD_SWAPS`, as a test: a
