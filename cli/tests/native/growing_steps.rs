@@ -332,7 +332,11 @@ fn an_owned_step_saves_next_to_nothing() {
             let want = format!("{}\n", answer(mode, STEPS));
             let (n, blocks) = per_op(backend, &binary, mode, &[&steps], STEPS, &want);
             eprintln!("{backend}, {mode}: {n:?} instructions a step, {blocks} blocks");
-            let bound = if backend == "stencil" { Some(bound) } else { on_llvm };
+            let bound = if backend == "stencil" {
+                Some(bound)
+            } else {
+                on_llvm
+            };
             let over = n.zip(bound).filter(|&(n, bound)| n > bound);
             if let Some((n, bound)) = over {
                 failures.push(format!(
