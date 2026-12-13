@@ -2,6 +2,7 @@
 //! than beside the pass because a snippet compiles through `driver`, which is
 //! in `buri`.
 
+use super::ir_text::{self, Text as _};
 use crate::compiler::driver;
 use crate::compiler::middle;
 use crate::compiler::middle::ir::{self, BlockId, Body, Inst, Ownership, ValueId};
@@ -93,7 +94,7 @@ fn run_without_inlining(program: &mut Program) {
 /// malformed CFG and an assertion about one instruction in it would pass.
 fn checked(lowered: ir::Program) -> ir::Program {
     if std::env::var("IR_DEBUG").is_ok() {
-        println!("{lowered}");
+        println!("{}", ir_text::program(&lowered));
     }
     ir::verify(&lowered);
     lowered
@@ -139,8 +140,8 @@ fn lowering_is_a_pure_function_of_the_program() {
         "  let _ = label(Point { x: 1, y: 2 });\n  \
          let _ = pair(3, \"a\");\n  let _ = each([4, 5, 6]);",
     );
-    let once = format!("{}", lower(&src));
-    let twice = format!("{}", lower(&src));
+    let once = ir_text::program(&lower(&src));
+    let twice = ir_text::program(&lower(&src));
     assert_eq!(
         once, twice,
         "two lowerings of one program rendered differently"
@@ -570,7 +571,7 @@ export fn both(t: (Int, Bool)): Int { match (t) { (n, true) => n, (n, false) => 
 ",
     ));
     ir::verify(&p);
-    let all: String = p.to_string();
+    let all = ir_text::program(&p);
     assert!(
         all.contains("payload."),
         "an enum arm projects its payload: {all}"

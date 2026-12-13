@@ -1,7 +1,7 @@
 //! A unit's IR as the bytes its `codegen` key hashes.
 //!
-//! The key used to hash each function's text, `ir::Program::render_func_into`,
-//! and rendering was most of what keying a unit cost: decimal numbers a digit
+//! The key used to hash each function's text, rendered for a reader, and
+//! rendering was most of what keying a unit cost: decimal numbers a digit
 //! at a time, and every callee's symbol and every type's name spelled out at
 //! each use. [`Keyer`] writes the same IR as a binary encoding instead, so the
 //! key is read off the IR's structure and not off text made for a reader.
