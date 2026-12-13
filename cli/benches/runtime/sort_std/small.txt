@@ -1,0 +1,4 @@
+-numbers(ctx, 42, 4000000, [])
++numbers(ctx, 42, 4000, [])
+-words(ctx, seed, 1000000, [])
++words(ctx, seed, 1000, [])

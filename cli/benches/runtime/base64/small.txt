@@ -1,0 +1,6 @@
+-let input = randomBytes(ctx, 42, 1000000, []);
++let input = randomBytes(ctx, 42, 1000, []);
+-if (round == 200) {
++if (round == 3) {
+-round == 199
++round == 2

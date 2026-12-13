@@ -1,0 +1,7 @@
+{
+ "area": "From Roc",
+ "what": "Sorts Roc's 10,000-number list with Roc's Lomuto quicksort, 1000 times on fresh copies, and prints the sorted list.",
+ "why": "Roc's quicksort benchmark: array swaps and recursion.",
+ "from_roc": true,
+ "notes": "Roc's exact list is embedded; Roc sorts it once, this sorts it 1000 times."
+}

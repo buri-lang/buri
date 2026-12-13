@@ -1,0 +1,104 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn swap<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+    let a = xs.get(i).withDefault(0);
+    let b = xs.get(j).withDefault(0);
+    xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a)
+}
+
+/// `xs` with its elements from `i` to `j` reversed.
+fn reversePrefix<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+    if (i >= j) { xs } else { reversePrefix(ctx, swap(ctx, xs, i, j), i + 1, j - 1) }
+}
+
+/// How many pancake flips it takes to bring 0 to the front.
+fn flipsOf<C: Allocator>(ctx: C, perm: [Int], flips: Int): Int {
+    let k = perm.first().withDefault(0);
+    if (k == 0) {
+        flips
+    } else {
+        flipsOf(ctx, reversePrefix(ctx, perm, 0, k), flips + 1)
+    }
+}
+
+/// `count[r - 1] = r` for every `r` from `r` down to 2.
+fn resetCounts<C: Allocator>(ctx: C, count: [Int], r: Int): [Int] {
+    if (r == 1) {
+        count
+    } else {
+        resetCounts(ctx, count.replaceAt(ctx, r - 1, r), r - 1)
+    }
+}
+
+struct Next {
+    perm1: [Int],
+    count: [Int],
+    r: Int,
+}
+
+/// The next permutation in fannkuch order, or `.None` after the last one.
+fn advance<C: Allocator>(
+    ctx: C,
+    perm1: [Int],
+    count: [Int],
+    r: Int,
+    n: Int,
+): Option<Next> {
+    if (r == n) {
+        .None
+    } else {
+        let p0 = perm1.first().withDefault(0);
+        let rotated = perm1.removeAt(ctx, 0).insertAt(ctx, r, p0);
+        let left = count.get(r).withDefault(0) - 1;
+        let counted = count.replaceAt(ctx, r, left);
+        if (left > 0) {
+            .Some(Next { perm1: rotated, count: counted, r: r })
+        } else {
+            advance(ctx, rotated, counted, r + 1, n)
+        }
+    }
+}
+
+fn walk<C: Allocator>(
+    ctx: C,
+    n: Int,
+    perm1: [Int],
+    count: [Int],
+    r: Int,
+    permCount: Int,
+    checksum: Int,
+    maxFlips: Int,
+): (Int, Int) {
+    let counts = resetCounts(ctx, count, r);
+    let flips = flipsOf(ctx, perm1, 0);
+    let most = if (flips > maxFlips) { flips } else { maxFlips };
+    let sum = if (permCount % 2 == 0) { checksum + flips } else { checksum - flips };
+    match (advance(ctx, perm1, counts, 1, n)) {
+        .None => (sum, most),
+        .Some(next) => {
+            walk(ctx, n, next.perm1, next.count, next.r, permCount + 1, sum, most)
+        },
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let n = 11;
+    let (checksum, maxFlips) = walk(
+        ctx,
+        n,
+        list.range(ctx, 0, n),
+        list.repeat(ctx, 0, n),
+        n,
+        0,
+        0,
+        0,
+    );
+    let line = str.format(ctx, "${checksum}\nPfannkuchen(${n}) = ${maxFlips}");
+    let _ = io.println(host.stdout, line).ignore();
+    .Ok(())
+}

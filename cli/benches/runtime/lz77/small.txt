@@ -1,0 +1,4 @@
+-let INPUT: Int = 16777216;
++let INPUT: Int = 16384;
+-round * 1000003
++round * 1003

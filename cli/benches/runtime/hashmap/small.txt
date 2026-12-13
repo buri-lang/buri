@@ -1,0 +1,4 @@
+-insertAll(ctx, map.empty<Int, Int>(), 42, 4000000)
++insertAll(ctx, map.empty<Int, Int>(), 42, 4000)
+-lookUp(m, seed, 4000000, 0, 0)
++lookUp(m, seed, 4000, 0, 0)

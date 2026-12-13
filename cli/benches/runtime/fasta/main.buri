@@ -1,0 +1,177 @@
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let WIDTH: Int = 60;
+
+let ALU: Str =
+    "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
+
+let IUB: [(Str, Float)] = [
+    ("a", 0.27),
+    ("c", 0.12),
+    ("g", 0.12),
+    ("t", 0.27),
+    ("B", 0.02),
+    ("D", 0.02),
+    ("H", 0.02),
+    ("K", 0.02),
+    ("M", 0.02),
+    ("N", 0.02),
+    ("R", 0.02),
+    ("S", 0.02),
+    ("V", 0.02),
+    ("W", 0.02),
+    ("Y", 0.02),
+];
+
+let HOMO: [(Str, Float)] = [
+    ("a", 0.3029549426680),
+    ("c", 0.1979883004921),
+    ("g", 0.1975473066391),
+    ("t", 0.3015094502008),
+];
+
+let NEWLINE: U8 = 10;
+
+/// Where the output goes: it is hashed and counted, not written.
+struct Sink {
+    hash: U32,
+    total: Int,
+}
+
+fn put(sink: Sink, text: [U8]): Sink {
+    Sink {
+        hash: text.fold(
+            fn(h, c) => h.wrappingMultiply(31).wrappingAdd(c.toU32()),
+            sink.hash,
+        ),
+        total: sink.total + text.length(),
+    }
+}
+
+/// One line of `m` letters of `s` from `pos` on, wrapping round, and the position after.
+fn repeatLine<C: Allocator>(
+    ctx: C,
+    s: [U8],
+    pos: Int,
+    m: Int,
+    line: [U8],
+): ([U8], Int) {
+    if (m == 0) {
+        (line.push(ctx, NEWLINE), pos)
+    } else {
+        let next = if (pos + 1 == s.length()) { 0 } else { pos + 1 };
+        repeatLine(ctx, s, next, m - 1, line.push(ctx, s.get(pos).withDefault(0)))
+    }
+}
+
+fn repeatFasta<C: Allocator>(ctx: C, s: [U8], pos: Int, n: Int, sink: Sink): Sink {
+    if (n <= 0) {
+        sink
+    } else {
+        let m = if (n < WIDTH) { n } else { WIDTH };
+        let (line, next) = repeatLine(ctx, s, pos, m, []);
+        repeatFasta(ctx, s, next, n - m, put(sink, line))
+    }
+}
+
+/// The index of the first cumulative probability above `r`, or the last one.
+fn pick(cumulative: [Float], r: Float, j: Int): Int {
+    match (cumulative.get(j)) {
+        .Some(p) if j < cumulative.length() - 1 && r >= p => pick(cumulative, r, j + 1),
+        _ => j,
+    }
+}
+
+fn nextRandom(last: Int): Int {
+    (last * 3877 + 29573) % 139968
+}
+
+/// The letters drawn and the generator's state.
+struct Drawn {
+    line: [U8],
+    last: Int,
+}
+
+fn randomLine<C: Allocator>(
+    ctx: C,
+    letters: [U8],
+    cumulative: [Float],
+    m: Int,
+    d: Drawn,
+): Drawn {
+    if (m == 0) {
+        Drawn { line: d.line.push(ctx, NEWLINE), last: d.last }
+    } else {
+        let last = nextRandom(d.last);
+        let r = 1.0 * last.toF64() / 139968.0;
+        let c = letters.get(pick(cumulative, r, 0)).withDefault(0);
+        randomLine(ctx, letters, cumulative, m - 1, Drawn {
+            line: d.line.push(ctx, c),
+            last: last,
+        })
+    }
+}
+
+fn randomLines<C: Allocator>(
+    ctx: C,
+    letters: [U8],
+    cumulative: [Float],
+    n: Int,
+    last: Int,
+    sink: Sink,
+): (Sink, Int) {
+    if (n <= 0) {
+        (sink, last)
+    } else {
+        let m = if (n < WIDTH) { n } else { WIDTH };
+        let d = randomLine(ctx, letters, cumulative, m, Drawn { line: [], last: last });
+        randomLines(ctx, letters, cumulative, n - m, d.last, put(sink, d.line))
+    }
+}
+
+fn randomFasta<C: Allocator>(
+    ctx: C,
+    header: Str,
+    table: [(Str, Float)],
+    n: Int,
+    last: Int,
+    sink: Sink,
+): (Sink, Int) {
+    let letters = table.map(ctx, fn(entry) => entry.0).join(ctx, "");
+    let cumulative = table.scan(ctx, fn(sum, entry) => sum + entry.1, 0.0);
+    let started = put(sink, bytes.toUtf8(ctx, header));
+    randomLines(ctx, bytes.toUtf8(ctx, letters), cumulative, n, last, started)
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let n = 10000000;
+    let start = put(
+        Sink { hash: 0, total: 0 },
+        bytes.toUtf8(ctx, ">ONE Homo sapiens alu\n"),
+    );
+    let one = repeatFasta(ctx, bytes.toUtf8(ctx, ALU), 0, 2 * n, start);
+    let (two, last) = randomFasta(
+        ctx,
+        ">TWO IUB ambiguity codes\n",
+        IUB,
+        3 * n,
+        42,
+        one,
+    );
+    let (three, _) = randomFasta(
+        ctx,
+        ">THREE Homo sapiens frequency\n",
+        HOMO,
+        5 * n,
+        last,
+        two,
+    );
+    let _ = io
+        .println(host.stdout, "${three.total} bytes, hash ${three.hash}")
+        .ignore();
+    .Ok(())
+}

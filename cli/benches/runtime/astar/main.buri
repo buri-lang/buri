@@ -1,0 +1,195 @@
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/number" import * as number;
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let N: Int = 200;
+
+struct Candidate {
+    cost: Float,
+    position: Int,
+}
+
+fn swap<T, C: Allocator>(ctx: C, xs: [T], i: Int, j: Int): [T] {
+    match ((xs.get(i), xs.get(j))) {
+        (.Some(a), .Some(b)) => xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a),
+        _ => xs,
+    }
+}
+
+/// Roc's Lomuto partition: costs at or below the pivot go left.
+fn partitionFrom<C: Allocator>(
+    ctx: C,
+    xs: [Candidate],
+    i: Int,
+    j: Int,
+    high: Int,
+    pivot: Float,
+): (Int, [Candidate]) {
+    if (j == high) {
+        (i, swap(ctx, xs, i, high))
+    } else if (xs.get(j).map(fn(c) => c.cost <= pivot).withDefault(false)) {
+        partitionFrom(ctx, swap(ctx, xs, i, j), i + 1, j + 1, high, pivot)
+    } else {
+        partitionFrom(ctx, xs, i, j + 1, high, pivot)
+    }
+}
+
+/// Roc's quicksort by cost.
+fn quicksort<C: Allocator>(ctx: C, xs: [Candidate], low: Int, high: Int): [Candidate] {
+    if (low < high) {
+        let pivot = xs.get(high).map(fn(c) => c.cost).withDefault(0.0);
+        let (p, parted) = partitionFrom(ctx, xs, low, low, high, pivot);
+        let left = quicksort(ctx, parted, low, if (p > 0) { p - 1 } else { 0 });
+        quicksort(ctx, left, p + 1, high)
+    } else {
+        xs
+    }
+}
+
+fn heuristic(p: Int, goal: Int): Float {
+    (number.absoluteDifference(p % N, goal % N)
+        + number.absoluteDifference(p / N, goal / N)).toF64()
+}
+
+fn isWall(walls: [Bool], p: Int): Bool {
+    walls.get(p).withDefault(true)
+}
+
+fn neighbours<C: Allocator>(ctx: C, walls: [Bool], p: Int): [Int] {
+    let x = p % N;
+    let y = p / N;
+    [(y > 0, p - N), (y < N - 1, p + N), (x > 0, p - 1), (x < N - 1, p + 1)]
+        .filter(ctx, fn(edge) => edge.0 && !isWall(walls, edge.1))
+        .map(ctx, fn(edge) => edge.1)
+}
+
+fn pathLength(cameFrom: Map<Int, Int>, at: Int, length: Int): Int {
+    match (cameFrom.get(at)) {
+        .Some(p) => pathLength(cameFrom, p, length + 1),
+        .None => length,
+    }
+}
+
+struct State {
+    open: [Int],
+    costs: Map<Int, Float>,
+    cameFrom: Map<Int, Int>,
+    evaluated: Set<Int>,
+}
+
+/// Roc's update_cost: `nb` comes from `current` if that path to it is shorter.
+fn updateCost<C: Allocator>(ctx: C, s: State, current: Int, nb: Int): State {
+    let oldFrom = s.cameFrom.get(nb);
+    let cameFrom = s.cameFrom.insert(ctx, nb, current);
+    let distance = pathLength(cameFrom, nb, 0).toF64();
+    match ((s.costs.get(nb), oldFrom)) {
+        (.Some(prev), .Some(previous)) if !(distance < prev) => {
+            State { ..s, cameFrom: cameFrom.insert(ctx, nb, previous) }
+        },
+        (.Some(prev), .None) if !(distance < prev) => State { ..s, cameFrom: cameFrom },
+        _ => {
+            State { ..s, cameFrom: cameFrom, costs: s.costs.insert(ctx, nb, distance) }
+        },
+    }
+}
+
+fn visit<C: Allocator>(ctx: C, s: State, current: Int, nb: Int): State {
+    if (s.evaluated.has(nb)) {
+        s
+    } else {
+        let open = if (s.open.contains(nb)) { s.open } else { s.open.push(ctx, nb) };
+        updateCost(ctx, State { ..s, open: open }, current, nb)
+    }
+}
+
+fn visitAll<C: Allocator>(ctx: C, s: State, current: Int, nbs: [Int], i: Int): State {
+    match (nbs.get(i)) {
+        .None => s,
+        .Some(nb) => visitAll(ctx, visit(ctx, s, current, nb), current, nbs, i + 1),
+    }
+}
+
+fn candidates<C: Allocator>(ctx: C, s: State, goal: Int): [Candidate] {
+    s
+        .open
+        .filterMap(ctx, fn(p) => {
+            s
+                .costs
+                .get(p)
+                .map(fn(c) => Candidate { cost: c + heuristic(p, goal), position: p })
+        })
+}
+
+/// The number of steps taken, and the path length, or -1 if there is none.
+fn search<C: Allocator>(
+    ctx: C,
+    walls: [Bool],
+    goal: Int,
+    s: State,
+    steps: Int,
+): (Int, Int) {
+    let found = candidates(ctx, s, goal);
+    if (found.isEmpty()) {
+        (steps, -1)
+    } else {
+        let sorted = quicksort(ctx, found, 0, found.length() - 1);
+        let current = sorted.first().map(fn(c) => c.position).withDefault(0);
+        if (current == goal) {
+            (steps + 1, pathLength(s.cameFrom, goal, 0))
+        } else {
+            let at = s.open.indexOf(current).withDefault(0);
+            let last = s.open.length() - 1;
+            let open = s
+                .open
+                .replaceAt(ctx, at, s.open.get(last).withDefault(0))
+                .removeAt(ctx, last);
+            let next = State {
+                ..s,
+                open: open,
+                evaluated: s.evaluated.insert(ctx, current),
+            };
+            let visited = visitAll(
+                ctx,
+                next,
+                current,
+                neighbours(ctx, walls, current),
+                0,
+            );
+            search(ctx, walls, goal, visited, steps + 1)
+        }
+    }
+}
+
+fn makeWalls<C: Allocator>(ctx: C, seed: Int, left: Int, acc: [Bool]): [Bool] {
+    if (left == 0) {
+        acc
+    } else {
+        let next = seed * 48271 % 2147483647;
+        makeWalls(ctx, next, left - 1, acc.push(ctx, next % 100 < 25))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let start = 0;
+    let goal = N * N - 1;
+    let walls = [start, start + 1, start + N, goal, goal - 1, goal - N].foldCtx(
+        ctx,
+        fn(c, w: [Bool], p: Int) => w.replaceAt(c, p, false),
+        makeWalls(ctx, 42, N * N, []),
+    );
+    let first = State {
+        open: [start],
+        costs: map.empty<Int, Float>().insert(ctx, start, 0.0),
+        cameFrom: map.empty<Int, Int>(),
+        evaluated: set.empty<Int>(),
+    };
+    let (steps, found) = search(ctx, walls, goal, first, 0);
+    let _ = io.println(host.stdout, "steps: ${steps}\npath length: ${found}").ignore();
+    .Ok(())
+}

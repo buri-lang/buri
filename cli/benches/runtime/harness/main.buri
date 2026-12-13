@@ -1,0 +1,1536 @@
+//! The runtime benchmark harness: builds each program in every language, checks
+//! that every version prints the program's `expected.txt`, measures them and
+//! writes `results/`. `README.md` in the suite says how to run it.
+//!
+//! ```text
+//! buri run //harness -- build   [program ...]   compile, recording compile time and size
+//! buri run //harness -- check   [program ...]   run each binary once against expected.txt
+//! buri run //harness -- measure [program ...]   best of 5 runs under /usr/bin/time -l
+//! buri run //harness -- resume  [program ...]   measure only the languages with no runs yet
+//! buri run //harness -- report                  write results/results.json and results.md
+//! buri run //harness -- all     [program ...]   build, check, measure and report
+//! ```
+
+from "core/bytes" import * as bytes;
+from "core/env" import * as env;
+from "core/fs" import * as fs;
+from "core/fs" import { FileSystemRead, FileSystemWrite };
+from "core/io" import * as io;
+from "core/json" import * as json;
+from "core/json" import { Json };
+from "core/math" import * as math;
+from "core/order" import * as order;
+from "core/path" import * as path;
+from "core/path" import { Path };
+from "core/process" import * as process;
+from "core/process" import { Command, Output, Spawn };
+from "core/str" import * as str;
+from "core/time" import * as time;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Clock, Environment, IoError, Stdout };
+
+/// Every run is checked and kept; the figures are the best of these.
+let RUNS: Int = 5;
+
+/// The column every ratio divides by.
+let BASE: Str = "c_o3";
+
+/// One language's column: its key in the results, its name in the tables and
+/// the source file it builds.
+struct Lang {
+    key: Str,
+    name: Str,
+    file: Str,
+}
+
+fn languages(): [Lang] {
+    [
+        Lang { key: "c_o2", name: "C -O2", file: "c" },
+        Lang { key: "c_o3", name: "C -O3", file: "c" },
+        Lang { key: "rust", name: "Rust", file: "rs" },
+        Lang { key: "zig", name: "Zig", file: "zig" },
+        Lang { key: "go", name: "Go", file: "go" },
+        Lang { key: "roc", name: "Roc", file: "roc" },
+        Lang { key: "buri", name: "Buri", file: "buri" },
+        Lang { key: "buri_dev", name: "Buri dev", file: "buri" },
+    ]
+}
+
+/// Languages a program must have. The others may be missing.
+fn required(key: Str): Bool {
+    key == "c_o2" || key == "c_o3" || key == "rust" || key == "zig" || key == "go"
+}
+
+/// A program: its directory, where its non-Buri sources are (another
+/// program's, for a Buri-only variant) and its `info.json`.
+struct Program {
+    name: Str,
+    dir: Path,
+    others: Path,
+    info: Json,
+}
+
+struct Settings {
+    suite: Path,
+    work: Path,
+    buri: Str,
+    langs: [Str],
+    names: [Str],
+    idleMax: Option<Float>,
+    redoLoad: Option<Float>,
+    date: Option<Str>,
+}
+
+// ---------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------
+
+fn field(value: Json, key: Str): Option<Json> {
+    match (value) {
+        .Object(entries) => entries.find(fn(e) => e.0 == key).map(fn(e) => e.1),
+        _ => .None,
+    }
+}
+
+fn entries(value: Option<Json>): [(Str, Json)] {
+    match (value) {
+        .Some(.Object(entries)) => entries,
+        _ => [],
+    }
+}
+
+fn items(value: Option<Json>): [Json] {
+    match (value) {
+        .Some(.Array(items)) => items,
+        _ => [],
+    }
+}
+
+fn number(value: Option<Json>): Option<Float> {
+    match (value) {
+        .Some(.Num(text)) => text.toFloat(),
+        _ => .None,
+    }
+}
+
+fn text(value: Option<Json>): Str {
+    match (value) {
+        .Some(.Str(s)) => s,
+        _ => "",
+    }
+}
+
+fn flag(value: Option<Json>): Bool {
+    match (value) {
+        .Some(.Bool(b)) => b,
+        _ => false,
+    }
+}
+
+/// `value` with `key` set, replacing the entry in place or adding it last.
+fn put<C: Allocator>(ctx: C, value: Json, key: Str, item: Json): Json {
+    let old = entries(.Some(value));
+    if (old.any(fn(e) => e.0 == key)) {
+        .Object(old.map(ctx, fn(e) => if (e.0 == key) { (key, item) } else { e }))
+    } else {
+        .Object(old.push(ctx, (key, item)))
+    }
+}
+
+fn object(value: Option<Json>): Json {
+    match (value) {
+        .Some(.Object(entries)) => .Object(entries),
+        _ => .Object([]),
+    }
+}
+
+fn int<C: Allocator>(ctx: C, n: Int): Json {
+    .Num(str.fromInt(ctx, n))
+}
+
+fn float<C: Allocator>(ctx: C, x: Float, decimals: Int): Json {
+    .Num(str.fromFloatFixed(ctx, x, decimals))
+}
+
+fn optionalInt<C: Allocator>(ctx: C, n: Option<Int>): Json {
+    match (n) {
+        .Some(n) => int(ctx, n),
+        .None => .Null,
+    }
+}
+
+fn wholeOf(x: Float): Int {
+    x.wrapToI64()
+}
+
+// ---------------------------------------------------------------------------
+// Processes and files
+// ---------------------------------------------------------------------------
+
+fn utf8<C: Allocator>(ctx: C, octets: [U8]): Str {
+    bytes.fromUtf8Lossy(ctx, octets)
+}
+
+/// Runs `program` in `cwd` and answers what it left, or why it never ran.
+fn run<C: Allocator + Spawn>(
+    ctx: C,
+    program: Str,
+    arguments: [Str],
+    cwd: Path,
+): Result<Output, Str> {
+    let command = Command {
+        ..process.command(program, arguments),
+        workingDirectory: .Some(cwd),
+    };
+    match (process.run(ctx, command)) {
+        .Ok(out) => .Ok(out),
+        .Err(_e) => .Err(str.format(ctx, "`${program}` did not start")),
+    }
+}
+
+/// The first line a command prints, or the empty string.
+fn firstLine<C: Allocator + Spawn>(
+    ctx: C,
+    program: Str,
+    arguments: [Str],
+    cwd: Path,
+): Str {
+    match (run(ctx, program, arguments, cwd)) {
+        .Ok(out) => utf8(ctx, out.stdout).lines(ctx).getOr(0, "").trim(),
+        .Err(_e) => "",
+    }
+}
+
+fn say<C: Stdout>(ctx: C, line: Str): () {
+    let _ = io.println(ctx, line).ignore();
+    ()
+}
+
+/// `result`, or an error saying what could not be done to `at`.
+fn fail<T, E, C: Allocator>(
+    ctx: C,
+    result: Result<T, E>,
+    what: Str,
+    at: Path,
+): Result<T, Str> {
+    match (result) {
+        .Ok(value) => .Ok(value),
+        .Err(_e) => .Err(ioText(ctx, what, at)),
+    }
+}
+
+fn ioText<C: Allocator>(ctx: C, what: Str, at: Path): Str {
+    str.format(ctx, "could not ${what} ${at.text()}")
+}
+
+fn readJson<C: Allocator + FileSystemRead>(ctx: C, at: Path): Result<Json, Str> {
+    if (fs.exists(ctx, at)) {
+        let body = fail(ctx, fs.readText(ctx, at), "read", at)?;
+        fail(ctx, json.parse(ctx, body), "parse", at)
+    } else {
+        .Ok(.Object([]))
+    }
+}
+
+fn writeJson<C: Allocator + FileSystemRead + FileSystemWrite>(
+    ctx: C,
+    at: Path,
+    value: Json,
+): Result<(), Str> {
+    let _ = match (at.parent()) {
+        .Some(up) => fail(ctx, makeDirs(ctx, up), "make", up)?,
+        .None => (),
+    };
+    fail(
+        ctx,
+        fs.writeText(ctx, at, json.stringifyPretty(ctx, value, 1).concat(ctx, "\n")),
+        "write",
+        at,
+    )
+}
+
+/// Seconds from the `real` line `/usr/bin/time -p` writes.
+fn realSeconds<C: Allocator>(ctx: C, stderr: [U8]): Float {
+    utf8(ctx, stderr)
+        .lines(ctx)
+        .find(fn(l) => l.startsWith("real "))
+        .map(fn(l) => l.slice(5, l.length()).trim().toFloat().withDefault(0.0))
+        .withDefault(0.0)
+}
+
+/// The 1-minute load average.
+fn load1<C: Allocator + Spawn>(ctx: C, cwd: Path): Float {
+    let line = firstLine(ctx, "sysctl", ["-n", "vm.loadavg"], cwd);
+    line.words(ctx).getOr(1, "0").toFloat().withDefault(0.0)
+}
+
+fn now<C: Allocator + Spawn>(ctx: C, cwd: Path, format: Str): Str {
+    firstLine(ctx, "date", [format], cwd)
+}
+
+// ---------------------------------------------------------------------------
+// Programs
+// ---------------------------------------------------------------------------
+
+fn program<C: Allocator + FileSystemRead>(
+    ctx: C,
+    root: Path,
+    name: Str,
+): Result<Option<Program>, Str> {
+    let dir = root.join(ctx, name);
+    let infoPath = dir.join(ctx, "info.json");
+    if (fs.exists(ctx, infoPath)) {
+        let info = readJson(ctx, infoPath)?;
+        let sameAs = text(field(info, "same_as"));
+        let others = if (sameAs == "") { dir } else { root.join(ctx, sameAs) };
+        .Ok(.Some(Program { name: name, dir: dir, others: others, info: info }))
+    } else {
+        .Ok(.None)
+    }
+}
+
+/// Every program in `root`: each directory with an `info.json`.
+fn programsIn<C: Allocator + FileSystemRead>(
+    ctx: C,
+    root: Path,
+): Result<[Program], Str> {
+    let names = fail(ctx, fs.listDir(ctx, root), "list", root)?;
+    names.foldResultCtx(
+        ctx,
+        fn(c, acc, name) => {
+            match (program(c, root, name)?) {
+                .Some(p) => .Ok(acc.push(c, p)),
+                .None => .Ok(acc),
+            }
+        },
+        [],
+    )
+}
+
+/// The suite's programs and buri's runtime kernels, by name, limited to
+/// `names` when there are any.
+fn programs<C: Allocator + FileSystemRead>(
+    ctx: C,
+    s: Settings,
+): Result<[Program], Str> {
+    let kernels = s.suite.join(ctx, "../instructions/kernels");
+    let all = programsIn(ctx, s.suite)?.concat(ctx, programsIn(ctx, kernels)?);
+    let sorted = all.sortBy(ctx, order.by(fn(p: Program) => p.name, order.str));
+    let unknown = s.names.filter(ctx, fn(n) => !sorted.any(fn(p) => p.name == n));
+    if (unknown.isEmpty()) {
+        .Ok(if (s.names.isEmpty()) {
+            sorted
+        } else {
+            sorted.filter(ctx, fn(p) => s.names.contains(p.name))
+        })
+    } else {
+        .Err(str.format(ctx, "no such program: ${unknown.join(ctx, ", ")}"))
+    }
+}
+
+/// The source `lang` builds for `p`, if it has one: `main.<ext>`, or the
+/// kernels' `<name>.<ext>` for C and Rust.
+fn source<C: Allocator + FileSystemRead>(ctx: C, p: Program, lang: Lang): Option<Path> {
+    let dir = if (lang.file == "buri") { p.dir } else { p.others };
+    let main = dir.join(ctx, str.format(ctx, "main.${lang.file}"));
+    let named = dir.join(ctx, str.format(ctx, "${p.name}.${lang.file}"));
+    let skipped = lang.key == "buri_dev" && text(field(p.info, "no_dev")) != "";
+    if (skipped) {
+        .None
+    } else if (fs.exists(ctx, main)) {
+        .Some(main)
+    } else if (fs.exists(ctx, named)) {
+        .Some(named)
+    } else {
+        .None
+    }
+}
+
+fn lang(key: Str): Option<Lang> {
+    languages().find(fn(l) => l.key == key)
+}
+
+fn chosen<C: Allocator>(ctx: C, s: Settings): [Lang] {
+    languages().filterMap(ctx, fn(l) => {
+        if (s.langs.contains(l.key)) { .Some(l) } else { .None }
+    })
+}
+
+fn buildDir<C: Allocator>(ctx: C, s: Settings, p: Program, lang: Lang): Path {
+    s.work.join(ctx, str.format(ctx, "build/${p.name}/${lang.key}"))
+}
+
+fn binary<C: Allocator>(ctx: C, s: Settings, p: Program, lang: Lang): Path {
+    buildDir(ctx, s, p, lang).join(ctx, "bin")
+}
+
+// ---------------------------------------------------------------------------
+// build
+// ---------------------------------------------------------------------------
+
+fn compileArguments<C: Allocator>(
+    ctx: C,
+    s: Settings,
+    lang: Lang,
+    src: Path,
+    work: Path,
+): (Str, [Str]) {
+    let out = work.join(ctx, "bin").text();
+    match (lang.key) {
+        "c_o2" => ("/usr/bin/clang", ["-O2", "-std=c17", "-o", out, src.text(), "-lm"]),
+        "c_o3" => ("/usr/bin/clang", ["-O3", "-std=c17", "-o", out, src.text(), "-lm"]),
+        "rust" => {
+            (
+                "rustc",
+                [
+                    "--edition",
+                    "2021",
+                    "-C",
+                    "opt-level=3",
+                    "-C",
+                    "lto=fat",
+                    "-C",
+                    "codegen-units=1",
+                    "-C",
+                    "strip=debuginfo",
+                    "-o",
+                    out,
+                    src.text(),
+                ],
+            )
+        },
+        "zig" => {
+            (
+                "zig",
+                [
+                    "build-exe",
+                    "-O",
+                    "ReleaseFast",
+                    "--cache-dir",
+                    work.join(ctx, "zig-cache").text(),
+                    str.format(ctx, "-femit-bin=${out}"),
+                    src.text(),
+                ],
+            )
+        },
+        "go" => ("go", ["build", "-o", out, src.text()]),
+        "roc" => {
+            (
+                "roc",
+                [
+                    "build",
+                    "--opt=speed",
+                    "--no-cache",
+                    str.format(ctx, "--output=${out}"),
+                    src.text(),
+                ],
+            )
+        },
+        "buri" => (s.buri, ["build", "//prog", "--release"]),
+        _ => (s.buri, ["build", "//prog"]),
+    }
+}
+
+/// Lays out a fresh copy of the source in `work`: a repository with one
+/// package for Buri, the file alone otherwise. A comment with the time makes
+/// every copy new, so Go's and Zig's caches never serve this program's own
+/// compile and its compile time is real.
+fn layOut<C: Allocator + Clock + FileSystemRead + FileSystemWrite>(
+    ctx: C,
+    lang: Lang,
+    src: Path,
+    work: Path,
+): Result<Path, Str> {
+    let _ = fs.removeTree(ctx, work).ignore();
+    let made = fail(ctx, makeDirs(ctx, work), "make", work)?;
+    let body = fail(ctx, fs.readText(ctx, src), "read", src)?;
+    let comment = if (lang.file == "roc") { "#" } else { "//" };
+    let nonce = str.format(ctx, "\n${comment} build nonce ${time.now(ctx).0}\n");
+    let copy = if (lang.file == "buri") {
+        let repo = work.join(ctx, "REPO.buri");
+        let _ = fail(
+            ctx,
+            fs.writeText(ctx, repo, "# One suite program, one native binary.\n"),
+            "write",
+            repo,
+        )?;
+        let pkg = work.join(ctx, "prog");
+        let _ = fail(ctx, fs.makeDir(ctx, pkg), "make", pkg)?;
+        let build = pkg.join(ctx, "BUILD.buri");
+        let _ = fail(
+            ctx,
+            fs.writeText(
+                ctx,
+                build,
+                "binary {\n    outputs: [{ platform: \"native\" }]\n}\n",
+            ),
+            "write",
+            build,
+        )?;
+        pkg.join(ctx, "main.buri")
+    } else {
+        work.join(ctx, str.format(ctx, "main.${lang.file}"))
+    };
+    let _ = fail(ctx, fs.writeText(ctx, copy, body.concat(ctx, nonce)), "write", copy)?;
+    let _ = made;
+    .Ok(copy)
+}
+
+/// The one executable a Buri build wrote, copied to `work/bin`.
+fn takeBuriBinary<C: Allocator + FileSystemRead + FileSystemWrite>(
+    ctx: C,
+    work: Path,
+): Result<(), Str> {
+    let native = work.join(ctx, ".buri/out/native");
+    let variants = fail(ctx, fs.listDir(ctx, native), "list", native)?;
+    let built = native.join(ctx, variants.getOr(0, "")).join(ctx, "prog/prog");
+    let out = work.join(ctx, "bin");
+    fail(ctx, fs.rename(ctx, built, out), "move", built)
+}
+
+/// Builds one language of one program and answers its record.
+fn buildOne<C: Allocator + Clock + FileSystemRead + FileSystemWrite + Spawn + Stdout>(
+    ctx: C,
+    s: Settings,
+    p: Program,
+    lang: Lang,
+    src: Path,
+): Result<Json, Str> {
+    let work = buildDir(ctx, s, p, lang);
+    let copy = layOut(ctx, lang, src, work)?;
+    let (program, arguments) = compileArguments(ctx, s, lang, copy, work);
+    let out = run(ctx, "/usr/bin/time", ["-p", program].concat(ctx, arguments), work)?;
+    let seconds = realSeconds(ctx, out.stderr);
+    let taken = if (out.code == 0 && lang.file == "buri") {
+        takeBuriBinary(ctx, work)
+    } else {
+        .Ok(())
+    };
+    match (taken) {
+        .Ok(()) if out.code == 0 => {
+            let bin = work.join(ctx, "bin");
+            let size = fs.metadata(ctx, bin).map(fn(m) => m.size).withDefault(0);
+            let _ = say(
+                ctx,
+                str.format(
+                    ctx,
+                    "built ${p.name.padEnd(ctx, 18, ' ')} ${lang
+                        .key
+                        .padEnd(ctx, 8, ' ')} ${str.fromFloatFixed(
+                        ctx,
+                        seconds,
+                        2,
+                    )} s ${size} B",
+                ),
+            );
+            .Ok(
+                .Object([
+                    ("compile_s", float(ctx, seconds, 3)),
+                    ("ok", .Bool(true)),
+                    ("size", int(ctx, size)),
+                ]),
+            )
+        },
+        _ => {
+            let why = utf8(ctx, out.stderr);
+            let tail = why.slice(
+                if (why.length() > 3000) { why.length() - 3000 } else { 0 },
+                why.length(),
+            );
+            let _ = say(
+                ctx,
+                str.format(ctx, "BUILD FAIL ${p.name} ${lang.key}\n${tail}"),
+            );
+            .Ok(.Object([("ok", .Bool(false))]))
+        },
+    }
+}
+
+/// What each toolchain says its version is.
+fn version<C: Allocator + Spawn>(ctx: C, s: Settings, lang: Lang): Str {
+    let cwd = s.work;
+    match (lang.key) {
+        "c_o2" => {
+            firstLine(ctx, "/usr/bin/clang", ["--version"], cwd).concat(
+                ctx,
+                "; -O2 and -O3, -std=c17",
+            )
+        },
+        "c_o3" => {
+            firstLine(ctx, "/usr/bin/clang", ["--version"], cwd).concat(
+                ctx,
+                "; -O2 and -O3, -std=c17",
+            )
+        },
+        "rust" => {
+            firstLine(ctx, "rustc", ["--version"], cwd).concat(
+                ctx,
+                "; -C opt-level=3 -C lto=fat -C codegen-units=1 -C strip=debuginfo",
+            )
+        },
+        "zig" => {
+            str.format(
+                ctx,
+                "zig ${firstLine(ctx, "zig", ["version"], cwd)}; -O ReleaseFast",
+            )
+        },
+        "go" => {
+            firstLine(ctx, "go", ["version"], cwd).concat(ctx, "; default go build")
+        },
+        "roc" => {
+            firstLine(ctx, "roc", ["version"], cwd).concat(
+                ctx,
+                "; roc build --opt=speed, echo platform",
+            )
+        },
+        _ => {
+            str.format(
+                ctx,
+                "${firstLine(
+                    ctx,
+                    s.buri,
+                    ["version"],
+                    cwd,
+                )} from a checkout at ${firstLine(
+                    ctx,
+                    "git",
+                    ["-C", s.suite.text(), "rev-parse", "--short", "HEAD"],
+                    cwd,
+                )}; buri build --release (LLVM) for Buri, the default dev build for Buri dev",
+            )
+        },
+    }
+}
+
+fn build<C: Allocator + Clock + FileSystemRead + FileSystemWrite + Spawn + Stdout>(
+    ctx: C,
+    s: Settings,
+    ps: [Program],
+    runs: Json,
+): Result<Json, Str> {
+    let toolchains = chosen(ctx, s).foldCtx(
+        ctx,
+        fn(c, acc, l) => put(c, acc, family(l), .Str(version(c, s, l))),
+        object(field(runs, "toolchains")),
+    );
+    let started = put(ctx, runs, "toolchains", toolchains);
+    ps.foldResultCtx(
+        ctx,
+        fn(c, acc, p) => {
+            let all = object(field(acc, "programs"));
+            let entry = object(field(all, p.name));
+            let records = chosen(c, s).foldResultCtx(
+                c,
+                fn(c2, records, l) => {
+                    match (source(c2, p, l)) {
+                        .Some(src) => {
+                            .Ok(put(c2, records, l.key, buildOne(c2, s, p, l, src)?))
+                        },
+                        .None => .Ok(records),
+                    }
+                },
+                object(field(entry, "build")),
+            )?;
+            let saved = put(
+                c,
+                acc,
+                "programs",
+                put(c, all, p.name, put(c, entry, "build", records)),
+            );
+            let _ = writeJson(c, runsPath(c, s), saved)?;
+            .Ok(saved)
+        },
+        started,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// check
+// ---------------------------------------------------------------------------
+
+fn expected<C: Allocator + FileSystemRead>(ctx: C, p: Program): Result<[U8], Str> {
+    let at = p.dir.join(ctx, "expected.txt");
+    fail(ctx, fs.readBytes(ctx, at), "read", at)
+}
+
+/// Runs each built binary once. Answers whether every one printed the
+/// program's expected output and every required language was there.
+fn check<C: Allocator + FileSystemRead + Spawn + Stdout>(
+    ctx: C,
+    s: Settings,
+    ps: [Program],
+): Result<Bool, Str> {
+    let bad = ps.foldResultCtx(
+        ctx,
+        fn(c, bad: [Str], p) => {
+            let want = expected(c, p)?;
+            let none: [Bool] = [];
+            let verdicts = chosen(c, s).foldResultCtx(
+                c,
+                fn(c2, acc: [Bool], l) => {
+                    let bin = binary(c2, s, p, l);
+                    if (fs.exists(c2, bin)) {
+                        let out = run(
+                            c2,
+                            "/usr/bin/time",
+                            ["-p", bin.text()],
+                            buildDir(c2, s, p, l),
+                        )?;
+                        let ok = out.code == 0 && out.stdout == want;
+                        let mark = if (ok) { "ok  " } else { "DIFF" };
+                        let _ = say(
+                            c2,
+                            str.format(
+                                c2,
+                                "${mark}  ${p.name.padEnd(c2, 18, ' ')} ${l
+                                    .key
+                                    .padEnd(c2, 8, ' ')} ${str.fromFloatFixed(
+                                    c2,
+                                    realSeconds(c2, out.stderr),
+                                    3,
+                                )} s",
+                            ),
+                        );
+                        let said = utf8(c2, out.stdout);
+                        let shownLength = if (ok) {
+                            0
+                        } else if (said.length() > 200) {
+                            200
+                        } else {
+                            said.length()
+                        };
+                        let _ = if (shownLength > 0) {
+                            say(c2, said.slice(0, shownLength))
+                        } else {
+                            ()
+                        };
+                        .Ok(acc.push(c2, ok))
+                    } else if (required(l.key)) {
+                        let _ = say(c2, str.format(c2, "MISSING  ${p.name} ${l.key}"));
+                        .Ok(acc.push(c2, false))
+                    } else {
+                        .Ok(acc)
+                    }
+                },
+                none,
+            )?;
+            .Ok(if (verdicts.all(fn(v) => v)) { bad } else { bad.push(c, p.name) })
+        },
+        [],
+    )?;
+    let _ = say(
+        ctx,
+        str.format(
+            ctx,
+            "mismatches: ${if (bad.isEmpty()) { "none" } else { bad.join(ctx, ", ") }}",
+        ),
+    );
+    .Ok(bad.isEmpty())
+}
+
+// ---------------------------------------------------------------------------
+// measure
+// ---------------------------------------------------------------------------
+
+/// The count on the line of `/usr/bin/time -l`'s report that ends in `label`.
+fn counted<C: Allocator>(ctx: C, report: [Str], label: Str): Option<Int> {
+    report
+        .find(fn(l) => l.trim().endsWith(label))
+        .map(fn(l) => l.trim())
+        .withDefault("")
+        .splitOnce(" ")
+        .map(fn(parts) => parts.0)
+        .withDefault("")
+        .toInt()
+}
+
+/// One run under `/usr/bin/time -l`: its wall time around the whole process,
+/// and what the report says. An error if it failed or printed anything else.
+fn oneRun<C: Allocator + Clock + Spawn>(
+    ctx: C,
+    s: Settings,
+    p: Program,
+    lang: Lang,
+    want: [U8],
+): Result<Json, Str> {
+    let bin = binary(ctx, s, p, lang);
+    let started = time.monotonic(ctx);
+    let out = run(ctx, "/usr/bin/time", ["-l", bin.text()], buildDir(ctx, s, p, lang))?;
+    let wall = time.elapsed(ctx, started).nanoseconds().toF64() / 1000000000.0;
+    if (out.code != 0 || out.stdout != want) {
+        .Err(str.format(ctx, "${p.name} ${lang.key}: bad run (exit ${out.code})"))
+    } else {
+        let report = utf8(ctx, out.stderr).lines(ctx);
+        let times = report
+            .find(fn(l) => l.contains(" real "))
+            .withDefault("")
+            .words(ctx);
+        .Ok(
+            .Object([
+                ("wall", float(ctx, wall, 6)),
+                ("user", .Num(times.getOr(2, "0"))),
+                ("sys", .Num(times.getOr(4, "0"))),
+                (
+                    "instructions",
+                    optionalInt(ctx, counted(ctx, report, "instructions retired")),
+                ),
+                ("cycles", optionalInt(ctx, counted(ctx, report, "cycles elapsed"))),
+                (
+                    "peak_footprint",
+                    optionalInt(ctx, counted(ctx, report, "peak memory footprint")),
+                ),
+                (
+                    "max_rss",
+                    optionalInt(ctx, counted(ctx, report, "maximum resident set size")),
+                ),
+            ]),
+        )
+    }
+}
+
+/// Waits until the 1-minute load is below `idleMax`, and answers it.
+fn waitIdle<C: Allocator + Clock + Spawn + Stdout>(ctx: C, s: Settings): Float {
+    let load = load1(ctx, s.work);
+    match (s.idleMax) {
+        .Some(limit) if load >= limit => {
+            let _ = say(
+                ctx,
+                str.format(
+                    ctx,
+                    "  load ${str.fromFloatFixed(ctx, load, 2)} >= ${str.fromFloatFixed(
+                        ctx,
+                        limit,
+                        1,
+                    )}, waiting 60 s",
+                ),
+            );
+            let _ = time.sleep(ctx, time.seconds(60));
+            waitIdle(ctx, s)
+        },
+        _ => load,
+    }
+}
+
+/// One discarded run per language (a new binary's first exec on macOS adds
+/// up to a second), then `RUNS` runs. Answers the runs and every load seen.
+fn runAll<C: Allocator + Clock + Spawn>(
+    ctx: C,
+    s: Settings,
+    p: Program,
+    todo: [Lang],
+    want: [U8],
+): Result<(Json, [Float]), Str> {
+    todo.foldResultCtx(
+        ctx,
+        fn(c, acc, l) => {
+            let _ = oneRun(c, s, p, l, want)?;
+            let none: ([Json], [Float]) = ([], []);
+            let (runs, loads) = [1, 2, 3, 4, 5]
+                .take(c, RUNS)
+                .foldResultCtx(
+                    c,
+                    fn(c2, got: ([Json], [Float]), _i) => {
+                        let one = oneRun(c2, s, p, l, want)?;
+                        .Ok((got.0.push(c2, one), got.1.push(c2, load1(c2, s.work))))
+                    },
+                    none,
+                )?;
+            .Ok((put(c, acc.0, l.key, .Array(runs)), acc.1.concat(c, loads)))
+        },
+        (.Object([]), []),
+    )
+}
+
+/// Measures until a program's runs stay under `redoLoad`, up to 5 attempts.
+fn attempt<C: Allocator + Clock + Spawn + Stdout>(
+    ctx: C,
+    s: Settings,
+    p: Program,
+    todo: [Lang],
+    want: [U8],
+    n: Int,
+): Result<Json, Str> {
+    let before = waitIdle(ctx, s);
+    let (runs, loads) = runAll(ctx, s, p, todo, want)?;
+    let after = load1(ctx, s.work);
+    let peak = loads
+        .push(ctx, before)
+        .push(ctx, after)
+        .fold(fn(m, x) => if (x > m) { x } else { m }, 0.0);
+    let _ = say(
+        ctx,
+        str.format(
+            ctx,
+            "${p.name}: attempt ${n} load before ${str.fromFloatFixed(
+                ctx,
+                before,
+                2,
+            )} after ${str.fromFloatFixed(ctx, after, 2)} max ${str.fromFloatFixed(
+                ctx,
+                peak,
+                2,
+            )}",
+        ),
+    );
+    let redo = match (s.redoLoad) {
+        .Some(limit) => peak > limit && n < 5,
+        .None => false,
+    };
+    if (redo) {
+        let _ = say(ctx, str.format(ctx, "  ${p.name}: load rose, redoing"));
+        attempt(ctx, s, p, todo, want, n + 1)
+    } else {
+        .Ok(
+            .Object([
+                ("attempts", int(ctx, n)),
+                ("load_after", float(ctx, after, 2)),
+                ("load_before", float(ctx, before, 2)),
+                ("load_max", float(ctx, peak, 2)),
+                ("when", .Str(now(ctx, s.work, "+%Y-%m-%d %H:%M:%S"))),
+                ("runs", runs),
+            ]),
+        )
+    }
+}
+
+fn measure<C: Allocator + Clock + FileSystemRead + FileSystemWrite + Spawn + Stdout>(
+    ctx: C,
+    s: Settings,
+    ps: [Program],
+    runs: Json,
+    missingOnly: Bool,
+): Result<Json, Str> {
+    ps.foldResultCtx(
+        ctx,
+        fn(c, acc, p) => {
+            let all = object(field(acc, "programs"));
+            let entry = object(field(all, p.name));
+            let had = object(field(entry, "runs"));
+            let todo = chosen(c, s).filterCtx(c, fn(c2, l) => {
+                fs.exists(c2, binary(c2, s, p, l))
+                    && !(missingOnly && field(had, l.key).isSome())
+            });
+            if (todo.isEmpty()) {
+                .Ok(acc)
+            } else {
+                let want = expected(c, p)?;
+                let got = attempt(c, s, p, todo, want, 1)?;
+                let measuredRuns = object(field(got, "runs"));
+                let load = entries(.Some(got)).filter(c, fn(e) => e.0 != "runs");
+                // Languages measured apart from the rest keep their own load.
+                let partial = entries(.Some(had)).any(fn(e) => {
+                    !todo.any(fn(l) => l.key == e.0)
+                });
+                let merged = entries(.Some(measuredRuns)).foldCtx(
+                    c,
+                    fn(c2, r, e) => put(c2, r, e.0, e.1),
+                    had,
+                );
+                let updated = if (partial) {
+                    let loads = todo.foldCtx(
+                        c,
+                        fn(c2, m, l) => put(c2, m, l.key, .Object(load)),
+                        object(field(entry, "lang_loads")),
+                    );
+                    put(c, put(c, entry, "runs", merged), "lang_loads", loads)
+                } else {
+                    let fresh = load.foldCtx(
+                        c,
+                        fn(c2, m, e) => put(c2, m, e.0, e.1),
+                        entry,
+                    );
+                    put(c, put(c, fresh, "runs", merged), "lang_loads", .Object([]))
+                };
+                let saved = put(c, acc, "programs", put(c, all, p.name, updated));
+                let _ = writeJson(c, runsPath(c, s), saved)?;
+                .Ok(saved)
+            }
+        },
+        runs,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// report
+// ---------------------------------------------------------------------------
+
+fn floats<C: Allocator>(ctx: C, runs: [Json], key: Str): [Float] {
+    runs.filterMap(ctx, fn(r) => number(field(r, key)))
+}
+
+fn least(xs: [Float]): Option<Float> {
+    xs.fold(
+        fn(m, x) => {
+            match (m) {
+                .Some(y) if y <= x => .Some(y),
+                _ => .Some(x),
+            }
+        },
+        .None,
+    )
+}
+
+fn median<C: Allocator>(ctx: C, xs: [Float]): Option<Float> {
+    let sorted = xs.sortBy(ctx, fn(a, b) => order.float(a, b));
+    let n = sorted.length();
+    if (n == 0) {
+        .None
+    } else if (n % 2 == 1) {
+        sorted.get(n / 2)
+    } else {
+        .Some((sorted.getOr(n / 2 - 1, 0.0) + sorted.getOr(n / 2, 0.0)) / 2.0)
+    }
+}
+
+fn maybeFloat<C: Allocator>(ctx: C, x: Option<Float>, decimals: Int): Json {
+    match (x) {
+        .Some(x) => float(ctx, x, decimals),
+        .None => .Null,
+    }
+}
+
+fn maybeWhole<C: Allocator>(ctx: C, x: Option<Float>): Json {
+    match (x) {
+        .Some(x) => int(ctx, wholeOf(x)),
+        .None => .Null,
+    }
+}
+
+/// One language's figures for a program: the best of its runs, the median
+/// peak memory, and its compile record.
+fn summarize<C: Allocator>(ctx: C, runs: [Json], record: Json): Json {
+    let cpu = runs.map(ctx, fn(r) => {
+        number(field(r, "user")).withDefault(0.0)
+            + number(field(r, "sys")).withDefault(0.0)
+    });
+    .Object([
+        ("wall_s", maybeFloat(ctx, least(floats(ctx, runs, "wall")), 4)),
+        ("wall_median_s", maybeFloat(ctx, median(ctx, floats(ctx, runs, "wall")), 4)),
+        ("cpu_s", maybeFloat(ctx, least(cpu), 3)),
+        ("instructions", maybeWhole(ctx, least(floats(ctx, runs, "instructions")))),
+        ("cycles", maybeWhole(ctx, least(floats(ctx, runs, "cycles")))),
+        (
+            "peak_bytes",
+            maybeWhole(ctx, median(ctx, floats(ctx, runs, "peak_footprint"))),
+        ),
+        ("max_rss_bytes", maybeWhole(ctx, least(floats(ctx, runs, "max_rss")))),
+        ("compile_s", field(record, "compile_s").withDefault(.Null)),
+        ("size", field(record, "size").withDefault(.Null)),
+    ])
+}
+
+fn geomean(xs: [Float]): Option<Float> {
+    let kept = xs.count(fn(x) => x > 0.0);
+    if (kept == 0) {
+        .None
+    } else {
+        let logs = xs.fold(
+            fn(sum, x) => if (x > 0.0) { sum + math.ln(x) } else { sum },
+            0.0,
+        );
+        .Some(math.exp(logs / kept.toF64()))
+    }
+}
+
+let METRICS: [Str] = [
+    "wall_s",
+    "cpu_s",
+    "instructions",
+    "cycles",
+    "peak_bytes",
+    "size",
+    "compile_s",
+];
+
+fn metric(row: Json, lang: Str, key: Str): Option<Float> {
+    match (field(row, "languages")) {
+        .Some(languages) => {
+            match (field(languages, lang)) {
+                .Some(figures) => number(field(figures, key)),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+}
+
+fn hasLang(row: Json, lang: Str): Bool {
+    match (field(row, "languages")) {
+        .Some(languages) => field(languages, lang).isSome(),
+        .None => false,
+    }
+}
+
+/// Whichever of the two has the lower best wall time; the earlier on a tie.
+fn faster(best: Option<(Str, Json)>, f: (Str, Json)): Option<(Str, Json)> {
+    match (best) {
+        .Some(b) if number(field(b.1, "wall_s")).withDefault(0.0)
+            <= number(field(f.1, "wall_s")).withDefault(0.0) => .Some(b),
+        _ => .Some(f),
+    }
+}
+
+fn row<C: Allocator>(ctx: C, ps: [Program], name: Str, raw: Json): Json {
+    let info = ps
+        .find(fn(p) => p.name == name)
+        .map(fn(p) => p.info)
+        .withDefault(.Object([]));
+    let records = object(field(raw, "build"));
+    let figures = entries(field(raw, "runs")).mapCtx(ctx, fn(c, e) => {
+        (e.0, summarize(c, items(.Some(e.1)), object(field(records, e.0))))
+    });
+    let ordered = languages().filterMap(ctx, fn(l) => {
+        figures.find(fn(f) => f.0 == l.key)
+    });
+    let none: Option<(Str, Json)> = .None;
+    let fastest = ordered.fold(faster, none);
+    .Object([
+        ("program", .Str(name)),
+        ("area", field(info, "area").withDefault(.Str(""))),
+        ("from_roc", .Bool(flag(field(info, "from_roc")))),
+        ("load_before", field(raw, "load_before").withDefault(.Null)),
+        ("load_after", field(raw, "load_after").withDefault(.Null)),
+        ("load_max", field(raw, "load_max").withDefault(.Null)),
+        ("measured_at", field(raw, "when").withDefault(.Null)),
+        ("attempts", field(raw, "attempts").withDefault(.Null)),
+        ("lang_loads", object(field(raw, "lang_loads"))),
+        ("languages", .Object(ordered)),
+        ("fastest", .Str(fastest.map(fn(f) => f.0).withDefault(""))),
+    ])
+}
+
+fn geomeans<C: Allocator>(ctx: C, rows: [Json], present: [Lang]): Json {
+    .Object(
+        present.mapCtx(ctx, fn(c, l) => {
+            let means = METRICS.mapCtx(c, fn(c2, m) => {
+                let ratios = rows.filterMap(c2, fn(r) => {
+                    match ((metric(r, l.key, m), metric(r, BASE, m))) {
+                        (.Some(a), .Some(b)) if a > 0.0 && b > 0.0 => .Some(a / b),
+                        _ => .None,
+                    }
+                });
+                (m, maybeFloat(c2, geomean(ratios), 3))
+            });
+            let fastest = rows.count(fn(r) => text(field(r, "fastest")) == l.key);
+            let count = rows.count(fn(r) => hasLang(r, l.key));
+            (
+                l.key,
+                .Object(
+                    means
+                        .push(c, ("fastest_count", int(c, fastest)))
+                        .push(c, ("programs", int(c, count))),
+                ),
+            )
+        }),
+    )
+}
+
+fn machine<C: Allocator + Spawn>(ctx: C, s: Settings): Json {
+    let cpu = firstLine(ctx, "sysctl", ["-n", "machdep.cpu.brand_string"], s.work);
+    let cores = firstLine(ctx, "sysctl", ["-n", "hw.ncpu"], s.work);
+    let memory = firstLine(ctx, "sysctl", ["-n", "hw.memsize"], s.work)
+        .toInt()
+        .withDefault(0);
+    let os = firstLine(ctx, "sw_vers", ["-productVersion"], s.work);
+    .Object([
+        ("cpu", .Str(cpu)),
+        ("cores", .Str(cores)),
+        ("memory_gb", int(ctx, memory / 1073741824)),
+        ("os", .Str(os)),
+    ])
+}
+
+fn report<C: Allocator + FileSystemRead + FileSystemWrite + Spawn + Stdout>(
+    ctx: C,
+    s: Settings,
+    ps: [Program],
+    runs: Json,
+): Result<(), Str> {
+    let raw = entries(field(runs, "programs"))
+        .filter(ctx, fn(e: (Str, Json)) => {
+            entries(field(e.1, "runs")).isEmpty() == false
+        })
+        .sortBy(ctx, order.by(fn(e: (Str, Json)) => e.0, order.str));
+    let rows = raw.mapCtx(ctx, fn(c, e) => row(c, ps, e.0, e.1));
+    let present = languages().filter(ctx, fn(l) => {
+        rows.any(fn(r) => hasLang(r, l.key))
+    });
+    let date = match (s.date) {
+        .Some(d) => d,
+        .None => now(ctx, s.work, "+%Y-%m-%d"),
+    };
+    let doc: Json = .Object([
+        ("date", .Str(date)),
+        ("machine", machine(ctx, s)),
+        ("toolchains", object(field(runs, "toolchains"))),
+        ("runs_per_language", int(ctx, RUNS)),
+        ("wall", .Str("best of runs")),
+        ("baseline", .Str(BASE)),
+        ("geomean_vs_c_o3", geomeans(ctx, rows, present)),
+        ("programs", .Array(rows)),
+    ]);
+    let results = s.suite.join(ctx, "results");
+    let _ = writeJson(ctx, results.join(ctx, "results.json"), doc)?;
+    let page = results.join(ctx, "results.md");
+    let _ = fail(
+        ctx,
+        fs.writeText(ctx, page, markdown(ctx, doc, present)),
+        "write",
+        page,
+    )?;
+    let _ = say(ctx, "wrote results/results.json and results/results.md");
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The readable page
+// ---------------------------------------------------------------------------
+
+fn ms<C: Allocator>(ctx: C, seconds: Float): Str {
+    if (seconds < 10.0) {
+        str.format(ctx, "${str.fromFloatFixed(ctx, seconds * 1000.0, 0)} ms")
+    } else {
+        str.format(ctx, "${str.fromFloatFixed(ctx, seconds, 1)} s")
+    }
+}
+
+fn count<C: Allocator>(ctx: C, n: Float): Str {
+    if (n >= 1000000000.0) {
+        str.format(ctx, "${str.fromFloatFixed(ctx, n / 1000000000.0, 2)} B")
+    } else if (n >= 1000000.0) {
+        str.format(ctx, "${str.fromFloatFixed(ctx, n / 1000000.0, 1)} M")
+    } else {
+        str.format(ctx, "${str.fromFloatFixed(ctx, n / 1000.0, 0)} k")
+    }
+}
+
+fn memory<C: Allocator>(ctx: C, b: Float): Str {
+    if (b >= 1048576.0) {
+        str.format(ctx, "${str.fromFloatFixed(ctx, b / 1048576.0, 1)} MiB")
+    } else {
+        str.format(ctx, "${str.fromFloatFixed(ctx, b / 1024.0, 0)} KiB")
+    }
+}
+
+fn ratio<C: Allocator>(ctx: C, x: Option<Float>): Str {
+    match (x) {
+        .Some(x) => str.fromFloatFixed(ctx, x, 2),
+        .None => "–",
+    }
+}
+
+fn shown<C: Allocator>(ctx: C, key: Str, x: Float): Str {
+    match (key) {
+        "wall_s" => ms(ctx, x),
+        "cpu_s" => ms(ctx, x),
+        "instructions" => count(ctx, x),
+        _ => memory(ctx, x),
+    }
+}
+
+fn nameOf(key: Str): Str {
+    lang(key).map(fn(l) => l.name).withDefault(key)
+}
+
+fn twoDecimals<C: Allocator>(ctx: C, x: Option<Json>): Str {
+    str.fromFloatFixed(ctx, number(x).withDefault(0.0), 2)
+}
+
+fn markdown<C: Allocator>(ctx: C, doc: Json, present: [Lang]): Str {
+    let m = object(field(doc, "machine"));
+    let rows = items(field(doc, "programs"));
+    let means = object(field(doc, "geomean_vs_c_o3"));
+    let intro = [
+        str.format(ctx, "# Runtime benchmark results, ${text(field(doc, "date"))}"),
+        "",
+        str.format(
+            ctx,
+            "Measured on an ${text(field(m, "cpu"))} (${text(
+                field(m, "cores"),
+            )} cores, ${twoDecimals(ctx, field(m, "memory_gb")).replace(
+                ctx,
+                ".00",
+                "",
+            )} GB, macOS ${text(
+                field(m, "os"),
+            )}). Each figure is the best of ${RUNS} runs, and peak memory is the median peak memory footprint. The last table shows the 1-minute load during each program's runs; where it was high, instructions retired compare better than wall time.",
+        ),
+        "",
+        "Toolchains:",
+        "",
+    ].concat(
+        ctx,
+        entries(field(doc, "toolchains")).mapCtx(ctx, fn(c, e) => {
+            str.format(c, "- ${e.0}: ${text(.Some(e.1))}")
+        }),
+    );
+    let meanRows = present.mapCtx(ctx, fn(c, l) => {
+        let g = object(field(means, l.key));
+        let cells = METRICS.mapCtx(c, fn(c2, k) => ratio(c2, number(field(g, k))));
+        str.format(
+            c,
+            "| ${l.name} | ${wholeOf(
+                number(field(g, "programs")).withDefault(0.0),
+            )} | ${cells.join(c, " | ")} | ${wholeOf(
+                number(field(g, "fastest_count")).withDefault(0.0),
+            )} |",
+        )
+    });
+    let geo = [
+        "",
+        "## Geometric means relative to C -O3",
+        "",
+        "Lower is better, and 1.00 equals C -O3. Each mean covers only the programs that language has, so a language with fewer programs is compared on that subset.",
+        "",
+        "| Language | Programs | Wall | CPU | Instructions | Cycles | Peak memory | Binary size | Compile time | Fastest in |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ].concat(ctx, meanRows);
+    let tables = [
+        ("Wall time, best of 5", "wall_s"),
+        ("CPU time, user + sys", "cpu_s"),
+        ("Instructions retired", "instructions"),
+        ("Peak memory footprint", "peak_bytes"),
+    ].flatMapCtx(ctx, fn(c, t) => {
+        let wall = t.1 == "wall_s";
+        let header = str.format(
+            c,
+            "| Program | ${present.map(c, fn(l) => l.name).join(c, " | ")} |${if (
+                wall
+            ) {
+                " Fastest |"
+            } else {
+                ""
+            }}",
+        );
+        let rule = str.format(
+            c,
+            "|---|${"---:|".repeat(c, present.length())}${if (wall) {
+                "---|"
+            } else {
+                ""
+            }}",
+        );
+        let body = rows.mapCtx(c, fn(c2, r) => {
+            let cells = present.mapCtx(c2, fn(c3, l) => {
+                match (metric(r, l.key, t.1)) {
+                    .Some(x) => shown(c3, t.1, x),
+                    .None => "–",
+                }
+            });
+            let name = str.format(
+                c2,
+                "${text(field(r, "program"))}${if (flag(field(r, "from_roc"))) {
+                    " (Roc)"
+                } else {
+                    ""
+                }}",
+            );
+            let fastest = if (wall) {
+                str.format(c2, " ${nameOf(text(field(r, "fastest")))} |")
+            } else {
+                ""
+            };
+            str.format(c2, "| ${name} | ${cells.join(c2, " | ")} |${fastest}")
+        });
+        ["", str.format(c, "## ${t.0}"), "", header, rule].concat(c, body)
+    });
+    let loads = rows.flatMapCtx(ctx, fn(c, r) => {
+        let name = text(field(r, "program"));
+        let first = str.format(
+            c,
+            "| ${name} | ${twoDecimals(c, field(r, "load_before"))} | ${twoDecimals(
+                c,
+                field(r, "load_after"),
+            )} | ${twoDecimals(c, field(r, "load_max"))} | ${wholeOf(
+                number(field(r, "attempts")).withDefault(0.0),
+            )} |",
+        );
+        let apart = entries(field(r, "lang_loads"))
+            .sortBy(c, order.by(fn(e: (Str, Json)) => e.0, order.str))
+            .mapCtx(c, fn(c2, e) => {
+                str.format(
+                    c2,
+                    "| ${name}, ${nameOf(e.0)} only | ${twoDecimals(
+                        c2,
+                        field(e.1, "load_before"),
+                    )} | ${twoDecimals(c2, field(e.1, "load_after"))} | ${twoDecimals(
+                        c2,
+                        field(e.1, "load_max"),
+                    )} | ${wholeOf(number(field(e.1, "attempts")).withDefault(0.0))} |",
+                )
+            });
+        [first].concat(c, apart)
+    });
+    let loadTable = [
+        "",
+        "## Load during each program's runs",
+        "",
+        "A language measured later than the rest of its program has its own row.",
+        "",
+        "| Program | Before | After | Highest | Attempts |",
+        "|---|---:|---:|---:|---:|",
+    ].concat(ctx, loads);
+    intro
+        .concat(ctx, geo)
+        .concat(ctx, tables)
+        .concat(ctx, loadTable)
+        .join(ctx, "\n")
+        .concat(ctx, "\n")
+}
+
+// ---------------------------------------------------------------------------
+// The command line
+// ---------------------------------------------------------------------------
+
+fn runsPath<C: Allocator>(ctx: C, s: Settings): Path {
+    s.suite.join(ctx, "results/runs.json")
+}
+
+/// `--name=value` from `args`, if there.
+fn option<C: Allocator>(ctx: C, args: [Str], name: Str): Option<Str> {
+    let prefix = str.format(ctx, "--${name}=");
+    args
+        .find(fn(a) => a.startsWith(prefix))
+        .map(fn(a) => a.slice(prefix.length(), a.length()))
+}
+
+/// A load threshold: a number, or `off`.
+fn threshold<C: Allocator>(
+    ctx: C,
+    args: [Str],
+    name: Str,
+    fallback: Float,
+): Option<Float> {
+    match (option(ctx, args, name)) {
+        .Some("off") => .None,
+        .Some(v) => v.toFloat(),
+        .None => .Some(fallback),
+    }
+}
+
+fn settings<C: Allocator + Environment + FileSystemRead>(
+    ctx: C,
+    args: [Str],
+): Result<Settings, Str> {
+    let suite = env.currentDirectory(ctx);
+    let harness = suite.join(ctx, "harness/main.buri");
+    if (!fs.exists(ctx, harness)) {
+        .Err("run the harness from the suite's directory, cli/benches/runtime")
+    } else {
+        let langs = match (option(ctx, args, "lang")) {
+            .Some(list) => list.split(ctx, ",").filter(ctx, fn(l) => l != ""),
+            .None => languages().map(ctx, fn(l) => l.key),
+        };
+        let unknown = langs.filter(ctx, fn(k) => lang(k).isSome() == false);
+        let buri = match (option(ctx, args, "buri")) {
+            .Some(b) => b,
+            .None => {
+                match (env.get(ctx, "BURI")) {
+                    .Some(b) => b.reveal(),
+                    .None => "buri",
+                }
+            },
+        };
+        let work = match (option(ctx, args, "work")) {
+            .Some(w) => path.of(ctx, w),
+            .None => path.of(ctx, "/tmp/buri-runtime-bench"),
+        };
+        if (unknown.isEmpty()) {
+            .Ok(Settings {
+                suite: suite,
+                work: work,
+                buri: buri,
+                langs: langs,
+                names: args.filter(ctx, fn(a) => !a.startsWith("--")),
+                idleMax: threshold(ctx, args, "idle-max", 1.5),
+                redoLoad: threshold(ctx, args, "redo-load", 2.0),
+                date: option(ctx, args, "date"),
+            })
+        } else {
+            .Err(str.format(ctx, "no such language: ${unknown.join(ctx, ", ")}"))
+        }
+    }
+}
+
+let USAGE: Str =
+    "usage: buri run //harness -- build|check|measure|resume|report|all [program ...] [--lang=a,b] [--buri=path] [--work=dir] [--idle-max=N|off] [--redo-load=N|off] [--date=YYYY-MM-DD]";
+
+fn main2<C: Allocator + Clock + Environment + FileSystemRead + FileSystemWrite + Spawn + Stdout>(
+    ctx: C,
+    all: [Str],
+): Result<(), Str> {
+    let command = all.getOr(0, "");
+    let s = settings(ctx, all.drop(ctx, 1))?;
+    let made = fail(ctx, makeDirs(ctx, s.work), "make", s.work)?;
+    let _ = made;
+    let ps = programs(ctx, s)?;
+    let runs = readJson(ctx, runsPath(ctx, s))?;
+    match (command) {
+        "build" => {
+            let _ = build(ctx, s, ps, runs)?;
+            .Ok(())
+        },
+        "check" => {
+            if (check(ctx, s, ps)?) { .Ok(()) } else { .Err("some outputs differ") }
+        },
+        "measure" => {
+            let _ = measure(ctx, s, ps, runs, false)?;
+            .Ok(())
+        },
+        "resume" => {
+            let _ = measure(ctx, s, ps, runs, true)?;
+            .Ok(())
+        },
+        "report" => report(ctx, s, ps, runs),
+        "all" => {
+            let built = build(ctx, s, ps, runs)?;
+            if (check(ctx, s, ps)?) {
+                let measured = measure(ctx, s, ps, built, false)?;
+                report(ctx, s, ps, measured)
+            } else {
+                .Err("some outputs differ")
+            }
+        },
+        _ => .Err(USAGE),
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Clock: host.clock,
+        Environment: host.env,
+        FileSystemRead: host.fs,
+        FileSystemWrite: host.fs,
+        Spawn: host.spawn,
+        Stdout: host.stdout,
+    };
+    main2(ctx, env.arguments(ctx))
+}
+
+/// Makes `at` and every directory above it that is missing.
+fn makeDirs<C: FileSystemRead + FileSystemWrite>(
+    ctx: C,
+    at: Path,
+): Result<(), IoError> {
+    if (fs.exists(ctx, at)) {
+        .Ok(())
+    } else {
+        let _ = match (at.parent()) {
+            .Some(up) => makeDirs(ctx, up)?,
+            .None => (),
+        };
+        fs.makeDir(ctx, at)
+    }
+}
+
+/// The toolchain a language is built with: both C columns are one clang, and
+/// both Buri columns one buri.
+fn family(lang: Lang): Str {
+    match (lang.key) {
+        "c_o2" => "C",
+        "c_o3" => "C",
+        "buri_dev" => "Buri",
+        _ => lang.name,
+    }
+}

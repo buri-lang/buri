@@ -1,0 +1,7 @@
+{
+ "area": "Data structures",
+ "what": "Keeps a binary min-heap of about 1M integers through 6M pop/push rounds, as an event queue would, then drains it.",
+ "why": "Priority queues drive schedulers, simulations and graph search.",
+ "from_roc": false,
+ "notes": "Standard heaps in Rust (BinaryHeap with Reverse), Go (container/heap) and Zig (std.PriorityQueue); a hand-written binary heap in C."
+}

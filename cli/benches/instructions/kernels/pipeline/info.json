@@ -1,0 +1,7 @@
+{
+ "area": "buri kernels",
+ "what": "Runs a map-filter-sum loop over 20,000 integers, 500 times.",
+ "why": "One of buri's six runtime kernels, with its exact workload.",
+ "from_roc": false,
+ "notes": "C and Rust come from buri's kernels; the workload is kept exact, so it runs well under 0.3 s in C."
+}

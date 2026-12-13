@@ -1,0 +1,4 @@
+-if (i == 4000000) {
++if (i == 4000) {
+-newNode(ctx, empty), 42, 400000)
++newNode(ctx, empty), 42, 400)

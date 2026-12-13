@@ -1,0 +1,7 @@
+{
+ "area": "From Roc",
+ "what": "Counts n-queens solutions with Roc's cons-list search.",
+ "why": "Roc's nqueens benchmark: short-lived immutable lists. Replaces the planned nqueens.",
+ "from_roc": true,
+ "notes": "Roc's input is 11; this runs n=13 (Koka's input). Rust drops the shared lists iteratively to avoid a stack overflow."
+}

@@ -1,0 +1,67 @@
+from "core/bits" import * as bits;
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+enum Tree {
+    Leaf,
+    Node(Tree, Tree),
+}
+
+fn make(depth: Int): Tree {
+    if (depth > 0) { Tree.Node(make(depth - 1), make(depth - 1)) } else { Tree.Leaf }
+}
+
+fn check(tree: Tree): Int {
+    match (tree) {
+        .Leaf => 1,
+        .Node(left, right) => 1 + check(left) + check(right),
+    }
+}
+
+/// The total check of `left` fresh trees of depth `depth`, each dropped after.
+fn sumChecks(depth: Int, left: Int, sum: Int): Int {
+    if (left == 0) { sum } else { sumChecks(depth, left - 1, sum + check(make(depth))) }
+}
+
+fn depths<C: Allocator>(
+    ctx: C,
+    d: Int,
+    minDepth: Int,
+    maxDepth: Int,
+    lines: [Str],
+): [Str] {
+    if (d > maxDepth) {
+        lines
+    } else {
+        let iterations = bits.shiftLeft(1, maxDepth - d + minDepth);
+        let sum = sumChecks(d, iterations, 0);
+        let line = str.format(
+            ctx,
+            "${iterations}\t trees of depth ${d}\t check: ${sum}",
+        );
+        depths(ctx, d + 2, minDepth, maxDepth, lines.push(ctx, line))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let n = 18;
+    let minDepth = 4;
+    let maxDepth = n;
+    let stretch = maxDepth + 1;
+    let first = str.format(
+        ctx,
+        "stretch tree of depth ${stretch}\t check: ${check(make(stretch))}",
+    );
+    let longLived = make(maxDepth);
+    let middle = depths(ctx, minDepth, minDepth, maxDepth, []);
+    let last = str.format(
+        ctx,
+        "long lived tree of depth ${maxDepth}\t check: ${check(longLived)}",
+    );
+    let lines = [first].concat(ctx, middle).push(ctx, last);
+    let _ = io.println(host.stdout, lines.join(ctx, "\n")).ignore();
+    .Ok(())
+}

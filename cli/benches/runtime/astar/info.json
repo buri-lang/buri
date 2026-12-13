@@ -1,0 +1,7 @@
+{
+ "area": "From Roc",
+ "what": "Runs Roc's A* on a 200x200 grid with 25% walls: the open set is sorted with Roc's quicksort on every step, and each cost update rebuilds the path to measure it.",
+ "why": "Roc's A* benchmark: hash maps, lists and repeated sorting.",
+ "from_roc": true,
+ "notes": "Roc runs it on a 4-node graph; this uses a generated 200x200 grid. C uses a hand-written hash map; Rust, Zig and Go use their standard maps."
+}

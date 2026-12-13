@@ -1,0 +1,73 @@
+from "core/bits" import * as bits;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// `count` bytes, each the low byte of the next number from the generator.
+fn randomBytes<C: Allocator>(ctx: C, count: Int): [U8] {
+    list.unfold(ctx, (0, 42), fn(state) => {
+        if (state.0 == count) {
+            .None
+        } else {
+            let seed = nextRand(state.1);
+            .Some(((seed & 0xFF).wrapToU8(), (state.0 + 1, seed)))
+        }
+    })
+}
+
+fn tableEntry(c: U32, k: Int): U32 {
+    if (k == 8) {
+        c
+    } else if (c & 1 == 1) {
+        tableEntry(0xEDB88320 ^ bits.shiftRightU32(c, 1), k + 1)
+    } else {
+        tableEntry(bits.shiftRightU32(c, 1), k + 1)
+    }
+}
+
+fn makeTable<C: Allocator>(ctx: C): [U32] {
+    list.generate(ctx, 256, fn(n) => tableEntry(n.wrapToU32(), 0))
+}
+
+fn crc32(table: [U32], buf: [U8]): U32 {
+    let c = buf.fold(
+        fn(c, b) => {
+            let slot = ((c ^ b.toU32()) & 0xFF).toI64();
+            table.get(slot).withDefault(0) ^ bits.shiftRightU32(c, 8)
+        },
+        0xFFFFFFFF,
+    );
+    c ^ 0xFFFFFFFF
+}
+
+fn passes<C: Allocator>(
+    ctx: C,
+    table: [U32],
+    buf: [U8],
+    pass: Int,
+    acc: U32,
+): ([U8], U32) {
+    if (pass == 25) {
+        (buf, acc)
+    } else {
+        let flipped = buf.updateAt(ctx, pass * 7919, fn(b) => b ^ 1);
+        let c = crc32(table, flipped);
+        passes(ctx, table, flipped, pass + 1, (acc ^ c).wrappingMultiply(16777619))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let buf = randomBytes(ctx, 16 * 1024 * 1024);
+    let table = makeTable(ctx);
+    let (last, acc) = passes(ctx, table, buf, 0, 0);
+    let line = str.format(ctx, "${crc32(table, last)} ${acc}");
+    let _ = io.println(host.stdout, line).ignore();
+    .Ok(())
+}

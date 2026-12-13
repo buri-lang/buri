@@ -1,0 +1,5585 @@
+{
+ "date": "2026-12-10",
+ "machine": {
+  "cpu": "Apple M3 Pro",
+  "cores": "12",
+  "memory_gb": 36,
+  "os": "26.6.2"
+ },
+ "toolchains": {
+  "C": "Apple clang version 21.0.0 (clang-2100.3.34.2); -O2 and -O3, -std=c17",
+  "Rust": "rustc 1.100.1 (20ddd0171 2026-11-25); -C opt-level=3 -C lto=fat -C codegen-units=1 -C strip=debuginfo",
+  "Zig": "zig 0.17.1; -O ReleaseFast",
+  "Go": "go version go1.27.4 darwin/arm64; default go build",
+  "Roc": "Roc compiler version nightly-2026-12-08-e7b92d0; roc build --opt=speed, echo platform",
+  "Buri": "buri at 132dc0c18 (cargo build --release --features backend-llvm, with the resident lld); buri build --release (LLVM) for Buri, the default dev build for Buri dev"
+ },
+ "runs_per_language": 5,
+ "wall": "best of runs",
+ "baseline": "c_o3",
+ "geomean_vs_c_o3": {
+  "c_o2": {
+   "wall_s": 1.039,
+   "cpu_s": 1.031,
+   "instructions": 1.040,
+   "cycles": 1.034,
+   "peak_bytes": 1.000,
+   "size": 1.000,
+   "compile_s": 1.245,
+   "fastest_count": 12,
+   "programs": 49
+  },
+  "c_o3": {
+   "wall_s": 1.000,
+   "cpu_s": 1.000,
+   "instructions": 1.000,
+   "cycles": 1.000,
+   "peak_bytes": 1.000,
+   "size": 1.000,
+   "compile_s": 1.000,
+   "fastest_count": 14,
+   "programs": 49
+  },
+  "rust": {
+   "wall_s": 1.167,
+   "cpu_s": 1.159,
+   "instructions": 1.300,
+   "cycles": 1.187,
+   "peak_bytes": 0.947,
+   "size": 9.168,
+   "compile_s": 25.916,
+   "fastest_count": 9,
+   "programs": 49
+  },
+  "zig": {
+   "wall_s": 1.125,
+   "cpu_s": 1.147,
+   "instructions": 1.180,
+   "cycles": 1.139,
+   "peak_bytes": 0.998,
+   "size": 9.606,
+   "compile_s": 70.244,
+   "fastest_count": 9,
+   "programs": 49
+  },
+  "go": {
+   "wall_s": 1.445,
+   "cpu_s": 1.754,
+   "instructions": 2.117,
+   "cycles": 1.772,
+   "peak_bytes": 1.843,
+   "size": 58.069,
+   "compile_s": 4.716,
+   "fastest_count": 2,
+   "programs": 49
+  },
+  "roc": {
+   "wall_s": 3.147,
+   "cpu_s": 3.612,
+   "instructions": 4.442,
+   "cycles": 3.363,
+   "peak_bytes": 1.315,
+   "size": 1.936,
+   "compile_s": 4.723,
+   "fastest_count": 0,
+   "programs": 20
+  },
+  "buri": {
+   "wall_s": 2.869,
+   "cpu_s": 3.129,
+   "instructions": 4.495,
+   "cycles": 2.690,
+   "peak_bytes": 1.952,
+   "size": 13.743,
+   "compile_s": 2.121,
+   "fastest_count": 1,
+   "programs": 49
+  },
+  "buri_dev": {
+   "wall_s": 6.627,
+   "cpu_s": 7.287,
+   "instructions": 8.593,
+   "cycles": 6.153,
+   "peak_bytes": 1.921,
+   "size": 12.706,
+   "compile_s": 0.377,
+   "fastest_count": 2,
+   "programs": 48
+  }
+ },
+ "programs": [
+  {
+   "program": "astar",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.4,
+   "load_after": 1.72,
+   "load_max": 1.72,
+   "measured_at": "2026-12-09 02:28:22",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.72,
+     "load_before": 5.28,
+     "load_max": 5.28,
+     "when": "2026-12-10 23:30:21"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.12,
+     "load_before": 7.36,
+     "load_max": 10.12,
+     "when": "2026-12-10 23:45:35"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.82,
+     "load_before": 1.38,
+     "load_max": 1.82,
+     "when": "2026-12-09 20:31:34"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.7759,
+     "wall_median_s": 0.7762,
+     "cpu_s": 0.770,
+     "instructions": 23787397387,
+     "cycles": 2916774702,
+     "peak_bytes": 5538128,
+     "max_rss_bytes": 5931008,
+     "compile_s": 0.26,
+     "size": 33808
+    },
+    "c_o3": {
+     "wall_s": 0.7740,
+     "wall_median_s": 0.7774,
+     "cpu_s": 0.770,
+     "instructions": 23777560153,
+     "cycles": 2906554698,
+     "peak_bytes": 5538128,
+     "max_rss_bytes": 5931008,
+     "compile_s": 0.08,
+     "size": 33808
+    },
+    "rust": {
+     "wall_s": 0.9506,
+     "wall_median_s": 0.9536,
+     "cpu_s": 0.940,
+     "instructions": 27983132711,
+     "cycles": 3586266043,
+     "peak_bytes": 2638160,
+     "max_rss_bytes": 3112960,
+     "compile_s": 2.34,
+     "size": 396640
+    },
+    "zig": {
+     "wall_s": 1.8174,
+     "wall_median_s": 1.8951,
+     "cpu_s": 1.810,
+     "instructions": 40212020295,
+     "cycles": 6819820995,
+     "peak_bytes": 2621776,
+     "max_rss_bytes": 3145728,
+     "compile_s": 5.3,
+     "size": 397696
+    },
+    "go": {
+     "wall_s": 1.4510,
+     "wall_median_s": 1.4539,
+     "cpu_s": 1.440,
+     "instructions": 39129857928,
+     "cycles": 5465683675,
+     "peak_bytes": 4964904,
+     "max_rss_bytes": 6209536,
+     "compile_s": 0.31,
+     "size": 2446914
+    },
+    "roc": {
+     "wall_s": 6.6977,
+     "wall_median_s": 6.7279,
+     "cpu_s": 6.690,
+     "instructions": 127604146782,
+     "cycles": 25693061013,
+     "peak_bytes": 3883560,
+     "max_rss_bytes": 3784704,
+     "compile_s": 0.89,
+     "size": 86352
+    },
+    "buri": {
+     "wall_s": 8.7252,
+     "wall_median_s": 8.7942,
+     "cpu_s": 8.710,
+     "instructions": 211055914318,
+     "cycles": 31505189789,
+     "peak_bytes": 5833112,
+     "max_rss_bytes": 6012928,
+     "compile_s": 0.51,
+     "size": 590688
+    },
+    "buri_dev": {
+     "wall_s": 22.6745,
+     "wall_median_s": 23.5228,
+     "cpu_s": 22.610,
+     "instructions": 399909090400,
+     "cycles": 81164988147,
+     "peak_bytes": 6783384,
+     "max_rss_bytes": 5849088,
+     "compile_s": 0.04,
+     "size": 564580
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "base64",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.4,
+   "load_after": 1.82,
+   "load_max": 1.82,
+   "measured_at": "2026-12-09 02:30:50",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.34,
+     "load_before": 4.72,
+     "load_max": 4.72,
+     "when": "2026-12-10 23:30:37"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 10.15,
+     "load_before": 8.12,
+     "load_max": 10.68,
+     "when": "2026-12-10 23:46:23"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.42,
+     "load_before": 1.36,
+     "load_max": 1.42,
+     "when": "2026-12-09 20:33:41"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.7375,
+     "wall_median_s": 0.7443,
+     "cpu_s": 0.730,
+     "instructions": 11616814719,
+     "cycles": 2910410311,
+     "peak_bytes": 4833616,
+     "max_rss_bytes": 5226496,
+     "compile_s": 0.07,
+     "size": 33680
+    },
+    "c_o3": {
+     "wall_s": 0.3077,
+     "wall_median_s": 0.3086,
+     "cpu_s": 0.300,
+     "instructions": 9282817867,
+     "cycles": 1150560953,
+     "peak_bytes": 4653392,
+     "max_rss_bytes": 5062656,
+     "compile_s": 0.06,
+     "size": 33680
+    },
+    "rust": {
+     "wall_s": 0.8548,
+     "wall_median_s": 0.8561,
+     "cpu_s": 0.850,
+     "instructions": 8556144321,
+     "cycles": 3373663573,
+     "peak_bytes": 4866384,
+     "max_rss_bytes": 5324800,
+     "compile_s": 2.15,
+     "size": 378784
+    },
+    "zig": {
+     "wall_s": 1.4305,
+     "wall_median_s": 1.4422,
+     "cpu_s": 1.420,
+     "instructions": 12057074220,
+     "cycles": 5751669449,
+     "peak_bytes": 5701968,
+     "max_rss_bytes": 6144000,
+     "compile_s": 4.99,
+     "size": 397424
+    },
+    "go": {
+     "wall_s": 1.2073,
+     "wall_median_s": 1.2090,
+     "cpu_s": 1.380,
+     "instructions": 10665312340,
+     "cycles": 5357364852,
+     "peak_bytes": 17744400,
+     "max_rss_bytes": 18513920,
+     "compile_s": 0.33,
+     "size": 2446498
+    },
+    "roc": {
+     "wall_s": 1.0186,
+     "wall_median_s": 1.0317,
+     "cpu_s": 1.000,
+     "instructions": 14375332620,
+     "cycles": 4110290771,
+     "peak_bytes": 6455752,
+     "max_rss_bytes": 6586368,
+     "compile_s": 0.23,
+     "size": 68128
+    },
+    "buri": {
+     "wall_s": 2.6710,
+     "wall_median_s": 2.6787,
+     "cpu_s": 2.660,
+     "instructions": 44608030267,
+     "cycles": 9823270823,
+     "peak_bytes": 7635376,
+     "max_rss_bytes": 8273920,
+     "compile_s": 0.09,
+     "size": 572128
+    },
+    "buri_dev": {
+     "wall_s": 6.4119,
+     "wall_median_s": 6.8310,
+     "cpu_s": 6.340,
+     "instructions": 79362889800,
+     "cycles": 22485203927,
+     "peak_bytes": 11420080,
+     "max_rss_bytes": 11452416,
+     "compile_s": 0.02,
+     "size": 511604
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "bfs_grid",
+   "area": "Algorithms",
+   "from_roc": false,
+   "load_before": 1.4,
+   "load_after": 1.68,
+   "load_max": 1.68,
+   "measured_at": "2026-12-09 02:33:07",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.24,
+     "load_before": 4.34,
+     "load_max": 4.34,
+     "when": "2026-12-10 23:31:01"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.94,
+     "load_before": 10.15,
+     "load_max": 10.15,
+     "when": "2026-12-10 23:46:58"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.5120,
+     "wall_median_s": 0.5163,
+     "cpu_s": 0.500,
+     "instructions": 2023201273,
+     "cycles": 2051260155,
+     "peak_bytes": 32112976,
+     "max_rss_bytes": 32489472,
+     "compile_s": 0.12,
+     "size": 50080
+    },
+    "c_o3": {
+     "wall_s": 0.5123,
+     "wall_median_s": 0.5156,
+     "cpu_s": 0.500,
+     "instructions": 2022644030,
+     "cycles": 2051962184,
+     "peak_bytes": 32112976,
+     "max_rss_bytes": 32505856,
+     "compile_s": 0.07,
+     "size": 50080
+    },
+    "rust": {
+     "wall_s": 0.6120,
+     "wall_median_s": 0.6133,
+     "cpu_s": 0.600,
+     "instructions": 3269367456,
+     "cycles": 2452481358,
+     "peak_bytes": 32145744,
+     "max_rss_bytes": 32604160,
+     "compile_s": 2.1,
+     "size": 377680
+    },
+    "zig": {
+     "wall_s": 0.4873,
+     "wall_median_s": 0.4889,
+     "cpu_s": 0.480,
+     "instructions": 1670110931,
+     "cycles": 1951258814,
+     "peak_bytes": 32178512,
+     "max_rss_bytes": 32686080,
+     "compile_s": 4.75,
+     "size": 396816
+    },
+    "go": {
+     "wall_s": 0.6584,
+     "wall_median_s": 0.6697,
+     "cpu_s": 0.650,
+     "instructions": 3800591568,
+     "cycles": 2627969571,
+     "peak_bytes": 34570768,
+     "max_rss_bytes": 35913728,
+     "compile_s": 0.4,
+     "size": 2429730
+    },
+    "buri": {
+     "wall_s": 4.0558,
+     "wall_median_s": 4.0728,
+     "cpu_s": 4.030,
+     "instructions": 67196063592,
+     "cycles": 14860417601,
+     "peak_bytes": 43696584,
+     "max_rss_bytes": 43499520,
+     "compile_s": 0.09,
+     "size": 572480
+    },
+    "buri_dev": {
+     "wall_s": 5.5592,
+     "wall_median_s": 5.6606,
+     "cpu_s": 5.540,
+     "instructions": 77182288802,
+     "cycles": 19997526459,
+     "peak_bytes": 43712968,
+     "max_rss_bytes": 43663360,
+     "compile_s": 0.02,
+     "size": 528276
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "binarytrees",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.48,
+   "load_after": 1.95,
+   "load_max": 1.95,
+   "measured_at": "2026-12-09 03:31:02",
+   "attempts": 2,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.14,
+     "load_before": 4.24,
+     "load_max": 4.24,
+     "when": "2026-12-10 23:31:05"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.62,
+     "load_before": 8.94,
+     "load_max": 8.94,
+     "when": "2026-12-10 23:47:02"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.9520,
+     "wall_median_s": 0.9677,
+     "cpu_s": 0.940,
+     "instructions": 23087957711,
+     "cycles": 3659726059,
+     "peak_bytes": 17875280,
+     "max_rss_bytes": 18284544,
+     "compile_s": 0.08,
+     "size": 33568
+    },
+    "c_o3": {
+     "wall_s": 0.9839,
+     "wall_median_s": 1.0071,
+     "cpu_s": 0.970,
+     "instructions": 23037061063,
+     "cycles": 3625239578,
+     "peak_bytes": 17875280,
+     "max_rss_bytes": 18300928,
+     "compile_s": 0.06,
+     "size": 33568
+    },
+    "rust": {
+     "wall_s": 0.9355,
+     "wall_median_s": 0.9561,
+     "cpu_s": 0.920,
+     "instructions": 22705637066,
+     "cycles": 3513695758,
+     "peak_bytes": 17908024,
+     "max_rss_bytes": 18415616,
+     "compile_s": 2.03,
+     "size": 378048
+    },
+    "zig": {
+     "wall_s": 1.0157,
+     "wall_median_s": 1.0337,
+     "cpu_s": 1.000,
+     "instructions": 25997544548,
+     "cycles": 3821127918,
+     "peak_bytes": 17924432,
+     "max_rss_bytes": 18448384,
+     "compile_s": 4.93,
+     "size": 397264
+    },
+    "go": {
+     "wall_s": 0.6074,
+     "wall_median_s": 0.6237,
+     "cpu_s": 1.620,
+     "instructions": 30571331667,
+     "cycles": 5457514149,
+     "peak_bytes": 39911952,
+     "max_rss_bytes": 39993344,
+     "compile_s": 0.36,
+     "size": 2446498
+    },
+    "buri": {
+     "wall_s": 0.6466,
+     "wall_median_s": 0.6493,
+     "cpu_s": 0.630,
+     "instructions": 11691959781,
+     "cycles": 2372283154,
+     "peak_bytes": 52199832,
+     "max_rss_bytes": 52854784,
+     "compile_s": 0.11,
+     "size": 572064
+    },
+    "buri_dev": {
+     "wall_s": 0.5793,
+     "wall_median_s": 0.5873,
+     "cpu_s": 0.570,
+     "instructions": 9879283536,
+     "cycles": 2069274432,
+     "peak_bytes": 26804608,
+     "max_rss_bytes": 27459584,
+     "compile_s": 0.02,
+     "size": 511284
+    }
+   },
+   "fastest": "buri_dev"
+  },
+  {
+   "program": "brainfuck",
+   "area": "Interpreters",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.84,
+   "load_max": 1.84,
+   "measured_at": "2026-12-09 04:29:20",
+   "attempts": 2,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 3.97,
+     "load_before": 4.14,
+     "load_max": 4.14,
+     "when": "2026-12-10 23:31:19"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.78,
+     "load_before": 8.62,
+     "load_max": 8.62,
+     "when": "2026-12-10 23:47:27"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 1.4201,
+     "wall_median_s": 1.4256,
+     "cpu_s": 1.410,
+     "instructions": 9891327795,
+     "cycles": 5592283276,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1409024,
+     "compile_s": 0.14,
+     "size": 33776
+    },
+    "c_o3": {
+     "wall_s": 1.3875,
+     "wall_median_s": 1.3900,
+     "cpu_s": 1.380,
+     "instructions": 9891265645,
+     "cycles": 5590600777,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1409024,
+     "compile_s": 0.07,
+     "size": 33776
+    },
+    "rust": {
+     "wall_s": 1.3875,
+     "wall_median_s": 1.3964,
+     "cpu_s": 1.380,
+     "instructions": 11656630890,
+     "cycles": 5482367463,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1507328,
+     "compile_s": 2.07,
+     "size": 378752
+    },
+    "zig": {
+     "wall_s": 1.3437,
+     "wall_median_s": 1.3574,
+     "cpu_s": 1.330,
+     "instructions": 9781040953,
+     "cycles": 5407107610,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1572864,
+     "compile_s": 4.78,
+     "size": 396784
+    },
+    "go": {
+     "wall_s": 0.7583,
+     "wall_median_s": 0.7683,
+     "cpu_s": 0.750,
+     "instructions": 12904233475,
+     "cycles": 3035699244,
+     "peak_bytes": 2687480,
+     "max_rss_bytes": 3866624,
+     "compile_s": 0.36,
+     "size": 2114946
+    },
+    "buri": {
+     "wall_s": 2.1640,
+     "wall_median_s": 2.1887,
+     "cpu_s": 2.160,
+     "instructions": 31332343193,
+     "cycles": 7969042485,
+     "peak_bytes": 1425792,
+     "max_rss_bytes": 2064384,
+     "compile_s": 0.07,
+     "size": 521856
+    },
+    "buri_dev": {
+     "wall_s": 4.0275,
+     "wall_median_s": 4.0603,
+     "cpu_s": 4.010,
+     "instructions": 58720106769,
+     "cycles": 14504146075,
+     "peak_bytes": 1425792,
+     "max_rss_bytes": 2048000,
+     "compile_s": 0.02,
+     "size": 477364
+    }
+   },
+   "fastest": "go"
+  },
+  {
+   "program": "bytecode_vm",
+   "area": "Interpreters",
+   "from_roc": false,
+   "load_before": 1.39,
+   "load_after": 1.73,
+   "load_max": 1.73,
+   "measured_at": "2026-12-09 05:35:44",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 3.65,
+     "load_before": 3.97,
+     "load_max": 3.97,
+     "when": "2026-12-10 23:31:44"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 6.2,
+     "load_before": 7.78,
+     "load_max": 7.78,
+     "when": "2026-12-10 23:48:13"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.6391,
+     "wall_median_s": 0.6433,
+     "cpu_s": 0.630,
+     "instructions": 8560985631,
+     "cycles": 2567707311,
+     "peak_bytes": 1065296,
+     "max_rss_bytes": 1458176,
+     "compile_s": 0.07,
+     "size": 33568
+    },
+    "c_o3": {
+     "wall_s": 0.6541,
+     "wall_median_s": 0.6671,
+     "cpu_s": 0.640,
+     "instructions": 8560945884,
+     "cycles": 2541618879,
+     "peak_bytes": 1065296,
+     "max_rss_bytes": 1458176,
+     "compile_s": 0.06,
+     "size": 33568
+    },
+    "rust": {
+     "wall_s": 0.8984,
+     "wall_median_s": 0.9250,
+     "cpu_s": 0.890,
+     "instructions": 14781995285,
+     "cycles": 3429061928,
+     "peak_bytes": 1081680,
+     "max_rss_bytes": 1540096,
+     "compile_s": 2.04,
+     "size": 378160
+    },
+    "zig": {
+     "wall_s": 0.6399,
+     "wall_median_s": 0.6841,
+     "cpu_s": 0.630,
+     "instructions": 7419486852,
+     "cycles": 2548332693,
+     "peak_bytes": 1098064,
+     "max_rss_bytes": 1605632,
+     "compile_s": 4.79,
+     "size": 396992
+    },
+    "go": {
+     "wall_s": 0.7416,
+     "wall_median_s": 0.7521,
+     "cpu_s": 0.730,
+     "instructions": 13210733122,
+     "cycles": 2926686028,
+     "peak_bytes": 2818528,
+     "max_rss_bytes": 4112384,
+     "compile_s": 0.3,
+     "size": 2429922
+    },
+    "buri": {
+     "wall_s": 4.1779,
+     "wall_median_s": 4.2419,
+     "cpu_s": 4.170,
+     "instructions": 88103983116,
+     "cycles": 15401200417,
+     "peak_bytes": 1458560,
+     "max_rss_bytes": 2097152,
+     "compile_s": 0.08,
+     "size": 571808
+    },
+    "buri_dev": {
+     "wall_s": 7.5030,
+     "wall_median_s": 7.5957,
+     "cpu_s": 7.490,
+     "instructions": 137898750259,
+     "cycles": 27286195457,
+     "peak_bytes": 1474944,
+     "max_rss_bytes": 1998848,
+     "compile_s": 0.02,
+     "size": 511620
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "cfold",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.36,
+   "load_after": 2.94,
+   "load_max": 3.02,
+   "measured_at": "2026-12-09 06:18:46",
+   "attempts": 5,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.17,
+     "load_before": 3.65,
+     "load_max": 4.17,
+     "when": "2026-12-10 23:32:00"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.67,
+     "load_before": 1.42,
+     "load_max": 1.67,
+     "when": "2026-12-09 20:34:17"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.7071,
+     "wall_median_s": 0.7080,
+     "cpu_s": 0.700,
+     "instructions": 5237209351,
+     "cycles": 2839247870,
+     "peak_bytes": 30048616,
+     "max_rss_bytes": 30425088,
+     "compile_s": 0.14,
+     "size": 33696
+    },
+    "c_o3": {
+     "wall_s": 0.6982,
+     "wall_median_s": 0.7007,
+     "cpu_s": 0.690,
+     "instructions": 5195589036,
+     "cycles": 2805783339,
+     "peak_bytes": 30032232,
+     "max_rss_bytes": 30408704,
+     "compile_s": 0.07,
+     "size": 33664
+    },
+    "rust": {
+     "wall_s": 3.6791,
+     "wall_median_s": 3.7209,
+     "cpu_s": 3.670,
+     "instructions": 63985896574,
+     "cycles": 14698942345,
+     "peak_bytes": 20021584,
+     "max_rss_bytes": 20430848,
+     "compile_s": 2.04,
+     "size": 378304
+    },
+    "zig": {
+     "wall_s": 1.2062,
+     "wall_median_s": 1.2126,
+     "cpu_s": 1.190,
+     "instructions": 16658939149,
+     "cycles": 4816742229,
+     "peak_bytes": 57508224,
+     "max_rss_bytes": 57982976,
+     "compile_s": 4.68,
+     "size": 397296
+    },
+    "go": {
+     "wall_s": 3.3681,
+     "wall_median_s": 3.4364,
+     "cpu_s": 5.820,
+     "instructions": 105972067166,
+     "cycles": 21035442728,
+     "peak_bytes": 62440024,
+     "max_rss_bytes": 63275008,
+     "compile_s": 0.33,
+     "size": 2446658
+    },
+    "roc": {
+     "wall_s": 5.9452,
+     "wall_median_s": 6.0231,
+     "cpu_s": 5.930,
+     "instructions": 128700936804,
+     "cycles": 22912641580,
+     "peak_bytes": 36766152,
+     "max_rss_bytes": 39141376,
+     "compile_s": 0.23,
+     "size": 68272
+    },
+    "buri": {
+     "wall_s": 2.6677,
+     "wall_median_s": 2.7079,
+     "cpu_s": 2.650,
+     "instructions": 45246236021,
+     "cycles": 9489069165,
+     "peak_bytes": 13484416,
+     "max_rss_bytes": 14139392,
+     "compile_s": 0.12,
+     "size": 571376
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "concat",
+   "area": "buri kernels",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.49,
+   "load_max": 1.49,
+   "measured_at": "2026-12-09 06:22:46",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:04"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:04"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-09 20:35:17"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.0051,
+     "wall_median_s": 0.0058,
+     "cpu_s": 0.000,
+     "instructions": 35356822,
+     "cycles": 8036348,
+     "peak_bytes": 9208144,
+     "max_rss_bytes": 9601024,
+     "compile_s": 0.07,
+     "size": 33504
+    },
+    "c_o3": {
+     "wall_s": 0.0042,
+     "wall_median_s": 0.0046,
+     "cpu_s": 0.000,
+     "instructions": 35292133,
+     "cycles": 8244897,
+     "peak_bytes": 9208144,
+     "max_rss_bytes": 9601024,
+     "compile_s": 0.06,
+     "size": 33504
+    },
+    "rust": {
+     "wall_s": 0.0046,
+     "wall_median_s": 0.0047,
+     "cpu_s": 0.000,
+     "instructions": 44450449,
+     "cycles": 10217283,
+     "peak_bytes": 9257296,
+     "max_rss_bytes": 9732096,
+     "compile_s": 2.03,
+     "size": 377664
+    },
+    "zig": {
+     "wall_s": 0.0046,
+     "wall_median_s": 0.0047,
+     "cpu_s": 0.000,
+     "instructions": 43696769,
+     "cycles": 9613519,
+     "peak_bytes": 9158992,
+     "max_rss_bytes": 9650176,
+     "compile_s": 4.83,
+     "size": 396688
+    },
+    "go": {
+     "wall_s": 0.0118,
+     "wall_median_s": 0.0125,
+     "cpu_s": 0.010,
+     "instructions": 134305396,
+     "cycles": 52444615,
+     "peak_bytes": 24543784,
+     "max_rss_bytes": 21725184,
+     "compile_s": 0.32,
+     "size": 2429714
+    },
+    "roc": {
+     "wall_s": 0.0177,
+     "wall_median_s": 0.0183,
+     "cpu_s": 0.010,
+     "instructions": 319151422,
+     "cycles": 61022611,
+     "peak_bytes": 10895768,
+     "max_rss_bytes": 17367040,
+     "compile_s": 0.23,
+     "size": 67680
+    },
+    "buri": {
+     "wall_s": 0.0081,
+     "wall_median_s": 0.0095,
+     "cpu_s": 0.000,
+     "instructions": 103772375,
+     "cycles": 23084028,
+     "peak_bytes": 16564656,
+     "max_rss_bytes": 17104896,
+     "compile_s": 2.17,
+     "size": 554288
+    },
+    "buri_dev": {
+     "wall_s": 0.0178,
+     "wall_median_s": 0.0180,
+     "cpu_s": 0.010,
+     "instructions": 340518041,
+     "cycles": 63216687,
+     "peak_bytes": 16564656,
+     "max_rss_bytes": 17154048,
+     "compile_s": 0.02,
+     "size": 509924
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "concat_int",
+   "area": "buri kernels",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.49,
+   "load_max": 1.49,
+   "measured_at": "2026-12-09 06:22:47",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:04"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:04"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-09 20:35:17"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.0383,
+     "wall_median_s": 0.0388,
+     "cpu_s": 0.030,
+     "instructions": 765650744,
+     "cycles": 144552834,
+     "peak_bytes": 9109840,
+     "max_rss_bytes": 9502720,
+     "compile_s": 0.11,
+     "size": 33728
+    },
+    "c_o3": {
+     "wall_s": 0.0383,
+     "wall_median_s": 0.0391,
+     "cpu_s": 0.030,
+     "instructions": 765651976,
+     "cycles": 142316420,
+     "peak_bytes": 9109840,
+     "max_rss_bytes": 9502720,
+     "compile_s": 0.05,
+     "size": 33728
+    },
+    "rust": {
+     "wall_s": 0.0129,
+     "wall_median_s": 0.0131,
+     "cpu_s": 0.010,
+     "instructions": 260451841,
+     "cycles": 44004184,
+     "peak_bytes": 9142608,
+     "max_rss_bytes": 9601024,
+     "compile_s": 1.52,
+     "size": 378224
+    },
+    "zig": {
+     "wall_s": 0.0122,
+     "wall_median_s": 0.0123,
+     "cpu_s": 0.000,
+     "instructions": 203664663,
+     "cycles": 40616111,
+     "peak_bytes": 9027920,
+     "max_rss_bytes": 9535488,
+     "compile_s": 4.65,
+     "size": 396800
+    },
+    "go": {
+     "wall_s": 0.0134,
+     "wall_median_s": 0.0140,
+     "cpu_s": 0.010,
+     "instructions": 259576396,
+     "cycles": 49625955,
+     "peak_bytes": 20644344,
+     "max_rss_bytes": 21577728,
+     "compile_s": 0.31,
+     "size": 2429714
+    },
+    "roc": {
+     "wall_s": 0.0130,
+     "wall_median_s": 0.0132,
+     "cpu_s": 0.000,
+     "instructions": 240037517,
+     "cycles": 41165889,
+     "peak_bytes": 10912176,
+     "max_rss_bytes": 17252352,
+     "compile_s": 0.17,
+     "size": 67744
+    },
+    "buri": {
+     "wall_s": 0.0128,
+     "wall_median_s": 0.0132,
+     "cpu_s": 0.000,
+     "instructions": 235081424,
+     "cycles": 43295035,
+     "peak_bytes": 16449968,
+     "max_rss_bytes": 17039360,
+     "compile_s": 0.06,
+     "size": 554288
+    },
+    "buri_dev": {
+     "wall_s": 0.0121,
+     "wall_median_s": 0.0125,
+     "cpu_s": 0.000,
+     "instructions": 272152513,
+     "cycles": 39538873,
+     "peak_bytes": 16466352,
+     "max_rss_bytes": 17088512,
+     "compile_s": 0.02,
+     "size": 509924
+    }
+   },
+   "fastest": "buri_dev"
+  },
+  {
+   "program": "crc32",
+   "area": "Numeric and bytes",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.74,
+   "load_max": 1.74,
+   "measured_at": "2026-12-09 06:23:17",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.32,
+     "load_before": 4.17,
+     "load_max": 4.32,
+     "when": "2026-12-10 23:32:07"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.31,
+     "load_before": 6.2,
+     "load_max": 8.65,
+     "when": "2026-12-10 23:48:52"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.52,
+     "load_before": 1.43,
+     "load_max": 1.52,
+     "when": "2026-12-09 20:35:24"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.9761,
+     "wall_median_s": 0.9764,
+     "cpu_s": 0.970,
+     "instructions": 3693208627,
+     "cycles": 3924685504,
+     "peak_bytes": 17826128,
+     "max_rss_bytes": 18219008,
+     "compile_s": 0.06,
+     "size": 50064
+    },
+    "c_o3": {
+     "wall_s": 0.9757,
+     "wall_median_s": 0.9764,
+     "cpu_s": 0.970,
+     "instructions": 3693207036,
+     "cycles": 3924316651,
+     "peak_bytes": 17826128,
+     "max_rss_bytes": 18219008,
+     "compile_s": 0.06,
+     "size": 50064
+    },
+    "rust": {
+     "wall_s": 0.9768,
+     "wall_median_s": 0.9777,
+     "cpu_s": 0.970,
+     "instructions": 3697076422,
+     "cycles": 3929224329,
+     "peak_bytes": 17842512,
+     "max_rss_bytes": 18284544,
+     "compile_s": 1.54,
+     "size": 377456
+    },
+    "zig": {
+     "wall_s": 0.9761,
+     "wall_median_s": 0.9774,
+     "cpu_s": 0.970,
+     "instructions": 3699630248,
+     "cycles": 3926160676,
+     "peak_bytes": 17858896,
+     "max_rss_bytes": 18350080,
+     "compile_s": 4.6,
+     "size": 396704
+    },
+    "go": {
+     "wall_s": 1.0608,
+     "wall_median_s": 1.0648,
+     "cpu_s": 1.050,
+     "instructions": 4714035698,
+     "cycles": 4241090516,
+     "peak_bytes": 20054568,
+     "max_rss_bytes": 21381120,
+     "compile_s": 0.3,
+     "size": 2429762
+    },
+    "roc": {
+     "wall_s": 1.0827,
+     "wall_median_s": 1.0837,
+     "cpu_s": 1.070,
+     "instructions": 3324359369,
+     "cycles": 4367340619,
+     "peak_bytes": 17891736,
+     "max_rss_bytes": 18202624,
+     "compile_s": 0.2,
+     "size": 67840
+    },
+    "buri": {
+     "wall_s": 1.0907,
+     "wall_median_s": 1.0932,
+     "cpu_s": 1.080,
+     "instructions": 5691864495,
+     "cycles": 3899433381,
+     "peak_bytes": 35258824,
+     "max_rss_bytes": 35864576,
+     "compile_s": 0.09,
+     "size": 572160
+    },
+    "buri_dev": {
+     "wall_s": 5.2202,
+     "wall_median_s": 6.7945,
+     "cpu_s": 5.200,
+     "instructions": 29973105233,
+     "cycles": 18770796684,
+     "peak_bytes": 35275208,
+     "max_rss_bytes": 35733504,
+     "compile_s": 0.08,
+     "size": 512260
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "csv",
+   "area": "Text",
+   "from_roc": false,
+   "load_before": 1.29,
+   "load_after": 1.4,
+   "load_max": 1.4,
+   "measured_at": "2026-12-09 06:25:28",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.45,
+     "load_before": 4.32,
+     "load_max": 4.45,
+     "when": "2026-12-10 23:32:12"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.76,
+     "load_before": 8.31,
+     "load_max": 9.09,
+     "when": "2026-12-10 23:49:05"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.4261,
+     "wall_median_s": 0.4264,
+     "cpu_s": 0.410,
+     "instructions": 6265571430,
+     "cycles": 1700943710,
+     "peak_bytes": 70549888,
+     "max_rss_bytes": 70926336,
+     "compile_s": 0.09,
+     "size": 50560
+    },
+    "c_o3": {
+     "wall_s": 0.4259,
+     "wall_median_s": 0.4296,
+     "cpu_s": 0.410,
+     "instructions": 6263852555,
+     "cycles": 1700643244,
+     "peak_bytes": 70549888,
+     "max_rss_bytes": 70926336,
+     "compile_s": 0.07,
+     "size": 50560
+    },
+    "rust": {
+     "wall_s": 0.2826,
+     "wall_median_s": 0.2845,
+     "cpu_s": 0.270,
+     "instructions": 4033357934,
+     "cycles": 1121643459,
+     "peak_bytes": 70238592,
+     "max_rss_bytes": 70696960,
+     "compile_s": 1.93,
+     "size": 398480
+    },
+    "zig": {
+     "wall_s": 0.2460,
+     "wall_median_s": 0.2498,
+     "cpu_s": 0.230,
+     "instructions": 3091749507,
+     "cycles": 979484936,
+     "peak_bytes": 70549888,
+     "max_rss_bytes": 71057408,
+     "compile_s": 5.09,
+     "size": 431632
+    },
+    "go": {
+     "wall_s": 0.4047,
+     "wall_median_s": 0.4096,
+     "cpu_s": 0.410,
+     "instructions": 6288057954,
+     "cycles": 1670826783,
+     "peak_bytes": 200835744,
+     "max_rss_bytes": 152911872,
+     "compile_s": 0.32,
+     "size": 2481586
+    },
+    "buri": {
+     "wall_s": 0.8347,
+     "wall_median_s": 0.8372,
+     "cpu_s": 0.820,
+     "instructions": 15801293653,
+     "cycles": 2979852256,
+     "peak_bytes": 149373456,
+     "max_rss_bytes": 149979136,
+     "compile_s": 0.19,
+     "size": 606928
+    },
+    "buri_dev": {
+     "wall_s": 1.7059,
+     "wall_median_s": 1.7454,
+     "cpu_s": 1.690,
+     "instructions": 23801652037,
+     "cycles": 6117497815,
+     "peak_bytes": 149373456,
+     "max_rss_bytes": 149962752,
+     "compile_s": 0.04,
+     "size": 563620
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "deriv",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.28,
+   "load_after": 1.49,
+   "load_max": 1.49,
+   "measured_at": "2026-12-09 06:30:08",
+   "attempts": 2,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.69,
+     "load_before": 4.45,
+     "load_max": 4.69,
+     "when": "2026-12-10 23:32:21"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 9.37,
+     "load_before": 8.76,
+     "load_max": 9.37,
+     "when": "2026-12-10 23:49:21"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.68,
+     "load_before": 1.45,
+     "load_max": 1.68,
+     "when": "2026-12-09 20:36:46"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.3585,
+     "wall_median_s": 0.3850,
+     "cpu_s": 0.340,
+     "instructions": 3754508391,
+     "cycles": 1355929381,
+     "peak_bytes": 1485785056,
+     "max_rss_bytes": 1485012992,
+     "compile_s": 0.11,
+     "size": 33712
+    },
+    "c_o3": {
+     "wall_s": 0.3352,
+     "wall_median_s": 0.3445,
+     "cpu_s": 0.320,
+     "instructions": 3634055039,
+     "cycles": 1267971332,
+     "peak_bytes": 1485785056,
+     "max_rss_bytes": 1485029376,
+     "compile_s": 0.07,
+     "size": 33680
+    },
+    "rust": {
+     "wall_s": 0.9938,
+     "wall_median_s": 1.0043,
+     "cpu_s": 0.970,
+     "instructions": 18637496354,
+     "cycles": 3948678786,
+     "peak_bytes": 1025836064,
+     "max_rss_bytes": 1026228224,
+     "compile_s": 1.72,
+     "size": 378272
+    },
+    "zig": {
+     "wall_s": 0.5143,
+     "wall_median_s": 0.5150,
+     "cpu_s": 0.500,
+     "instructions": 6377211840,
+     "cycles": 1962702020,
+     "peak_bytes": 1760855648,
+     "max_rss_bytes": 1760460800,
+     "compile_s": 4.6,
+     "size": 397520
+    },
+    "go": {
+     "wall_s": 0.9363,
+     "wall_median_s": 0.9465,
+     "cpu_s": 3.350,
+     "instructions": 29443542546,
+     "cycles": 11127726764,
+     "peak_bytes": 1294747040,
+     "max_rss_bytes": 1247248384,
+     "compile_s": 0.31,
+     "size": 2446882
+    },
+    "roc": {
+     "wall_s": 3.6282,
+     "wall_median_s": 3.7489,
+     "cpu_s": 3.600,
+     "instructions": 67386712955,
+     "cycles": 14152082792,
+     "peak_bytes": 2707562856,
+     "max_rss_bytes": 2691137536,
+     "compile_s": 0.32,
+     "size": 85376
+    },
+    "buri": {
+     "wall_s": 1.4326,
+     "wall_median_s": 1.4599,
+     "cpu_s": 1.420,
+     "instructions": 18416761119,
+     "cycles": 5074902985,
+     "peak_bytes": 1618167296,
+     "max_rss_bytes": 1618247680,
+     "compile_s": 0.13,
+     "size": 572160
+    },
+    "buri_dev": {
+     "wall_s": 2.2918,
+     "wall_median_s": 2.7409,
+     "cpu_s": 2.170,
+     "instructions": 19904102877,
+     "cycles": 7121032979,
+     "peak_bytes": 1618413056,
+     "max_rss_bytes": 1618345984,
+     "compile_s": 0.03,
+     "size": 593780
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "dijkstra",
+   "area": "Algorithms",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.67,
+   "load_max": 1.67,
+   "measured_at": "2026-12-09 06:30:25",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 8.02,
+     "load_before": 4.69,
+     "load_max": 8.38,
+     "when": "2026-12-10 23:34:17"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 14.33,
+     "load_before": 9.37,
+     "load_max": 16.65,
+     "when": "2026-12-10 23:53:03"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.4029,
+     "wall_median_s": 0.4036,
+     "cpu_s": 0.390,
+     "instructions": 1866412621,
+     "cycles": 1609813970,
+     "peak_bytes": 56901992,
+     "max_rss_bytes": 57294848,
+     "compile_s": 0.07,
+     "size": 50144
+    },
+    "c_o3": {
+     "wall_s": 0.4045,
+     "wall_median_s": 0.4053,
+     "cpu_s": 0.390,
+     "instructions": 1761577075,
+     "cycles": 1616750319,
+     "peak_bytes": 56918376,
+     "max_rss_bytes": 57294848,
+     "compile_s": 0.07,
+     "size": 50144
+    },
+    "rust": {
+     "wall_s": 0.3966,
+     "wall_median_s": 0.3984,
+     "cpu_s": 0.380,
+     "instructions": 1511300553,
+     "cycles": 1585133385,
+     "peak_bytes": 56918376,
+     "max_rss_bytes": 57376768,
+     "compile_s": 2.04,
+     "size": 377952
+    },
+    "zig": {
+     "wall_s": 0.4175,
+     "wall_median_s": 0.4217,
+     "cpu_s": 0.400,
+     "instructions": 1924766975,
+     "cycles": 1672144549,
+     "peak_bytes": 56295784,
+     "max_rss_bytes": 56786944,
+     "compile_s": 4.83,
+     "size": 396928
+    },
+    "go": {
+     "wall_s": 1.2038,
+     "wall_median_s": 1.2214,
+     "cpu_s": 1.190,
+     "instructions": 10132880052,
+     "cycles": 4683694938,
+     "peak_bytes": 119685744,
+     "max_rss_bytes": 120504320,
+     "compile_s": 0.31,
+     "size": 2430610
+    },
+    "buri": {
+     "wall_s": 17.0558,
+     "wall_median_s": 18.1145,
+     "cpu_s": 17.030,
+     "instructions": 158109936139,
+     "cycles": 61505362335,
+     "peak_bytes": 441598720,
+     "max_rss_bytes": 425869312,
+     "compile_s": 0.11,
+     "size": 572608
+    },
+    "buri_dev": {
+     "wall_s": 28.5812,
+     "wall_median_s": 39.7106,
+     "cpu_s": 26.160,
+     "instructions": 206305709246,
+     "cycles": 91459787568,
+     "peak_bytes": 438371072,
+     "max_rss_bytes": 314916864,
+     "compile_s": 0.02,
+     "size": 528548
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "editdist",
+   "area": "Algorithms",
+   "from_roc": false,
+   "load_before": 1.42,
+   "load_after": 1.78,
+   "load_max": 1.78,
+   "measured_at": "2026-12-09 06:32:37",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.43,
+     "load_before": 8.02,
+     "load_max": 8.02,
+     "when": "2026-12-10 23:34:31"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 20.16,
+     "load_before": 14.33,
+     "load_max": 21.11,
+     "when": "2026-12-10 23:54:27"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.41,
+     "load_before": 1.36,
+     "load_max": 1.41,
+     "when": "2026-12-09 20:37:50"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2813,
+     "wall_median_s": 0.2836,
+     "cpu_s": 0.270,
+     "instructions": 6414849852,
+     "cycles": 1109951267,
+     "peak_bytes": 1081656,
+     "max_rss_bytes": 1490944,
+     "compile_s": 0.13,
+     "size": 50032
+    },
+    "c_o3": {
+     "wall_s": 0.2827,
+     "wall_median_s": 0.2835,
+     "cpu_s": 0.270,
+     "instructions": 6414814864,
+     "cycles": 1111561636,
+     "peak_bytes": 1081656,
+     "max_rss_bytes": 1490944,
+     "compile_s": 0.06,
+     "size": 50032
+    },
+    "rust": {
+     "wall_s": 0.2775,
+     "wall_median_s": 0.2784,
+     "cpu_s": 0.270,
+     "instructions": 5707481244,
+     "cycles": 1078885966,
+     "peak_bytes": 1130808,
+     "max_rss_bytes": 1605632,
+     "compile_s": 1.79,
+     "size": 377728
+    },
+    "zig": {
+     "wall_s": 0.2803,
+     "wall_median_s": 0.2813,
+     "cpu_s": 0.270,
+     "instructions": 6420335474,
+     "cycles": 1087019194,
+     "peak_bytes": 1130808,
+     "max_rss_bytes": 1654784,
+     "compile_s": 4.64,
+     "size": 396864
+    },
+    "go": {
+     "wall_s": 0.7887,
+     "wall_median_s": 0.7919,
+     "cpu_s": 0.780,
+     "instructions": 10526510037,
+     "cycles": 3165348150,
+     "peak_bytes": 3031544,
+     "max_rss_bytes": 4259840,
+     "compile_s": 0.32,
+     "size": 2429794
+    },
+    "roc": {
+     "wall_s": 0.5335,
+     "wall_median_s": 0.5347,
+     "cpu_s": 0.530,
+     "instructions": 13003038372,
+     "cycles": 2087819519,
+     "peak_bytes": 1163648,
+     "max_rss_bytes": 1507328,
+     "compile_s": 0.25,
+     "size": 85216
+    },
+    "buri": {
+     "wall_s": 2.1944,
+     "wall_median_s": 2.2560,
+     "cpu_s": 2.180,
+     "instructions": 49642465045,
+     "cycles": 7875839796,
+     "peak_bytes": 1737112,
+     "max_rss_bytes": 2392064,
+     "compile_s": 0.09,
+     "size": 572112
+    },
+    "buri_dev": {
+     "wall_s": 13.2007,
+     "wall_median_s": 13.8176,
+     "cpu_s": 9.940,
+     "instructions": 95458243024,
+     "cycles": 31637719312,
+     "peak_bytes": 1819032,
+     "max_rss_bytes": 2211840,
+     "compile_s": 0.02,
+     "size": 511348
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "fannkuch",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.33,
+   "load_after": 1.89,
+   "load_max": 1.89,
+   "measured_at": "2026-12-09 08:50:18",
+   "attempts": 2,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.71,
+     "load_before": 7.43,
+     "load_max": 7.43,
+     "when": "2026-12-10 23:35:09"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 20.26,
+     "load_before": 20.16,
+     "load_max": 20.26,
+     "when": "2026-12-10 23:56:24"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.61,
+     "load_before": 1.41,
+     "load_max": 1.61,
+     "when": "2026-12-09 20:38:15"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 1.5200,
+     "wall_median_s": 1.5279,
+     "cpu_s": 1.510,
+     "instructions": 9906735584,
+     "cycles": 6093860847,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1376256,
+     "compile_s": 0.08,
+     "size": 33552
+    },
+    "c_o3": {
+     "wall_s": 1.5151,
+     "wall_median_s": 1.5190,
+     "cpu_s": 1.510,
+     "instructions": 9906765374,
+     "cycles": 6094739944,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1392640,
+     "compile_s": 0.06,
+     "size": 33552
+    },
+    "rust": {
+     "wall_s": 1.5992,
+     "wall_median_s": 1.6353,
+     "cpu_s": 1.590,
+     "instructions": 9823884543,
+     "cycles": 6426776205,
+     "peak_bytes": 1032504,
+     "max_rss_bytes": 1474560,
+     "compile_s": 2.05,
+     "size": 377632
+    },
+    "zig": {
+     "wall_s": 1.7610,
+     "wall_median_s": 1.8345,
+     "cpu_s": 1.750,
+     "instructions": 9738868399,
+     "cycles": 7081264316,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1556480,
+     "compile_s": 4.8,
+     "size": 396896
+    },
+    "go": {
+     "wall_s": 1.5663,
+     "wall_median_s": 1.5712,
+     "cpu_s": 1.560,
+     "instructions": 14664701331,
+     "cycles": 6293206903,
+     "peak_bytes": 2818552,
+     "max_rss_bytes": 4030464,
+     "compile_s": 0.31,
+     "size": 2446402
+    },
+    "roc": {
+     "wall_s": 4.0091,
+     "wall_median_s": 4.1023,
+     "cpu_s": 4.000,
+     "instructions": 73616983270,
+     "cycles": 16182015094,
+     "peak_bytes": 1114520,
+     "max_rss_bytes": 1425408,
+     "compile_s": 0.27,
+     "size": 68352
+    },
+    "buri": {
+     "wall_s": 6.2602,
+     "wall_median_s": 6.2777,
+     "cpu_s": 6.250,
+     "instructions": 115637687035,
+     "cycles": 22566205429,
+     "peak_bytes": 1294720,
+     "max_rss_bytes": 1851392,
+     "compile_s": 0.08,
+     "size": 571776
+    },
+    "buri_dev": {
+     "wall_s": 13.6282,
+     "wall_median_s": 22.0522,
+     "cpu_s": 12.450,
+     "instructions": 184566187989,
+     "cycles": 43665213553,
+     "peak_bytes": 1311104,
+     "max_rss_bytes": 1851392,
+     "compile_s": 0.02,
+     "size": 527524
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "fasta",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.42,
+   "load_after": 1.96,
+   "load_max": 1.96,
+   "measured_at": "2026-12-09 09:03:46",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.29,
+     "load_before": 6.71,
+     "load_max": 6.71,
+     "when": "2026-12-10 23:35:17"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 19.09,
+     "load_before": 20.26,
+     "load_max": 21.5,
+     "when": "2026-12-10 23:56:50"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.8445,
+     "wall_median_s": 0.8456,
+     "cpu_s": 0.840,
+     "instructions": 3063882504,
+     "cycles": 3392780016,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1458176,
+     "compile_s": 0.08,
+     "size": 50336
+    },
+    "c_o3": {
+     "wall_s": 0.8584,
+     "wall_median_s": 0.8657,
+     "cpu_s": 0.850,
+     "instructions": 3063883589,
+     "cycles": 3383256853,
+     "peak_bytes": 1065272,
+     "max_rss_bytes": 1474560,
+     "compile_s": 0.06,
+     "size": 50288
+    },
+    "rust": {
+     "wall_s": 0.9020,
+     "wall_median_s": 0.9083,
+     "cpu_s": 0.890,
+     "instructions": 3462487312,
+     "cycles": 3617071498,
+     "peak_bytes": 1098040,
+     "max_rss_bytes": 1572864,
+     "compile_s": 1.53,
+     "size": 377760
+    },
+    "zig": {
+     "wall_s": 0.8811,
+     "wall_median_s": 0.8828,
+     "cpu_s": 0.870,
+     "instructions": 3392094819,
+     "cycles": 3541132627,
+     "peak_bytes": 1081656,
+     "max_rss_bytes": 1589248,
+     "compile_s": 4.56,
+     "size": 397088
+    },
+    "go": {
+     "wall_s": 1.1102,
+     "wall_median_s": 1.1439,
+     "cpu_s": 1.100,
+     "instructions": 5439617461,
+     "cycles": 4463238018,
+     "peak_bytes": 2753016,
+     "max_rss_bytes": 4112384,
+     "compile_s": 0.31,
+     "size": 2446626
+    },
+    "buri": {
+     "wall_s": 1.3499,
+     "wall_median_s": 1.3516,
+     "cpu_s": 1.340,
+     "instructions": 12587304924,
+     "cycles": 4853080560,
+     "peak_bytes": 1393024,
+     "max_rss_bytes": 2064384,
+     "compile_s": 0.09,
+     "size": 572032
+    },
+    "buri_dev": {
+     "wall_s": 2.7387,
+     "wall_median_s": 4.6470,
+     "cpu_s": 2.730,
+     "instructions": 26226622674,
+     "cycles": 10228961603,
+     "peak_bytes": 1393024,
+     "max_rss_bytes": 1949696,
+     "compile_s": 0.02,
+     "size": 511636
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "hashmap",
+   "area": "Data structures",
+   "from_roc": false,
+   "load_before": 1.44,
+   "load_after": 1.49,
+   "load_max": 1.49,
+   "measured_at": "2026-12-09 09:20:54",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.27,
+     "load_before": 6.29,
+     "load_max": 6.29,
+     "when": "2026-12-10 23:35:24"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 16.3,
+     "load_before": 19.09,
+     "load_max": 19.09,
+     "when": "2026-12-10 23:57:04"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2476,
+     "wall_median_s": 0.2486,
+     "cpu_s": 0.230,
+     "instructions": 656949392,
+     "cycles": 979495763,
+     "peak_bytes": 101876120,
+     "max_rss_bytes": 102203392,
+     "compile_s": 0.07,
+     "size": 50064
+    },
+    "c_o3": {
+     "wall_s": 0.2451,
+     "wall_median_s": 0.2465,
+     "cpu_s": 0.230,
+     "instructions": 644430586,
+     "cycles": 964438835,
+     "peak_bytes": 101876120,
+     "max_rss_bytes": 102219776,
+     "compile_s": 0.07,
+     "size": 50064
+    },
+    "rust": {
+     "wall_s": 0.2276,
+     "wall_median_s": 0.2287,
+     "cpu_s": 0.210,
+     "instructions": 1290199905,
+     "cycles": 898719443,
+     "peak_bytes": 72712600,
+     "max_rss_bytes": 73121792,
+     "compile_s": 1.61,
+     "size": 378368
+    },
+    "zig": {
+     "wall_s": 0.1681,
+     "wall_median_s": 0.1695,
+     "cpu_s": 0.150,
+     "instructions": 691962412,
+     "cycles": 655737830,
+     "peak_bytes": 72728984,
+     "max_rss_bytes": 73170944,
+     "compile_s": 4.7,
+     "size": 396960
+    },
+    "go": {
+     "wall_s": 0.2584,
+     "wall_median_s": 0.2610,
+     "cpu_s": 0.250,
+     "instructions": 1838737583,
+     "cycles": 1028205170,
+     "peak_bytes": 48202256,
+     "max_rss_bytes": 49364992,
+     "compile_s": 0.31,
+     "size": 2430114
+    },
+    "buri": {
+     "wall_s": 1.1840,
+     "wall_median_s": 1.2126,
+     "cpu_s": 1.170,
+     "instructions": 6640772227,
+     "cycles": 4261161428,
+     "peak_bytes": 83870128,
+     "max_rss_bytes": 84541440,
+     "compile_s": 0.13,
+     "size": 572544
+    },
+    "buri_dev": {
+     "wall_s": 2.1135,
+     "wall_median_s": 2.4329,
+     "cpu_s": 2.100,
+     "instructions": 11096029464,
+     "cycles": 8074622274,
+     "peak_bytes": 83853744,
+     "max_rss_bytes": 84410368,
+     "compile_s": 0.02,
+     "size": 528548
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "json",
+   "area": "Text",
+   "from_roc": false,
+   "load_before": 1.32,
+   "load_after": 1.69,
+   "load_max": 1.69,
+   "measured_at": "2026-12-09 09:24:50",
+   "attempts": 2,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.19,
+     "load_before": 6.27,
+     "load_max": 6.41,
+     "when": "2026-12-10 23:35:40"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 13.0,
+     "load_before": 16.3,
+     "load_max": 16.3,
+     "when": "2026-12-10 23:57:27"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 1.1055,
+     "wall_median_s": 1.1195,
+     "cpu_s": 1.090,
+     "instructions": 20580994091,
+     "cycles": 4387652288,
+     "peak_bytes": 337314416,
+     "max_rss_bytes": 418463744,
+     "compile_s": 0.1,
+     "size": 50496
+    },
+    "c_o3": {
+     "wall_s": 1.0971,
+     "wall_median_s": 1.1124,
+     "cpu_s": 1.080,
+     "instructions": 20560625629,
+     "cycles": 4359677673,
+     "peak_bytes": 337298032,
+     "max_rss_bytes": 418463744,
+     "compile_s": 0.09,
+     "size": 50528
+    },
+    "rust": {
+     "wall_s": 0.7712,
+     "wall_median_s": 0.7752,
+     "cpu_s": 0.750,
+     "instructions": 13817487027,
+     "cycles": 3053140183,
+     "peak_bytes": 249348648,
+     "max_rss_bytes": 316047360,
+     "compile_s": 1.59,
+     "size": 396816
+    },
+    "zig": {
+     "wall_s": 0.5157,
+     "wall_median_s": 0.5207,
+     "cpu_s": 0.500,
+     "instructions": 8091197458,
+     "cycles": 1995364361,
+     "peak_bytes": 330187424,
+     "max_rss_bytes": 330448896,
+     "compile_s": 4.73,
+     "size": 414608
+    },
+    "go": {
+     "wall_s": 1.0752,
+     "wall_median_s": 1.0950,
+     "cpu_s": 2.420,
+     "instructions": 21176826350,
+     "cycles": 8397807077,
+     "peak_bytes": 751535136,
+     "max_rss_bytes": 754204672,
+     "compile_s": 0.32,
+     "size": 2446706
+    },
+    "buri": {
+     "wall_s": 2.4995,
+     "wall_median_s": 2.5034,
+     "cpu_s": 2.480,
+     "instructions": 47899453783,
+     "cycles": 8933683009,
+     "peak_bytes": 883475512,
+     "max_rss_bytes": 883703808,
+     "compile_s": 0.17,
+     "size": 589680
+    },
+    "buri_dev": {
+     "wall_s": 3.6687,
+     "wall_median_s": 3.6928,
+     "cpu_s": 3.650,
+     "instructions": 62948307949,
+     "cycles": 13363661056,
+     "peak_bytes": 883459128,
+     "max_rss_bytes": 883654656,
+     "compile_s": 0.02,
+     "size": 546052
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "knucleotide",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.47,
+   "load_after": 1.88,
+   "load_max": 1.88,
+   "measured_at": "2026-12-09 09:34:07",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.38,
+     "load_before": 6.02,
+     "load_max": 6.02,
+     "when": "2026-12-10 23:36:08"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.45,
+     "load_before": 13.0,
+     "load_max": 13.0,
+     "when": "2026-12-10 23:58:56"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2769,
+     "wall_median_s": 0.2854,
+     "cpu_s": 0.270,
+     "instructions": 3664437647,
+     "cycles": 1093750660,
+     "peak_bytes": 30441832,
+     "max_rss_bytes": 30818304,
+     "compile_s": 0.11,
+     "size": 50464
+    },
+    "c_o3": {
+     "wall_s": 0.2834,
+     "wall_median_s": 0.2930,
+     "cpu_s": 0.270,
+     "instructions": 3400092369,
+     "cycles": 1111493484,
+     "peak_bytes": 30441832,
+     "max_rss_bytes": 30818304,
+     "compile_s": 0.07,
+     "size": 50416
+    },
+    "rust": {
+     "wall_s": 0.7208,
+     "wall_median_s": 0.7256,
+     "cpu_s": 0.710,
+     "instructions": 9581544748,
+     "cycles": 2884080030,
+     "peak_bytes": 22724968,
+     "max_rss_bytes": 23183360,
+     "compile_s": 2.33,
+     "size": 415024
+    },
+    "zig": {
+     "wall_s": 0.5391,
+     "wall_median_s": 0.5416,
+     "cpu_s": 0.530,
+     "instructions": 5342705266,
+     "cycles": 2134807916,
+     "peak_bytes": 20627816,
+     "max_rss_bytes": 21118976,
+     "compile_s": 5.38,
+     "size": 430880
+    },
+    "go": {
+     "wall_s": 0.9484,
+     "wall_median_s": 0.9579,
+     "cpu_s": 0.940,
+     "instructions": 12412456166,
+     "cycles": 3808315369,
+     "peak_bytes": 28688912,
+     "max_rss_bytes": 29736960,
+     "compile_s": 0.31,
+     "size": 2498738
+    },
+    "buri": {
+     "wall_s": 4.3191,
+     "wall_median_s": 4.6713,
+     "cpu_s": 4.300,
+     "instructions": 69792173071,
+     "cycles": 15593873665,
+     "peak_bytes": 50594248,
+     "max_rss_bytes": 44122112,
+     "compile_s": 0.13,
+     "size": 625280
+    },
+    "buri_dev": {
+     "wall_s": 13.8351,
+     "wall_median_s": 14.1466,
+     "cpu_s": 13.780,
+     "instructions": 113439550744,
+     "cycles": 50571517832,
+     "peak_bytes": 50610632,
+     "max_rss_bytes": 44138496,
+     "compile_s": 0.02,
+     "size": 599892
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "life",
+   "area": "Numeric",
+   "from_roc": false,
+   "load_before": 1.46,
+   "load_after": 1.8,
+   "load_max": 1.8,
+   "measured_at": "2026-12-09 09:36:35",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.25,
+     "load_before": 5.38,
+     "load_max": 5.38,
+     "when": "2026-12-10 23:36:19"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.0,
+     "load_before": 7.45,
+     "load_max": 8.17,
+     "when": "2026-12-11 00:00:28"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.8279,
+     "wall_median_s": 0.8352,
+     "cpu_s": 0.820,
+     "instructions": 11696743813,
+     "cycles": 3159885785,
+     "peak_bytes": 3129680,
+     "max_rss_bytes": 3522560,
+     "compile_s": 0.07,
+     "size": 33504
+    },
+    "c_o3": {
+     "wall_s": 0.8224,
+     "wall_median_s": 0.8345,
+     "cpu_s": 0.810,
+     "instructions": 11696705929,
+     "cycles": 3159861439,
+     "peak_bytes": 3129680,
+     "max_rss_bytes": 3522560,
+     "compile_s": 0.06,
+     "size": 33504
+    },
+    "rust": {
+     "wall_s": 0.9754,
+     "wall_median_s": 0.9817,
+     "cpu_s": 0.970,
+     "instructions": 9763416561,
+     "cycles": 3921922055,
+     "peak_bytes": 3162448,
+     "max_rss_bytes": 3620864,
+     "compile_s": 1.5,
+     "size": 377536
+    },
+    "zig": {
+     "wall_s": 0.7578,
+     "wall_median_s": 0.7628,
+     "cpu_s": 0.750,
+     "instructions": 9766030429,
+     "cycles": 2891347296,
+     "peak_bytes": 3162448,
+     "max_rss_bytes": 3653632,
+     "compile_s": 4.6,
+     "size": 396832
+    },
+    "go": {
+     "wall_s": 1.1409,
+     "wall_median_s": 1.1503,
+     "cpu_s": 1.130,
+     "instructions": 20706654324,
+     "cycles": 4423435516,
+     "peak_bytes": 4882936,
+     "max_rss_bytes": 6144000,
+     "compile_s": 0.31,
+     "size": 2446402
+    },
+    "buri": {
+     "wall_s": 1.8825,
+     "wall_median_s": 1.8850,
+     "cpu_s": 1.870,
+     "instructions": 31526484265,
+     "cycles": 6793478486,
+     "peak_bytes": 13140400,
+     "max_rss_bytes": 13746176,
+     "compile_s": 0.07,
+     "size": 555376
+    },
+    "buri_dev": {
+     "wall_s": 12.9848,
+     "wall_median_s": 15.2442,
+     "cpu_s": 12.650,
+     "instructions": 158255221145,
+     "cycles": 45005116977,
+     "peak_bytes": 13140400,
+     "max_rss_bytes": 13664256,
+     "compile_s": 0.02,
+     "size": 511860
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "lru",
+   "area": "Data structures",
+   "from_roc": false,
+   "load_before": 1.48,
+   "load_after": 2.44,
+   "load_max": 2.44,
+   "measured_at": "2026-12-09 13:55:16",
+   "attempts": 5,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.37,
+     "load_before": 5.25,
+     "load_max": 5.37,
+     "when": "2026-12-10 23:36:27"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.03,
+     "load_before": 8.0,
+     "load_max": 8.0,
+     "when": "2026-12-11 00:00:54"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.1900,
+     "wall_median_s": 0.1925,
+     "cpu_s": 0.180,
+     "instructions": 988255460,
+     "cycles": 746099284,
+     "peak_bytes": 16105832,
+     "max_rss_bytes": 16482304,
+     "compile_s": 0.07,
+     "size": 50224
+    },
+    "c_o3": {
+     "wall_s": 0.1933,
+     "wall_median_s": 0.1939,
+     "cpu_s": 0.180,
+     "instructions": 964054937,
+     "cycles": 754251871,
+     "peak_bytes": 16105832,
+     "max_rss_bytes": 16482304,
+     "compile_s": 0.07,
+     "size": 50192
+    },
+    "rust": {
+     "wall_s": 0.2105,
+     "wall_median_s": 0.2119,
+     "cpu_s": 0.200,
+     "instructions": 1820205201,
+     "cycles": 838092264,
+     "peak_bytes": 12632424,
+     "max_rss_bytes": 13041664,
+     "compile_s": 1.62,
+     "size": 378512
+    },
+    "zig": {
+     "wall_s": 11.8023,
+     "wall_median_s": 11.9809,
+     "cpu_s": 11.790,
+     "instructions": 100326633406,
+     "cycles": 47363677578,
+     "peak_bytes": 7012688,
+     "max_rss_bytes": 7454720,
+     "compile_s": 4.75,
+     "size": 397088
+    },
+    "go": {
+     "wall_s": 0.2389,
+     "wall_median_s": 0.2405,
+     "cpu_s": 0.230,
+     "instructions": 2452157229,
+     "cycles": 894607032,
+     "peak_bytes": 13156880,
+     "max_rss_bytes": 14303232,
+     "compile_s": 0.31,
+     "size": 2430114
+    },
+    "buri": {
+     "wall_s": 1.1183,
+     "wall_median_s": 1.2934,
+     "cpu_s": 1.110,
+     "instructions": 12711719851,
+     "cycles": 4030205017,
+     "peak_bytes": 27541936,
+     "max_rss_bytes": 28180480,
+     "compile_s": 0.14,
+     "size": 572544
+    },
+    "buri_dev": {
+     "wall_s": 3.6453,
+     "wall_median_s": 4.4059,
+     "cpu_s": 3.610,
+     "instructions": 20708525804,
+     "cycles": 13004362335,
+     "peak_bytes": 27541936,
+     "max_rss_bytes": 28016640,
+     "compile_s": 0.02,
+     "size": 545796
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "lz77",
+   "area": "Numeric and bytes",
+   "from_roc": false,
+   "load_before": 1.38,
+   "load_after": 1.73,
+   "load_max": 1.73,
+   "measured_at": "2026-12-09 14:46:44",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.31,
+     "load_before": 5.37,
+     "load_max": 5.37,
+     "when": "2026-12-10 23:36:39"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.12,
+     "load_before": 7.03,
+     "load_max": 7.16,
+     "when": "2026-12-11 00:01:40"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.8196,
+     "wall_median_s": 0.8221,
+     "cpu_s": 0.800,
+     "instructions": 8999419027,
+     "cycles": 3292030044,
+     "peak_bytes": 98763208,
+     "max_rss_bytes": 99074048,
+     "compile_s": 0.09,
+     "size": 50352
+    },
+    "c_o3": {
+     "wall_s": 0.8191,
+     "wall_median_s": 0.8191,
+     "cpu_s": 0.800,
+     "instructions": 9030586609,
+     "cycles": 3282851031,
+     "peak_bytes": 98746824,
+     "max_rss_bytes": 99057664,
+     "compile_s": 0.09,
+     "size": 50352
+    },
+    "rust": {
+     "wall_s": 0.9233,
+     "wall_median_s": 0.9273,
+     "cpu_s": 0.910,
+     "instructions": 12787642201,
+     "cycles": 3707807307,
+     "peak_bytes": 98746824,
+     "max_rss_bytes": 99123200,
+     "compile_s": 1.57,
+     "size": 377968
+    },
+    "zig": {
+     "wall_s": 1.0030,
+     "wall_median_s": 1.0035,
+     "cpu_s": 0.990,
+     "instructions": 9174775066,
+     "cycles": 4023914284,
+     "peak_bytes": 98812336,
+     "max_rss_bytes": 99237888,
+     "compile_s": 4.62,
+     "size": 396992
+    },
+    "go": {
+     "wall_s": 0.9387,
+     "wall_median_s": 0.9474,
+     "cpu_s": 1.010,
+     "instructions": 16159415157,
+     "cycles": 3997701564,
+     "peak_bytes": 143770200,
+     "max_rss_bytes": 126746624,
+     "compile_s": 0.31,
+     "size": 2446498
+    },
+    "buri": {
+     "wall_s": 1.9000,
+     "wall_median_s": 1.9097,
+     "cpu_s": 1.890,
+     "instructions": 32822897379,
+     "cycles": 6867765717,
+     "peak_bytes": 95519248,
+     "max_rss_bytes": 96075776,
+     "compile_s": 0.13,
+     "size": 573136
+    },
+    "buri_dev": {
+     "wall_s": 7.2525,
+     "wall_median_s": 7.6953,
+     "cpu_s": 7.190,
+     "instructions": 86262988009,
+     "cycles": 25714859403,
+     "peak_bytes": 95519248,
+     "max_rss_bytes": 91553792,
+     "compile_s": 0.03,
+     "size": 529444
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "mandelbrot",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.7,
+   "load_max": 1.7,
+   "measured_at": "2026-12-09 15:23:43",
+   "attempts": 3,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.13,
+     "load_before": 5.31,
+     "load_max": 5.31,
+     "when": "2026-12-10 23:36:43"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.16,
+     "load_before": 7.12,
+     "load_max": 7.26,
+     "when": "2026-12-11 00:01:59"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.6100,
+     "wall_median_s": 0.6118,
+     "cpu_s": 0.600,
+     "instructions": 4985400429,
+     "cycles": 2455728490,
+     "peak_bytes": 3014968,
+     "max_rss_bytes": 3424256,
+     "compile_s": 0.06,
+     "size": 33504
+    },
+    "c_o3": {
+     "wall_s": 0.6112,
+     "wall_median_s": 0.6116,
+     "cpu_s": 0.600,
+     "instructions": 4985401509,
+     "cycles": 2456048504,
+     "peak_bytes": 3014968,
+     "max_rss_bytes": 3424256,
+     "compile_s": 0.06,
+     "size": 33504
+    },
+    "rust": {
+     "wall_s": 0.6752,
+     "wall_median_s": 0.6758,
+     "cpu_s": 0.670,
+     "instructions": 5383454444,
+     "cycles": 2718483671,
+     "peak_bytes": 3047736,
+     "max_rss_bytes": 3522560,
+     "compile_s": 1.44,
+     "size": 377536
+    },
+    "zig": {
+     "wall_s": 0.6765,
+     "wall_median_s": 0.6784,
+     "cpu_s": 0.670,
+     "instructions": 5373012716,
+     "cycles": 2721279501,
+     "peak_bytes": 3064120,
+     "max_rss_bytes": 3588096,
+     "compile_s": 4.49,
+     "size": 396976
+    },
+    "go": {
+     "wall_s": 0.6212,
+     "wall_median_s": 0.6219,
+     "cpu_s": 0.610,
+     "instructions": 5588561323,
+     "cycles": 2499202803,
+     "peak_bytes": 4817400,
+     "max_rss_bytes": 6062080,
+     "compile_s": 0.31,
+     "size": 2446434
+    },
+    "buri": {
+     "wall_s": 0.7556,
+     "wall_median_s": 0.7578,
+     "cpu_s": 0.750,
+     "instructions": 5527449783,
+     "cycles": 2754532375,
+     "peak_bytes": 19349912,
+     "max_rss_bytes": 19972096,
+     "compile_s": 0.1,
+     "size": 554912
+    },
+    "buri_dev": {
+     "wall_s": 3.0485,
+     "wall_median_s": 3.1045,
+     "cpu_s": 3.030,
+     "instructions": 18618412996,
+     "cycles": 10800632062,
+     "peak_bytes": 19366296,
+     "max_rss_bytes": 19234816,
+     "compile_s": 0.02,
+     "size": 511556
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "matmul",
+   "area": "buri kernels",
+   "from_roc": false,
+   "load_before": 1.42,
+   "load_after": 1.42,
+   "load_max": 1.42,
+   "measured_at": "2026-12-09 18:31:47",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:05"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:05"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.49,
+     "load_before": 1.49,
+     "load_max": 1.49,
+     "when": "2026-12-09 20:39:15"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.0088,
+     "wall_median_s": 0.0098,
+     "cpu_s": 0.000,
+     "instructions": 91464968,
+     "cycles": 23309464,
+     "peak_bytes": 2130256,
+     "max_rss_bytes": 2523136,
+     "compile_s": 0.06,
+     "size": 33504
+    },
+    "c_o3": {
+     "wall_s": 0.0079,
+     "wall_median_s": 0.0083,
+     "cpu_s": 0.000,
+     "instructions": 91461621,
+     "cycles": 23173323,
+     "peak_bytes": 2130256,
+     "max_rss_bytes": 2523136,
+     "compile_s": 0.06,
+     "size": 33504
+    },
+    "rust": {
+     "wall_s": 0.0081,
+     "wall_median_s": 0.0086,
+     "cpu_s": 0.000,
+     "instructions": 103328100,
+     "cycles": 24349490,
+     "peak_bytes": 2163024,
+     "max_rss_bytes": 2621440,
+     "compile_s": 1.43,
+     "size": 377488
+    },
+    "zig": {
+     "wall_s": 0.0084,
+     "wall_median_s": 0.0087,
+     "cpu_s": 0.000,
+     "instructions": 141170466,
+     "cycles": 25684636,
+     "peak_bytes": 2195792,
+     "max_rss_bytes": 2686976,
+     "compile_s": 4.62,
+     "size": 396800
+    },
+    "go": {
+     "wall_s": 0.0109,
+     "wall_median_s": 0.0119,
+     "cpu_s": 0.000,
+     "instructions": 197193390,
+     "cycles": 35814609,
+     "peak_bytes": 3785208,
+     "max_rss_bytes": 5062656,
+     "compile_s": 0.31,
+     "size": 2429714
+    },
+    "roc": {
+     "wall_s": 0.0236,
+     "wall_median_s": 0.0239,
+     "cpu_s": 0.020,
+     "instructions": 470996974,
+     "cycles": 86861936,
+     "peak_bytes": 2228632,
+     "max_rss_bytes": 2555904,
+     "compile_s": 0.31,
+     "size": 67840
+    },
+    "buri": {
+     "wall_s": 0.0167,
+     "wall_median_s": 0.0173,
+     "cpu_s": 0.010,
+     "instructions": 299007585,
+     "cycles": 51576496,
+     "peak_bytes": 2998680,
+     "max_rss_bytes": 3588096,
+     "compile_s": 0.06,
+     "size": 554208
+    },
+    "buri_dev": {
+     "wall_s": 0.0564,
+     "wall_median_s": 0.0582,
+     "cpu_s": 0.050,
+     "instructions": 1199015976,
+     "cycles": 208397192,
+     "peak_bytes": 2998680,
+     "max_rss_bytes": 3620864,
+     "compile_s": 0.02,
+     "size": 510100
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "mergesort",
+   "area": "Algorithms",
+   "from_roc": false,
+   "load_before": 1.42,
+   "load_after": 1.76,
+   "load_max": 1.76,
+   "measured_at": "2026-12-09 18:32:03",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.87,
+     "load_before": 5.13,
+     "load_max": 5.13,
+     "when": "2026-12-10 23:36:51"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.12,
+     "load_before": 7.16,
+     "load_max": 7.23,
+     "when": "2026-12-11 00:02:11"
+    },
+    "roc": {
+     "attempts": 1,
+     "load_after": 1.49,
+     "load_before": 1.49,
+     "load_max": 1.49,
+     "when": "2026-12-09 20:39:18"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.4382,
+     "wall_median_s": 0.4405,
+     "cpu_s": 0.430,
+     "instructions": 2718976318,
+     "cycles": 1733279958,
+     "peak_bytes": 49086824,
+     "max_rss_bytes": 49446912,
+     "compile_s": 0.07,
+     "size": 50080
+    },
+    "c_o3": {
+     "wall_s": 0.4319,
+     "wall_median_s": 0.4402,
+     "cpu_s": 0.420,
+     "instructions": 2713128884,
+     "cycles": 1731092605,
+     "peak_bytes": 49086824,
+     "max_rss_bytes": 49463296,
+     "compile_s": 0.06,
+     "size": 50080
+    },
+    "rust": {
+     "wall_s": 0.5926,
+     "wall_median_s": 0.5996,
+     "cpu_s": 0.580,
+     "instructions": 3993614015,
+     "cycles": 2380050879,
+     "peak_bytes": 49103208,
+     "max_rss_bytes": 49528832,
+     "compile_s": 1.45,
+     "size": 377744
+    },
+    "zig": {
+     "wall_s": 0.4421,
+     "wall_median_s": 0.4449,
+     "cpu_s": 0.430,
+     "instructions": 2813523784,
+     "cycles": 1770967152,
+     "peak_bytes": 49135976,
+     "max_rss_bytes": 49627136,
+     "compile_s": 4.58,
+     "size": 396816
+    },
+    "go": {
+     "wall_s": 0.6295,
+     "wall_median_s": 0.6341,
+     "cpu_s": 0.620,
+     "instructions": 4685480979,
+     "cycles": 2474578876,
+     "peak_bytes": 51561000,
+     "max_rss_bytes": 52887552,
+     "compile_s": 0.3,
+     "size": 2429762
+    },
+    "roc": {
+     "wall_s": 0.5752,
+     "wall_median_s": 0.5778,
+     "cpu_s": 0.560,
+     "instructions": 3580778527,
+     "cycles": 2312781847,
+     "peak_bytes": 49119664,
+     "max_rss_bytes": 49430528,
+     "compile_s": 0.33,
+     "size": 67696
+    },
+    "buri": {
+     "wall_s": 1.2358,
+     "wall_median_s": 1.2399,
+     "cpu_s": 1.220,
+     "instructions": 17444043675,
+     "cycles": 4539155163,
+     "peak_bytes": 83345912,
+     "max_rss_bytes": 83902464,
+     "compile_s": 0.11,
+     "size": 554992
+    },
+    "buri_dev": {
+     "wall_s": 2.0280,
+     "wall_median_s": 2.1195,
+     "cpu_s": 2.010,
+     "instructions": 28557792493,
+     "cycles": 7298710580,
+     "peak_bytes": 83345912,
+     "max_rss_bytes": 83935232,
+     "compile_s": 0.03,
+     "size": 510868
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "nbody",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.82,
+   "load_max": 1.82,
+   "measured_at": "2026-12-09 20:39:34",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.46,
+     "load_before": 4.87,
+     "load_max": 4.87,
+     "when": "2026-12-10 23:37:10"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 12.33,
+     "load_before": 7.12,
+     "load_max": 12.53,
+     "when": "2026-12-11 00:03:27"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.5735,
+     "wall_median_s": 0.5744,
+     "cpu_s": 0.560,
+     "instructions": 8410595865,
+     "cycles": 2304035216,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1409024,
+     "compile_s": 0.07,
+     "size": 49952
+    },
+    "c_o3": {
+     "wall_s": 0.4928,
+     "wall_median_s": 0.4936,
+     "cpu_s": 0.480,
+     "instructions": 5770574785,
+     "cycles": 1981990501,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1409024,
+     "compile_s": 0.18,
+     "size": 49984
+    },
+    "rust": {
+     "wall_s": 0.4128,
+     "wall_median_s": 0.4131,
+     "cpu_s": 0.400,
+     "instructions": 6013614109,
+     "cycles": 1658688472,
+     "peak_bytes": 1032504,
+     "max_rss_bytes": 1490944,
+     "compile_s": 1.79,
+     "size": 396000
+    },
+    "zig": {
+     "wall_s": 0.4284,
+     "wall_median_s": 0.4299,
+     "cpu_s": 0.420,
+     "instructions": 5715883881,
+     "cycles": 1724137400,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1572864,
+     "compile_s": 4.95,
+     "size": 413520
+    },
+    "go": {
+     "wall_s": 0.6686,
+     "wall_median_s": 0.6712,
+     "cpu_s": 0.660,
+     "instructions": 13279539824,
+     "cycles": 2615260982,
+     "peak_bytes": 2703888,
+     "max_rss_bytes": 4046848,
+     "compile_s": 0.31,
+     "size": 2446498
+    },
+    "buri": {
+     "wall_s": 3.1391,
+     "wall_median_s": 3.1505,
+     "cpu_s": 3.130,
+     "instructions": 42476466411,
+     "cycles": 11528363097,
+     "peak_bytes": 1294720,
+     "max_rss_bytes": 1949696,
+     "compile_s": 0.14,
+     "size": 606112
+    },
+    "buri_dev": {
+     "wall_s": 9.7806,
+     "wall_median_s": 12.5861,
+     "cpu_s": 9.660,
+     "instructions": 88512034973,
+     "cycles": 33683179656,
+     "peak_bytes": 1311104,
+     "max_rss_bytes": 1900544,
+     "compile_s": 0.04,
+     "size": 563156
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "nqueens",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.44,
+   "load_after": 1.67,
+   "load_max": 1.67,
+   "measured_at": "2026-12-09 20:44:54",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.34,
+     "load_before": 4.34,
+     "load_max": 4.34,
+     "when": "2026-12-10 23:37:14"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 11.52,
+     "load_before": 12.33,
+     "load_max": 12.33,
+     "when": "2026-12-11 00:03:35"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.3900,
+     "wall_median_s": 0.3939,
+     "cpu_s": 0.370,
+     "instructions": 2780274563,
+     "cycles": 1560539186,
+     "peak_bytes": 151290312,
+     "max_rss_bytes": 151601152,
+     "compile_s": 0.07,
+     "size": 33552
+    },
+    "c_o3": {
+     "wall_s": 0.3957,
+     "wall_median_s": 0.3981,
+     "cpu_s": 0.380,
+     "instructions": 2725303817,
+     "cycles": 1583451567,
+     "peak_bytes": 151273928,
+     "max_rss_bytes": 151584768,
+     "compile_s": 0.08,
+     "size": 33536
+    },
+    "rust": {
+     "wall_s": 0.5941,
+     "wall_median_s": 0.5979,
+     "cpu_s": 0.580,
+     "instructions": 6606298417,
+     "cycles": 2384402835,
+     "peak_bytes": 163316192,
+     "max_rss_bytes": 192937984,
+     "compile_s": 1.49,
+     "size": 378192
+    },
+    "zig": {
+     "wall_s": 0.4101,
+     "wall_median_s": 0.4104,
+     "cpu_s": 0.390,
+     "instructions": 3263648787,
+     "cycles": 1642380744,
+     "peak_bytes": 151044552,
+     "max_rss_bytes": 151470080,
+     "compile_s": 4.6,
+     "size": 396896
+    },
+    "go": {
+     "wall_s": 0.4866,
+     "wall_median_s": 0.5018,
+     "cpu_s": 0.630,
+     "instructions": 8775353844,
+     "cycles": 2504341220,
+     "peak_bytes": 131007064,
+     "max_rss_bytes": 127746048,
+     "compile_s": 0.35,
+     "size": 2429874
+    },
+    "roc": {
+     "wall_s": 1.0294,
+     "wall_median_s": 1.0365,
+     "cpu_s": 1.020,
+     "instructions": 15021669221,
+     "cycles": 4126147807,
+     "peak_bytes": 228000944,
+     "max_rss_bytes": 284770304,
+     "compile_s": 0.26,
+     "size": 68368
+    },
+    "buri": {
+     "wall_s": 0.5969,
+     "wall_median_s": 0.5994,
+     "cpu_s": 0.580,
+     "instructions": 5873127492,
+     "cycles": 2143393769,
+     "peak_bytes": 342721184,
+     "max_rss_bytes": 343212032,
+     "compile_s": 0.12,
+     "size": 554896
+    },
+    "buri_dev": {
+     "wall_s": 1.2373,
+     "wall_median_s": 1.2622,
+     "cpu_s": 1.220,
+     "instructions": 13390919874,
+     "cycles": 4348202918,
+     "peak_bytes": 342721184,
+     "max_rss_bytes": 343212032,
+     "compile_s": 0.03,
+     "size": 510916
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "pidigits",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.32,
+   "load_after": 1.62,
+   "load_max": 1.62,
+   "measured_at": "2026-12-09 20:46:28",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 4.29,
+     "load_before": 4.34,
+     "load_max": 4.34,
+     "when": "2026-12-10 23:37:23"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 10.74,
+     "load_before": 11.52,
+     "load_max": 11.52,
+     "when": "2026-12-11 00:03:48"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 1.1514,
+     "wall_median_s": 1.1528,
+     "cpu_s": 1.140,
+     "instructions": 3679804146,
+     "cycles": 4650619888,
+     "peak_bytes": 1294648,
+     "max_rss_bytes": 1703936,
+     "compile_s": 0.07,
+     "size": 33616
+    },
+    "c_o3": {
+     "wall_s": 1.1517,
+     "wall_median_s": 1.1537,
+     "cpu_s": 1.140,
+     "instructions": 3679803584,
+     "cycles": 4650588522,
+     "peak_bytes": 1294648,
+     "max_rss_bytes": 1687552,
+     "compile_s": 0.06,
+     "size": 33616
+    },
+    "rust": {
+     "wall_s": 1.0690,
+     "wall_median_s": 1.0712,
+     "cpu_s": 1.060,
+     "instructions": 3348349922,
+     "cycles": 4317912322,
+     "peak_bytes": 1343800,
+     "max_rss_bytes": 1802240,
+     "compile_s": 1.51,
+     "size": 378800
+    },
+    "zig": {
+     "wall_s": 1.0697,
+     "wall_median_s": 1.0699,
+     "cpu_s": 1.060,
+     "instructions": 3350726584,
+     "cycles": 4318388371,
+     "peak_bytes": 1376568,
+     "max_rss_bytes": 1900544,
+     "compile_s": 4.61,
+     "size": 396880
+    },
+    "go": {
+     "wall_s": 1.0726,
+     "wall_median_s": 1.0730,
+     "cpu_s": 1.060,
+     "instructions": 4689783897,
+     "cycles": 4326589330,
+     "peak_bytes": 3031544,
+     "max_rss_bytes": 4308992,
+     "compile_s": 0.31,
+     "size": 2447010
+    },
+    "buri": {
+     "wall_s": 1.4732,
+     "wall_median_s": 1.5146,
+     "cpu_s": 1.460,
+     "instructions": 25020666190,
+     "cycles": 5421906616,
+     "peak_bytes": 2081176,
+     "max_rss_bytes": 2703360,
+     "compile_s": 0.14,
+     "size": 572288
+    },
+    "buri_dev": {
+     "wall_s": 2.1639,
+     "wall_median_s": 2.2320,
+     "cpu_s": 2.140,
+     "instructions": 47358557134,
+     "cycles": 7668514435,
+     "peak_bytes": 2081176,
+     "max_rss_bytes": 2703360,
+     "compile_s": 0.04,
+     "size": 528164
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "pipeline",
+   "area": "buri kernels",
+   "from_roc": false,
+   "load_before": 1.45,
+   "load_after": 1.45,
+   "load_max": 1.45,
+   "measured_at": "2026-12-09 20:47:28",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:05"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:05"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.0059,
+     "wall_median_s": 0.0066,
+     "cpu_s": 0.000,
+     "instructions": 65139959,
+     "cycles": 11053517,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1392640,
+     "compile_s": 0.06,
+     "size": 33424
+    },
+    "c_o3": {
+     "wall_s": 0.0045,
+     "wall_median_s": 0.0046,
+     "cpu_s": 0.000,
+     "instructions": 30137633,
+     "cycles": 8615566,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1392640,
+     "compile_s": 0.05,
+     "size": 33424
+    },
+    "rust": {
+     "wall_s": 0.0107,
+     "wall_median_s": 0.0111,
+     "cpu_s": 0.000,
+     "instructions": 103455940,
+     "cycles": 34891697,
+     "peak_bytes": 1196344,
+     "max_rss_bytes": 1671168,
+     "compile_s": 1.56,
+     "size": 377488
+    },
+    "zig": {
+     "wall_s": 0.0076,
+     "wall_median_s": 0.0079,
+     "cpu_s": 0.000,
+     "instructions": 115792818,
+     "cycles": 21970590,
+     "peak_bytes": 1196344,
+     "max_rss_bytes": 1703936,
+     "compile_s": 4.49,
+     "size": 396800
+    },
+    "go": {
+     "wall_s": 0.0115,
+     "wall_median_s": 0.0118,
+     "cpu_s": 0.000,
+     "instructions": 127879856,
+     "cycles": 37313290,
+     "peak_bytes": 2982416,
+     "max_rss_bytes": 4112384,
+     "compile_s": 0.31,
+     "size": 2429714
+    },
+    "roc": {
+     "wall_s": 0.0164,
+     "wall_median_s": 0.0167,
+     "cpu_s": 0.010,
+     "instructions": 273097228,
+     "cycles": 56705611,
+     "peak_bytes": 1098112,
+     "max_rss_bytes": 1425408,
+     "compile_s": 0.56,
+     "size": 67696
+    },
+    "buri": {
+     "wall_s": 0.0089,
+     "wall_median_s": 0.0090,
+     "cpu_s": 0.000,
+     "instructions": 134357377,
+     "cycles": 27225255,
+     "peak_bytes": 1458560,
+     "max_rss_bytes": 2080768,
+     "compile_s": 0.07,
+     "size": 554288
+    },
+    "buri_dev": {
+     "wall_s": 0.0204,
+     "wall_median_s": 0.0206,
+     "cpu_s": 0.010,
+     "instructions": 314147691,
+     "cycles": 74504238,
+     "peak_bytes": 1474944,
+     "max_rss_bytes": 2113536,
+     "compile_s": 0.02,
+     "size": 510228
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "pqueue",
+   "area": "Data structures",
+   "from_roc": false,
+   "load_before": 1.45,
+   "load_after": 1.65,
+   "load_max": 1.65,
+   "measured_at": "2026-12-09 20:47:47",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.24,
+     "load_before": 4.29,
+     "load_max": 6.48,
+     "when": "2026-12-10 23:39:44"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 5.51,
+     "load_before": 10.74,
+     "load_max": 10.74,
+     "when": "2026-12-11 00:07:15"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.3661,
+     "wall_median_s": 0.3669,
+     "cpu_s": 0.360,
+     "instructions": 2829767796,
+     "cycles": 1471535725,
+     "peak_bytes": 11223376,
+     "max_rss_bytes": 11632640,
+     "compile_s": 0.11,
+     "size": 50048
+    },
+    "c_o3": {
+     "wall_s": 0.3696,
+     "wall_median_s": 0.3710,
+     "cpu_s": 0.360,
+     "instructions": 2706905782,
+     "cycles": 1486572683,
+     "peak_bytes": 11239760,
+     "max_rss_bytes": 11649024,
+     "compile_s": 0.06,
+     "size": 50048
+    },
+    "rust": {
+     "wall_s": 0.7114,
+     "wall_median_s": 0.7129,
+     "cpu_s": 0.700,
+     "instructions": 3019405465,
+     "cycles": 2864922845,
+     "peak_bytes": 11256144,
+     "max_rss_bytes": 11714560,
+     "compile_s": 1.49,
+     "size": 377856
+    },
+    "zig": {
+     "wall_s": 0.3949,
+     "wall_median_s": 0.3957,
+     "cpu_s": 0.390,
+     "instructions": 3135235404,
+     "cycles": 1585355589,
+     "peak_bytes": 10617168,
+     "max_rss_bytes": 11124736,
+     "compile_s": 4.5,
+     "size": 397008
+    },
+    "go": {
+     "wall_s": 1.2374,
+     "wall_median_s": 1.2418,
+     "cpu_s": 1.230,
+     "instructions": 17199286532,
+     "cycles": 4817840015,
+     "peak_bytes": 35799568,
+     "max_rss_bytes": 36372480,
+     "compile_s": 0.31,
+     "size": 2430610
+    },
+    "buri": {
+     "wall_s": 21.7039,
+     "wall_median_s": 24.2607,
+     "cpu_s": 21.670,
+     "instructions": 239245043229,
+     "cycles": 79382325685,
+     "peak_bytes": 490537752,
+     "max_rss_bytes": 338821120,
+     "compile_s": 0.17,
+     "size": 571744
+    },
+    "buri_dev": {
+     "wall_s": 30.2884,
+     "wall_median_s": 31.4634,
+     "cpu_s": 30.150,
+     "instructions": 310807322320,
+     "cycles": 109798404465,
+     "peak_bytes": 490537752,
+     "max_rss_bytes": 337805312,
+     "compile_s": 0.04,
+     "size": 511044
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "primes",
+   "area": "buri kernels",
+   "from_roc": false,
+   "load_before": 1.3,
+   "load_after": 1.44,
+   "load_max": 1.44,
+   "measured_at": "2026-12-09 20:48:49",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:06"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:06"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.0679,
+     "wall_median_s": 0.0680,
+     "cpu_s": 0.060,
+     "instructions": 729433153,
+     "cycles": 266278922,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1392640,
+     "compile_s": 0.05,
+     "size": 33424
+    },
+    "c_o3": {
+     "wall_s": 0.0681,
+     "wall_median_s": 0.0682,
+     "cpu_s": 0.060,
+     "instructions": 728555913,
+     "cycles": 267266575,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1392640,
+     "compile_s": 0.05,
+     "size": 33424
+    },
+    "rust": {
+     "wall_s": 0.0684,
+     "wall_median_s": 0.0688,
+     "cpu_s": 0.060,
+     "instructions": 731786116,
+     "cycles": 268895457,
+     "peak_bytes": 1032504,
+     "max_rss_bytes": 1474560,
+     "compile_s": 1.43,
+     "size": 377408
+    },
+    "zig": {
+     "wall_s": 0.0684,
+     "wall_median_s": 0.0685,
+     "cpu_s": 0.060,
+     "instructions": 732231874,
+     "cycles": 268446951,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1540096,
+     "compile_s": 4.53,
+     "size": 396800
+    },
+    "go": {
+     "wall_s": 0.0562,
+     "wall_median_s": 0.0563,
+     "cpu_s": 0.050,
+     "instructions": 740260165,
+     "cycles": 219057777,
+     "peak_bytes": 2687480,
+     "max_rss_bytes": 3964928,
+     "compile_s": 0.3,
+     "size": 2429714
+    },
+    "roc": {
+     "wall_s": 0.0746,
+     "wall_median_s": 0.0747,
+     "cpu_s": 0.070,
+     "instructions": 995422680,
+     "cycles": 293931727,
+     "peak_bytes": 1098112,
+     "max_rss_bytes": 1425408,
+     "compile_s": 0.39,
+     "size": 67536
+    },
+    "buri": {
+     "wall_s": 0.0706,
+     "wall_median_s": 0.0711,
+     "cpu_s": 0.060,
+     "instructions": 820152777,
+     "cycles": 275711689,
+     "peak_bytes": 1278336,
+     "max_rss_bytes": 1884160,
+     "compile_s": 0.06,
+     "size": 554128
+    },
+    "buri_dev": {
+     "wall_s": 0.1203,
+     "wall_median_s": 0.1205,
+     "cpu_s": 0.110,
+     "instructions": 1379749769,
+     "cycles": 473980672,
+     "peak_bytes": 1278336,
+     "max_rss_bytes": 1900544,
+     "compile_s": 0.02,
+     "size": 509796
+    }
+   },
+   "fastest": "go"
+  },
+  {
+   "program": "queens",
+   "area": "buri kernels",
+   "from_roc": false,
+   "load_before": 1.44,
+   "load_after": 1.44,
+   "load_max": 1.44,
+   "measured_at": "2026-12-09 20:48:52",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:08"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 1.43,
+     "load_before": 1.43,
+     "load_max": 1.43,
+     "when": "2026-12-10 08:45:08"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.0762,
+     "wall_median_s": 0.0765,
+     "cpu_s": 0.070,
+     "instructions": 773986319,
+     "cycles": 300169661,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1376256,
+     "compile_s": 0.06,
+     "size": 33536
+    },
+    "c_o3": {
+     "wall_s": 0.0647,
+     "wall_median_s": 0.0648,
+     "cpu_s": 0.060,
+     "instructions": 726839389,
+     "cycles": 253813203,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1392640,
+     "compile_s": 0.06,
+     "size": 33536
+    },
+    "rust": {
+     "wall_s": 0.0627,
+     "wall_median_s": 0.0628,
+     "cpu_s": 0.060,
+     "instructions": 589247184,
+     "cycles": 245973485,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1490944,
+     "compile_s": 1.42,
+     "size": 377856
+    },
+    "zig": {
+     "wall_s": 0.0612,
+     "wall_median_s": 0.0613,
+     "cpu_s": 0.050,
+     "instructions": 546983308,
+     "cycles": 239071152,
+     "peak_bytes": 1065272,
+     "max_rss_bytes": 1556480,
+     "compile_s": 4.5,
+     "size": 396928
+    },
+    "go": {
+     "wall_s": 0.0624,
+     "wall_median_s": 0.0625,
+     "cpu_s": 0.050,
+     "instructions": 653639826,
+     "cycles": 244176187,
+     "peak_bytes": 2671096,
+     "max_rss_bytes": 3964928,
+     "compile_s": 0.31,
+     "size": 2429730
+    },
+    "roc": {
+     "wall_s": 0.0928,
+     "wall_median_s": 0.0930,
+     "cpu_s": 0.090,
+     "instructions": 896459090,
+     "cycles": 367200280,
+     "peak_bytes": 1098112,
+     "max_rss_bytes": 1425408,
+     "compile_s": 0.42,
+     "size": 67728
+    },
+    "buri": {
+     "wall_s": 0.0756,
+     "wall_median_s": 0.0760,
+     "cpu_s": 0.070,
+     "instructions": 756641321,
+     "cycles": 296453182,
+     "peak_bytes": 1360256,
+     "max_rss_bytes": 1998848,
+     "compile_s": 0.06,
+     "size": 554512
+    },
+    "buri_dev": {
+     "wall_s": 0.1802,
+     "wall_median_s": 0.1848,
+     "cpu_s": 0.170,
+     "instructions": 2783685587,
+     "cycles": 717420837,
+     "peak_bytes": 1343872,
+     "max_rss_bytes": 1982464,
+     "compile_s": 0.02,
+     "size": 510116
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "quicksort",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.44,
+   "load_after": 1.88,
+   "load_max": 1.88,
+   "measured_at": "2026-12-09 20:49:04",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.06,
+     "load_before": 6.24,
+     "load_max": 6.24,
+     "when": "2026-12-10 23:39:50"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 5.13,
+     "load_before": 5.51,
+     "load_max": 5.51,
+     "when": "2026-12-11 00:07:27"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2357,
+     "wall_median_s": 0.2383,
+     "cpu_s": 0.230,
+     "instructions": 1520404355,
+     "cycles": 945538902,
+     "peak_bytes": 1114448,
+     "max_rss_bytes": 1572864,
+     "compile_s": 0.06,
+     "size": 99728
+    },
+    "c_o3": {
+     "wall_s": 0.2289,
+     "wall_median_s": 0.2386,
+     "cpu_s": 0.220,
+     "instructions": 1520375872,
+     "cycles": 917233203,
+     "peak_bytes": 1114448,
+     "max_rss_bytes": 1572864,
+     "compile_s": 0.06,
+     "size": 99728
+    },
+    "rust": {
+     "wall_s": 0.2239,
+     "wall_median_s": 0.2242,
+     "cpu_s": 0.220,
+     "instructions": 1784673087,
+     "cycles": 893367212,
+     "peak_bytes": 1294672,
+     "max_rss_bytes": 1835008,
+     "compile_s": 1.52,
+     "size": 461072
+    },
+    "zig": {
+     "wall_s": 0.2421,
+     "wall_median_s": 0.2526,
+     "cpu_s": 0.230,
+     "instructions": 2298961609,
+     "cycles": 968329713,
+     "peak_bytes": 1212752,
+     "max_rss_bytes": 1769472,
+     "compile_s": 4.73,
+     "size": 479232
+    },
+    "go": {
+     "wall_s": 0.4932,
+     "wall_median_s": 0.4958,
+     "cpu_s": 0.490,
+     "instructions": 5703882970,
+     "cycles": 1988187504,
+     "peak_bytes": 7881208,
+     "max_rss_bytes": 8945664,
+     "compile_s": 0.3,
+     "size": 2215410
+    },
+    "roc": {
+     "wall_s": 0.5293,
+     "wall_median_s": 0.5431,
+     "cpu_s": 0.520,
+     "instructions": 6115344850,
+     "cycles": 2123630777,
+     "peak_bytes": 1524120,
+     "max_rss_bytes": 1900544,
+     "compile_s": 0.6,
+     "size": 133616
+    },
+    "buri": {
+     "wall_s": 0.9591,
+     "wall_median_s": 0.9599,
+     "cpu_s": 0.950,
+     "instructions": 13097415590,
+     "cycles": 3442452648,
+     "peak_bytes": 2064792,
+     "max_rss_bytes": 2867200,
+     "compile_s": 3.2,
+     "size": 753152
+    },
+    "buri_dev": {
+     "wall_s": 1.9985,
+     "wall_median_s": 2.0356,
+     "cpu_s": 1.990,
+     "instructions": 28158200729,
+     "cycles": 7351783152,
+     "peak_bytes": 2081176,
+     "max_rss_bytes": 3178496,
+     "compile_s": 0.05,
+     "size": 989764
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "raytracer",
+   "area": "Numeric",
+   "from_roc": false,
+   "load_before": 1.34,
+   "load_after": 1.48,
+   "load_max": 1.48,
+   "measured_at": "2026-12-09 20:51:19",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.97,
+     "load_before": 6.06,
+     "load_max": 6.06,
+     "when": "2026-12-10 23:39:53"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 4.78,
+     "load_before": 5.13,
+     "load_max": 5.13,
+     "when": "2026-12-11 00:07:58"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.4764,
+     "wall_median_s": 0.4772,
+     "cpu_s": 0.470,
+     "instructions": 5222357712,
+     "cycles": 1918079259,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1409024,
+     "compile_s": 0.08,
+     "size": 50000
+    },
+    "c_o3": {
+     "wall_s": 0.4765,
+     "wall_median_s": 0.4769,
+     "cpu_s": 0.470,
+     "instructions": 5222386740,
+     "cycles": 1918243156,
+     "peak_bytes": 999736,
+     "max_rss_bytes": 1409024,
+     "compile_s": 0.07,
+     "size": 50000
+    },
+    "rust": {
+     "wall_s": 0.4967,
+     "wall_median_s": 0.4974,
+     "cpu_s": 0.490,
+     "instructions": 6302708513,
+     "cycles": 2000483969,
+     "peak_bytes": 1032504,
+     "max_rss_bytes": 1507328,
+     "compile_s": 1.61,
+     "size": 396288
+    },
+    "zig": {
+     "wall_s": 0.5312,
+     "wall_median_s": 0.5321,
+     "cpu_s": 0.520,
+     "instructions": 6429247838,
+     "cycles": 2139979171,
+     "peak_bytes": 1065272,
+     "max_rss_bytes": 1556480,
+     "compile_s": 4.69,
+     "size": 413600
+    },
+    "go": {
+     "wall_s": 0.4694,
+     "wall_median_s": 0.4808,
+     "cpu_s": 0.460,
+     "instructions": 9217616636,
+     "cycles": 1885916672,
+     "peak_bytes": 2753040,
+     "max_rss_bytes": 4046848,
+     "compile_s": 0.32,
+     "size": 2447410
+    },
+    "buri": {
+     "wall_s": 0.4303,
+     "wall_median_s": 0.4315,
+     "cpu_s": 0.420,
+     "instructions": 8556811055,
+     "cycles": 1540336779,
+     "peak_bytes": 1376640,
+     "max_rss_bytes": 2015232,
+     "compile_s": 0.16,
+     "size": 606128
+    },
+    "buri_dev": {
+     "wall_s": 4.9802,
+     "wall_median_s": 5.1234,
+     "cpu_s": 4.950,
+     "instructions": 49773214719,
+     "cycles": 18527636463,
+     "peak_bytes": 1360256,
+     "max_rss_bytes": 1916928,
+     "compile_s": 0.03,
+     "size": 563076
+    }
+   },
+   "fastest": "buri"
+  },
+  {
+   "program": "rbtree",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.44,
+   "load_after": 3.57,
+   "load_max": 4.67,
+   "measured_at": "2026-12-09 21:19:29",
+   "attempts": 5,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.89,
+     "load_before": 5.97,
+     "load_max": 6.06,
+     "when": "2026-12-10 23:40:09"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 4.84,
+     "load_before": 4.78,
+     "load_max": 5.0,
+     "when": "2026-12-11 00:08:24"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.5663,
+     "wall_median_s": 0.5729,
+     "cpu_s": 0.550,
+     "instructions": 6792726771,
+     "cycles": 2021139449,
+     "peak_bytes": 136053168,
+     "max_rss_bytes": 136380416,
+     "compile_s": 0.07,
+     "size": 33536
+    },
+    "c_o3": {
+     "wall_s": 0.5451,
+     "wall_median_s": 0.5517,
+     "cpu_s": 0.530,
+     "instructions": 6791243414,
+     "cycles": 2026472500,
+     "peak_bytes": 136053168,
+     "max_rss_bytes": 136380416,
+     "compile_s": 0.07,
+     "size": 33536
+    },
+    "rust": {
+     "wall_s": 1.0031,
+     "wall_median_s": 1.0717,
+     "cpu_s": 0.990,
+     "instructions": 6270310107,
+     "cycles": 4018586371,
+     "peak_bytes": 136053168,
+     "max_rss_bytes": 136495104,
+     "compile_s": 1.62,
+     "size": 377920
+    },
+    "zig": {
+     "wall_s": 0.5279,
+     "wall_median_s": 0.5367,
+     "cpu_s": 0.510,
+     "instructions": 8544003960,
+     "cycles": 2085605256,
+     "peak_bytes": 136102320,
+     "max_rss_bytes": 136527872,
+     "compile_s": 4.65,
+     "size": 397024
+    },
+    "go": {
+     "wall_s": 2.8436,
+     "wall_median_s": 2.9197,
+     "cpu_s": 16.420,
+     "instructions": 105687430712,
+     "cycles": 53011708945,
+     "peak_bytes": 488604488,
+     "max_rss_bytes": 457375744,
+     "compile_s": 0.31,
+     "size": 2429986
+    },
+    "roc": {
+     "wall_s": 8.6040,
+     "wall_median_s": 8.6813,
+     "cpu_s": 8.590,
+     "instructions": 189873444813,
+     "cycles": 32505051338,
+     "peak_bytes": 682023296,
+     "max_rss_bytes": 678150144,
+     "compile_s": 0.19,
+     "size": 68048
+    },
+    "buri": {
+     "wall_s": 2.7199,
+     "wall_median_s": 2.7320,
+     "cpu_s": 2.700,
+     "instructions": 61914208610,
+     "cycles": 9737605127,
+     "peak_bytes": 543326976,
+     "max_rss_bytes": 543801344,
+     "compile_s": 0.18,
+     "size": 570992
+    },
+    "buri_dev": {
+     "wall_s": 4.1042,
+     "wall_median_s": 4.2238,
+     "cpu_s": 4.080,
+     "instructions": 80359571918,
+     "cycles": 15272657025,
+     "peak_bytes": 272482880,
+     "max_rss_bytes": 272580608,
+     "compile_s": 0.02,
+     "size": 526484
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "rbtree_ck",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.49,
+   "load_after": 1.82,
+   "load_max": 1.82,
+   "measured_at": "2026-12-09 21:22:54",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.74,
+     "load_before": 5.89,
+     "load_max": 5.89,
+     "when": "2026-12-10 23:40:14"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 4.71,
+     "load_before": 4.84,
+     "load_max": 4.84,
+     "when": "2026-12-11 00:08:31"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2217,
+     "wall_median_s": 0.2345,
+     "cpu_s": 0.210,
+     "instructions": 2120163318,
+     "cycles": 816872257,
+     "peak_bytes": 1216644272,
+     "max_rss_bytes": 1216446464,
+     "compile_s": 0.1,
+     "size": 33568
+    },
+    "c_o3": {
+     "wall_s": 0.2276,
+     "wall_median_s": 0.2493,
+     "cpu_s": 0.210,
+     "instructions": 2131144830,
+     "cycles": 850107842,
+     "peak_bytes": 1216644272,
+     "max_rss_bytes": 1216446464,
+     "compile_s": 0.07,
+     "size": 33552
+    },
+    "rust": {
+     "wall_s": 0.7183,
+     "wall_median_s": 0.7539,
+     "cpu_s": 0.710,
+     "instructions": 15627997506,
+     "cycles": 2852807979,
+     "peak_bytes": 310051368,
+     "max_rss_bytes": 310493184,
+     "compile_s": 1.51,
+     "size": 378512
+    },
+    "zig": {
+     "wall_s": 0.3416,
+     "wall_median_s": 0.3420,
+     "cpu_s": 0.320,
+     "instructions": 4505042859,
+     "cycles": 1289472761,
+     "peak_bytes": 1214940360,
+     "max_rss_bytes": 1214824448,
+     "compile_s": 4.57,
+     "size": 397040
+    },
+    "go": {
+     "wall_s": 0.5538,
+     "wall_median_s": 0.5672,
+     "cpu_s": 2.730,
+     "instructions": 26532017641,
+     "cycles": 8896204860,
+     "peak_bytes": 550962088,
+     "max_rss_bytes": 538886144,
+     "compile_s": 0.31,
+     "size": 2429986
+    },
+    "roc": {
+     "wall_s": 1.9843,
+     "wall_median_s": 1.9973,
+     "cpu_s": 1.960,
+     "instructions": 40911232127,
+     "cycles": 7631311888,
+     "peak_bytes": 1052681744,
+     "max_rss_bytes": 1046626304,
+     "compile_s": 0.24,
+     "size": 84832
+    },
+    "buri": {
+     "wall_s": 0.8427,
+     "wall_median_s": 0.8484,
+     "cpu_s": 0.820,
+     "instructions": 14379811556,
+     "cycles": 2954629817,
+     "peak_bytes": 848593904,
+     "max_rss_bytes": 848904192,
+     "compile_s": 0.21,
+     "size": 571504
+    },
+    "buri_dev": {
+     "wall_s": 1.2162,
+     "wall_median_s": 1.2498,
+     "cpu_s": 1.200,
+     "instructions": 18312294953,
+     "cycles": 4384486298,
+     "peak_bytes": 751977384,
+     "max_rss_bytes": 752320512,
+     "compile_s": 0.03,
+     "size": 527076
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "rbtree_del",
+   "area": "From Roc",
+   "from_roc": true,
+   "load_before": 1.47,
+   "load_after": 2.64,
+   "load_max": 3.71,
+   "measured_at": "2026-12-09 23:10:03",
+   "attempts": 5,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.52,
+     "load_before": 5.74,
+     "load_max": 5.74,
+     "when": "2026-12-10 23:40:33"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 10.5,
+     "load_before": 4.71,
+     "load_max": 11.4,
+     "when": "2026-12-11 00:09:12"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.5912,
+     "wall_median_s": 0.5932,
+     "cpu_s": 0.570,
+     "instructions": 7289444623,
+     "cycles": 2374876355,
+     "peak_bytes": 102252928,
+     "max_rss_bytes": 102612992,
+     "compile_s": 0.08,
+     "size": 33776
+    },
+    "c_o3": {
+     "wall_s": 0.5947,
+     "wall_median_s": 0.5986,
+     "cpu_s": 0.580,
+     "instructions": 7277497779,
+     "cycles": 2386090136,
+     "peak_bytes": 102269312,
+     "max_rss_bytes": 102629376,
+     "compile_s": 0.07,
+     "size": 33776
+    },
+    "rust": {
+     "wall_s": 2.6777,
+     "wall_median_s": 2.7828,
+     "cpu_s": 2.660,
+     "instructions": 67659440666,
+     "cycles": 10660608758,
+     "peak_bytes": 102318464,
+     "max_rss_bytes": 102760448,
+     "compile_s": 1.47,
+     "size": 378448
+    },
+    "zig": {
+     "wall_s": 0.6224,
+     "wall_median_s": 0.6350,
+     "cpu_s": 0.610,
+     "instructions": 9377505493,
+     "cycles": 2494739363,
+     "peak_bytes": 102334848,
+     "max_rss_bytes": 102793216,
+     "compile_s": 4.48,
+     "size": 397616
+    },
+    "go": {
+     "wall_s": 3.2103,
+     "wall_median_s": 3.2702,
+     "cpu_s": 18.240,
+     "instructions": 116838215467,
+     "cycles": 58856785215,
+     "peak_bytes": 368771864,
+     "max_rss_bytes": 364527616,
+     "compile_s": 0.31,
+     "size": 2446658
+    },
+    "roc": {
+     "wall_s": 12.3279,
+     "wall_median_s": 12.4023,
+     "cpu_s": 12.310,
+     "instructions": 231570619219,
+     "cycles": 47419831208,
+     "peak_bytes": 514331520,
+     "max_rss_bytes": 511541248,
+     "compile_s": 0.32,
+     "size": 85200
+    },
+    "buri": {
+     "wall_s": 2.9982,
+     "wall_median_s": 3.0130,
+     "cpu_s": 2.980,
+     "instructions": 68485178964,
+     "cycles": 10759382257,
+     "peak_bytes": 407814816,
+     "max_rss_bytes": 408289280,
+     "compile_s": 0.23,
+     "size": 571312
+    },
+    "buri_dev": {
+     "wall_s": 4.9905,
+     "wall_median_s": 8.0327,
+     "cpu_s": 4.930,
+     "instructions": 86182644011,
+     "cycles": 17583504826,
+     "peak_bytes": 204620304,
+     "max_rss_bytes": 204701696,
+     "compile_s": 0.02,
+     "size": 526852
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "revcomp",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.39,
+   "load_after": 1.65,
+   "load_max": 1.65,
+   "measured_at": "2026-12-09 23:14:29",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 5.52,
+     "load_before": 5.52,
+     "load_max": 5.52,
+     "when": "2026-12-10 23:40:41"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 9.14,
+     "load_before": 10.5,
+     "load_max": 10.5,
+     "when": "2026-12-11 00:09:38"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.7745,
+     "wall_median_s": 0.7851,
+     "cpu_s": 0.760,
+     "instructions": 6736399155,
+     "cycles": 3108266821,
+     "peak_bytes": 341475976,
+     "max_rss_bytes": 341655552,
+     "compile_s": 0.08,
+     "size": 50400
+    },
+    "c_o3": {
+     "wall_s": 0.7773,
+     "wall_median_s": 0.7884,
+     "cpu_s": 0.760,
+     "instructions": 6534816930,
+     "cycles": 3103391907,
+     "peak_bytes": 341426824,
+     "max_rss_bytes": 341622784,
+     "compile_s": 0.07,
+     "size": 50384
+    },
+    "rust": {
+     "wall_s": 0.8203,
+     "wall_median_s": 0.8323,
+     "cpu_s": 0.810,
+     "instructions": 7098371359,
+     "cycles": 3276935996,
+     "peak_bytes": 393118440,
+     "max_rss_bytes": 393314304,
+     "compile_s": 1.98,
+     "size": 377952
+    },
+    "zig": {
+     "wall_s": 0.8331,
+     "wall_median_s": 0.8344,
+     "cpu_s": 0.820,
+     "instructions": 7930510273,
+     "cycles": 3342825806,
+     "peak_bytes": 392397496,
+     "max_rss_bytes": 392658944,
+     "compile_s": 4.54,
+     "size": 397232
+    },
+    "go": {
+     "wall_s": 0.9343,
+     "wall_median_s": 0.9438,
+     "cpu_s": 0.990,
+     "instructions": 10512959896,
+     "cycles": 4026912176,
+     "peak_bytes": 382894848,
+     "max_rss_bytes": 382566400,
+     "compile_s": 0.31,
+     "size": 2446834
+    },
+    "buri": {
+     "wall_s": 1.4126,
+     "wall_median_s": 1.4193,
+     "cpu_s": 1.390,
+     "instructions": 17649525214,
+     "cycles": 5056022366,
+     "peak_bytes": 381747968,
+     "max_rss_bytes": 382140416,
+     "compile_s": 0.19,
+     "size": 573056
+    },
+    "buri_dev": {
+     "wall_s": 4.2215,
+     "wall_median_s": 4.2764,
+     "cpu_s": 4.200,
+     "instructions": 51515614243,
+     "cycles": 15101294743,
+     "peak_bytes": 331645648,
+     "max_rss_bytes": 326303744,
+     "compile_s": 0.04,
+     "size": 546788
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "sha256",
+   "area": "Numeric and bytes",
+   "from_roc": false,
+   "load_before": 1.4,
+   "load_after": 1.72,
+   "load_max": 1.72,
+   "measured_at": "2026-12-09 23:15:59",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.3,
+     "load_before": 5.52,
+     "load_max": 6.3,
+     "when": "2026-12-10 23:41:08"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.57,
+     "load_before": 9.14,
+     "load_max": 10.56,
+     "when": "2026-12-11 00:12:31"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.9164,
+     "wall_median_s": 0.9169,
+     "cpu_s": 0.910,
+     "instructions": 17003305216,
+     "cycles": 3695129267,
+     "peak_bytes": 9453904,
+     "max_rss_bytes": 9846784,
+     "compile_s": 0.07,
+     "size": 50288
+    },
+    "c_o3": {
+     "wall_s": 0.9128,
+     "wall_median_s": 0.9148,
+     "cpu_s": 0.900,
+     "instructions": 16933069026,
+     "cycles": 3650016534,
+     "peak_bytes": 9453904,
+     "max_rss_bytes": 9846784,
+     "compile_s": 0.06,
+     "size": 50288
+    },
+    "rust": {
+     "wall_s": 0.9141,
+     "wall_median_s": 0.9183,
+     "cpu_s": 0.900,
+     "instructions": 15818771675,
+     "cycles": 3687565524,
+     "peak_bytes": 9470288,
+     "max_rss_bytes": 9895936,
+     "compile_s": 1.92,
+     "size": 378560
+    },
+    "zig": {
+     "wall_s": 0.9586,
+     "wall_median_s": 0.9611,
+     "cpu_s": 0.950,
+     "instructions": 15512361423,
+     "cycles": 3869020898,
+     "peak_bytes": 9503056,
+     "max_rss_bytes": 9994240,
+     "compile_s": 4.65,
+     "size": 397344
+    },
+    "go": {
+     "wall_s": 1.2201,
+     "wall_median_s": 1.2248,
+     "cpu_s": 1.210,
+     "instructions": 22901854431,
+     "cycles": 4827381714,
+     "peak_bytes": 11616760,
+     "max_rss_bytes": 13041664,
+     "compile_s": 0.32,
+     "size": 2446530
+    },
+    "buri": {
+     "wall_s": 4.2815,
+     "wall_median_s": 4.3393,
+     "cpu_s": 4.260,
+     "instructions": 90849330610,
+     "cycles": 15441091553,
+     "peak_bytes": 26902984,
+     "max_rss_bytes": 27377664,
+     "compile_s": 0.17,
+     "size": 539392
+    },
+    "buri_dev": {
+     "wall_s": 26.4508,
+     "wall_median_s": 27.1212,
+     "cpu_s": 26.390,
+     "instructions": 330058686496,
+     "cycles": 94920960535,
+     "peak_bytes": 26902984,
+     "max_rss_bytes": 27344896,
+     "compile_s": 0.03,
+     "size": 478804
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "sort_std",
+   "area": "Algorithms",
+   "from_roc": false,
+   "load_before": 1.38,
+   "load_after": 1.66,
+   "load_max": 1.66,
+   "measured_at": "2026-12-09 23:17:11",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.52,
+     "load_before": 6.3,
+     "load_max": 6.52,
+     "when": "2026-12-10 23:41:12"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 8.61,
+     "load_before": 8.57,
+     "load_max": 8.61,
+     "when": "2026-12-11 00:12:38"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.5345,
+     "wall_median_s": 0.5384,
+     "cpu_s": 0.520,
+     "instructions": 3221033724,
+     "cycles": 2149551095,
+     "peak_bytes": 57180520,
+     "max_rss_bytes": 57556992,
+     "compile_s": 0.06,
+     "size": 50224
+    },
+    "c_o3": {
+     "wall_s": 0.5336,
+     "wall_median_s": 0.5367,
+     "cpu_s": 0.520,
+     "instructions": 3220212830,
+     "cycles": 2147153469,
+     "peak_bytes": 57180520,
+     "max_rss_bytes": 57540608,
+     "compile_s": 0.06,
+     "size": 50224
+    },
+    "rust": {
+     "wall_s": 0.1819,
+     "wall_median_s": 0.1830,
+     "cpu_s": 0.170,
+     "instructions": 2299694733,
+     "cycles": 722883970,
+     "peak_bytes": 73187688,
+     "max_rss_bytes": 73613312,
+     "compile_s": 1.76,
+     "size": 396384
+    },
+    "zig": {
+     "wall_s": 0.2822,
+     "wall_median_s": 0.2828,
+     "cpu_s": 0.270,
+     "instructions": 2787691140,
+     "cycles": 1124896305,
+     "peak_bytes": 65241472,
+     "max_rss_bytes": 65732608,
+     "compile_s": 5.08,
+     "size": 413920
+    },
+    "go": {
+     "wall_s": 0.4422,
+     "wall_median_s": 0.4445,
+     "cpu_s": 0.430,
+     "instructions": 3113844388,
+     "cycles": 1776221809,
+     "peak_bytes": 65045032,
+     "max_rss_bytes": 66355200,
+     "compile_s": 0.31,
+     "size": 2449394
+    },
+    "buri": {
+     "wall_s": 0.6745,
+     "wall_median_s": 0.6863,
+     "cpu_s": 0.650,
+     "instructions": 5538734182,
+     "cycles": 2438195152,
+     "peak_bytes": 189235752,
+     "max_rss_bytes": 189743104,
+     "compile_s": 0.22,
+     "size": 572192
+    },
+    "buri_dev": {
+     "wall_s": 1.1367,
+     "wall_median_s": 1.1850,
+     "cpu_s": 1.110,
+     "instructions": 7748350178,
+     "cycles": 4058020500,
+     "peak_bytes": 189235752,
+     "max_rss_bytes": 189759488,
+     "compile_s": 0.02,
+     "size": 511860
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "spectralnorm",
+   "area": "Benchmarks Game",
+   "from_roc": false,
+   "load_before": 1.44,
+   "load_after": 1.57,
+   "load_max": 1.57,
+   "measured_at": "2026-12-09 23:21:21",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.52,
+     "load_before": 6.52,
+     "load_max": 6.52,
+     "when": "2026-12-10 23:41:14"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.98,
+     "load_before": 8.61,
+     "load_max": 8.61,
+     "when": "2026-12-11 00:12:47"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.3531,
+     "wall_median_s": 0.3535,
+     "cpu_s": 0.340,
+     "instructions": 3611586511,
+     "cycles": 1418264089,
+     "peak_bytes": 1065272,
+     "max_rss_bytes": 1474560,
+     "compile_s": 0.09,
+     "size": 33568
+    },
+    "c_o3": {
+     "wall_s": 0.3531,
+     "wall_median_s": 0.3533,
+     "cpu_s": 0.340,
+     "instructions": 3611582614,
+     "cycles": 1418228899,
+     "peak_bytes": 1065272,
+     "max_rss_bytes": 1474560,
+     "compile_s": 0.06,
+     "size": 33568
+    },
+    "rust": {
+     "wall_s": 0.2216,
+     "wall_median_s": 0.2231,
+     "cpu_s": 0.210,
+     "instructions": 4334782489,
+     "cycles": 886387433,
+     "peak_bytes": 1098040,
+     "max_rss_bytes": 1589248,
+     "compile_s": 1.85,
+     "size": 396032
+    },
+    "zig": {
+     "wall_s": 0.2214,
+     "wall_median_s": 0.2219,
+     "cpu_s": 0.210,
+     "instructions": 3976924472,
+     "cycles": 885519387,
+     "peak_bytes": 1147192,
+     "max_rss_bytes": 1671168,
+     "compile_s": 4.75,
+     "size": 413360
+    },
+    "go": {
+     "wall_s": 0.3572,
+     "wall_median_s": 0.3576,
+     "cpu_s": 0.350,
+     "instructions": 5060020178,
+     "cycles": 1433996425,
+     "peak_bytes": 2900472,
+     "max_rss_bytes": 4145152,
+     "compile_s": 0.31,
+     "size": 2446434
+    },
+    "buri": {
+     "wall_s": 0.3371,
+     "wall_median_s": 0.3396,
+     "cpu_s": 0.330,
+     "instructions": 7937937050,
+     "cycles": 1235149392,
+     "peak_bytes": 1573248,
+     "max_rss_bytes": 2228224,
+     "compile_s": 0.17,
+     "size": 606592
+    },
+    "buri_dev": {
+     "wall_s": 1.3877,
+     "wall_median_s": 1.4191,
+     "cpu_s": 1.380,
+     "instructions": 26309349093,
+     "cycles": 5004258589,
+     "peak_bytes": 1589632,
+     "max_rss_bytes": 2277376,
+     "compile_s": 0.03,
+     "size": 563812
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "strbuild",
+   "area": "Text",
+   "from_roc": false,
+   "load_before": 1.47,
+   "load_after": 1.92,
+   "load_max": 1.92,
+   "measured_at": "2026-12-09 23:22:38",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.56,
+     "load_before": 6.52,
+     "load_max": 6.56,
+     "when": "2026-12-10 23:41:16"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.74,
+     "load_before": 7.98,
+     "load_max": 7.98,
+     "when": "2026-12-11 00:12:51"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.6866,
+     "wall_median_s": 0.6891,
+     "cpu_s": 0.660,
+     "instructions": 10647446610,
+     "cycles": 2744207190,
+     "peak_bytes": 238715432,
+     "max_rss_bytes": 238977024,
+     "compile_s": 0.07,
+     "size": 50384
+    },
+    "c_o3": {
+     "wall_s": 0.6824,
+     "wall_median_s": 0.6874,
+     "cpu_s": 0.670,
+     "instructions": 10647626514,
+     "cycles": 2724326465,
+     "peak_bytes": 238748200,
+     "max_rss_bytes": 239009792,
+     "compile_s": 0.06,
+     "size": 50384
+    },
+    "rust": {
+     "wall_s": 0.2835,
+     "wall_median_s": 0.2855,
+     "cpu_s": 0.270,
+     "instructions": 3815703115,
+     "cycles": 1111461754,
+     "peak_bytes": 239321592,
+     "max_rss_bytes": 239665152,
+     "compile_s": 1.5,
+     "size": 378432
+    },
+    "zig": {
+     "wall_s": 0.6124,
+     "wall_median_s": 0.6229,
+     "cpu_s": 0.600,
+     "instructions": 6427554206,
+     "cycles": 2444792497,
+     "peak_bytes": 238830072,
+     "max_rss_bytes": 239239168,
+     "compile_s": 4.54,
+     "size": 397232
+    },
+    "go": {
+     "wall_s": 0.5738,
+     "wall_median_s": 0.5843,
+     "cpu_s": 0.570,
+     "instructions": 8766500019,
+     "cycles": 2330908696,
+     "peak_bytes": 384615192,
+     "max_rss_bytes": 323059712,
+     "compile_s": 0.38,
+     "size": 2447106
+    },
+    "buri": {
+     "wall_s": 0.3194,
+     "wall_median_s": 0.3281,
+     "cpu_s": 0.300,
+     "instructions": 3186805826,
+     "cycles": 1119614619,
+     "peak_bytes": 408273616,
+     "max_rss_bytes": 408715264,
+     "compile_s": 0.16,
+     "size": 555296
+    },
+    "buri_dev": {
+     "wall_s": 0.5948,
+     "wall_median_s": 0.6110,
+     "cpu_s": 0.570,
+     "instructions": 6121313809,
+     "cycles": 2078399241,
+     "peak_bytes": 408273616,
+     "max_rss_bytes": 408715264,
+     "compile_s": 0.02,
+     "size": 511140
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "sudoku",
+   "area": "Algorithms",
+   "from_roc": false,
+   "load_before": 1.31,
+   "load_after": 1.5,
+   "load_max": 1.5,
+   "measured_at": "2026-12-10 00:14:59",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 6.46,
+     "load_before": 6.56,
+     "load_max": 6.67,
+     "when": "2026-12-10 23:41:26"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 7.17,
+     "load_before": 7.74,
+     "load_max": 7.74,
+     "when": "2026-12-11 00:13:15"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.5539,
+     "wall_median_s": 0.5544,
+     "cpu_s": 0.550,
+     "instructions": 7528658977,
+     "cycles": 2232262787,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1376256,
+     "compile_s": 0.08,
+     "size": 33520
+    },
+    "c_o3": {
+     "wall_s": 0.5161,
+     "wall_median_s": 0.5162,
+     "cpu_s": 0.510,
+     "instructions": 6823918007,
+     "cycles": 2077488212,
+     "peak_bytes": 983352,
+     "max_rss_bytes": 1376256,
+     "compile_s": 0.07,
+     "size": 33520
+    },
+    "rust": {
+     "wall_s": 0.8137,
+     "wall_median_s": 0.8142,
+     "cpu_s": 0.800,
+     "instructions": 9764245989,
+     "cycles": 3281943508,
+     "peak_bytes": 1032504,
+     "max_rss_bytes": 1458176,
+     "compile_s": 2.14,
+     "size": 378016
+    },
+    "zig": {
+     "wall_s": 0.4696,
+     "wall_median_s": 0.4708,
+     "cpu_s": 0.460,
+     "instructions": 7039179593,
+     "cycles": 1890525751,
+     "peak_bytes": 1065272,
+     "max_rss_bytes": 1572864,
+     "compile_s": 4.74,
+     "size": 397344
+    },
+    "go": {
+     "wall_s": 0.9842,
+     "wall_median_s": 0.9844,
+     "cpu_s": 0.970,
+     "instructions": 15142542550,
+     "cycles": 3969595839,
+     "peak_bytes": 2834936,
+     "max_rss_bytes": 4046848,
+     "compile_s": 0.32,
+     "size": 2446802
+    },
+    "buri": {
+     "wall_s": 1.6314,
+     "wall_median_s": 1.6506,
+     "cpu_s": 1.620,
+     "instructions": 26747274313,
+     "cycles": 5871099014,
+     "peak_bytes": 1491328,
+     "max_rss_bytes": 2162688,
+     "compile_s": 0.16,
+     "size": 573008
+    },
+    "buri_dev": {
+     "wall_s": 3.8436,
+     "wall_median_s": 3.8840,
+     "cpu_s": 3.830,
+     "instructions": 56048905074,
+     "cycles": 13881870998,
+     "peak_bytes": 1638784,
+     "max_rss_bytes": 2146304,
+     "compile_s": 0.03,
+     "size": 529732
+    }
+   },
+   "fastest": "zig"
+  },
+  {
+   "program": "tokenizer",
+   "area": "Text",
+   "from_roc": false,
+   "load_before": 1.49,
+   "load_after": 1.6,
+   "load_max": 1.6,
+   "measured_at": "2026-12-10 01:18:16",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.22,
+     "load_before": 6.46,
+     "load_max": 7.22,
+     "when": "2026-12-10 23:41:33"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 6.19,
+     "load_before": 7.17,
+     "load_max": 7.17,
+     "when": "2026-12-11 00:13:31"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.4901,
+     "wall_median_s": 0.4986,
+     "cpu_s": 0.480,
+     "instructions": 3946392424,
+     "cycles": 1965796620,
+     "peak_bytes": 174326240,
+     "max_rss_bytes": 174620672,
+     "compile_s": 0.15,
+     "size": 50432
+    },
+    "c_o3": {
+     "wall_s": 0.4912,
+     "wall_median_s": 0.4924,
+     "cpu_s": 0.470,
+     "instructions": 3935755919,
+     "cycles": 1963099291,
+     "peak_bytes": 174326240,
+     "max_rss_bytes": 174637056,
+     "compile_s": 0.1,
+     "size": 50432
+    },
+    "rust": {
+     "wall_s": 0.4196,
+     "wall_median_s": 0.4242,
+     "cpu_s": 0.410,
+     "instructions": 2961464534,
+     "cycles": 1679563213,
+     "peak_bytes": 174866912,
+     "max_rss_bytes": 175243264,
+     "compile_s": 2.06,
+     "size": 378624
+    },
+    "zig": {
+     "wall_s": 0.4709,
+     "wall_median_s": 0.4729,
+     "cpu_s": 0.450,
+     "instructions": 2979771587,
+     "cycles": 1881239612,
+     "peak_bytes": 174834144,
+     "max_rss_bytes": 175226880,
+     "compile_s": 4.88,
+     "size": 398992
+    },
+    "go": {
+     "wall_s": 0.6245,
+     "wall_median_s": 0.6398,
+     "cpu_s": 0.660,
+     "instructions": 5126252083,
+     "cycles": 2662652316,
+     "peak_bytes": 612172760,
+     "max_rss_bytes": 568639488,
+     "compile_s": 0.31,
+     "size": 2447042
+    },
+    "buri": {
+     "wall_s": 0.8728,
+     "wall_median_s": 0.9358,
+     "cpu_s": 0.860,
+     "instructions": 12505238281,
+     "cycles": 3099592959,
+     "peak_bytes": 562103136,
+     "max_rss_bytes": 562429952,
+     "compile_s": 0.19,
+     "size": 589488
+    },
+    "buri_dev": {
+     "wall_s": 2.7220,
+     "wall_median_s": 2.7393,
+     "cpu_s": 2.700,
+     "instructions": 27239357894,
+     "cycles": 9872757272,
+     "peak_bytes": 562086752,
+     "max_rss_bytes": 562429952,
+     "compile_s": 0.03,
+     "size": 546884
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "treap",
+   "area": "Data structures",
+   "from_roc": false,
+   "load_before": 1.3,
+   "load_after": 1.61,
+   "load_max": 1.61,
+   "measured_at": "2026-12-10 01:20:51",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.45,
+     "load_before": 7.22,
+     "load_max": 8.25,
+     "when": "2026-12-10 23:41:51"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 6.41,
+     "load_before": 6.19,
+     "load_max": 6.41,
+     "when": "2026-12-11 00:13:52"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 1.1879,
+     "wall_median_s": 1.1954,
+     "cpu_s": 1.170,
+     "instructions": 1562384334,
+     "cycles": 4793383187,
+     "peak_bytes": 43712848,
+     "max_rss_bytes": 44122112,
+     "compile_s": 0.07,
+     "size": 50192
+    },
+    "c_o3": {
+     "wall_s": 1.1305,
+     "wall_median_s": 1.1345,
+     "cpu_s": 1.120,
+     "instructions": 1551842542,
+     "cycles": 4561376643,
+     "peak_bytes": 43712848,
+     "max_rss_bytes": 44122112,
+     "compile_s": 0.06,
+     "size": 50192
+    },
+    "rust": {
+     "wall_s": 1.1576,
+     "wall_median_s": 1.1648,
+     "cpu_s": 1.140,
+     "instructions": 1710157920,
+     "cycles": 4669200334,
+     "peak_bytes": 43729232,
+     "max_rss_bytes": 44187648,
+     "compile_s": 1.46,
+     "size": 378352
+    },
+    "zig": {
+     "wall_s": 1.1407,
+     "wall_median_s": 1.1500,
+     "cpu_s": 1.130,
+     "instructions": 1612305119,
+     "cycles": 4600366005,
+     "peak_bytes": 43745616,
+     "max_rss_bytes": 44285952,
+     "compile_s": 4.47,
+     "size": 397360
+    },
+    "go": {
+     "wall_s": 1.1687,
+     "wall_median_s": 1.1714,
+     "cpu_s": 1.240,
+     "instructions": 2041368759,
+     "cycles": 4946361287,
+     "peak_bytes": 49414672,
+     "max_rss_bytes": 50757632,
+     "compile_s": 0.31,
+     "size": 2429954
+    },
+    "buri": {
+     "wall_s": 2.4844,
+     "wall_median_s": 2.5209,
+     "cpu_s": 2.470,
+     "instructions": 18743419380,
+     "cycles": 9081181943,
+     "peak_bytes": 115425736,
+     "max_rss_bytes": 116064256,
+     "compile_s": 0.16,
+     "size": 571520
+    },
+    "buri_dev": {
+     "wall_s": 2.7683,
+     "wall_median_s": 3.4946,
+     "cpu_s": 2.750,
+     "instructions": 24211524729,
+     "cycles": 10101875246,
+     "peak_bytes": 58376600,
+     "max_rss_bytes": 58949632,
+     "compile_s": 0.02,
+     "size": 527364
+    }
+   },
+   "fastest": "c_o3"
+  },
+  {
+   "program": "tree_interp",
+   "area": "Interpreters",
+   "from_roc": false,
+   "load_before": 1.38,
+   "load_after": 1.92,
+   "load_max": 1.92,
+   "measured_at": "2026-12-10 01:22:27",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.0,
+     "load_before": 7.45,
+     "load_max": 7.45,
+     "when": "2026-12-10 23:42:03"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 6.71,
+     "load_before": 6.41,
+     "load_max": 6.71,
+     "when": "2026-12-11 00:14:15"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 1.1008,
+     "wall_median_s": 1.1201,
+     "cpu_s": 1.090,
+     "instructions": 15370200692,
+     "cycles": 4444432500,
+     "peak_bytes": 1016120,
+     "max_rss_bytes": 1441792,
+     "compile_s": 0.19,
+     "size": 34704
+    },
+    "c_o3": {
+     "wall_s": 1.1335,
+     "wall_median_s": 1.1552,
+     "cpu_s": 1.130,
+     "instructions": 15023691920,
+     "cycles": 4577545491,
+     "peak_bytes": 1016120,
+     "max_rss_bytes": 1441792,
+     "compile_s": 0.09,
+     "size": 34624
+    },
+    "rust": {
+     "wall_s": 1.2431,
+     "wall_median_s": 1.2482,
+     "cpu_s": 1.240,
+     "instructions": 17411706791,
+     "cycles": 5020351908,
+     "peak_bytes": 1032504,
+     "max_rss_bytes": 1507328,
+     "compile_s": 2.13,
+     "size": 396672
+    },
+    "zig": {
+     "wall_s": 1.1951,
+     "wall_median_s": 1.2050,
+     "cpu_s": 1.190,
+     "instructions": 17280476932,
+     "cycles": 4825923081,
+     "peak_bytes": 1048888,
+     "max_rss_bytes": 1572864,
+     "compile_s": 4.97,
+     "size": 399024
+    },
+    "go": {
+     "wall_s": 1.1757,
+     "wall_median_s": 1.2196,
+     "cpu_s": 1.170,
+     "instructions": 18411745780,
+     "cycles": 4738552472,
+     "peak_bytes": 2818552,
+     "max_rss_bytes": 4112384,
+     "compile_s": 0.32,
+     "size": 2447394
+    },
+    "buri": {
+     "wall_s": 2.0373,
+     "wall_median_s": 2.0554,
+     "cpu_s": 2.020,
+     "instructions": 47650124081,
+     "cycles": 7330320868,
+     "peak_bytes": 1458560,
+     "max_rss_bytes": 2113536,
+     "compile_s": 0.23,
+     "size": 590368
+    },
+    "buri_dev": {
+     "wall_s": 3.6833,
+     "wall_median_s": 3.8428,
+     "cpu_s": 3.670,
+     "instructions": 59206267091,
+     "cycles": 13206620849,
+     "peak_bytes": 1491328,
+     "max_rss_bytes": 2097152,
+     "compile_s": 0.02,
+     "size": 563556
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "trie",
+   "area": "Data structures",
+   "from_roc": false,
+   "load_before": 1.37,
+   "load_after": 1.42,
+   "load_max": 1.42,
+   "measured_at": "2026-12-10 01:23:32",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.64,
+     "load_before": 7.0,
+     "load_max": 7.64,
+     "when": "2026-12-10 23:42:06"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 6.68,
+     "load_before": 6.71,
+     "load_max": 6.71,
+     "when": "2026-12-11 00:14:21"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.1641,
+     "wall_median_s": 0.1653,
+     "cpu_s": 0.150,
+     "instructions": 860260594,
+     "cycles": 650791018,
+     "peak_bytes": 69976424,
+     "max_rss_bytes": 70352896,
+     "compile_s": 0.08,
+     "size": 50256
+    },
+    "c_o3": {
+     "wall_s": 0.1643,
+     "wall_median_s": 0.1649,
+     "cpu_s": 0.150,
+     "instructions": 859163686,
+     "cycles": 651698420,
+     "peak_bytes": 69960040,
+     "max_rss_bytes": 70336512,
+     "compile_s": 0.07,
+     "size": 50208
+    },
+    "rust": {
+     "wall_s": 0.1683,
+     "wall_median_s": 0.1694,
+     "cpu_s": 0.150,
+     "instructions": 941865006,
+     "cycles": 666689388,
+     "peak_bytes": 70058344,
+     "max_rss_bytes": 70516736,
+     "compile_s": 2.05,
+     "size": 377872
+    },
+    "zig": {
+     "wall_s": 0.1656,
+     "wall_median_s": 0.1679,
+     "cpu_s": 0.150,
+     "instructions": 836025985,
+     "cycles": 657453974,
+     "peak_bytes": 69861736,
+     "max_rss_bytes": 70352896,
+     "compile_s": 4.84,
+     "size": 396800
+    },
+    "go": {
+     "wall_s": 0.2176,
+     "wall_median_s": 0.2186,
+     "cpu_s": 0.240,
+     "instructions": 1838891461,
+     "cycles": 1008976305,
+     "peak_bytes": 136233560,
+     "max_rss_bytes": 127516672,
+     "compile_s": 0.31,
+     "size": 2429826
+    },
+    "buri": {
+     "wall_s": 0.3547,
+     "wall_median_s": 0.3756,
+     "cpu_s": 0.340,
+     "instructions": 4334103960,
+     "cycles": 1271409772,
+     "peak_bytes": 107299344,
+     "max_rss_bytes": 107855872,
+     "compile_s": 0.1,
+     "size": 571968
+    },
+    "buri_dev": {
+     "wall_s": 0.8888,
+     "wall_median_s": 0.9261,
+     "cpu_s": 0.870,
+     "instructions": 6265697501,
+     "cycles": 3134129072,
+     "peak_bytes": 107299344,
+     "max_rss_bytes": 107036672,
+     "compile_s": 0.03,
+     "size": 511380
+    }
+   },
+   "fastest": "c_o2"
+  },
+  {
+   "program": "unionfind",
+   "area": "Data structures",
+   "from_roc": false,
+   "load_before": 1.42,
+   "load_after": 1.47,
+   "load_max": 1.47,
+   "measured_at": "2026-12-10 01:23:41",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.67,
+     "load_before": 7.64,
+     "load_max": 7.67,
+     "when": "2026-12-10 23:42:11"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 10.4,
+     "load_before": 6.68,
+     "load_max": 10.4,
+     "when": "2026-12-11 00:14:46"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2110,
+     "wall_median_s": 0.2119,
+     "cpu_s": 0.200,
+     "instructions": 563317926,
+     "cycles": 842502651,
+     "peak_bytes": 33014096,
+     "max_rss_bytes": 33406976,
+     "compile_s": 0.08,
+     "size": 50064
+    },
+    "c_o3": {
+     "wall_s": 0.2102,
+     "wall_median_s": 0.2119,
+     "cpu_s": 0.200,
+     "instructions": 554050846,
+     "cycles": 840203525,
+     "peak_bytes": 33014096,
+     "max_rss_bytes": 33406976,
+     "compile_s": 0.07,
+     "size": 50064
+    },
+    "rust": {
+     "wall_s": 0.1997,
+     "wall_median_s": 0.2002,
+     "cpu_s": 0.190,
+     "instructions": 580555279,
+     "cycles": 797409617,
+     "peak_bytes": 33079632,
+     "max_rss_bytes": 33521664,
+     "compile_s": 1.53,
+     "size": 377520
+    },
+    "zig": {
+     "wall_s": 0.2263,
+     "wall_median_s": 0.2276,
+     "cpu_s": 0.220,
+     "instructions": 623868892,
+     "cycles": 905299084,
+     "peak_bytes": 33128784,
+     "max_rss_bytes": 33619968,
+     "compile_s": 4.58,
+     "size": 396928
+    },
+    "go": {
+     "wall_s": 0.2867,
+     "wall_median_s": 0.3010,
+     "cpu_s": 0.280,
+     "instructions": 1236169320,
+     "cycles": 1148203123,
+     "peak_bytes": 35521064,
+     "max_rss_bytes": 36847616,
+     "compile_s": 0.32,
+     "size": 2429810
+    },
+    "roc": {
+     "wall_s": 0.2325,
+     "wall_median_s": 0.2333,
+     "cpu_s": 0.220,
+     "instructions": 859983346,
+     "cycles": 929704023,
+     "peak_bytes": 33112472,
+     "max_rss_bytes": 33439744,
+     "compile_s": 0.17,
+     "size": 67824
+    },
+    "buri": {
+     "wall_s": 0.7518,
+     "wall_median_s": 0.7703,
+     "cpu_s": 0.740,
+     "instructions": 1865458337,
+     "cycles": 2668289883,
+     "peak_bytes": 65372592,
+     "max_rss_bytes": 66011136,
+     "compile_s": 0.11,
+     "size": 555312
+    },
+    "buri_dev": {
+     "wall_s": 2.7395,
+     "wall_median_s": 4.2034,
+     "cpu_s": 2.620,
+     "instructions": 4297023552,
+     "cycles": 8671765149,
+     "peak_bytes": 65405360,
+     "max_rss_bytes": 65896448,
+     "compile_s": 0.03,
+     "size": 511508
+    }
+   },
+   "fastest": "rust"
+  },
+  {
+   "program": "wordcount",
+   "area": "Text",
+   "from_roc": false,
+   "load_before": 1.47,
+   "load_after": 1.55,
+   "load_max": 1.55,
+   "measured_at": "2026-12-10 01:23:50",
+   "attempts": 1,
+   "lang_loads": {
+    "buri": {
+     "attempts": 1,
+     "load_after": 7.1,
+     "load_before": 7.67,
+     "load_max": 7.67,
+     "when": "2026-12-10 23:42:21"
+    },
+    "buri_dev": {
+     "attempts": 1,
+     "load_after": 11.63,
+     "load_before": 10.4,
+     "load_max": 12.03,
+     "when": "2026-12-11 00:15:10"
+    }
+   },
+   "languages": {
+    "c_o2": {
+     "wall_s": 0.2862,
+     "wall_median_s": 0.2872,
+     "cpu_s": 0.270,
+     "instructions": 2168514147,
+     "cycles": 1145654747,
+     "peak_bytes": 58163584,
+     "max_rss_bytes": 58523648,
+     "compile_s": 0.08,
+     "size": 50448
+    },
+    "c_o3": {
+     "wall_s": 0.2861,
+     "wall_median_s": 0.2864,
+     "cpu_s": 0.270,
+     "instructions": 2168155907,
+     "cycles": 1144708787,
+     "peak_bytes": 58163584,
+     "max_rss_bytes": 58523648,
+     "compile_s": 0.07,
+     "size": 50448
+    },
+    "rust": {
+     "wall_s": 0.3487,
+     "wall_median_s": 0.3519,
+     "cpu_s": 0.340,
+     "instructions": 3273436402,
+     "cycles": 1371631577,
+     "peak_bytes": 57983360,
+     "max_rss_bytes": 58408960,
+     "compile_s": 2.28,
+     "size": 396768
+    },
+    "zig": {
+     "wall_s": 0.3117,
+     "wall_median_s": 0.3119,
+     "cpu_s": 0.300,
+     "instructions": 2499403787,
+     "cycles": 1247131733,
+     "peak_bytes": 58114432,
+     "max_rss_bytes": 58621952,
+     "compile_s": 5.26,
+     "size": 414016
+    },
+    "go": {
+     "wall_s": 0.3166,
+     "wall_median_s": 0.3182,
+     "cpu_s": 0.300,
+     "instructions": 3277803705,
+     "cycles": 1257965901,
+     "peak_bytes": 60359232,
+     "max_rss_bytes": 61685760,
+     "compile_s": 0.32,
+     "size": 2498466
+    },
+    "buri": {
+     "wall_s": 1.5946,
+     "wall_median_s": 1.6440,
+     "cpu_s": 1.570,
+     "instructions": 21509035616,
+     "cycles": 5733963172,
+     "peak_bytes": 604210040,
+     "max_rss_bytes": 604569600,
+     "compile_s": 0.23,
+     "size": 607840
+    },
+    "buri_dev": {
+     "wall_s": 2.9105,
+     "wall_median_s": 3.2093,
+     "cpu_s": 2.850,
+     "instructions": 29896952772,
+     "cycles": 10098896312,
+     "peak_bytes": 604226424,
+     "max_rss_bytes": 604389376,
+     "compile_s": 0.02,
+     "size": 548564
+    }
+   },
+   "fastest": "c_o3"
+  }
+ ]
+}

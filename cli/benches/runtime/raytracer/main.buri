@@ -1,0 +1,192 @@
+from "core/io" import * as io;
+from "core/math" import * as math;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+struct Vec {
+    x: Float,
+    y: Float,
+    z: Float,
+}
+
+impl Vec {
+    fn add(self, o: Vec): Vec {
+        Vec { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }
+    }
+
+    fn sub(self, o: Vec): Vec {
+        Vec { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+    }
+
+    fn scale(self, s: Float): Vec {
+        Vec { x: self.x * s, y: self.y * s, z: self.z * s }
+    }
+
+    fn dot(self, o: Vec): Float {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+
+    fn norm(self): Vec {
+        self.scale(1.0 / math.squareRoot(self.dot(self)))
+    }
+}
+
+fn vec(x: Float, y: Float, z: Float): Vec {
+    Vec { x: x, y: y, z: z }
+}
+
+struct Sphere {
+    center: Vec,
+    radius: Float,
+    color: Vec,
+    refl: Float,
+}
+
+let LIGHT: Vec = Vec { x: -20.0, y: 30.0, z: -25.0 };
+
+fn nextSeed(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+fn unit(seed: Int): Float {
+    seed.toF64() / 2147483647.0
+}
+
+/// Forty spheres placed by the generator, after the ground.
+fn scatter<C: Allocator>(ctx: C, spheres: [Sphere], seed: Int, left: Int): [Sphere] {
+    if (left == 0) {
+        spheres
+    } else {
+        let s1 = nextSeed(seed);
+        let s2 = nextSeed(s1);
+        let s3 = nextSeed(s2);
+        let s4 = nextSeed(s3);
+        let s5 = nextSeed(s4);
+        let s6 = nextSeed(s5);
+        let s7 = nextSeed(s6);
+        let r = 0.3 + 0.7 * unit(s1);
+        let sphere = Sphere {
+            center: vec(-10.0 + 20.0 * unit(s2), r, -5.0 + 20.0 * unit(s3)),
+            radius: r,
+            color: vec(unit(s4), unit(s5), unit(s6)),
+            refl: 0.5 * unit(s7),
+        };
+        scatter(ctx, spheres.push(ctx, sphere), s7, left - 1)
+    }
+}
+
+/// The distance along `d` from `o` to the sphere, or -1 for a miss.
+fn intersect(s: Sphere, o: Vec, d: Vec): Float {
+    let oc = o.sub(s.center);
+    let b = oc.dot(d);
+    let c = oc.dot(oc) - s.radius * s.radius;
+    let disc = b * b - c;
+    if (disc < 0.0) {
+        -1.0
+    } else {
+        let sq = math.squareRoot(disc);
+        let near = -b - sq;
+        let t = if (near < 1e-4) { -b + sq } else { near };
+        if (t < 1e-4) { -1.0 } else { t }
+    }
+}
+
+struct Hit {
+    t: Float,
+    sphere: Sphere,
+}
+
+fn nearest(spheres: [Sphere], o: Vec, d: Vec): Option<Hit> {
+    spheres.fold(
+        fn(best: Option<Hit>, s: Sphere) => {
+            let t = intersect(s, o, d);
+            let closer = match (best) {
+                .None => t < 1e30,
+                .Some(h) => t < h.t,
+            };
+            if (t > 0.0 && closer) { .Some(Hit { t: t, sphere: s }) } else { best }
+        },
+        .None,
+    )
+}
+
+fn shadowed(spheres: [Sphere], p: Vec, l: Vec, dist: Float): Bool {
+    spheres.any(fn(s) => {
+        let t = intersect(s, p, l);
+        t > 0.0 && t < dist
+    })
+}
+
+fn trace(spheres: [Sphere], o: Vec, d: Vec, depth: Int): Vec {
+    match (nearest(spheres, o, d)) {
+        .None => vec(0.6, 0.7, 0.9).scale(0.5 + 0.5 * d.y),
+        .Some(hit) => {
+            let s = hit.sphere;
+            let p = o.add(d.scale(hit.t));
+            let n = p.sub(s.center).norm();
+            let tl = LIGHT.sub(p);
+            let dist = math.squareRoot(tl.dot(tl));
+            let l = tl.scale(1.0 / dist);
+            let lit = n.dot(l);
+            let diff = if (lit > 0.0 && !shadowed(spheres, p, l, dist)) {
+                lit
+            } else {
+                0.0
+            };
+            let col = s.color.scale(0.1 + 0.9 * diff);
+            if (depth < 3 && s.refl > 0.0) {
+                let r = d.sub(n.scale(2.0 * d.dot(n)));
+                col
+                    .scale(1.0 - s.refl)
+                    .add(trace(spheres, p, r, depth + 1).scale(s.refl))
+            } else {
+                col
+            }
+        },
+    }
+}
+
+fn clamp(x: Float): Float {
+    if (x < 0.0) { 0.0 } else if (x > 1.0) { 1.0 } else { x }
+}
+
+let W: Int = 800;
+
+let H: Int = 600;
+
+let SS: Int = 2;
+
+fn render(spheres: [Sphere], x: Int, y: Int, sum: Vec): Vec {
+    if (y == H * SS) {
+        sum
+    } else if (x == W * SS) {
+        render(spheres, 0, y + 1, sum)
+    } else {
+        let px = ((x.toF64() + 0.5) / (W * SS).toF64() * 2.0 - 1.0)
+            * 0.7
+            * W.toF64()
+            / H.toF64();
+        let py = (1.0 - (y.toF64() + 0.5) / (H * SS).toF64() * 2.0) * 0.7;
+        let c = trace(spheres, vec(0.0, 2.0, -10.0), vec(px, py - 0.1, 1.0).norm(), 0);
+        render(spheres, x + 1, y, sum.add(vec(clamp(c.x), clamp(c.y), clamp(c.z))))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let ground = Sphere {
+        center: vec(0.0, -1000.0, 0.0),
+        radius: 1000.0,
+        color: vec(0.5, 0.5, 0.5),
+        refl: 0.1,
+    };
+    let spheres = scatter(ctx, [ground], 42, 40);
+    let sum = render(spheres, 0, 0, vec(0.0, 0.0, 0.0));
+    let n = W.toF64() * H.toF64() * (SS * SS).toF64();
+    let r = str.fromFloatFixed(ctx, sum.x / n, 4);
+    let g = str.fromFloatFixed(ctx, sum.y / n, 4);
+    let b = str.fromFloatFixed(ctx, sum.z / n, 4);
+    let _ = io.println(host.stdout, "${r} ${g} ${b}").ignore();
+    .Ok(())
+}

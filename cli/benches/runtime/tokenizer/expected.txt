@@ -1,0 +1,8 @@
+bytes 51428827 tokens 10000000
+ident 2999280
+keyword 1001852
+int 1499882
+string 499517
+comment 199990
+op 3799479
+int_sum 75031558058 ident_bytes 16494986 two_char_ops 1181112

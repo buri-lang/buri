@@ -1,0 +1,7 @@
+{
+ "area": "Algorithms",
+ "what": "Runs breadth-first search from 12 random starts over a 2000\u00d72000 grid with 30% walls, recording distances.",
+ "why": "Grid flood fills and pathfinding are queue plus bounds-check heavy.",
+ "from_roc": false,
+ "notes": ""
+}

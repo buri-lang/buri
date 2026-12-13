@@ -1,0 +1,187 @@
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let ALU: Str =
+    "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA";
+
+let WIDTH: Int = 60;
+
+let NEWLINE: U8 = 10;
+
+struct Freq {
+    code: U8,
+    p: Float,
+}
+
+/// The fasta generator's random numbers, in [0, 1).
+fn nextRandom(last: Int): Int {
+    (last * 3877 + 29573) % 139968
+}
+
+/// Appends `n` characters cycling through `s`, 60 to a line.
+fn repeatFasta<C: Allocator>(ctx: C, out: [U8], s: [U8], n: Int, k: Int): [U8] {
+    if (k == n) {
+        out
+    } else {
+        let out = out.push(ctx, s.getOr(k % s.length(), 0));
+        let out = if ((k + 1) % WIDTH == 0 || k + 1 == n) {
+            out.push(ctx, NEWLINE)
+        } else {
+            out
+        };
+        repeatFasta(ctx, out, s, n, k + 1)
+    }
+}
+
+fn pick(table: [Freq], r: Float, j: Int): U8 {
+    match (table.get(j)) {
+        .Some(f) if j < table.length() - 1 && r >= f.p => pick(table, r, j + 1),
+        .Some(f) => f.code,
+        .None => 0,
+    }
+}
+
+/// Appends `n` characters drawn from the cumulative table, 60 to a line.
+fn randomFasta<C: Allocator>(
+    ctx: C,
+    out: [U8],
+    table: [Freq],
+    n: Int,
+    k: Int,
+    last: Int,
+): ([U8], Int) {
+    if (k == n) {
+        (out, last)
+    } else {
+        let last = nextRandom(last);
+        let r = 1.0 * last.toF64() / 139968.0;
+        let out = out.push(ctx, pick(table, r, 0));
+        let out = if ((k + 1) % WIDTH == 0 || k + 1 == n) {
+            out.push(ctx, NEWLINE)
+        } else {
+            out
+        };
+        randomFasta(ctx, out, table, n, k + 1, last)
+    }
+}
+
+fn cumulative<C: Allocator>(ctx: C, freqs: [(Char, Float)]): [Freq] {
+    let sums = freqs.scan(ctx, fn(acc, f) => acc + f.1, 0.0);
+    freqs.zipWith(ctx, sums, fn(f, p) => Freq { code: f.0.toU32().wrapToU8(), p })
+}
+
+fn header<C: Allocator>(ctx: C, out: [U8], text: Str): [U8] {
+    out.concat(ctx, bytes.toUtf8(ctx, text))
+}
+
+/// Byte `b`'s complement, for every byte value.
+fn complements<C: Allocator>(ctx: C): [U8] {
+    let codes = bytes.toUtf8(ctx, "ACGTUMRWSYKVHDBN");
+    let complemented = bytes.toUtf8(ctx, "TGCAAKYWSRMBDHVN");
+    let pairs = codes.zip(ctx, complemented);
+    list.generate(ctx, 256, fn(i) => {
+        let b = i.wrapToU8();
+        match (pairs.find(fn(p) => p.0 == b || p.0 + 32 == b)) {
+            .Some(p) => p.1,
+            .None => b,
+        }
+    })
+}
+
+/// Appends `seq` 60 bytes to a line.
+fn wrap<C: Allocator>(ctx: C, out: [U8], seq: [U8], j: Int): [U8] {
+    if (j >= seq.length()) {
+        out
+    } else {
+        wrap(
+            ctx,
+            out.concat(ctx, seq.slice(ctx, j, j + WIDTH)).push(ctx, NEWLINE),
+            seq,
+            j + WIDTH,
+        )
+    }
+}
+
+/// Reverse-complements every sequence of a fasta text, re-wrapped at 60.
+fn revcomp<C: Allocator>(ctx: C, comp: [U8], text: [U8], i: Int, out: [U8]): [U8] {
+    if (i >= text.length()) {
+        out
+    } else {
+        let start = bytes.indexOfFrom(text, [NEWLINE], i).withDefault(text.length() - 1)
+            + 1;
+        let end = bytes.indexOfFrom(text, [62], start).withDefault(text.length());
+        let seq = text
+            .slice(ctx, start, end)
+            .filter(ctx, fn(c) => c != NEWLINE)
+            .reverse(ctx)
+            .map(ctx, fn(c) => comp.getOr(c.toI64(), c));
+        let out = wrap(ctx, out.concat(ctx, text.slice(ctx, i, start)), seq, 0);
+        revcomp(ctx, comp, text, end, out)
+    }
+}
+
+fn hash(data: [U8]): U32 {
+    data.fold(fn(h: U32, b) => h.wrappingMultiply(31).wrappingAdd(b.toU32()), 0)
+}
+
+fn passes<C: Allocator>(
+    ctx: C,
+    comp: [U8],
+    text: [U8],
+    pass: Int,
+    report: [Str],
+): [Str] {
+    if (pass > 4) {
+        report
+    } else {
+        let next = revcomp(ctx, comp, text, 0, list.empty<U8>());
+        let line = str.format(
+            ctx,
+            "pass ${pass}: ${next.length()} bytes, hash ${hash(next)}",
+        );
+        passes(ctx, comp, next, pass + 1, report.push(ctx, line))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let n = 5000000;
+    let iub = cumulative(ctx, [
+        ('a', 0.27),
+        ('c', 0.12),
+        ('g', 0.12),
+        ('t', 0.27),
+        ('B', 0.02),
+        ('D', 0.02),
+        ('H', 0.02),
+        ('K', 0.02),
+        ('M', 0.02),
+        ('N', 0.02),
+        ('R', 0.02),
+        ('S', 0.02),
+        ('V', 0.02),
+        ('W', 0.02),
+        ('Y', 0.02),
+    ]);
+    let homo = cumulative(ctx, [
+        ('a', 0.3029549426680),
+        ('c', 0.1979883004921),
+        ('g', 0.1975473066391),
+        ('t', 0.3015094502008),
+    ]);
+    let text = header(ctx, list.empty<U8>(), ">ONE Homo sapiens alu\n");
+    let text = repeatFasta(ctx, text, bytes.toUtf8(ctx, ALU), 2 * n, 0);
+    let text = header(ctx, text, ">TWO IUB ambiguity codes\n");
+    let (text, last) = randomFasta(ctx, text, iub, 3 * n, 0, 42);
+    let text = header(ctx, text, ">THREE Homo sapiens frequency\n");
+    let (text, _) = randomFasta(ctx, text, homo, 5 * n, 0, last);
+    let input = str.format(ctx, "input ${text.length()} bytes, hash ${hash(text)}");
+    let report = passes(ctx, complements(ctx), text, 1, [input]);
+    io
+        .println(host.stdout, report.join(ctx, "\n"))
+        .mapErr(fn(_e) => "could not write to stdout")
+}

@@ -1,0 +1,6 @@
+-let CAPACITY: Int = 100000;
++let CAPACITY: Int = 100;
+-let key = next % 200000;
++let key = next % 200;
+-        6000000,
++        6000,

@@ -1,0 +1,4 @@
+-randomBytes(ctx, 16 * 1024 * 1024)
++randomBytes(ctx, 64 * 1024)
+-if (pass == 25) {
++if (pass == 3) {

@@ -1,0 +1,338 @@
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+let KEYWORDS: [Str] = ["if", "else", "while", "for", "return", "let", "fn"];
+
+let OPS: [Str] = [
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "&&",
+    "||",
+    "->",
+    "+=",
+    "-=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "=",
+    "<",
+    ">",
+    "!",
+    "&",
+    "|",
+    "(",
+    ")",
+    "{",
+    "}",
+    "[",
+    "]",
+    ";",
+    ",",
+    ".",
+];
+
+fn ascii(c: Char): U8 {
+    c.toU32().wrapToU8()
+}
+
+fn letter(r: Int): U8 {
+    ascii('a') + (r % 26).wrapToU8()
+}
+
+/// The source text being generated and the generator's seed.
+struct Gen {
+    src: [U8],
+    seed: Int,
+}
+
+fn draw(g: Gen): (Gen, Int) {
+    let s = nextRand(g.seed);
+    (Gen { src: g.src, seed: s }, s)
+}
+
+fn put<C: Allocator>(ctx: C, g: Gen, b: U8): Gen {
+    let Gen { src, seed } = g;
+    Gen { src: src.push(ctx, b), seed }
+}
+
+fn putAll<C: Allocator>(ctx: C, g: Gen, text: Str): Gen {
+    let Gen { src, seed } = g;
+    Gen { src: src.concat(ctx, bytes.toUtf8(ctx, text)), seed }
+}
+
+fn letters<C: Allocator>(ctx: C, g: Gen, left: Int): Gen {
+    if (left == 0) {
+        g
+    } else {
+        let (g, r) = draw(g);
+        letters(ctx, put(ctx, g, letter(r)), left - 1)
+    }
+}
+
+fn word<C: Allocator>(ctx: C, g: Gen): Gen {
+    let (g, r) = draw(g);
+    letters(ctx, g, 1 + r % 8)
+}
+
+fn identTail<C: Allocator>(ctx: C, g: Gen, left: Int): Gen {
+    if (left == 0) {
+        g
+    } else {
+        let (g, c) = draw(g);
+        let c = c % 38;
+        let b = if (c < 26) {
+            letter(c)
+        } else if (c < 36) {
+            ascii('0') + (c - 26).wrapToU8()
+        } else {
+            ascii('_')
+        };
+        identTail(ctx, put(ctx, g, b), left - 1)
+    }
+}
+
+fn token<C: Allocator>(ctx: C, g: Gen): Gen {
+    let (g, r) = draw(g);
+    let r = r % 100;
+    if (r < 30) {
+        let (g, n) = draw(g);
+        let (g, first) = draw(g);
+        identTail(ctx, put(ctx, g, letter(first)), n % 10)
+    } else if (r < 40) {
+        let (g, k) = draw(g);
+        putAll(ctx, g, KEYWORDS.getOr(k % 7, ""))
+    } else if (r < 55) {
+        let (g, v) = draw(g);
+        putAll(ctx, g, str.fromInt(ctx, v % 100000))
+    } else if (r < 60) {
+        let g = word(ctx, put(ctx, g, ascii('"')));
+        let (g, e) = draw(g);
+        let g = if (e % 4 == 0) { putAll(ctx, g, "\\\"") } else { g };
+        put(ctx, word(ctx, put(ctx, g, ascii(' '))), ascii('"'))
+    } else if (r < 62) {
+        let g = word(ctx, putAll(ctx, g, "// "));
+        put(ctx, word(ctx, put(ctx, g, ascii(' '))), ascii('\n'))
+    } else {
+        let (g, o) = draw(g);
+        putAll(ctx, g, OPS.getOr(o % 29, ""))
+    }
+}
+
+fn generate<C: Allocator>(ctx: C, g: Gen, left: Int): [U8] {
+    if (left == 0) {
+        g.src
+    } else {
+        let (g, sep) = draw(token(ctx, g));
+        let gap = if (sep % 10 == 0) { '\n' } else { ' ' };
+        generate(ctx, put(ctx, g, ascii(gap)), left - 1)
+    }
+}
+
+derive Equal for Kind;
+enum Kind {
+    Ident,
+    Keyword,
+    Int,
+    String,
+    Comment,
+    Op,
+}
+
+struct Token {
+    kind: Kind,
+    start: Int,
+    len: Int,
+}
+
+fn isAlpha(c: U8): Bool {
+    c >= ascii('a') && c <= ascii('z')
+        || c >= ascii('A') && c <= ascii('Z')
+        || c == ascii('_')
+}
+
+fn isDigit(c: U8): Bool {
+    c >= ascii('0') && c <= ascii('9')
+}
+
+/// The first index at or after `i` whose byte `keep` refuses.
+fn skipWhile(s: [U8], i: Int, keep: fn(U8) => Bool): Int {
+    match (s.get(i)) {
+        .Some(c) if keep(c) => skipWhile(s, i + 1, keep),
+        _ => i,
+    }
+}
+
+/// The index just past the closing quote of a string whose body starts at `i`.
+fn stringEnd(s: [U8], i: Int): Int {
+    match (s.get(i)) {
+        .Some(34) => i + 1,
+        .Some(92) => stringEnd(s, i + 2),
+        .Some(_) => stringEnd(s, i + 1),
+        .None => i,
+    }
+}
+
+/// Whether `s` holds `word` from `at` on.
+fn holdsAt(s: [U8], at: Int, word: [U8], j: Int): Bool {
+    match (word.get(j)) {
+        .None => true,
+        .Some(b) => s.get(at + j) == .Some(b) && holdsAt(s, at, word, j + 1),
+    }
+}
+
+fn isKeyword(s: [U8], start: Int, end: Int, keywords: [[U8]]): Bool {
+    keywords.any(fn(k) => k.length() == end - start && holdsAt(s, start, k, 0))
+}
+
+fn lex<C: Allocator>(
+    ctx: C,
+    s: [U8],
+    keywords: [[U8]],
+    i: Int,
+    tokens: [Token],
+): [Token] {
+    match (s.get(i)) {
+        .None => tokens,
+        .Some(c) => {
+            if (c == ascii(' ') || c == ascii('\n') || c == ascii('\t')) {
+                lex(ctx, s, keywords, i + 1, tokens)
+            } else {
+                let next = s.getOr(i + 1, 0);
+                let (kind, end) = if (isAlpha(c)) {
+                    let end = skipWhile(s, i, fn(b) => isAlpha(b) || isDigit(b));
+                    (
+                        if (isKeyword(s, i, end, keywords)) {
+                            Kind.Keyword
+                        } else {
+                            Kind.Ident
+                        },
+                        end,
+                    )
+                } else if (isDigit(c)) {
+                    (Kind.Int, skipWhile(s, i, isDigit))
+                } else if (c == ascii('"')) {
+                    (Kind.String, stringEnd(s, i + 1))
+                } else if (c == ascii('/') && next == ascii('/')) {
+                    (Kind.Comment, skipWhile(s, i, fn(b) => b != ascii('\n')))
+                } else {
+                    let pair = next == ascii('=')
+                        && (c == ascii('=')
+                            || c == ascii('!')
+                            || c == ascii('<')
+                            || c == ascii('>')
+                            || c == ascii('+')
+                            || c == ascii('-'))
+                        || c == ascii('&') && next == ascii('&')
+                        || c == ascii('|') && next == ascii('|')
+                        || c == ascii('-') && next == ascii('>');
+                    (Kind.Op, if (pair) { i + 2 } else { i + 1 })
+                };
+                lex(
+                    ctx,
+                    s,
+                    keywords,
+                    end,
+                    tokens.push(ctx, Token { kind, start: i, len: end - i }),
+                )
+            }
+        },
+    }
+}
+
+fn digits(s: [U8], i: Int, end: Int, v: Int): Int {
+    if (i == end) {
+        v
+    } else {
+        digits(s, i + 1, end, v * 10 + (s.getOr(i, 0) - ascii('0')).toI64())
+    }
+}
+
+struct Tally {
+    counts: [Int],
+    intSum: Int,
+    identBytes: Int,
+    twoCharOps: Int,
+}
+
+fn kindIndex(k: Kind): Int {
+    match (k) {
+        .Ident => 0,
+        .Keyword => 1,
+        .Int => 2,
+        .String => 3,
+        .Comment => 4,
+        .Op => 5,
+    }
+}
+
+fn tally<C: Allocator>(ctx: C, s: [U8], tokens: [Token], k: Int, t: Tally): Tally {
+    match (tokens.get(k)) {
+        .None => t,
+        .Some(tok) => {
+            let Tally { counts, intSum, identBytes, twoCharOps } = t;
+            let counts = counts.updateAt(ctx, kindIndex(tok.kind), fn(n) => n + 1);
+            let next = match (tok.kind) {
+                .Int => {
+                    Tally {
+                        counts,
+                        intSum: intSum + digits(s, tok.start, tok.start + tok.len, 0),
+                        identBytes,
+                        twoCharOps,
+                    }
+                },
+                .Ident => {
+                    Tally {
+                        counts,
+                        intSum,
+                        identBytes: identBytes + tok.len,
+                        twoCharOps,
+                    }
+                },
+                .Op if tok.len == 2 => {
+                    Tally { counts, intSum, identBytes, twoCharOps: twoCharOps + 1 }
+                },
+                _ => Tally { counts, intSum, identBytes, twoCharOps },
+            };
+            tally(ctx, s, tokens, k + 1, next)
+        },
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let src = generate(ctx, Gen { src: list.empty<U8>(), seed: 42 }, 10000000);
+    let keywords = KEYWORDS.mapCtx(ctx, fn(c, k) => bytes.toUtf8(c, k));
+    let tokens = lex(ctx, src, keywords, 0, []);
+    let start = Tally {
+        counts: list.repeat(ctx, 0, 6),
+        intSum: 0,
+        identBytes: 0,
+        twoCharOps: 0,
+    };
+    let t = tally(ctx, src, tokens, 0, start);
+    let names = ["ident", "keyword", "int", "string", "comment", "op"];
+    let lines = names
+        .zip(ctx, t.counts)
+        .mapCtx(ctx, fn(c, p) => str.format(c, "${p.0} ${p.1}"));
+    let body = lines.join(ctx, "\n");
+    let head = str.format(ctx, "bytes ${src.length()} tokens ${tokens.length()}");
+    let summary = str.format(
+        ctx,
+        "int_sum ${t.intSum} ident_bytes ${t.identBytes} two_char_ops ${t.twoCharOps}",
+    );
+    io
+        .println(host.stdout, "${head}\n${body}\n${summary}")
+        .mapErr(fn(_e) => "could not write to stdout")
+}

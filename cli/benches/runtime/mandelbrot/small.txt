@@ -1,0 +1,2 @@
+-let SIZE: Int = 4000;
++let SIZE: Int = 64;

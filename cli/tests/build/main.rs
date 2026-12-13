@@ -128,6 +128,7 @@ mod rare_paths;
 mod repositories;
 mod reproducible_files;
 mod runs_at_once;
+mod runtime_bench;
 mod scheduling;
 mod serving;
 mod shared_check;

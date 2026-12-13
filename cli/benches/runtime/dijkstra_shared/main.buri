@@ -1,0 +1,127 @@
+from "core/bits" import * as bits;
+from "core/heap" import * as heap;
+from "core/heap" import { Heap };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let V: Int = 1000000;
+
+let DEG: Int = 5;
+
+/// Heap entries pack (distance << SHIFT) | node.
+let SHIFT: Int = 21;
+
+let UNREACHED: Int = 9223372036854775807;
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// Every node's `DEG` edges in a row: their targets and their weights.
+struct Graph {
+    to: [Int],
+    weight: [Int],
+}
+
+fn makeGraph<C: Allocator>(ctx: C, seed: Int, left: Int, g: Graph): Graph {
+    if (left == 0) {
+        g
+    } else {
+        let a = nextRand(seed);
+        let b = nextRand(a);
+        let next = Graph {
+            to: g.to.push(ctx, a % V),
+            weight: g.weight.push(ctx, 1 + b % 1000),
+        };
+        makeGraph(ctx, b, left - 1, next)
+    }
+}
+
+struct Search {
+    dist: [Int],
+    queue: Heap<Int>,
+}
+
+/// Relaxes the edges `e` to `end` out of a node at distance `d`.
+fn relax<C: Allocator>(ctx: C, g: Graph, s: Search, d: Int, e: Int, end: Int): Search {
+    if (e == end) {
+        s
+    } else {
+        let v = g.to.get(e).withDefault(0);
+        let nd = d + g.weight.get(e).withDefault(0);
+        let next = if (nd < s.dist.get(v).withDefault(0)) {
+            Search {
+                dist: s.dist.replaceAt(ctx, v, nd),
+                queue: s.queue.push(ctx, bits.shiftLeft(nd, SHIFT) | v),
+            }
+        } else {
+            s
+        };
+        relax(ctx, g, next, d, e + 1, end)
+    }
+}
+
+fn search<C: Allocator>(ctx: C, g: Graph, s: Search): [Int] {
+    let (found, rest) = s.queue.pop(ctx);
+    match (found) {
+        .None => s.dist,
+        .Some(top) => {
+            let d = bits.shiftRight(top, SHIFT);
+            let u = top & bits.shiftLeft(1, SHIFT) - 1;
+            let far = d > s.dist.get(u).withDefault(0);
+            let popped = Search { dist: s.dist, queue: rest };
+            if (far) {
+                search(ctx, g, popped)
+            } else {
+                search(ctx, g, relax(ctx, g, popped, d, u * DEG, (u + 1) * DEG))
+            }
+        },
+    }
+}
+
+/// Reached nodes, the sum of their distances, and the farthest.
+fn summary(dist: [Int]): (Int, Int, Int) {
+    dist.fold(
+        fn(acc, d) => {
+            let (reached, total, far) = acc;
+            if (d == UNREACHED) {
+                acc
+            } else {
+                (reached + 1, total + d, if (d > far) { d } else { far })
+            }
+        },
+        (0, 0, 0),
+    )
+}
+
+fn sources<C: Allocator>(ctx: C, g: Graph, src: Int, check: Int, lines: [Str]): [Str] {
+    if (src == 3) {
+        lines.push(ctx, str.fromInt(ctx, check))
+    } else {
+        let s = src * 333333;
+        let start = Search {
+            dist: list.repeat(ctx, UNREACHED, V).replaceAt(ctx, s, 0),
+            queue: heap.empty<Int>().push(ctx, s),
+        };
+        let (reached, total, far) = summary(search(ctx, g, start));
+        let line = str.format(ctx, "${reached} ${total} ${far}");
+        sources(
+            ctx,
+            g,
+            src + 1,
+            (check * 31 + total) % 1000000007,
+            lines.push(ctx, line),
+        )
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let g = makeGraph(ctx, 42, V * DEG, Graph { to: [], weight: [] });
+    let lines = sources(ctx, g, 0, 0, []);
+    let _ = io.println(host.stdout, lines.join(ctx, "\n")).ignore();
+    .Ok(())
+}

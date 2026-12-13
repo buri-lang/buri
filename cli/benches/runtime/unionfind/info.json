@@ -1,0 +1,7 @@
+{
+ "area": "Data structures",
+ "what": "Runs 4M random unions and 8M connectivity queries over 4M elements with union by size and path halving.",
+ "why": "Dense integer-array updates with data-dependent indexing, as in Kruskal or connected components.",
+ "from_roc": false,
+ "notes": ""
+}

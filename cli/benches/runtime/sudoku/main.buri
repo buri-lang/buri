@@ -1,0 +1,182 @@
+from "core/bits" import * as bits;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let PUZZLES: [Str] = [
+    "8..........36......7..9.2...5...7.......457.....1...3...1....68..85...1..9....4..",
+    "4.....8.5.3..........7......2.....6.....8.4......1.......6.3.7.5..2.....1.4......",
+    "52...6.........7.13...........4..8..6......5...........418.........3..2...87.....",
+    "6.....8.3.4.7.................5.4.7.3..2.....1.6.......2.....5.....8.6......1....",
+    "48.3............71.2.......7.5....6....2..8.............1.76...3.....4......5....",
+    "....14....3....2...7..........9...3.6.1.............8.2.....1.4....5.6.....7.8...",
+    ".......39.....1..5..3.5.8....8.9...6.7...2..1..4.......9.8..5..2....6..4..7......",
+    "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..",
+];
+
+/// A grid of 81 digits, 0 for empty, and the digits each row, column and
+/// box already holds, one bit per digit.
+struct Board {
+    grid: [Int],
+    rows: [Int],
+    cols: [Int],
+    boxes: [Int],
+}
+
+fn boxOf(i: Int): Int {
+    i / 9 / 3 * 3 + i % 9 / 3
+}
+
+fn place<C: Allocator>(ctx: C, b: Board, i: Int, d: Int): Board {
+    let bit = bits.shiftLeft(1, d);
+    Board {
+        grid: b.grid.replaceAt(ctx, i, d + 1),
+        rows: b.rows.updateAt(ctx, i / 9, fn(m) => m | bit),
+        cols: b.cols.updateAt(ctx, i % 9, fn(m) => m | bit),
+        boxes: b.boxes.updateAt(ctx, boxOf(i), fn(m) => m | bit),
+    }
+}
+
+/// The digits square `i` may still take.
+fn candidates(b: Board, i: Int): Int {
+    let used = b.rows.getOr(i / 9, 0)
+        | b.cols.getOr(i % 9, 0)
+        | b.boxes.getOr(boxOf(i), 0);
+    ~used & 0x1FF
+}
+
+/// The empty square with the fewest candidates, as (square, candidates,
+/// count), stopping early at a square with one or none.
+fn mostConstrained(b: Board, i: Int, best: (Int, Int, Int)): (Int, Int, Int) {
+    if (i == 81) {
+        best
+    } else if (b.grid.getOr(i, 0) != 0) {
+        mostConstrained(b, i + 1, best)
+    } else {
+        let mask = candidates(b, i);
+        let count = bits.popCount(mask);
+        if (count < best.2) {
+            if (count <= 1) {
+                (i, mask, count)
+            } else {
+                mostConstrained(b, i + 1, (i, mask, count))
+            }
+        } else {
+            mostConstrained(b, i + 1, best)
+        }
+    }
+}
+
+/// The solved board, if there is one, and the search nodes visited.
+fn solve<C: Allocator>(ctx: C, b: Board, nodes: Int): (Option<Board>, Int) {
+    let nodes = nodes + 1;
+    let (square, mask, count) = mostConstrained(b, 0, (-1, 0, 10));
+    if (square < 0) {
+        (.Some(b), nodes)
+    } else if (count == 0) {
+        (.None, nodes)
+    } else {
+        tryDigits(ctx, b, square, mask, 0, nodes)
+    }
+}
+
+fn tryDigits<C: Allocator>(
+    ctx: C,
+    b: Board,
+    square: Int,
+    mask: Int,
+    d: Int,
+    nodes: Int,
+): (Option<Board>, Int) {
+    if (d == 9) {
+        (.None, nodes)
+    } else if (mask & bits.shiftLeft(1, d) == 0) {
+        tryDigits(ctx, b, square, mask, d + 1, nodes)
+    } else {
+        match (solve(ctx, place(ctx, b, square, d), nodes)) {
+            (.Some(solved), n) => (.Some(solved), n),
+            (.None, n) => tryDigits(ctx, b, square, mask, d + 1, n),
+        }
+    }
+}
+
+fn givens<C: Allocator>(ctx: C, puzzle: Str, i: Int, b: Board): Board {
+    match (puzzle.charAt(i)) {
+        .None => b,
+        .Some(ch) => {
+            match (ch.toDigit(10)) {
+                .Some(d) if d >= 1 => {
+                    givens(ctx, puzzle, i + 1, place(ctx, b, i, d - 1))
+                },
+                _ => givens(ctx, puzzle, i + 1, b),
+            }
+        },
+    }
+}
+
+fn parse<C: Allocator>(ctx: C, puzzle: Str): Board {
+    let empty = Board {
+        grid: list.repeat(ctx, 0, 81),
+        rows: list.repeat(ctx, 0, 9),
+        cols: list.repeat(ctx, 0, 9),
+        boxes: list.repeat(ctx, 0, 9),
+    };
+    givens(ctx, puzzle, 0, empty)
+}
+
+struct Solved {
+    ok: Int,
+    nodes: Int,
+    grid: [Int],
+}
+
+fn run<C: Allocator>(ctx: C, puzzle: Str): Solved {
+    let b = parse(ctx, puzzle);
+    match (solve(ctx, b, 0)) {
+        (.Some(s), nodes) => Solved { ok: 1, nodes, grid: s.grid },
+        (.None, nodes) => Solved { ok: 0, nodes, grid: b.grid },
+    }
+}
+
+fn rounds<C: Allocator>(
+    ctx: C,
+    round: Int,
+    p: Int,
+    check: Int,
+    firstRound: [Solved],
+): (Int, [Solved]) {
+    if (round == 60) {
+        (check, firstRound)
+    } else if (p == PUZZLES.length()) {
+        rounds(ctx, round + 1, 0, check, firstRound)
+    } else {
+        let s = run(ctx, PUZZLES.getOr(p, ""));
+        let h = s.grid.fold(fn(h, d) => (h * 10 + d) % 1000000007, 0);
+        let check = (check * 31 + h + s.nodes) % 1000000007;
+        let firstRound = if (round == 0) {
+            firstRound.push(ctx, s)
+        } else {
+            firstRound
+        };
+        rounds(ctx, round, p + 1, check, firstRound)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let (check, firstRound) = rounds(ctx, 0, 0, 0, []);
+    let report = firstRound.mapCtx(ctx, fn(c, s) => {
+        let row = s
+            .grid
+            .take(c, 9)
+            .mapCtx(c, fn(c2, d) => str.fromInt(c2, d))
+            .join(c, "");
+        str.format(c, "${s.ok} ${s.nodes} ${row}")
+    });
+    let out = report.join(ctx, "\n");
+    io
+        .println(host.stdout, "${out}\n${check}")
+        .mapErr(fn(_e) => "could not write to stdout")
+}

@@ -1,0 +1,59 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let W: Int = 1024;
+
+let H: Int = 1024;
+
+/// The starting board: each square alive with probability 3/10.
+fn seeded<C: Allocator>(ctx: C, board: [U8], seed: Int, i: Int): [U8] {
+    if (i == W * H) {
+        board
+    } else {
+        let next = seed * 48271 % 2147483647;
+        let alive: U8 = if (next % 10 < 3) { 1 } else { 0 };
+        seeded(ctx, board.push(ctx, alive), next, i + 1)
+    }
+}
+
+fn at(board: [U8], y: Int, x: Int): Int {
+    board.getOr(y * W + x, 0).toI64()
+}
+
+/// The square at `i` in the generation after `board`.
+fn step(board: [U8], i: Int): U8 {
+    let y = i / W;
+    let x = i % W;
+    let ym = (y + H - 1) % H;
+    let yp = (y + 1) % H;
+    let xm = (x + W - 1) % W;
+    let xp = (x + 1) % W;
+    let n = at(board, ym, xm)
+        + at(board, ym, x)
+        + at(board, ym, xp)
+        + at(board, y, xm)
+        + at(board, y, xp)
+        + at(board, yp, xm)
+        + at(board, yp, x)
+        + at(board, yp, xp);
+    if (n == 3 || n == 2 && at(board, y, x) == 1) { 1 } else { 0 }
+}
+
+fn run<C: Allocator>(ctx: C, board: [U8], generations: Int): [U8] {
+    if (generations == 0) {
+        board
+    } else {
+        run(ctx, list.generate(ctx, W * H, fn(i) => step(board, i)), generations - 1)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let board = run(ctx, seeded(ctx, [], 42, 0), 300);
+    let alive = board.fold(fn(n, c) => n + c.toI64(), 0);
+    let hash = board.fold(fn(h, c) => (h * 31 + c.toI64()) % 1000000007, 0);
+    let _ = io.println(host.stdout, "${alive} alive, hash ${hash}").ignore();
+    .Ok(())
+}

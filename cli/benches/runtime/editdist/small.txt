@@ -1,0 +1,4 @@
+-letters(ctx, next, 5000 + next % 2000, [])
++letters(ctx, next, 50 + next % 20, [])
+-if (round == 10) {
++if (round == 3) {

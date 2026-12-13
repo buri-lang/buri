@@ -1,0 +1,7 @@
+{
+ "area": "Data structures",
+ "what": "Inserts 400k random words over a 7-letter alphabet into an array-backed trie, then answers 4M exact and prefix-count queries.",
+ "why": "Index-linked node arrays and short-string walks, the core of autocomplete and routing tables.",
+ "from_roc": false,
+ "notes": ""
+}

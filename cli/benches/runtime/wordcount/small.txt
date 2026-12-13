@@ -1,0 +1,4 @@
+-vocabulary(ctx, 42, 5000, [])
++vocabulary(ctx, 42, 50, [])
+-text(ctx, vocab, seed, 8000000, "")
++text(ctx, vocab, seed, 8000, "")

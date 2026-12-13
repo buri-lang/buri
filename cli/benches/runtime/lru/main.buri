@@ -1,0 +1,156 @@
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let CAPACITY: Int = 100000;
+
+fn nextSeed(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// A cached value and its neighbours in the recency list, as entry indices
+/// (`-1` for none).
+struct Entry {
+    key: Int,
+    value: Int,
+    prev: Int,
+    next: Int,
+}
+
+/// The recency list: entries in a list, linked by index, most recent at `head`.
+struct Recency {
+    entries: [Entry],
+    head: Int,
+    tail: Int,
+}
+
+let NONE: Entry = Entry { key: 0, value: 0, prev: -1, next: -1 };
+
+fn setNext<C: Allocator>(ctx: C, entries: [Entry], e: Int, next: Int): [Entry] {
+    entries.updateAt(ctx, e, fn(x) => Entry { ..x, next: next })
+}
+
+fn setPrev<C: Allocator>(ctx: C, entries: [Entry], e: Int, prev: Int): [Entry] {
+    entries.updateAt(ctx, e, fn(x) => Entry { ..x, prev: prev })
+}
+
+fn unlink<C: Allocator>(ctx: C, list: Recency, e: Int): Recency {
+    let Recency { entries, head, tail } = list;
+    let entry = entries.getOr(e, NONE);
+    let (entries, head) = if (entry.prev >= 0) {
+        (setNext(ctx, entries, entry.prev, entry.next), head)
+    } else {
+        (entries, entry.next)
+    };
+    let (entries, tail) = if (entry.next >= 0) {
+        (setPrev(ctx, entries, entry.next, entry.prev), tail)
+    } else {
+        (entries, entry.prev)
+    };
+    Recency { entries, head, tail }
+}
+
+/// Links `e`, already in `entries`, in as the most recent entry.
+fn pushFront<C: Allocator>(ctx: C, list: Recency, e: Int): Recency {
+    let Recency { entries, head, tail } = list;
+    let entries = entries.updateAt(ctx, e, fn(x) => {
+        Entry { ..x, prev: -1, next: head }
+    });
+    let (entries, tail) = if (head >= 0) {
+        (setPrev(ctx, entries, head, e), tail)
+    } else {
+        (entries, e)
+    };
+    Recency { entries, head: e, tail }
+}
+
+struct Stats {
+    hits: Int,
+    misses: Int,
+    check: Int,
+}
+
+fn requests<C: Allocator>(
+    ctx: C,
+    index: Map<Int, Int>,
+    list: Recency,
+    stats: Stats,
+    seed: Int,
+    left: Int,
+): (Recency, Stats) {
+    if (left == 0) {
+        (list, stats)
+    } else {
+        let next = nextSeed(seed);
+        let key = next % 200000;
+        match (index.get(key)) {
+            .Some(e) => {
+                let value = list.entries.getOr(e, NONE).value;
+                let stats = Stats {
+                    ..stats,
+                    hits: stats.hits + 1,
+                    check: (stats.check + value) % 1000000007,
+                };
+                let Recency { entries, head, tail } = list;
+                let bumped = entries.updateAt(ctx, e, fn(x) => {
+                    Entry { ..x, value: x.value + 1 }
+                });
+                let list = pushFront(
+                    ctx,
+                    unlink(ctx, Recency { entries: bumped, head, tail }, e),
+                    e,
+                );
+                requests(ctx, index, list, stats, next, left - 1)
+            },
+            .None => {
+                let stats = Stats { ..stats, misses: stats.misses + 1 };
+                let fresh = Entry { key: key, value: key % 1000, prev: -1, next: -1 };
+                let used = list.entries.length();
+                let (index, list, e) = if (used < CAPACITY) {
+                    let Recency { entries, head, tail } = list;
+                    (
+                        index,
+                        Recency { entries: entries.push(ctx, fresh), head, tail },
+                        used,
+                    )
+                } else {
+                    let e = list.tail;
+                    let evicted = list.entries.getOr(e, NONE).key;
+                    let Recency { entries, head, tail } = unlink(ctx, list, e);
+                    let entries = entries.replaceAt(ctx, e, fresh);
+                    (index.remove(ctx, evicted), Recency { entries, head, tail }, e)
+                };
+                let list = pushFront(ctx, list, e);
+                requests(ctx, index.insert(ctx, key, e), list, stats, next, left - 1)
+            },
+        }
+    }
+}
+
+fn order(entries: [Entry], e: Int, n: Int, acc: Int): Int {
+    if (e < 0 || n >= 1000) {
+        acc
+    } else {
+        let entry = entries.getOr(e, NONE);
+        order(entries, entry.next, n + 1, (acc * 31 + entry.key) % 1000000007)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let (list, stats) = requests(
+        ctx,
+        map.empty<Int, Int>(),
+        Recency { entries: [], head: -1, tail: -1 },
+        Stats { hits: 0, misses: 0, check: 0 },
+        42,
+        6000000,
+    );
+    let o = order(list.entries, list.head, 0, 0);
+    let _ = io
+        .println(host.stdout, "${stats.hits} ${stats.misses} ${stats.check} ${o}")
+        .ignore();
+    .Ok(())
+}

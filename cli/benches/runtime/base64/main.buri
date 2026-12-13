@@ -1,0 +1,197 @@
+from "core/bits" import * as bits;
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let ALPHABET: Str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+let PAD: U8 = 61;
+
+fn letter(alphabet: [U8], index: Int): U8 {
+    alphabet.get(index).withDefault(0)
+}
+
+/// Four characters for a 24-bit word, `missing` of them padding.
+fn bitsToChars<C: Allocator>(
+    ctx: C,
+    alphabet: [U8],
+    out: [U8],
+    word: Int,
+    missing: Int,
+): [U8] {
+    let c3 = if (missing >= 2) {
+        PAD
+    } else {
+        letter(alphabet, bits.shiftRight(word, 6) & 63)
+    };
+    let c4 = if (missing >= 1) { PAD } else { letter(alphabet, word & 63) };
+    out
+        .push(ctx, letter(alphabet, bits.shiftRight(word, 18)))
+        .push(ctx, letter(alphabet, bits.shiftRight(word, 12) & 63))
+        .push(ctx, c3)
+        .push(ctx, c4)
+}
+
+fn byteAt(input: [U8], i: Int): Int {
+    input.get(i).withDefault(0).toI64()
+}
+
+fn encodeFrom<C: Allocator>(
+    ctx: C,
+    alphabet: [U8],
+    input: [U8],
+    i: Int,
+    out: [U8],
+): [U8] {
+    let left = input.length() - i;
+    if (left >= 3) {
+        let word = bits.shiftLeft(byteAt(input, i), 16)
+            | bits.shiftLeft(byteAt(input, i + 1), 8)
+            | byteAt(input, i + 2);
+        encodeFrom(
+            ctx,
+            alphabet,
+            input,
+            i + 3,
+            bitsToChars(ctx, alphabet, out, word, 0),
+        )
+    } else if (left == 2) {
+        let word = bits.shiftLeft(byteAt(input, i), 16)
+            | bits.shiftLeft(byteAt(input, i + 1), 8);
+        bitsToChars(ctx, alphabet, out, word, 1)
+    } else if (left == 1) {
+        bitsToChars(ctx, alphabet, out, bits.shiftLeft(byteAt(input, i), 16), 2)
+    } else {
+        out
+    }
+}
+
+fn encode<C: Allocator>(ctx: C, alphabet: [U8], input: [U8]): [U8] {
+    encodeFrom(ctx, alphabet, input, 0, [])
+}
+
+fn charBits(c: U8): Int {
+    let n = c.toI64();
+    if (n >= 65 && n <= 90) {
+        n - 65
+    } else if (n >= 97 && n <= 122) {
+        n - 97 + 26
+    } else if (n >= 48 && n <= 57) {
+        n - 48 + 52
+    } else if (n == 43) {
+        62
+    } else if (n == 47) {
+        63
+    } else {
+        0
+    }
+}
+
+fn decodeFrom<C: Allocator>(ctx: C, s: [U8], i: Int, out: [U8]): [U8] {
+    if (i + 4 > s.length()) {
+        out
+    } else {
+        let c2 = s.get(i + 2).withDefault(0);
+        let c3 = s.get(i + 3).withDefault(0);
+        let word = bits.shiftLeft(charBits(s.get(i).withDefault(0)), 18)
+            | bits.shiftLeft(charBits(s.get(i + 1).withDefault(0)), 12)
+            | bits.shiftLeft(charBits(c2), 6)
+            | charBits(c3);
+        let first = out.push(ctx, bits.shiftRight(word, 16).wrapToU8());
+        let second = if (c2 != PAD) {
+            first.push(ctx, (bits.shiftRight(word, 8) & 255).wrapToU8())
+        } else {
+            first
+        };
+        let third = if (c3 != PAD) {
+            second.push(ctx, (word & 255).wrapToU8())
+        } else {
+            second
+        };
+        decodeFrom(ctx, s, i + 4, third)
+    }
+}
+
+fn decode<C: Allocator>(ctx: C, s: [U8]): [U8] {
+    decodeFrom(ctx, s, 0, [])
+}
+
+fn randomBytes<C: Allocator>(ctx: C, seed: Int, left: Int, acc: [U8]): [U8] {
+    if (left == 0) {
+        acc
+    } else {
+        let next = seed * 48271 % 2147483647;
+        randomBytes(ctx, next, left - 1, acc.push(ctx, (next & 255).wrapToU8()))
+    }
+}
+
+/// Adler-32 of `text`, as two halves.
+fn adler(text: [U8]): (Int, Int) {
+    text.fold(
+        fn(acc, c) => {
+            let a = (acc.0 + c.toI64()) % 65521;
+            (a, (acc.1 + a) % 65521)
+        },
+        (1, 0),
+    )
+}
+
+struct Totals {
+    encodedLength: Int,
+    same: Bool,
+    checksum: Int,
+}
+
+fn rounds<C: Allocator>(
+    ctx: C,
+    alphabet: [U8],
+    input: [U8],
+    round: Int,
+    t: Totals,
+): Totals {
+    if (round == 200) {
+        t
+    } else {
+        let n = input.length();
+        let part = input.take(ctx, n - round);
+        let enc = encode(ctx, alphabet, part);
+        let dec = decode(ctx, enc);
+        let checksum = if (round == 199) {
+            let (a, b) = adler(enc);
+            bits.shiftLeft(b, 16) | a
+        } else {
+            t.checksum
+        };
+        let next = Totals {
+            encodedLength: t.encodedLength + enc.length(),
+            same: t.same && dec == part,
+            checksum: checksum,
+        };
+        rounds(ctx, alphabet, input, round + 1, next)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let alphabet = bytes.toUtf8(ctx, ALPHABET);
+    let e = encode(ctx, alphabet, bytes.toUtf8(ctx, "Hello World"));
+    let d = decode(ctx, e);
+    let shown =
+        "encoded: ${bytes.fromUtf8Lossy(ctx, e)}\ndecoded: ${bytes.fromUtf8Lossy(
+            ctx,
+            d,
+        )}";
+    let _ = io.println(host.stdout, shown).ignore();
+    let input = randomBytes(ctx, 42, 1000000, []);
+    let t = rounds(ctx, alphabet, input, 0, Totals {
+        encodedLength: 0,
+        same: true,
+        checksum: 0,
+    });
+    let verdict = if (t.same) { "ok" } else { "FAILED" };
+    let summary =
+        "encoded bytes: ${t.encodedLength}\nchecksum: ${t.checksum}\nround trip: ${verdict}";
+    let _ = io.println(host.stdout, summary).ignore();
+    .Ok(())
+}

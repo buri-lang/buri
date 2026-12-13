@@ -1,0 +1,6 @@
+-build(.Leaf, 42, 1000000)
++build(.Leaf, 42, 1000)
+-lookups(t, seed, 1000000, 0, 0)
++lookups(t, seed, 1000, 0, 0)
+-erasures(t, seed, 500000, 0)
++erasures(t, seed, 500, 0)

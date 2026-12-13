@@ -1,0 +1,195 @@
+from "core/io" import * as io;
+from "core/math" import * as math;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let PI: Float = 3.141592653589793;
+
+let SOLAR_MASS: Float = 4.0 * PI * PI;
+
+let DAYS_PER_YEAR: Float = 365.24;
+
+struct Body {
+    x: Float,
+    y: Float,
+    z: Float,
+    vx: Float,
+    vy: Float,
+    vz: Float,
+    mass: Float,
+}
+
+fn planet(
+    x: Float,
+    y: Float,
+    z: Float,
+    vx: Float,
+    vy: Float,
+    vz: Float,
+    mass: Float,
+): Body {
+    Body {
+        x: x,
+        y: y,
+        z: z,
+        vx: vx * DAYS_PER_YEAR,
+        vy: vy * DAYS_PER_YEAR,
+        vz: vz * DAYS_PER_YEAR,
+        mass: mass * SOLAR_MASS,
+    }
+}
+
+fn jovian(): [Body] {
+    [
+        Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: SOLAR_MASS },
+        planet(
+            4.84143144246472090e+00,
+            -1.16032004402742839e+00,
+            -1.03622044471123109e-01,
+            1.66007664274403694e-03,
+            7.69901118419740425e-03,
+            -6.90460016972063023e-05,
+            9.54791938424326609e-04,
+        ),
+        planet(
+            8.34336671824457987e+00,
+            4.12479856412430479e+00,
+            -4.03523417114321381e-01,
+            -2.76742510726862411e-03,
+            4.99852801234917238e-03,
+            2.30417297573763929e-05,
+            2.85885980666130812e-04,
+        ),
+        planet(
+            1.28943695621391310e+01,
+            -1.51111514016986312e+01,
+            -2.23307578892655734e-01,
+            2.96460137564761618e-03,
+            2.37847173959480950e-03,
+            -2.96589568540237556e-05,
+            4.36624404335156298e-05,
+        ),
+        planet(
+            1.53796971148509165e+01,
+            -2.59193146099879641e+01,
+            1.79258772950371181e-01,
+            2.68067772490389322e-03,
+            1.62824170038242295e-03,
+            -9.51592254519715870e-05,
+            5.15138902046611451e-05,
+        ),
+    ]
+}
+
+let SUN: Body = Body { x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 0.0 };
+
+/// The sun's velocity set so the system's total momentum is zero.
+fn offsetMomentum<C: Allocator>(ctx: C, bodies: [Body]): [Body] {
+    let px = bodies.fold(fn(p, b) => p + b.vx * b.mass, 0.0);
+    let py = bodies.fold(fn(p, b) => p + b.vy * b.mass, 0.0);
+    let pz = bodies.fold(fn(p, b) => p + b.vz * b.mass, 0.0);
+    let sun = bodies.getOr(0, SUN);
+    bodies.replaceAt(ctx, 0, Body {
+        ..sun,
+        vx: -px / SOLAR_MASS,
+        vy: -py / SOLAR_MASS,
+        vz: -pz / SOLAR_MASS,
+    })
+}
+
+fn potential(bodies: [Body], b: Body, j: Int, e: Float): Float {
+    match (bodies.get(j)) {
+        .None => e,
+        .Some(c) => {
+            let dx = b.x - c.x;
+            let dy = b.y - c.y;
+            let dz = b.z - c.z;
+            potential(
+                bodies,
+                b,
+                j + 1,
+                e - b.mass * c.mass / math.squareRoot(dx * dx + dy * dy + dz * dz),
+            )
+        },
+    }
+}
+
+fn energy(bodies: [Body], i: Int, e: Float): Float {
+    match (bodies.get(i)) {
+        .None => e,
+        .Some(b) => {
+            let kinetic = e + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz);
+            energy(bodies, i + 1, potential(bodies, b, i + 1, kinetic))
+        },
+    }
+}
+
+/// Every pair `(i, j)` with `j > i` pulls on each other for one step `dt`.
+fn interact<C: Allocator>(ctx: C, bodies: [Body], dt: Float, i: Int, j: Int): [Body] {
+    let n = bodies.length();
+    if (i == n) {
+        bodies
+    } else if (j == n) {
+        interact(ctx, bodies, dt, i + 1, i + 2)
+    } else {
+        let b = bodies.getOr(i, SUN);
+        let c = bodies.getOr(j, SUN);
+        let dx = b.x - c.x;
+        let dy = b.y - c.y;
+        let dz = b.z - c.z;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        let mag = dt / (d2 * math.squareRoot(d2));
+        let pulled = bodies
+            .replaceAt(ctx, i, Body {
+                ..b,
+                vx: b.vx - dx * c.mass * mag,
+                vy: b.vy - dy * c.mass * mag,
+                vz: b.vz - dz * c.mass * mag,
+            })
+            .replaceAt(ctx, j, Body {
+                ..c,
+                vx: c.vx + dx * b.mass * mag,
+                vy: c.vy + dy * b.mass * mag,
+                vz: c.vz + dz * b.mass * mag,
+            });
+        interact(ctx, pulled, dt, i, j + 1)
+    }
+}
+
+fn drift<C: Allocator>(ctx: C, bodies: [Body], dt: Float, i: Int): [Body] {
+    match (bodies.get(i)) {
+        .None => bodies,
+        .Some(b) => {
+            let moved = Body {
+                ..b,
+                x: b.x + dt * b.vx,
+                y: b.y + dt * b.vy,
+                z: b.z + dt * b.vz,
+            };
+            drift(ctx, bodies.replaceAt(ctx, i, moved), dt, i + 1)
+        },
+    }
+}
+
+fn advance<C: Allocator>(ctx: C, bodies: [Body], steps: Int): [Body] {
+    if (steps == 0) {
+        bodies
+    } else {
+        let pulled = interact(ctx, bodies, 0.01, 0, 1);
+        advance(ctx, drift(ctx, pulled, 0.01, 0), steps - 1)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let bodies = offsetMomentum(ctx, jovian());
+    let before = str.fromFloatFixed(ctx, energy(bodies, 0, 0.0), 9);
+    let after = str.fromFloatFixed(
+        ctx,
+        energy(advance(ctx, bodies, 20000000), 0, 0.0),
+        9,
+    );
+    let _ = io.println(host.stdout, "${before}\n${after}").ignore();
+    .Ok(())
+}

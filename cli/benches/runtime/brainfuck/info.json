@@ -1,0 +1,1 @@
+{"area": "Interpreters", "what": "A brainfuck interpreter that folds runs of +-<> and precomputes bracket jumps, running kostya's bench.b (26 letters, seven nested 10-loops each).", "why": "The classic switch-dispatch interpreter loop: one unpredictable branch per op over a small array.", "from_roc": false, "notes": "bench.b is embedded as a string constant."}

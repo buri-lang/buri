@@ -1,0 +1,7 @@
+{
+ "area": "From Roc",
+ "what": "Inserts 4,200,000 keys into a red-black tree, deletes every 7th, and counts the true values.",
+ "why": "Roc's rbtree-del benchmark: insert plus delete with rebalancing on a unique tree.",
+ "from_roc": true,
+ "notes": "Roc's input 100000 gives 7000 here too (checked). This runs 4,200,000. C and Zig reuse nodes from a free list, Rust moves Boxes by value, Go uses the GC."
+}

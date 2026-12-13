@@ -1,0 +1,54 @@
+from "core/bits" import * as bits;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+
+let SIZE: Int = 4000;
+
+/// Whether the point stays bounded for 50 iterations.
+fn inside(
+    cr: Float,
+    ci: Float,
+    zr: Float,
+    zi: Float,
+    tr: Float,
+    ti: Float,
+    i: Int,
+): Bool {
+    if (i < 50 && tr + ti <= 4.0) {
+        let zi2 = 2.0 * zr * zi + ci;
+        let zr2 = tr - ti + cr;
+        inside(cr, ci, zr2, zi2, zr2 * zr2, zi2 * zi2, i + 1)
+    } else {
+        tr + ti <= 4.0
+    }
+}
+
+/// One byte of the bitmap: eight pixels of row `y`, starting at column `x0`.
+fn pixels(ci: Float, y: Int, x0: Int, bit: Int, acc: Int): Int {
+    let x = x0 + bit;
+    if (bit == 8 || x >= SIZE) {
+        acc
+    } else {
+        let cr = 2.0 * x.toF64() / SIZE.toF64() - 1.5;
+        let on = inside(cr, ci, 0.0, 0.0, 0.0, 0.0, 0);
+        let next = if (on) { acc | bits.shiftRight(0x80, bit) } else { acc };
+        pixels(ci, y, x0, bit + 1, next)
+    }
+}
+
+fn byteAt(rowBytes: Int, i: Int): U8 {
+    let y = i / rowBytes;
+    let ci = 2.0 * y.toF64() / SIZE.toF64() - 1.0;
+    pixels(ci, y, i % rowBytes * 8, 0, 0).wrapToU8()
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let rowBytes = (SIZE + 7) / 8;
+    let bitmap = list.generate(ctx, rowBytes * SIZE, fn(i) => byteAt(rowBytes, i));
+    let hash = bitmap.fold(fn(h, b) => (h * 31 + b.toI64()) % 1000000007, 0);
+    let ones = bitmap.fold(fn(n, b) => n + bits.popCount(b.toI64()), 0);
+    let _ = io.println(host.stdout, "P4 ${SIZE} ${SIZE}\n${ones} ${hash}").ignore();
+    .Ok(())
+}

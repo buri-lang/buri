@@ -1,0 +1,2 @@
+-let s = generate(ctx, 2500000);
++let s = generate(ctx, 5000);

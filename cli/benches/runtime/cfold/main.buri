@@ -1,0 +1,95 @@
+from "core/io" import * as io;
+from "native" import { NativeHost };
+
+enum Expr {
+    Add(Expr, Expr),
+    Mul(Expr, Expr),
+    Val(Int),
+    Var(Int),
+}
+
+fn mkExpr(n: Int, v: Int): Expr {
+    if (n == 0) {
+        if (v == 0) { Expr.Var(1) } else { Expr.Val(v) }
+    } else {
+        Expr.Add(
+            mkExpr(n - 1, v + 1),
+            mkExpr(n - 1, if (v - 1 > 0) { v - 1 } else { 0 }),
+        )
+    }
+}
+
+fn appendAdd(e1: Expr, e2: Expr): Expr {
+    match (e1) {
+        .Add(l, r) => Expr.Add(l, appendAdd(r, e2)),
+        _ => Expr.Add(e1, e2),
+    }
+}
+
+fn appendMul(e1: Expr, e2: Expr): Expr {
+    match (e1) {
+        .Mul(l, r) => Expr.Mul(l, appendMul(r, e2)),
+        _ => Expr.Mul(e1, e2),
+    }
+}
+
+fn eval(e: Expr): Int {
+    match (e) {
+        .Var(_) => 0,
+        .Val(v) => v,
+        .Add(l, r) => eval(l) + eval(r),
+        .Mul(l, r) => eval(l) * eval(r),
+    }
+}
+
+fn reassoc(e: Expr): Expr {
+    match (e) {
+        .Add(l, r) => appendAdd(reassoc(l), reassoc(r)),
+        .Mul(l, r) => appendMul(reassoc(l), reassoc(r)),
+        _ => e,
+    }
+}
+
+fn foldAdd(x1: Expr, x2: Expr): Expr {
+    match ((x1, x2)) {
+        (.Val(a), .Val(b)) => Expr.Val(a + b),
+        (.Val(a), .Add(.Val(b), x)) => Expr.Add(Expr.Val(a + b), x),
+        (.Val(a), .Add(x, .Val(b))) => Expr.Add(Expr.Val(a + b), x),
+        _ => Expr.Add(x1, x2),
+    }
+}
+
+fn foldMul(x1: Expr, x2: Expr): Expr {
+    match ((x1, x2)) {
+        (.Val(a), .Val(b)) => Expr.Val(a * b),
+        (.Val(a), .Mul(.Val(b), x)) => Expr.Mul(Expr.Val(a * b), x),
+        (.Val(a), .Mul(x, .Val(b))) => Expr.Mul(Expr.Val(a * b), x),
+        _ => Expr.Mul(x1, x2),
+    }
+}
+
+fn constFolding(e: Expr): Expr {
+    match (e) {
+        .Add(l, r) => foldAdd(constFolding(l), constFolding(r)),
+        .Mul(l, r) => foldMul(constFolding(l), constFolding(r)),
+        _ => e,
+    }
+}
+
+/// Runs `left` rounds and answers the last round's two values.
+fn rounds(n: Int, left: Int, last: (Int, Int)): (Int, Int) {
+    if (left == 0) {
+        last
+    } else {
+        let e = mkExpr(n, 1);
+        let unoptimized = eval(e);
+        let optimized = eval(constFolding(reassoc(e)));
+        rounds(n, left - 1, (unoptimized, optimized))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let (unoptimized, optimized) = rounds(16, 200, (0, 0));
+    let _ = io.println(host.stdout, "${unoptimized} & ${optimized}").ignore();
+    .Ok(())
+}

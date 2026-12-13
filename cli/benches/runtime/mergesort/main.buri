@@ -1,0 +1,112 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let N: Int = 3000000;
+
+fn nextSeed(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// `count` numbers below a billion, and the seed after them.
+fn randoms<C: Allocator>(ctx: C, acc: [Int], seed: Int, count: Int): ([Int], Int) {
+    if (count == 0) {
+        (acc, seed)
+    } else {
+        let next = nextSeed(seed);
+        randoms(ctx, acc.push(ctx, next % 1000000000), next, count - 1)
+    }
+}
+
+/// Appends `src[i..mid]` and `src[j..hi]` to `dst`, merged; ties take the left run.
+fn merge<C: Allocator>(
+    ctx: C,
+    src: [Int],
+    dst: [Int],
+    i: Int,
+    mid: Int,
+    j: Int,
+    hi: Int,
+): [Int] {
+    if (i < mid && j < hi) {
+        let a = src.getOr(i, 0);
+        let b = src.getOr(j, 0);
+        if (b < a) {
+            merge(ctx, src, dst.push(ctx, b), i, mid, j + 1, hi)
+        } else {
+            merge(ctx, src, dst.push(ctx, a), i + 1, mid, j, hi)
+        }
+    } else if (i < mid) {
+        merge(ctx, src, dst.push(ctx, src.getOr(i, 0)), i + 1, mid, j, hi)
+    } else if (j < hi) {
+        merge(ctx, src, dst.push(ctx, src.getOr(j, 0)), i, mid, j + 1, hi)
+    } else {
+        dst
+    }
+}
+
+/// One bottom-up pass: every pair of neighbouring runs of `width` merged.
+fn pass<C: Allocator>(ctx: C, src: [Int], dst: [Int], width: Int, lo: Int): [Int] {
+    let n = src.length();
+    if (lo >= n) {
+        dst
+    } else {
+        let mid = if (lo + width < n) { lo + width } else { n };
+        let hi = if (lo + 2 * width < n) { lo + 2 * width } else { n };
+        pass(ctx, src, merge(ctx, src, dst, lo, mid, mid, hi), width, lo + 2 * width)
+    }
+}
+
+fn mergeSort<C: Allocator>(ctx: C, xs: [Int], width: Int): [Int] {
+    if (width >= xs.length()) {
+        xs
+    } else {
+        mergeSort(ctx, pass(ctx, xs, [], width, 0), width * 2)
+    }
+}
+
+fn isSorted(xs: [Int], i: Int): Bool {
+    if (i >= xs.length()) {
+        true
+    } else if (xs.getOr(i - 1, 0) > xs.getOr(i, 0)) {
+        false
+    } else {
+        isSorted(xs, i + 1)
+    }
+}
+
+fn sample(xs: [Int], i: Int, check: Int): Int {
+    if (i >= xs.length()) {
+        check
+    } else {
+        sample(xs, i + 1000, (check * 31 + xs.getOr(i, 0)) % 1000000007)
+    }
+}
+
+fn rounds<C: Allocator>(
+    ctx: C,
+    seed: Int,
+    check: Int,
+    last: [Int],
+    left: Int,
+): ([Int], Int) {
+    if (left == 0) {
+        (last, check)
+    } else {
+        let (input, next) = randoms(ctx, [], seed, N);
+        let sorted = mergeSort(ctx, input, 1);
+        let ok = if (isSorted(sorted, 1)) { 1 } else { 0 };
+        let check = (sample(sorted, 0, check) + ok) % 1000000007;
+        rounds(ctx, next, check, sorted, left - 1)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let (a, check) = rounds(ctx, 42, 0, [], 3);
+    let first = a.getOr(0, 0);
+    let middle = a.getOr(N / 2, 0);
+    let _ = io.println(host.stdout, "${first} ${middle} ${check}").ignore();
+    .Ok(())
+}

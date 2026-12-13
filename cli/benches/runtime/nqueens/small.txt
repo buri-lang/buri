@@ -1,0 +1,2 @@
+-findSolutions(host.alloc, 13, 13)
++findSolutions(host.alloc, 6, 6)

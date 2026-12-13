@@ -1,0 +1,9 @@
+rows 300 amount 315719 cents 14487606 quoted 130 text 4439
+books 46
+games 32
+garden 36
+kitchen 49
+music 35
+office 39
+sports 34
+toys 29

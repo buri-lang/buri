@@ -415,6 +415,9 @@ Three files and a directory, no dependencies, one bench target:
 | `cli/benches/corpora/` | Eight checked-in corpora, 0.55 MB, capped at 2 MiB. |
 | `cli/benches/pinned/` | Forty digest-pinned manifests — twenty parameter points at 100k and 1M — and no source. 15,546 bytes. |
 
+How fast Buri's *output* runs against C, Rust, Zig, Go and Roc is a suite of
+its own, `cli/benches/runtime/`; its `README.md` says how to run it.
+
 `autobenches = false` in `cli/Cargo.toml` keeps the first three files *modules*
 of the `compiler` target rather than bench targets of their own — Cargo infers a
 target from every `.rs` file directly under `benches/`, and without it a plain

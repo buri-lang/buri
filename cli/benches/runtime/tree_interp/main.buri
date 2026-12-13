@@ -1,0 +1,349 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let SOURCE: Str =
+    "let total = 0;\nlet i = 1;\nwhile (i < 300000) {\n  let x = i;\n  let steps = 0;\n  while (x != 1) {\n    if (x % 2 == 0) { x = x / 2; } else { x = 3 * x + 1; }\n    steps = steps + 1;\n  }\n  total = total + steps;\n  i = i + 1;\n}\nprint total;\nlet count = 0;\nlet n = 2;\nwhile (n < 40000) {\n  let d = 2;\n  let prime = 1;\n  while (d * d <= n && prime) {\n    if (n % d == 0) { prime = 0; }\n    d = d + 1;\n  }\n  count = count + prime;\n  n = n + 1;\n}\nprint count;\nprint -(total - count) * 2 + (7 > 3 || 0);\n";
+
+// ---- lexer ----
+
+derive Equal for Token;
+enum Token {
+    Num(Int),
+    Ident(Str),
+    Punct(Str),
+    Eof,
+}
+
+let TWO_CHAR: [Str] = ["==", "!=", "<=", ">=", "&&", "||"];
+
+fn isWordChar(c: Char): Bool {
+    c.isAlpha() || c.isDigit() || c == '_'
+}
+
+fn number(cs: [Char], i: Int, value: Int): (Int, Int) {
+    match (cs.get(i)) {
+        .Some(c) if c.isDigit() => {
+            number(cs, i + 1, value * 10 + c.toDigit(10).withDefault(0))
+        },
+        _ => (value, i),
+    }
+}
+
+fn wordEnd(cs: [Char], i: Int): Int {
+    match (cs.get(i)) {
+        .Some(c) if isWordChar(c) => wordEnd(cs, i + 1),
+        _ => i,
+    }
+}
+
+fn lex<C: Allocator>(ctx: C, cs: [Char], i: Int, tokens: [Token]): [Token] {
+    match (cs.get(i)) {
+        .None => tokens.push(ctx, .Eof),
+        .Some(c) => {
+            if (c.isSpace()) {
+                lex(ctx, cs, i + 1, tokens)
+            } else if (c.isDigit()) {
+                let (value, end) = number(cs, i, 0);
+                lex(ctx, cs, end, tokens.push(ctx, .Num(value)))
+            } else if (c.isAlpha() || c == '_') {
+                let end = wordEnd(cs, i);
+                lex(
+                    ctx,
+                    cs,
+                    end,
+                    tokens.push(ctx, .Ident(str.fromChars(ctx, cs.slice(ctx, i, end)))),
+                )
+            } else {
+                let pair = str.fromChars(ctx, cs.slice(ctx, i, i + 2));
+                let end = if (TWO_CHAR.contains(pair)) { i + 2 } else { i + 1 };
+                lex(
+                    ctx,
+                    cs,
+                    end,
+                    tokens.push(ctx, .Punct(str.fromChars(ctx, cs.slice(ctx, i, end)))),
+                )
+            }
+        },
+    }
+}
+
+// ---- AST ----
+
+enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    And,
+    Or,
+}
+
+enum Expr {
+    Num(Int),
+    Var(Int),
+    Neg(Expr),
+    Binary(Op, Expr, Expr),
+}
+
+enum Stmt {
+    Assign(Int, Expr),
+    While(Expr, [Stmt]),
+    If(Expr, [Stmt], [Stmt]),
+    Print(Expr),
+}
+
+// ---- parser ----
+
+/// The tokens, the position reached, and the variable names seen so far: a
+/// variable's slot is its index in `names`.
+struct Parser {
+    tokens: [Token],
+    pos: Int,
+    names: [Str],
+}
+
+fn peek(p: Parser): Token {
+    p.tokens.getOr(p.pos, .Eof)
+}
+
+fn at(p: Parser, text: Str): Bool {
+    match (peek(p)) {
+        .Ident(s) | .Punct(s) => s == text,
+        _ => false,
+    }
+}
+
+fn advance(p: Parser): Parser {
+    let Parser { tokens, pos, names } = p;
+    Parser { tokens, pos: pos + 1, names }
+}
+
+/// Skips `text`, which the grammar says comes next.
+fn expect(p: Parser, text: Str): Parser {
+    advance(p)
+}
+
+fn slotOf<C: Allocator>(ctx: C, p: Parser, name: Str): (Parser, Int) {
+    match (p.names.indexOf(name)) {
+        .Some(slot) => (p, slot),
+        .None => {
+            let Parser { tokens, pos, names } = p;
+            let slot = names.length();
+            (Parser { tokens, pos, names: names.push(ctx, name) }, slot)
+        },
+    }
+}
+
+fn primary<C: Allocator>(ctx: C, p: Parser): (Parser, Expr) {
+    match (peek(p)) {
+        .Num(v) => (advance(p), .Num(v)),
+        .Ident(name) => {
+            let (p, slot) = slotOf(ctx, advance(p), name);
+            (p, .Var(slot))
+        },
+        _ => {
+            let (p, e) = expr(ctx, expect(p, "("));
+            (expect(p, ")"), e)
+        },
+    }
+}
+
+fn unary<C: Allocator>(ctx: C, p: Parser): (Parser, Expr) {
+    if (at(p, "-")) {
+        let (p, e) = unary(ctx, advance(p));
+        (p, .Neg(e))
+    } else {
+        primary(ctx, p)
+    }
+}
+
+/// The operators of each precedence level, loosest first.
+fn level(n: Int): [(Str, Op)] {
+    match (n) {
+        0 => [("||", .Or)],
+        1 => [("&&", .And)],
+        2 => [("==", .Eq), ("!=", .Ne)],
+        3 => [("<", .Lt), ("<=", .Le), (">", .Gt), (">=", .Ge)],
+        4 => [("+", .Add), ("-", .Sub)],
+        _ => [("*", .Mul), ("/", .Div), ("%", .Mod)],
+    }
+}
+
+fn binary<C: Allocator>(ctx: C, p: Parser, n: Int): (Parser, Expr) {
+    if (n == 6) {
+        unary(ctx, p)
+    } else {
+        let (p, l) = binary(ctx, p, n + 1);
+        binaryRest(ctx, p, n, l)
+    }
+}
+
+fn binaryRest<C: Allocator>(ctx: C, p: Parser, n: Int, l: Expr): (Parser, Expr) {
+    match (level(n).find(fn(op) => at(p, op.0))) {
+        .None => (p, l),
+        .Some((_, op)) => {
+            let (p, r) = binary(ctx, advance(p), n + 1);
+            binaryRest(ctx, p, n, .Binary(op, l, r))
+        },
+    }
+}
+
+fn expr<C: Allocator>(ctx: C, p: Parser): (Parser, Expr) {
+    binary(ctx, p, 0)
+}
+
+fn atEnd(p: Parser, end: Option<Str>): Bool {
+    match (end) {
+        .Some(text) => at(p, text),
+        .None => peek(p) == .Eof,
+    }
+}
+
+fn blockUntil<C: Allocator>(
+    ctx: C,
+    p: Parser,
+    end: Option<Str>,
+    acc: [Stmt],
+): (Parser, [Stmt]) {
+    if (atEnd(p, end)) {
+        (p, acc)
+    } else {
+        let (p, s) = stmt(ctx, p);
+        blockUntil(ctx, p, end, acc.push(ctx, s))
+    }
+}
+
+fn block<C: Allocator>(ctx: C, p: Parser): (Parser, [Stmt]) {
+    let (p, body) = blockUntil(ctx, expect(p, "{"), .Some("}"), []);
+    (expect(p, "}"), body)
+}
+
+fn condition<C: Allocator>(ctx: C, p: Parser): (Parser, Expr) {
+    let (p, e) = expr(ctx, expect(advance(p), "("));
+    (expect(p, ")"), e)
+}
+
+fn stmt<C: Allocator>(ctx: C, p: Parser): (Parser, Stmt) {
+    let p = if (at(p, "let")) { advance(p) } else { p };
+    if (at(p, "while")) {
+        let (p, e) = condition(ctx, p);
+        let (p, body) = block(ctx, p);
+        (p, .While(e, body))
+    } else if (at(p, "if")) {
+        let (p, e) = condition(ctx, p);
+        let (p, body) = block(ctx, p);
+        let (p, other) = if (at(p, "else")) { block(ctx, advance(p)) } else { (p, []) };
+        (p, .If(e, body, other))
+    } else if (at(p, "print")) {
+        let (p, e) = expr(ctx, advance(p));
+        (expect(p, ";"), .Print(e))
+    } else {
+        let name = match (peek(p)) {
+            .Ident(s) | .Punct(s) => s,
+            _ => "",
+        };
+        let (p, slot) = slotOf(ctx, advance(p), name);
+        let (p, e) = expr(ctx, expect(p, "="));
+        (expect(p, ";"), .Assign(slot, e))
+    }
+}
+
+// ---- evaluator ----
+
+fn truth(b: Bool): Int {
+    if (b) { 1 } else { 0 }
+}
+
+fn eval(e: Expr, env: [Int]): Int {
+    match (e) {
+        .Num(v) => v,
+        .Var(slot) => env.getOr(slot, 0),
+        .Neg(x) => -eval(x, env),
+        .Binary(.And, l, r) => truth(eval(l, env) != 0 && eval(r, env) != 0),
+        .Binary(.Or, l, r) => truth(eval(l, env) != 0 || eval(r, env) != 0),
+        .Binary(op, l, r) => {
+            let a = eval(l, env);
+            let b = eval(r, env);
+            match (op) {
+                .Add => a + b,
+                .Sub => a - b,
+                .Mul => a * b,
+                .Div => a / b,
+                .Mod => a % b,
+                .Lt => truth(a < b),
+                .Le => truth(a <= b),
+                .Gt => truth(a > b),
+                .Ge => truth(a >= b),
+                .Eq => truth(a == b),
+                .Ne => truth(a != b),
+                .And | .Or => 0,
+            }
+        },
+    }
+}
+
+/// The variables, and every value printed so far.
+struct Machine {
+    env: [Int],
+    printed: [Int],
+}
+
+fn exec<C: Allocator>(ctx: C, s: Stmt, m: Machine): Machine {
+    match (s) {
+        .Assign(slot, e) => {
+            let v = eval(e, m.env);
+            let Machine { env, printed } = m;
+            Machine { env: env.replaceAt(ctx, slot, v), printed }
+        },
+        .While(e, body) => {
+            if (eval(e, m.env) != 0) {
+                exec(ctx, s, execBlock(ctx, body, 0, m))
+            } else {
+                m
+            }
+        },
+        .If(e, body, other) => {
+            if (eval(e, m.env) != 0) {
+                execBlock(ctx, body, 0, m)
+            } else {
+                execBlock(ctx, other, 0, m)
+            }
+        },
+        .Print(e) => {
+            let v = eval(e, m.env);
+            let Machine { env, printed } = m;
+            Machine { env, printed: printed.push(ctx, v) }
+        },
+    }
+}
+
+fn execBlock<C: Allocator>(ctx: C, b: [Stmt], i: Int, m: Machine): Machine {
+    match (b.get(i)) {
+        .None => m,
+        .Some(s) => execBlock(ctx, b, i + 1, exec(ctx, s, m)),
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let tokens = lex(ctx, SOURCE.chars(ctx), 0, []);
+    let (p, program) = blockUntil(ctx, Parser { tokens, pos: 0, names: [] }, .None, []);
+    let m = execBlock(ctx, program, 0, Machine {
+        env: list.repeat(ctx, 0, p.names.length()),
+        printed: [],
+    });
+    let lines = m.printed.mapCtx(ctx, fn(c, v) => str.fromInt(c, v));
+    io
+        .println(host.stdout, lines.join(ctx, "\n"))
+        .mapErr(fn(_e) => "could not write to stdout")
+}

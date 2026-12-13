@@ -1,0 +1,4 @@
+1 count: 6
+2 count: 22
+3 count: 90
+4 count: 420

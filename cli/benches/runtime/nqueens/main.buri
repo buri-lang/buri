@@ -1,0 +1,53 @@
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+/// A cons list: every partial board shares its tail with the board it grew from.
+///
+/// The list of solutions is a `[T]` rather than a second cons list: dropping a
+/// cons list tens of thousands long exhausts the stack.
+enum ConsList<T> {
+    Nil,
+    Cons(T, ConsList<T>),
+}
+
+fn safe(queen: Int, diagonal: Int, xs: ConsList<Int>): Bool {
+    match (xs) {
+        .Nil => true,
+        .Cons(q, rest) => {
+            queen != q
+                && queen != q + diagonal
+                && queen != q - diagonal
+                && safe(queen, diagonal + 1, rest)
+        },
+    }
+}
+
+fn appendSafe<C: Allocator>(
+    ctx: C,
+    k: Int,
+    soln: ConsList<Int>,
+    solns: [ConsList<Int>],
+): [ConsList<Int>] {
+    if (k <= 0) {
+        solns
+    } else if (safe(k, 1, soln)) {
+        appendSafe(ctx, k - 1, soln, solns.push(ctx, .Cons(k, soln)))
+    } else {
+        appendSafe(ctx, k - 1, soln, solns)
+    }
+}
+
+fn extend<C: Allocator>(ctx: C, n: Int, solutions: [ConsList<Int>]): [ConsList<Int>] {
+    solutions.foldCtx(ctx, fn(c, acc, soln) => appendSafe(c, n, soln, acc), [])
+}
+
+fn findSolutions<C: Allocator>(ctx: C, n: Int, k: Int): [ConsList<Int>] {
+    if (k <= 0) { [.Nil] } else { extend(ctx, n, findSolutions(ctx, n, k - 1)) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let count = findSolutions(host.alloc, 13, 13).length();
+    let _ = io.println(host.stdout, "${count}").ignore();
+    .Ok(())
+}

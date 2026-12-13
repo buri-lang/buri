@@ -1,0 +1,78 @@
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn nextSeed(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+fn insertAll<C: Allocator>(
+    ctx: C,
+    m: Map<Int, Int>,
+    seed: Int,
+    left: Int,
+): (Map<Int, Int>, Int) {
+    if (left == 0) {
+        (m, seed)
+    } else {
+        let next = nextSeed(seed);
+        let counted = m.alter(ctx, next % 1000000, fn(n) => {
+            .Some(n.withDefault(0) + 1)
+        });
+        insertAll(ctx, counted, next, left - 1)
+    }
+}
+
+fn lookUp(m: Map<Int, Int>, seed: Int, left: Int, hits: Int, sum: Int): (Int, Int) {
+    if (left == 0) {
+        (hits, sum)
+    } else {
+        let next = nextSeed(seed);
+        match (m.get(next % 2000000)) {
+            .Some(v) => lookUp(m, next, left - 1, hits + 1, sum + v),
+            .None => lookUp(m, next, left - 1, hits, sum),
+        }
+    }
+}
+
+fn removeEveryThird<C: Allocator>(
+    ctx: C,
+    m: Map<Int, Int>,
+    k: Int,
+    removed: Int,
+): (Map<Int, Int>, Int) {
+    if (k >= 1000000) {
+        (m, removed)
+    } else if (m.has(k)) {
+        removeEveryThird(ctx, m.remove(ctx, k), k + 3, removed + 1)
+    } else {
+        removeEveryThird(ctx, m, k + 3, removed)
+    }
+}
+
+fn weigh(m: Map<Int, Int>, k: Int, rest: Int): Int {
+    if (k >= 1000000) {
+        rest
+    } else {
+        weigh(m, k + 1, rest + m.get(k).withDefault(0) * (k % 7))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let (m, seed) = insertAll(ctx, map.empty<Int, Int>(), 42, 4000000);
+    let afterInsert = m.length();
+    let (hits, sum) = lookUp(m, seed, 4000000, 0, 0);
+    let (m, removed) = removeEveryThird(ctx, m, 0, 0);
+    let rest = weigh(m, 0, 0);
+    let left = m.length();
+    let _ = io
+        .println(
+            host.stdout,
+            "${afterInsert} ${hits} ${sum} ${removed} ${left} ${rest}",
+        )
+        .ignore();
+    .Ok(())
+}

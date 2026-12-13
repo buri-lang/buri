@@ -1,0 +1,2 @@
+steps: 6727
+path length: 398

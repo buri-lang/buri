@@ -1,0 +1,7 @@
+{
+ "area": "Algorithms",
+ "what": "Sorts 4M random integers and 1M random 6\u201315 letter strings with each language's standard sort.",
+ "why": "What a program gets from the standard library sort, the routine most code actually calls.",
+ "from_roc": false,
+ "notes": "Algorithms differ by language: C qsort (function-pointer comparator, strcmp for strings), Rust sort_unstable, Go slices.Sort, Zig std.mem.sortUnstable."
+}

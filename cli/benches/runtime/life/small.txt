@@ -1,0 +1,6 @@
+-let W: Int = 1024;
++let W: Int = 32;
+-let H: Int = 1024;
++let H: Int = 32;
+-seeded(ctx, [], 42, 0), 300)
++seeded(ctx, [], 42, 0), 10)

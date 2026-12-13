@@ -1,0 +1,9 @@
+rows 1500000 amount -34531896 cents 75016063286 quoted 675922 text 22135784
+books 187238
+games 186842
+garden 188073
+kitchen 187572
+music 187643
+office 187758
+sports 188345
+toys 186529

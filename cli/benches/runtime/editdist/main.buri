@@ -1,0 +1,96 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/number" import * as number;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+let BASES: [U8] = [97, 99, 103, 116];
+
+fn letters<C: Allocator>(ctx: C, seed: Int, left: Int, acc: [U8]): ([U8], Int) {
+    if (left == 0) {
+        (acc, seed)
+    } else {
+        let next = nextRand(seed);
+        letters(ctx, next, left - 1, acc.push(ctx, BASES.get(next % 4).withDefault(0)))
+    }
+}
+
+/// A random DNA string of 5000 to 6999 letters, and the generator's new seed.
+fn randomDna<C: Allocator>(ctx: C, seed: Int): ([U8], Int) {
+    let next = nextRand(seed);
+    letters(ctx, next, 5000 + next % 2000, [])
+}
+
+/// The next row of the table, for the letter `ai` of the first string.
+fn nextRow<C: Allocator>(
+    ctx: C,
+    prev: [Int],
+    ai: U8,
+    b: [U8],
+    j: Int,
+    cur: [Int],
+): [Int] {
+    match (b.get(j - 1)) {
+        .None => cur,
+        .Some(bj) => {
+            let diagonal = prev.get(j - 1).withDefault(0)
+                + if (ai == bj) { 0 } else { 1 };
+            let up = prev.get(j).withDefault(0) + 1;
+            let left = cur.last().withDefault(0) + 1;
+            nextRow(
+                ctx,
+                prev,
+                ai,
+                b,
+                j + 1,
+                cur.push(ctx, number.min(diagonal, number.min(up, left))),
+            )
+        },
+    }
+}
+
+fn rows<C: Allocator>(ctx: C, a: [U8], b: [U8], i: Int, prev: [Int]): [Int] {
+    match (a.get(i - 1)) {
+        .None => prev,
+        .Some(ai) => rows(ctx, a, b, i + 1, nextRow(ctx, prev, ai, b, 1, [i])),
+    }
+}
+
+/// Levenshtein distance, one row of the table at a time.
+fn distance<C: Allocator>(ctx: C, a: [U8], b: [U8]): Int {
+    rows(ctx, a, b, 1, list.range(ctx, 0, b.length() + 1)).last().withDefault(0)
+}
+
+fn rounds<C: Allocator>(
+    ctx: C,
+    round: Int,
+    seed: Int,
+    total: Int,
+    lines: [Str],
+): [Str] {
+    if (round == 10) {
+        lines.push(ctx, str.fromInt(ctx, total))
+    } else {
+        let (a, seedA) = randomDna(ctx, seed);
+        let (b, seedB) = randomDna(ctx, seedA);
+        let d = distance(ctx, a, b);
+        let shown = if (round < 3) {
+            lines.push(ctx, str.format(ctx, "${a.length()} ${b.length()} ${d}"))
+        } else {
+            lines
+        };
+        rounds(ctx, round + 1, seedB, total + d, shown)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let lines = rounds(ctx, 0, 42, 0, []);
+    let _ = io.println(host.stdout, lines.join(ctx, "\n")).ignore();
+    .Ok(())
+}

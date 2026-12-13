@@ -1,0 +1,7 @@
+{
+ "area": "Algorithms",
+ "what": "Solves 8 well-known hard sudoku puzzles 60 times each by bitmask backtracking that branches on the square with fewest candidates.",
+ "why": "Recursive search with small fixed-size state and bit tricks.",
+ "from_roc": false,
+ "notes": "Puzzle 7 has 81 characters with a trailing empty square appended (the source string had 80)."
+}

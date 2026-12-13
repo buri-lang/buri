@@ -1,0 +1,295 @@
+from "core/bits" import * as bits;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let INPUT: Int = 16777216;
+
+let HASH_BITS: Int = 15;
+
+let WINDOW: Int = 65535;
+
+let MIN_MATCH: Int = 4;
+
+let MAX_MATCH: Int = 258;
+
+let CHAIN: Int = 16;
+
+fn nextSeed(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+// --- Input -------------------------------------------------------------------
+
+fn word<C: Allocator>(ctx: C, out: [U8], seed: Int, left: Int): ([U8], Int) {
+    if (left == 0) {
+        (out, seed)
+    } else {
+        let next = nextSeed(seed);
+        word(ctx, out.push(ctx, (97 + next % 26).wrapToU8()), next, left - 1)
+    }
+}
+
+/// 200 words of 3 to 8 lowercase letters.
+fn vocabulary<C: Allocator>(ctx: C, words: [[U8]], seed: Int): ([[U8]], Int) {
+    if (words.length() == 200) {
+        (words, seed)
+    } else {
+        let next = nextSeed(seed);
+        let (w, after) = word(ctx, [], next, 3 + next % 6);
+        vocabulary(ctx, words.push(ctx, w), after)
+    }
+}
+
+fn noise<C: Allocator>(ctx: C, out: [U8], seed: Int, left: Int): ([U8], Int) {
+    if (left == 0) {
+        (out, seed)
+    } else {
+        let next = nextSeed(seed);
+        noise(ctx, out.push(ctx, (next % 256).wrapToU8()), next, left - 1)
+    }
+}
+
+/// Words separated by spaces and newlines, with a run of random bytes now and then.
+fn text<C: Allocator>(ctx: C, words: [[U8]], out: [U8], seed: Int): [U8] {
+    if (out.length() >= INPUT) {
+        out.take(ctx, INPUT)
+    } else {
+        let s1 = nextSeed(seed);
+        let s2 = nextSeed(s1);
+        if (s1 % 50 == 0) {
+            let (out, after) = noise(ctx, out, s2, 1 + s2 % 8);
+            text(ctx, words, out, after)
+        } else {
+            let s3 = nextSeed(s2);
+            let gap: U8 = if (s3 % 10 == 0) { 10 } else { 32 };
+            let out = out.concat(ctx, words.getOr(s2 % 200, [])).push(ctx, gap);
+            text(ctx, words, out, s3)
+        }
+    }
+}
+
+// --- Compression -------------------------------------------------------------
+
+fn byteAt(data: [U8], i: Int): U32 {
+    data.getOr(i, 0).toU32()
+}
+
+fn hash4(data: [U8], i: Int): Int {
+    let v = byteAt(data, i)
+        | bits.shiftLeftU32(byteAt(data, i + 1), 8)
+        | bits.shiftLeftU32(byteAt(data, i + 2), 16)
+        | bits.shiftLeftU32(byteAt(data, i + 3), 24);
+    bits.shiftRightU32(v.wrappingMultiply(2654435761), 32 - HASH_BITS).toI64()
+}
+
+/// For each hash, the latest position with it (`head`), and for each position
+/// in the window, the one before it with the same hash (`prev`).
+struct Chains {
+    head: [Int],
+    prev: [Int],
+}
+
+fn remember<C: Allocator>(ctx: C, data: [U8], chains: Chains, i: Int): Chains {
+    if (i + MIN_MATCH <= data.length()) {
+        let Chains { head, prev } = chains;
+        let h = hash4(data, i);
+        let prev = prev.replaceAt(ctx, i & 0xFFFF, head.getOr(h, -1));
+        Chains { head: head.replaceAt(ctx, h, i), prev }
+    } else {
+        chains
+    }
+}
+
+fn rememberRange<C: Allocator>(
+    ctx: C,
+    data: [U8],
+    chains: Chains,
+    i: Int,
+    end: Int,
+): Chains {
+    if (i == end) {
+        chains
+    } else {
+        rememberRange(ctx, data, remember(ctx, data, chains, i), i + 1, end)
+    }
+}
+
+fn matchLength(data: [U8], cand: Int, i: Int, len: Int, limit: Int): Int {
+    if (len < limit && data.getOr(cand + len, 0) == data.getOr(i + len, 0)) {
+        matchLength(data, cand, i, len + 1, limit)
+    } else {
+        len
+    }
+}
+
+/// The longest match for position `i` among the last `CHAIN` positions with
+/// its hash, as (length, offset).
+fn longest(
+    data: [U8],
+    prev: [Int],
+    i: Int,
+    cand: Int,
+    depth: Int,
+    limit: Int,
+    best: (Int, Int),
+): (Int, Int) {
+    if (depth < CHAIN && cand >= 0 && i - cand <= WINDOW) {
+        let len = matchLength(data, cand, i, 0, limit);
+        let best = if (len > best.0) { (len, i - cand) } else { best };
+        let next = prev.getOr(cand & 0xFFFF, -1);
+        if (next >= cand) {
+            best
+        } else {
+            longest(data, prev, i, next, depth + 1, limit, best)
+        }
+    } else {
+        best
+    }
+}
+
+fn putVarint<C: Allocator>(ctx: C, out: [U8], v: Int): [U8] {
+    if (v >= 0x80) {
+        putVarint(ctx, out.push(ctx, (v | 0x80).wrapToU8()), bits.shiftRight(v, 7))
+    } else {
+        out.push(ctx, v.wrapToU8())
+    }
+}
+
+fn literals<C: Allocator>(ctx: C, out: [U8], data: [U8], start: Int, end: Int): [U8] {
+    putVarint(ctx, out, end - start).concat(ctx, data.slice(ctx, start, end))
+}
+
+fn compressFrom<C: Allocator>(
+    ctx: C,
+    data: [U8],
+    chains: Chains,
+    out: [U8],
+    i: Int,
+    litStart: Int,
+): [U8] {
+    let n = data.length();
+    if (i >= n) {
+        putVarint(ctx, literals(ctx, out, data, litStart, n), 0)
+    } else {
+        let (best, offset) = if (i + MIN_MATCH <= n) {
+            let limit = if (n - i < MAX_MATCH) { n - i } else { MAX_MATCH };
+            longest(
+                data,
+                chains.prev,
+                i,
+                chains.head.getOr(hash4(data, i), -1),
+                0,
+                limit,
+                (0, 0),
+            )
+        } else {
+            (0, 0)
+        };
+        if (best >= MIN_MATCH) {
+            let out = putVarint(ctx, literals(ctx, out, data, litStart, i), best)
+                .push(ctx, (offset & 0xFF).wrapToU8())
+                .push(ctx, bits.shiftRight(offset, 8).wrapToU8());
+            let chains = rememberRange(ctx, data, chains, i, i + best);
+            compressFrom(ctx, data, chains, out, i + best, i + best)
+        } else {
+            compressFrom(
+                ctx,
+                data,
+                remember(ctx, data, chains, i),
+                out,
+                i + 1,
+                litStart,
+            )
+        }
+    }
+}
+
+fn compress<C: Allocator>(ctx: C, data: [U8]): [U8] {
+    let chains = Chains {
+        head: list.repeat(ctx, -1, bits.shiftLeft(1, HASH_BITS)),
+        prev: list.repeat(ctx, 0, 65536),
+    };
+    compressFrom(ctx, data, chains, [], 0, 0)
+}
+
+// --- Decompression -----------------------------------------------------------
+
+/// The varint at `pos`, and the position after it.
+fn getVarint(data: [U8], pos: Int, shift: Int, v: Int): (Int, Int) {
+    let b = data.getOr(pos, 0).toI64();
+    let v = v | bits.shiftLeft(b & 0x7F, shift);
+    if (b < 0x80) { (v, pos + 1) } else { getVarint(data, pos + 1, shift + 7, v) }
+}
+
+fn copyMatch<C: Allocator>(ctx: C, out: [U8], source: Int, left: Int): [U8] {
+    if (left == 0) {
+        out
+    } else {
+        let b = out.getOr(source, 0);
+        copyMatch(ctx, out.push(ctx, b), source + 1, left - 1)
+    }
+}
+
+fn decompressFrom<C: Allocator>(ctx: C, packed: [U8], out: [U8], pos: Int): [U8] {
+    let (lits, pos) = getVarint(packed, pos, 0, 0);
+    let out = out.concat(ctx, packed.slice(ctx, pos, pos + lits));
+    let (len, pos) = getVarint(packed, pos + lits, 0, 0);
+    if (len == 0) {
+        out
+    } else {
+        let offset = packed.getOr(pos, 0).toI64()
+            | bits.shiftLeft(packed.getOr(pos + 1, 0).toI64(), 8);
+        let source = out.length() - offset;
+        decompressFrom(ctx, packed, copyMatch(ctx, out, source, len), pos + 2)
+    }
+}
+
+// --- Rounds ------------------------------------------------------------------
+
+fn fnv(h: U64, data: [U8]): U64 {
+    data.fold(fn(acc, b) => (acc ^ b.toU64()).wrappingMultiply(1099511628211), h)
+}
+
+struct Totals {
+    hash: U64,
+    total: Int,
+    ok: Bool,
+}
+
+fn rounds<C: Allocator>(ctx: C, data: [U8], round: Int, totals: Totals): Totals {
+    if (round == 3) {
+        totals
+    } else {
+        let data = data.updateAt(ctx, round * 1000003, fn(b) => b ^ 0x55);
+        let packed = compress(ctx, data);
+        let unpacked = decompressFrom(ctx, packed, [], 0);
+        let totals = Totals {
+            hash: fnv(totals.hash, packed),
+            total: totals.total + packed.length(),
+            ok: totals.ok && unpacked == data,
+        };
+        rounds(ctx, data, round + 1, totals)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let (words, seed) = vocabulary(ctx, [], 42);
+    let data = text(ctx, words, [], seed);
+    let totals = rounds(ctx, data, 0, Totals {
+        hash: 14695981039346656037,
+        total: 0,
+        ok: true,
+    });
+    let size = data.length();
+    let verdict = if (totals.ok) { "ok" } else { "MISMATCH" };
+    let _ = io
+        .println(
+            host.stdout,
+            "input ${size} compressed ${totals.total} hash ${totals.hash} roundtrip ${verdict}",
+        )
+        .ignore();
+    .Ok(())
+}

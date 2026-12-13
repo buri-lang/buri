@@ -1,0 +1,179 @@
+from "core/io" import * as io;
+from "native" import { NativeHost };
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// An ordered map from keys to counts, kept balanced by random priorities:
+/// a parent's priority is above both children's.
+enum Treap {
+    Leaf,
+    Node { left: Treap, key: Int, val: Int, pri: Int, right: Treap },
+}
+
+/// The keys below `key` and the rest.
+fn split(t: Treap, key: Int): (Treap, Treap) {
+    match (t) {
+        .Leaf => (.Leaf, .Leaf),
+        .Node { left, key: k, val, pri, right } => {
+            if (k < key) {
+                let (low, high) = split(right, key);
+                (.Node { left, key: k, val, pri, right: low }, high)
+            } else {
+                let (low, high) = split(left, key);
+                (low, .Node { left: high, key: k, val, pri, right })
+            }
+        },
+    }
+}
+
+/// Every key of `low` is below every key of `high`.
+fn merge(low: Treap, high: Treap): Treap {
+    match ((low, high)) {
+        (.Leaf, _) => high,
+        (_, .Leaf) => low,
+        (.Node { left: ll, key: lk, val: lv, pri: lp, right: lr }, .Node { left: hl, key: hk, val: hv, pri: hp, right: hr }) => {
+            if (lp > hp) {
+                .Node { left: ll, key: lk, val: lv, pri: lp, right: merge(lr, high) }
+            } else {
+                .Node { left: merge(low, hl), key: hk, val: hv, pri: hp, right: hr }
+            }
+        },
+    }
+}
+
+fn insert(t: Treap, key: Int, val: Int, pri: Int): Treap {
+    match (t) {
+        .Leaf => .Node { left: .Leaf, key, val, pri, right: .Leaf },
+        .Node { left, key: k, val: v, pri: p, right } => {
+            if (pri > p) {
+                let (low, high) = split(t, key);
+                .Node { left: low, key, val, pri, right: high }
+            } else if (key < k) {
+                .Node {
+                    left: insert(left, key, val, pri),
+                    key: k,
+                    val: v,
+                    pri: p,
+                    right,
+                }
+            } else {
+                .Node {
+                    left,
+                    key: k,
+                    val: v,
+                    pri: p,
+                    right: insert(right, key, val, pri),
+                }
+            }
+        },
+    }
+}
+
+/// The tree without `key`, and whether it was there.
+fn erase(t: Treap, key: Int): (Treap, Bool) {
+    match (t) {
+        .Leaf => (.Leaf, false),
+        .Node { left, key: k, val, pri, right } => {
+            if (k == key) {
+                (merge(left, right), true)
+            } else if (key < k) {
+                let (left, found) = erase(left, key);
+                (.Node { left, key: k, val, pri, right }, found)
+            } else {
+                let (right, found) = erase(right, key);
+                (.Node { left, key: k, val, pri, right }, found)
+            }
+        },
+    }
+}
+
+fn find(t: Treap, key: Int): Option<Int> {
+    match (t) {
+        .Leaf => .None,
+        .Node { left, key: k, val, pri: _, right } => {
+            if (key == k) {
+                .Some(val)
+            } else if (key < k) {
+                find(left, key)
+            } else {
+                find(right, key)
+            }
+        },
+    }
+}
+
+/// The tree with one added to `key`'s count; `key` is present.
+fn increment(t: Treap, key: Int): Treap {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node { left, key: k, val, pri, right } => {
+            if (key == k) {
+                .Node { left, key: k, val: val + 1, pri, right }
+            } else if (key < k) {
+                .Node { left: increment(left, key), key: k, val, pri, right }
+            } else {
+                .Node { left, key: k, val, pri, right: increment(right, key) }
+            }
+        },
+    }
+}
+
+/// The hash and count of every entry, in key order.
+fn walk(t: Treap, acc: (Int, Int)): (Int, Int) {
+    match (t) {
+        .Leaf => acc,
+        .Node { left, key, val, pri: _, right } => {
+            let (h, n) = walk(left, acc);
+            walk(right, ((h * 31 + key + val) % 1000000007, n + 1))
+        },
+    }
+}
+
+fn build(t: Treap, seed: Int, left: Int): (Treap, Int) {
+    if (left == 0) {
+        (t, seed)
+    } else {
+        let s1 = nextRand(seed);
+        let s2 = nextRand(s1);
+        let key = s1 % 4000000;
+        let t = match (find(t, key)) {
+            .Some(_) => increment(t, key),
+            .None => insert(t, key, 1, s2),
+        };
+        build(t, s2, left - 1)
+    }
+}
+
+fn lookups(t: Treap, seed: Int, left: Int, hits: Int, sum: Int): (Int, Int, Int) {
+    if (left == 0) {
+        (seed, hits, sum)
+    } else {
+        let s = nextRand(seed);
+        match (find(t, s % 4000000)) {
+            .Some(val) => lookups(t, s, left - 1, hits + 1, sum + val),
+            .None => lookups(t, s, left - 1, hits, sum),
+        }
+    }
+}
+
+fn erasures(t: Treap, seed: Int, left: Int, removed: Int): (Treap, Int) {
+    if (left == 0) {
+        (t, removed)
+    } else {
+        let s = nextRand(seed);
+        let (t, found) = erase(t, s % 4000000);
+        erasures(t, s, left - 1, if (found) { removed + 1 } else { removed })
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let (t, seed) = build(.Leaf, 42, 1000000);
+    let (seed, hits, sum) = lookups(t, seed, 1000000, 0, 0);
+    let (t, removed) = erasures(t, seed, 500000, 0);
+    let (h, n) = walk(t, (0, 0));
+    io
+        .println(host.stdout, "${hits} ${sum} ${removed} ${n} ${h}")
+        .mapErr(fn(_e) => "could not write to stdout")
+}

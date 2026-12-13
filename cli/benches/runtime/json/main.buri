@@ -1,0 +1,377 @@
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let OBJECTS: Int = 200000;
+
+let ROUNDS: Int = 5;
+
+let LETTERS: Str = "abcdefghijklmnopqrstuvwxyz";
+
+fn nextSeed(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+// --- Generator ---------------------------------------------------------------
+
+/// The document being written and the generator's seed.
+struct Gen {
+    out: Str,
+    seed: Int,
+}
+
+impl Gen {
+    fn put<C: Allocator>(self, ctx: C, text: Str): Gen {
+        let Gen { out, seed } = self;
+        Gen { out: out.concat(ctx, text), seed }
+    }
+
+    fn putInt<C: Allocator>(self, ctx: C, v: Int): Gen {
+        self.put(ctx, str.fromInt(ctx, v))
+    }
+
+    /// The next random number, and the generator after drawing it.
+    fn draw(self): (Int, Gen) {
+        let Gen { out, seed } = self;
+        let next = nextSeed(seed);
+        (next, Gen { out, seed: next })
+    }
+}
+
+fn stringChars<C: Allocator>(ctx: C, g: Gen, left: Int): Gen {
+    if (left == 0) {
+        g
+    } else {
+        let (r, g) = g.draw();
+        let g = match (r % 40) {
+            0 => g.put(ctx, "\\\""),
+            1 => g.put(ctx, "\\\\"),
+            2 => g.put(ctx, "\\n"),
+            3 => g.put(ctx, "\\t"),
+            4 | 5 | 6 | 7 => g.put(ctx, " "),
+            _ => {
+                let (l, g) = g.draw();
+                let k = l % 26;
+                g.put(ctx, LETTERS.slice(k, k + 1))
+            },
+        };
+        stringChars(ctx, g, left - 1)
+    }
+}
+
+fn genString<C: Allocator>(ctx: C, g: Gen): Gen {
+    let (n, g) = g.put(ctx, "\"").draw();
+    stringChars(ctx, g, 2 + n % 10).put(ctx, "\"")
+}
+
+fn genTags<C: Allocator>(ctx: C, g: Gen, i: Int, k: Int): Gen {
+    if (i == k) {
+        g
+    } else {
+        let g = if (i > 0) { g.put(ctx, ",") } else { g };
+        genTags(ctx, genString(ctx, g), i + 1, k)
+    }
+}
+
+fn genYs<C: Allocator>(ctx: C, g: Gen, i: Int, m: Int): Gen {
+    if (i == m) {
+        g
+    } else {
+        let g = if (i > 0) { g.put(ctx, ",") } else { g };
+        let (r, g) = g.draw();
+        genYs(ctx, g.putInt(ctx, r % 100000 - 50000), i + 1, m)
+    }
+}
+
+fn genObject<C: Allocator>(ctx: C, g: Gen, id: Int): Gen {
+    let g = genString(
+        ctx,
+        g.put(ctx, "{\"id\":").putInt(ctx, id).put(ctx, ",\"name\":"),
+    );
+    let (k, g) = g.put(ctx, ",\"tags\":[").draw();
+    let (score, g) = genTags(ctx, g, 0, k % 4).put(ctx, "],\"score\":").draw();
+    let (active, g) = g.putInt(ctx, score % 2000001 - 1000000).draw();
+    let g = g.put(ctx, if (active % 2 == 1) {
+        ",\"active\":true"
+    } else {
+        ",\"active\":false"
+    });
+    let (meta, g) = g.put(ctx, ",\"meta\":").draw();
+    let g = if (meta % 3 == 0) {
+        g.put(ctx, "null")
+    } else {
+        let (x, g) = g.put(ctx, "{\"x\":").draw();
+        let (m, g) = g.putInt(ctx, x % 1000).put(ctx, ",\"y\":[").draw();
+        genYs(ctx, g, 0, 1 + m % 5).put(ctx, "]}")
+    };
+    g.put(ctx, "}")
+}
+
+fn genObjects<C: Allocator>(ctx: C, g: Gen, i: Int): Gen {
+    if (i == OBJECTS) {
+        g
+    } else {
+        let g = if (i > 0) { g.put(ctx, ",") } else { g };
+        genObjects(ctx, genObject(ctx, g, i), i + 1)
+    }
+}
+
+// --- Tree --------------------------------------------------------------------
+
+enum Json {
+    Null,
+    Bool(Bool),
+    Int(Int),
+    Str(Str),
+    Arr([Json]),
+    Obj([(Str, Json)]),
+}
+
+// --- Parser ------------------------------------------------------------------
+
+fn skipSpace(text: [Char], at: Int): Int {
+    match (text.get(at)) {
+        .Some(' ' | '\n' | '\t' | '\r') => skipSpace(text, at + 1),
+        _ => at,
+    }
+}
+
+/// The string whose opening quote is at `at`, and the position after its
+/// closing quote.
+fn parseString<C: Allocator>(ctx: C, text: [Char], at: Int): (Str, Int) {
+    stringFrom(ctx, text, at + 1, [])
+}
+
+fn stringFrom<C: Allocator>(ctx: C, text: [Char], at: Int, acc: [Char]): (Str, Int) {
+    match (text.getOr(at, '"')) {
+        '"' => (str.fromChars(ctx, acc), at + 1),
+        '\\' => {
+            let unescaped = match (text.getOr(at + 1, '\\')) {
+                'n' => '\n',
+                't' => '\t',
+                e => e,
+            };
+            stringFrom(ctx, text, at + 2, acc.push(ctx, unescaped))
+        },
+        c => stringFrom(ctx, text, at + 1, acc.push(ctx, c)),
+    }
+}
+
+fn digits(text: [Char], at: Int, x: Int): (Int, Int) {
+    match (text.get(at)) {
+        .Some(c) if c >= '0' && c <= '9' => {
+            digits(text, at + 1, x * 10 + c.toU32().toI64() - 48)
+        },
+        _ => (x, at),
+    }
+}
+
+fn members<C: Allocator>(
+    ctx: C,
+    text: [Char],
+    at: Int,
+    acc: [(Str, Json)],
+): (Json, Int) {
+    let (key, at) = parseString(ctx, text, skipSpace(text, at));
+    let colon = skipSpace(text, at);
+    let (value, at) = parseValue(ctx, text, colon + 1);
+    let at = skipSpace(text, at);
+    let acc = acc.push(ctx, (key, value));
+    if (text.getOr(at, '}') == '}') {
+        (.Obj(acc), at + 1)
+    } else {
+        members(ctx, text, at + 1, acc)
+    }
+}
+
+fn items<C: Allocator>(ctx: C, text: [Char], at: Int, acc: [Json]): (Json, Int) {
+    let (value, at) = parseValue(ctx, text, at);
+    let at = skipSpace(text, at);
+    let acc = acc.push(ctx, value);
+    if (text.getOr(at, ']') == ']') {
+        (.Arr(acc), at + 1)
+    } else {
+        items(ctx, text, at + 1, acc)
+    }
+}
+
+fn parseValue<C: Allocator>(ctx: C, text: [Char], at: Int): (Json, Int) {
+    let at = skipSpace(text, at);
+    match (text.getOr(at, 'n')) {
+        '{' => {
+            let inner = skipSpace(text, at + 1);
+            if (text.getOr(inner, '}') == '}') {
+                (.Obj([]), inner + 1)
+            } else {
+                members(ctx, text, inner, [])
+            }
+        },
+        '[' => {
+            let inner = skipSpace(text, at + 1);
+            if (text.getOr(inner, ']') == ']') {
+                (.Arr([]), inner + 1)
+            } else {
+                items(ctx, text, inner, [])
+            }
+        },
+        '"' => {
+            let (s, at) = parseString(ctx, text, at);
+            (.Str(s), at)
+        },
+        't' => (.Bool(true), at + 4),
+        'f' => (.Bool(false), at + 5),
+        'n' => (.Null, at + 4),
+        '-' => {
+            let (x, at) = digits(text, at + 1, 0);
+            (.Int(-x), at)
+        },
+        _ => {
+            let (x, at) = digits(text, at, 0);
+            (.Int(x), at)
+        },
+    }
+}
+
+// --- Serializer --------------------------------------------------------------
+
+struct Stats {
+    values: Int,
+    ints: Int,
+    stringBytes: Int,
+}
+
+fn writeString<C: Allocator>(ctx: C, out: Str, s: Str): Str {
+    let body = s
+        .chars(ctx)
+        .foldCtx(
+            ctx,
+            fn(c, acc: Str, ch: Char) => {
+                let piece = match (ch) {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    '\n' => "\\n",
+                    '\t' => "\\t",
+                    _ => str.fromChars(c, [ch]),
+                };
+                acc.concat(c, piece)
+            },
+            out.concat(ctx, "\""),
+        );
+    body.concat(ctx, "\"")
+}
+
+fn serializeItems<C: Allocator>(
+    ctx: C,
+    out: Str,
+    stats: Stats,
+    xs: [Json],
+    i: Int,
+): (Str, Stats) {
+    match (xs.get(i)) {
+        .None => (out, stats),
+        .Some(x) => {
+            let out = if (i > 0) { out.concat(ctx, ",") } else { out };
+            let (out, stats) = serialize(ctx, out, stats, x);
+            serializeItems(ctx, out, stats, xs, i + 1)
+        },
+    }
+}
+
+fn serializeMembers<C: Allocator>(
+    ctx: C,
+    out: Str,
+    stats: Stats,
+    ms: [(Str, Json)],
+    i: Int,
+): (Str, Stats) {
+    match (ms.get(i)) {
+        .None => (out, stats),
+        .Some((key, value)) => {
+            let out = if (i > 0) { out.concat(ctx, ",") } else { out };
+            let stats = Stats {
+                ..stats,
+                stringBytes: stats.stringBytes + key.utf8Length(),
+            };
+            let out = writeString(ctx, out, key).concat(ctx, ":");
+            let (out, stats) = serialize(ctx, out, stats, value);
+            serializeMembers(ctx, out, stats, ms, i + 1)
+        },
+    }
+}
+
+fn serialize<C: Allocator>(ctx: C, out: Str, stats: Stats, v: Json): (Str, Stats) {
+    let stats = Stats { ..stats, values: stats.values + 1 };
+    match (v) {
+        .Null => (out.concat(ctx, "null"), stats),
+        .Bool(b) => (out.concat(ctx, if (b) { "true" } else { "false" }), stats),
+        .Int(i) => {
+            (
+                out.concat(ctx, str.fromInt(ctx, i)),
+                Stats { ..stats, ints: stats.ints + i },
+            )
+        },
+        .Str(s) => {
+            (
+                writeString(ctx, out, s),
+                Stats { ..stats, stringBytes: stats.stringBytes + s.utf8Length() },
+            )
+        },
+        .Arr(xs) => {
+            let (out, stats) = serializeItems(ctx, out.concat(ctx, "["), stats, xs, 0);
+            (out.concat(ctx, "]"), stats)
+        },
+        .Obj(ms) => {
+            let (out, stats) = serializeMembers(
+                ctx,
+                out.concat(ctx, "{"),
+                stats,
+                ms,
+                0,
+            );
+            (out.concat(ctx, "}"), stats)
+        },
+    }
+}
+
+// --- Rounds ------------------------------------------------------------------
+
+struct Totals {
+    stats: Stats,
+    ok: Bool,
+    length: Int,
+}
+
+fn rounds<C: Allocator>(ctx: C, doc: Str, left: Int, totals: Totals): Totals {
+    if (left == 0) {
+        totals
+    } else {
+        let (root, _end) = parseValue(ctx, doc.chars(ctx), 0);
+        let (out, stats) = serialize(ctx, "", totals.stats, root);
+        let totals = Totals {
+            stats: stats,
+            ok: totals.ok && out == doc,
+            length: out.utf8Length(),
+        };
+        rounds(ctx, doc, left - 1, totals)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let doc = genObjects(ctx, Gen { out: "[", seed: 42 }, 0).put(ctx, "]").out;
+    let totals = rounds(ctx, doc, ROUNDS, Totals {
+        stats: Stats { values: 0, ints: 0, stringBytes: 0 },
+        ok: true,
+        length: 0,
+    });
+    let s = totals.stats;
+    let verdict = if (totals.ok) { "ok" } else { "MISMATCH" };
+    let _ = io
+        .println(
+            host.stdout,
+            "bytes ${totals.length} values ${s.values} ints ${s.ints} string_bytes ${s.stringBytes} roundtrip ${verdict}",
+        )
+        .ignore();
+    .Ok(())
+}

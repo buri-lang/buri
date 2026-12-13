@@ -1,0 +1,7 @@
+{
+ "area": "Data structures",
+ "what": "Builds an ordered map of about 780k keys as a treap (split/merge, priorities from the PRNG), looks up 1M keys, deletes 500k, then walks it in order.",
+ "why": "Pointer-heavy balanced-tree insert, lookup and delete, the shape of an ordered map, with the same hand-written algorithm in every language.",
+ "from_roc": false,
+ "notes": "Hand-written treap in all four languages (none of C, Go or Zig has an ordered map in its standard library): Rust uses Option<Box<Node>>, Zig and C malloc/free, Go the GC."
+}

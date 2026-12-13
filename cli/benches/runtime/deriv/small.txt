@@ -1,0 +1,2 @@
+-steps(ctx, pow(x, x), 0, 10, [])
++steps(ctx, pow(x, x), 0, 4, [])

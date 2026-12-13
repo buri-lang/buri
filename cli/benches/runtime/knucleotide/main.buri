@@ -1,0 +1,147 @@
+from "core/bits" import * as bits;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/order" import * as order;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+let IM: Int = 139968;
+
+let IA: Int = 3877;
+
+let IC: Int = 29573;
+
+fn nextRandom(last: Int): Int {
+    (last * IA + IC) % IM
+}
+
+fn skip(last: Int, left: Int): Int {
+    if (left == 0) { last } else { skip(nextRandom(last), left - 1) }
+}
+
+/// The cumulative probabilities of A, C and G; anything above is T.
+fn pick(r: Float, cumulative: [Float], j: Int): U8 {
+    if (j < 3 && r >= cumulative.getOr(j, 0.0)) {
+        pick(r, cumulative, j + 1)
+    } else {
+        j.wrapToU8()
+    }
+}
+
+/// The fasta `>THREE` sequence as base codes 0..3 (A, C, G, T).
+fn bases<C: Allocator>(
+    ctx: C,
+    out: [U8],
+    cumulative: [Float],
+    last: Int,
+    left: Int,
+): [U8] {
+    if (left == 0) {
+        out
+    } else {
+        let next = nextRandom(last);
+        let r = 1.0 * next.toF64() / IM.toF64();
+        bases(ctx, out.push(ctx, pick(r, cumulative, 0)), cumulative, next, left - 1)
+    }
+}
+
+fn generate<C: Allocator>(ctx: C, n: Int): [U8] {
+    let p = [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008];
+    let cumulative = p.scan(ctx, fn(sum, x) => sum + x, 0.0);
+    bases(ctx, [], cumulative, skip(42, 3 * n), 5 * n)
+}
+
+fn countFrom<C: Allocator>(
+    ctx: C,
+    s: [U8],
+    k: Int,
+    mask: Int,
+    i: Int,
+    key: Int,
+    counts: Map<Int, Int>,
+): Map<Int, Int> {
+    match (s.get(i)) {
+        .None => counts,
+        .Some(b) => {
+            let key = (bits.shiftLeft(key, 2) | b.toI64()) & mask;
+            let counts = if (i >= k - 1) {
+                counts.alter(ctx, key, fn(n) => .Some(n.withDefault(0) + 1))
+            } else {
+                counts
+            };
+            countFrom(ctx, s, k, mask, i + 1, key, counts)
+        },
+    }
+}
+
+fn count<C: Allocator>(ctx: C, s: [U8], k: Int): Map<Int, Int> {
+    countFrom(ctx, s, k, bits.shiftLeft(1, 2 * k) - 1, 0, 0, map.empty<Int, Int>())
+}
+
+fn name<C: Allocator>(ctx: C, key: Int, k: Int): Str {
+    str.fromChars(
+        ctx,
+        list
+            .range(ctx, 0, k)
+            .map(ctx, fn(j) => {
+                let code = bits.shiftRight(key, 2 * (k - 1 - j)) & 3;
+                "ACGT".charAt(code).withDefault('?')
+            }),
+    )
+}
+
+fn frequencies<C: Allocator + Stdout>(ctx: C, s: [U8], k: Int): () {
+    let total = (s.length() - k + 1).toF64();
+    let items = count(ctx, s, k)
+        .entries(ctx)
+        .sortBy(
+            ctx,
+            order.chain([
+                order.by(fn(e: (Int, Int)) => e.1, order.reverse(order.int)),
+                order.by(fn(e: (Int, Int)) => e.0, order.int),
+            ]),
+        );
+    let lines = items.mapCtx(ctx, fn(c, e) => {
+        let (key, n) = e;
+        let percent = str.fromFloatFixed(c, 100.0 * n.toF64() / total, 3);
+        str.format(c, "${name(c, key, k)} ${percent}\n")
+    });
+    io.println(ctx, lines.join(ctx, "")).ignore()
+}
+
+fn code(c: Char): Int {
+    match (c) {
+        'A' => 0,
+        'C' => 1,
+        'G' => 2,
+        _ => 3,
+    }
+}
+
+fn specific<C: Allocator + Stdout>(ctx: C, s: [U8], pattern: Str): () {
+    let k = pattern.length();
+    let key = pattern
+        .chars(ctx)
+        .fold(fn(acc, c) => bits.shiftLeft(acc, 2) | code(c), 0);
+    let n = count(ctx, s, k).get(key).withDefault(0);
+    io.println(ctx, "${n}\t${pattern}").ignore()
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let s = generate(ctx, 2500000);
+    let () = frequencies(ctx, s, 1);
+    let () = frequencies(ctx, s, 2);
+    let () = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"].foldCtx(
+        ctx,
+        fn(c, _done, p) => specific(c, s, p),
+        (),
+    );
+    .Ok(())
+}

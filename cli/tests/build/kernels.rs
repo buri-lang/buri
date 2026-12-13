@@ -58,6 +58,8 @@ fn each_kernel_prints_its_answer() {
         let run = scratch.run(&["run", &format!("//{kernel}")]);
         run.ok();
         assert_eq!(run.stdout.trim(), answer, "{kernel}:\n{}", run.all());
+        let expected = scratch.read(&format!("{kernel}/expected.txt"));
+        assert_eq!(expected.trim(), answer, "{kernel}/expected.txt");
     }
 }
 

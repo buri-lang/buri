@@ -1,0 +1,1 @@
+bytes 23346898 values 11825420 ints 100680252280 string_bytes 42584060 roundtrip ok

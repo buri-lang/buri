@@ -1,0 +1,112 @@
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+/// kostya/benchmarks bf/bench.b
+let SOURCE: Str =
+    ">++[<+++++++++++++>-]<[[>+>+<<-]>[<+>-]++++++++[>++++++++<-]>.[-]<<>++++++++++[>++++++++++[>++++++++++[>++++++++++[>++++++++++[>++++++++++[>++++++++++[-]<-]<-]<-]<-]<-]<-]<-]++++++++++.";
+
+/// One instruction; `Open` and `Close` carry the index of their partner.
+enum Op {
+    Add(Int),
+    Move(Int),
+    Open(Int),
+    Close(Int),
+    Out,
+}
+
+/// `ops` with `op` appended, or with a run of `+-` or `<>` folded into the last.
+fn append<C: Allocator>(ctx: C, ops: [Op], op: Op): [Op] {
+    let last = ops.length() - 1;
+    match ((ops.last(), op)) {
+        (.Some(.Add(a)), .Add(b)) => ops.replaceAt(ctx, last, Op.Add(a + b)),
+        (.Some(.Move(a)), .Move(b)) => ops.replaceAt(ctx, last, Op.Move(a + b)),
+        _ => ops.push(ctx, op),
+    }
+}
+
+fn compile<C: Allocator>(ctx: C, source: [U8], i: Int, ops: [Op], opens: [Int]): [Op] {
+    match (source.get(i)) {
+        .None => ops,
+        .Some(c) => {
+            let next = i + 1;
+            match (c) {
+                43 => compile(ctx, source, next, append(ctx, ops, .Add(1)), opens),
+                45 => compile(ctx, source, next, append(ctx, ops, .Add(-1)), opens),
+                62 => compile(ctx, source, next, append(ctx, ops, .Move(1)), opens),
+                60 => compile(ctx, source, next, append(ctx, ops, .Move(-1)), opens),
+                91 => {
+                    compile(
+                        ctx,
+                        source,
+                        next,
+                        ops.push(ctx, .Open(0)),
+                        opens.push(ctx, ops.length()),
+                    )
+                },
+                93 => {
+                    let open = opens.last().withDefault(0);
+                    let here = ops.length();
+                    let patched = ops
+                        .replaceAt(ctx, open, .Open(here))
+                        .push(ctx, .Close(open));
+                    compile(
+                        ctx,
+                        source,
+                        next,
+                        patched,
+                        opens.take(ctx, opens.length() - 1),
+                    )
+                },
+                46 => compile(ctx, source, next, ops.push(ctx, .Out), opens),
+                _ => compile(ctx, source, next, ops, opens),
+            }
+        },
+    }
+}
+
+fn run<C: Allocator>(
+    ctx: C,
+    ops: [Op],
+    pc: Int,
+    tape: [U8],
+    ptr: Int,
+    out: [U8],
+): [U8] {
+    match (ops.get(pc)) {
+        .None => out,
+        .Some(op) => {
+            let cell = tape.get(ptr).withDefault(0);
+            match (op) {
+                .Add(d) => {
+                    let bumped = tape.replaceAt(
+                        ctx,
+                        ptr,
+                        (cell.toI64() + d).wrapToU8(),
+                    );
+                    run(ctx, ops, pc + 1, bumped, ptr, out)
+                },
+                .Move(d) => run(ctx, ops, pc + 1, tape, ptr + d, out),
+                .Open(close) => {
+                    let to = if (cell == 0) { close } else { pc };
+                    run(ctx, ops, to + 1, tape, ptr, out)
+                },
+                .Close(open) => {
+                    let to = if (cell != 0) { open } else { pc };
+                    run(ctx, ops, to + 1, tape, ptr, out)
+                },
+                .Out => run(ctx, ops, pc + 1, tape, ptr, out.push(ctx, cell)),
+            }
+        },
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let ops = compile(ctx, bytes.toUtf8(ctx, SOURCE), 0, [], []);
+    let out = run(ctx, ops, 0, list.repeat(ctx, 0, 30000), 0, []);
+    let _ = io.writeBytes(host.stdout, out).ignore();
+    .Ok(())
+}

@@ -1,0 +1,8 @@
+bytes 51103 tokens 10000
+ident 3006
+keyword 985
+int 1482
+string 517
+comment 177
+op 3833
+int_sum 72484462 ident_bytes 16294 two_char_ops 1143

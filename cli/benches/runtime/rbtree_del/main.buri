@@ -1,0 +1,271 @@
+from "core/io" import * as io;
+from "native" import { NativeHost };
+
+derive Equal for Color;
+enum Color {
+    Red,
+    Black,
+}
+
+/// A red-black tree of keys with a Bool each.
+enum Tree {
+    Leaf,
+    Node(Color, Tree, Int, Bool, Tree),
+}
+
+fn isRed(t: Tree): Bool {
+    match (t) {
+        .Node(.Red, _, _, _, _) => true,
+        _ => false,
+    }
+}
+
+fn withColor(t: Tree, c: Color): Tree {
+    match (t) {
+        .Node(_, l, k, v, r) => .Node(c, l, k, v, r),
+        .Leaf => .Leaf,
+    }
+}
+
+fn insert(t: Tree, k: Int, v: Bool): Tree {
+    if (isRed(t)) { withColor(ins(t, k, v), .Black) } else { ins(t, k, v) }
+}
+
+fn ins(t: Tree, kx: Int, vx: Bool): Tree {
+    match (t) {
+        .Leaf => .Node(.Red, .Leaf, kx, vx, .Leaf),
+        .Node(.Red, a, ky, vy, b) => {
+            if (kx < ky) {
+                .Node(.Red, ins(a, kx, vx), ky, vy, b)
+            } else {
+                .Node(.Red, a, ky, vy, ins(b, kx, vx))
+            }
+        },
+        .Node(.Black, a, ky, vy, b) => {
+            if (kx < ky) {
+                if (isRed(a)) {
+                    balanceLeft(ins(a, kx, vx), ky, vy, b)
+                } else {
+                    .Node(.Black, ins(a, kx, vx), ky, vy, b)
+                }
+            } else if (kx > ky) {
+                if (isRed(b)) {
+                    balanceRight(a, ky, vy, ins(b, kx, vx))
+                } else {
+                    .Node(.Black, a, ky, vy, ins(b, kx, vx))
+                }
+            } else {
+                .Node(.Black, a, kx, vx, b)
+            }
+        },
+    }
+}
+
+fn balanceLeft(l: Tree, k: Int, v: Bool, r: Tree): Tree {
+    match (l) {
+        .Leaf => .Leaf,
+        .Node(_, .Node(.Red, lx, kx, vx, rx), ky, vy, ry) => {
+            .Node(
+                .Red,
+                .Node(.Black, lx, kx, vx, rx),
+                ky,
+                vy,
+                .Node(.Black, ry, k, v, r),
+            )
+        },
+        .Node(_, ly, ky, vy, .Node(.Red, lx, kx, vx, rx)) => {
+            .Node(
+                .Red,
+                .Node(.Black, ly, ky, vy, lx),
+                kx,
+                vx,
+                .Node(.Black, rx, k, v, r),
+            )
+        },
+        .Node(_, lx, kx, vx, rx) => .Node(.Black, .Node(.Red, lx, kx, vx, rx), k, v, r),
+    }
+}
+
+fn balanceRight(l: Tree, k: Int, v: Bool, r: Tree): Tree {
+    match (r) {
+        .Leaf => .Leaf,
+        .Node(_, .Node(.Red, lx, kx, vx, rx), ky, vy, ry) => {
+            .Node(
+                .Red,
+                .Node(.Black, l, k, v, lx),
+                kx,
+                vx,
+                .Node(.Black, rx, ky, vy, ry),
+            )
+        },
+        .Node(_, lx, kx, vx, .Node(.Red, ly, ky, vy, ry)) => {
+            .Node(
+                .Red,
+                .Node(.Black, l, k, v, lx),
+                kx,
+                vx,
+                .Node(.Black, ly, ky, vy, ry),
+            )
+        },
+        .Node(_, lx, kx, vx, rx) => .Node(.Black, l, k, v, .Node(.Red, lx, kx, vx, rx)),
+    }
+}
+
+/// A tree after a deletion, and whether its black height shrank.
+struct Shrunk {
+    tree: Tree,
+    shorter: Bool,
+}
+
+fn makeBlack(t: Tree): Shrunk {
+    match (t) {
+        .Node(.Red, l, k, v, r) => {
+            Shrunk { tree: .Node(.Black, l, k, v, r), shorter: false }
+        },
+        _ => Shrunk { tree: t, shorter: true },
+    }
+}
+
+fn rebalanceLeft(c: Color, l: Tree, k: Int, v: Bool, r: Tree): Shrunk {
+    match (l) {
+        .Node(.Black, _, _, _, _) => {
+            Shrunk {
+                tree: balanceLeft(withColor(l, .Red), k, v, r),
+                shorter: c == .Black,
+            }
+        },
+        .Node(.Red, lx, kx, vx, rx) => {
+            Shrunk {
+                tree: .Node(
+                    .Black,
+                    lx,
+                    kx,
+                    vx,
+                    balanceLeft(withColor(rx, .Red), k, v, r),
+                ),
+                shorter: false,
+            }
+        },
+        .Leaf => Shrunk { tree: .Node(c, l, k, v, r), shorter: false },
+    }
+}
+
+fn rebalanceRight(c: Color, l: Tree, k: Int, v: Bool, r: Tree): Shrunk {
+    match (r) {
+        .Node(.Black, _, _, _, _) => {
+            Shrunk {
+                tree: balanceRight(l, k, v, withColor(r, .Red)),
+                shorter: c == .Black,
+            }
+        },
+        .Node(.Red, lx, kx, vx, rx) => {
+            Shrunk {
+                tree: .Node(
+                    .Black,
+                    balanceRight(l, k, v, withColor(lx, .Red)),
+                    kx,
+                    vx,
+                    rx,
+                ),
+                shorter: false,
+            }
+        },
+        .Leaf => Shrunk { tree: .Node(c, l, k, v, r), shorter: false },
+    }
+}
+
+/// The tree without its smallest entry, and that entry.
+fn deleteMin(t: Tree): (Shrunk, Int, Bool) {
+    match (t) {
+        .Leaf => (Shrunk { tree: .Leaf, shorter: false }, 0, false),
+        .Node(.Black, .Leaf, k, v, r) => {
+            match (r) {
+                .Leaf => (Shrunk { tree: .Leaf, shorter: true }, k, v),
+                _ => (Shrunk { tree: withColor(r, .Black), shorter: false }, k, v),
+            }
+        },
+        .Node(.Red, .Leaf, k, v, r) => (Shrunk { tree: r, shorter: false }, k, v),
+        .Node(c, l, k, v, r) => {
+            let (d, kx, vx) = deleteMin(l);
+            if (d.shorter) {
+                (rebalanceRight(c, d.tree, k, v, r), kx, vx)
+            } else {
+                (Shrunk { tree: .Node(c, d.tree, k, v, r), shorter: false }, kx, vx)
+            }
+        },
+    }
+}
+
+fn del(t: Tree, k: Int): Shrunk {
+    match (t) {
+        .Leaf => Shrunk { tree: .Leaf, shorter: false },
+        .Node(cx, lx, kx, vx, rx) => {
+            if (k < kx) {
+                let d = del(lx, k);
+                if (d.shorter) {
+                    rebalanceRight(cx, d.tree, kx, vx, rx)
+                } else {
+                    Shrunk { tree: .Node(cx, d.tree, kx, vx, rx), shorter: false }
+                }
+            } else if (k > kx) {
+                let d = del(rx, k);
+                if (d.shorter) {
+                    rebalanceLeft(cx, lx, kx, vx, d.tree)
+                } else {
+                    Shrunk { tree: .Node(cx, lx, kx, vx, d.tree), shorter: false }
+                }
+            } else {
+                match (rx) {
+                    .Leaf => {
+                        if (cx == .Black) {
+                            makeBlack(lx)
+                        } else {
+                            Shrunk { tree: lx, shorter: false }
+                        }
+                    },
+                    _ => {
+                        let (d, ky, vy) = deleteMin(rx);
+                        if (d.shorter) {
+                            rebalanceLeft(cx, lx, ky, vy, d.tree)
+                        } else {
+                            Shrunk {
+                                tree: .Node(cx, lx, ky, vy, d.tree),
+                                shorter: false,
+                            }
+                        }
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn delete(t: Tree, k: Int): Tree {
+    withColor(del(t, k).tree, .Black)
+}
+
+/// How many keys hold `true`.
+fn countTrue(t: Tree, acc: Int): Int {
+    match (t) {
+        .Leaf => acc,
+        .Node(_, l, _, v, r) => {
+            countTrue(r, countTrue(l, acc) + if (v) { 1 } else { 0 })
+        },
+    }
+}
+
+fn build(total: Int, n: Int, t: Tree): Tree {
+    if (n == 0) {
+        t
+    } else {
+        let n1 = n - 1;
+        let t1 = insert(t, n, n % 10 == 0);
+        let t2 = if (n % 4 == 0) { delete(t1, n1 + (total - n1) / 5) } else { t1 };
+        build(total, n1, t2)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let count = countTrue(build(4200000, 4200000, .Leaf), 0);
+    io.println(host.stdout, "${count}").mapErr(fn(_e) => "could not write to stdout")
+}

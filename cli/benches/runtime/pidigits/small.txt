@@ -1,0 +1,2 @@
+-let N: Int = 10000;
++let N: Int = 50;

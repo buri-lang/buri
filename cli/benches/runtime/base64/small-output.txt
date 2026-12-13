@@ -1,0 +1,5 @@
+encoded: SGVsbG8gV29ybGQ=
+decoded: Hello World
+encoded bytes: 4000
+checksum: 1317190832
+round trip: ok

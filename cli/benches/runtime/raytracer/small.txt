@@ -1,0 +1,4 @@
+-let W: Int = 800;
++let W: Int = 16;
+-let H: Int = 600;
++let H: Int = 12;

@@ -1,0 +1,2 @@
+-let ROWS: Int = 1500000;
++let ROWS: Int = 300;

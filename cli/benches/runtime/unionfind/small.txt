@@ -1,0 +1,4 @@
+-let N: Int = 4000000;
++let N: Int = 4000;
+-unions(ctx, s, 1000000), 2000000)
++unions(ctx, s, 1000), 2000)

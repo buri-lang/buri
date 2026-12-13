@@ -1,0 +1,239 @@
+from "core/bits" import * as bits;
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let K: [U32] = [
+    0x428a2f98,
+    0x71374491,
+    0xb5c0fbcf,
+    0xe9b5dba5,
+    0x3956c25b,
+    0x59f111f1,
+    0x923f82a4,
+    0xab1c5ed5,
+    0xd807aa98,
+    0x12835b01,
+    0x243185be,
+    0x550c7dc3,
+    0x72be5d74,
+    0x80deb1fe,
+    0x9bdc06a7,
+    0xc19bf174,
+    0xe49b69c1,
+    0xefbe4786,
+    0x0fc19dc6,
+    0x240ca1cc,
+    0x2de92c6f,
+    0x4a7484aa,
+    0x5cb0a9dc,
+    0x76f988da,
+    0x983e5152,
+    0xa831c66d,
+    0xb00327c8,
+    0xbf597fc7,
+    0xc6e00bf3,
+    0xd5a79147,
+    0x06ca6351,
+    0x14292967,
+    0x27b70a85,
+    0x2e1b2138,
+    0x4d2c6dfc,
+    0x53380d13,
+    0x650a7354,
+    0x766a0abb,
+    0x81c2c92e,
+    0x92722c85,
+    0xa2bfe8a1,
+    0xa81a664b,
+    0xc24b8b70,
+    0xc76c51a3,
+    0xd192e819,
+    0xd6990624,
+    0xf40e3585,
+    0x106aa070,
+    0x19a4c116,
+    0x1e376c08,
+    0x2748774c,
+    0x34b0bcb5,
+    0x391c0cb3,
+    0x4ed8aa4a,
+    0x5b9cca4f,
+    0x682e6ff3,
+    0x748f82ee,
+    0x78a5636f,
+    0x84c87814,
+    0x8cc70208,
+    0x90befffa,
+    0xa4506ceb,
+    0xbef9a3f7,
+    0xc67178f2,
+];
+
+struct Hash {
+    a: U32,
+    b: U32,
+    c: U32,
+    d: U32,
+    e: U32,
+    f: U32,
+    g: U32,
+    h: U32,
+}
+
+fn initial(): Hash {
+    Hash {
+        a: 0x6a09e667,
+        b: 0xbb67ae85,
+        c: 0x3c6ef372,
+        d: 0xa54ff53a,
+        e: 0x510e527f,
+        f: 0x9b05688c,
+        g: 0x1f83d9ab,
+        h: 0x5be0cd19,
+    }
+}
+
+/// The block's sixteen big-endian words, starting at byte `at`.
+fn blockWords<C: Allocator>(ctx: C, data: [U8], at: Int, i: Int, w: [U32]): [U32] {
+    if (i == 16) {
+        w
+    } else {
+        let word = bytes.toU32BigEndian(data, at + 4 * i).withDefault(0);
+        blockWords(ctx, data, at, i + 1, w.push(ctx, word))
+    }
+}
+
+/// Words 16 to 63 of the message schedule.
+fn extend<C: Allocator>(ctx: C, w: [U32], i: Int): [U32] {
+    if (i == 64) {
+        w
+    } else {
+        let w15 = w.getOr(i - 15, 0);
+        let w2 = w.getOr(i - 2, 0);
+        let s0 = bits.rotateRightU32(w15, 7)
+            ^ bits.rotateRightU32(w15, 18)
+            ^ bits.shiftRightU32(w15, 3);
+        let s1 = bits.rotateRightU32(w2, 17)
+            ^ bits.rotateRightU32(w2, 19)
+            ^ bits.shiftRightU32(w2, 10);
+        let next = w
+            .getOr(i - 16, 0)
+            .wrappingAdd(s0)
+            .wrappingAdd(w.getOr(i - 7, 0))
+            .wrappingAdd(s1);
+        extend(ctx, w.push(ctx, next), i + 1)
+    }
+}
+
+fn rounds(v: Hash, w: [U32], i: Int): Hash {
+    if (i == 64) {
+        v
+    } else {
+        let s1 = bits.rotateRightU32(v.e, 6)
+            ^ bits.rotateRightU32(v.e, 11)
+            ^ bits.rotateRightU32(v.e, 25);
+        let ch = v.e & v.f ^ ~v.e & v.g;
+        let t1 = v
+            .h
+            .wrappingAdd(s1)
+            .wrappingAdd(ch)
+            .wrappingAdd(K.getOr(i, 0))
+            .wrappingAdd(w.getOr(i, 0));
+        let s0 = bits.rotateRightU32(v.a, 2)
+            ^ bits.rotateRightU32(v.a, 13)
+            ^ bits.rotateRightU32(v.a, 22);
+        let maj = v.a & v.b ^ v.a & v.c ^ v.b & v.c;
+        let t2 = s0.wrappingAdd(maj);
+        let next = Hash {
+            a: t1.wrappingAdd(t2),
+            b: v.a,
+            c: v.b,
+            d: v.c,
+            e: v.d.wrappingAdd(t1),
+            f: v.e,
+            g: v.f,
+            h: v.g,
+        };
+        rounds(next, w, i + 1)
+    }
+}
+
+/// Folds the 64-byte block at `at` into the hash.
+fn compress<C: Allocator>(ctx: C, h: Hash, data: [U8], at: Int): Hash {
+    let w = extend(ctx, blockWords(ctx, data, at, 0, list.empty<U32>()), 16);
+    let v = rounds(h, w, 0);
+    Hash {
+        a: h.a.wrappingAdd(v.a),
+        b: h.b.wrappingAdd(v.b),
+        c: h.c.wrappingAdd(v.c),
+        d: h.d.wrappingAdd(v.d),
+        e: h.e.wrappingAdd(v.e),
+        f: h.f.wrappingAdd(v.f),
+        g: h.g.wrappingAdd(v.g),
+        h: h.h.wrappingAdd(v.h),
+    }
+}
+
+fn blocks<C: Allocator>(ctx: C, h: Hash, data: [U8], at: Int, end: Int): Hash {
+    if (at >= end) {
+        h
+    } else {
+        blocks(ctx, compress(ctx, h, data, at), data, at + 64, end)
+    }
+}
+
+fn sha256<C: Allocator>(ctx: C, data: [U8]): [U8] {
+    let len = data.length();
+    let full = len / 64 * 64;
+    let rest = len - full;
+    let tailLength = if (rest + 9 <= 64) { 64 } else { 128 };
+    let tail = data
+        .slice(ctx, full, len)
+        .push(ctx, 0x80)
+        .concat(ctx, list.repeat(ctx, 0, tailLength - rest - 9))
+        .concat(ctx, bytes.fromU64BigEndian((len * 8).wrapToU64()));
+    let h = blocks(ctx, blocks(ctx, initial(), data, 0, full), tail, 0, tailLength);
+    [h.a, h.b, h.c, h.d, h.e, h.f, h.g, h.h]
+        .map(ctx, fn(word) => bytes.fromU32BigEndian(word))
+        .flatten(ctx)
+}
+
+fn randomBytes<C: Allocator>(ctx: C, seed: Int, left: Int, acc: [U8]): [U8] {
+    if (left == 0) {
+        acc
+    } else {
+        let s = seed * 48271 % 2147483647;
+        randomBytes(ctx, s, left - 1, acc.push(ctx, s.wrapToU8()))
+    }
+}
+
+/// `data` with `patch` written over it from byte `at`.
+fn overwrite<C: Allocator>(ctx: C, data: [U8], at: Int, patch: [U8], i: Int): [U8] {
+    match (patch.get(i)) {
+        .None => data,
+        .Some(b) => overwrite(ctx, data.replaceAt(ctx, at + i, b), at, patch, i + 1),
+    }
+}
+
+fn feedBack<C: Allocator>(ctx: C, data: [U8], digest: [U8], round: Int): [U8] {
+    if (round == 40) {
+        digest
+    } else {
+        let data = overwrite(ctx, data, round * 1000, digest, 0);
+        let digest = sha256(ctx, data);
+        feedBack(ctx, data, digest, round + 1)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let data = randomBytes(ctx, 42, 8 * 1024 * 1024 + 13, list.empty<U8>());
+    let digest = sha256(ctx, data);
+    let digest = feedBack(ctx, data, digest, 0);
+    io
+        .println(host.stdout, bytes.toHex(ctx, digest))
+        .mapErr(fn(_e) => "could not write to stdout")
+}

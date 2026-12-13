@@ -918,6 +918,56 @@
             export CC=${pkgs.clang}/bin/clang
           '';
         };
+        }
+        # The runtime benchmark suite's shell (cli/benches/runtime/README.md):
+        # the compilers its other-language columns were measured with. Zig and
+        # Go come from the nixpkgs those measurements used, Rust from a
+        # rust-overlay that has its 1.100.1, and Roc is its macOS arm64
+        # nightly. Each is fetched by hash only when this shell is entered, so
+        # no other shell pays for them. C is Apple clang at /usr/bin/clang,
+        # which nix can't provide. Rust pulls in nix's clang wrapper, so the
+        # shell hook puts the four compilers and then /usr/bin first on PATH
+        # and drops the wrapper's NIX_ settings: rustc links with Apple's
+        # `cc`, as in the measurements.
+        // lib.optionalAttrs (system == "aarch64-darwin") {
+        bench =
+          let
+            benchPkgs = import (builtins.fetchTarball {
+              url = "https://github.com/NixOS/nixpkgs/archive/81aaf405385a4a2b475fa9983647adf5e057f87b.tar.gz";
+              sha256 = "1c0x3x1b9agfhcrqvrn8n4jqskf9v0aj1x8r08lzzkam1j96d481";
+            }) {
+              inherit system;
+              overlays = [
+                (import (builtins.fetchTarball {
+                  url = "https://github.com/oxalica/rust-overlay/archive/4e81a34ecf6f8bb19dd28a404b2682af0ae7f6f3.tar.gz";
+                  sha256 = "1v598scfg7bisw26xz37h63v793kx6lc1298g09fc92y9p2fcrm8";
+                }))
+              ];
+            };
+            roc = benchPkgs.runCommand "roc-nightly-2026-12-08-e7b92d0" {
+              src = benchPkgs.fetchzip {
+                url = "https://github.com/roc-lang/nightlies/releases/download/nightly-2026-12-08-e7b92d0/roc_nightly-macos_apple_silicon-2026-12-08-e7b92d0.tar.gz";
+                hash = "sha256-7G5qpSEqhxM7rNLLlHPyKhmWTaGHNt56whlXU0uwjpo=";
+              };
+            } ''
+              mkdir -p $out/bin $out/share
+              cp -R $src $out/share/roc
+              ln -s $out/share/roc/roc $out/bin/roc
+            '';
+            tools = [
+              benchPkgs.rust-bin.stable."1.100.1".minimal
+              benchPkgs.zig
+              benchPkgs.go
+              roc
+            ];
+          in
+          benchPkgs.mkShellNoCC {
+            packages = tools;
+            shellHook = ''
+              export PATH="${benchPkgs.lib.makeBinPath tools}:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+              unset $(env | sed -n 's/^\(NIX_[A-Za-z0-9_]*\)=.*/\1/p') SDKROOT DEVELOPER_DIR
+            '';
+          };
         };
       }
     );

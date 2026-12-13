@@ -1,0 +1,7 @@
+{
+ "area": "Algorithms",
+ "what": "Runs Dijkstra's shortest paths from 3 sources over a random graph of 1M nodes and 5M weighted edges, using a binary heap with lazy deletion.",
+ "why": "Graph search combines a priority queue with scattered array reads.",
+ "from_roc": false,
+ "notes": "Heap entries pack (distance << 21) | node into one integer. Heaps as in pqueue: standard heaps in Rust, Go and Zig, hand-written in C."
+}

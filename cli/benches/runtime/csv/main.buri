@@ -1,0 +1,227 @@
+from "core/bytes" import * as bytes;
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let ROWS: Int = 1500000;
+
+let CATEGORIES: [Str] = [
+    "books",
+    "games",
+    "garden",
+    "kitchen",
+    "music",
+    "office",
+    "sports",
+    "toys",
+];
+
+let QUOTE: U8 = 34;
+
+let COMMA: U8 = 44;
+
+let NEWLINE: U8 = 10;
+
+let DOT: U8 = 46;
+
+let MINUS: U8 = 45;
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// The text written so far and the generator's seed.
+struct Gen {
+    text: [U8],
+    seed: Int,
+}
+
+impl Gen {
+    fn rand(self): (Int, Gen) {
+        let next = nextRand(self.seed);
+        (next, Gen { text: self.text, seed: next })
+    }
+
+    fn put<C: Allocator>(self, ctx: C, s: Str): Gen {
+        Gen { text: self.text.concat(ctx, bytes.toUtf8(ctx, s)), seed: self.seed }
+    }
+
+    fn putByte<C: Allocator>(self, ctx: C, c: U8): Gen {
+        Gen { text: self.text.push(ctx, c), seed: self.seed }
+    }
+}
+
+fn letters<C: Allocator>(ctx: C, g: Gen, left: Int): Gen {
+    if (left == 0) {
+        g
+    } else {
+        let (r, g1) = g.rand();
+        letters(ctx, g1.putByte(ctx, (97 + r % 26).wrapToU8()), left - 1)
+    }
+}
+
+/// A random lowercase word of 3 to 8 letters.
+fn word<C: Allocator>(ctx: C, g: Gen): Gen {
+    let (r, g1) = g.rand();
+    letters(ctx, g1, 3 + r % 6)
+}
+
+fn row<C: Allocator>(ctx: C, g: Gen, r: Int): Gen {
+    let g0 = g.put(ctx, str.format(ctx, "${r},"));
+    let (q, g1) = g0.rand();
+    let g2 = if (q % 5 == 0) {
+        let opened = word(ctx, g1.putByte(ctx, QUOTE));
+        word(ctx, opened.put(ctx, ", ")).putByte(ctx, QUOTE)
+    } else {
+        word(ctx, g1)
+    };
+    let (a, g3) = g2.rand();
+    let (p, g4) = g3.rand();
+    let amount = a % 200001 - 100000;
+    let price = p % 100000;
+    let cents = str.fromInt(ctx, price % 100).padStart(ctx, 2, '0');
+    let g5 = g4.put(ctx, str.format(ctx, ",${amount},${price / 100}.${cents},"));
+    let (c, g6) = g5.rand();
+    let g7 = g6.put(ctx, CATEGORIES.get(c % 8).withDefault("")).putByte(ctx, COMMA);
+    let (s, g8) = g7.rand();
+    let g9 = if (s % 4 == 0) {
+        word(ctx, g8.put(ctx, "\"say \"\"")).put(ctx, "\"\" ok\"")
+    } else {
+        word(ctx, g8)
+    };
+    g9.putByte(ctx, NEWLINE)
+}
+
+fn rows<C: Allocator>(ctx: C, g: Gen, r: Int): [U8] {
+    if (r == ROWS) { g.text } else { rows(ctx, row(ctx, g, r), r + 1) }
+}
+
+/// One row read so far: its unquoted bytes, where each field ends in them, and
+/// where reading stopped in the text.
+struct Row {
+    data: [U8],
+    ends: [Int],
+    at: Int,
+    quoted: Int,
+}
+
+fn byteAt(t: [U8], i: Int): U8 {
+    t.get(i).withDefault(NEWLINE)
+}
+
+/// The rest of a quoted field, from just after its opening quote.
+fn quotedField<C: Allocator>(ctx: C, t: [U8], i: Int, data: [U8]): ([U8], Int) {
+    let c = byteAt(t, i);
+    if (c != QUOTE) {
+        quotedField(ctx, t, i + 1, data.push(ctx, c))
+    } else if (byteAt(t, i + 1) == QUOTE) {
+        quotedField(ctx, t, i + 2, data.push(ctx, QUOTE))
+    } else {
+        (data, i + 1)
+    }
+}
+
+fn plainField<C: Allocator>(ctx: C, t: [U8], i: Int, data: [U8]): ([U8], Int) {
+    let c = byteAt(t, i);
+    if (c == COMMA || c == NEWLINE) {
+        (data, i)
+    } else {
+        plainField(ctx, t, i + 1, data.push(ctx, c))
+    }
+}
+
+fn fields<C: Allocator>(ctx: C, t: [U8], r: Row): Row {
+    let opened = byteAt(t, r.at) == QUOTE;
+    let (data, i) = if (opened) {
+        quotedField(ctx, t, r.at + 1, r.data)
+    } else {
+        plainField(ctx, t, r.at, r.data)
+    };
+    let next = Row {
+        data: data,
+        ends: r.ends.push(ctx, data.length()),
+        at: i + 1,
+        quoted: if (opened) { r.quoted + 1 } else { r.quoted },
+    };
+    if (byteAt(t, i) == NEWLINE) { next } else { fields(ctx, t, next) }
+}
+
+fn digits(data: [U8], i: Int, end: Int, acc: Int): Int {
+    if (i == end) {
+        acc
+    } else {
+        let c = data.get(i).withDefault(0);
+        let more = if (c == DOT) { acc } else { acc * 10 + (c.toI64() - 48) };
+        digits(data, i + 1, end, more)
+    }
+}
+
+struct Totals {
+    rows: Int,
+    amount: Int,
+    cents: Int,
+    text: Int,
+    categories: Map<Str, Int>,
+}
+
+fn add<C: Allocator>(ctx: C, t: Totals, r: Row): Totals {
+    let end = fn(k: Int): Int => r.ends.get(k).withDefault(0);
+    let negative = r.data.get(end(1)).withDefault(0) == MINUS;
+    let magnitude = digits(r.data, end(1) + if (negative) { 1 } else { 0 }, end(2), 0);
+    let category = bytes.fromUtf8Lossy(ctx, r.data.slice(ctx, end(3), end(4)));
+    Totals {
+        rows: t.rows + 1,
+        amount: t.amount + if (negative) { -magnitude } else { magnitude },
+        cents: t.cents + digits(r.data, end(2), end(3), 0),
+        text: t.text + (end(1) - end(0)) + (end(5) - end(4)),
+        categories: t
+            .categories
+            .alter(ctx, category, fn(n) => .Some(n.withDefault(0) + 1)),
+    }
+}
+
+/// Reads every row from `at` on, reusing the last row's buffers.
+fn parse<C: Allocator>(ctx: C, t: [U8], r: Row, totals: Totals): (Totals, Int) {
+    if (r.at >= t.length()) {
+        (totals, r.quoted)
+    } else {
+        let empty = Row {
+            data: r.data.take(ctx, 0),
+            ends: r.ends.take(ctx, 0),
+            at: r.at,
+            quoted: r.quoted,
+        };
+        let read = fields(ctx, t, empty);
+        parse(ctx, t, read, add(ctx, totals, read))
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let header = bytes.toUtf8(ctx, "id,name,amount,price,category,comment\n");
+    let text = rows(ctx, Gen { text: header, seed: 42 }, 0);
+    let headerRow = fields(ctx, text, Row { data: [], ends: [], at: 0, quoted: 0 });
+    let start = Totals {
+        rows: 0,
+        amount: 0,
+        cents: 0,
+        text: 0,
+        categories: map.empty<Str, Int>(),
+    };
+    let (t, quoted) = parse(ctx, text, headerRow, start);
+    let summary = str.format(
+        ctx,
+        "rows ${t.rows} amount ${t.amount} cents ${t.cents} quoted ${quoted} text ${t.text}",
+    );
+    let counts = t
+        .categories
+        .entries(ctx)
+        .sortBy(ctx, fn(a, b) => a.0.compare(b.0))
+        .mapCtx(ctx, fn(c, entry) => str.format(c, "${entry.0} ${entry.1}"));
+    let lines = [summary].concat(ctx, counts);
+    let _ = io.println(host.stdout, lines.join(ctx, "\n")).ignore();
+    .Ok(())
+}

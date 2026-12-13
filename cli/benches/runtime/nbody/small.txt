@@ -1,0 +1,2 @@
+-energy(advance(ctx, bodies, 20000000), 0, 0.0)
++energy(advance(ctx, bodies, 1000), 0, 0.0)

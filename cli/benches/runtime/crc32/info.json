@@ -1,0 +1,1 @@
+{"area": "Numeric and bytes", "what": "Table-driven CRC-32 (IEEE polynomial) over a 16 MiB generated buffer, 26 passes with one byte flipped between passes.", "why": "A tight byte loop with a table lookup and u32 shifts: the shape of checksums, hashing and parsers' inner loops.", "from_roc": false, "notes": ""}

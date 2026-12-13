@@ -1,0 +1,123 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+let W: Int = 2000;
+
+let H: Int = 2000;
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// A grid of `count` squares, 30% of them walls, and the generator's seed after.
+fn makeWalls<C: Allocator>(ctx: C, seed: Int, left: Int, acc: [Bool]): ([Bool], Int) {
+    if (left == 0) {
+        (acc, seed)
+    } else {
+        let next = nextRand(seed);
+        makeWalls(ctx, next, left - 1, acc.push(ctx, next % 100 < 30))
+    }
+}
+
+/// The search so far: distances, with -1 for unreached, and the frontier.
+struct Search {
+    dist: [Int],
+    frontier: Queue<Int>,
+}
+
+/// Visits the square at (`nx`, `ny`) from a square at distance `d`.
+fn visit<C: Allocator>(
+    ctx: C,
+    walls: [Bool],
+    s: Search,
+    nx: Int,
+    ny: Int,
+    d: Int,
+): Search {
+    if (nx < 0 || nx >= W || ny < 0 || ny >= H) {
+        s
+    } else {
+        let n = ny * W + nx;
+        if (walls.get(n).withDefault(true) || s.dist.get(n).withDefault(0) >= 0) {
+            s
+        } else {
+            Search {
+                dist: s.dist.replaceAt(ctx, n, d + 1),
+                frontier: s.frontier.push(ctx, n),
+            }
+        }
+    }
+}
+
+/// Reached squares, the sum of their distances, and the farthest distance.
+struct Totals {
+    reached: Int,
+    total: Int,
+    far: Int,
+}
+
+fn bfs<C: Allocator>(ctx: C, walls: [Bool], s: Search, t: Totals): Totals {
+    let Search { dist, frontier } = s;
+    let (found, rest) = frontier.pop(ctx);
+    match (found) {
+        .None => t,
+        .Some(at) => {
+            let x = at % W;
+            let y = at / W;
+            let d = dist.get(at).withDefault(0);
+            let s0 = Search { dist: dist, frontier: rest };
+            let s1 = visit(ctx, walls, s0, x + 1, y, d);
+            let s2 = visit(ctx, walls, s1, x - 1, y, d);
+            let s3 = visit(ctx, walls, s2, x, y + 1, d);
+            let s4 = visit(ctx, walls, s3, x, y - 1, d);
+            let far = if (d > t.far) { d } else { t.far };
+            bfs(ctx, walls, s4, Totals {
+                reached: t.reached + 1,
+                total: t.total + d,
+                far: far,
+            })
+        },
+    }
+}
+
+fn rounds<C: Allocator>(
+    ctx: C,
+    walls: [Bool],
+    seed: Int,
+    round: Int,
+    check: Int,
+    lines: [Str],
+): [Str] {
+    if (round == 12) {
+        lines.push(ctx, str.fromInt(ctx, check))
+    } else {
+        let next = nextRand(seed);
+        let start = next % (W * H);
+        let open = walls.replaceAt(ctx, start, false);
+        let first = Search {
+            dist: list.repeat(ctx, -1, W * H).replaceAt(ctx, start, 0),
+            frontier: queue.empty<Int>().push(ctx, start),
+        };
+        let t = bfs(ctx, open, first, Totals { reached: 0, total: 0, far: 0 });
+        let sum = (check * 31 + t.reached * 7 + t.total + t.far) % 1000000007;
+        let shown = if (round == 0) {
+            lines.push(ctx, str.format(ctx, "${t.reached} ${t.total} ${t.far}"))
+        } else {
+            lines
+        };
+        rounds(ctx, open, next, round + 1, sum, shown)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let (walls, seed) = makeWalls(ctx, 42, W * H, []);
+    let lines = rounds(ctx, walls, seed, 0, 0, []);
+    let _ = io.println(host.stdout, lines.join(ctx, "\n")).ignore();
+    .Ok(())
+}

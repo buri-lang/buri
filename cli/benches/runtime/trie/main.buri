@@ -1,0 +1,136 @@
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+fn nextRand(seed: Int): Int {
+    seed * 48271 % 2147483647
+}
+
+/// An array-backed trie over a 7-letter alphabet. Node `n`'s child for letter
+/// `c` is `child[n * 7 + c]`, with 0 meaning none; the root is node 0.
+struct Trie {
+    child: [Int],
+    prefix: [Int],
+    ends: [Int],
+}
+
+fn newNode<C: Allocator>(ctx: C, t: Trie): Trie {
+    let Trie { child, prefix, ends } = t;
+    Trie {
+        child: child.concat(ctx, [0, 0, 0, 0, 0, 0, 0]),
+        prefix: prefix.push(ctx, 0),
+        ends: ends.push(ctx, 0),
+    }
+}
+
+fn bump<C: Allocator>(ctx: C, counts: [Int], at: Int): [Int] {
+    counts.updateAt(ctx, at, fn(n) => n + 1)
+}
+
+/// A word of 3 to 10 letters, each 0 to 6, and the seed after it.
+fn randomWord<C: Allocator>(ctx: C, seed: Int): ([Int], Int) {
+    let s = nextRand(seed);
+    letters(ctx, s, 3 + s % 8, [])
+}
+
+fn letters<C: Allocator>(ctx: C, seed: Int, left: Int, acc: [Int]): ([Int], Int) {
+    if (left == 0) {
+        (acc, seed)
+    } else {
+        let s = nextRand(seed);
+        letters(ctx, s, left - 1, acc.push(ctx, s % 7))
+    }
+}
+
+fn insertFrom<C: Allocator>(ctx: C, t: Trie, word: [Int], j: Int, at: Int): Trie {
+    match (word.get(j)) {
+        .None => {
+            let Trie { child, prefix, ends } = t;
+            Trie { child, prefix, ends: bump(ctx, ends, at) }
+        },
+        .Some(c) => {
+            let slot = at * 7 + c;
+            let existing = t.child.getOr(slot, 0);
+            let (t, next) = if (existing != 0) {
+                (t, existing)
+            } else {
+                let n = t.prefix.length();
+                let Trie { child, prefix, ends } = newNode(ctx, t);
+                (Trie { child: child.replaceAt(ctx, slot, n), prefix, ends }, n)
+            };
+            let Trie { child, prefix, ends } = t;
+            insertFrom(
+                ctx,
+                Trie { child, prefix: bump(ctx, prefix, next), ends },
+                word,
+                j + 1,
+                next,
+            )
+        },
+    }
+}
+
+fn insertAll<C: Allocator>(ctx: C, t: Trie, seed: Int, left: Int): (Trie, Int) {
+    if (left == 0) {
+        (t, seed)
+    } else {
+        let (word, seed) = randomWord(ctx, seed);
+        let Trie { child, prefix, ends } = t;
+        let t = Trie { child, prefix: bump(ctx, prefix, 0), ends };
+        insertAll(ctx, insertFrom(ctx, t, word, 0, 0), seed, left - 1)
+    }
+}
+
+/// The node `word`'s first `len` letters lead to, if any.
+fn walk(child: [Int], word: [Int], j: Int, len: Int, at: Int): Option<Int> {
+    if (j == len) {
+        .Some(at)
+    } else {
+        match (child.getOr(at * 7 + word.getOr(j, 0), 0)) {
+            0 => .None,
+            next => walk(child, word, j + 1, len, next),
+        }
+    }
+}
+
+fn queries<C: Allocator>(
+    ctx: C,
+    t: Trie,
+    seed: Int,
+    i: Int,
+    found: Int,
+    total: Int,
+): (Int, Int) {
+    if (i == 4000000) {
+        (found, total)
+    } else {
+        let (word, seed) = randomWord(ctx, seed);
+        let exact = i % 2 == 0;
+        let len = if (exact) { word.length() } else { 1 + word.length() / 2 };
+        match (walk(t.child, word, 0, len, 0)) {
+            .None => queries(ctx, t, seed, i + 1, found, total),
+            .Some(at) => {
+                if (exact) {
+                    queries(ctx, t, seed, i + 1, found + t.ends.getOr(at, 0), total)
+                } else {
+                    queries(ctx, t, seed, i + 1, found, total + t.prefix.getOr(at, 0))
+                }
+            },
+        }
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let empty = Trie {
+        child: list.empty<Int>(),
+        prefix: list.empty<Int>(),
+        ends: list.empty<Int>(),
+    };
+    let (t, seed) = insertAll(ctx, newNode(ctx, empty), 42, 400000);
+    let (found, total) = queries(ctx, t, seed, 0, 0, 0);
+    io
+        .println(host.stdout, "${t.prefix.length()} ${found} ${total}")
+        .mapErr(fn(_e) => "could not write to stdout")
+}

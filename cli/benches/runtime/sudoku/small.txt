@@ -1,0 +1,2 @@
+-if (round == 60) {
++if (round == 1) {
