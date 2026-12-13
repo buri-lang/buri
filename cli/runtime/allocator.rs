@@ -26,8 +26,8 @@
 //!   from there for any class. Each remote free bumps a count on the page, so
 //!   the owner knows when the last block is back.
 //! - **A thread that exits** leaves its heap on an abandoned list, and the next
-//!   new thread adopts it whole. The parallel passes start fresh workers each
-//!   time, and this is how their memory comes back.
+//!   new thread adopts it whole. `buri build` and `buri test` start fresh job
+//!   workers each command, and this is how their memory comes back.
 //! - **While a thread has no heap** (starting, exiting, or the range is used
 //!   up) its small blocks come from the system. Those lie outside the range,
 //!   which is how `dealloc` tells them apart.
