@@ -236,7 +236,10 @@ pub fn start(command: &Command, piped_input: bool) -> std::io::Result<(Runner, S
             replies.next = replies.next.wrapping_add(1);
             replies.next
         };
-        launcher.ask(&wire::request(id, command), &fds)?;
+        let request = wire::request(id, command);
+        let handed = u64::try_from(request.len().saturating_sub(ASKED)).unwrap_or(u64::MAX);
+        crate::build::counted::add_n(crate::build::counted::Count::TestProcessBytes, handed);
+        launcher.ask(&request, &fds)?;
         let (started, cost) = launcher.wait_for(|replies| replies.started.remove(&id))?;
         crate::profile::charge_child(cost.instructions, cost.cpu_ns);
         started.map_err(std::io::Error::from_raw_os_error)

@@ -4025,3 +4025,53 @@ fn a_test_process_costs_buri_little_to_start() {
          {few_processes} processes, {many:.1} M for {many_processes})"
     );
 }
+
+/// **What `buri` hands a test process doesn't grow with the suite's tests.**
+/// Each process of a suite was handed a seed for every test its binary held,
+/// about 40 bytes a test, so a suite of thousands of tests wrote hundreds of
+/// kilobytes to the launcher for every process it started. One seed, the
+/// suite's own, now stands for all of its tests.
+#[test]
+fn a_test_process_is_handed_the_same_however_many_tests() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let scratch = Scratch::repo("many_tests");
+    scratch.write(
+        "lib/m/BUILD.buri",
+        "library {\n  test { sources: [\"test/t.buri\"] }\n}\n",
+    );
+    scratch.write("lib/m/lib.buri", "export fn f(n: I64): I64 { n + 1 }\n");
+    let mut tests = String::from(
+        "from \"//lib/m\" import { f };\nfrom \"core/testing/assert\" import * as assert;\n",
+    );
+    for i in 0..400 {
+        tests.push_str(&format!(
+            "\ntest \"f {i}\" {{\n  assert.equal(f({i}), {});\n}}\n",
+            i + 1
+        ));
+    }
+    scratch.write("lib/m/test/t.buri", &tests);
+    let run = scratch.run_with_env(
+        &["test", "//...", "--color=never"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    let report = run.all();
+    assert!(
+        report.contains("400 passed, 0 failed"),
+        "every test passes:\n{report}"
+    );
+    let (Some(processes), Some(bytes)) = (
+        work_count(&report, "test processes"),
+        work_count(&report, "bytes handed to test processes"),
+    ) else {
+        return;
+    };
+    let each = bytes / processes;
+    assert!(
+        each < 2000.0,
+        "each test process was handed {each:.0} bytes ({bytes} for {processes} processes)"
+    );
+}

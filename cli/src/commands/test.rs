@@ -2026,7 +2026,6 @@ fn run_solo(
     };
     let written = write_stylesheet(binary.path(), &sheet);
     let build = Some(Build::Own(since(began)));
-    let seeds = std::sync::Arc::new(seeds_at(&[(0, tests.len())], seed_of(&key)));
     let spec = MemberSpec {
         slot,
         key,
@@ -2051,7 +2050,7 @@ fn run_solo(
         let program = binary.program().display().to_string();
         let mut snapshots = snapshot_env(&spec, shared, written);
         snapshots.extend(binary.environment());
-        let done = run_alone(&program, &spec, &seeds, &snapshots, shared);
+        let done = run_alone(&program, &spec, &snapshots, shared);
         // A failing verdict isn't cached, so the next run starts this binary again.
         if let Done::Answer {
             answer,
@@ -2088,7 +2087,7 @@ fn run_solo(
     // Told before any process starts, so the report waits for the link's
     // `--explain` lines however soon an answer arrives.
     tell.tell(Done::Linking { slot });
-    queue_members(binary, written, vec![(spec, seeds)], queue, shared);
+    queue_members(binary, written, vec![spec], queue, shared);
     Done::Built {
         slots: vec![slot],
         explain,
@@ -2106,7 +2105,6 @@ fn run_solo(
 fn run_alone(
     program: &str,
     spec: &MemberSpec,
-    seeds: &str,
     snapshots: &[(&str, String)],
     shared: &Shared,
 ) -> Done {
@@ -2130,7 +2128,7 @@ fn run_alone(
         program,
         limit,
         (0, tests.len()),
-        seeds,
+        &spec.seed(),
         snapshots,
         &mut notes,
     );
@@ -3652,7 +3650,6 @@ fn rerun(
             roots,
         } = *linked;
         let output = crate::build::buildfile::Output::for_platform(slot.platform, Span::NONE);
-        let seeds = std::sync::Arc::new(seeds_at(&ranges, seed_of(&slot.key)));
         let spec = MemberSpec {
             slot: i,
             key: slot.key.clone(),
@@ -3673,13 +3670,13 @@ fn rerun(
             build: None,
         };
         match found.iter_mut().find(|(j, ..)| j.link == link) {
-            Some((job, ..)) => job.members.push((spec, seeds)),
+            Some((job, ..)) => job.members.push(spec),
             None => {
                 let job = ServedJob {
                     binary: None,
                     link,
                     sheet,
-                    members: vec![(spec, seeds)],
+                    members: vec![spec],
                 };
                 found.push((job, session.root.join(at), target, output));
             }
@@ -3747,20 +3744,6 @@ fn private_test_binary(
     path
 }
 
-/// The seeds a suite's processes are handed when its blocks are `ranges` of a
-/// binary: its own seed at each of its blocks, and nothing that means anything
-/// at the blocks of the suites it shares the binary with.
-fn seeds_at(ranges: &[(usize, usize)], seed: u128) -> String {
-    let len = ranges.iter().map(|&(_, to)| to).max().unwrap_or(0);
-    let mut seeds = vec![String::from("0"); len];
-    for &(from, to) in ranges {
-        for s in seeds.iter_mut().take(to).skip(from) {
-            *s = seed.to_string();
-        }
-    }
-    seeds.join(",")
-}
-
 /// A binary an earlier run linked, and the suites to run in it.
 struct ServedJob {
     link: crate::build::cache::ActionKey,
@@ -3768,7 +3751,7 @@ struct ServedJob {
     /// Where the binary goes ([`actions::restored_test_binary`]), or `None`
     /// when the cache no longer holds it.
     binary: Option<actions::TestBinary>,
-    members: Vec<(MemberSpec, std::sync::Arc<String>)>,
+    members: Vec<MemberSpec>,
 }
 
 /// Puts a recorded binary back where it runs from and queues its members'
@@ -3787,7 +3770,7 @@ fn serve(job: ServedJob, queue: &Queue, tell: &Tell, shared: &Shared) -> Done {
     let Some(binary) =
         binary.and_then(|binary| actions::place_test_binary(&shared.root, &link, binary))
     else {
-        let slots = members.iter().map(|(m, _)| m.slot).collect();
+        let slots = members.iter().map(|m| m.slot).collect();
         return Done::Abandoned {
             slots,
             explain: String::new(),
@@ -3795,7 +3778,7 @@ fn serve(job: ServedJob, queue: &Queue, tell: &Tell, shared: &Shared) -> Done {
     };
     let sheet = write_stylesheet(binary.path(), &sheet);
     let build = settle(members.len(), since(began), tell);
-    for (member, _) in &mut members {
+    for member in &mut members {
         member.build = Some(build);
     }
     queue_members(binary, sheet, members, queue, shared);
@@ -4034,7 +4017,7 @@ enum Verdicts {
 /// start at and `buri_rt_test_enter` skips what is already reported. A clean run
 /// is one process, which is the case that has to stay cheap.
 ///
-/// `seeds` is [`SEED`]'s value, the same for every process this makes: the order
+/// `seed` is [`SEED`]'s value, the same for every process this makes: the order
 /// a block schedules in is a fact about the program and not about which process
 /// happened to reach it, so a suite resumed after a failure is a suite scheduled
 /// the way the run before it was.
@@ -4044,7 +4027,7 @@ fn run_blocks(
     program: &str,
     limit: Option<u32>,
     range: (usize, usize),
-    seeds: &str,
+    seed: &str,
     snapshots: &[(&str, String)],
     notes: &mut String,
 ) -> std::io::Result<Verdicts> {
@@ -4055,12 +4038,12 @@ fn run_blocks(
     while from < count {
         let start = from.to_string();
         // The snapshot entries are the same for every process this makes, for
-        // `seeds`'s reason: where a golden lives is a fact about the package
+        // `seed`'s reason: where a golden lives is a fact about the package
         // and not about which process reached the block.
         let mut env: Vec<(&str, &str)> = vec![
             (RESUME, start.as_str()),
             (STOP, stop.as_str()),
-            (SEED, seeds),
+            (SEED, seed),
         ];
         env.extend(
             snapshots
@@ -5055,10 +5038,6 @@ fn submit_group(
         }
         return Done::Progress;
     }
-    // One seed per *block*, because a suite's order is its own key's: a suite
-    // schedules the same way batched or alone.
-    let seed = |i: usize| info.keys.get(i).map(seed_of).unwrap_or_default();
-    let seeds: Vec<String> = selected.iter().map(|s| seed(s.owner).to_string()).collect();
     let tests = program.roots.tests();
     let members: Vec<(usize, MemberSpec)> = group
         .members
@@ -5129,7 +5108,6 @@ fn submit_group(
         output: info.output.clone(),
         program,
         tables,
-        seeds: seeds.join(","),
         members,
         step,
     };
@@ -5162,8 +5140,6 @@ struct GroupJob {
     output: crate::build::buildfile::Output,
     program: monomorphize::Program,
     tables: std::sync::Arc<crate::compiler::semantics::types::Tables>,
-    /// `BURI_TEST_SEED`: one per block, in the binary's numbering.
-    seeds: String,
     members: Vec<MemberSpec>,
     /// The build step the link ends.
     step: Step,
@@ -5203,6 +5179,17 @@ struct MemberSpec {
     build: Option<Build>,
 }
 
+impl MemberSpec {
+    /// [`SEED`]'s value for the member's processes: its own seed, which the
+    /// runtime reads as every block's. A process runs only its member's
+    /// blocks, so the other members' blocks need none, and one entry keeps
+    /// what each process is handed the same size however many tests the
+    /// binary holds.
+    fn seed(&self) -> String {
+        seed_of(&self.key).to_string()
+    }
+}
+
 /// Links a group's binary and queues a process per member, ahead of any new
 /// build: those finish work already paid for.
 ///
@@ -5214,7 +5201,6 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
         output,
         mut program,
         tables,
-        seeds,
         members,
         step,
     } = job;
@@ -5253,7 +5239,6 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
     let written = write_stylesheet(binary.path(), &sheet);
     let build = settle(step.suites, since(step.began), tell);
     let sheet = std::sync::Arc::new(sheet);
-    let seeds = std::sync::Arc::new(seeds);
     // The member `run_group` told it was linking.
     let first: Vec<SlotId> = members.iter().take(1).map(|m| m.slot).collect();
     let at = ran_at(&shared.root, &binary);
@@ -5262,7 +5247,7 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
         .map(|mut m| {
             m.remember = Some((link.clone(), std::sync::Arc::clone(&sheet), at.clone()));
             m.build = Some(build);
-            (m, std::sync::Arc::clone(&seeds))
+            m
         })
         .collect();
     queue_members(binary, written, members, queue, shared);
@@ -5306,13 +5291,13 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
 fn queue_members(
     binary: actions::TestBinary,
     sheet: Option<String>,
-    members: Vec<(MemberSpec, std::sync::Arc<String>)>,
+    members: Vec<MemberSpec>,
     queue: &Queue,
     shared: &Shared,
 ) {
     let binary = std::sync::Arc::new(binary);
     let width = jobs_of(&shared.flags);
-    for (spec, seeds) in members {
+    for spec in members {
         let ordered = spec.limit.is_some() || spec.paints;
         let blocks: Vec<usize> = spec
             .ranges
@@ -5363,7 +5348,6 @@ fn queue_members(
         for rank in ranks {
             let job = Job::Member(MemberJob {
                 binary: std::sync::Arc::clone(&binary),
-                seeds: std::sync::Arc::clone(&seeds),
                 sheet: sheet.clone(),
                 spec: std::sync::Arc::clone(&spec),
                 gathered: std::sync::Arc::clone(&gathered),
@@ -5400,7 +5384,6 @@ fn starts_of(
 /// binary is released when the last of them has finished with it.
 struct MemberJob {
     binary: std::sync::Arc<actions::TestBinary>,
-    seeds: std::sync::Arc<String>,
     sheet: Option<String>,
     spec: std::sync::Arc<MemberSpec>,
     gathered: std::sync::Arc<Gathering>,
@@ -5529,7 +5512,6 @@ fn run_member(job: MemberJob, queue: &Queue, shared: &Shared) -> Done {
     drop(all);
     let MemberJob {
         binary,
-        seeds,
         sheet,
         spec,
         gathered,
@@ -5538,7 +5520,7 @@ fn run_member(job: MemberJob, queue: &Queue, shared: &Shared) -> Done {
     snapshots.extend(binary.environment());
     let program = binary.program().display().to_string();
     if spec.limit.is_some() {
-        run_limited(&program, &spec, &gathered, &seeds, &snapshots);
+        run_limited(&program, &spec, &gathered, &snapshots);
     } else {
         loop {
             {
@@ -5548,7 +5530,7 @@ fn run_member(job: MemberJob, queue: &Queue, shared: &Shared) -> Done {
                 }
                 all.running += 1;
             }
-            let ran = run_pulled(&program, &spec, &gathered, &seeds, &snapshots);
+            let ran = run_pulled(&program, &spec, &gathered, &snapshots);
             gathered_of(&gathered).take(ran);
             gathered.changed.notify_all();
         }
@@ -5579,7 +5561,7 @@ fn run_member(job: MemberJob, queue: &Queue, shared: &Shared) -> Done {
                     notes: String::new(),
                     built: None,
                 },
-                None => run_alone(&program, &spec, &seeds, &snapshots, shared),
+                None => run_alone(&program, &spec, &snapshots, shared),
             }
         }
         done => done,
@@ -5592,7 +5574,6 @@ fn run_limited(
     program: &str,
     spec: &MemberSpec,
     gathered: &Gathering,
-    seeds: &str,
     snapshots: &[(&str, String)],
 ) {
     progress::testing(spec.slot.0, &spec.label);
@@ -5603,7 +5584,14 @@ fn run_limited(
     }
     for &range in &spec.ranges {
         let mut notes = String::new();
-        let ran = run_blocks(program, spec.limit, range, seeds, snapshots, &mut notes);
+        let ran = run_blocks(
+            program,
+            spec.limit,
+            range,
+            &spec.seed(),
+            snapshots,
+            &mut notes,
+        );
         let mut all = gathered_of(gathered);
         match ran {
             Ok(Verdicts::Blocks(mine)) => {
@@ -5727,7 +5715,6 @@ fn run_pulled(
     program: &str,
     spec: &MemberSpec,
     gathered: &Gathering,
-    seeds: &str,
     snapshots: &[(&str, String)],
 ) -> Pulled {
     use std::io::BufRead as _;
@@ -5736,7 +5723,7 @@ fn run_pulled(
     let Some(mut cmd) = test_process(program) else {
         return Pulled::Broken;
     };
-    cmd.env(RESUME, "0").env(PULL, "1").env(SEED, seeds);
+    cmd.env(RESUME, "0").env(PULL, "1").env(SEED, spec.seed());
     for (name, value) in snapshots {
         cmd.env(name, value);
     }

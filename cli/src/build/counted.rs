@@ -73,6 +73,9 @@ pub enum Count {
     NewExecutables,
     /// A process running tests, native or JavaScript.
     TestProcesses,
+    /// A byte of a test process's program, arguments and environment, as
+    /// `buri` hands them to the launcher (`build/launcher.rs`).
+    TestProcessBytes,
     /// A process running a generator's tool, kept or answering once.
     ToolProcesses,
     /// An anchor of a tool's answer read from a JSON value rather than
@@ -118,6 +121,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "system library symbols linked",
     "new executables launched",
     "test processes",
+    "bytes handed to test processes",
     "tool processes",
     "anchors read as JSON values",
     "bytes keyed",
