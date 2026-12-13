@@ -5,7 +5,7 @@
         "Zig": "zig 0.17.1; -O ReleaseFast",
         "Go": "go version go1.27.4 darwin/arm64; default go build",
         "Roc": "Roc compiler version nightly-2026-12-08-e7b92d0; roc build --opt=speed, echo platform",
-        "Buri": "buri at d129b925f (cargo build --release --features backend-llvm, with the resident lld), measured 2026-12-12 at a 1-minute load of 3–73, so compare its columns by instructions retired; the other languages are from 2026-12-10; buri build --release (LLVM) for Buri, the default dev build for Buri dev"
+        "Buri": "buri 0.0.0-dev from a checkout at e21a309d2; buri build --release (LLVM) for Buri, the default dev build for Buri dev"
     },
     "programs": {
         "astar": {
@@ -2298,23 +2298,23 @@
         },
         "cfold": {
             "build": {
-                "buri": { "compile_s": 0.090, "ok": true, "size": 573328 },
+                "buri": { "compile_s": 0.630, "ok": true, "size": 573328 },
                 "c_o2": { "compile_s": 0.14, "ok": true, "size": 33696 },
                 "c_o3": { "compile_s": 0.07, "ok": true, "size": 33664 },
                 "go": { "compile_s": 0.33, "ok": true, "size": 2446658 },
                 "roc": { "compile_s": 0.23, "ok": true, "size": 68272 },
                 "rust": { "compile_s": 2.04, "ok": true, "size": 378304 },
                 "zig": { "compile_s": 4.68, "ok": true, "size": 397296 },
-                "buri_dev": { "compile_s": 0.010, "ok": true, "size": 528788 }
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 528772 }
             },
             "attempts": 5,
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 36.51,
-                    "load_before": 31.89,
-                    "load_max": 36.51,
-                    "when": "2026-12-12 20:46:35"
+                    "load_after": 18.12,
+                    "load_before": 28.12,
+                    "load_max": 28.12,
+                    "when": "2026-12-12 23:39:26"
                 },
                 "roc": {
                     "attempts": 1,
@@ -2325,10 +2325,10 @@
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 36.51,
-                    "load_before": 31.89,
-                    "load_max": 36.51,
-                    "when": "2026-12-12 20:46:35"
+                    "load_after": 18.12,
+                    "load_before": 28.12,
+                    "load_max": 28.12,
+                    "when": "2026-12-12 23:39:26"
                 }
             },
             "load_after": 2.94,
@@ -2337,49 +2337,49 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 7.575740,
-                        "user": 3.46,
-                        "sys": 0.01,
-                        "instructions": 45262982565,
-                        "cycles": 10910028108,
-                        "peak_footprint": 13500800,
+                        "wall": 2.643257,
+                        "user": 2.63,
+                        "sys": 0.00,
+                        "instructions": 44503066880,
+                        "cycles": 9495594968,
+                        "peak_footprint": 13484416,
                         "max_rss": 14139392
                     },
                     {
-                        "wall": 7.647234,
-                        "user": 3.48,
-                        "sys": 0.01,
-                        "instructions": 45263208094,
-                        "cycles": 10937801502,
-                        "peak_footprint": 13517184,
-                        "max_rss": 14155776
+                        "wall": 2.542604,
+                        "user": 2.53,
+                        "sys": 0.00,
+                        "instructions": 44501886407,
+                        "cycles": 9329423505,
+                        "peak_footprint": 13484416,
+                        "max_rss": 14139392
                     },
                     {
-                        "wall": 7.503563,
-                        "user": 3.43,
-                        "sys": 0.01,
-                        "instructions": 45266167069,
-                        "cycles": 10847850347,
-                        "peak_footprint": 13517184,
-                        "max_rss": 14155776
+                        "wall": 2.534486,
+                        "user": 2.53,
+                        "sys": 0.00,
+                        "instructions": 44501774526,
+                        "cycles": 9314727413,
+                        "peak_footprint": 13517232,
+                        "max_rss": 14139392
                     },
                     {
-                        "wall": 7.548861,
-                        "user": 3.44,
-                        "sys": 0.01,
-                        "instructions": 45265948405,
-                        "cycles": 10883087505,
-                        "peak_footprint": 13517184,
-                        "max_rss": 14155776
+                        "wall": 2.602925,
+                        "user": 2.58,
+                        "sys": 0.00,
+                        "instructions": 44503674657,
+                        "cycles": 9373006861,
+                        "peak_footprint": 13484416,
+                        "max_rss": 14139392
                     },
                     {
-                        "wall": 7.835191,
-                        "user": 3.56,
-                        "sys": 0.01,
-                        "instructions": 45268202786,
-                        "cycles": 11149485139,
-                        "peak_footprint": 13517184,
-                        "max_rss": 14155776
+                        "wall": 2.575546,
+                        "user": 2.57,
+                        "sys": 0.00,
+                        "instructions": 44502226778,
+                        "cycles": 9312231802,
+                        "peak_footprint": 13484416,
+                        "max_rss": 14139392
                     }
                 ],
                 "c_o2": [
@@ -2666,49 +2666,49 @@
                 ],
                 "buri_dev": [
                     {
-                        "wall": 20.686560,
-                        "user": 8.85,
-                        "sys": 0.08,
-                        "instructions": 58053504268,
-                        "cycles": 27564696979,
-                        "peak_footprint": 57573784,
-                        "max_rss": 58228736
+                        "wall": 4.467707,
+                        "user": 4.45,
+                        "sys": 0.00,
+                        "instructions": 56941465021,
+                        "cycles": 16194314280,
+                        "peak_footprint": 65143216,
+                        "max_rss": 65781760
                     },
                     {
-                        "wall": 15.449436,
-                        "user": 7.50,
-                        "sys": 0.05,
-                        "instructions": 57991769629,
-                        "cycles": 23738789723,
-                        "peak_footprint": 57573784,
-                        "max_rss": 58228736
+                        "wall": 4.457261,
+                        "user": 4.44,
+                        "sys": 0.00,
+                        "instructions": 56941003706,
+                        "cycles": 16109612677,
+                        "peak_footprint": 65143216,
+                        "max_rss": 65781760
                     },
                     {
-                        "wall": 17.128546,
-                        "user": 7.24,
-                        "sys": 0.03,
-                        "instructions": 57944588663,
-                        "cycles": 22788581114,
-                        "peak_footprint": 57573784,
-                        "max_rss": 58228736
+                        "wall": 4.548794,
+                        "user": 4.54,
+                        "sys": 0.00,
+                        "instructions": 56940516334,
+                        "cycles": 16626996216,
+                        "peak_footprint": 65143216,
+                        "max_rss": 65781760
                     },
                     {
-                        "wall": 15.899096,
-                        "user": 7.08,
-                        "sys": 0.03,
-                        "instructions": 57932478993,
-                        "cycles": 22211054708,
-                        "peak_footprint": 57573784,
-                        "max_rss": 58228736
+                        "wall": 4.681399,
+                        "user": 4.67,
+                        "sys": 0.00,
+                        "instructions": 56943249136,
+                        "cycles": 16533318136,
+                        "peak_footprint": 65257928,
+                        "max_rss": 65880064
                     },
                     {
-                        "wall": 16.446703,
-                        "user": 6.97,
-                        "sys": 0.03,
-                        "instructions": 57936569058,
-                        "cycles": 21878367175,
-                        "peak_footprint": 57573784,
-                        "max_rss": 58228736
+                        "wall": 4.692276,
+                        "user": 4.68,
+                        "sys": 0.00,
+                        "instructions": 56945785861,
+                        "cycles": 16625127539,
+                        "peak_footprint": 65143216,
+                        "max_rss": 65781760
                     }
                 ]
             },
@@ -4333,8 +4333,8 @@
         },
         "deriv": {
             "build": {
-                "buri": { "compile_s": 0.090, "ok": true, "size": 574144 },
-                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 595460 },
+                "buri": { "compile_s": 0.180, "ok": true, "size": 574144 },
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 595444 },
                 "c_o2": { "compile_s": 0.11, "ok": true, "size": 33712 },
                 "c_o3": { "compile_s": 0.07, "ok": true, "size": 33680 },
                 "go": { "compile_s": 0.31, "ok": true, "size": 2446882 },
@@ -4346,17 +4346,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 73.35,
-                    "load_before": 68.72,
-                    "load_max": 73.35,
-                    "when": "2026-12-12 20:50:13"
+                    "load_after": 14.83,
+                    "load_before": 18.12,
+                    "load_max": 18.12,
+                    "when": "2026-12-12 23:39:44"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 73.35,
-                    "load_before": 68.72,
-                    "load_max": 73.35,
-                    "when": "2026-12-12 20:50:13"
+                    "load_after": 14.83,
+                    "load_before": 18.12,
+                    "load_max": 18.12,
+                    "when": "2026-12-12 23:39:44"
                 },
                 "roc": {
                     "attempts": 1,
@@ -4372,96 +4372,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 3.687183,
-                        "user": 1.49,
-                        "sys": 0.17,
-                        "instructions": 18361288167,
-                        "cycles": 5403231925,
+                        "wall": 1.312582,
+                        "user": 1.18,
+                        "sys": 0.11,
+                        "instructions": 18185444430,
+                        "cycles": 4613370761,
                         "peak_footprint": 1618216448,
                         "max_rss": 1618296832
                     },
                     {
-                        "wall": 3.645109,
-                        "user": 1.51,
-                        "sys": 0.17,
-                        "instructions": 18343400151,
-                        "cycles": 5404557287,
+                        "wall": 1.286841,
+                        "user": 1.16,
+                        "sys": 0.12,
+                        "instructions": 18184092490,
+                        "cycles": 4587103503,
                         "peak_footprint": 1618216448,
                         "max_rss": 1618296832
                     },
                     {
-                        "wall": 3.623697,
-                        "user": 1.51,
-                        "sys": 0.17,
-                        "instructions": 18342015891,
-                        "cycles": 5398232261,
+                        "wall": 1.389690,
+                        "user": 1.22,
+                        "sys": 0.12,
+                        "instructions": 18204691920,
+                        "cycles": 4701576017,
                         "peak_footprint": 1618216448,
                         "max_rss": 1618296832
                     },
                     {
-                        "wall": 4.085287,
-                        "user": 1.54,
-                        "sys": 0.17,
-                        "instructions": 18325907674,
-                        "cycles": 5474068433,
-                        "peak_footprint": 1618216448,
+                        "wall": 1.329707,
+                        "user": 1.19,
+                        "sys": 0.11,
+                        "instructions": 18188967912,
+                        "cycles": 4633267596,
+                        "peak_footprint": 1618232856,
                         "max_rss": 1618296832
                     },
                     {
-                        "wall": 4.608930,
-                        "user": 1.55,
-                        "sys": 0.18,
-                        "instructions": 18316378945,
-                        "cycles": 5490252220,
+                        "wall": 1.270338,
+                        "user": 1.14,
+                        "sys": 0.11,
+                        "instructions": 18184981530,
+                        "cycles": 4532978410,
                         "peak_footprint": 1618216448,
                         "max_rss": 1618296832
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 5.496477,
-                        "user": 1.94,
-                        "sys": 0.21,
-                        "instructions": 19618591248,
-                        "cycles": 6832926774,
+                        "wall": 1.562816,
+                        "user": 1.44,
+                        "sys": 0.11,
+                        "instructions": 19448967137,
+                        "cycles": 5595261076,
+                        "peak_footprint": 1618216448,
+                        "max_rss": 1618575360
+                    },
+                    {
+                        "wall": 1.578643,
+                        "user": 1.45,
+                        "sys": 0.11,
+                        "instructions": 19449396509,
+                        "cycles": 5642394482,
                         "peak_footprint": 1618200064,
                         "max_rss": 1618558976
                     },
                     {
-                        "wall": 5.298448,
-                        "user": 1.91,
-                        "sys": 0.21,
-                        "instructions": 19665542677,
-                        "cycles": 6796501272,
-                        "peak_footprint": 1618200064,
-                        "max_rss": 1618558976
+                        "wall": 1.610518,
+                        "user": 1.47,
+                        "sys": 0.12,
+                        "instructions": 19453180140,
+                        "cycles": 5686409388,
+                        "peak_footprint": 1618216448,
+                        "max_rss": 1618575360
                     },
                     {
-                        "wall": 5.884672,
-                        "user": 1.94,
-                        "sys": 0.22,
-                        "instructions": 19676277123,
-                        "cycles": 6881115254,
-                        "peak_footprint": 1618200064,
-                        "max_rss": 1618558976
+                        "wall": 1.606545,
+                        "user": 1.47,
+                        "sys": 0.12,
+                        "instructions": 19474256790,
+                        "cycles": 5682089486,
+                        "peak_footprint": 1618216448,
+                        "max_rss": 1618575360
                     },
                     {
-                        "wall": 4.811730,
-                        "user": 1.92,
-                        "sys": 0.21,
-                        "instructions": 19689996804,
-                        "cycles": 6857651321,
-                        "peak_footprint": 1618200064,
-                        "max_rss": 1618558976
-                    },
-                    {
-                        "wall": 5.555233,
-                        "user": 1.91,
-                        "sys": 0.29,
-                        "instructions": 19862374598,
-                        "cycles": 7043239775,
-                        "peak_footprint": 1618200064,
-                        "max_rss": 1618558976
+                        "wall": 1.599771,
+                        "user": 1.47,
+                        "sys": 0.11,
+                        "instructions": 19474061225,
+                        "cycles": 5664052145,
+                        "peak_footprint": 1618216448,
+                        "max_rss": 1618575360
                     }
                 ],
                 "c_o2": [
@@ -4751,8 +4751,8 @@
         },
         "dijkstra": {
             "build": {
-                "buri": { "compile_s": 0.070, "ok": true, "size": 574448 },
-                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 529956 },
+                "buri": { "compile_s": 0.150, "ok": true, "size": 574448 },
+                "buri_dev": { "compile_s": 0.090, "ok": true, "size": 529940 },
                 "c_o2": { "compile_s": 0.07, "ok": true, "size": 50144 },
                 "c_o3": { "compile_s": 0.07, "ok": true, "size": 50144 },
                 "go": { "compile_s": 0.31, "ok": true, "size": 2430610 },
@@ -4763,17 +4763,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 69.33,
-                    "load_before": 73.35,
-                    "load_max": 73.35,
-                    "when": "2026-12-12 20:51:41"
+                    "load_after": 11.92,
+                    "load_before": 14.83,
+                    "load_max": 14.83,
+                    "when": "2026-12-12 23:40:03"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 69.33,
-                    "load_before": 73.35,
-                    "load_max": 73.35,
-                    "when": "2026-12-12 20:51:41"
+                    "load_after": 11.92,
+                    "load_before": 14.83,
+                    "load_max": 14.83,
+                    "when": "2026-12-12 23:40:03"
                 }
             },
             "load_after": 1.67,
@@ -4782,96 +4782,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 3.711840,
-                        "user": 1.67,
-                        "sys": 0.02,
-                        "instructions": 4993938332,
-                        "cycles": 5298546603,
-                        "peak_footprint": 219562608,
-                        "max_rss": 220069888
+                        "wall": 0.978255,
+                        "user": 0.96,
+                        "sys": 0.00,
+                        "instructions": 4963477619,
+                        "cycles": 3479064630,
+                        "peak_footprint": 217514608,
+                        "max_rss": 218021888
                     },
                     {
-                        "wall": 3.600191,
-                        "user": 1.58,
-                        "sys": 0.02,
-                        "instructions": 5008331861,
-                        "cycles": 5166232875,
-                        "peak_footprint": 219464328,
-                        "max_rss": 219955200
+                        "wall": 1.136467,
+                        "user": 1.10,
+                        "sys": 0.01,
+                        "instructions": 4965126041,
+                        "cycles": 3962502996,
+                        "peak_footprint": 218038896,
+                        "max_rss": 218546176
                     },
                     {
-                        "wall": 4.843971,
-                        "user": 1.74,
-                        "sys": 0.02,
-                        "instructions": 5011373922,
-                        "cycles": 5566084598,
-                        "peak_footprint": 218595952,
-                        "max_rss": 219103232
+                        "wall": 1.023556,
+                        "user": 1.01,
+                        "sys": 0.00,
+                        "instructions": 4964131030,
+                        "cycles": 3640166554,
+                        "peak_footprint": 217498224,
+                        "max_rss": 218005504
                     },
                     {
-                        "wall": 5.062201,
-                        "user": 1.71,
-                        "sys": 0.02,
-                        "instructions": 5007006587,
-                        "cycles": 5487761017,
-                        "peak_footprint": 219693704,
-                        "max_rss": 220184576
+                        "wall": 1.063025,
+                        "user": 1.04,
+                        "sys": 0.00,
+                        "instructions": 4964694233,
+                        "cycles": 3778314201,
+                        "peak_footprint": 217514608,
+                        "max_rss": 218021888
                     },
                     {
-                        "wall": 4.220619,
-                        "user": 1.74,
-                        "sys": 0.02,
-                        "instructions": 5010127493,
-                        "cycles": 5522596795,
-                        "peak_footprint": 218808944,
-                        "max_rss": 219316224
+                        "wall": 1.097758,
+                        "user": 1.08,
+                        "sys": 0.00,
+                        "instructions": 4963889426,
+                        "cycles": 3910943268,
+                        "peak_footprint": 217498224,
+                        "max_rss": 218005504
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 8.914875,
-                        "user": 3.83,
-                        "sys": 0.03,
-                        "instructions": 14649781338,
-                        "cycles": 12139417911,
-                        "peak_footprint": 218612336,
-                        "max_rss": 219103232
+                        "wall": 2.168808,
+                        "user": 2.15,
+                        "sys": 0.00,
+                        "instructions": 14587921989,
+                        "cycles": 7813450261,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
                     },
                     {
-                        "wall": 9.067371,
-                        "user": 3.90,
-                        "sys": 0.03,
-                        "instructions": 14649472789,
-                        "cycles": 12273728055,
-                        "peak_footprint": 219120240,
-                        "max_rss": 219611136
+                        "wall": 2.186651,
+                        "user": 2.17,
+                        "sys": 0.00,
+                        "instructions": 14588162273,
+                        "cycles": 7883937854,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
                     },
                     {
-                        "wall": 9.499449,
-                        "user": 3.89,
-                        "sys": 0.03,
-                        "instructions": 14637697451,
-                        "cycles": 12289827892,
-                        "peak_footprint": 218612336,
-                        "max_rss": 219103232
+                        "wall": 2.086600,
+                        "user": 2.06,
+                        "sys": 0.00,
+                        "instructions": 14588215159,
+                        "cycles": 7615486116,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
                     },
                     {
-                        "wall": 13.032627,
-                        "user": 4.03,
-                        "sys": 0.03,
-                        "instructions": 14631519086,
-                        "cycles": 12714440224,
-                        "peak_footprint": 218595952,
-                        "max_rss": 219086848
+                        "wall": 2.120405,
+                        "user": 2.10,
+                        "sys": 0.00,
+                        "instructions": 14587429323,
+                        "cycles": 7635587142,
+                        "peak_footprint": 217547400,
+                        "max_rss": 218021888
                     },
                     {
-                        "wall": 11.848963,
-                        "user": 4.49,
-                        "sys": 0.04,
-                        "instructions": 14657053364,
-                        "cycles": 13901267993,
-                        "peak_footprint": 218612336,
-                        "max_rss": 219103232
+                        "wall": 2.037226,
+                        "user": 2.02,
+                        "sys": 0.01,
+                        "instructions": 14587754773,
+                        "cycles": 7448922164,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
                     }
                 ],
                 "c_o2": [
@@ -6313,8 +6313,8 @@
         },
         "hashmap": {
             "build": {
-                "buri": { "compile_s": 0.120, "ok": true, "size": 591024 },
-                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 546804 },
+                "buri": { "compile_s": 0.120, "ok": true, "size": 591008 },
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 546788 },
                 "c_o2": { "compile_s": 0.07, "ok": true, "size": 50064 },
                 "c_o3": { "compile_s": 0.07, "ok": true, "size": 50064 },
                 "go": { "compile_s": 0.31, "ok": true, "size": 2430114 },
@@ -6325,17 +6325,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 8.40,
-                    "load_before": 9.96,
-                    "load_max": 9.96,
-                    "when": "2026-12-12 20:55:12"
+                    "load_after": 17.10,
+                    "load_before": 11.93,
+                    "load_max": 17.10,
+                    "when": "2026-12-12 23:40:58"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 8.40,
-                    "load_before": 9.96,
-                    "load_max": 9.96,
-                    "when": "2026-12-12 20:55:12"
+                    "load_after": 17.10,
+                    "load_before": 11.93,
+                    "load_max": 17.10,
+                    "when": "2026-12-12 23:40:58"
                 }
             },
             "load_after": 1.49,
@@ -6344,96 +6344,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 0.897082,
-                        "user": 0.88,
-                        "sys": 0.00,
-                        "instructions": 4276772434,
-                        "cycles": 3267771738,
+                        "wall": 1.944963,
+                        "user": 1.50,
+                        "sys": 0.01,
+                        "instructions": 4286170173,
+                        "cycles": 4869243346,
                         "peak_footprint": 83919280,
                         "max_rss": 84574208
                     },
                     {
-                        "wall": 0.873253,
-                        "user": 0.86,
-                        "sys": 0.00,
-                        "instructions": 4276799066,
-                        "cycles": 3212185501,
+                        "wall": 1.906161,
+                        "user": 1.45,
+                        "sys": 0.02,
+                        "instructions": 4296292362,
+                        "cycles": 4736170500,
                         "peak_footprint": 83919280,
                         "max_rss": 84574208
                     },
                     {
-                        "wall": 0.870209,
-                        "user": 0.85,
-                        "sys": 0.00,
-                        "instructions": 4275803287,
-                        "cycles": 3206967881,
+                        "wall": 1.806648,
+                        "user": 1.42,
+                        "sys": 0.01,
+                        "instructions": 4292181551,
+                        "cycles": 4683975664,
                         "peak_footprint": 83919280,
                         "max_rss": 84574208
                     },
                     {
-                        "wall": 0.871116,
-                        "user": 0.85,
-                        "sys": 0.00,
-                        "instructions": 4282743726,
-                        "cycles": 3215198385,
+                        "wall": 1.935810,
+                        "user": 1.56,
+                        "sys": 0.02,
+                        "instructions": 4292338435,
+                        "cycles": 5010252044,
                         "peak_footprint": 83919280,
                         "max_rss": 84574208
                     },
                     {
-                        "wall": 0.880945,
-                        "user": 0.86,
-                        "sys": 0.00,
-                        "instructions": 4275147242,
-                        "cycles": 3234089295,
+                        "wall": 1.738013,
+                        "user": 1.40,
+                        "sys": 0.01,
+                        "instructions": 4279600649,
+                        "cycles": 4518049909,
                         "peak_footprint": 83919280,
                         "max_rss": 84574208
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 1.871480,
-                        "user": 1.86,
-                        "sys": 0.00,
-                        "instructions": 9166275377,
-                        "cycles": 6898676570,
-                        "peak_footprint": 83919280,
-                        "max_rss": 84574208
+                        "wall": 3.898271,
+                        "user": 3.10,
+                        "sys": 0.02,
+                        "instructions": 9202907264,
+                        "cycles": 9790673162,
+                        "peak_footprint": 83935664,
+                        "max_rss": 84590592
                     },
                     {
-                        "wall": 1.838804,
-                        "user": 1.82,
-                        "sys": 0.00,
-                        "instructions": 9167001240,
-                        "cycles": 6813148725,
-                        "peak_footprint": 83902896,
-                        "max_rss": 84557824
+                        "wall": 3.492813,
+                        "user": 2.92,
+                        "sys": 0.02,
+                        "instructions": 9188010130,
+                        "cycles": 9500034654,
+                        "peak_footprint": 83952072,
+                        "max_rss": 84590592
                     },
                     {
-                        "wall": 1.842557,
-                        "user": 1.83,
-                        "sys": 0.00,
-                        "instructions": 9168403107,
-                        "cycles": 6813374651,
-                        "peak_footprint": 83919280,
-                        "max_rss": 84574208
+                        "wall": 3.951176,
+                        "user": 3.05,
+                        "sys": 0.02,
+                        "instructions": 9202479171,
+                        "cycles": 9818840511,
+                        "peak_footprint": 83935664,
+                        "max_rss": 84590592
                     },
                     {
-                        "wall": 1.947059,
-                        "user": 1.92,
-                        "sys": 0.01,
-                        "instructions": 9181753189,
-                        "cycles": 7003317485,
-                        "peak_footprint": 83902896,
-                        "max_rss": 84557824
+                        "wall": 3.728044,
+                        "user": 2.99,
+                        "sys": 0.02,
+                        "instructions": 9197389398,
+                        "cycles": 9612187199,
+                        "peak_footprint": 83935664,
+                        "max_rss": 84590592
                     },
                     {
-                        "wall": 1.967682,
-                        "user": 1.95,
-                        "sys": 0.01,
-                        "instructions": 9179017783,
-                        "cycles": 7044600822,
-                        "peak_footprint": 83919280,
-                        "max_rss": 84574208
+                        "wall": 3.655076,
+                        "user": 2.97,
+                        "sys": 0.02,
+                        "instructions": 9190076459,
+                        "cycles": 9485106735,
+                        "peak_footprint": 83935664,
+                        "max_rss": 84590592
                     }
                 ],
                 "c_o2": [
@@ -6688,17 +6688,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 7.80,
-                    "load_before": 8.40,
-                    "load_max": 8.40,
-                    "when": "2026-12-12 20:55:54"
+                    "load_after": 18.77,
+                    "load_before": 17.10,
+                    "load_max": 18.83,
+                    "when": "2026-12-12 23:42:01"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 7.80,
-                    "load_before": 8.40,
-                    "load_max": 8.40,
-                    "when": "2026-12-12 20:55:54"
+                    "load_after": 18.77,
+                    "load_before": 17.10,
+                    "load_max": 18.83,
+                    "when": "2026-12-12 23:42:01"
                 }
             },
             "load_after": 1.69,
@@ -6707,96 +6707,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 2.341173,
-                        "user": 2.22,
-                        "sys": 0.10,
-                        "instructions": 47906375184,
-                        "cycles": 8556530597,
-                        "peak_footprint": 883524664,
-                        "max_rss": 883769344
+                        "wall": 3.853658,
+                        "user": 2.94,
+                        "sys": 0.14,
+                        "instructions": 47718510091,
+                        "cycles": 9858247644,
+                        "peak_footprint": 885769272,
+                        "max_rss": 886013952
                     },
                     {
-                        "wall": 2.381027,
-                        "user": 2.24,
-                        "sys": 0.11,
-                        "instructions": 47906055345,
-                        "cycles": 8609852281,
-                        "peak_footprint": 883524664,
-                        "max_rss": 883769344
+                        "wall": 3.843382,
+                        "user": 2.94,
+                        "sys": 0.15,
+                        "instructions": 47715269121,
+                        "cycles": 9855290827,
+                        "peak_footprint": 885769272,
+                        "max_rss": 886013952
                     },
                     {
-                        "wall": 2.591598,
-                        "user": 2.46,
-                        "sys": 0.10,
-                        "instructions": 47868417667,
-                        "cycles": 8942989603,
-                        "peak_footprint": 885195832,
-                        "max_rss": 885440512
-                    },
-                    {
-                        "wall": 3.004890,
-                        "user": 2.85,
-                        "sys": 0.12,
-                        "instructions": 47853554042,
-                        "cycles": 9654331897,
+                        "wall": 4.038905,
+                        "user": 2.92,
+                        "sys": 0.16,
+                        "instructions": 47769270687,
+                        "cycles": 9870846980,
                         "peak_footprint": 885785656,
                         "max_rss": 886030336
                     },
                     {
-                        "wall": 2.963828,
-                        "user": 2.80,
-                        "sys": 0.12,
-                        "instructions": 47867259397,
-                        "cycles": 9587424729,
-                        "peak_footprint": 885752888,
-                        "max_rss": 885997568
+                        "wall": 3.737257,
+                        "user": 2.94,
+                        "sys": 0.14,
+                        "instructions": 47726270253,
+                        "cycles": 9821314411,
+                        "peak_footprint": 884671544,
+                        "max_rss": 884916224
+                    },
+                    {
+                        "wall": 3.866313,
+                        "user": 2.97,
+                        "sys": 0.18,
+                        "instructions": 47801665840,
+                        "cycles": 9986299645,
+                        "peak_footprint": 885769272,
+                        "max_rss": 886013952
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 4.707659,
-                        "user": 4.54,
-                        "sys": 0.13,
-                        "instructions": 62963104346,
-                        "cycles": 15279992827,
+                        "wall": 6.371371,
+                        "user": 4.99,
+                        "sys": 0.18,
+                        "instructions": 62826721039,
+                        "cycles": 16335288222,
                         "peak_footprint": 884425784,
                         "max_rss": 884621312
                     },
                     {
-                        "wall": 4.609628,
-                        "user": 4.46,
-                        "sys": 0.12,
-                        "instructions": 62965960301,
-                        "cycles": 15092707375,
+                        "wall": 6.325280,
+                        "user": 4.91,
+                        "sys": 0.17,
+                        "instructions": 62806115185,
+                        "cycles": 16011231031,
+                        "peak_footprint": 884606008,
+                        "max_rss": 884801536
+                    },
+                    {
+                        "wall": 6.319686,
+                        "user": 4.95,
+                        "sys": 0.16,
+                        "instructions": 62821764713,
+                        "cycles": 16114542962,
+                        "peak_footprint": 885720120,
+                        "max_rss": 885915648
+                    },
+                    {
+                        "wall": 7.098291,
+                        "user": 5.28,
+                        "sys": 0.19,
+                        "instructions": 62826984415,
+                        "cycles": 17070782200,
                         "peak_footprint": 884425784,
                         "max_rss": 884621312
                     },
                     {
-                        "wall": 4.618836,
-                        "user": 4.46,
-                        "sys": 0.12,
-                        "instructions": 62957436878,
-                        "cycles": 15069521639,
-                        "peak_footprint": 884442192,
-                        "max_rss": 884621312
-                    },
-                    {
-                        "wall": 3.722555,
-                        "user": 3.60,
-                        "sys": 0.10,
-                        "instructions": 62946427652,
-                        "cycles": 13264426715,
-                        "peak_footprint": 883524664,
-                        "max_rss": 883720192
-                    },
-                    {
-                        "wall": 3.695536,
-                        "user": 3.57,
-                        "sys": 0.10,
-                        "instructions": 62966723747,
-                        "cycles": 13155061877,
-                        "peak_footprint": 883524664,
-                        "max_rss": 883720192
+                        "wall": 7.454758,
+                        "user": 4.96,
+                        "sys": 0.21,
+                        "instructions": 62875250302,
+                        "cycles": 16849222167,
+                        "peak_footprint": 885441592,
+                        "max_rss": 885637120
                     }
                 ],
                 "c_o2": [
@@ -10053,8 +10053,8 @@
         },
         "nqueens": {
             "build": {
-                "buri": { "compile_s": 0.060, "ok": true, "size": 556848 },
-                "buri_dev": { "compile_s": 0.010, "ok": true, "size": 512580 },
+                "buri": { "compile_s": 0.060, "ok": true, "size": 556832 },
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 512564 },
                 "c_o2": { "compile_s": 0.07, "ok": true, "size": 33552 },
                 "c_o3": { "compile_s": 0.08, "ok": true, "size": 33536 },
                 "go": { "compile_s": 0.35, "ok": true, "size": 2429874 },
@@ -10066,17 +10066,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 5.80,
-                    "load_before": 6.31,
-                    "load_max": 6.31,
-                    "when": "2026-12-12 21:03:13"
+                    "load_after": 15.87,
+                    "load_before": 18.77,
+                    "load_max": 18.77,
+                    "when": "2026-12-12 23:42:13"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 5.80,
-                    "load_before": 6.31,
-                    "load_max": 6.31,
-                    "when": "2026-12-12 21:03:13"
+                    "load_after": 15.87,
+                    "load_before": 18.77,
+                    "load_max": 18.77,
+                    "when": "2026-12-12 23:42:13"
                 }
             },
             "load_after": 1.67,
@@ -10085,96 +10085,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 0.571015,
+                        "wall": 0.574183,
                         "user": 0.54,
                         "sys": 0.02,
-                        "instructions": 5823098229,
-                        "cycles": 2048029235,
+                        "instructions": 5838300228,
+                        "cycles": 2084223421,
                         "peak_footprint": 342753952,
                         "max_rss": 343244800
                     },
                     {
-                        "wall": 0.569874,
+                        "wall": 0.571657,
                         "user": 0.54,
                         "sys": 0.02,
-                        "instructions": 5822540834,
-                        "cycles": 2048196230,
-                        "peak_footprint": 342753952,
-                        "max_rss": 343244800
+                        "instructions": 5839307281,
+                        "cycles": 2074917576,
+                        "peak_footprint": 342770336,
+                        "max_rss": 343261184
                     },
                     {
-                        "wall": 0.575900,
-                        "user": 0.54,
+                        "wall": 0.564867,
+                        "user": 0.53,
                         "sys": 0.02,
-                        "instructions": 5838550565,
-                        "cycles": 2066077154,
-                        "peak_footprint": 342753952,
-                        "max_rss": 343244800
+                        "instructions": 5828967292,
+                        "cycles": 2061524149,
+                        "peak_footprint": 342737568,
+                        "max_rss": 343228416
                     },
                     {
-                        "wall": 0.571644,
+                        "wall": 0.574196,
                         "user": 0.54,
                         "sys": 0.02,
-                        "instructions": 5823423519,
-                        "cycles": 2052755615,
-                        "peak_footprint": 342753952,
-                        "max_rss": 343244800
+                        "instructions": 5838611587,
+                        "cycles": 2081937747,
+                        "peak_footprint": 342737568,
+                        "max_rss": 343228416
                     },
                     {
-                        "wall": 0.572699,
+                        "wall": 0.579674,
                         "user": 0.54,
                         "sys": 0.02,
-                        "instructions": 5824197072,
-                        "cycles": 2057588687,
-                        "peak_footprint": 342753952,
-                        "max_rss": 343244800
+                        "instructions": 5838653370,
+                        "cycles": 2075266153,
+                        "peak_footprint": 342770336,
+                        "max_rss": 343261184
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 1.236725,
-                        "user": 1.20,
+                        "wall": 1.388925,
+                        "user": 1.34,
                         "sys": 0.02,
-                        "instructions": 13350813337,
-                        "cycles": 4451162075,
-                        "peak_footprint": 342770336,
-                        "max_rss": 343277568
-                    },
-                    {
-                        "wall": 1.366336,
-                        "user": 1.33,
-                        "sys": 0.02,
-                        "instructions": 13351301695,
-                        "cycles": 4923957560,
+                        "instructions": 13342877568,
+                        "cycles": 4915826217,
                         "peak_footprint": 342786720,
                         "max_rss": 343293952
                     },
                     {
-                        "wall": 1.210098,
-                        "user": 1.17,
+                        "wall": 1.308158,
+                        "user": 1.26,
                         "sys": 0.02,
-                        "instructions": 13355722283,
-                        "cycles": 4326504029,
-                        "peak_footprint": 343343776,
-                        "max_rss": 343851008
-                    },
-                    {
-                        "wall": 1.367315,
-                        "user": 1.34,
-                        "sys": 0.02,
-                        "instructions": 13346132241,
-                        "cycles": 4932022888,
-                        "peak_footprint": 342786744,
-                        "max_rss": 343277568
-                    },
-                    {
-                        "wall": 1.208497,
-                        "user": 1.18,
-                        "sys": 0.02,
-                        "instructions": 13349971533,
-                        "cycles": 4351796280,
+                        "instructions": 13349807036,
+                        "cycles": 4565949397,
                         "peak_footprint": 342770336,
                         "max_rss": 343277568
+                    },
+                    {
+                        "wall": 1.318424,
+                        "user": 1.27,
+                        "sys": 0.02,
+                        "instructions": 13356678654,
+                        "cycles": 4605785817,
+                        "peak_footprint": 342770336,
+                        "max_rss": 343277568
+                    },
+                    {
+                        "wall": 1.353175,
+                        "user": 1.23,
+                        "sys": 0.02,
+                        "instructions": 13359410239,
+                        "cycles": 4457354649,
+                        "peak_footprint": 342786720,
+                        "max_rss": 343293952
+                    },
+                    {
+                        "wall": 1.372473,
+                        "user": 1.24,
+                        "sys": 0.03,
+                        "instructions": 13370607257,
+                        "cycles": 4523745959,
+                        "peak_footprint": 343851680,
+                        "max_rss": 344358912
                     }
                 ],
                 "c_o2": [
@@ -13608,7 +13608,7 @@
         },
         "rbtree_ck": {
             "build": {
-                "buri": { "compile_s": 0.110, "ok": true, "size": 573472 },
+                "buri": { "compile_s": 0.140, "ok": true, "size": 573456 },
                 "buri_dev": { "compile_s": 0.020, "ok": true, "size": 528740 },
                 "c_o2": { "compile_s": 0.1, "ok": true, "size": 33568 },
                 "c_o3": { "compile_s": 0.07, "ok": true, "size": 33552 },
@@ -13621,17 +13621,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 4.39,
-                    "load_before": 4.19,
-                    "load_max": 4.39,
-                    "when": "2026-12-12 21:05:32"
+                    "load_after": 14.05,
+                    "load_before": 15.87,
+                    "load_max": 15.87,
+                    "when": "2026-12-12 23:42:25"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 4.39,
-                    "load_before": 4.19,
-                    "load_max": 4.39,
-                    "when": "2026-12-12 21:05:32"
+                    "load_after": 14.05,
+                    "load_before": 15.87,
+                    "load_max": 15.87,
+                    "when": "2026-12-12 23:42:25"
                 }
             },
             "load_after": 1.82,
@@ -13640,96 +13640,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 0.793504,
-                        "user": 0.72,
-                        "sys": 0.06,
-                        "instructions": 14277366577,
-                        "cycles": 2790899046,
+                        "wall": 0.806855,
+                        "user": 0.71,
+                        "sys": 0.08,
+                        "instructions": 14339274949,
+                        "cycles": 2850749307,
                         "peak_footprint": 848659440,
                         "max_rss": 848969728
                     },
                     {
-                        "wall": 0.789312,
+                        "wall": 0.810111,
                         "user": 0.71,
-                        "sys": 0.06,
-                        "instructions": 14279011039,
-                        "cycles": 2789501408,
+                        "sys": 0.07,
+                        "instructions": 14298071232,
+                        "cycles": 2832126333,
                         "peak_footprint": 848659440,
                         "max_rss": 848969728
                     },
                     {
-                        "wall": 0.781608,
-                        "user": 0.71,
-                        "sys": 0.06,
-                        "instructions": 14257148720,
-                        "cycles": 2759446159,
-                        "peak_footprint": 848643056,
-                        "max_rss": 848953344
+                        "wall": 0.765159,
+                        "user": 0.68,
+                        "sys": 0.07,
+                        "instructions": 14279421116,
+                        "cycles": 2759974526,
+                        "peak_footprint": 848659440,
+                        "max_rss": 848969728
                     },
                     {
-                        "wall": 0.793767,
-                        "user": 0.71,
-                        "sys": 0.06,
-                        "instructions": 14281719001,
-                        "cycles": 2807158974,
-                        "peak_footprint": 848643056,
-                        "max_rss": 848953344
+                        "wall": 0.790096,
+                        "user": 0.70,
+                        "sys": 0.08,
+                        "instructions": 14305142525,
+                        "cycles": 2816066841,
+                        "peak_footprint": 848659440,
+                        "max_rss": 848969728
                     },
                     {
-                        "wall": 0.788016,
-                        "user": 0.71,
-                        "sys": 0.06,
-                        "instructions": 14276115959,
-                        "cycles": 2783087910,
-                        "peak_footprint": 848643056,
-                        "max_rss": 848953344
+                        "wall": 0.771713,
+                        "user": 0.69,
+                        "sys": 0.07,
+                        "instructions": 14292375986,
+                        "cycles": 2790883539,
+                        "peak_footprint": 848659440,
+                        "max_rss": 848969728
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 1.187891,
-                        "user": 1.11,
-                        "sys": 0.06,
-                        "instructions": 17991996386,
-                        "cycles": 4214940637,
-                        "peak_footprint": 751879080,
-                        "max_rss": 752271360
-                    },
-                    {
-                        "wall": 1.187716,
+                        "wall": 1.248452,
                         "user": 1.12,
-                        "sys": 0.05,
-                        "instructions": 17984041258,
-                        "cycles": 4216223885,
-                        "peak_footprint": 751879080,
-                        "max_rss": 752271360
-                    },
-                    {
-                        "wall": 1.176458,
-                        "user": 1.11,
                         "sys": 0.06,
-                        "instructions": 17984270375,
-                        "cycles": 4178412793,
+                        "instructions": 18005606025,
+                        "cycles": 4274428008,
+                        "peak_footprint": 751911872,
+                        "max_rss": 752287744
+                    },
+                    {
+                        "wall": 1.190433,
+                        "user": 1.11,
+                        "sys": 0.07,
+                        "instructions": 18012215513,
+                        "cycles": 4230741448,
+                        "peak_footprint": 751895464,
+                        "max_rss": 752287744
+                    },
+                    {
+                        "wall": 1.158145,
+                        "user": 1.08,
+                        "sys": 0.06,
+                        "instructions": 18002150808,
+                        "cycles": 4200447320,
                         "peak_footprint": 751879080,
                         "max_rss": 752271360
                     },
                     {
-                        "wall": 1.161645,
+                        "wall": 1.181317,
                         "user": 1.10,
-                        "sys": 0.05,
-                        "instructions": 17938414318,
-                        "cycles": 4148894885,
+                        "sys": 0.06,
+                        "instructions": 18005066940,
+                        "cycles": 4224431736,
+                        "peak_footprint": 751879080,
+                        "max_rss": 752271360
+                    },
+                    {
+                        "wall": 1.226891,
+                        "user": 1.13,
+                        "sys": 0.08,
+                        "instructions": 18078853093,
+                        "cycles": 4345629631,
                         "peak_footprint": 751862696,
                         "max_rss": 752254976
-                    },
-                    {
-                        "wall": 1.169019,
-                        "user": 1.10,
-                        "sys": 0.05,
-                        "instructions": 17959211654,
-                        "cycles": 4163898619,
-                        "peak_footprint": 751879080,
-                        "max_rss": 752271360
                     }
                 ],
                 "c_o2": [
@@ -16971,8 +16971,8 @@
         },
         "treap": {
             "build": {
-                "buri": { "compile_s": 0.120, "ok": true, "size": 573472 },
-                "buri_dev": { "compile_s": 0.010, "ok": true, "size": 529028 },
+                "buri": { "compile_s": 0.120, "ok": true, "size": 573392 },
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 512516 },
                 "c_o2": { "compile_s": 0.07, "ok": true, "size": 50192 },
                 "c_o3": { "compile_s": 0.06, "ok": true, "size": 50192 },
                 "go": { "compile_s": 0.31, "ok": true, "size": 2429954 },
@@ -16983,17 +16983,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 2.95,
-                    "load_before": 3.24,
-                    "load_max": 3.24,
-                    "when": "2026-12-12 21:11:41"
+                    "load_after": 36.94,
+                    "load_before": 14.05,
+                    "load_max": 37.11,
+                    "when": "2026-12-12 23:43:45"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 2.95,
-                    "load_before": 3.24,
-                    "load_max": 3.24,
-                    "when": "2026-12-12 21:11:41"
+                    "load_after": 36.94,
+                    "load_before": 14.05,
+                    "load_max": 37.11,
+                    "when": "2026-12-12 23:43:45"
                 }
             },
             "load_after": 1.61,
@@ -17002,95 +17002,95 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 2.351043,
-                        "user": 2.31,
-                        "sys": 0.01,
-                        "instructions": 18720087142,
-                        "cycles": 8514260978,
-                        "peak_footprint": 115458504,
-                        "max_rss": 116080640
-                    },
-                    {
-                        "wall": 2.353507,
-                        "user": 2.32,
-                        "sys": 0.01,
-                        "instructions": 18720467512,
-                        "cycles": 8607787412,
-                        "peak_footprint": 115458504,
-                        "max_rss": 116080640
-                    },
-                    {
-                        "wall": 2.301299,
-                        "user": 2.28,
-                        "sys": 0.01,
-                        "instructions": 18720162580,
-                        "cycles": 8434196158,
+                        "wall": 7.867011,
+                        "user": 4.80,
+                        "sys": 0.06,
+                        "instructions": 15087973578,
+                        "cycles": 15193147983,
                         "peak_footprint": 115474888,
-                        "max_rss": 116097024
+                        "max_rss": 116113408
                     },
                     {
-                        "wall": 2.265664,
-                        "user": 2.24,
-                        "sys": 0.01,
-                        "instructions": 18719816655,
-                        "cycles": 8349876940,
-                        "peak_footprint": 115458504,
-                        "max_rss": 116080640
+                        "wall": 7.113749,
+                        "user": 4.61,
+                        "sys": 0.05,
+                        "instructions": 15054767440,
+                        "cycles": 14421899188,
+                        "peak_footprint": 115474888,
+                        "max_rss": 116113408
                     },
                     {
-                        "wall": 2.240805,
-                        "user": 2.22,
-                        "sys": 0.01,
-                        "instructions": 18719226312,
-                        "cycles": 8268290709,
-                        "peak_footprint": 115458504,
-                        "max_rss": 116080640
+                        "wall": 6.446988,
+                        "user": 4.46,
+                        "sys": 0.05,
+                        "instructions": 15070145648,
+                        "cycles": 14124100056,
+                        "peak_footprint": 115474888,
+                        "max_rss": 116113408
+                    },
+                    {
+                        "wall": 5.964905,
+                        "user": 4.37,
+                        "sys": 0.04,
+                        "instructions": 15054230603,
+                        "cycles": 13844371491,
+                        "peak_footprint": 115474888,
+                        "max_rss": 116113408
+                    },
+                    {
+                        "wall": 6.042129,
+                        "user": 4.27,
+                        "sys": 0.04,
+                        "instructions": 15056728566,
+                        "cycles": 13623228837,
+                        "peak_footprint": 115491272,
+                        "max_rss": 116129792
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 2.431758,
-                        "user": 2.41,
-                        "sys": 0.00,
-                        "instructions": 24126397546,
-                        "cycles": 8973442599,
+                        "wall": 7.550292,
+                        "user": 4.77,
+                        "sys": 0.04,
+                        "instructions": 19085770466,
+                        "cycles": 15098308780,
                         "peak_footprint": 58409368,
-                        "max_rss": 59097088
-                    },
-                    {
-                        "wall": 2.447835,
-                        "user": 2.43,
-                        "sys": 0.00,
-                        "instructions": 24126737549,
-                        "cycles": 9021703535,
-                        "peak_footprint": 58392984,
                         "max_rss": 59080704
                     },
                     {
-                        "wall": 2.429194,
-                        "user": 2.41,
-                        "sys": 0.00,
-                        "instructions": 24125800899,
-                        "cycles": 8966295097,
+                        "wall": 7.922906,
+                        "user": 5.00,
+                        "sys": 0.04,
+                        "instructions": 19089278867,
+                        "cycles": 15595227976,
                         "peak_footprint": 58409368,
-                        "max_rss": 59097088
-                    },
-                    {
-                        "wall": 2.489569,
-                        "user": 2.47,
-                        "sys": 0.00,
-                        "instructions": 24126642032,
-                        "cycles": 9154162459,
-                        "peak_footprint": 58392984,
                         "max_rss": 59080704
                     },
                     {
-                        "wall": 2.432554,
-                        "user": 2.42,
-                        "sys": 0.00,
-                        "instructions": 24126142817,
-                        "cycles": 8980006004,
-                        "peak_footprint": 58392984,
+                        "wall": 6.708084,
+                        "user": 4.72,
+                        "sys": 0.05,
+                        "instructions": 19124614315,
+                        "cycles": 15127182911,
+                        "peak_footprint": 58409368,
+                        "max_rss": 59080704
+                    },
+                    {
+                        "wall": 7.580408,
+                        "user": 4.89,
+                        "sys": 0.04,
+                        "instructions": 19105031924,
+                        "cycles": 15449288568,
+                        "peak_footprint": 58409368,
+                        "max_rss": 59080704
+                    },
+                    {
+                        "wall": 7.378966,
+                        "user": 4.87,
+                        "sys": 0.03,
+                        "instructions": 19074105800,
+                        "cycles": 15310639993,
+                        "peak_footprint": 58409368,
                         "max_rss": 59080704
                     }
                 ],
@@ -17334,8 +17334,8 @@
         },
         "tree_interp": {
             "build": {
-                "buri": { "compile_s": 0.160, "ok": true, "size": 608960 },
-                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 565284 },
+                "buri": { "compile_s": 0.150, "ok": true, "size": 592368 },
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 548772 },
                 "c_o2": { "compile_s": 0.19, "ok": true, "size": 34704 },
                 "c_o3": { "compile_s": 0.09, "ok": true, "size": 34624 },
                 "go": { "compile_s": 0.32, "ok": true, "size": 2447394 },
@@ -17346,17 +17346,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 2.90,
-                    "load_before": 2.95,
-                    "load_max": 2.95,
-                    "when": "2026-12-12 21:12:12"
+                    "load_after": 42.35,
+                    "load_before": 36.94,
+                    "load_max": 45.39,
+                    "when": "2026-12-12 23:44:35"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 2.90,
-                    "load_before": 2.95,
-                    "load_max": 2.95,
-                    "when": "2026-12-12 21:12:12"
+                    "load_after": 42.35,
+                    "load_before": 36.94,
+                    "load_max": 45.39,
+                    "when": "2026-12-12 23:44:35"
                 }
             },
             "load_after": 1.92,
@@ -17365,96 +17365,96 @@
             "runs": {
                 "buri": [
                     {
-                        "wall": 2.109569,
-                        "user": 2.10,
-                        "sys": 0.00,
-                        "instructions": 45590441159,
-                        "cycles": 7515743339,
+                        "wall": 3.045091,
+                        "user": 1.94,
+                        "sys": 0.01,
+                        "instructions": 29563934039,
+                        "cycles": 6233070603,
                         "peak_footprint": 1507712,
-                        "max_rss": 2162688
+                        "max_rss": 2195456
                     },
                     {
-                        "wall": 1.903700,
+                        "wall": 2.848508,
+                        "user": 1.96,
+                        "sys": 0.01,
+                        "instructions": 29558258648,
+                        "cycles": 6256974736,
+                        "peak_footprint": 1507712,
+                        "max_rss": 2195456
+                    },
+                    {
+                        "wall": 2.394769,
+                        "user": 1.93,
+                        "sys": 0.00,
+                        "instructions": 29550131432,
+                        "cycles": 6193343557,
+                        "peak_footprint": 1507712,
+                        "max_rss": 2195456
+                    },
+                    {
+                        "wall": 2.344735,
                         "user": 1.89,
                         "sys": 0.00,
-                        "instructions": 45590087281,
-                        "cycles": 7021561576,
+                        "instructions": 29553300304,
+                        "cycles": 6156753353,
                         "peak_footprint": 1507712,
-                        "max_rss": 2162688
+                        "max_rss": 2195456
                     },
                     {
-                        "wall": 1.888310,
-                        "user": 1.88,
-                        "sys": 0.00,
-                        "instructions": 45590038553,
-                        "cycles": 6964064050,
+                        "wall": 2.606022,
+                        "user": 1.93,
+                        "sys": 0.01,
+                        "instructions": 29553631236,
+                        "cycles": 6207912509,
                         "peak_footprint": 1507712,
-                        "max_rss": 2162688
-                    },
-                    {
-                        "wall": 1.904111,
-                        "user": 1.90,
-                        "sys": 0.00,
-                        "instructions": 45589992391,
-                        "cycles": 6955575430,
-                        "peak_footprint": 1507712,
-                        "max_rss": 2162688
-                    },
-                    {
-                        "wall": 1.914536,
-                        "user": 1.89,
-                        "sys": 0.00,
-                        "instructions": 45590636093,
-                        "cycles": 6973878711,
-                        "peak_footprint": 1507712,
-                        "max_rss": 2162688
+                        "max_rss": 2195456
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 3.252150,
-                        "user": 3.24,
-                        "sys": 0.00,
-                        "instructions": 57587404008,
-                        "cycles": 12005253304,
+                        "wall": 6.237832,
+                        "user": 4.19,
+                        "sys": 0.01,
+                        "instructions": 37959497433,
+                        "cycles": 13099933387,
+                        "peak_footprint": 1540480,
+                        "max_rss": 2211840
+                    },
+                    {
+                        "wall": 7.278124,
+                        "user": 4.55,
+                        "sys": 0.02,
+                        "instructions": 37976636574,
+                        "cycles": 13913934475,
                         "peak_footprint": 1556888,
-                        "max_rss": 2228224
+                        "max_rss": 2211840
                     },
                     {
-                        "wall": 3.271440,
-                        "user": 3.26,
-                        "sys": 0.00,
-                        "instructions": 57587002949,
-                        "cycles": 12073873314,
+                        "wall": 7.681178,
+                        "user": 4.35,
+                        "sys": 0.03,
+                        "instructions": 38007681698,
+                        "cycles": 13944397511,
                         "peak_footprint": 1540480,
-                        "max_rss": 2228224
+                        "max_rss": 2211840
                     },
                     {
-                        "wall": 3.276513,
-                        "user": 3.27,
+                        "wall": 2.949712,
+                        "user": 2.92,
                         "sys": 0.00,
-                        "instructions": 57587301266,
-                        "cycles": 12096327255,
+                        "instructions": 37930028119,
+                        "cycles": 10496850093,
                         "peak_footprint": 1540480,
-                        "max_rss": 2228224
+                        "max_rss": 2211840
                     },
                     {
-                        "wall": 3.297431,
-                        "user": 3.27,
+                        "wall": 2.979380,
+                        "user": 2.95,
                         "sys": 0.00,
-                        "instructions": 57587039413,
-                        "cycles": 12069363968,
+                        "instructions": 37928996844,
+                        "cycles": 10576180416,
                         "peak_footprint": 1540480,
-                        "max_rss": 2228224
-                    },
-                    {
-                        "wall": 3.253790,
-                        "user": 3.24,
-                        "sys": 0.00,
-                        "instructions": 57586799822,
-                        "cycles": 12013414072,
-                        "peak_footprint": 1540480,
-                        "max_rss": 2228224
+                        "max_rss": 2211840
                     }
                 ],
                 "c_o2": [
@@ -18834,111 +18834,111 @@
         },
         "dijkstra_shared": {
             "build": {
-                "buri": { "compile_s": 0.080, "ok": true, "size": 574448 },
-                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 529956 }
+                "buri": { "compile_s": 0.200, "ok": true, "size": 574448 },
+                "buri_dev": { "compile_s": 0.020, "ok": true, "size": 529940 }
             },
             "runs": {
                 "buri": [
                     {
-                        "wall": 2.773156,
-                        "user": 1.98,
-                        "sys": 0.02,
-                        "instructions": 4998264493,
-                        "cycles": 6234619824,
-                        "peak_footprint": 219644528,
-                        "max_rss": 220151808
-                    },
-                    {
-                        "wall": 3.709711,
-                        "user": 2.63,
-                        "sys": 0.04,
-                        "instructions": 5032255743,
-                        "cycles": 8180112700,
-                        "peak_footprint": 218825328,
-                        "max_rss": 219332608
-                    },
-                    {
-                        "wall": 1.056986,
-                        "user": 0.97,
-                        "sys": 0.02,
-                        "instructions": 4977199065,
-                        "cycles": 3539565426,
-                        "peak_footprint": 218579568,
-                        "max_rss": 219086848
-                    },
-                    {
-                        "wall": 0.844827,
-                        "user": 0.83,
+                        "wall": 0.872255,
+                        "user": 0.85,
                         "sys": 0.00,
-                        "instructions": 4963268163,
-                        "cycles": 3095066922,
+                        "instructions": 4963458304,
+                        "cycles": 3131972294,
                         "peak_footprint": 217514608,
                         "max_rss": 218021888
                     },
                     {
-                        "wall": 0.829481,
-                        "user": 0.81,
+                        "wall": 0.856633,
+                        "user": 0.84,
                         "sys": 0.00,
-                        "instructions": 4963095655,
-                        "cycles": 3041090792,
+                        "instructions": 4963276047,
+                        "cycles": 3081280034,
+                        "peak_footprint": 217514608,
+                        "max_rss": 218021888
+                    },
+                    {
+                        "wall": 0.874257,
+                        "user": 0.86,
+                        "sys": 0.00,
+                        "instructions": 4963138211,
+                        "cycles": 3141387556,
+                        "peak_footprint": 217498224,
+                        "max_rss": 218005504
+                    },
+                    {
+                        "wall": 0.980822,
+                        "user": 0.96,
+                        "sys": 0.00,
+                        "instructions": 4963706747,
+                        "cycles": 3468032880,
+                        "peak_footprint": 217514608,
+                        "max_rss": 218021888
+                    },
+                    {
+                        "wall": 0.961226,
+                        "user": 0.94,
+                        "sys": 0.00,
+                        "instructions": 4963491871,
+                        "cycles": 3447291911,
                         "peak_footprint": 217514608,
                         "max_rss": 218021888
                     }
                 ],
                 "buri_dev": [
                     {
-                        "wall": 4.398441,
-                        "user": 3.99,
-                        "sys": 0.02,
-                        "instructions": 14603910660,
-                        "cycles": 12462682251,
-                        "peak_footprint": 218055280,
-                        "max_rss": 218546176
-                    },
-                    {
-                        "wall": 2.354244,
-                        "user": 2.32,
-                        "sys": 0.01,
-                        "instructions": 14590911627,
-                        "cycles": 8331305820,
-                        "peak_footprint": 218612336,
-                        "max_rss": 219103232
-                    },
-                    {
-                        "wall": 2.166998,
-                        "user": 2.15,
+                        "wall": 2.149945,
+                        "user": 2.13,
                         "sys": 0.00,
-                        "instructions": 14589571008,
-                        "cycles": 7823965951,
-                        "peak_footprint": 217514608,
-                        "max_rss": 218005504
-                    },
-                    {
-                        "wall": 2.561163,
-                        "user": 2.52,
-                        "sys": 0.02,
-                        "instructions": 14626694228,
-                        "cycles": 9037168687,
+                        "instructions": 14589037372,
+                        "cycles": 7723191114,
                         "peak_footprint": 217530992,
                         "max_rss": 218021888
                     },
                     {
-                        "wall": 2.566014,
-                        "user": 2.49,
+                        "wall": 2.319731,
+                        "user": 2.29,
+                        "sys": 0.00,
+                        "instructions": 14588769280,
+                        "cycles": 8171518295,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
+                    },
+                    {
+                        "wall": 2.208298,
+                        "user": 2.19,
+                        "sys": 0.00,
+                        "instructions": 14589240571,
+                        "cycles": 7929265613,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
+                    },
+                    {
+                        "wall": 2.192657,
+                        "user": 2.17,
+                        "sys": 0.00,
+                        "instructions": 14588976616,
+                        "cycles": 7877962294,
+                        "peak_footprint": 217530992,
+                        "max_rss": 218021888
+                    },
+                    {
+                        "wall": 3.752454,
+                        "user": 3.05,
                         "sys": 0.02,
-                        "instructions": 14640959119,
-                        "cycles": 8976230793,
-                        "peak_footprint": 217547376,
-                        "max_rss": 218038272
+                        "instructions": 14619914051,
+                        "cycles": 10496185764,
+                        "peak_footprint": 219153008,
+                        "max_rss": 219643904
                     }
                 ]
             },
             "lang_loads": {},
-            "load_before": 69.33,
-            "load_after": 50.31,
-            "load_max": 69.33,
+            "load_before": 11.92,
+            "load_after": 11.93,
+            "load_max": 11.93,
             "attempts": 1,
-            "when": "2026-12-12 20:52:10"
+            "when": "2026-12-12 23:40:23"
         }
     }
 }
