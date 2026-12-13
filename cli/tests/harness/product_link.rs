@@ -30,9 +30,9 @@ fn host_driver() -> Option<(Target, CDriver)> {
         .map(|cc| (target, cc))
 }
 
-/// Stages whatever the link needs into `dir` (today the musl sysroot) and
-/// returns the arguments the product passes **after** the objects and the
-/// archive, in its order.
+/// Stages whatever the link needs into `dir` (the musl files the product
+/// stages for this C driver) and returns the arguments the product passes
+/// **after** the objects and the archive, in its order.
 ///
 /// The paths in them are relative, exactly as in the product, so the command
 /// must run with `current_dir(dir)`. That is `CDriver::link`'s reproducibility
@@ -45,9 +45,8 @@ pub fn args(dir: &Path) -> Vec<String> {
     let Some((_, cc)) = host_driver() else {
         return Vec::new();
     };
-    if cc.libc() == LibcMode::MuslBaked {
-        let _ = link::stage_sysroot(dir, None);
-    }
+    let cc = cc.in_dir(dir.to_path_buf());
+    let _ = cc.stage_libc();
     cc.platform_flags()
 }
 

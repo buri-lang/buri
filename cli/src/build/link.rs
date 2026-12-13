@@ -99,7 +99,7 @@
 //!
 //! 1. **Baked** — `cli/build.rs` copied musl's `libc.a`, `libunwind.a` and the
 //!    nine crt objects out of this rustc's self-contained directory, and
-//!    [`stage_sysroot`] stages them into `<link dir>/musl/lib` for
+//!    [`CDriver::stage_libc`] stages them into `<link dir>/musl/lib` for
 //!    `-B musl/lib -L musl/lib` to find. Needs a driver that
 //!    understands `--target=<musl triple>`, which is [`accepts_target`]'s one
 //!    memoized probe.
@@ -1515,7 +1515,7 @@ fn system_musl(driver: &Path) -> Result<Option<PathBuf>, Refusal> {
 /// once and hard-linked into every link directory from there
 /// ([`stage_constant`]), the way the runtime archive is. Without one each is
 /// written in place, skipped when a file of the same length is already there.
-pub fn stage_sysroot(dir: &Path, store: Option<&Cache>) -> std::io::Result<()> {
+fn stage_sysroot(dir: &Path, store: Option<&Cache>) -> std::io::Result<()> {
     stage_baked(dir, store, &musl::FILES)
 }
 
@@ -1952,6 +1952,32 @@ impl CDriver {
     /// command line has to be able to say which one it reproduced.
     pub fn libc(&self) -> LibcMode {
         self.libc
+    }
+
+    /// Writes into the link directory the libc files [`platform_flags`] and
+    /// [`prelink_args`] name, by relative path, for this link's libc.
+    ///
+    /// Eleven files under `musl/lib/` for a baked host link (`-B musl/lib -L
+    /// musl/lib`) or a cross link (`-L musl/lib` and the crt objects by name),
+    /// only `libunwind.a` for a link through the machine's own musl driver, and
+    /// nothing otherwise. The baked bytes come from this binary; the cross bytes
+    /// come from `runtime_cross`'s `~/.buri` cache.
+    ///
+    /// One function for every link that runs these flags, the product's and a
+    /// test harness's, because which files the flags name depends on the C
+    /// driver: a harness that staged only the baked sysroot linked on clang and
+    /// failed every link on Alpine's gcc, whose flags name `libunwind.a` alone.
+    ///
+    /// [`platform_flags`]: CDriver::platform_flags
+    pub fn stage_libc(&self) -> std::io::Result<()> {
+        match (self.libc, &self.cross) {
+            (LibcMode::MuslBaked, _) => stage_sysroot(&self.dir, self.store.as_ref()),
+            (LibcMode::MuslSystem, _) if musl::BAKED => {
+                stage_unwinder(&self.dir, self.store.as_ref())
+            }
+            (LibcMode::MuslCross, Some(cross)) => stage_cross_sysroot(cross, &self.dir),
+            _ => Ok(()),
+        }
     }
 
     /// The program this link starts: `$CC`, or `cc`.
@@ -2441,21 +2467,7 @@ impl CDriver {
             }
         }
 
-        // The libc's own staged files, on the two paths that have any. Eleven
-        // files under `musl/lib/`, named on the command line as
-        // `-B musl/lib -L musl/lib` for a baked host link (see `libc_flags`), or
-        // `-L musl/lib` plus the crt objects by name for a cross link (see
-        // `prelink_args`). The baked bytes come from this binary; the cross bytes
-        // come from `runtime_cross`'s `~/.buri` cache.
-        let staged_sysroot = match (self.libc, &self.cross) {
-            (LibcMode::MuslBaked, _) => stage_sysroot(&self.dir, self.store.as_ref()),
-            (LibcMode::MuslSystem, _) if musl::BAKED => {
-                stage_unwinder(&self.dir, self.store.as_ref())
-            }
-            (LibcMode::MuslCross, Some(cross)) => stage_cross_sysroot(cross, &self.dir),
-            _ => Ok(()),
-        };
-        if let Err(e) = staged_sysroot {
+        if let Err(e) = self.stage_libc() {
             diagnostics.push(Diagnostic::error(
                 Span::NONE,
                 format!(
@@ -4002,9 +4014,7 @@ mod tests {
             driven.join(runtime_native::ARCHIVE_NAME),
         )
         .expect("staging the runtime archive");
-        if cc.libc == LibcMode::MuslBaked {
-            stage_sysroot(&driven, None).expect("staging the sysroot");
-        }
+        cc.stage_libc().expect("staging the libc");
         let mut command = Command::new(&cc.driver);
         cc.pin(&mut command);
         let linked = command

@@ -306,6 +306,59 @@ fn the_harness_links_and_compiles_for_the_products_target() {
     );
 }
 
+/// On a machine whose `cc` is musl's own gcc, as Alpine's is, this suite
+/// links and runs the programs it builds: its first program test, run again
+/// with such a `cc`, passes.
+///
+/// The `cc` here says it targets musl and can't be pointed at another target,
+/// as Alpine's gcc does, and links through `musl-gcc` (Debian's wrapper), or
+/// through the host's own `cc` where that is already musl's.
+#[cfg_attr(not(target_os = "linux"), ignore = "not run here: needs a Linux host")]
+#[test]
+fn programs_link_through_a_cc_that_is_musl_s_own_gcc() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let found = Command::new("sh")
+        .args([
+            "-c",
+            "command -v musl-gcc || { cc -dumpmachine | grep -q musl && command -v cc; }",
+        ])
+        .capped_output()
+        .unwrap();
+    let musl = String::from_utf8_lossy(&found.stdout).trim().to_string();
+    if musl.is_empty() {
+        crate::ci::missing("link", "neither `musl-gcc` nor a musl `cc` is on PATH");
+        return;
+    }
+    let dir = workspace("musl-gcc");
+    let cc = dir.join("cc");
+    std::fs::write(
+        &cc,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  -dumpmachine) echo {}-alpine-linux-musl ;;\n  \
+             *--target=*) exit 1 ;;\n  *) exec {musl} \"$@\" ;;\nesac\n",
+            std::env::consts::ARCH
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let test = "stencil::hello_world_prints_and_exits_zero";
+    let ran = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1"])
+        .env("CC", &cc)
+        .capped_output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        ran.status.success() && said.contains("1 passed"),
+        "{test} failed with CC={}:\n{said}",
+        cc.display()
+    );
+}
+
 /// Two links of the same objects, in two different directories, produce
 /// identical bytes.
 ///
