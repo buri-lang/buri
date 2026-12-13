@@ -1401,6 +1401,8 @@ where `assert.isTrue(xs.contains(x))` can only say "expected true, got false".
 `equalWith(ctx, actual, expected, same)` is the one for a type with no `Equal`:
 `Map`, `Set`, `OrderedMap`, `OrderedSet` and `Queue` answer
 `equals(ctx, other)` instead, and passing that comparison keeps the report.
+A report shows a collection by its entries, in iteration order: `{a: 1}` for
+a map, `[1, 2]` for a set, heap or queue.
 `unordered(ctx, actual, expected)` sorts both lists first and reports the sorted
 pair, which costs O(n log n).
 

@@ -40,6 +40,7 @@
 
 from "core/bits" import * as bits;
 from "core/list" import * as list;
+from "core/order" import { Show };
 from "platform/effect" import { Allocator };
 
 // The table is a compact hash table, laid out as Python's `dict` is:
@@ -922,4 +923,17 @@ export fn countBy<A, K: Hash + Equal, C: Allocator>(
 /// key, which is the histogram every word count wants.
 export fn frequencies<T: Hash + Equal, C: Allocator>(ctx: C, xs: [T]): Map<T, Int> {
     countBy(ctx, xs, fn(x: T) => x)
+}
+
+/// `{k: v, k: v}`, in iteration order.
+impl<K: Show, V: Show> Show for Map<K, V> {
+    fn show<C: Allocator>(self, ctx: C): Str {
+        let parts = self
+            .slots
+            .mapCtx(ctx, fn(c, s) => {
+                let Slot(k, v) = s;
+                [k.show(c), ": ", v.show(c)].join(c, "")
+            });
+        ["{", parts.join(ctx, ", "), "}"].join(ctx, "")
+    }
 }

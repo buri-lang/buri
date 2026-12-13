@@ -5,7 +5,8 @@ error: `Map<Str, Int>` cannot be interpolated [not-interpolatable]
   |                                ^
   |
   = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
-  = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `Show`: `buri docs core/map` says what to use instead
+  = `Map<Str, Int>`'s `Show` is written by hand, and `show<C: Allocator>(self, ctx: C)` names a context a hole has no way to reach
+  = fix: call it in the hole, as in `${x.show(ctx)}`
 
     Add derive Show for Point; to Point's own module and this compiles, printing
     what p.show(ctx) produces.
@@ -25,7 +26,8 @@ error: `Set<Int>` cannot be interpolated [not-interpolatable]
    |                                ^
    |
    = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
-   = fix: `Set<Int>` comes from `core/set`, which leaves out `Show`: `buri docs core/set` says what to use instead
+   = `Set<Int>`'s `Show` is written by hand, and `show<C: Allocator>(self, ctx: C)` names a context a hole has no way to reach
+   = fix: call it in the hole, as in `${x.show(ctx)}`
 error: `Option<T>` cannot be interpolated [not-interpolatable]
   --> cmd/holes_that_a_map_a_set_or_a_bound_cannot_fill/main.buri:19:32
    |

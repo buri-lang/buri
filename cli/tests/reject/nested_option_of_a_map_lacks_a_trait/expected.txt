@@ -34,8 +34,8 @@ error: `Option<Option<Map<Str, Int>>>` cannot be interpolated [not-interpolatabl
    |                                ^
    |
    = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
-   = `Option<Option<Map<Str, Int>>>` derives `Show`, but `Map<Str, Int>` does not satisfy it, and a derived implementation is a fold over the type's components
-   = fix: `Map<Str, Int>` comes from `core/map`, which leaves out `Show`: `buri docs core/map` says what to use instead
+   = `Map<Str, Int>`'s `Show` is written by hand, and `show<C: Allocator>(self, ctx: C)` names a context a hole has no way to reach
+   = fix: render it first, for instance with `.show(ctx)`
 
      Add derive Show for Point; to Point's own module and this compiles,
      printing what p.show(ctx) produces.

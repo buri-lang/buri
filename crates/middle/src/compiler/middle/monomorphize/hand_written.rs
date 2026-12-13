@@ -406,23 +406,34 @@ impl Monomorphizer<'_> {
     }
 
     /// Whether `ty`'s own `impl` of the trait is written by hand, and applies
-    /// at `ty`. `impl<K, V: Show> Show for OrderedMap<K, V>` is no `Show` for
-    /// a map whose values have none, so that map is walked like a type with
-    /// no `impl` at all (#269, #270).
+    /// at `ty`. `impl<K: Hash + Equal, V: Equal> Equal for Map<K, V>` is no
+    /// `Equal` for a map whose values have none, so a signal walks that map
+    /// like a type with no `impl` at all (#269, #270).
+    ///
+    /// A `Show`'s own `Show` bounds are the exception. A map's `Show` still
+    /// renders a map whose values have none, by its entries, and each value
+    /// that has no `Show` is walked by its shape ([`Self::shown_by_shape`]). A
+    /// collection is never rendered by the fields it is stored in.
     fn hand_written(&self, trait_id: TraitId, ty: &Ty) -> bool {
         let TyKind::Con(con, _) = ty.kind() else {
             return false;
         };
+        let waived = (trait_id == TraitId::SHOW).then_some(trait_id);
         self.tables().as_prim(ty).is_none()
-            && self
-                .tables()
-                .impls
-                .get(&(trait_id, *con))
-                .is_some_and(|i| !i.is_derived() && self.bounds_hold(i, ty, &mut Walk::default()))
+            && self.tables().impls.get(&(trait_id, *con)).is_some_and(|i| {
+                !i.is_derived() && self.bounds_hold(i, ty, waived, &mut Walk::default())
+            })
     }
 
-    /// Whether a hand-written `impl`'s own bounds hold at `ty`.
-    fn bounds_hold(&self, imp: &ImplInfo, ty: &Ty, seen: &mut SatisfiesWalk) -> bool {
+    /// Whether a hand-written `impl`'s own bounds hold at `ty`, apart from
+    /// any bound on `waived`.
+    fn bounds_hold(
+        &self,
+        imp: &ImplInfo,
+        ty: &Ty,
+        waived: Option<TraitId>,
+        seen: &mut SatisfiesWalk,
+    ) -> bool {
         if imp.generics.iter().all(|g| g.bounds.is_empty()) {
             return true;
         }
@@ -431,7 +442,28 @@ impl Monomorphizer<'_> {
             return false;
         }
         imp.generics.iter().zip(bound).all(|(g, arg)| {
-            arg.is_none_or(|arg| g.bounds.iter().all(|b| self.satisfies(*b, &arg, seen)))
+            arg.is_none_or(|arg| {
+                g.bounds
+                    .iter()
+                    .filter(|b| Some(**b) != waived)
+                    .all(|b| self.satisfies(*b, &arg, seen))
+            })
+        })
+    }
+
+    /// `show` at a type that has no `Show`, where a hand-written one reached
+    /// it with that bound waived ([`Self::hand_written`]): the walk a report
+    /// makes of a type with no `impl`. `None` where the type has a `Show`, or
+    /// where the descriptor's walk is the whole answer.
+    pub(super) fn shown_by_shape(&mut self, recv: &Ty, args: &[Expr]) -> Option<ExprKind> {
+        if self.satisfies_once(TraitId::SHOW, recv) {
+            return None;
+        }
+        let ctx = args.get(1).map(|a| a.ty);
+        let func = self.unbounded_fn(Op::Show, *recv, ctx)?;
+        Some(ExprKind::CallFunc {
+            func,
+            args: args.to_vec(),
         })
     }
 
@@ -451,7 +483,7 @@ impl Monomorphizer<'_> {
             TyKind::Ctx(id, _) => self.tables().ctx_type(*id).has(trait_id),
             TyKind::Con(con, _) => match self.tables().impls.get(&(trait_id, *con)) {
                 None => false,
-                Some(imp) if !imp.is_derived() => self.bounds_hold(imp, ty, seen),
+                Some(imp) if !imp.is_derived() => self.bounds_hold(imp, ty, None, seen),
                 // A derived `Index` asks nothing of its field, as in checking.
                 Some(_) if self.tables().trait_(trait_id).name == "Index" => true,
                 Some(_) => seen.enter(*con, (trait_id, *ty), true, |seen| {

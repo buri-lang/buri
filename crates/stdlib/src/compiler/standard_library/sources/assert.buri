@@ -70,9 +70,8 @@ export fn notEqual<T: Equal>(actual: T, expected: T): () {
 /// not reflexive fails a value against itself, and the report then shows two
 /// values that look alike.
 ///
-/// A type with no `Show` prints field by field, so a failure shows a map's
-/// table rather than its entries — which is the layout the comparison just
-/// decided not to care about, and is still where the difference is.
+/// A failure shows each map by its entries, in iteration order, so two maps
+/// that differ only in order print their entries in different orders.
 export fn equalWith<T, C: Allocator>(
     ctx: C,
     actual: T,

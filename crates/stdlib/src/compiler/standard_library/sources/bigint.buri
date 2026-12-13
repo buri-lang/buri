@@ -54,7 +54,7 @@
 from "core/list" import * as list;
 from "core/number" import * as number;
 from "core/number" import { RangeError };
-from "core/order" import { Equal, Hash, Order, Ordered };
+from "core/order" import { Equal, Hash, Order, Ordered, Show };
 from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
@@ -760,5 +760,12 @@ fn groups<C: Allocator>(ctx: C, limbs: [Int], tail: [Str]): Str {
     } else {
         let padded = str.fromInt(ctx, chunk).padStart(ctx, DECIMAL_CHUNK_DIGITS, '0');
         groups(ctx, rest, [padded].concat(ctx, tail))
+    }
+}
+
+/// The decimal digits, as `text` writes them.
+impl Show for BigInt {
+    fn show<C: Allocator>(self, ctx: C): Str {
+        self.text(ctx)
     }
 }

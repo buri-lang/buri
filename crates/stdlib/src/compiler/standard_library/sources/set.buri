@@ -38,6 +38,7 @@
 from "core/list" import * as list;
 from "core/map" import * as map;
 from "core/map" import { Map };
+from "core/order" import { Show };
 from "platform/effect" import { Allocator };
 
 export struct Set<T> {
@@ -201,4 +202,12 @@ export fn distinctBy<A, K: Hash + Equal, C: Allocator>(
         (list.empty<A>(), empty<K>()),
     );
     kept
+}
+
+/// The members as a list, in iteration order: `[3, 1]`.
+impl<T: Hash + Equal + Show> Show for Set<T> {
+    fn show<C: Allocator>(self, ctx: C): Str {
+        let shown = self.toList(ctx).mapCtx(ctx, fn(c, m) => m.show(c)).join(ctx, ", ");
+        ["[", shown, "]"].join(ctx, "")
+    }
 }

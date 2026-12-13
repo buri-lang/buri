@@ -3025,6 +3025,17 @@ impl Monomorphizer<'_> {
             return self.structural_call(trait_id, method, &recv, args, span);
         }
 
+        // A type with no `Show`, reached from a hand-written one whose `Show`
+        // bound a report waived, is walked by its shape.
+        let unshowable = match recv.kind() {
+            TyKind::Fn(..) => true,
+            TyKind::Con(con, _) => !self.tables().impls.contains_key(&(trait_id, *con)),
+            _ => false,
+        };
+        if trait_id == TraitId::SHOW && unshowable {
+            return self.structural_call(trait_id, method, &recv, args, span);
+        }
+
         let Some(con) = recv.head() else {
             self.diags
                 .push(Diagnostic::templated("undetermined-type", span).with_bind(
@@ -3147,6 +3158,11 @@ impl Monomorphizer<'_> {
         // reaches a hand-written one the derive is generated instead (#258).
         if let Some(call) = self.hand_written_derive(trait_id, recv, &args) {
             return call;
+        }
+        if trait_id == TraitId::SHOW {
+            if let Some(call) = self.shown_by_shape(recv, &args) {
+                return call;
+            }
         }
         let name = self.tables().trait_(trait_id).name.clone();
         let desc = self.descriptor(recv);

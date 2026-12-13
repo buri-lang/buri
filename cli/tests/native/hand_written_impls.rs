@@ -830,7 +830,7 @@ fn a_failing_assert_on_a_value_holding_a_function_hides_it_on_every_backend() {
         "  assert.ok failed\n    actual:   <function>\n",
         "    actual:   [.Link(<function>, .End)]\n",
         "    actual:   [Boxed { inner: <function> }]\n",
-        "values: [<function>]",
+        "  assert.none failed\n    actual:   .Some({1: <function>})\n",
         "case: (***, <function>) })\n",
         "    actual:   .Some(<context>)\n",
     ];
@@ -842,6 +842,103 @@ fn a_failing_assert_on_a_value_holding_a_function_hides_it_on_every_backend() {
             !stdout.contains("hunter2") && !stdout.contains("x + 1") && !stdout.contains("=>"),
             "{context}"
         );
+        for line in expected {
+            assert!(
+                stdout.contains(line),
+                "{backend}: missing\n{line}\nin\n{stdout}\n{stderr}"
+            );
+        }
+    }
+}
+
+const COLLECTIONS: &str = r#"from "core/bigint" import * as bigint;
+from "core/heap" import * as heap;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/orderedmap" import * as ordmap;
+from "core/orderedset" import * as ordset;
+from "core/queue" import * as queue;
+from "core/set" import * as set;
+from "core/testing/assert" import * as assert;
+from "platform/effect/testing" import { alloc };
+
+struct Count {
+    n: Int,
+}
+
+derive Equal, Hash for Point;
+struct Point {
+    x: Int,
+}
+
+struct Tally {
+    counts: Map<Str, Int>,
+}
+
+test "a map" {
+    let m = map.empty<Str, Int>().insert(alloc(), "b", 2).insert(alloc(), "a", 1);
+    assert.equalWith(alloc(), m, m, fn(c, a, b) => false);
+}
+
+test "a map whose values have no Show" {
+    assert.none(.Some(map.empty<Str, Count>().insert(alloc(), "a", Count { n: 1 })));
+}
+
+test "a map inside a type with no Show" {
+    assert.none(.Some(Tally { counts: map.empty<Str, Int>().insert(alloc(), "z", 26) }));
+}
+
+test "a set" {
+    assert.none(.Some(set.of(alloc(), [3, 1])));
+}
+
+test "a set whose members have no Show" {
+    assert.none(.Some(set.of(alloc(), [Point { x: 7 }])));
+}
+
+test "an ordered map whose values have no Show" {
+    assert.none(.Some(ordmap.empty().insert(alloc(), "o", Count { n: 5 })));
+}
+
+test "an ordered set" {
+    assert.none(.Some(ordset.of(alloc(), [30, 10, 20])));
+}
+
+test "a heap" {
+    assert.none(.Some(heap.of(alloc(), [8, 4, 6])));
+}
+
+test "a queue" {
+    assert.none(.Some(queue.of([40, 50]).pushFront(alloc(), 30)));
+}
+
+test "a big integer" {
+    assert.none(.Some(bigint.of(123456789)));
+}
+"#;
+
+/// A failing assertion renders a collection by its entries, in its iteration
+/// order, and never by the fields it is stored in. The same holds where the
+/// entries have no `Show`, and where the collection sits in a type with none.
+#[test]
+fn a_failing_assert_renders_a_collection_by_its_entries_on_every_backend() {
+    let repo = repository("collections", COLLECTIONS);
+    let expected = [
+        "    actual:   {b: 2, a: 1}\n    expected: {b: 2, a: 1}\n",
+        "    actual:   .Some({a: Count { n: 1 }})\n",
+        "    actual:   .Some(Tally { counts: {z: 26} })\n",
+        "    actual:   .Some([3, 1])\n",
+        "    actual:   .Some([Point { x: 7 }])\n",
+        "    actual:   .Some({o: Count { n: 5 }})\n",
+        "    actual:   .Some([10, 20, 30])\n",
+        "    actual:   .Some([4, 6, 8])\n",
+        "    actual:   .Some([30, 40, 50])\n",
+        "    actual:   .Some(123456789)\n",
+    ];
+    for (backend, status, stdout, stderr) in every_backend(&repo) {
+        let context = format!("{backend}:\n{stdout}\n{stderr}");
+        assert_eq!(status, 1, "{context}");
+        assert!(stdout.contains("0 passed, 10 failed"), "{context}");
         for line in expected {
             assert!(
                 stdout.contains(line),

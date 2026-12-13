@@ -34,8 +34,8 @@ error: `Option<Option<Set<Int>>>` cannot be interpolated [not-interpolatable]
    |                                ^
    |
    = a hole holds a primitive — `Int`, `Float`, `Bool`, `Char`, `Str` — or a value whose `Show` is derived
-   = `Option<Option<Set<Int>>>` derives `Show`, but `Set<Int>` does not satisfy it, and a derived implementation is a fold over the type's components
-   = fix: `Set<Int>` comes from `core/set`, which leaves out `Show`: `buri docs core/set` says what to use instead
+   = `Set<Int>`'s `Show` is written by hand, and `show<C: Allocator>(self, ctx: C)` names a context a hole has no way to reach
+   = fix: render it first, for instance with `.show(ctx)`
 
      Add derive Show for Point; to Point's own module and this compiles,
      printing what p.show(ctx) produces.
