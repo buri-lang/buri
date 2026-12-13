@@ -191,18 +191,59 @@ unsafe fn insert_slow(
     release: Release,
     out: *mut BuriList,
 ) {
+    // SAFETY: forwarded; the caller promises `out`.
+    unsafe { out.write(inserted(ptr, len, at, item, stride, retain, release)) }
+}
+
+/// [`buri_rt_map_insert_at`] past its insert in place, answering the list in
+/// registers rather than through an out-pointer: for a backend that has made
+/// that test itself, as LLVM's open-coded insert does, and calls this only
+/// where it failed.
+///
+/// # Safety
+/// As [`buri_rt_map_insert_at`], less `out`.
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flattened row: list, index, item, element glue"
+)]
+pub unsafe extern "C" fn buri_rt_map_insert_at_slow(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+) -> BuriList {
+    // SAFETY: forwarded.
+    unsafe { inserted(ptr, len, at, item, stride, retain, release) }
+}
+
+/// [`insert_slow`]'s answer, for it and [`buri_rt_map_insert_at_slow`] to
+/// hand back each its own way.
+///
+/// # Safety
+/// As [`buri_rt_map_insert_at`], less `out`.
+#[inline(always)]
+unsafe fn inserted(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+) -> BuriList {
     let (n, s) = (len as usize, stride as usize);
     let at = (at.max(0) as usize).min(n);
     let total = n.saturating_add(1);
     if s == 0 {
-        // SAFETY: the caller promises `out`.
-        unsafe {
-            out.write(BuriList {
-                ptr: std::ptr::null_mut(),
-                len: total as u64,
-            })
+        return BuriList {
+            ptr: std::ptr::null_mut(),
+            len: total as u64,
         };
-        return;
     }
     let needed = total.saturating_mul(s) as u64;
     // SAFETY: the caller promises a live block or null.
@@ -219,12 +260,11 @@ unsafe fn insert_slow(
             unsafe {
                 move_small(p.add(at * s), p.add((at + 1) * s), (n - at) * s);
                 copy_small(item, p.add(at * s), s);
-                out.write(BuriList {
-                    ptr: p,
-                    len: total as u64,
-                });
             }
-            return;
+            return BuriList {
+                ptr: p,
+                len: total as u64,
+            };
         }
     }
     // A copy: grown where the list was the caller's alone, so the next insert
@@ -265,8 +305,8 @@ unsafe fn insert_slow(
             copy_small(item, f.add(at * s), s);
             give_back(ptr, s, release);
         }
-        out.write(fresh);
     }
+    fresh
 }
 
 /// `core/map`'s `replaceAt(ctx, xs, at, x) -> [T]`: the element at `at`
@@ -372,18 +412,60 @@ unsafe fn replace_slow(
     release: Release,
     out: *mut BuriList,
 ) {
+    // SAFETY: forwarded; the caller promises `out`.
+    unsafe { out.write(replaced(ptr, len, at, item, stride, retain, release)) }
+}
+
+/// [`buri_rt_map_replace_at`] past its write in place, answering the list in
+/// registers rather than through an out-pointer: for a backend that has made
+/// that test itself, as LLVM's open-coded replace does, and calls this only
+/// where it failed.
+///
+/// # Safety
+/// As [`replace_slow`], less `out`.
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flattened row: list, index, item, element glue"
+)]
+pub unsafe extern "C" fn buri_rt_map_replace_at_slow(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+) -> BuriList {
+    // SAFETY: forwarded.
+    unsafe { replaced(ptr, len, at, item, stride, retain, release) }
+}
+
+/// [`replace_slow`]'s answer, for it and [`buri_rt_map_replace_at_slow`] to
+/// hand back each its own way.
+///
+/// # Safety
+/// As [`replace_slow`], less `out`.
+#[inline(always)]
+unsafe fn replaced(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+) -> BuriList {
     let (n, s) = (len as usize, stride as usize);
     if at < 0 || at as usize >= n || s == 0 {
-        // SAFETY: the caller promises `out` and hands over the item, which
-        // goes nowhere; the result takes the count.
-        unsafe {
-            release_one(item.cast_mut(), s, release);
-            out.write(BuriList {
-                ptr: ptr.cast_mut(),
-                len,
-            })
+        // SAFETY: the caller hands over the item, which goes nowhere; the
+        // result takes the count.
+        unsafe { release_one(item.cast_mut(), s, release) };
+        return BuriList {
+            ptr: ptr.cast_mut(),
+            len,
         };
-        return;
     }
     let at = at as usize;
     let fresh = copied_block(n, s, n * s);
@@ -403,8 +485,8 @@ unsafe fn replace_slow(
         }
         copy_small(item, f.add(at * s), s);
         give_back(ptr, s, release);
-        out.write(fresh);
     }
+    fresh
 }
 
 /// Where an `exchangeAt` answer's element sits: after the list's two words,
@@ -895,6 +977,30 @@ mod tests {
             assert_eq!(read(&xs), [1, 2, 3]);
             assert_eq!(buri_rt_rc(xs.ptr), 1);
             buri_rt_free(out.ptr);
+            buri_rt_free(xs.ptr);
+        }
+    }
+
+    #[test]
+    fn the_paths_past_the_write_in_place_copy_a_list_held_twice() {
+        let xs = ints(&[1, 2, 3], 4);
+        let nine: i64 = 9;
+        let item = (&raw const nine).cast();
+        // SAFETY: a second count stands for a second holder; each splice owns
+        // one count and gives it back, so the test takes one per splice.
+        unsafe {
+            buri_rt_incref(xs.ptr);
+            buri_rt_incref(xs.ptr);
+            let null = std::ptr::null();
+            let replaced =
+                buri_rt_map_replace_at_slow(xs.ptr, xs.len, 1, item, 8, None, None, null);
+            let inserted = buri_rt_map_insert_at_slow(xs.ptr, xs.len, 1, item, 8, None, None, null);
+            assert_eq!(read(&replaced), [1, 9, 3]);
+            assert_eq!(read(&inserted), [1, 9, 2, 3]);
+            assert_eq!(read(&xs), [1, 2, 3]);
+            assert_eq!(buri_rt_rc(xs.ptr), 1);
+            buri_rt_free(replaced.ptr);
+            buri_rt_free(inserted.ptr);
             buri_rt_free(xs.ptr);
         }
     }

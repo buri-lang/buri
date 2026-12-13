@@ -154,6 +154,12 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// takes its count through the retain glue, which had a frame and a copy of
 /// the text around one increment: 1,321 and 1,493 before the glue lost them.
 /// Those bounds sit halfway from there.
+///
+/// On LLVM the call moved out of line, into a helper per entry and element
+/// type, which cost a held list about 11 instructions more: 271 and 317. The
+/// helper now calls the runtime's path past its write in place, which answers
+/// the list in registers, so the entry's own count test isn't made twice:
+/// 250 and 284.
 #[test]
 fn a_splice_of_a_held_list_costs_one_copy() {
     let (fewer, more) = SPLICE_COUNTS;

@@ -179,7 +179,8 @@ pub struct Unit<'ctx, 'a> {
     entries: Map<(Vec<Ty>, Ty, Option<usize>, bool), FunctionValue<'ctx>>,
     /// The C-ABI equality thunks of [`Job::Equal`], one per cell type.
     equals: Map<Ty, FunctionValue<'ctx>>,
-    /// The slow paths of [`Job::Splice`], by runtime entry and element type.
+    /// The slow paths of [`Job::Splice`], by element type and the entry key
+    /// or past-in-place symbol they call.
     splices: Map<(&'static str, Ty), FunctionValue<'ctx>>,
     /// [`Unit::env_glue`]'s release, and its copy.
     env_release: Option<FunctionValue<'ctx>>,
@@ -3395,7 +3396,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.call_cold(state.b, f, &argv);
                 None
             }
-            None => Some(self.splice_slow(state, code, entry, args, elem, (size, dalign))),
+            None => {
+                // Where this splice tested the count itself, the entry's own
+                // test would only repeat it.
+                let past = splice.past_in_place().filter(|_| known.is_none());
+                let out = (size, dalign);
+                Some(self.splice_slow(state, code, (entry, past), args, elem, out))
+            }
         };
         state.observed.allocates = true;
         state.observed.opaque = true;
@@ -3439,13 +3446,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// counts every one of those against the function holding the splice,
     /// cold or not, and two splices put a `swap` over its threshold.
     ///
-    /// One function per entry and element type in a unit. It is `noinline`,
+    /// With `past`, it calls that symbol instead: the entry's path past its
+    /// write in place, with the entry's arguments less `out`, answering the
+    /// list in registers.
+    ///
+    /// One function per symbol and element type in a unit. It is `noinline`,
     /// or the inliner would put a function with one caller straight back.
     fn splice_slow(
         &mut self,
         state: &mut Function<'ctx>,
         code: &ir::Code,
-        entry: &'static runtime::Entry,
+        (entry, past): (&'static runtime::Entry, Option<&'static str>),
         args: &[ir::ValueId],
         elem: &Ty,
         out: (u32, u32),
@@ -3476,7 +3487,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 }
             }
         }
-        let key = (entry.runs, *elem);
+        let key = (past.unwrap_or(entry.runs), *elem);
         let f = match self.splices.get(&key) {
             Some(f) => *f,
             None => {
@@ -3499,9 +3510,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.splices.insert(key, f);
                 self.pending.push(Job::Splice {
                     value: f,
-                    entry,
+                    symbol: past.map_or_else(|| entry.symbol(), String::from),
                     args: plan,
-                    out,
+                    out: past.is_none().then_some(out),
                 });
                 f
             }
@@ -3521,14 +3532,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// [`Unit::splice_slow`]'s function: the entry's arguments rebuilt from
-    /// the values it was given, the call, and the answer read back.
+    /// the values it was given, the call to `symbol`, and the answer: read
+    /// back from the buffer `out` shapes, or without one, the call's own.
     fn build_splice_slow(
         &mut self,
         state: &mut Function<'ctx>,
         value: FunctionValue<'ctx>,
-        entry: &'static runtime::Entry,
+        symbol: &str,
         args: &[SlowArg<'ctx>],
-        (size, align): (u32, u32),
+        out: Option<(u32, u32)>,
     ) {
         let mut params = value.get_param_iter();
         let mut argv: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
@@ -3546,24 +3558,38 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 }
             }
         }
+        let ret = value
+            .get_type()
+            .get_return_type()
+            .or_ice("a splice's slow path answers the list")
+            .into_struct_type();
+        let Some((size, align)) = out else {
+            let types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+                .iter()
+                .map(|a| metadata_type_of(self.ctx, *a))
+                .collect();
+            let f = self.declare_rt(symbol, &types, Some(ret.into()));
+            let pair = self
+                .call_c(state.b, f, &argv)
+                .try_as_basic_value()
+                .basic()
+                .or_ice("the slow entry answers the list");
+            state.b.ret(pair);
+            return;
+        };
         let buf = self.scratch(state, size, align);
         argv.push(buf.into());
         let types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
             .iter()
             .map(|a| metadata_type_of(self.ctx, *a))
             .collect();
-        let f = self.declare_rt(&entry.symbol(), &types, None);
+        let f = self.declare_rt(symbol, &types, None);
         let b = state.b;
         self.call_c(b, f, &argv);
         let word = self.ctx.i64_type();
         let len_at = b.byte_offset(buf, 8, "splice.lenp");
         let list = b.load_ptr(self.ptr_ty(), buf, Align::of(8), "splice.rptr");
         let len = b.load_int(word, len_at, Align::of(8), "splice.rlen");
-        let ret = value
-            .get_type()
-            .get_return_type()
-            .or_ice("a splice's slow path answers the list")
-            .into_struct_type();
         let pair = b.insert_field(ret.get_undef(), list, 0, "splice.r0");
         let pair = b.insert_field(pair, len, 1, "splice.r1");
         b.ret(pair);
@@ -5212,9 +5238,11 @@ enum Job<'ctx> {
     /// splice stays small enough to inline.
     Splice {
         value: FunctionValue<'ctx>,
-        entry: &'static runtime::Entry,
+        symbol: String,
         args: Vec<SlowArg<'ctx>>,
-        out: (u32, u32),
+        /// The answer buffer's size and alignment, or `None` for a symbol
+        /// that answers the list in registers.
+        out: Option<(u32, u32)>,
     },
     /// A closure's `code`: converts an environment *pointer* into the
     /// environment *leaves* the lifted lambda declares.
@@ -5362,6 +5390,17 @@ impl Splice {
             "map.removeAt" => Some(Splice::Remove),
             "map.exchangeAt" => Some(Splice::Exchange),
             _ => None,
+        }
+    }
+
+    /// The runtime's path past this splice's write in place
+    /// (`cli/runtime/splice.rs`), for a call that has tested the list
+    /// itself: the entry's arguments less `out`, answering the list.
+    fn past_in_place(self) -> Option<&'static str> {
+        match self {
+            Splice::Insert => Some("buri_rt_map_insert_at_slow"),
+            Splice::Replace => Some("buri_rt_map_replace_at_slow"),
+            Splice::Push | Splice::Remove | Splice::Exchange => None,
         }
     }
 }
@@ -6140,11 +6179,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Job::Splice {
                 value,
-                entry,
+                symbol,
                 args,
                 out,
             } => {
-                self.build_splice_slow(&mut state, value, entry, &args, out);
+                self.build_splice_slow(&mut state, value, &symbol, &args, out);
                 return;
             }
             Job::Glue {
