@@ -392,7 +392,7 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// above what they cost, so they cannot grow either.
 ///
 /// The flat map's insert is one `putAt`, written in place by both backends:
-/// 444 on copy-and-patch and 121 on LLVM. Their bounds sit 5% above that.
+/// 447 on copy-and-patch and 122 on LLVM. Their bounds sit about 5% above that.
 #[test]
 fn a_splice_of_a_list_held_once_costs_a_write() {
     let (fewer, more) = SPLICE_COUNTS;
@@ -429,7 +429,7 @@ const BOUNDS: [(f64, f64); 7] = [
     (322.0, 473.0),
     (516.0, 695.0),
     (513.0, 664.0),
-    (127.0, 466.0),
+    (128.0, 470.0),
 ];
 
 /// The record swaps of `collection_costs`' `RECORD_SWAPS`, as a test: a

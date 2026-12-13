@@ -64,13 +64,13 @@ const POPS: u64 = 50_000;
 ///
 /// The flat map's pop moves its last entry into the hole and its insert puts
 /// the key back at the end, both in place. The instructions a round are
-/// bounded 5% above what they cost then:
+/// bounded about 5% above what they cost then:
 ///
 /// | keys | copy-and-patch | LLVM |
 /// | --- | --- | --- |
-/// | 1 | 1636 | 729 |
-/// | 2 | 1377 | 403 |
-/// | 64 | 1516 | 442 |
+/// | 1 | 1725 | 732 |
+/// | 2 | 1467 | 395 |
+/// | 64 | 1606 | 435 |
 #[test]
 fn a_pop_then_an_insert_of_the_same_key_takes_no_block() {
     let mut failures = Vec::new();
@@ -106,7 +106,7 @@ fn a_pop_then_an_insert_of_the_same_key_takes_no_block() {
 /// Each map size: the most blocks the rounds may take, and the most
 /// instructions a round may cost on LLVM and on copy-and-patch.
 const ROUNDS: [(u64, u64, (u64, u64)); 3] = [
-    (1, POPS, (765, 1718)),
-    (2, 0, (423, 1446)),
-    (64, 0, (464, 1592)),
+    (1, POPS, (769, 1804)),
+    (2, 0, (415, 1532)),
+    (64, 0, (457, 1677)),
 ];

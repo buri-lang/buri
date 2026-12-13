@@ -5,8 +5,8 @@ FAIL //lib/asserts  test/asserts.buri  "eq"
   --> lib/asserts/test/asserts.buri:16:5
 FAIL //lib/asserts  test/asserts.buri  "equalWith"
   assert.equalWith failed
-    actual:   Map { root: .Branch(4096, [.Entry(3826002220, "a", 1)]), size: 1 }
-    expected: Map { root: .Branch(4096, [.Entry(3826002220, "a", 2)]), size: 1 }
+    actual:   Map { table: [0, 0, 0, 0, 0, 0, 7805353047520968705, 0, 1817325374], slots: [Slot("a", 1)], size: 1 }
+    expected: Map { table: [0, 0, 0, 0, 0, 0, 7805353047520968705, 0, 1817325374], slots: [Slot("a", 2)], size: 1 }
   --> lib/asserts/test/asserts.buri:25:5
 FAIL //lib/asserts  test/asserts.buri  "notEqual"
   assert.notEqual failed

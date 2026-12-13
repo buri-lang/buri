@@ -82,7 +82,8 @@ let FIRST: Int = 8;
 /// differ only in their high bits, such as small integers, still spread
 /// across the index.
 fn tagOf(hash: U64): U64 {
-    let product = ((hash ^ bits.shiftRightU64(hash, 32)).wrappingMultiply(2654435761)) & LOW;
+    let product = (hash ^ bits.shiftRightU64(hash, 32)).wrappingMultiply(2654435761)
+        & LOW;
     product ^ bits.shiftRightU64(product, 16)
 }
 
@@ -118,29 +119,32 @@ fn wordAt(table: [U64], at: Int): U64 {
     }
 }
 
-/// The first place from `at` on that is empty or holds a word with `tag`. Any
-/// `at` of an empty index stays as it is.
+/// The first place from `at` on that is empty or holds a word with `tag`. An
+/// `at` outside the index stays as it is.
 fn probe(table: [U64], mask: Int, tag: U64, at: Int): Int {
     let word = wordAt(table, at);
     if (word == 0 || bits.shiftRightU64(word, 32) == tag) {
         at
     } else {
-        probe(table, mask, tag, (at + 1) & mask)
+        probe(table, mask, tag, at + 1 & mask)
     }
 }
 
-/// Where a search goes after the word at `place` named an entry: done, as
-/// `-1 - place`, when that entry holds the key, and on to the next place
-/// `probe` stops at otherwise.
-fn onward(table: [U64], mask: Int, tag: U64, same: Bool, place: Int): Int {
-    if (same) { -1 - place } else { probe(table, mask, tag, (place + 1) & mask) }
+/// Where a search goes after the word at `place` named an entry: to
+/// `-1 - place`, which names no place, when that entry holds the key, and to
+/// the next place otherwise. It takes no index: inlined into `seek`'s loop, a
+/// function that did would bind a second name to it, which JavaScript then
+/// copies at the next write.
+fn stepOf(same: Bool, place: Int, mask: Int): Int {
+    if (same) { -1 - place } else { place + 1 & mask }
 }
 
 /// Where `key` sits in the index, from the place `place` that `probe` stopped
 /// at, or `-1 - p` for the empty place `p` the search ends at.
 ///
-/// A search that finds `key` steps once more with `-1 - place`, which names
-/// no entry, so the only branch here is whether a word names one.
+/// A search that finds `key` steps once more with `-1 - place`, which is
+/// outside the index, so the only branches here are whether there is a word
+/// and whether it names an entry. An empty index has no word at any place.
 fn seek<K: Equal, V>(
     table: [U64],
     slots: [Slot<K, V>],
@@ -149,10 +153,16 @@ fn seek<K: Equal, V>(
     key: K,
     place: Int,
 ): Int {
-    match (slots.get(positionAt(table, place))) {
+    match (table.get(place)) {
         .None => -1 - place,
-        .Some(Slot(k, _v)) => {
-            seek(table, slots, mask, tag, key, onward(table, mask, tag, k == key, place))
+        .Some(word) => {
+            match (slots.get((word & LOW).wrapToI64() - 1)) {
+                .None => -1 - place,
+                .Some(Slot(k, _v)) => {
+                    let next = probe(table, mask, tag, stepOf(k == key, place, mask));
+                    seek(table, slots, mask, tag, key, next)
+                },
+            }
         },
     }
 }
@@ -174,7 +184,7 @@ fn valueAt<K, V>(slots: [Slot<K, V>], position: Int): Option<V> {
 
 /// The first empty place from `at` on.
 fn vacantFrom(table: [U64], mask: Int, at: Int): Int {
-    if (wordAt(table, at) == 0) { at } else { vacantFrom(table, mask, (at + 1) & mask) }
+    if (wordAt(table, at) == 0) { at } else { vacantFrom(table, mask, at + 1 & mask) }
 }
 
 /// The place of the word naming position `want - 1`, searching from `at`, or
@@ -183,10 +193,10 @@ fn placeOf(table: [U64], mask: Int, want: U64, at: Int): Int {
     let word = wordAt(table, at);
     if (word == 0) {
         -1
-    } else if ((word & LOW) == want) {
+    } else if (word & LOW == want) {
         at
     } else {
-        placeOf(table, mask, want, (at + 1) & mask)
+        placeOf(table, mask, want, at + 1 & mask)
     }
 }
 
@@ -198,11 +208,11 @@ fn vacate<C: Allocator>(ctx: C, table: [U64], mask: Int, hole: Int, at: Int): [U
     if (word == 0) {
         table.replaceAt(ctx, hole, 0)
     } else if (
-        ((at - homeOf(bits.shiftRightU64(word, 32), mask)) & mask) >= ((at - hole) & mask)
+        at - homeOf(bits.shiftRightU64(word, 32), mask) & mask >= at - hole & mask
     ) {
-        vacate(ctx, table.replaceAt(ctx, hole, word), mask, at, (at + 1) & mask)
+        vacate(ctx, table.replaceAt(ctx, hole, word), mask, at, at + 1 & mask)
     } else {
-        vacate(ctx, table, mask, hole, (at + 1) & mask)
+        vacate(ctx, table, mask, hole, at + 1 & mask)
     }
 }
 
@@ -220,13 +230,22 @@ fn entered<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int, tag: U64): [U64]
         let bigger = if (room < FIRST) { FIRST } else { room * 2 };
         let mask = bigger - 1;
         let fresh = moved(ctx, table, room, list.repeat(ctx, 0, bigger), mask, 0);
-        fresh.replaceAt(ctx, vacantFrom(fresh, mask, homeOf(tag, mask)), wordOf(tag, n)).push(ctx, tag)
+        fresh
+            .replaceAt(ctx, vacantFrom(fresh, mask, homeOf(tag, mask)), wordOf(tag, n))
+            .push(ctx, tag)
     }
 }
 
 /// `fresh` with a word and a tag for each entry from position `i` on, read
 /// from the tags `old` keeps after its `room` places.
-fn moved<C: Allocator>(ctx: C, old: [U64], room: Int, fresh: [U64], mask: Int, i: Int): [U64] {
+fn moved<C: Allocator>(
+    ctx: C,
+    old: [U64],
+    room: Int,
+    fresh: [U64],
+    mask: Int,
+    i: Int,
+): [U64] {
     match (old.get(room + i)) {
         .None => fresh,
         .Some(tag) => {
@@ -249,7 +268,7 @@ fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int): [U64] {
         let position = positionAt(table, at);
         let last = n - 1;
         let tag = wordAt(table, room + last);
-        let shifted = vacate(ctx, table, mask, at, (at + 1) & mask);
+        let shifted = vacate(ctx, table, mask, at, at + 1 & mask);
         // The last entry's word, which is gone when it was the one removed.
         let place = placeOf(shifted, mask, n.wrapToU64(), homeOf(tag, mask));
         shifted
@@ -289,12 +308,21 @@ fn put<K, V, C: Allocator>(
     let position = positionAt(table, at);
     let n = slots.length();
     let written = putAt(ctx, slots, position, Slot(key, value));
-    Map { table: entered(ctx, table, n, at, tag), slots: written, size: written.length() }
+    Map {
+        table: entered(ctx, table, n, at, tag),
+        slots: written,
+        size: written.length(),
+    }
 }
 
 /// The map without the entry the search that answered `at` found, or as it
 /// was when it found nothing.
-fn cut<K, V, C: Allocator>(ctx: C, table: [U64], slots: [Slot<K, V>], at: Int): Map<K, V> {
+fn cut<K, V, C: Allocator>(
+    ctx: C,
+    table: [U64],
+    slots: [Slot<K, V>],
+    at: Int,
+): Map<K, V> {
     let position = positionAt(table, at);
     let n = slots.length();
     let rest = swapRemove(ctx, slots, position);
@@ -393,24 +421,30 @@ impl<K: Hash + Equal, V> Map<K, V> {
 
     /// Every entry, in an unspecified but fixed order — see the module comment.
     export fn entries<C: Allocator>(self, ctx: C): [(K, V)] {
-        self.slots.map(ctx, fn(s) => {
-            let Slot(k, v) = s;
-            (k, v)
-        })
+        self
+            .slots
+            .map(ctx, fn(s) => {
+                let Slot(k, v) = s;
+                (k, v)
+            })
     }
 
     export fn keys<C: Allocator>(self, ctx: C): [K] {
-        self.slots.map(ctx, fn(s) => {
-            let Slot(k, _v) = s;
-            k
-        })
+        self
+            .slots
+            .map(ctx, fn(s) => {
+                let Slot(k, _v) = s;
+                k
+            })
     }
 
     export fn values<C: Allocator>(self, ctx: C): [V] {
-        self.slots.map(ctx, fn(s) => {
-            let Slot(_k, v) = s;
-            v
-        })
+        self
+            .slots
+            .map(ctx, fn(s) => {
+                let Slot(_k, v) = s;
+                v
+            })
     }
 
     /// Insert, replace or remove in one call. `update` gets what is stored
@@ -710,8 +744,15 @@ impl<K: Hash + Equal, V> Map<K, V> {
     export fn pop<C: Allocator>(self, ctx: C, key: K): (Option<V>, Map<K, V>) {
         let Map { table, slots, size: _size } = self;
         let at = find(table, slots, tagOf(key.hash()), key);
-        let held = valueAt(slots, positionAt(table, at));
-        (held, cut(ctx, table, slots, at))
+        let position = positionAt(table, at);
+        if (position < 0) {
+            (.None, Map { table, slots, size: slots.length() })
+        } else {
+            // The value moves out rather than being read, so nothing else
+            // holds it and a write to it needn't copy.
+            let (rest, Slot(_k, v)) = takeAt(ctx, slots, position);
+            (.Some(v), cut(ctx, table, rest, at))
+        }
     }
 
     /// Only the entries whose keys are in `keys`. A key that is not in the map
