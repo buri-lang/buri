@@ -273,9 +273,12 @@ where
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
     {
-        if let Some(slot) = slots.get_mut(i) {
-            *slot = Some(value);
-        }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a thread takes only indices below `len`, and `slots` holds `len`"
+        )]
+        let slot = &mut slots[i];
+        *slot = Some(value);
     }
     // Every index that has no result — because a helper did not return — is
     // computed here. This is what makes the fallback a slower path rather than
@@ -441,24 +444,23 @@ impl Helpers {
         let unclaimed: usize = state.jobs.iter().map(|j| j.wanted).sum();
         let room = cores().saturating_sub(1).saturating_sub(state.started);
         let start = unclaimed.saturating_sub(state.idle).min(room);
-        state.started = state.started.saturating_add(start);
-        state.idle = state.idle.saturating_add(start);
+        // Started under the lock, which a new helper waits on before it looks
+        // for a job. At most [`cores`] less one start in a process. No thread
+        // to be had is a machine problem: the helpers that are running take
+        // the items, and the calling thread the rest.
+        let started = (0..start)
+            .filter(|_| {
+                std::thread::Builder::new()
+                    .name("buri-worker".into())
+                    .stack_size(STACK)
+                    .spawn(|| HELPERS.serve())
+                    .is_ok()
+            })
+            .count();
+        crate::profile::work(crate::profile::Work::HelperThreadsStarted, started);
+        state.started = state.started.saturating_add(started);
+        state.idle = state.idle.saturating_add(started);
         drop(state);
-        for _ in 0..start {
-            let spawned = std::thread::Builder::new()
-                .name("buri-worker".into())
-                .stack_size(STACK)
-                .spawn(|| HELPERS.serve());
-            if spawned.is_ok() {
-                crate::profile::work(crate::profile::Work::HelperThreadsStarted, 1);
-            } else {
-                // No thread to be had is a machine problem: the helpers that
-                // are running take the items, and the calling thread the rest.
-                let mut state = self.lock();
-                state.started = state.started.saturating_sub(1);
-                state.idle = state.idle.saturating_sub(1);
-            }
-        }
         for _ in 0..wanted {
             self.lent.notify_one();
         }
@@ -488,9 +490,13 @@ impl Helpers {
             unsafe { run(job) };
             state = self.lock();
             state.idle = state.idle.saturating_add(1);
-            if let Some(j) = state.jobs.iter_mut().find(|j| j.id == id) {
-                j.inside = j.inside.saturating_sub(1);
-            }
+            // The job is still lent: `Lending::drop` keeps it while anyone is
+            // inside.
+            state
+                .jobs
+                .iter_mut()
+                .filter(|j| j.id == id)
+                .for_each(|j| j.inside = j.inside.saturating_sub(1));
             self.left.notify_all();
         }
     }
@@ -501,19 +507,23 @@ impl Drop for Lending {
     /// and forgets it.
     fn drop(&mut self) {
         let mut state = HELPERS.lock();
-        while let Some(at) = state.jobs.iter().position(|j| j.id == self.id) {
-            if let Some(job) = state.jobs.get_mut(at) {
-                job.wanted = 0;
-                if job.inside > 0 {
-                    state = HELPERS
-                        .left
-                        .wait(state)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    continue;
-                }
-            }
-            state.jobs.swap_remove(at);
+        state
+            .jobs
+            .iter_mut()
+            .filter(|j| j.id == self.id)
+            .for_each(|j| j.wanted = 0);
+        while state
+            .jobs
+            .iter()
+            .filter(|j| j.id == self.id)
+            .any(|j| j.inside > 0)
+        {
+            state = HELPERS
+                .left
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        state.jobs.retain(|j| j.id != self.id);
     }
 }
 
