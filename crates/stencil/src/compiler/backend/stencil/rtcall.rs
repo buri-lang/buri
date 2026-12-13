@@ -1164,13 +1164,10 @@ impl Jit<'_> {
             ("map.removeAt", true) => "splice/del/shared",
             _ => return false,
         };
-        let Some(elem) = self.element_ty(prog, dty, args) else {
-            return false;
-        };
-        let stride = u64::from(self.layouts_of(elem).stride);
-        if stride == 0 || stride % 8 != 0 || self.rc_counted(&elem) {
-            return false;
-        }
+        let elem = self.element_ty(prog, dty, args);
+        let stride = elem.map_or(0, |e| u64::from(self.layouts_of(e).stride));
+        let fits =
+            stride != 0 && stride.is_multiple_of(8) && elem.is_some_and(|e| !self.rc_counted(&e));
         let (mut list, mut at, mut item) = (None, None, None);
         let shapes = entry.args.iter().copied().filter(|a| a.consumes());
         for (shape, (slot, _)) in shapes.zip(args.iter().copied()) {
@@ -1181,7 +1178,7 @@ impl Jit<'_> {
                 _ => {}
             }
         }
-        let (Some(list), Some(at)) = (list, at) else {
+        let (Some(list), Some(at), true) = (list, at, fits) else {
             return false;
         };
         let mask = if self.shares {

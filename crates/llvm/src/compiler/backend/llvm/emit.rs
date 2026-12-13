@@ -2816,9 +2816,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             (r.layout.stride, r.slots.clone(), r.layout.align)
         };
         let release = self.glue(Op::Release, elem);
-        if stride == 0 || (splice == Splice::Insert && release.is_some()) {
-            return false;
-        }
+        let fits = stride != 0 && (splice != Splice::Insert || release.is_none());
         let (mut list, mut at, mut item) = (None, None, None);
         for param in c_params(entry, args) {
             match param {
@@ -2828,7 +2826,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 _ => {}
             }
         }
-        let (Some(list), Some(at)) = (list, at) else {
+        let (Some(list), Some(at), true) = (list, at, fits) else {
             return false;
         };
         let b = state.b;
@@ -2914,9 +2912,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
                 let tail = b.mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
                 b.memmove(next, elem_align, slot, elem_align, tail);
-                if let Some(item) = item {
-                    self.store_value(b, slot, &slots, align, item);
-                }
+                // An insert and a replace always carry their item.
+                item.into_iter()
+                    .for_each(|item| self.store_value(b, slot, &slots, align, item));
                 b.add(len, one, "splice.len")
             }
             Splice::Remove => {
@@ -2944,9 +2942,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 } else if let Some(release) = release {
                     self.release_held(state, slot, stride, release);
                 }
-                if let Some(item) = item {
-                    self.store_value(state.b, slot, &slots, align, item);
-                }
+                let b = state.b;
+                item.into_iter()
+                    .for_each(|item| self.store_value(b, slot, &slots, align, item));
                 len
             }
         };
