@@ -184,13 +184,16 @@ pub fn start(color: bool, testing: bool) -> Reporter {
         t.live = std::io::stderr().is_terminal();
         t.color = color;
     }
+    // Piped output notes work once a minute, so it ticks once a second: fewer
+    // clock-timed wakeups keep a counted build's cost still (§6.82).
+    let every = Duration::from_millis(if term().live { 100 } else { 1000 });
     DRAWN.store(0, Relaxed);
     interrupt::listen();
     STOPPED.store(false, Relaxed);
     ACTIVE.store(true, Relaxed);
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         while !STOPPED.load(Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(every);
             tick();
         }
     });

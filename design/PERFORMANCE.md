@@ -7768,8 +7768,9 @@ time but switches between them by the clock, so the order they took and freed
 memory moved from run to run. On one binary, last-level misses in the `whole`
 and `other` runs moved by 0.7%, and dev codegen's cost by 0.15 points. Now a
 pool one job wide runs each job on the thread that waits for it, and the first
-`link` key asks the linker itself. Five runs of one binary read the same cost
-to within 0.01%.
+`link` key asks the linker itself. The progress ticker, which wakes by the
+clock, wakes once a second instead of ten times when stderr is piped. Five
+runs of one binary read every row's cost to within 0.012%.
 
 Callgrind, not cachegrind, because only callgrind can start and stop counting
 from inside the process. Four runs go side by side, each in its own copy of
