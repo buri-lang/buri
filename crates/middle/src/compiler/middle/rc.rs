@@ -1953,8 +1953,14 @@ fn collect_consuming<'e>(
     // `add(ctx, add(ctx, acc))` into a `let` of a block whose tail is a push.
     let consume_one =
         |e: &Expr, out: &mut HashSet<LocalId>, counted: &mut dyn Counted| match &e.kind {
+            // A name with no count holds nothing of anything, so keeping it
+            // takes nothing either: `.Some(val)` out of a tree node is a
+            // number, and taking the node for it made a descent own every
+            // node it passed.
             ExprKind::Local(l) => {
-                out.insert(*l);
+                if counted.counted(&e.ty) != Answer::No {
+                    out.insert(*l);
+                }
             }
             ExprKind::Field { .. } | ExprKind::TupleIndex { .. } if pieces.is_some() => {
                 if let Some(root) = field_root(e) {

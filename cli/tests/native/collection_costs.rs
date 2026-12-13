@@ -443,6 +443,101 @@ fn stepping_down_a_lent_chain_costs_less_than_reading_it_from_a_list() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A search tree of the keys 0 to 1023, each holding twice its key, and
+/// `mode` asked of it for `ops` keys in turn: `get` answers the number a node
+/// holds, and `has` answers whether the key is there. `main` takes the mode and
+/// the count.
+const TREE_LOOKUPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+enum Tree {
+  Leaf,
+  Node { left: Tree, key: Int, val: Int, right: Tree },
+}
+
+fn build<C: Allocator>(ctx: C, lo: Int, hi: Int): Tree {
+  if (lo > hi) {
+    .Leaf
+  } else {
+    let mid = (lo + hi) / 2;
+    .Node { left: build(ctx, lo, mid - 1), key: mid, val: mid * 2, right: build(ctx, mid + 1, hi) }
+  }
+}
+
+fn get(t: Tree, key: Int): Option<Int> {
+  match (t) {
+    .Leaf => .None,
+    .Node { left, key: k, val, right } => {
+      if (key == k) { .Some(val) } else if (key < k) { get(left, key) } else { get(right, key) }
+    },
+  }
+}
+
+fn has(t: Tree, key: Int): Bool {
+  match (t) {
+    .Leaf => false,
+    .Node { left, key: k, val: _, right } => {
+      if (key == k) { true } else if (key < k) { has(left, key) } else { has(right, key) }
+    },
+  }
+}
+
+fn gets(t: Tree, i: Int, n: Int, acc: Int): Int {
+  if (i == n) { acc } else { gets(t, i + 1, n, acc + get(t, i % 1024).withDefault(0)) }
+}
+
+fn hases(t: Tree, i: Int, n: Int, acc: Int): Int {
+  if (i == n) { acc } else { hases(t, i + 1, n, if (has(t, i % 1024)) { acc + 1 } else { acc }) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let n = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let t = build(ctx, 0, 1023);
+  let answer = match (args.first()) {
+    .Some("get") => gets(t, 0, n, 0),
+    .Some("has") => hases(t, 0, n, 0),
+    _ => 0,
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **Looking up the number a tree node holds costs what asking whether the
+/// key is there costs.** `get` answers `.Some(val)`, and keeping `val` took
+/// the node it came out of. So `get` owned its tree: each step down retained
+/// the two children it matched out and released the node before it. A lookup
+/// cost 775 instructions against 111 for `has` on LLVM, and 1265 against 336
+/// on copy-and-patch. A number holds no count, so `get` borrows the tree the
+/// whole way down, as `has` does: 113 and 345.
+#[test]
+fn a_tree_lookup_that_answers_a_number_costs_what_a_membership_test_does() {
+    const OPS: u64 = 1 << 20;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("tree-lookups", TREE_LOOKUPS);
+        let ops = OPS.to_string();
+        let (get, get_blocks) = per_op(backend, &binary, "get", &[&ops], OPS, "1072693248\n");
+        let (has, has_blocks) = per_op(backend, &binary, "has", &[&ops], OPS, &format!("{OPS}\n"));
+        eprintln!("{backend}: get {get:?}, has {has:?} instructions a lookup");
+        assert_eq!((get_blocks, has_blocks), (0, 0), "{backend}: a lookup took a block");
+        let (Some(get), Some(has)) = (get, has) else {
+            continue;
+        };
+        if get * 10 > has * 12 + 20 {
+            failures.push(format!(
+                "{backend}: a tree lookup answering a number is {get} instructions \
+                 against {has} for a membership test"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// 2,000 records of four `Str`s, four `Int`s and a `[Str]`, #266's shape, and
 /// `mode` run over them 250 times: `map` and `filterMap` copy the list through
 /// a lambda that keeps every element, and `values` reads them back out of a
