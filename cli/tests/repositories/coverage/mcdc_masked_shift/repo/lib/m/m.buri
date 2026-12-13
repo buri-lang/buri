@@ -1,0 +1,31 @@
+from "core/bits" import * as bits;
+
+let LAST: Int = 63;
+
+export fn bit(n: Int): Int {
+    bits.shiftLeft(1, n & 63)
+}
+
+export fn word(n: Int): Int {
+    bits.shiftRight(-1, LAST & n)
+}
+
+export fn slot<T>(items: [T], n: Int): Int {
+    bits.shiftLeft(items.length(), n & (LAST - 32))
+}
+
+export fn chunk(n: U64): U64 {
+    bits.shiftLeftU64(1, n.wrapToI64() & 31)
+}
+
+export fn byte(n: Int): U8 {
+    bits.shiftLeftU8(1, n & 15)
+}
+
+export fn picked(n: Int, m: Int): Int {
+    bits.shiftLeft(1, n & m)
+}
+
+export fn split(n: Int, d: Int): Int {
+    n / (d & 3)
+}

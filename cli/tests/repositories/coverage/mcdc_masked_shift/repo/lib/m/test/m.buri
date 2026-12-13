@@ -1,0 +1,12 @@
+from "core/testing/assert" import * as assert;
+from "//lib/m" import * as m;
+
+test "masked shifts" {
+    assert.equal(m.bit(67), 8);
+    assert.equal(m.word(62), 3);
+    assert.equal(m.slot([1, 2], 33), 4);
+    assert.equal(m.chunk(35), 8);
+    assert.equal(m.byte(2), 4);
+    assert.equal(m.picked(5, 3), 2);
+    assert.equal(m.split(9, 7), 3);
+}

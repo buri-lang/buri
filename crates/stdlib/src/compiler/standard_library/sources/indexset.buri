@@ -85,7 +85,7 @@ fn lastWord<K: Index>(): Int {
 }
 
 fn bitOf(p: U64): U64 {
-    bits.shiftLeftU64(1, (p & 63).wrapToI64())
+    bits.shiftLeftU64(1, p.wrapToI64() & 63)
 }
 
 fn positionAt(word: Int, bit: Int): U64 {

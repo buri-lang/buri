@@ -1,0 +1,35 @@
+TN:
+SF:lib/m/m.buri
+BRDA:22,0,0,1
+BRDA:22,0,1,0
+BRDA:26,0,0,1
+BRDA:26,0,1,0
+BRDA:30,0,0,1
+BRDA:30,0,1,0
+BRF:6
+BRH:3
+MCDC:22,1,t,0,0,'bits.shiftLeftU8(1, n & 15)' in 'bits.shiftLeftU8(1, n & 15)'
+MCDC:22,1,f,0,0,'bits.shiftLeftU8(1, n & 15)' in 'bits.shiftLeftU8(1, n & 15)'
+MCDC:26,1,t,0,0,'bits.shiftLeft(1, n & m)' in 'bits.shiftLeft(1, n & m)'
+MCDC:26,1,f,0,0,'bits.shiftLeft(1, n & m)' in 'bits.shiftLeft(1, n & m)'
+MCDC:30,1,t,0,0,'n / (d & 3)' in 'n / (d & 3)'
+MCDC:30,1,f,0,0,'n / (d & 3)' in 'n / (d & 3)'
+MCF:6
+MCH:0
+DA:5,1
+DA:6,1
+DA:9,1
+DA:10,1
+DA:13,1
+DA:14,1
+DA:17,1
+DA:18,1
+DA:21,1
+DA:22,1
+DA:25,1
+DA:26,1
+DA:29,1
+DA:30,1
+LF:14
+LH:14
+end_of_record

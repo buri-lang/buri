@@ -327,11 +327,7 @@ fn traps_here(e: &Expr, call: &TrapCall<'_>, consts: Option<&ConstMap>) -> bool 
         ExprKind::CallFn { args, .. } | ExprKind::CallFunc { args, .. } => (call(e), args.last()),
         _ => return false,
     };
-    how.is_some_and(|how| {
-        !last
-            .and_then(|n| constant(n, consts))
-            .is_some_and(|n| how.spared_by(n))
-    })
+    how.is_some_and(|how| !last.is_some_and(|n| how.spares(n, consts)))
 }
 
 /// How an operation can abort, which says the constant operands that can't.
@@ -356,11 +352,29 @@ impl Aborts {
         Aborts::Shift(width)
     }
 
-    fn spared_by(self, n: i128) -> bool {
-        match self {
-            Aborts::Divide => n != 0,
-            Aborts::Shift(width) => (0..i128::from(width)).contains(&n),
+    /// Whether the last operand `n` can't make it abort: a constant in range,
+    /// or a shift's count masked by `&` with a constant in `0..width`, which
+    /// leaves it between zero and the mask.
+    fn spares(self, n: &Expr, consts: Option<&ConstMap>) -> bool {
+        let in_range = |v: i128| match self {
+            Aborts::Divide => v != 0,
+            Aborts::Shift(width) => (0..i128::from(width)).contains(&v),
+        };
+        if let Some(v) = constant(n, consts) {
+            return in_range(v);
         }
+        let ExprKind::Prim {
+            op: PrimOp::BitAnd,
+            args,
+            ..
+        } = &n.kind
+        else {
+            return false;
+        };
+        matches!(self, Aborts::Shift(_))
+            && args
+                .iter()
+                .any(|a| constant(a, consts).is_some_and(in_range))
     }
 }
 

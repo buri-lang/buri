@@ -80,21 +80,12 @@ export struct Map<K, V> {
 /// rather than a branch.
 let BITS: Int = 5;
 
-/// The low five bits, as a mask over the hash.
-let MASK: U64 = 31;
-
 /// A single set bit, for building slot masks.
 let ONE: U64 = 1;
 
 // A descent carries `shifted`, the hash with the chunks of the levels above
 // already shifted out, so each level reads the low five bits and shifts by a
 // constant on the way down.
-
-/// The chunk a node branches on, as an index in 0..31: the low bits of
-/// `shifted`.
-fn chunkOf(shifted: U64): Int {
-    (shifted & MASK).wrapToI64()
-}
 
 /// What the level below reads of the hash.
 fn below(shifted: U64): U64 {
@@ -107,9 +98,10 @@ fn shiftedAt(hash: U64, depth: Int): U64 {
     if (depth == 0) { hash } else { shiftedAt(below(hash), depth - 1) }
 }
 
-/// The one-bit mask for slot `chunk`.
-fn bitOf(chunk: Int): U64 {
-    bits.shiftLeftU64(ONE, chunk)
+/// The one-bit mask for the slot a node branches on: the low five bits of
+/// `shifted`, masked off as the count itself so the shift can't trap.
+fn bitOf(shifted: U64): U64 {
+    bits.shiftLeftU64(ONE, shifted.wrapToI64() & 31)
 }
 
 /// Whether `bitmap` has the slot `bit` names filled.
@@ -170,7 +162,7 @@ fn positionOf<K: Equal>(ks: [K], key: K, at: Int): Int {
 /// It is what a leaf becomes when a differently-hashed key has to join it: the
 /// branch separates them, and the caller re-inserts into it.
 fn branchWith<K, V>(h: U64, node: Node<K, V>, depth: Int): Node<K, V> {
-    .Branch(bitOf(chunkOf(shiftedAt(h, depth))), [node])
+    .Branch(bitOf(shiftedAt(h, depth)), [node])
 }
 
 /// A branch's node after a removal: `.None` when it emptied the branch. A
@@ -187,7 +179,7 @@ fn find<K: Equal, V>(n: Node<K, V>, shifted: U64, key: K): Option<V> {
         .Entry(_h, k, v) => if (k == key) { .Some(v) } else { .None },
         .Collision(_h, ks, vs) => vs.get(positionOf(ks, key, 0)),
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let found = if (hasSlot(bitmap, bit)) {
                 children.get(indexOf(bitmap, bit))
             } else {
@@ -215,7 +207,7 @@ fn insertNode<K: Equal, V, C: Allocator>(
 ): (Node<K, V>, Bool) {
     match (n) {
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let idx = indexOf(bitmap, bit);
             if (hasSlot(bitmap, bit)) {
                 // Out of the list before the descent, so a list nothing else
@@ -310,7 +302,7 @@ fn upsertNode<K: Equal, V, C: Allocator, A>(
 ): (Node<K, V>, Bool) {
     match (n) {
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let idx = indexOf(bitmap, bit);
             if (hasSlot(bitmap, bit)) {
                 let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
@@ -382,7 +374,7 @@ fn remakeNode<K: Equal, V, C: Allocator, A>(
 ): (Node<K, V>, Bool) {
     match (n) {
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let idx = indexOf(bitmap, bit);
             if (hasSlot(bitmap, bit)) {
                 let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
@@ -462,7 +454,7 @@ fn updateNode<K: Equal, V, C: Allocator>(
             }
         },
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let idx = indexOf(bitmap, bit);
             if (hasSlot(bitmap, bit)) {
                 let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
@@ -491,7 +483,7 @@ fn alterNode<K: Equal, V, C: Allocator>(
 ): (Option<Node<K, V>>, Int) {
     match (n) {
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let idx = indexOf(bitmap, bit);
             if (hasSlot(bitmap, bit)) {
                 let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
@@ -627,7 +619,7 @@ fn takeNode<K: Equal, V, C: Allocator>(
             }
         },
         .Branch(bitmap, children) => {
-            let bit = bitOf(chunkOf(shifted));
+            let bit = bitOf(shifted);
             let idx = indexOf(bitmap, bit);
             if (hasSlot(bitmap, bit)) {
                 let (rest, child) = exchangeAt(ctx, children, idx, empty<K, V>().root);
