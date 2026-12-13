@@ -12097,6 +12097,51 @@ with its length, and `put_checked` adds the hash.
 What's left of a store is the kernel: about 0.9 M instructions an entry on
 APFS, for the create, the tag, the write and the close.
 
+### 6.216 The style graph numbers what a walk reaches and keeps each caller's part, 2026-12-13
+
+```text
+cold, one thread, arm64 callgrind, instructions a line     before     after   change
+monorepo-ci build check                                    6,664.5   6,399.2     -4.0%
+monorepo-ci build other                                    5,379.9   5,156.1     -4.2%
+monorepo-ci test build check                               7,529.7   7,323.6     -2.7%
+ci build check                                             4,337.1   4,331.7     -0.1%
+ci build check cost                                        7,341.3   7,352.4     +0.2%
+```
+
+On macOS (`--goals=time`, one run, noisy), monorepo `other` went from 26.96 k
+to 24.16 k instructions a line, and full stayed at 13.2 k.
+
+Each round of the escape fixpoint (§6.212) walked the whole graph from a node
+through `HashMap<Demand, _>` lookups, twice: once in `reach` and again in
+`escaping`. Then it drew every caller of a grown function two more times, once
+for the reads to take out and once for the new ones.
+
+- **Numbers.** `Edges` numbers each demand that reads something once and
+  keeps its reads in a `Vec` by number. Each read keeps its target's number
+  next to the target. A walk gives it the first time it follows the read, so
+  from the second round `reach` and `escaping` look nothing up.
+- **Only what a walk reaches.** Most reads are never followed. In `ci`, a
+  node reaches 1,318 of 8,948 demands and 3,207 of 11,576 reads. Numbering
+  every target up front cost `ci` about 49 instructions a line, more than the
+  one round it has saves.
+- **Kept parts.** A part that calls a function with a `Param::Passed`
+  parameter is kept in `parts`. Only such callers read differently in a later
+  round, so the kept part is exactly what a stale redraw gave.
+  `Edges::forget` takes it out without drawing it. Reads are in no particular
+  order, since every consumer treats them as a set.
+- **Memory.** A leaf is numbered in 32 bits, so a `Demand` takes 12 bytes,
+  and called functions are marked by index. With a second `Vec` of numbered
+  reads beside the targets, `ci`'s check cost was 1% over its row on
+  last-level write misses alone.
+
+Tests:
+
+- `profile::a_generic_helper_styles_each_node_with_its_callers_styles` checks
+  the stylesheet a page of views gets through a generic helper.
+- `profile::a_view_is_drawn_again_once_when_its_helper_escapes` reads `style
+  parts drawn` for 20 and 40 such views. Each extra view is now drawn twice;
+  before, it was drawn three times.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

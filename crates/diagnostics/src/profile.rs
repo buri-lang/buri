@@ -201,6 +201,9 @@ pub enum Work {
     FindingsKeyed,
     /// Functions monomorphization walked for the styles their values may hold.
     FunctionsSurveyedForStyles,
+    /// Declarations' parts of the style graph added to it, whether walked or
+    /// taken from another restyle (`styles.rs`).
+    StylePartsDrawn,
     /// Functions a JavaScript artifact declares (`generate.rs`).
     JsFunctionsDeclared,
     /// Functions the JavaScript minifier folds (`javascript.rs`).
@@ -342,6 +345,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "bytes walked to a position",
     "findings keyed",
     "functions surveyed for styles",
+    "style parts drawn",
     "javascript functions declared",
     "javascript functions folded",
     "functions instantiated",

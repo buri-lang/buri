@@ -3272,6 +3272,82 @@ fn a_program_with_no_styles_pays_nothing_for_a_page_beside_it() {
     );
 }
 
+/// A page of `n` views, each handing its own styles to a generic helper in a
+/// pair, whose style list the helper gives a node. The helper's parameter
+/// goes further than its result, so each view reads differently once that's
+/// found. Answers the page's stylesheet and the build's `BURI_PROFILE` report.
+fn views_through_a_generic_helper(n: usize) -> (String, String) {
+    let scratch = Scratch::repo("profile-views-through-a-helper");
+    scratch.write(
+        "cmd/page/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"web\" }]\n}\n",
+    );
+    let views: String = (0..n)
+        .map(|i| {
+            format!(
+                "fn view{i}<C>(): Node<C> {{\n    \
+                 let styles: [Style] = [.MinWidth(.Px({}))];\n    \
+                 ui.stack({{ styles: [], children: [styled(({i}, styles), [])] }})\n}}\n\n",
+                300 + i
+            )
+        })
+        .collect();
+    let shown: Vec<String> = (0..n).map(|i| format!("view{i}()")).collect();
+    scratch.write(
+        "cmd/page/main.buri",
+        &format!(
+            "from \"platform/effect\" import {{ Allocator, Stdout, Ui, Watch }};\n\
+             from \"ui/node\" import * as ui;\n\
+             from \"ui/node\" import {{ Node }};\n\
+             from \"ui/style\" import {{ Style }};\n\
+             from \"web\" import {{ WebHost }};\n\n\
+             fn styled<T, C>(pair: (T, [Style]), children: [Node<C>]): Node<C> {{\n    \
+             ui.stack({{ styles: pair.1, children: children }})\n}}\n\n{views}\
+             export fn main(host: WebHost): Result<(), Str> {{\n    \
+             let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout, Ui: host.ui, Watch: host.watch }};\n    \
+             ui.mount(ctx, ui.stack({{ styles: [], children: [{}] }}), [])\n}}\n",
+            shown.join(", ")
+        ),
+    );
+    let run = scratch.run_with_env(
+        &["build", "//cmd/page"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    (scratch.read(".buri/out/web/cmd/page/main.css"), run.all())
+}
+
+/// **A generic helper styles each node it builds with its caller's styles.**
+/// The stylesheet holds every view's width.
+#[test]
+fn a_generic_helper_styles_each_node_with_its_callers_styles() {
+    let (sheet, _) = views_through_a_generic_helper(3);
+    for px in 300..303 {
+        assert!(
+            sheet.contains(&format!(".minw-{px}{{min-width:{px}px}}")),
+            "{sheet}"
+        );
+    }
+}
+
+/// **A view is drawn again once when its helper's parameter escapes.** The
+/// style graph drew each such view twice more: once to take out what it read
+/// before, and once for what it reads now. Now the graph keeps the part each
+/// was drawn with. A count of the parts drawn, which no load can move.
+#[test]
+fn a_view_is_drawn_again_once_when_its_helper_escapes() {
+    let n = 20;
+    let drawn = |n| work_count(&views_through_a_generic_helper(n).1, "style parts drawn");
+    let (Some(small), Some(large)) = (drawn(n), drawn(2 * n)) else {
+        return;
+    };
+    assert!(
+        large - small <= 2.0 * n as f64,
+        "{small} parts drawn for {n} views, {large} for {}",
+        2 * n
+    );
+}
+
 /// `n` helpers, each called once by `total` and so inlined there, which leaves
 /// every one of them reached by nothing. `main` calls `total` twice, so
 /// `total` is not inlined, and `main`'s size does not depend on `n`.
