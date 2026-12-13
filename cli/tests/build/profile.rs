@@ -1865,6 +1865,145 @@ fn a_test_run_hashes_a_generated_module_once() {
     assert_eq!(hashed(8), hashed(2), "generated modules hashed");
 }
 
+/// `n` libraries with a suite each over `//lib/words`, which the repository's
+/// own tool `//tools/words` generates for. The tool's files are read by no
+/// rule the suites' keys cover, so each suite records them with their digests.
+fn tested_over_a_repository_tool(n: usize) -> Scratch {
+    let scratch = Scratch::repo("profile-tested-over-a-repository-tool");
+    write_repository_tool(&scratch);
+    for i in 0..n {
+        scratch.write(
+            &format!("lib/p{i}/BUILD.buri"),
+            "library {\n    dependencies: [\"//lib/words\"]\n\n    \
+             test {\n        sources: [\"test/count.buri\"]\n    }\n}\n",
+        );
+        scratch.write(
+            &format!("lib/p{i}/lib.buri"),
+            "export fn one(): Int {\n    1\n}\n",
+        );
+        scratch.write(
+            &format!("lib/p{i}/test/count.buri"),
+            &format!(
+                "from \"core/testing/assert\" import * as assert;\n\
+                 from \"//lib/words\" import {{ COUNT }};\n\n\
+                 test \"p{i}\" {{\n    assert.equal(COUNT, 2);\n}}\n"
+            ),
+        );
+    }
+    scratch
+}
+
+/// `//tools/words`, a repository tool, and `//lib/words`, which it generates
+/// for.
+fn write_repository_tool(scratch: &Scratch) {
+    scratch.write("tools/words/BUILD.buri", "tool {\n    generate {}\n}\n");
+    scratch.write(
+        "tools/words/tool.buri",
+        "from \"core/tool\" import { Generated, GenerateRequest };\n\
+         from \"platform/effect\" import { Allocator };\n\n\
+         export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generated {\n    \
+         Generated { modules: [], diagnostics: [], needs: [] }\n}\n",
+    );
+    scratch.write(
+        "lib/words/BUILD.buri",
+        "library {\n    generators: [{ tool: \"//tools/words\", inputs: [\"words.txt\"] }]\n\n    \
+         visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/words/words.txt", "apple\npear\n");
+    scratch.write("lib/words/lib.buri", "export let COUNT: Int = 2;\n");
+}
+
+/// One suite over `//lib/words` whose library also depends on `n` libraries
+/// it never imports.
+fn one_suite_over_many_libraries(n: usize) -> Scratch {
+    let scratch = Scratch::repo("profile-one-suite-over-many-libraries");
+    write_repository_tool(&scratch);
+    let mut dependencies = vec!["\"//lib/words\"".to_string()];
+    for i in 0..n {
+        scratch.write(
+            &format!("lib/q{i}/BUILD.buri"),
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        scratch.write(
+            &format!("lib/q{i}/lib.buri"),
+            "export fn one(): Int {\n    1\n}\n",
+        );
+        dependencies.push(format!("\"//lib/q{i}\""));
+    }
+    scratch.write(
+        "lib/t/BUILD.buri",
+        &format!(
+            "library {{\n    dependencies: [{}]\n\n    \
+             test {{\n        sources: [\"test/count.buri\"]\n    }}\n}}\n",
+            dependencies.join(", ")
+        ),
+    );
+    scratch.write("lib/t/lib.buri", "export fn one(): Int {\n    1\n}\n");
+    scratch.write(
+        "lib/t/test/count.buri",
+        "from \"core/testing/assert\" import * as assert;\n\
+         from \"//lib/words\" import { COUNT };\n\n\
+         test \"t\" {\n    assert.equal(COUNT, 2);\n}\n",
+    );
+    scratch
+}
+
+/// **A test run reads a file its suites record once, however many suites
+/// record it.** Each suite over a repository tool's generator records the
+/// tool's files with their digests, and each suite read and hashed them
+/// again.
+#[test]
+fn a_test_run_digests_a_recorded_read_once() {
+    let digested = |n: usize| {
+        let run = tested_over_a_repository_tool(n).run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), n, "{}", indent(&run.all()));
+        work_count(&run.all(), "recorded reads digested")
+    };
+    assert_eq!(digested(8), digested(2), "recorded reads digested");
+}
+
+/// **Whether a suite's read is one its key covers is one lookup, however many
+/// libraries the suite depends on.** A file no rule lists, such as a
+/// repository tool's source, was looked for in every library's files in turn.
+#[test]
+fn a_suites_read_is_looked_up_once() {
+    let looked_up = |n: usize| {
+        let run = one_suite_over_many_libraries(n).run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), 1, "{}", indent(&run.all()));
+        work_count(&run.all(), "read paths looked up")
+    };
+    let few = looked_up(2);
+    assert!(few > Some(0.0), "no read was looked up");
+    assert_eq!(looked_up(8), few, "read paths looked up");
+}
+
+/// **A test run walks a generating rule's files once, however many suites
+/// read its code.** Each suite's record of its reads walked the rule, its
+/// inputs and its tool's files over again.
+#[test]
+fn a_test_run_walks_a_generating_rule_once() {
+    let walked = |n: usize| {
+        let run = tested_over_a_repository_tool(n).run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), n, "{}", indent(&run.all()));
+        work_count(&run.all(), "generated code's files walked")
+    };
+    let few = walked(2);
+    assert!(few > Some(0.0), "no generating rule was walked");
+    assert_eq!(walked(8), few, "generated code's files walked");
+}
+
 /// **A source's program text is about as long as the source.** A suite's key
 /// reads each source's tokens rather than its bytes, and spelling out every
 /// keyword and punctuator with an eight-byte length made that text over four

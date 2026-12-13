@@ -439,7 +439,11 @@ pub fn closure_over<'m>(
 ) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for rule in generated_rules {
-        files.extend(crate::build::generators::worked_out_from(workspace, *rule));
+        files.extend(
+            crate::build::generators::worked_out_from(workspace, *rule)
+                .iter()
+                .cloned(),
+        );
     }
     for module in modules {
         if let Some(disk) = &module.disk {
@@ -447,7 +451,11 @@ pub fn closure_over<'m>(
             continue;
         }
         if let Some(owner) = workspace.generated.owner(&module.path) {
-            files.extend(crate::build::generators::worked_out_from(workspace, owner));
+            files.extend(
+                crate::build::generators::worked_out_from(workspace, owner)
+                    .iter()
+                    .cloned(),
+            );
         }
     }
     files.sort();

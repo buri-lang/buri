@@ -306,9 +306,18 @@ pub enum Work {
     /// Files lint lexed again, because their parse kept nothing of what its
     /// token rules read or the parser lost its place in them (`lint.rs`).
     FilesLexedForLint,
+    /// Files read to digest for a record of the reads its key doesn't
+    /// cover, once a run however many records list them (`build/actions.rs`).
+    RecordedReadsDigested,
+    /// Rules whose generated code's files were walked, once each until a
+    /// generator's outcome is recorded (`build/generators.rs`).
+    GeneratedReadsWalked,
+    /// Files a load read that were looked for among the files its key's
+    /// rules list, one lookup a file (`build/actions.rs`).
+    ReadPathsLookedUp,
 }
 
-const WORKS: usize = Work::FilesLexedForLint as usize + 1;
+const WORKS: usize = Work::ReadPathsLookedUp as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -368,6 +377,9 @@ const WORK_NAMES: [&str; WORKS] = [
     "derived types walked",
     "derived types keyed",
     "files lexed again for lint",
+    "recorded reads digested",
+    "generated code's files walked",
+    "read paths looked up",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

@@ -11,7 +11,7 @@ use crate::build::cache::{hash_bytes, Action, ActionKey, Cache, KeyBuilder};
 use crate::build::link::{self, replace_with};
 use crate::build::runtime_cross;
 use crate::build::session::Session;
-use crate::build::workspace::{Rule, RuleKind, TargetId};
+use crate::build::workspace::{PackageId, Rule, RuleKind, TargetId, Workspace};
 use crate::commands::arguments::Flags;
 use crate::compiler::backend::runtime_native;
 use crate::compiler::backend::{
@@ -1137,7 +1137,11 @@ fn worked_out_over<'m>(
         .chain(owners)
         .filter(|r| wanted(*r))
     {
-        worked.extend(crate::build::generators::worked_out_from(workspace, rule));
+        worked.extend(
+            crate::build::generators::worked_out_from(workspace, rule)
+                .iter()
+                .cloned(),
+        );
     }
     worked
 }
@@ -1158,37 +1162,44 @@ fn unlisted(
     rule_paths: &mut RulePaths,
 ) -> Vec<PathBuf> {
     let workspace = &session.workspace;
-    let mut keyed_by = |member: TargetId, path: &Path| {
-        members.contains(&member)
-            && rule_paths
-                .entry(member)
-                .or_insert_with(|| {
-                    let dir = &workspace.package(member.package).dir;
-                    rule_files(workspace, member)
-                        .iter()
-                        .map(|rel| dir.join(rel))
-                        .collect()
-                })
-                .contains(path)
+    // A path is hashed once, for the rules that list it, rather than once for
+    // each rule that might.
+    let mut all_read = false;
+    let listed = |rule_paths: &RulePaths, path: &Path, package: Option<PackageId>| {
+        crate::profile::work(crate::profile::Work::ReadPathsLookedUp, 1);
+        rule_paths.listers.get(path).is_some_and(|listers| {
+            listers
+                .iter()
+                .any(|m| members.contains(m) && package.is_none_or(|p| m.package == p))
+        })
     };
-    let all: Vec<TargetId> = members.iter().copied().collect();
     let mut unkeyed = Vec::new();
     for (path, package) in files {
         if extra.contains(&path) {
             continue;
         }
-        let listed = match package {
-            Some(package) => workspace
-                .targets_of(package)
-                .any(|member| keyed_by(member, &path)),
-            None => all.iter().any(|&m| keyed_by(m, &path)),
-        };
-        if !listed {
+        match package {
+            Some(package) => rule_paths.read(
+                workspace,
+                workspace
+                    .targets_of(package)
+                    .filter(|m| members.contains(m)),
+            ),
+            None if !all_read => {
+                rule_paths.read(workspace, members.iter().copied());
+                all_read = true;
+            }
+            None => {}
+        }
+        if !listed(rule_paths, &path, package) {
             unkeyed.push(path);
         }
     }
+    if !worked.is_empty() && !all_read {
+        rule_paths.read(workspace, members.iter().copied());
+    }
     for path in worked {
-        if !extra.contains(&path) && !all.iter().any(|&m| keyed_by(m, &path)) {
+        if !extra.contains(&path) && !listed(rule_paths, &path, None) {
             unkeyed.push(path);
         }
     }
@@ -1226,19 +1237,40 @@ pub fn held_record<'b>(root: &Path, record: &'b [u8]) -> Option<(String, &'b [u8
 }
 
 /// Each rule's files as paths, worked out once for the [`unkeyed_reads`] of
-/// one command.
-pub type RulePaths = crate::hash::Map<TargetId, crate::hash::Set<PathBuf>>;
+/// one command: the rules read so far, and the ones among them that list each
+/// path.
+#[derive(Default)]
+pub struct RulePaths {
+    read: crate::hash::Set<TargetId>,
+    listers: crate::hash::Map<PathBuf, Vec<TargetId>>,
+}
+
+impl RulePaths {
+    pub fn clear(&mut self) {
+        *self = RulePaths::default();
+    }
+
+    /// Adds the files of each of `rules` not read before.
+    fn read(&mut self, workspace: &Workspace, rules: impl Iterator<Item = TargetId>) {
+        for rule in rules {
+            if self.read.insert(rule) {
+                let dir = &workspace.package(rule.package).dir;
+                for rel in rule_files(workspace, rule) {
+                    self.listers.entry(dir.join(rel)).or_default().push(rule);
+                }
+            }
+        }
+    }
+}
 
 /// [`unkeyed_reads`] as an entry records them: each file's repository-relative
 /// path and the digest of its bytes, one per line.
 pub fn encode_reads(session: &Session, files: &[PathBuf]) -> String {
     let mut out = String::new();
     for path in files {
-        let digest = crate::build::read_source(path)
-            .map_or_else(|_| "absent".to_string(), |b| hash_bytes(&b));
         out.push_str(&session.workspace.rel_of(path));
         out.push('\t');
-        out.push_str(&digest);
+        out.push_str(digest_of(path).as_deref().unwrap_or("absent"));
         out.push('\n');
     }
     out
@@ -1250,10 +1282,40 @@ pub fn reads_hold(root: &Path, record: &str) -> bool {
         let Some((rel, digest)) = line.split_once('\t') else {
             return false;
         };
-        let now = crate::build::read_source(&root.join(rel))
-            .map_or_else(|_| "absent".to_string(), |b| hash_bytes(&b));
-        now == digest
+        digest_of(&root.join(rel)).as_deref().unwrap_or("absent") == digest
     })
+}
+
+/// The digest of every byte of the file at `path`, or `None` for one that
+/// can't be read: read once a run where [`remember_reads`] was called, since
+/// suites and artifacts over one closure record the same files.
+fn digest_of(path: &Path) -> Option<std::sync::Arc<str>> {
+    let read = || {
+        let bytes = crate::build::read_source(path).ok()?;
+        crate::profile::work(crate::profile::Work::RecordedReadsDigested, 1);
+        Some(std::sync::Arc::<str>::from(hash_bytes(&bytes)))
+    };
+    let key = (path.to_path_buf(), Content::Bytes);
+    let known = READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|memo| memo.reads.get(&key).cloned());
+    match known {
+        Some(Some(digest)) => digest,
+        Some(None) => {
+            let digest = read();
+            if let Some(memo) = READS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+            {
+                memo.reads.insert(key, digest.clone());
+            }
+            digest
+        }
+        None => read(),
+    }
 }
 
 /// The key a library's clean check is recorded under: the build graph and its

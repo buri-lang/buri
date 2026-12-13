@@ -887,9 +887,10 @@ impl State {
         // announced, and the announcement is keyed on this.
         if let Ok(session) = sources.shared(open) {
             for target in session.workspace.targets() {
-                for path in crate::build::generators::worked_out_from(&session.workspace, target) {
+                let worked = crate::build::generators::worked_out_from(&session.workspace, target);
+                for path in worked.iter() {
                     hasher.write(path.as_os_str().as_encoded_bytes());
-                    hasher.write_u64(sources.content_hash(&path, open));
+                    hasher.write_u64(sources.content_hash(path, open));
                 }
             }
         }
