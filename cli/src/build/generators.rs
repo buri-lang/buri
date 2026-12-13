@@ -405,6 +405,12 @@ struct Inner {
     /// Canonical module path -> the module, for [`Workspace::resolve_module`]
     /// and for the loader.
     by_path: BTreeMap<String, (TargetId, Arc<GeneratedModule>)>,
+    /// Per rule, [`worked_out_from`]'s answer. A rule's walk reads other
+    /// rules' outcomes, so any record empties it.
+    worked: BTreeMap<TargetId, Arc<[PathBuf]>>,
+    /// How many outcomes have been recorded, so a walk that a record overtook
+    /// isn't kept.
+    records: u64,
 }
 
 impl Store {
@@ -417,6 +423,16 @@ impl Store {
     /// The outcome recorded for a target, if one has been.
     pub fn outcome(&self, target: TargetId) -> Option<Outcome> {
         self.read().by_target.get(&target).map(|(_, o)| o.clone())
+    }
+
+    /// The paths the checks and the tools of a target's generators read
+    /// besides the inputs ([`Outcome::reads`]).
+    fn reads(&self, target: TargetId) -> Vec<String> {
+        self.read()
+            .by_target
+            .get(&target)
+            .map(|(_, o)| o.reads.clone())
+            .unwrap_or_default()
     }
 
     /// The key an outcome was recorded under, for deciding whether to run.
@@ -463,6 +479,8 @@ impl Store {
     fn record(&self, workspace: &Workspace, target: TargetId, key: String, outcome: Outcome) {
         let package = workspace.package(target.package);
         let mut inner = self.read();
+        inner.worked.clear();
+        inner.records = inner.records.wrapping_add(1);
         // A rule's previous answer goes with it: a module the generator has
         // stopped producing must stop resolving.
         inner.by_path.retain(|_, (owner, _)| *owner != target);
@@ -1303,12 +1321,29 @@ fn tools_of(workspace: &Workspace, target: TargetId) -> Vec<TargetId> {
 /// a rule produced are a function of exactly these bytes and the toolchain.
 /// The tool's files are the part that is easy to leave out, because no import
 /// names them — editing a tool changes the module every dependent reads.
-pub fn worked_out_from(workspace: &Workspace, rule: TargetId) -> Vec<PathBuf> {
+///
+/// Worked out once per rule until the next outcome is recorded: a batch asks
+/// it for each generated module and each suite that reads one.
+pub fn worked_out_from(workspace: &Workspace, rule: TargetId) -> Arc<[PathBuf]> {
+    let store = &workspace.generated;
+    let records = {
+        let inner = store.read();
+        if let Some(files) = inner.worked.get(&rule) {
+            return Arc::clone(files);
+        }
+        inner.records
+    };
+    crate::profile::work(crate::profile::Work::GeneratedReadsWalked, 1);
     let mut files = Vec::new();
     let mut seen = BTreeSet::new();
     walk_worked_out_from(workspace, rule, &mut seen, &mut files);
     files.sort();
     files.dedup();
+    let files: Arc<[PathBuf]> = files.into();
+    let mut inner = store.read();
+    if inner.records == records {
+        inner.worked.insert(rule, Arc::clone(&files));
+    }
     files
 }
 
@@ -1323,11 +1358,7 @@ fn walk_worked_out_from(
     }
     let dir = &workspace.package(rule.package).dir;
     files.extend(inputs(workspace, rule).iter().map(|input| dir.join(input)));
-    let reads = workspace
-        .generated
-        .outcome(rule)
-        .map(|o| o.reads)
-        .unwrap_or_default();
+    let reads = workspace.generated.reads(rule);
     files.extend(reads.iter().map(|rel| workspace.root.join(rel)));
     for tool in tools_of(workspace, rule) {
         for member in workspace.closure(tool).into_iter().chain([tool]) {

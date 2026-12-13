@@ -179,10 +179,11 @@ fn declared_sources(session: &Session, member: TargetId, out: &mut BTreeSet<Path
     out.insert(package.build_path.clone());
     // A generator's inputs, and what its checks read: a schema is in the
     // check's key whatever its extension, without being anybody's input.
-    out.extend(crate::build::generators::worked_out_from(
-        &session.workspace,
-        member,
-    ));
+    out.extend(
+        crate::build::generators::worked_out_from(&session.workspace, member)
+            .iter()
+            .cloned(),
+    );
     let dir = &package.dir;
     match session.workspace.rule(member) {
         Rule::Library(lib) => {

@@ -699,14 +699,22 @@ impl<'a> Part<'a> {
     fn reads(&self, workspace: &crate::build::workspace::Workspace) -> Vec<PathBuf> {
         let mut files = Vec::new();
         for rule in self.generated_rules {
-            files.extend(crate::build::generators::worked_out_from(workspace, *rule));
+            files.extend(
+                crate::build::generators::worked_out_from(workspace, *rule)
+                    .iter()
+                    .cloned(),
+            );
         }
         for module in self.modules() {
             match &module.disk {
                 Some(disk) => files.push(disk.clone()),
                 None => {
                     if let Some(owner) = workspace.generated.owner(&module.path) {
-                        files.extend(crate::build::generators::worked_out_from(workspace, owner));
+                        files.extend(
+                            crate::build::generators::worked_out_from(workspace, owner)
+                                .iter()
+                                .cloned(),
+                        );
                     }
                 }
             }
@@ -1519,10 +1527,11 @@ pub fn package_reads(session: &Session, package: PackageId) -> (u64, Vec<PathBuf
     .any(|rel| !rel.ends_with(".buri"))
     {
         for target in session.workspace.targets() {
-            files.extend(crate::build::generators::worked_out_from(
-                &session.workspace,
-                target,
-            ));
+            files.extend(
+                crate::build::generators::worked_out_from(&session.workspace, target)
+                    .iter()
+                    .cloned(),
+            );
         }
         files.sort();
         files.dedup();

@@ -12013,6 +12013,37 @@ a sweep between scan and unlink (`BURI_HOLD`) while another build uses the old
 entries. The profile counts `cache entries marked used` and `cache entries
 removed`.
 
+### 6.214 A test run looks at each recorded read once, 2026-12-13
+
+```text
+cold, BURI_THREADS=1, one run each,      before     after   change
+other instructions a line
+a large private repository, test        28.51 k   22.96 k     -19%
+bench monorepo, test                    18.75 k   17.28 k      -8%
+bench monorepo, build                   27.25 k   24.91 k      -9%
+bench full, build                       13.36 k   13.39 k       0%
+```
+
+A suite's cache entry records the files its key doesn't cover, with their
+digests. The records cost too much in three places:
+
+- `unlisted()` checked each read against every rule in the closure, hashing
+  the path once a rule. `RulePaths` now maps each path to the rules that list
+  it, so a path is hashed once.
+- `encode_reads` read and hashed each recorded file again for every suite. It
+  now takes the digest from the run's read memo (`digest_of`).
+- `worked_out_from` walked a generating rule, its inputs and its tools' files
+  once per generated module and once per suite. `generators::Store` now keeps
+  each rule's answer until another outcome is recorded.
+
+Each fix has a guard in `profile`:
+
+- `a_suites_read_is_looked_up_once` counts `read paths looked up`.
+- `a_test_run_digests_a_recorded_read_once` counts `recorded reads digested`.
+- `a_test_run_walks_a_generating_rule_once` counts `generated code's files walked`.
+
+Each count stays the same as suites or libraries are added.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
