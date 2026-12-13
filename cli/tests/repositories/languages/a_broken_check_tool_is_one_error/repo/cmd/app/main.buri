@@ -8,5 +8,7 @@ export fn main(host: NodeHost): Result<(), Str> {
     let ctx = context {
         Stdout: host.stdout,
     };
-    io.println(ctx, "${colors.count + shades.count} words").mapErr(fn(_e) => "could not print")
+    io
+        .println(ctx, "${colors.count + shades.count} words")
+        .mapErr(fn(_e) => "could not print")
 }
