@@ -2471,7 +2471,7 @@ fn unit_hashes(
     // returns in index order, which is what keeps `keys` in unit order for
     // `codegen_units_for` and in link order for `link_key`.
     let units: Vec<_> = program.units.iter().zip(known).collect();
-    let owned = Owned::of(program);
+    let owned = owned_rows(program);
     let named = crate::parallel::map_items_with(&units, String::new, |text, _, &(unit, known)| {
         if known.is_some() {
             return (String::new(), Vec::new(), Vec::new());
@@ -2544,7 +2544,7 @@ fn beyond_rendering(
 ) {
     use crate::compiler::semantics::types::TyKind;
     use std::fmt::Write as _;
-    let runtime = |f: &ir::Func| f.runtime().is_some_and(|r| *owned.runtimes.get(r.key));
+    let runtime = |f: &ir::Func| f.runtime().is_some_and(|r| *owned.get(r.key));
     let mut carried = |types: &mut dyn Iterator<Item = ir::Type>| {
         for t in types {
             let ir::Type::Agg(agg) = t else { continue };
@@ -2575,18 +2575,6 @@ fn beyond_rendering(
                 }
                 *callee
             }
-            ir::Inst::CallIntrinsic {
-                dest, key, args, ..
-            } => {
-                if *owned.intrinsics.get(*key) {
-                    carried(
-                        &mut std::iter::once(dest)
-                            .chain(args.iter())
-                            .map(|v| code.ty_of(*v)),
-                    );
-                }
-                continue;
-            }
             ir::Inst::MakeClosure { func: target, .. } => {
                 text.push_str("closure params ");
                 for passing in &program.funcs.get(*target).facts.params {
@@ -2607,25 +2595,18 @@ fn beyond_rendering(
     }
 }
 
-/// Whether each runtime key and intrinsic key a program names is a row that
-/// keeps what it's given ([`Extra::Owned`]), asked once per key rather than
-/// once per call.
+/// Whether each runtime key a program names is a row that keeps what it's
+/// given ([`Extra::Owned`]), asked once per key rather than once per call. No
+/// such key is an `ir::Inst::CallIntrinsic`'s: `middle` writes those itself.
 ///
 /// [`Extra::Owned`]: crate::compiler::backend::runtime_table::Extra::Owned
-struct Owned {
-    runtimes: crate::compiler::semantics::layered::Dense<ir::RuntimeId, bool>,
-    intrinsics: crate::compiler::semantics::layered::Dense<ir::IntrinsicId, bool>,
-}
+type Owned = crate::compiler::semantics::layered::Dense<ir::RuntimeId, bool>;
 
-impl Owned {
-    fn of(program: &ir::Program) -> Self {
-        use crate::compiler::backend::runtime_table::{entry, Extra};
-        let owned = |key: &str| entry(key).is_some_and(|e| e.extra() == Extra::Owned);
-        Owned {
-            runtimes: program.runtimes.map(|key| owned(key)),
-            intrinsics: program.intrinsics.map(|key| owned(key)),
-        }
-    }
+fn owned_rows(program: &ir::Program) -> Owned {
+    use crate::compiler::backend::runtime_table::{entry, Extra};
+    program
+        .runtimes
+        .map(|key| entry(key).is_some_and(|e| e.extra() == Extra::Owned))
 }
 
 /// A unit's [`unit_hashes`]: its rendered IR, its layout term, and the types
@@ -2756,8 +2737,11 @@ struct UnitKeys<'a> {
     /// how it takes its parameters, which the glue calling it reads. Folded
     /// into the key of each unit that compares the type
     /// ([`UnitHashes::compared`]).
-    equals: crate::hash::Map<crate::compiler::semantics::types::Ty, String>,
+    equals: crate::hash::Map<crate::compiler::semantics::types::Ty, Equal>,
 }
+
+/// A comparison's symbol, and the rest of its [`UnitKeys::equals`] term.
+type Equal = (String, String);
 
 impl UnitKeys<'_> {
     fn key(&self, u: usize, hashes: &UnitHashes) -> ActionKey {
@@ -2767,17 +2751,21 @@ impl UnitKeys<'_> {
             }
             _ => hashes.ir.clone(),
         };
-        let mut equals: Vec<&str> = hashes
+        let mut equals: Vec<&Equal> = hashes
             .compared
             .iter()
             .filter_map(|ty| self.equals.get(ty))
-            .map(String::as_str)
             .collect();
         let ir_hash = if equals.is_empty() {
             ir_hash
         } else {
+            use std::fmt::Write as _;
             equals.sort_unstable();
-            hash_bytes(format!("{ir_hash}\nequal {}", equals.join("\n")).as_bytes())
+            let mut text = format!("{ir_hash}\nequal");
+            for (symbol, term) in equals {
+                let _ = write!(text, "\n{symbol} {term}");
+            }
+            hash_bytes(text.as_bytes())
         };
         let ir_hash = if self.shares {
             hash_bytes(format!("{ir_hash}\nshares-counts").as_bytes())
@@ -3046,13 +3034,10 @@ fn lower_unbuilt<'a>(
             if let Some(func_keys) = &func_keys {
                 remember_funcs(program, tables, func_keys, &planned, &minted, kept);
                 let mut memo = tables.later::<UnitMemo>().lock();
-                for (ty, f) in &lowered.cell_equal {
-                    let symbol = &lowered.funcs.get(*f).symbol;
-                    if let Some(term) = keys.equals.get(ty) {
-                        memo.equals
-                            .entry(symbol.clone())
-                            .or_insert_with(|| term.clone());
-                    }
+                for (symbol, term) in keys.equals.values() {
+                    memo.equals
+                        .entry(symbol.clone())
+                        .or_insert_with(|| term.clone());
                 }
             }
             return Lowered {
@@ -3092,18 +3077,18 @@ fn lower_unbuilt<'a>(
 fn equals(
     program: &ir::Program,
     declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
-) -> crate::hash::Map<crate::compiler::semantics::types::Ty, String> {
+) -> crate::hash::Map<crate::compiler::semantics::types::Ty, Equal> {
     program
         .cell_equal
         .iter()
         .map(|(ty, at)| {
             let f = program.funcs.get(*at);
-            let mut term = format!("{} {:?}", f.symbol, f.facts.params);
+            let mut term = format!("{:?}", f.facts.params);
             if let Some(declared) = declared {
                 term.push(' ');
                 term.push_str(declared.get(*at));
             }
-            (*ty, term)
+            (*ty, (f.symbol.clone(), term))
         })
         .collect()
 }
@@ -3115,14 +3100,17 @@ fn equals(
 fn guessed_equals(
     program: &monomorphize::Program,
     made: &Made,
-) -> crate::hash::Map<crate::compiler::semantics::types::Ty, String> {
+) -> crate::hash::Map<crate::compiler::semantics::types::Ty, Equal> {
     program
         .cell_equal
         .iter()
         .map(|(ty, f)| {
             let symbol = &program.funcs.get(*f).symbol;
             let term = made.equals.get(symbol).cloned();
-            (*ty, term.unwrap_or_else(|| format!("{symbol} unlowered")))
+            (
+                *ty,
+                (symbol.clone(), term.unwrap_or_else(|| "unlowered".into())),
+            )
         })
         .collect()
 }
