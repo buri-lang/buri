@@ -11938,6 +11938,40 @@ checks the length in the tag, as `entry` does.
 One file per object still costs 0.75 M. A file per group would cost about
 0.07 M an object, but needs an index, compaction and its own crash safety.
 
+### 6.212 Each restyle of a build takes what the ones before it found, 2026-12-12
+
+```text
+cold `buri build //...`, one thread, macOS, best of 3   before     after   change
+monorepo other instructions a line                     40.53 k   27.62 k     -32%
+monorepo check instructions a line                      7.92 k    7.86 k      -1%
+full other instructions a line                         13.29 k   13.16 k      -1%
+full check instructions a line                          5.47 k    5.53 k      +1%
+monorepo style declarations walked                      25,205     6,122
+```
+
+A build restyled every page afresh (§6.106), so each walked every styled
+declaration it holds again. The work is per program for a reason: a library
+helper's classes depend on which callers reach it, and the style graph's
+escape fixpoint isn't monotone, so a graph can't be grown from another. The
+graph is still drawn once per page. Only the walks are shared.
+
+Keeping what the shared run found, as a test build does, saved more: 4,047
+walks on `monorepo`. But it billed the keeping to check, which rose 5% on
+`ci`, whose four restyles share nothing. Now, where two or more binaries hold
+`ui/style/classify`, each restyle replays from a `styles::Remembered` and
+keeps what it walked in a fresh one, `Memory::Relay`, which the next absorbs.
+The shared run is untouched, so check moved only within noise.
+
+- `shared_check::programs_sharing_ui_libraries_are_each_styled_as_alone`
+  compares each page's output with the page built alone.
+- `shared_check::programs_sharing_ui_libraries_walk_only_what_is_new_to_each`
+  reads `style declarations walked`: four more programs over the same chain
+  walk fewer declarations than one program alone. Before, they walked 414
+  more where one alone walks 105.
+
+What's left is the escape fixpoint: `reach`, redrawing callers and
+`Edges::redraw` take most of a restyle.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

@@ -248,16 +248,19 @@ pub struct Checked {
 }
 
 /// Whether each program a compilation is checked for is to be
-/// [restyled](Checked::restyle) on its own, and whether the first run keeps
-/// what it found for those runs to take.
+/// [restyled](Checked::restyle) on its own, and what those runs take from
+/// each other.
 ///
-/// Keeping costs the first run more than it saves a few restyles, so only a
-/// test build, which restyles every suite, keeps it.
+/// Keeping costs a run more than one restyle saves. So only a test build,
+/// which restyles every suite side by side, has the first run keep what it
+/// finds, and only a build of two or more user interfaces has each restyle
+/// keep what it finds for the next.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Restyling {
     No,
     Afresh,
     Remembering,
+    Relayed,
 }
 
 /// The bodies and constants style extraction started from, and what it needs
@@ -270,8 +273,10 @@ struct Unstyled {
     fns_from: usize,
     consts_from: usize,
     /// What extraction over every program found, for each program's to take
-    /// what answers the same there.
-    remembered: crate::compiler::semantics::styles::Remembered,
+    /// what answers the same there, or what the restyles before found where
+    /// `relayed`.
+    remembered: std::sync::RwLock<crate::compiler::semantics::styles::Remembered>,
+    relayed: bool,
 }
 
 /// One program's bodies, constants and styles, as extraction over that
@@ -326,6 +331,13 @@ impl Checked {
     ) -> Option<Restyled> {
         let unstyled = self.unstyled.as_ref()?;
         let (mut bodies, mut consts) = (unstyled.bodies.layer(), unstyled.consts.layer());
+        let remembered =
+            (unstyled.remembered.read()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut found = crate::compiler::semantics::styles::Remembered::default();
+        let memory = match unstyled.relayed {
+            true => crate::compiler::semantics::styles::Memory::Relay(&remembered, &mut found),
+            false => crate::compiler::semantics::styles::Memory::Replay(&remembered),
+        };
         let style_con = self
             .style_con
             .filter(|con| *within.get(self.tables.tycon(*con).module));
@@ -342,12 +354,14 @@ impl Checked {
             (&mut bodies, &mut consts),
             diags,
             &walked,
-            (
-                unstyled.base.as_deref(),
-                crate::compiler::semantics::styles::Memory::Replay(&unstyled.remembered),
-                None,
-            ),
+            (unstyled.base.as_deref(), memory, None),
         );
+        drop(remembered);
+        if unstyled.relayed {
+            (unstyled.remembered.write())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .absorb(found);
+        }
         Some(Restyled {
             bodies,
             consts,
@@ -1053,12 +1067,13 @@ impl<'a> Checker<'a> {
                 fns_from: walked.fns_from,
                 consts_from: walked.consts_from,
                 remembered: Default::default(),
+                relayed: self.restylable == Restyling::Relayed,
             }
         });
         let memory = match &mut unstyled {
-            Some(unstyled) if remembering => {
-                crate::compiler::semantics::styles::Memory::Record(&mut unstyled.remembered)
-            }
+            Some(unstyled) if remembering => crate::compiler::semantics::styles::Memory::Record(
+                (unstyled.remembered.get_mut()).unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
             _ => crate::compiler::semantics::styles::Memory::Off,
         };
         let found_literals = std::cell::RefCell::new(Vec::new());

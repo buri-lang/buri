@@ -270,3 +270,147 @@ fn a_native_programs_executable_does_not_depend_on_what_else_is_built() {
         }
     }
 }
+
+/// A chain of `n` UI libraries and a web program `cmd/p<k>` for each, which
+/// shows the views of the first `k + 1`. Each library's `frame` adds its own
+/// padding and hands the styles on to the one before, through a generic
+/// helper, and the first gives them a node. So which classes a frame is
+/// handed depends on which programs reach it.
+fn ui_programs(scratch: &Scratch, n: usize) {
+    for k in 0..n {
+        let (deps, frame) = match k.checked_sub(1) {
+            Some(before) => (
+                match before {
+                    0 => String::from("    dependencies: [\"//lib/u0\"]\n"),
+                    _ => format!("    dependencies: [\"//lib/u{before}\", \"//lib/u0\"]\n"),
+                },
+                format!(
+                    "from \"//lib/u{before}\" import * as before;\n\
+                     from \"//lib/u0\" import {{ kept }};\n\n\
+                     export fn frame<C>(styles: [Style], children: [Node<C>]): Node<C> {{\n    \
+                     before.frame(kept([.Group(styles), .Padding(.Px({k}))]), children)\n}}\n"
+                ),
+            ),
+            None => (
+                String::new(),
+                String::from(
+                    "from \"ui/node\" import * as ui;\n\n\
+                     export fn kept<T>(value: T): T {\n    value\n}\n\n\
+                     export fn frame<C>(styles: [Style], children: [Node<C>]): Node<C> {\n    \
+                     ui.stack({ styles: [.Group(styles)], children: children })\n}\n",
+                ),
+            ),
+        };
+        let px = 300 + k;
+        scratch.write(
+            &format!("lib/u{k}/BUILD.buri"),
+            &format!("library {{\n{deps}    visibility: [\"//visibility:public\"]\n}}\n"),
+        );
+        scratch.write(
+            &format!("lib/u{k}/lib.buri"),
+            &format!(
+                "from \"ui/node\" import {{ Node }};\n\
+                 from \"ui/style\" import {{ Style }};\n\
+                 {frame}\n\
+                 let width: Style = .MinWidth(.Px({px}));\n\n\
+                 export fn view<C>(children: [Node<C>]): Node<C> {{\n    \
+                 frame([width], children)\n}}\n"
+            ),
+        );
+        let shown: Vec<usize> = (0..=k).collect();
+        let deps = shown.iter().map(|j| format!("\"//lib/u{j}\""));
+        let imports = shown
+            .iter()
+            .map(|j| format!("from \"//lib/u{j}\" import * as u{j};\n"));
+        let views = shown.iter().map(|j| format!("u{j}.view([])"));
+        scratch.write(
+            &format!("cmd/p{k}/BUILD.buri"),
+            &format!(
+                "binary {{\n    dependencies: [{}]\n    outputs: [{{ platform: \"web\" }}]\n}}\n",
+                deps.collect::<Vec<_>>().join(", ")
+            ),
+        );
+        scratch.write(
+            &format!("cmd/p{k}/main.buri"),
+            &format!(
+                "from \"platform/effect\" import {{ Allocator, Stdout, Ui, Watch }};\n\
+                 from \"ui/node\" import * as ui;\n\
+                 from \"web\" import {{ WebHost }};\n\
+                 {}\n\
+                 export fn main(host: WebHost): Result<(), Str> {{\n    \
+                 let ctx = context {{\n        Allocator: host.alloc,\n        \
+                 Stdout: host.stdout,\n        Ui: host.ui,\n        Watch: host.watch,\n    }};\n    \
+                 ui.mount(ctx, ui.stack({{ styles: [], children: [{}] }}), [])\n}}\n",
+                imports.collect::<String>(),
+                views.collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
+}
+
+/// **Programs sharing a chain of UI libraries each get the styles they get
+/// alone.** Each program's stylesheet holds the widths of the views it shows
+/// and not the next program's, and every artifact is the same bytes built beside the others
+/// and built alone.
+#[test]
+fn programs_sharing_ui_libraries_are_each_styled_as_alone() {
+    let scratch = Scratch::repo("shared-check-ui-chain");
+    ui_programs(&scratch, 4);
+    scratch.run(&["build", "//..."]).ok();
+    let out = scratch.path(".buri/out");
+    for k in 0..4 {
+        let sheet = scratch.read(&format!(".buri/out/web/cmd/p{k}/main.css"));
+        for px in 300..=300 + k {
+            assert!(
+                sheet.contains(&format!(".minw-{px}{{min-width:{px}px}}")),
+                "{sheet}"
+            );
+        }
+        assert!(!sheet.contains(&format!("minw-{}", 301 + k)), "{sheet}");
+    }
+    let together = crate::programs_at_once::files(&out);
+    std::fs::remove_dir_all(scratch.path(".buri")).unwrap();
+    for k in 0..4 {
+        scratch.run(&["build", &format!("//cmd/p{k}")]).ok();
+    }
+    let alone = crate::programs_at_once::files(&out);
+    assert_eq!(
+        together.keys().collect::<Vec<_>>(),
+        alone.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &together {
+        assert!(alone[path] == *bytes, "{path} differs");
+    }
+}
+
+/// The `style declarations walked` count of a profiled cold
+/// `buri build <label>`.
+fn styles_walked(scratch: &Scratch, label: &str) -> u64 {
+    std::fs::remove_dir_all(scratch.path(".buri")).ok();
+    let run = scratch.run_with_env(&["build", label], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let all = run.all();
+    all.lines()
+        .find_map(|l| l.strip_prefix("style declarations walked "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no count:\n{}", indent(&all)))
+}
+
+/// **Programs sharing UI libraries walk only what's new to each.** Each
+/// program's restyle walked every styled declaration it holds again, so four
+/// more programs over the same chain walked four programs' worth. Now each
+/// takes what the restyles before it found, and walks only its own library
+/// and `main`, fewer declarations than one program walks alone.
+#[test]
+fn programs_sharing_ui_libraries_walk_only_what_is_new_to_each() {
+    let few = Scratch::repo("shared-check-styles-few");
+    ui_programs(&few, 2);
+    let many = Scratch::repo("shared-check-styles-many");
+    ui_programs(&many, 6);
+    let alone = styles_walked(&many, "//cmd/p5");
+    let (few, many) = (styles_walked(&few, "//..."), styles_walked(&many, "//..."));
+    assert!(
+        many - few < alone,
+        "two programs walk {few}, six walk {many}, and the last alone {alone}"
+    );
+}

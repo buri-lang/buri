@@ -454,7 +454,8 @@ pub fn check_programs(loading: Loading, ws: Option<&Workspace>, map: &SourceMap)
 
 /// Which bodies a [`shared`] compilation checks: all of them, as a build's
 /// [`analyze`] does, or the repository's, as [`analyze_program`] does. A
-/// test build checks all of them and is [remembering](Restyling::Remembering).
+/// test build checks all of them and is always
+/// [remembering](Restyling::Remembering).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Checking {
     All,
@@ -652,8 +653,9 @@ pub fn shared(
         );
     }
 
+    let restyled = restyling(ws, loaded, &shares);
     let analysis = match bodies {
-        Checking::All => check_all(loading, Some(ws), map, Restyling::Afresh),
+        Checking::All => check_all(loading, Some(ws), map, restyled),
         Checking::Tests => check_all(loading, Some(ws), map, Restyling::Remembering),
         Checking::Repository => check_programs(loading, Some(ws), map),
     };
@@ -684,6 +686,32 @@ pub fn shared(
         analysis: std::sync::Arc::new(analysis),
         shares,
     })
+}
+
+/// How a build restyles its programs: each taking what the ones before it
+/// found, where there are at least two, since keeping costs a restyle more
+/// than one saves.
+///
+/// A binary restyles where its share holds `ui/style/classify`: only a user
+/// interface's does. The outputs of one binary share one restyle.
+fn restyling(
+    ws: &Workspace,
+    loaded: &Loaded,
+    shares: &std::collections::BTreeMap<(TargetId, bool), Share>,
+) -> Restyling {
+    let Some(classify) = loaded.find("ui/style/classify") else {
+        return Restyling::Afresh;
+    };
+    let styled = shares
+        .iter()
+        .filter(|((target, _), share)| {
+            matches!(ws.rule(*target), Rule::Binary(_)) && *share.holds.get(classify)
+        })
+        .count();
+    match styled {
+        0 | 1 => Restyling::Afresh,
+        _ => Restyling::Relayed,
+    }
 }
 
 /// The module paths a module imports and re-exports, as written.

@@ -727,6 +727,11 @@ pub fn run(
             Side::Replay(&r.scanned),
             Side::Replay(&r.walks),
         ),
+        Memory::Relay(r, to) => (
+            Side::Relay(&r.drawn, &mut to.drawn),
+            Side::Relay(&r.scanned, &mut to.scanned),
+            Side::Relay(&r.walks, &mut to.walks),
+        ),
     };
     let flow = Flow::of(
         tables,
@@ -869,11 +874,25 @@ pub struct Remembered {
     walks: HashMap<(Owner, bool), Walk>,
 }
 
-/// Whether a run keeps what it finds, takes what another kept, or neither.
+impl Remembered {
+    /// Takes what `found` kept as well.
+    pub fn absorb(&mut self, found: Remembered) {
+        for (owner, drawn) in found.drawn {
+            self.drawn.entry(owner).or_default().extend(drawn);
+        }
+        self.scanned.extend(found.scanned);
+        self.walks.extend(found.walks);
+    }
+}
+
+/// Whether a run keeps what it finds, takes what another kept, both, or
+/// neither. A relayed run keeps what it couldn't take apart, for the
+/// next run to [absorb](Remembered::absorb).
 pub enum Memory<'m> {
     Off,
     Record(&'m mut Remembered),
     Replay(&'m Remembered),
+    Relay(&'m Remembered, &'m mut Remembered),
 }
 
 /// One part of [`Memory`].
@@ -881,14 +900,32 @@ enum Side<'m, T> {
     Off,
     Record(&'m mut T),
     Replay(&'m T),
+    Relay(&'m T, &'m mut T),
 }
 
-impl<T> Side<'_, T> {
+impl<'m, T> Side<'m, T> {
+    /// What this run can take, including what it kept itself.
     fn kept(&self) -> Option<&T> {
         match self {
             Side::Off => None,
             Side::Record(m) => Some(&**m),
-            Side::Replay(m) => Some(*m),
+            Side::Replay(m) | Side::Relay(m, _) => Some(*m),
+        }
+    }
+
+    /// What another run kept, for as long as this run lasts.
+    fn taken(&self) -> Option<&'m T> {
+        match self {
+            Side::Replay(m) | Side::Relay(m, _) => Some(*m),
+            Side::Off | Side::Record(_) => None,
+        }
+    }
+
+    /// Where this run keeps what it finds.
+    fn keeps(&mut self) -> Option<&mut T> {
+        match self {
+            Side::Record(m) | Side::Relay(_, m) => Some(&mut **m),
+            Side::Off | Side::Replay(_) => None,
         }
     }
 }
@@ -1079,10 +1116,7 @@ impl<'a> Extractor<'a> {
     /// Whether `e`, `owner`'s value, mentions a style, once
     /// [`Extractor::alphas`] has reported in it — in the same walk.
     fn scan(&mut self, owner: Owner, e: &typed::Expr) -> bool {
-        let kept = match self.scanned {
-            Side::Replay(kept) => kept.get(&owner),
-            _ => None,
-        };
+        let kept = self.scanned.taken().and_then(|kept| kept.get(&owner));
         if let Some(kept) = kept {
             self.diags.items.extend(kept.diags.iter().cloned());
             return kept.mentions;
@@ -1096,7 +1130,7 @@ impl<'a> Extractor<'a> {
             Some(seen) if !seen.colour => seen.style,
             _ => self.alphas(e, true),
         };
-        if let Side::Record(kept) = &mut self.scanned {
+        if let Some(kept) = self.scanned.keeps() {
             let diags = (self.diags.items.get(from..))
                 .map(<[Diagnostic]>::to_vec)
                 .unwrap_or_default();
@@ -1251,10 +1285,10 @@ impl<'a> Extractor<'a> {
     /// every question it asked answers the same: `None` where it doesn't,
     /// and otherwise what the rewriting walk made of `owner`.
     fn replayed(&mut self, owner: Owner, checking: bool) -> Option<Option<&'a Rewritten>> {
-        let walk = match self.walks {
-            Side::Replay(walks) => walks.get(&(owner, checking)),
-            _ => None,
-        };
+        let walk = self
+            .walks
+            .taken()
+            .and_then(|walks| walks.get(&(owner, checking)));
         let did = &walk.filter(|walk| self.flow.answers(&walk.asked))?.did;
         let first = self.wrapped.len();
         let leaf = |d: Demand| renumbered(d, 0, first);
@@ -1290,13 +1324,11 @@ impl<'a> Extractor<'a> {
         checking: bool,
         walk: impl FnOnce(&mut Self) -> Option<Rewritten>,
     ) {
-        let walks = match std::mem::replace(&mut self.walks, Side::Off) {
-            Side::Record(walks) => walks,
-            other => {
-                self.walks = other;
-                walk(self);
-                return;
-            }
+        let mut walks = std::mem::replace(&mut self.walks, Side::Off);
+        let Some(kept) = walks.keeps() else {
+            self.walks = walks;
+            walk(self);
+            return;
         };
         self.did = Some(Did::default());
         self.first_leaf = self.wrapped.len();
@@ -1307,8 +1339,8 @@ impl<'a> Extractor<'a> {
         did.rewritten = rewritten;
         let mut ruled = HashSet::default();
         did.rules.retain(|rule| ruled.insert(rule.class.clone()));
-        walks.insert((owner, checking), Walk { asked, did });
-        self.walks = Side::Record(walks);
+        kept.insert((owner, checking), Walk { asked, did });
+        self.walks = walks;
     }
 
     /// One declaration, whose value goes to `top`.
@@ -2680,7 +2712,7 @@ impl<'a> Flow<'a> {
             into.merge(owner, &found.part);
             return;
         }
-        let Side::Record(kept) = kept else {
+        let Some(kept) = kept.keeps() else {
             scratch.clear();
             draw(scratch);
             into.merge(owner, scratch);
