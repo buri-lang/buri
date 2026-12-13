@@ -166,10 +166,11 @@ jobs:
 
   # **Each shard is a list of runs**, and each run is one of the invocations
   # below, in `runs`. Each architecture has its own lists, balanced on the
-  # runs' times in run 49074066534, so no shard runs much past `modules`:
+  # runs' times in runs 49074066534 and 49083962044, so no shard runs much
+  # past `modules`:
   #
-  # * **x86_64:** `modules` 700 s, `llvm` with `stencil` 895 s, `coverage`
-  #   300 s, and the conformance and runtime runs as their shards.
+  # * **x86_64:** `modules` 700 s, `llvm` 530 s, `stencil` 160 s, `e2e` 355 s,
+  #   `coverage` 300-375 s, and the conformance and runtime runs as their shards.
   # * **arm64:** `modules` 580 s, `coverage` 225 s, `llvm` with `stencil`
   #   310 s, `agreement` 60 s, `runtime-no-paint` 215 s and
   #   `paint-unoptimized` 105 s.
@@ -198,9 +199,9 @@ jobs:
       matrix:
         include:
           - { arch: x86_64, shard: modules, runs: modules }
-          - { arch: x86_64, shard: coverage, runs: coverage e2e }
+          - { arch: x86_64, shard: coverage, runs: coverage }
           - { arch: x86_64, shard: llvm, runs: llvm }
-          - { arch: x86_64, shard: stencil, runs: stencil }
+          - { arch: x86_64, shard: stencil, runs: stencil e2e }
           - { arch: x86_64, shard: conformance, runs: stencil-debug llvm-release agreement }
           - { arch: x86_64, shard: runtime, runs: runtime llvm-debug }
           - { arch: arm64, shard: modules, runs: modules }
