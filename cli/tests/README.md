@@ -669,12 +669,15 @@ cargo test -p buri-llvm --lib
 cargo test -p buri --features backend-llvm --test native -- llvm:: agreement:: e2e::
 cargo test -p buri --features backend-llvm --test fuzz
 cargo bench  -p buri --bench compiler --profile validate -- --validate
-cargo clippy --workspace --exclude buri-llvm --all-targets
-cargo clippy -p buri --all-targets --features backend-llvm
+cargo clippy --workspace --exclude buri-llvm --all-targets -- -D warnings
+cargo clippy -p buri -- -D warnings
+cargo clippy -p buri-llvm -p buri --all-targets --features buri/backend-llvm -- -D warnings
 ```
 
+Any clippy warning fails, as it does in CI.
+
 `LLVM_SYS_211_PREFIX` has to be set for the three feature lines and for the
-second clippy. On a quiet ten-core M-series mac it is 122 s warm and 176 s after
+last clippy. On a quiet ten-core M-series mac it is 122 s warm and 176 s after
 a `cli/src` edit, which is the column that matters because it is the loop.
 
 **The first line's numbers, 2026-10-06.** From a fresh target directory with no

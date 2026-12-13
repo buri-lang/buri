@@ -529,10 +529,10 @@ jobs:
 
   # Both architectures, because `cfg(target_arch)` is real in the stencil backend
   # and a lint that fires on one and not the other is what a single-arch job stops
-  # seeing. Deliberately not `-D warnings`: every lint this repository states is
-  # `deny` in the workspace manifest, so a violation already fails this step, and
-  # turning the rest into errors would make CI's verdict depend on clippy's
-  # version rather than on the repository's rules.
+  # seeing. `-D warnings`, because a warning nothing fails on accumulates: four
+  # sat in buri-middle unseen. `rust-toolchain.toml` pins clippy, so the set of
+  # lints moves only with the toolchain. `buri-llvm` needs LLVM, so it is linted
+  # in `llvm-conformance`, which has it.
   clippy:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
@@ -563,9 +563,9 @@ jobs:
         with:
           packages: clang musl-dev musl-tools
       - run: rustup target add "$(uname -m)-unknown-linux-musl"
-      - run: cargo clippy --workspace --exclude buri-llvm --all-targets
+      - run: cargo clippy --workspace --exclude buri-llvm --all-targets -- -D warnings
       # Without its tests, `buri` builds as it ships: without `test-hooks`.
-      - run: cargo clippy -p buri
+      - run: cargo clippy -p buri -- -D warnings
       - uses: ./.github/actions/build-cache
         with:
           step: keep
@@ -703,6 +703,9 @@ jobs:
       # `NIX_HARDENING_ENABLE=` for memcheck.yml's reason: the shell's clang
       # would ask musl for fortify's `__*_chk`.
       - run: nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm --test native -- conformance::the_native_set_passes
+      # Clippy over what the `clippy` job can't build without LLVM: `buri-llvm`,
+      # and `buri` with `backend-llvm`.
+      - run: nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo clippy -p buri-llvm -p buri --all-targets --features buri/backend-llvm -- -D warnings
       # The release backend's own tests, and the doctests with it built. The
       # rest of the suite with `backend-llvm` runs in the coverage jobs.
       - if: matrix.arch == 'x86_64'

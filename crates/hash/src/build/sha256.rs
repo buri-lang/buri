@@ -170,16 +170,17 @@ pub const PAGE: usize = 4096;
 /// alone.
 pub fn pages(data: &[u8], out: &mut Vec<[u8; 32]>) {
     out.reserve(data.len().div_ceil(PAGE));
-    let mut rest = data;
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("sha2") {
-        let (fours, tail) = rest.split_at(rest.len() - rest.len() % (4 * PAGE));
+    let data = if std::arch::is_aarch64_feature_detected!("sha2") {
+        let (fours, tail) = data.split_at(data.len() - data.len() % (4 * PAGE));
         for four in fours.as_chunks::<{ 4 * PAGE }>().0 {
             out.extend(arm::four_pages(four));
         }
-        rest = tail;
-    }
-    for page in rest.chunks(PAGE) {
+        tail
+    } else {
+        data
+    };
+    for page in data.chunks(PAGE) {
         let mut h = Sha256::new();
         h.update(page);
         out.push(h.finish_bytes());
@@ -462,7 +463,7 @@ mod x86 {
         let efgh = _mm_shuffle_epi32(hgfe, 0x1b);
         let mut abef = _mm_alignr_epi8(cdab, efgh, 8);
         let mut cdgh = _mm_blend_epi16(efgh, cdab, 0xf0);
-        for block in blocks.chunks_exact(64) {
+        for block in blocks.as_chunks::<64>().0 {
             let (abef_was, cdgh_was) = (abef, cdgh);
             let at: *const __m128i = block.as_ptr().cast();
             let mut m0 = _mm_shuffle_epi8(_mm_loadu_si128(at), swap);

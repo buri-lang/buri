@@ -1300,10 +1300,10 @@ fn check_duplicate_sources(sources: &[(String, Span)], diagnostics: &mut Diagnos
 /// Every file a rule of the package lists, with where it is listed: the
 /// files its `sources` lists name, and then those together with its
 /// generators' inputs.
-fn declared_sources(
-    session: &Session,
-    package: PackageId,
-) -> (Vec<(String, Span)>, Vec<(String, Span)>) {
+/// Files, each with where it is listed.
+type Listed = Vec<(String, Span)>;
+
+fn declared_sources(session: &Session, package: PackageId) -> (Listed, Listed) {
     let p = session.workspace.package(package);
     let mut sources: Vec<(String, Span)> = Vec::new();
     let mut inputs: Vec<(String, Span)> = Vec::new();
@@ -2149,8 +2149,7 @@ fn check_hygiene(
         target,
         analysis,
         (&mine, &census),
-        &unchecked,
-        spoken,
+        (&unchecked, spoken),
         diagnostics,
     );
     check_ctx_rebindings(own, analysis, &unchecked, diagnostics);
@@ -2963,8 +2962,7 @@ fn check_unused_declarations(
     target: TargetId,
     analysis: &Part<'_>,
     (mine, census): (&BTreeSet<ModuleId>, &Census),
-    unchecked: &Unchecked,
-    spoken: &Spoken,
+    (unchecked, spoken): (&Unchecked, &Spoken),
     diagnostics: &mut Diagnostics,
 ) {
     use crate::compiler::semantics::types::{StructForm, TyDef};
@@ -5021,11 +5019,11 @@ fn check_tests_assert(
             crate::profile::work(crate::profile::Work::BodiesWalkedForAssertions, 1);
             crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {
                 match &e.kind {
-                    typed::ExprKind::CallFn { func, .. } | typed::ExprKind::FnRef(func) => {
-                        if !found && seen.insert(func.id) {
-                            found = asserts(func.id);
-                            queue.push(func.id);
-                        }
+                    typed::ExprKind::CallFn { func, .. } | typed::ExprKind::FnRef(func)
+                        if !found && seen.insert(func.id) =>
+                    {
+                        found = asserts(func.id);
+                        queue.push(func.id);
                     }
                     _ => {}
                 };

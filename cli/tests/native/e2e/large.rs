@@ -64,7 +64,7 @@ fn chain(n: usize, derives: bool) -> String {
 
 /// What `read{n-1}(make{n-1}(ctx, x))` answers.
 fn read(n: usize, x: usize) -> usize {
-    x + x % 3 + 1 + if x % 3 == 0 { n - 3 } else { 0 }
+    x + x % 3 + 1 + if x.is_multiple_of(3) { n - 3 } else { 0 }
 }
 
 /// How `make{n-1}(ctx, x)` shows, for an odd `x` not a multiple of three,

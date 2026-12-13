@@ -2998,10 +2998,10 @@ fn thread_stack() -> Option<(usize, usize)> {
     // the floor would sit near where the program started and put off nearly
     // every walk. The kernel lets that stack grow to its limit and keeps
     // other mappings out of the way, so the limit is its size.
-    if main_thread() {
-        if let Some(limit) = stack_limit() {
-            return Some((top.checked_sub(limit.max(size))?, top));
-        }
+    if main_thread()
+        && let Some(limit) = stack_limit()
+    {
+        return Some((top.checked_sub(limit.max(size))?, top));
     }
     Some((low.addr(), top))
 }

@@ -828,6 +828,16 @@ mod wire {
     #[cfg(not(target_os = "macos"))]
     type IovLen = usize;
 
+    /// A `Len` as a `usize`: widened on macOS, and already one on Linux.
+    #[cfg(target_os = "macos")]
+    fn wide(len: Len) -> usize {
+        usize::try_from(len).unwrap_or(0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn wide(len: Len) -> usize {
+        len
+    }
+
     #[repr(C)]
     struct MsgHdr {
         name: *mut std::ffi::c_void,
@@ -939,11 +949,11 @@ mod wire {
         // The rest of a part that came in pieces.
         socket.read_exact(head.get_mut(got..)?).ok()?;
         let bytes: Vec<u8> = control.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        let used = usize::try_from(msg.controllen).unwrap_or(0);
+        let used = wide(msg.controllen);
         let len = bytes
             .get(..std::mem::size_of::<Len>())
             .and_then(|len| Some(Len::from_ne_bytes(len.try_into().ok()?)))
-            .and_then(|len| usize::try_from(len).ok())
+            .map(wide)
             .unwrap_or(0)
             .min(used);
         let fds = bytes

@@ -1024,6 +1024,7 @@ fn a_gcc_with_no_musl_driver_refuses_a_link_it_would_have_to_drive() {
 }
 
 /// Panics unless `ran` failed for want of a musl driver and said how to get one.
+#[cfg(target_os = "linux")]
 pub(crate) fn assert_refused(name: &str, ran: crate::shared::Ran) {
     let said = ran.stdout + &ran.stderr;
     assert_ne!(ran.status, 0, "{name}: {said}");
