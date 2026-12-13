@@ -52,12 +52,14 @@ impl Kind {
     }
 }
 
-/// What a test may hook in: the clock rows are timed by, and a call on each
-/// side of a row's start, so a test can hold the work there.
+/// What a test may hook in: the clock rows are timed by, a call on each side
+/// of a row's start, so a test can hold the work there, and a call once a
+/// block has been written and before it is counted as drawn.
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub clock: fn() -> Option<Duration>,
     pub starting: fn(Kind, &str, bool),
+    pub drawn: fn(),
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -71,6 +73,7 @@ fn hooks() -> Hooks {
     HOOKS.get().copied().unwrap_or(Hooks {
         clock: || None,
         starting: |_, _, _| {},
+        drawn: || {},
     })
 }
 
@@ -439,14 +442,19 @@ fn tick() {
     if t.live {
         let (cols, lines) = size();
         let block = render(&state(), at, cols, lines, t.color);
-        let (erasing, len) = erasing(DRAWN.load(Relaxed));
-        let mut text = erasing.get(..len).unwrap_or_default().to_vec();
-        for line in &block {
-            text.extend_from_slice(line.as_bytes());
-            text.push(b'\n');
-        }
-        let _ = std::io::stderr().lock().write_all(&text);
-        DRAWN.store(block.len(), Relaxed);
+        interrupt::drawing(|| {
+            let (erasing, len) = erasing(DRAWN.load(Relaxed));
+            let mut text = erasing.get(..len).unwrap_or_default().to_vec();
+            for line in &block {
+                text.extend_from_slice(line.as_bytes());
+                text.push(b'\n');
+            }
+            let _ = std::io::stderr().lock().write_all(&text);
+            if !block.is_empty() {
+                (hooks().drawn)();
+            }
+            DRAWN.store(block.len(), Relaxed);
+        });
     } else {
         let mut text = String::new();
         for row in &mut state().rows {
@@ -580,9 +588,21 @@ fn cut(line: &str, width: usize) -> String {
 
 /// Ctrl-C while the block is up: erase it, then let the signal do what it
 /// did before the reporter started.
+///
+/// The signal can land while the thread is writing a block, on that thread or
+/// another. Erasing then would erase the block before it and leave the new one
+/// on the screen. So the handler leaves a block being written to the thread,
+/// which erases it once written and raises the signal again itself.
+///
+/// Both sides change one atomic, [`FLAGS`], with one read-modify-write each,
+/// so they agree on an order and exactly one of them finishes: the handler
+/// when no block was being written, else the thread once its block is.
 mod interrupt {
     use super::{erase, STOPPED};
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{
+        AtomicU8, AtomicUsize,
+        Ordering::{Relaxed, SeqCst},
+    };
 
     unsafe extern "C" {
         fn signal(sig: i32, handler: usize) -> usize;
@@ -594,18 +614,45 @@ mod interrupt {
     /// The handler [`listen`] replaced, at first the default one.
     static BEFORE: AtomicUsize = AtomicUsize::new(0);
 
-    /// A store, an erase, `signal` and `raise`, all async-signal-safe.
-    extern "C" fn erased(sig: i32) {
+    /// [`ASKED`] and [`DRAWING`].
+    static FLAGS: AtomicU8 = AtomicU8::new(0);
+    /// Ctrl-C arrived.
+    const ASKED: u8 = 1;
+    /// The thread is writing a block.
+    const DRAWING: u8 = 2;
+
+    /// Atomics, an erase, `signal` and `raise`, all async-signal-safe.
+    extern "C" fn erased(_sig: i32) {
         STOPPED.store(true, Relaxed);
+        if FLAGS.fetch_or(ASKED, SeqCst) & DRAWING == 0 {
+            finish();
+        }
+    }
+
+    /// Erases the block and raises the signal again under the handler from
+    /// before.
+    fn finish() {
         erase();
         // SAFETY: the handler from before back, then the signal again.
         unsafe {
-            signal(sig, BEFORE.load(Relaxed));
-            raise(sig);
+            signal(SIGINT, BEFORE.load(Relaxed));
+            raise(SIGINT);
+        }
+    }
+
+    /// Writes a block with `write`, and finishes a Ctrl-C that arrived during
+    /// it. One that arrived before it was finished by the handler.
+    pub fn drawing(write: impl FnOnce()) {
+        let before = FLAGS.fetch_or(DRAWING, SeqCst);
+        write();
+        let after = FLAGS.fetch_and(!DRAWING, SeqCst);
+        if after & !before & ASKED != 0 {
+            finish();
         }
     }
 
     pub fn listen() {
+        FLAGS.store(0, SeqCst);
         // SAFETY: an ordinary `signal` call with a function this module owns.
         let before = unsafe { signal(SIGINT, erased as *const () as usize) };
         BEFORE.store(before, Relaxed);

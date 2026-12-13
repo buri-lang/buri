@@ -55,6 +55,7 @@ unsafe extern "C" {
     fn ptsname(fd: i32) -> *const std::ffi::c_char;
     fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
+    fn signal(sig: i32, handler: usize) -> usize;
 }
 
 #[repr(C)]
@@ -73,7 +74,39 @@ impl Terminal {
         scratch: &Scratch,
         args: &[&str],
         env: &[(&str, &str)],
+        size: (u16, u16),
+    ) -> Terminal {
+        Terminal::start_with(held, scratch, args, env, size, |_| {})
+    }
+
+    /// The same, with `buri` started with Ctrl-C ignored, as a shell starts a
+    /// job in the background.
+    fn start_ignoring_ctrl_c(
+        held: &Held,
+        scratch: &Scratch,
+        args: &[&str],
+        size: (u16, u16),
+    ) -> Terminal {
+        Terminal::start_with(held, scratch, args, &[], size, |command| {
+            use std::os::unix::process::CommandExt as _;
+            // SAFETY: `signal` is on POSIX's async-signal-safe list, the whole
+            // of what a `pre_exec` closure may call.
+            unsafe {
+                command.pre_exec(|| {
+                    signal(2, 1);
+                    Ok(())
+                })
+            };
+        })
+    }
+
+    fn start_with(
+        held: &Held,
+        scratch: &Scratch,
+        args: &[&str],
+        env: &[(&str, &str)],
         (cols, rows): (u16, u16),
+        with: impl FnOnce(&mut std::process::Command),
     ) -> Terminal {
         use std::os::fd::{AsRawFd as _, FromRawFd as _};
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -129,6 +162,7 @@ impl Terminal {
             .stdin(first)
             .stdout(side())
             .stderr(side());
+        with(&mut command);
         let child = command.spawn().expect("`buri` starts");
         // The test's copies of the other side close here, so a read ends once
         // `buri` and its children have closed theirs.
@@ -575,6 +609,86 @@ fn ctrl_c_erases_the_block() {
     let (status, screen) = term.finish();
     drop(running);
     assert!(!status.success());
+    assert!(!screen.has_block(), "{}", indent(&screen.text()));
+}
+
+/// Ctrl-C that lands while a block is being written still leaves no block
+/// behind, on whichever thread the signal runs.
+#[test]
+fn ctrl_c_while_a_block_is_written_erases_it() {
+    if !native() {
+        return;
+    }
+    let scratch = Scratch::repo("progress-ctrl-c-drawing");
+    suite(&scratch, "a", 1);
+    let held = Held::new("progress-ctrl-c-drawing");
+    clock(&held, 0);
+    held.hold("begun", "test-lib_a");
+    held.hold("drawn", 1);
+    let term = Terminal::start(&held, &scratch, &["test"], &[], ROOMY);
+    let running = held.reached("begun", "test-lib_a");
+    let drawing = held.reached("drawn", 1);
+    term.until("the block", Screen::has_block);
+    // SAFETY: a signal to the child this test started.
+    assert_eq!(unsafe { kill(term.child.id() as i32, 2) }, 0);
+    drawing.go();
+    let (status, screen) = term.finish();
+    drop(running);
+    assert!(!status.success());
+    assert!(!screen.has_block(), "{}", indent(&screen.text()));
+}
+
+/// Started with Ctrl-C ignored, a run sent it loses its block and carries on
+/// to the end.
+#[test]
+fn ignored_ctrl_c_erases_the_block_and_the_run_goes_on() {
+    if !native() {
+        return;
+    }
+    let scratch = Scratch::repo("progress-ctrl-c-ignored");
+    suite(&scratch, "a", 1);
+    let held = Held::new("progress-ctrl-c-ignored");
+    clock(&held, 0);
+    held.hold("begun", "test-lib_a");
+    let term = Terminal::start_ignoring_ctrl_c(&held, &scratch, &["test"], ROOMY);
+    let running = held.reached("begun", "test-lib_a");
+    term.shows("  test   //lib/a .. 00:00");
+    // The clock held, so no block is being written when the signal lands.
+    std::fs::remove_file(held.dir().join("clock-now")).unwrap();
+    held.hold("clock", "now");
+    let reading = held.reached("clock", "now");
+    // SAFETY: a signal to the child this test started.
+    assert_eq!(unsafe { kill(term.child.id() as i32, 2) }, 0);
+    term.until("no block", |s| !s.has_block());
+    clock(&held, 0);
+    reading.go();
+    running.go();
+    let (status, screen) = term.finish();
+    assert!(status.success(), "{}", indent(&screen.text()));
+    assert!(!screen.has_block(), "{}", indent(&screen.text()));
+}
+
+/// Started with Ctrl-C ignored, a run sent it while a block is being written
+/// loses that block and carries on to the end.
+#[test]
+fn ignored_ctrl_c_while_a_block_is_written_erases_it_and_the_run_goes_on() {
+    if !native() {
+        return;
+    }
+    let scratch = Scratch::repo("progress-ctrl-c-ignored-drawing");
+    suite(&scratch, "a", 1);
+    let held = Held::new("progress-ctrl-c-ignored-drawing");
+    clock(&held, 0);
+    held.hold("begun", "test-lib_a");
+    held.raise("drawn", 1, &[2]);
+    let term = Terminal::start_ignoring_ctrl_c(&held, &scratch, &["test"], ROOMY);
+    let running = held.reached("begun", "test-lib_a");
+    term.until("a block drawn and erased", |s| {
+        term.raw().contains("[Building") && !s.has_block()
+    });
+    running.go();
+    let (status, screen) = term.finish();
+    assert!(status.success(), "{}", indent(&screen.text()));
     assert!(!screen.has_block(), "{}", indent(&screen.text()));
 }
 

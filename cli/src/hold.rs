@@ -88,13 +88,13 @@ impl Point {
     }
 }
 
-/// Hands the progress block a clock and a hold on each side of a row's start,
-/// read from the same directory.
+/// Hands the progress block a clock, a hold on each side of a row's start,
+/// and a hold after each block is written, read from the same directory.
 ///
 /// The clock is `<dir>/clock-now`, whole seconds, rewritten by the test as it
 /// moves time along; the last time read stays until the next one parses. A row
 /// for work labelled `//lib/a` holds at `begin-test-lib_a` before it shows and
-/// `begun-test-lib_a` after.
+/// `begun-test-lib_a` after. The `n`th block written holds at `drawn-n`.
 pub fn progress() {
     use crate::progress::{hook, Hooks, Kind};
     use std::sync::Mutex;
@@ -102,6 +102,7 @@ pub fn progress() {
     static LAST: Mutex<Option<std::time::Duration>> = Mutex::new(None);
     static BEGIN: Point = Point::new("begin");
     static BEGUN: Point = Point::new("begun");
+    static DRAWN: Point = Point::new("drawn");
     fn clock() -> Option<std::time::Duration> {
         std::env::var_os(VARIABLE)?;
         let mut last = LAST
@@ -134,5 +135,12 @@ pub fn progress() {
             BEGIN.held_as(&who);
         }
     }
-    hook(Hooks { clock, starting });
+    fn drawn() {
+        DRAWN.raised();
+    }
+    hook(Hooks {
+        clock,
+        starting,
+        drawn,
+    });
 }
