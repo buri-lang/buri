@@ -12045,6 +12045,35 @@ Each fix has a guard in `profile`:
 - `a_test_run_walks_a_generating_rule_once` counts `generated code's files walked`.
 
 Each count stays the same as suites or libraries are added.
+### 6.215 Whole-program work borrows helpers that live as long as the process, 2026-12-13
+
+```text
+private workspace, 12 cores, default threads   fresh threads   kept helpers
+buri build, process instructions (3 runs)      48.7-50.0 B     48.0-49.5 B
+buri build, process CPU                        9.0-9.8 s       9.1-9.3 s
+buri build, runnable but not running           20.3-20.6 s     14.9-18.3 s
+buri test, process instructions (3 runs)       50.8-51.7 B     50.6-51.0 B
+helper threads started, buri build             4,172           11
+```
+
+`parallel::map_items_with` started fresh threads with a 256 MB stack for
+every call: 395 calls and 4,172 threads per build of the private workspace,
+2,177 per test build. Now a call lends its job to helpers kept for the life of
+the process, at most `cores() - 1`, and the calling thread takes items too.
+
+- **Nested and concurrent calls.** A call made inside a helper's item, or while
+  another call holds every helper, still finishes: its own thread takes every
+  item no helper took.
+- **Parallelism.** Each call still asks for `width - 1` helpers beside itself.
+  Calls running at once share the helpers instead of each starting `cores()`
+  threads, so the process no longer oversubscribes the cores.
+- **Saving.** About 0.4-0.7 B instructions and 2% of process CPU per build,
+  less than the 400k-per-thread estimate suggested. `BURI_THREADS=1` starts no
+  helper, so the goals rows don't move.
+
+`a_build_starts_its_helper_threads_once_however_many_programs_it_builds` builds
+one program and six, and reads `helper threads started` from the profile: 3 for
+each with `BURI_THREADS=4`.
 
 ### 6.215 Only objects are hashed into their cache tags, 2026-12-13
 
