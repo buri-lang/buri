@@ -43,6 +43,8 @@ pub mod fell_back;
 /// wire it speaks, the action that runs it, and the store the compiler reads
 /// what it produced through.
 pub mod generators;
+/// A unit's IR as the bytes its `codegen` key hashes.
+mod unit_key;
 // A repository platform's `js` file: its exports, the host-file check, and the
 // module the build bundles it into with the program.
 pub mod hosted;

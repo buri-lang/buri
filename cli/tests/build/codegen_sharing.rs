@@ -1750,3 +1750,136 @@ fn a_release_suite_writes_with_its_own_comparison_after_another_suites_build() {
         .ok()
         .says("2 passed, 0 failed");
 }
+
+/// A library with one function for each kind of thing a unit's object reads
+/// off its IR: an integer, float, string, char and bool constant, an operator,
+/// a callee, a field, a variant, a match case and an abort's place.
+const KINDS: &str = "export struct Pair {\n    a: Int,\n    b: Int,\n}\n\n\
+     export enum Side {\n    Left(Int),\n    Right(Int),\n}\n\n\
+     export fn count(): Int { 41 }\n\
+     export fn scale(): Float { 1.5 }\n\
+     export fn word(): Str { \"left\" }\n\
+     export fn letter(): Char { 'a' }\n\
+     export fn flag(): Bool { true }\n\
+     export fn mixed(a: Int, b: Int): Int { a + b }\n\
+     export fn one(): Int { 1 }\n\
+     export fn two(): Int { 2 }\n\
+     export fn picked(): Int { one() }\n\
+     export fn pair(): Pair { Pair { a: 1, b: 2 } }\n\
+     export fn side(p: Pair): Int { p.a }\n\
+     export fn made(): Side { .Left(5) }\n\
+     export fn named(n: Int): Str {\n    match (n) {\n        3 => \"three\",\n        _ => \"other\",\n    }\n}\n\
+     export fn ratio(a: Int, b: Int): Int { a / b }\n";
+
+/// A program printing every [`KINDS`] function, or dividing by zero in the
+/// library when it's given an argument.
+const KINDS_MAIN: &str = "from \"platform/effect\" import { Allocator, Environment, Stdout };\n\
+     from \"core/env\" import * as env;\n\
+     from \"native\" import { NativeHost };\n\
+     from \"core/io\" import * as io;\n\
+     from \"//lib/kinds\" import * as k;\n\n\
+     export fn main(host: NativeHost): Result<(), Str> {\n    \
+     let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Environment: host.env };\n    \
+     let n = env.arguments(ctx).length();\n    \
+     let side = match (k.made()) {\n        .Left(v) => v,\n        .Right(v) => 100 + v,\n    };\n    \
+     let said = if (n == 0) {\n        \
+     \"${k.count()} ${k.scale()} ${k.word()} ${k.letter()} ${k.flag()} ${k.mixed(3, 4)} \
+     ${k.picked()} ${k.side(k.pair())} ${side} ${k.named(3)}\"\n    \
+     } else {\n        \"${k.ratio(10, n - 1)}\"\n    };\n    \
+     let _ = io.println(ctx, said).ignore();\n    \
+     .Ok(())\n}\n";
+
+/// What `//cmd/kinds` writes to stderr when it's given one argument.
+fn aborted(scratch: &Scratch) -> String {
+    let binary = scratch.path(&format!(
+        ".buri/out/native/{}/cmd/kinds/kinds",
+        host_variant()
+    ));
+    let ran = std::process::Command::new(&binary)
+        .arg("x")
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", binary.display()));
+    String::from_utf8_lossy(&ran.stderr).into_owned()
+}
+
+/// **Each kind of edit to a unit's code reaches its object.** One edit at a
+/// time changes one constant, operator, callee, field, variant, match case or
+/// abort place in `//lib/kinds`, and the rebuilt program prints the edited
+/// answer rather than restoring the old object. Undoing the edit restores
+/// every object, because the key is a function of the code alone.
+#[test]
+fn each_kind_of_edit_to_a_unit_reaches_its_object() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = Scratch::repo("codegen-sharing-kinds");
+    scratch.write(
+        "lib/kinds/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/kinds/lib.buri", KINDS);
+    scratch.write(
+        "cmd/kinds/BUILD.buri",
+        &format!(
+            "binary {{\n  dependencies: [\"//lib/kinds\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+            host_variant()
+        ),
+    );
+    scratch.write("cmd/kinds/main.buri", KINDS_MAIN);
+    let first = "41 1.5 left a true 7 1 1 5 three\n";
+    let place =
+        |line: usize| format!("abort: division by zero\n  at lib/kinds/lib.buri:{line}:40\n");
+    build(&scratch, "//cmd/kinds", false);
+    assert_eq!(printed(&scratch, "cmd/kinds"), first);
+    assert_eq!(aborted(&scratch), place(29));
+
+    let edits = [
+        ("{ 41 }", "{ 42 }", "42 1.5 left a true 7 1 1 5 three\n"),
+        ("1.5", "2.5", "41 2.5 left a true 7 1 1 5 three\n"),
+        (
+            "\"left\"",
+            "\"right\"",
+            "41 1.5 right a true 7 1 1 5 three\n",
+        ),
+        ("'a'", "'b'", "41 1.5 left b true 7 1 1 5 three\n"),
+        (
+            "{ true }",
+            "{ false }",
+            "41 1.5 left a false 7 1 1 5 three\n",
+        ),
+        ("a + b", "a * b", "41 1.5 left a true 12 1 1 5 three\n"),
+        (
+            "{ one() }",
+            "{ two() }",
+            "41 1.5 left a true 7 2 1 5 three\n",
+        ),
+        ("p.a", "p.b", "41 1.5 left a true 7 1 2 5 three\n"),
+        (
+            ".Left(5)",
+            ".Right(5)",
+            "41 1.5 left a true 7 1 1 105 three\n",
+        ),
+        ("3 =>", "4 =>", "41 1.5 left a true 7 1 1 5 other\n"),
+    ];
+    for (from, to, want) in edits {
+        scratch.edit("lib/kinds/lib.buri", from, to);
+        let (compiled, _) = build(&scratch, "//cmd/kinds", false);
+        assert!(compiled > 0, "`{from}` to `{to}` compiled nothing");
+        assert_eq!(printed(&scratch, "cmd/kinds"), want, "`{from}` to `{to}`");
+        scratch.write("lib/kinds/lib.buri", KINDS);
+        let (compiled, _) = build(&scratch, "//cmd/kinds", false);
+        assert_eq!(compiled, 0, "undoing `{from}` to `{to}`");
+        assert_eq!(
+            printed(&scratch, "cmd/kinds"),
+            first,
+            "undoing `{from}` to `{to}`"
+        );
+    }
+
+    // A line above the division moves only the place its abort names.
+    scratch.write("lib/kinds/lib.buri", &format!("\n{KINDS}"));
+    let (compiled, _) = build(&scratch, "//cmd/kinds", false);
+    assert!(compiled > 0, "moving the abort compiled nothing");
+    assert_eq!(aborted(&scratch), place(30));
+}

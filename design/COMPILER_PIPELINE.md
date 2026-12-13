@@ -25,7 +25,7 @@ source ──lex──▶ tokens ──parse──▶ syntax tree ──check─
                ▼ pages                               ▼ native
         JS AST ─▶ minify ─▶ text            lower ──▶ ir::Program (SSA CFG)
                                                      │
-                                        render + hash every unit (cache keys)
+                                        encode + hash every unit (cache keys)
                                                      │
                              ┌───────────────────────┴──────────────────────┐
                              ▼ dev                                          ▼ release
@@ -72,9 +72,9 @@ Sizes per line are peak-RSS deltas from `cargo bench -- --rss` on
   partition. Built per function in parallel, then the type lists merge. Kept
   until the program's objects exist. The monomorphized program, the plan and
   the IR together peak at about 1.5 KB a line.
-- **Unit text.** `actions::unit_hashes` renders every function of a unit as
-  text, plus the `Debug` text of every layout it reaches, only to hash it for
-  the cache key. Dropped at once.
+- **Unit bytes.** `actions::unit_hashes` writes every function of a unit as a
+  binary encoding (`unit_key::Keyer`), plus the `Debug` text of every layout it
+  reaches, only to hash it for the cache key. Dropped at once.
 - **Dev objects.** `stencil::region::Emitted` per 512-function part (code, pool
   and relocations), then `object::Section`, `Symbol` and `Reloc` per unit, then
   Mach-O or ELF bytes.
@@ -126,9 +126,10 @@ function reached from the program's roots.
 - **Lower.** `Program` plus `Plan` to IR, each function in parallel. It
   rebuilds the plan's preorder numbering (`Sites::of`) and builds its own
   `rc::Syntactic` for list loops. 6.4%.
-- **Unit keys.** IR to text to SHA-256, per unit, plus each unit's layout
-  closure rendered with `Debug`. Text formatting is most of it; the hash is
-  not visible. 4.4%.
+- **Unit keys.** IR to a binary encoding to SHA-256, per unit, plus each
+  unit's layout closure rendered with `Debug`. 4.4% when the IR went through
+  text; the encoding halved the IR part, and the layout closure is now about
+  40% of what's left.
 - **Stencil emission.** IR to bytes. Linear stencil selection per instruction
   (`Jit::function`), parts in parallel, then `assemble_unit` concatenates parts
   and writes the object. 18.3%, of which assembly is 2.5%.
@@ -299,13 +300,11 @@ above.
    [Lowering a shared unit once](#lowering-a-shared-unit-once). Keying before
    the whole middle end can't work: `inline`, `dce` and `rc`'s fixpoints read
    the whole program, so a unit's code isn't known until they've run.
-3. **Hash unit keys from the IR, not from its text.** About 4% of dev, 0.3 s
-   in release. Evidence: `unit_hashes` is 0.32 s, and formatting
-   (`render_func_into`, `fmt::write`, `Layout`'s `Debug`) is most of it.
-   Feed a streaming hasher from each function as `lower_one` builds it, and
-   hash layouts by field rather than by `Debug` string. Risk: low; the hash
-   must spell types by module path, not `TyConId`, as §6.97 requires. It takes
-   the text renderer out of the build; tests keep using it.
+3. **Hash unit keys from the IR, not from its text.** Done for the IR:
+   `unit_key::Keyer` encodes each function's structure, which cut keying
+   from 1.58B to 0.74B instructions on a 395k-line test build. Layouts still
+   hash by `Debug` string, about 0.5B there; hashing them by field is what's
+   left. The text renderer is out of the build; tests keep using it.
 4. **Write a program's objects as one cache entry.** Up to 5% of dev. Evidence:
    0.54 s goes to one open, write, `fsetxattr` and rename per unit, 3,231 times.
    Write one pack per program with an index of unit keys, and keep reading per
@@ -410,12 +409,12 @@ Each of these is fixed except the partition.
 - **`codegen_key` takes the package path** (`unit_prefix`), so two programs in
   two packages never share a key. Only the LLVM backend reads it, as the module
   name, which ELF writes as an `STT_FILE` symbol. The stencil backend ignores it.
-- **Closure numbering** changes the unit's IR text, as above.
+- **Closure numbering** changes the unit's IR, as above.
 - **The partition is per program and module**, so a unit's key covers every
   function the program reaches in that module.
 
-The rendered text in the key costs time (proposal 3), but it doesn't stop
-matches: it's built from content, not from ids.
+The key's encoding doesn't stop matches: like the text before it, it's built
+from content, not from ids.
 
 ### The real saving
 

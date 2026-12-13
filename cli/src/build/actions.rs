@@ -2533,12 +2533,10 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// One unit's two hashes: the lowered IR it is made of, and the layout of every
 /// type it names.
 ///
-/// Both are text, and both are rendered by code that already exists for a
-/// reader — `ir::Program::render_func` and `Layout`'s `Debug` — because a hash
-/// nobody can print is a hash nobody can debug when it moves and no one knows
-/// why. `ir.rs`'s printing section states the property this relies on: the
-/// rendering is total, deterministic and derived entirely from the program,
-/// with no hash iteration order anywhere in it.
+/// The IR hash covers bytes a [`Keyer`](super::unit_key::Keyer) writes from
+/// each function's structure: every field emission reads, with callees and
+/// types named by content, never by `FuncIdx` or `TypeId`. The layout hash is
+/// text, `Layout`'s `Debug`, so a reader can print what moved it.
 ///
 /// The types a unit "names" are the aggregates in its functions' signatures, in
 /// their values' types, and in the structural operations that take one. But the
@@ -2546,7 +2544,7 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// difference is what buri-lang/buri#196 was: a generic intrinsic's body reads
 /// the layout of a type its lowered signature has *erased*. `alloc.copyOut`'s
 /// signature is `[Carried<T>]`, a list whose shallow `Layout` is `{ ptr, len }`
-/// whatever `T` is — so a change to `T`'s shape moved neither the rendered IR
+/// whatever `T` is — so a change to `T`'s shape moved neither the IR
 /// (the body is `= runtime`) nor a one-level layout of the type the unit names.
 /// The backend recovers `T` from the signature and emits a copy walk sized to
 /// it, so the *bytes* moved while the *key* did not, and the incremental build
@@ -2564,11 +2562,11 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// The shape lines are sorted **as text**, not by `TypeId`. A `TypeId` is a
 /// program-global interning index, so ordering by it makes an unrelated unit's
 /// `shapes` string depend on which types some other module happened to name
-/// first — the same defect the IR rendering had when it named callees by
+/// first — the same defect the IR hash would have if it named callees by
 /// `FuncIdx`. Sorting the rendered lines gives a total order derived from the
 /// content, so the string moves only when a layout this unit names moves.
 ///
-/// A unit `known` has hashes for is not rendered: they are its hashes, from
+/// A unit `known` has hashes for is not keyed again: they are its hashes, from
 /// another program's lowering of it ([`lower_unbuilt`]). Who names a function
 /// from another unit is in the hash only where `linkage` says the backend
 /// reads it.
@@ -2580,42 +2578,38 @@ fn unit_hashes(
     known: &[Option<UnitHashes>],
 ) -> Vec<UnitHashes> {
     let elsewhere = linkage.then(|| crate::compiler::backend::linkage::named_elsewhere(program));
-    // First each unit's rendered IR and the aggregates it names, a unit at a
+    // First each unit's IR bytes and the aggregates it names, a unit at a
     // time over the cores this machine has. Both are a pure function of the
     // unit's members, and nothing here writes to the program, so the only
-    // per-worker state is a buffer for the text. `parallel::map_items_with`
-    // returns in index order, which is what keeps `keys` in unit order for
+    // per-worker state is a `Keyer`. `parallel::map_items_with` returns in
+    // index order, which is what keeps `keys` in unit order for
     // `codegen_units_for` and in link order for `link_key`.
     let units: Vec<_> = program.units.iter().zip(known).collect();
     let owned = owned_rows(program);
-    let named = crate::parallel::map_items_with(&units, String::new, |text, _, &(unit, known)| {
-        if known.is_some() {
-            return (String::new(), Vec::new(), Vec::new());
-        }
-        text.clear();
-        let mut types: Vec<ir::TypeId> = Vec::new();
-        let mut compared = Vec::new();
-        for (at, func) in unit.funcs.iter().map(|&at| (at, program.funcs.get(at))) {
-            program.render_func_into(func, text);
-            // The places its aborts print are in the object too.
-            for place in func.code().map_or(&[][..], ir::Code::sites) {
-                text.push_str(place);
-                text.push('\n');
+    let named = crate::parallel::map_items_with(
+        &units,
+        || super::unit_key::Keyer::new(program, tables),
+        |keyer, _, &(unit, known)| {
+            if known.is_some() {
+                return (String::new(), Vec::new(), Vec::new());
             }
-            // The LLVM backend drops a function no other unit names
-            // (`backend::linkage`), so who names it is part of the object.
-            if elsewhere.as_ref().is_some_and(|named| *named.get(at)) {
-                text.push_str("named elsewhere\n");
+            keyer.begin();
+            let mut compared = Vec::new();
+            for &at in &unit.funcs {
+                keyer.function(program.funcs.get(at), at);
+                // The LLVM backend drops a function no other unit names
+                // (`backend::linkage`), so who names it is part of the object.
+                let elsewhere = elsewhere.as_ref().is_some_and(|named| *named.get(at));
+                keyer.tag(u8::from(elsewhere));
+                beyond_rendering(program, &owned, at, declared, keyer, &mut compared);
             }
-            beyond_rendering(program, &owned, at, declared, text, &mut compared);
-            collect_types(func, &mut types);
-        }
-        types.sort_unstable();
-        types.dedup();
-        compared.sort_unstable_by_key(|ty: &crate::compiler::semantics::types::Ty| ty.identity());
-        compared.dedup();
-        (hash_bytes(text.as_bytes()), types, compared)
-    });
+            let types = std::mem::take(&mut keyer.named);
+            compared
+                .sort_unstable_by_key(|ty: &crate::compiler::semantics::types::Ty| ty.identity());
+            compared.dedup();
+            (hash_bytes(&keyer.bytes), types, compared)
+        },
+    );
     // Then each unit's layout term, on this thread, so that one [`Shapes`]
     // memo renders each type once. The units of a program reach mostly the
     // same types, and a memo per core rendered each of them once per core.
@@ -2634,9 +2628,9 @@ fn unit_hashes(
         .collect()
 }
 
-/// Appends to `text` what function `at`'s object reads that its rendering
-/// leaves out, and to `compared` the types whose comparison it may hand a row
-/// that keeps what it's given ([`Extra::Owned`]).
+/// Appends to the unit's bytes what function `at`'s object reads that the
+/// function itself doesn't hold, and to `compared` the types whose comparison
+/// it may hand a row that keeps what it's given ([`Extra::Owned`]).
 ///
 /// - A closure's thunk passes each argument the way the target takes it
 ///   (`ir::Facts::params`), which rc decides from the target's body.
@@ -2651,11 +2645,10 @@ fn beyond_rendering(
     owned: &Owned,
     at: FuncIdx,
     declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
-    text: &mut String,
+    keyer: &mut super::unit_key::Keyer<'_>,
     compared: &mut Vec<crate::compiler::semantics::types::Ty>,
 ) {
     use crate::compiler::semantics::types::TyKind;
-    use std::fmt::Write as _;
     let runtime = |f: &ir::Func| f.runtime().is_some_and(|r| *owned.get(r.key));
     let mut carried = |types: &mut dyn Iterator<Item = ir::Type>| {
         for t in types {
@@ -2672,7 +2665,7 @@ fn beyond_rendering(
         carried(&mut func.sig.params.iter().copied().chain([func.sig.ret]));
     }
     if let Some(declared) = declared {
-        let _ = writeln!(text, "declared {}", declared.get(at));
+        keyer.str(declared.get(at));
     }
     let Some(code) = func.code() else { return };
     for inst in code.blocks().iter().flat_map(|b| &b.insts) {
@@ -2688,23 +2681,29 @@ fn beyond_rendering(
                 *callee
             }
             ir::Inst::MakeClosure { func: target, .. } => {
-                text.push_str("closure params ");
-                for passing in &program.funcs.get(*target).facts.params {
-                    text.push(match passing {
-                        ir::Passing::Own => 'o',
-                        ir::Passing::Borrow(_) => 'b',
+                // A closure's parameter passing, one tag each, after the
+                // count: the bytes stay injective however many there are.
+                let params = &program.funcs.get(*target).facts.params;
+                keyer.tag(2);
+                keyer.len(params.len());
+                for passing in params {
+                    keyer.tag(match passing {
+                        ir::Passing::Own => b'o',
+                        ir::Passing::Borrow(_) => b'b',
                     });
                 }
-                text.push('\n');
                 *target
             }
             _ => continue,
         };
         let callee = program.funcs.get(named);
         if let Some(declared) = declared.filter(|_| callee.unit != func.unit) {
-            let _ = writeln!(text, "uses {} {}", callee.symbol, declared.get(named));
+            keyer.tag(3);
+            keyer.func(named);
+            keyer.str(declared.get(named));
         }
     }
+    keyer.tag(4);
 }
 
 /// Whether each runtime key a program names is a row that keeps what it's
@@ -2721,7 +2720,7 @@ fn owned_rows(program: &ir::Program) -> Owned {
         .map(|key| entry(key).is_some_and(|e| e.extra() == Extra::Owned))
 }
 
-/// A unit's [`unit_hashes`]: its rendered IR, its layout term, and the types
+/// A unit's [`unit_hashes`]: its IR hash, its layout term, and the types
 /// whose equality its object may hold.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct UnitHashes {
@@ -3383,7 +3382,7 @@ impl<'a> Shapes<'a> {
     /// transitive closure of the types the unit names, as the digest of each
     /// type's rendered line, sorted.
     ///
-    /// Seeded with the aggregates a unit's functions name ([`collect_types`])
+    /// Seeded with the aggregates a unit's functions name ([`Keyer`](super::unit_key::Keyer))
     /// and then walked through every type each of those reaches — type
     /// arguments, an array's element, a tuple's or a closure's parts, and a
     /// struct's fields or an enum's variants' fields. A one-level `Layout`
@@ -3523,21 +3522,6 @@ fn test_entry_signature(
         sig.push_str("crosses-tasks\n");
     }
     Some((unit, sig))
-}
-
-/// Every aggregate type one function names in `Program::types`.
-fn collect_types(func: &ir::Func, out: &mut Vec<ir::TypeId>) {
-    for t in func.sig.params.iter().chain([&func.sig.ret]) {
-        if let ir::Type::Agg(agg) = t {
-            out.push(agg.id());
-        }
-    }
-    let Some(code) = func.code() else { return };
-    for v in code.value_ids() {
-        if let ir::Type::Agg(agg) = code.ty_of(v) {
-            out.push(agg.id());
-        }
-    }
 }
 
 /// The objects for one program, from the cache where the cache has them.
