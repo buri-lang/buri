@@ -1,8 +1,9 @@
 //! core/set — a hash set.
 //!
 //! A `Map<T, ()>`, which is what a set is. Everything true of `core/map` is true
-//! here: expected-constant membership, an insert that copies the bucket spine,
-//! and an iteration order that follows the hashes, which you should not rely on.
+//! here: expected-constant membership, an insert that writes in place unless
+//! something else holds the set, and an iteration order that is fixed but not
+//! something to rely on.
 //!
 //! It is a wrapper rather than an alias so that `insert` takes one argument
 //! instead of two, and so that `union` can exist.
@@ -22,8 +23,7 @@
 //!     };
 //!     let a = set.of(ctx, [1, 2, 2, 3]);
 //!     let b = set.of(ctx, [3, 4]);
-//!     // Sorted for printing: the iteration order follows the hashes, and is
-//!     // deliberately not something to rely on.
+//!     // Sorted for printing: the iteration order is not something to rely on.
 //!     let all = a.union(ctx, b).toList(ctx).sort(ctx);
 //!     let shown = all.mapCtx(ctx, fn(c, i) => str.fromInt(c, i)).join(ctx, " ");
 //!     let _ = io.println(ctx, "${a.length()} unique, union ${shown}").ignore();

@@ -4,7 +4,7 @@
 //! error on the way out:
 //!
 //! ```text
-//! buri counts: allocations=1204 copies=3 copied-bytes=96
+//! buri counts: allocations=1204 copies=3 copied-bytes=96 map-copies=1
 //! ```
 //!
 //! * `allocations`: heap blocks allocated, the heap's own total.
@@ -12,6 +12,8 @@
 //!   in place. That's an append, insert, replace or removal on a shared list,
 //!   a concatenation onto a shared string, and a scope's copy out.
 //! * `copied-bytes`: the bytes those copies took from the values they copied.
+//! * `map-copies`: writes to a `core/map` map something else held, each of
+//!   which copied the map's entries. Each is also one of `copies`.
 //!
 //! A release build also open-codes string concatenation, so only a dev build
 //! counts copies of shared strings.
@@ -34,6 +36,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static COPIES: AtomicU64 = AtomicU64::new(0);
 static COPIED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// Map entries copied, counted whether or not counting is on: one add on a
+/// path that already allocates and copies every entry.
+static MAP_COPIES: AtomicU64 = AtomicU64::new(0);
+
 /// Retains and releases, which only `rc-counts` code adds to.
 #[cfg(feature = "rc-counts")]
 #[unsafe(no_mangle)]
@@ -55,6 +61,11 @@ pub(crate) fn copied(bytes: usize) {
     COPIED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
+/// A map's entries copied because something else held them.
+pub(crate) fn map_copied() {
+    MAP_COPIES.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Prints the counts. Registered with `atexit` when counting starts.
 pub(crate) extern "C" fn report() {
     use std::io::Write as _;
@@ -64,18 +75,20 @@ pub(crate) extern "C" fn report() {
     #[cfg(not(feature = "rc-counts"))]
     let _ = writeln!(
         err,
-        "buri counts: allocations={} copies={} copied-bytes={}",
+        "buri counts: allocations={} copies={} copied-bytes={} map-copies={}",
         crate::memory::allocated_blocks(),
         COPIES.load(Ordering::Relaxed),
         COPIED_BYTES.load(Ordering::Relaxed),
+        MAP_COPIES.load(Ordering::Relaxed),
     );
     #[cfg(feature = "rc-counts")]
     let _ = writeln!(
         err,
-        "buri counts: allocations={} copies={} copied-bytes={}{}",
+        "buri counts: allocations={} copies={} copied-bytes={} map-copies={}{}",
         crate::memory::allocated_blocks(),
         COPIES.load(Ordering::Relaxed),
         COPIED_BYTES.load(Ordering::Relaxed),
+        MAP_COPIES.load(Ordering::Relaxed),
         retains_and_releases(),
     );
     let _ = err.flush();

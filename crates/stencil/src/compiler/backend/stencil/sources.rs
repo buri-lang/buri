@@ -358,6 +358,10 @@ void buri_rt_map_replace_at(uint64_t, uint64_t, int64_t, const void *, uint64_t,
                             void *, void *, void *);
 void buri_rt_map_remove_at(uint64_t, uint64_t, int64_t, uint64_t, void *, void *, void *,
                            void *);
+void buri_rt_map_put_at(uint64_t, uint64_t, int64_t, const void *, uint64_t, void *, void *,
+                        void *, void *);
+void buri_rt_map_swap_remove(uint64_t, uint64_t, int64_t, uint64_t, void *, void *, void *,
+                             void *);
 // 128-bit division, which is a call on every backend: clang would otherwise
 // reach compiler-rt's `__divti3`, and a Buri artifact links `libburi_rt.a` and
 // the C library and nothing else. The runtime's entry also owns the
@@ -2214,7 +2218,8 @@ fn memory(o: &mut Out) {
 }
 
 /// `insertAt`, `replaceAt` and `removeAt` of a list whose elements hold no
-/// counts and are whole words (`rtcall.rs::splice`), each with a `/shared`
+/// counts and are whole words, and `core/map`'s `putAt` and `swapRemove` of
+/// one (`rtcall.rs::splice`), each with a `/shared`
 /// twin as the counts have. `A` is the list, `B` the index, `C` the item, `D`
 /// the answer and `N` the stride in bytes.
 ///
@@ -2289,6 +2294,38 @@ fn splices(o: &mut Out) {
                      b[(n - 1) * w + k] = 0; __asm__ volatile(\"\" ::: \"memory\"); }} \
                    d[0] = p; d[1] = n - 1; \
                  }} else {{ buri_rt_map_remove_at(p, n, a, s, 0, 0, 0, d); }} TAIL0; }}"
+            ),
+        );
+        // `core/map`'s `putAt`: the item over the element at the index, or
+        // pushed for an index outside the list when the block has room.
+        o.push(
+            &format!("splice/putat{suffix}"),
+            format!(
+                "void $NAME(ARGS0) {{ {head} {item} \
+                 uint64_t inside = (uint64_t)a < n; \
+                 if (__builtin_expect_with_probability({sole} && (inside || \
+                     (*(uint64_t *)(p - 8) & 0x1FFFFFFFFFFFFFFFull) >= (n + 1) * s), 1, 0.9)) {{ \
+                   uint64_t *at = (uint64_t *)(p + (inside ? (uint64_t)a : n) * s); \
+                   {each} for (uint64_t k = 0; k < w; k++) {{ \
+                     at[k] = x[k]; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   d[0] = p; d[1] = inside ? n : n + 1; \
+                 }} else {{ buri_rt_map_put_at(p, n, a, x, s, 0, 0, 0, d); }} TAIL0; }}"
+            ),
+        );
+        // `core/map`'s `swapRemove`: the last element moved over the one at
+        // the index, and its slot zeroed.
+        o.push(
+            &format!("splice/swap{suffix}"),
+            format!(
+                "void $NAME(ARGS0) {{ {head} \
+                 if (__builtin_expect_with_probability((uint64_t)a < n && n > 1 && {sole}, 1, 0.9)) {{ \
+                   uint64_t *b = (uint64_t *)p, last = (n - 1) * w; \
+                   {each} for (uint64_t k = 0; k < w; k++) {{ \
+                     b[(uint64_t)a * w + k] = b[last + k]; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   {each} for (uint64_t k = 0; k < w; k++) {{ \
+                     b[last + k] = 0; __asm__ volatile(\"\" ::: \"memory\"); }} \
+                   d[0] = p; d[1] = n - 1; \
+                 }} else {{ buri_rt_map_swap_remove(p, n, a, s, 0, 0, 0, d); }} TAIL0; }}"
             ),
         );
     }

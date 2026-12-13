@@ -1449,11 +1449,42 @@ function $map_replaceAt(c, xs, at, x) {
 // a copy leaves it in `xs` too.
 function $map_exchangeAt(c, xs, at, x) {
   const k = Number(at);
+  if (!(k >= 0 && k < xs.length)) return [xs, x];
   const unique = xs.$u === true;
   const out = $spliced(xs);
-  if (!(k >= 0 && k < out.length)) return [out, x];
   const old = out[k];
   out[k] = x;
+  return [out, unique ? old : $share(old)];
+}
+
+// The list with `x` at `at`, or with `x` pushed for an `at` outside it.
+function $map_putAt(c, xs, at, x) {
+  const k = Number(at);
+  const out = $spliced(xs);
+  if (k >= 0 && k < out.length) out[k] = x;
+  else out.push(x);
+  return out;
+}
+
+// The list with the element at `at` gone and the last one moved into its
+// place, so the entries stay dense. Outside the list it changes nothing.
+function $map_swapRemove(c, xs, at) {
+  const k = Number(at);
+  if (!(k >= 0 && k < xs.length)) return xs;
+  const out = $spliced(xs);
+  const last = out.pop();
+  if (k < out.length) out[k] = last;
+  return out;
+}
+
+// The element at `at` moved out, and the list with a hole in its place that
+// the caller fills again before anything reads it.
+function $map_takeAt(c, xs, at) {
+  const k = Number(at);
+  const unique = xs.$u === true;
+  const out = $spliced(xs);
+  const old = out[k];
+  out[k] = undefined;
   return [out, unique ? old : $share(old)];
 }
 

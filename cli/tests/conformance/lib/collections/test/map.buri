@@ -1,9 +1,10 @@
 // core/map and core/set — hash maps and hash sets.
 //
 // The cases worth writing are the ones that make the structure work rather
-// than the interface: growth (which rehashes every entry into twice as many
-// buckets), collisions (two keys in one bucket), and replacement (which must
-// not change the size).
+// than the interface: growth (which rebuilds the table into twice as many
+// places), collisions (two keys whose probes meet), removal (which moves the
+// last entry into the gap and shifts the probe run back), and replacement
+// (which must not change the size).
 
 from "core/bits" import * as bits;
 from "core/list" import * as list;

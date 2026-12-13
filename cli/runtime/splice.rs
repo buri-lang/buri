@@ -852,6 +852,159 @@ pub unsafe extern "C" fn buri_rt_list_take(
     }
 }
 
+/// The block a map writes into: `ptr` itself when the call holds its only
+/// count, and otherwise a copy of its `n` elements, with the call's count of
+/// `ptr` given back. `BURI_RT_COUNTS` counts the copy as a map copy, so a write
+/// to a shared map shows as one copy of its table.
+///
+/// # Safety
+/// `ptr` is a live, non-null block of `n` elements of `s > 0` bytes, and the
+/// call owns a count of it.
+unsafe fn claimed(ptr: *const u8, n: usize, s: usize, retain: Retain, release: Release) -> *mut u8 {
+    // SAFETY: the caller promises a live block.
+    if unsafe { buri_rt_unique_cap(ptr) }.is_some() {
+        return ptr.cast_mut();
+    }
+    crate::counts::map_copied();
+    let fresh = copied_block(n, s, n * s);
+    // SAFETY: the fresh block covers `n` elements, disjoint from the source.
+    unsafe {
+        copy_retaining(fresh.ptr, ptr, n, s, retain);
+        give_back(ptr, s, release);
+    }
+    fresh.ptr
+}
+
+/// `core/map`'s `putAt(ctx, xs, at, x) -> [T]`: `x` written over the element
+/// at `at`, or pushed at the end for an `at` outside the list. A shared list is
+/// copied first, as `claim` copies it.
+///
+/// # Safety
+/// As [`buri_rt_map_replace_at`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_map_put_at(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    equal: *const u8,
+    out: *mut BuriList,
+) {
+    let (n, s) = (len as usize, stride as usize);
+    // SAFETY: a non-null block with elements is live and the call owns a
+    // count of it; what `claimed` answers carries that count on.
+    let p = if ptr.is_null() || s == 0 {
+        ptr
+    } else {
+        unsafe { claimed(ptr, n, s, retain, release) }.cast_const()
+    };
+    // SAFETY: forwarded; `p` is held once unless it is null or holds no bytes.
+    unsafe {
+        if at >= 0 && (at as u64) < len {
+            buri_rt_map_replace_at(p, len, at, item, stride, retain, release, equal, out)
+        } else {
+            buri_rt_map_insert_at(p, len, len as i64, item, stride, retain, release, equal, out)
+        }
+    }
+}
+
+/// `core/map`'s `swapRemove(ctx, xs, at) -> [T]`: the element at `at`
+/// released, and the last element moved into its place. An index outside the
+/// list changes nothing. A shared list is copied first, as `claim` copies it.
+///
+/// # Safety
+/// `ptr` covers `len * stride` bytes and the call owns a count of it; `out` is
+/// writable and aligned for a [`BuriList`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_map_swap_remove(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+    out: *mut BuriList,
+) {
+    let (n, s) = (len as usize, stride as usize);
+    if at < 0 || at as usize >= n || s == 0 {
+        let len = if at < 0 || at as usize >= n { len } else { len - 1 };
+        // SAFETY: the caller promises `out`; the answer takes the call's count.
+        unsafe {
+            out.write(BuriList {
+                ptr: ptr.cast_mut(),
+                len,
+            });
+        }
+        return;
+    }
+    let (at, last) = (at as usize, n - 1);
+    // SAFETY: a list with elements is a live block the call owns a count of;
+    // the element at `at` goes, the last moves over it, and the slot that
+    // frees up is zeroed for the block's glue, as in `buri_rt_map_remove_at`.
+    unsafe {
+        let p = claimed(ptr, n, s, retain, release);
+        release_one(p.add(at * s), s, release);
+        if at != last {
+            copy_small(p.add(last * s), p.add(at * s), s);
+        }
+        std::ptr::write_bytes(p.add(last * s), 0, s);
+        if last == 0 {
+            give_back(p, s, release);
+            out.write(BuriList {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            });
+        } else {
+            out.write(BuriList {
+                ptr: p,
+                len: last as u64,
+            });
+        }
+    }
+}
+
+/// `core/map`'s `takeAt(ctx, xs, at) -> ([T], T)`: the element at `at`, moved
+/// out with its count, and the list with zeroes in its place, which the
+/// block's glue skips. The caller writes the place again before anything reads
+/// it. A shared list is copied first, as `claim` copies it.
+///
+/// # Safety
+/// `ptr` covers `len * stride` bytes and the call owns a count of it; `out`
+/// covers the `([T], T)` answer; `at` is inside the list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_map_take_at(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+    out: *mut u8,
+) {
+    let (n, s) = (len as usize, stride as usize);
+    if at < 0 || at as usize >= n {
+        crate::buri_rt_abort_unreachable();
+    }
+    // SAFETY: as the caller promises; the element's bytes and count move to
+    // the answer and its place is zeroed.
+    unsafe {
+        let p = if s == 0 {
+            ptr.cast_mut()
+        } else {
+            claimed(ptr, n, s, retain, release)
+        };
+        let slot = p.add(at as usize * s);
+        copy_small(slot, out.add(EXCHANGED_AT), s);
+        std::ptr::write_bytes(slot, 0, s);
+        out.cast::<BuriList>().write(BuriList { ptr: p, len });
+    }
+}
+
 /// `list.drop(self, ctx, n) -> [T]`: everything after the first `n`. It owns
 /// the list, so a list nothing else holds loses its head in place, as a
 /// `..rest` does ([`buri_rt_list_slice_owned`]).

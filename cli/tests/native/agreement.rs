@@ -4612,6 +4612,57 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
+/// **A map and a set iterate in the same order on every backend**, through
+/// removals, a removed key coming back, growth past several doublings and a
+/// replaced value. A removal moves the last key into the gap, and every
+/// backend runs the same steps, so the order is the same everywhere.
+#[test]
+fn a_map_and_a_set_iterate_in_the_same_order_on_every_backend() {
+    rows_or_skip!();
+    agree(
+        "core/map iteration order",
+        r#"
+from "platform/effect" import { Allocator, Stdout };
+from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "core/str" import * as str;
+
+fn shown<C: Allocator>(ctx: C, keys: [Int]): Str {
+  keys.mapCtx(ctx, fn(c, k) => str.fromInt(c, k)).join(ctx, ",")
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let steps = list.range(ctx, 0, 60);
+  let m = steps.foldCtx(ctx, fn(c, acc: Map<Int, Int>, i) => acc.insert(c, i * 37 % 101, i), map.empty());
+  let s = steps.foldCtx(ctx, fn(c, acc: Set<Int>, i) => acc.insert(c, i * 37 % 101), set.empty());
+  let m = steps.foldCtx(ctx, fn(c, acc: Map<Int, Int>, i) => {
+    let k = i * 37 % 101;
+    if (k % 3 == 0) { acc.remove(c, k) } else { acc }
+  }, m);
+  let s = steps.foldCtx(ctx, fn(c, acc: Set<Int>, i) => {
+    let k = i * 37 % 101;
+    if (k % 3 == 0) { acc.remove(c, k) } else { acc }
+  }, s);
+  let late = list.range(ctx, 200, 230);
+  let m = late.foldCtx(ctx, fn(c, acc: Map<Int, Int>, k) => acc.insert(c, k, k), m).insert(ctx, 37, 1000).insert(ctx, 3, 3);
+  let s = late.foldCtx(ctx, fn(c, acc: Set<Int>, k) => acc.insert(c, k), s).insert(ctx, 37).insert(ctx, 3);
+  let total = m.values(ctx).fold(fn(n, v) => n + v, 0);
+  let _ = io.println(ctx, "map ${m.length()} ${total} ${shown(ctx, m.keys(ctx))}").ignore();
+  let _ = io.println(ctx, "set ${s.length()} ${shown(ctx, s.toList(ctx))}").ignore();
+  .Ok(())
+}
+"#,
+        "map 70 8607 62,37,74,10,47,25,20,89,94,52,67,29,40,77,13,50,79,23,49,97,5,70,2,43,80,16,53,32,26,76,100,59,73,22,46,83,19,56,86,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,3\n\
+         set 70 62,37,74,10,47,25,20,89,94,52,67,29,40,77,13,50,79,23,49,97,5,70,2,43,80,16,53,32,26,76,100,59,73,22,46,83,19,56,86,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,3\n",
+    );
+}
+
 /// **A list spliced through one name is unchanged through another** (#251).
 /// `insertAt`, `replaceAt` and `removeAt` write into a list nothing else
 /// holds, so each shape here is one where something does, and the indices

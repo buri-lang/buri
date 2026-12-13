@@ -71,7 +71,7 @@ export fn notEqual<T: Equal>(actual: T, expected: T): () {
 /// values that look alike.
 ///
 /// A type with no `Show` prints field by field, so a failure shows a map's
-/// buckets rather than its entries — which is the layout the comparison just
+/// table rather than its entries — which is the layout the comparison just
 /// decided not to care about, and is still where the difference is.
 export fn equalWith<T, C: Allocator>(
     ctx: C,

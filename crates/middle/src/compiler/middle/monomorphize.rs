@@ -4046,12 +4046,15 @@ const GENERIC_INTRINSICS: &[&str] = &[
     "list.sortBy",
     "list.take",
     "list.zip",
-    // `core/map`'s splices of a node's children, generic in the child type and
-    // given its stride and glue by `Extra::Owned` (`runtime_table`).
+    // `core/map`'s claim of its table and its splices, generic in the element
+    // type and given its stride and glue by `Extra::Owned` (`runtime_table`).
     "map.exchangeAt",
     "map.insertAt",
     "map.removeAt",
+    "map.putAt",
     "map.replaceAt",
+    "map.swapRemove",
+    "map.takeAt",
     // `Bounded`'s two, which take no argument at all and are generic in their
     // *return* type. Neither backend emits a call: both open-code the constant
     // from the destination's own width (`stencil/emit.rs`, `js/intrinsics.rs`),
@@ -4548,6 +4551,7 @@ mod tests {
         list.range list.removeAt \
         list.repeat list.replaceAt list.reverse list.slice list.sortBy list.take list.zip \
         map.exchangeAt map.insertAt map.removeAt map.replaceAt \
+        map.putAt map.swapRemove map.takeAt \
         number.maxValue number.minValue \
         orderedmap.exchangeAt \
         platforms_testing_state.stateNew platforms_testing_state.statePut \

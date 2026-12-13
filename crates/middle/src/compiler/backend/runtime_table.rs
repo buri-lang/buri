@@ -708,6 +708,27 @@ pub const ENTRIES: &[Entry] = &[
     e("show.list", &[List], Ret::Out),
     // -- core/map -----------------------------------------------------------
     //
+    // An entry written over or pushed, an entry taken out of the table with
+    // the last moved into its place, and an entry moved out for the caller to
+    // write back. Each copies a shared table first, and
+    // counts the copy.
+    e(
+        "map.putAt",
+        &[
+            Dropped, Elems, Scalar, Spilled, Stride, Retain, Release, Equal,
+        ],
+        Ret::Out,
+    ),
+    e(
+        "map.swapRemove",
+        &[Dropped, Elems, Scalar, Stride, Retain, Release, Equal],
+        Ret::Out,
+    ),
+    e(
+        "map.takeAt",
+        &[Dropped, Elems, Scalar, Stride, Retain, Release, Equal],
+        Ret::Out,
+    ),
     // A node's children, spliced. These own the list (`cli/runtime/splice.rs`),
     // so they carry the element's release for what a splice writes over.
     e(

@@ -1145,7 +1145,8 @@ impl Jit<'_> {
     /// its result — and it is the order the LLVM backend reads `Arg::Elems` rows
     /// in.
     /// `insertAt`, `replaceAt` or `removeAt` of a list whose elements hold no
-    /// counts and are whole words, as one `splice/*` stencil: the write in
+    /// counts and are whole words, or `core/map`'s `putAt` or `swapRemove` of
+    /// one, as one `splice/*` stencil: the write in
     /// place when the block is held once, and the runtime entry otherwise.
     /// False, with nothing emitted, for any other row or element.
     fn splice(
@@ -1162,6 +1163,10 @@ impl Jit<'_> {
             ("map.replaceAt", true) => "splice/put/shared",
             ("map.removeAt", false) => "splice/del",
             ("map.removeAt", true) => "splice/del/shared",
+            ("map.putAt", false) => "splice/putat",
+            ("map.putAt", true) => "splice/putat/shared",
+            ("map.swapRemove", false) => "splice/swap",
+            ("map.swapRemove", true) => "splice/swap/shared",
             _ => return false,
         };
         let elem = self.element_ty(prog, dty, args);

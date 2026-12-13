@@ -90,6 +90,41 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
+/// Builds a map of 100 entries, then writes to it twice while it's still read:
+/// each write copies the table once. The write to the copy copies nothing.
+const SHARED_MAP: &str = r#"from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let m = list.range(host.alloc, 0, 100).foldCtx(host.alloc, fn(c, acc: Map<Int, Int>, i) => acc.insert(c, i, i), map.empty());
+    let a = m.insert(host.alloc, 1000, 1);
+    let b = a.insert(host.alloc, 1001, 2);
+    let c = m.remove(host.alloc, 5);
+    let _ = io.println(host.stdout, "${m.has(5)} ${b.length()} ${c.length()}").ignore();
+    .Ok(())
+}
+"#;
+
+/// Builds, counts into, alters and empties one map nothing else holds.
+const UNIQUE_MAP: &str = r#"from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let xs = list.range(host.alloc, 0, 1000);
+    let m = xs.foldCtx(host.alloc, fn(c, acc: Map<Int, Int>, i) => acc.insert(c, i, i), map.empty());
+    let m = xs.foldCtx(host.alloc, fn(c, acc: Map<Int, Int>, i) => acc.alter(c, i % 7, fn(v) => .Some(v.withDefault(0) + 1)), m);
+    let m = xs.foldCtx(host.alloc, fn(c, acc: Map<Int, Int>, i) => acc.remove(c, i), m);
+    let _ = io.println(host.stdout, "${m.length()}").ignore();
+    .Ok(())
+}
+"#;
+
 fn run(name: &str, source: &str, flags: &[&str], env: &[(&str, &str)]) -> Run {
     let scratch = Scratch::repo(name);
     scratch.write("cmd/counted/BUILD.buri", &native_binary());
@@ -153,6 +188,27 @@ fn growing_a_list_held_once_counts_no_copies() {
         return;
     }
     assert!(line.contains(" copies=0 copied-bytes=0"), "{line}");
+}
+
+/// **A write to a map another name still reads copies its table once, and is
+/// counted.** Writing to that copy afterwards copies nothing more.
+#[test]
+fn a_write_to_a_shared_map_is_counted_as_one_table_copy() {
+    let line = counts("counts-shared-map", SHARED_MAP);
+    if line.is_empty() {
+        return;
+    }
+    assert!(line.contains(" map-copies=2"), "{line}");
+}
+
+/// **Writes to a map nothing else holds copy no table.**
+#[test]
+fn writes_to_a_map_held_once_count_no_table_copies() {
+    let line = counts("counts-unique-map", UNIQUE_MAP);
+    if line.is_empty() {
+        return;
+    }
+    assert!(line.contains(" map-copies=0"), "{line}");
 }
 
 /// **Without the variable a program prints no counts.**
