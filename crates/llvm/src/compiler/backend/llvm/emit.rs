@@ -3012,7 +3012,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let word = self.ctx.i64_type();
         let call = self.ctx.append_basic_block(state.value, "splice.release");
         let done = self.ctx.append_basic_block(state.value, "splice.released");
-        if stride.is_multiple_of(8) && stride <= 32 {
+        // An element with release glue holds a pointer, so its stride is
+        // whole words.
+        if stride <= 32 {
             let mut any = word.const_zero();
             for i in (0..stride).step_by(8) {
                 let at = b.byte_offset(slot, i64::from(i), "splice.wordp");
