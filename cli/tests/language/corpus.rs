@@ -296,6 +296,11 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
          asks `buri format` about",
     ),
     (
+        "cli/tests/repositories/linting/time_unit_conversion_in_parentheses/repo/cmd/app",
+        "counts and factors in parentheses `buri format` would drop, which \
+         `build::repositories::lint_catalogue` asks `buri lint` to see through",
+    ),
+    (
         "cli/tests/formatting",
         "the formatter's own cases. `input.buri` is badly laid out on purpose and \
          `expected.buri` is the one answer recorded for it, both checked by \
