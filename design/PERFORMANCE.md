@@ -7507,6 +7507,8 @@ test processes 1
   from the few holding the load commands.
 - **cache entries stored, renamed into place**: entries the build cache
   wrote, and those of them it wrote beside their name and renamed (§6.211).
+- **cache entries hashed**: entries stored with a hash of their bytes in their
+  tag, which is one per object (§6.215).
 
 Load and thread scheduling can't move any of them. `build::work_counts` pins
 them, plus the files a run wrote (new inodes or changed ones under the
@@ -12043,6 +12045,28 @@ Each fix has a guard in `profile`:
 - `a_test_run_walks_a_generating_rule_once` counts `generated code's files walked`.
 
 Each count stays the same as suites or libraries are added.
+
+### 6.215 Only objects are hashed into their cache tags, 2026-12-13
+
+```text
+cold, BURI_THREADS=1, best of 3,         before     after   change
+other instructions a line
+a large private repository, test        21.96 k   21.77 k     -1%
+bench monorepo, test                    16.27 k   16.19 k      0%
+bench monorepo, build                   24.61 k   24.55 k      0%
+```
+
+Every entry's tag held its length and a hash of its bytes. Only
+`get_checked` reads the hash, and only objects are read that way. A test image
+is read by `entry`, which checks the length alone, so a large private
+repository hashed about 200 MB of images for nothing. `put` now tags an entry
+with its length, and `put_checked` adds the hash.
+
+`profile::a_test_run_hashes_only_its_objects_into_their_cache_tags` checks that
+`cache entries hashed` equals `objects compiled`.
+
+What's left of a store is the kernel: about 0.9 M instructions an entry on
+APFS, for the create, the tag, the write and the close.
 
 ## 7. Profiling, on this platform
 

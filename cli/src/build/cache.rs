@@ -407,9 +407,10 @@ impl Cache {
     /// Stores an entry, with no lock: any number of processes and threads may
     /// write at once.
     ///
-    /// Tagged with its length and hash, so that [`Cache::get`] and
-    /// [`Cache::entry`] notice it cut short and [`Cache::get_checked`] notices
-    /// its bytes changed.
+    /// Tagged with its length, so that [`Cache::get`] and [`Cache::entry`]
+    /// notice it cut short. Only [`Cache::put_checked`] hashes the bytes too,
+    /// for [`Cache::get_checked`], the one reader that asks: a test image of a
+    /// hundred megabytes is read only by [`Cache::entry`].
     ///
     /// Written in place, when the entry is new: a rename costs more than the
     /// write, and a build stores one entry per object. The tag goes on before
@@ -423,14 +424,16 @@ impl Cache {
     /// rename is atomic, and two writers of one key write the same bytes
     /// because the key names them, so whichever rename lands last is right.
     pub fn put(&self, key: &ActionKey, data: &[u8]) {
-        self.store(key, data);
+        self.store(key, data, &(data.len() as u64).to_le_bytes());
     }
 
-    /// [`Cache::put`], and the entry stays open for [`Cache::get_checked`],
-    /// which then reads it back without opening or checking it.
+    /// [`Cache::put`], tagged with a hash of the bytes too, and the entry
+    /// stays open for [`Cache::get_checked`], which then reads it back without
+    /// opening or checking it.
     pub fn put_checked(&self, key: &ActionKey, data: &[u8]) {
+        crate::build::counted::add(Count::EntriesHashed);
         let path = self.path(key);
-        if let Some(file) = self.store(key, data) {
+        if let Some(file) = self.store(key, data, &tag::of(data)) {
             open::hold(
                 path,
                 open::Open {
@@ -466,10 +469,9 @@ impl Cache {
         }
     }
 
-    /// [`Cache::put`], answering the entry open for reading.
-    fn store(&self, key: &ActionKey, data: &[u8]) -> Option<std::fs::File> {
-        let tag = tag::of(data);
-        Self::put_in_place(&self.path(key), data, &tag)
+    /// Stores an entry tagged with `tag`, answering it open for reading.
+    fn store(&self, key: &ActionKey, data: &[u8], tag: &[u8]) -> Option<std::fs::File> {
+        Self::put_in_place(&self.path(key), data, tag)
             .or_else(|| self.put_tagged(key, data, |_| tag.to_vec()))
     }
 
@@ -725,7 +727,7 @@ mod open {
 }
 
 /// What an entry was when it was stored, kept beside its bytes as an extended
-/// attribute: its length, then, from [`Cache::put`], its hash, or, from
+/// attribute: its length, then, from [`Cache::put_checked`], its hash, or, from
 /// [`Cache::put_stamped`], its modification time.
 ///
 /// An attribute rather than a header or a second file, because the linker reads

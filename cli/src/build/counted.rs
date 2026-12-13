@@ -89,6 +89,9 @@ pub enum Count {
     EntriesOpened,
     /// A cache entry stored, in place or renamed into place.
     EntriesStored,
+    /// A cache entry stored with a hash of its bytes in its tag: an object,
+    /// which is read back checked. Every other entry's tag is its length.
+    EntriesHashed,
     /// A cache entry written beside its name, then renamed into place.
     EntriesRenamed,
     /// A cache entry found unused for an hour or more, and marked used again.
@@ -131,6 +134,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "bytes keyed",
     "cache entries opened",
     "cache entries stored",
+    "cache entries hashed",
     "cache entries renamed into place",
     "cache entries marked used",
     "cache entries removed",

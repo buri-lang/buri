@@ -246,6 +246,27 @@ fn each_grows_linearly(
     }
 }
 
+/// **Only an object's cache entry is tagged with a hash of its bytes.** The
+/// test image, a hundred megabytes in a real repository, is read back only
+/// for its length, so a test run hashes no more than its objects to store
+/// them (design/PERFORMANCE.md §6.215).
+#[test]
+fn a_test_run_hashes_only_its_objects_into_their_cache_tags() {
+    let run = repo().run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    assert_eq!(run.tests_passed(), 1, "{}", indent(&run.all()));
+    let report = run.all();
+    let hashed = work_count(&report, "cache entries hashed");
+    let stored = work_count(&report, "cache entries stored");
+    assert_eq!(
+        hashed,
+        work_count(&report, "objects compiled"),
+        "{}",
+        indent(&report)
+    );
+    assert!(stored > hashed, "{}", indent(&report));
+}
+
 /// The count on a `BURI_PROFILE=1` report's `<work> <n>` line.
 fn work_count(report: &str, work: &str) -> Option<f64> {
     let count = report
