@@ -305,29 +305,36 @@ fn growing_a_value_answers_the_same_owned_or_shared() {
 /// and is bounded so it stays there.
 ///
 /// Each bound sits about halfway. LLVM open-codes an append and inlines the
-/// rest, so only the copy-and-patch backend is bounded.
+/// rest, so only the copy-and-patch backend is bounded there, but for a push.
+///
+/// LLVM's push called the runtime, whose path for a block it owns and has
+/// room in is a test of the count and a store. It now writes in place itself
+/// where the element holds no counts: a push of an `Int` went from 75 to 37
+/// instructions a step, and of nine words from 190 to 135. Their bounds sit
+/// halfway.
 #[test]
 fn an_owned_step_saves_next_to_nothing() {
     let steps = STEPS.to_string();
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("growing-steps-costs", STEPPED);
-        for (mode, bound) in [
-            ("concat", 140),
-            ("push", 110),
-            ("replace", 86),
-            ("push-wide", 329),
-            ("push-text", 318),
-            ("insert-near", 223),
-            ("replace-emptied", 117),
-            ("replace-filled", 285),
-            ("update", 2276),
+        for (mode, bound, on_llvm) in [
+            ("concat", 140, None),
+            ("push", 110, Some(56)),
+            ("replace", 86, None),
+            ("push-wide", 329, Some(162)),
+            ("push-text", 318, None),
+            ("insert-near", 223, None),
+            ("replace-emptied", 117, None),
+            ("replace-filled", 285, None),
+            ("update", 2276, None),
         ] {
             let want = format!("{}\n", answer(mode, STEPS));
             let (n, blocks) = per_op(backend, &binary, mode, &[&steps], STEPS, &want);
             eprintln!("{backend}, {mode}: {n:?} instructions a step, {blocks} blocks");
-            let over = n.filter(|&n| backend == "stencil" && n > bound);
-            if let Some(n) = over {
+            let bound = if backend == "stencil" { Some(bound) } else { on_llvm };
+            let over = n.zip(bound).filter(|&(n, bound)| n > bound);
+            if let Some((n, bound)) = over {
                 failures.push(format!(
                     "{backend} {mode}: {n} instructions a step, over {bound}"
                 ));

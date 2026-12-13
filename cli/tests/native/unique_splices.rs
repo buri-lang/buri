@@ -380,14 +380,15 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// | stencil, map insert | 739 | 739 | 776 |
 /// | LLVM, replace `Int`s | 100 | 70 | 85 |
 /// | LLVM, insert `Int`s | 251 | 172 | 211 |
-/// | LLVM, remove `Int`s | 266 | 217 | 241 |
+/// | LLVM, remove `Int`s | 266 | 217 | 199 |
 /// | LLVM, replace texts | 346 | 299 | 322 |
 /// | LLVM, insert texts | 547 | 487 | 516 |
 /// | LLVM, remove texts | 542 | 487 | 513 |
 /// | LLVM, map insert | 525 | 375 | 450 |
 ///
 /// Each bound that moved sits halfway between the two, so the old code fails
-/// it by 4% or more. The rows copy-and-patch leaves to the runtime sit 5%
+/// it by 4% or more. A remove step pushes too, and LLVM's push then wrote in
+/// place itself as well, from 217 to 182, so its bound sits halfway there. The rows copy-and-patch leaves to the runtime sit 5%
 /// above what they cost, so they cannot grow either.
 #[test]
 fn a_splice_of_a_list_held_once_costs_a_write() {
@@ -421,7 +422,7 @@ fn a_splice_of_a_list_held_once_costs_a_write() {
 const BOUNDS: [(f64, f64); 7] = [
     (85.0, 128.0),
     (211.0, 274.0),
-    (241.0, 268.0),
+    (199.0, 268.0),
     (322.0, 473.0),
     (516.0, 695.0),
     (513.0, 664.0),
