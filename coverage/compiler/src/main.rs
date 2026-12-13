@@ -6,7 +6,7 @@
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage                  # this host's tests, measured
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --build       # CI: build `buri` and the tests
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --measure     # CI: run them, this platform's lcov
-//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --measure=1/2 # CI: half the test executables
+//! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --measure=1/2 # CI: half of each test executable's tests
 //! nix develop .#coverage -c cargo run -p buri-compiler-coverage -- --release     # any of the three, of a release `buri`
 //! cargo run -p buri-compiler-coverage -- --merge=<dir>                           # CI: merge every platform's shards, gate
 //! cargo run -p buri-compiler-coverage -- --raise                                 # CI: the ratchet
@@ -1360,38 +1360,62 @@ fn test_executables(messages: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Runs every test executable in `units` in `dir`, each logging under `logs`,
-/// and says whether all passed. As the `test` job's suite step does, twice as
-/// many run at once as there are cores, two test threads each, except the
-/// first, which runs with a thread per core.
-/// Part `index` of `count` of `units`, biggest first: each unit goes to the
-/// part with the fewest tests so far, the most tests first.
-fn part(units: &[PathBuf], dir: &Path, (index, count): (usize, usize)) -> Vec<PathBuf> {
-    let mut sized: Vec<(usize, &PathBuf)> = units.iter().map(|u| (tests_in(u, dir), u)).collect();
-    sized.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    let mut parts: Vec<(usize, Vec<PathBuf>)> = vec![(0, Vec::new()); count];
-    for (tests, unit) in sized {
-        let smallest = (0..count).min_by_key(|&p| parts[p].0).unwrap();
-        parts[smallest].0 += tests;
-        parts[smallest].1.push(unit.clone());
+/// Part `index` of `count` of the tests in `units`, the unit with the most
+/// tests first. With one part each unit runs whole. With more, each unit's
+/// tests are dealt out in turn, carrying on from where the unit before
+/// stopped, and a unit runs only the names it was dealt: so each part runs
+/// about `1/count` of every unit, the longest included, and a unit dealt
+/// nothing doesn't start.
+fn part(units: &[PathBuf], dir: &Path, (index, count): (usize, usize)) -> Vec<Unit> {
+    let mut listed: Vec<(Vec<String>, &PathBuf)> =
+        units.iter().map(|u| (tests_in(u, dir), u)).collect();
+    listed.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.1.cmp(b.1)));
+    if count == 1 {
+        return listed
+            .into_iter()
+            .map(|(_, unit)| (unit.clone(), None))
+            .collect();
     }
-    parts.swap_remove(index - 1).1
+    let mut dealt = 0;
+    let mut part = Vec::new();
+    for (tests, unit) in listed {
+        let first = dealt;
+        dealt += tests.len();
+        let names: Vec<String> = tests
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| (first + i) % count == index - 1)
+            .map(|(_, name)| name)
+            .collect();
+        if !names.is_empty() {
+            part.push((unit.clone(), Some(names)));
+        }
+    }
+    part
 }
 
-/// How many tests `unit` has, from libtest's `--list`.
-fn tests_in(unit: &Path, dir: &Path) -> usize {
+/// A test executable, and the names of the tests it runs when not all.
+type Unit = (PathBuf, Option<Vec<String>>);
+
+/// The names of `unit`'s tests, from libtest's `--list`.
+fn tests_in(unit: &Path, dir: &Path) -> Vec<String> {
     output(
         Command::new(unit)
             .args(["--list", "--format=terse"])
             .current_dir(dir),
     )
     .lines()
-    .filter(|line| line.ends_with(": test"))
-    .count()
+    .filter_map(|line| line.strip_suffix(": test"))
+    .map(str::to_string)
+    .collect()
 }
 
+/// Runs every test executable in `units` in `dir`, each logging under `logs`,
+/// and says whether all passed. As the `test` job's suite step does, twice as
+/// many run at once as there are cores, two test threads each, except the
+/// first, which runs with a thread per core.
 fn overlapped(
-    units: &[PathBuf],
+    units: &[Unit],
     logs: &Path,
     dir: &Path,
     prepare: &(dyn Fn(&mut Command) + Sync),
@@ -1399,7 +1423,7 @@ fn overlapped(
     let _ = std::fs::remove_dir_all(logs);
     std::fs::create_dir_all(logs).unwrap();
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let mut queue: Vec<(&PathBuf, usize)> = units
+    let mut queue: Vec<(&Unit, usize)> = units
         .iter()
         .enumerate()
         .map(|(i, unit)| (unit, if i == 0 { cores } else { 2 }))
@@ -1407,12 +1431,15 @@ fn overlapped(
     queue.reverse();
     let queue = std::sync::Mutex::new(queue);
     let failed = std::sync::atomic::AtomicBool::new(false);
-    let start = |(unit, threads): (&PathBuf, usize)| {
+    let start = |((unit, names), threads): (&Unit, usize)| {
         let name = unit.file_name().unwrap().to_string_lossy().to_string();
         let log = std::fs::File::create(logs.join(format!("{name}.log"))).unwrap();
         let mut command = Command::new(unit);
+        command.arg(format!("--test-threads={threads}"));
+        if let Some(names) = names {
+            command.arg("--exact").args(names);
+        }
         command
-            .arg(format!("--test-threads={threads}"))
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
@@ -1848,7 +1875,7 @@ mod tests {
                 &path,
                 format!(
                     "#!/bin/sh\nif [ \"$1\" = --list ]; then printf '{listed}'; exit 0; fi\n\
-                         echo \"{name} $1 $PROFILED\" >> started\necho ran {name}\nexit {exit}\n"
+                         echo \"{name} $* $PROFILED\" >> started\necho ran {name}\nexit {exit}\n"
                 ),
             )
             .unwrap();
@@ -1861,11 +1888,19 @@ mod tests {
     }
 
     fn overlapped_in(name: &str, failing: &str) -> (bool, Vec<String>, String) {
+        overlapped_part(name, failing, (1, 1))
+    }
+
+    fn overlapped_part(
+        name: &str,
+        failing: &str,
+        which: (usize, usize),
+    ) -> (bool, Vec<String>, String) {
         let dir = std::env::temp_dir().join(format!("buri-coverage-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let units = units(&dir, failing);
-        let units = part(&units, &dir, (1, 1));
+        let units = part(&units, &dir, which);
         let passed = overlapped(&units, &dir.join("logs"), &dir, &|command| {
             command.env("PROFILED", "yes");
         });
@@ -1898,14 +1933,20 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_hold_every_test_executable_once_with_the_tests_spread() {
+    fn the_parts_hold_every_test_once_with_each_executable_spread() {
         let dir = std::env::temp_dir().join(format!("buri-coverage-parts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let units = units(&dir, "");
-        let name = |part: Vec<PathBuf>| -> Vec<String> {
+        let name = |part: Vec<Unit>| -> Vec<String> {
             part.iter()
-                .map(|u| u.file_name().unwrap().to_string_lossy().to_string())
+                .map(|(unit, names)| {
+                    let unit = unit.file_name().unwrap().to_string_lossy().to_string();
+                    match names {
+                        None => unit,
+                        Some(names) => format!("{unit} {}", names.join(" ")),
+                    }
+                })
                 .collect()
         };
         assert_eq!(
@@ -1914,10 +1955,28 @@ mod tests {
         );
         assert_eq!(
             name(part(&units, &dir, (1, 2))),
-            ["native-22cc", "language-00aa"]
+            ["native-22cc t0 t2", "ci-33dd t1", "language-00aa t0"]
         );
-        assert_eq!(name(part(&units, &dir, (2, 2))), ["ci-33dd", "build-11bb"]);
+        assert_eq!(
+            name(part(&units, &dir, (2, 2))),
+            ["native-22cc t1", "ci-33dd t0", "build-11bb t0"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_part_runs_only_the_tests_it_was_dealt() {
+        let cores = std::thread::available_parallelism().unwrap().get();
+        let (passed, started, _) = overlapped_part("dealt", "", (2, 2));
+        assert!(passed);
+        assert_eq!(
+            started,
+            vec![
+                "build-11bb --test-threads=2 --exact t0 yes".to_string(),
+                "ci-33dd --test-threads=2 --exact t0 yes".to_string(),
+                format!("native-22cc --test-threads={cores} --exact t1 yes"),
+            ]
+        );
     }
 
     #[test]

@@ -314,7 +314,9 @@ Linux and arm64 macOS and gates the merge:
 
 - `--build` builds the platform's instrumented `buri` and its tests.
 - `--measure` runs every test executable at once and writes what they took
-  to `coverage.txt`, from `llvm-cov export`'s JSON.
+  to `coverage.txt`, from `llvm-cov export`'s JSON. `--measure=<i>/<n>` runs
+  part `i` of `n` of each executable's tests, so CI spreads a platform over
+  `n` jobs.
 - `--merge=<dir>` merges every platform, gates, and writes lcov to
   `target/coverage/lcov`: `<host>.lcov` for each platform and `merged.lcov`
   for all of them. CI uploads those as `coverage-baseline`, so main's
