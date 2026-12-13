@@ -11,7 +11,7 @@ export fn word(n: Int): Int {
 }
 
 export fn slot<T>(items: [T], n: Int): Int {
-    bits.shiftLeft(items.length(), n & (LAST - 32))
+    bits.shiftLeft(items.length(), n & LAST - 32)
 }
 
 export fn chunk(n: U64): U64 {
