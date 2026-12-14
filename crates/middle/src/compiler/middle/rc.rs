@@ -1239,7 +1239,8 @@ fn scan_func(
                 diverged: false,
                 mentions,
                 binders,
-                self_params: plan.params.clone(),
+                self_params: ownership.get(i),
+                binds: std::mem::take(&mut scratch.bound),
                 inherits: Vec::new(),
                 chain_link: None,
                 jumps_before,
@@ -1260,6 +1261,10 @@ fn scan_func(
                 opts,
                 lent,
             };
+            let n = f.locals.len();
+            scan.owned.reset(n);
+            scan.used.reset(n);
+            scan.plain.reset(n);
             scan.plain.extend(f.params.iter().copied());
             for (k, p) in f.params.iter().enumerate() {
                 if plan.params.get(k).copied() == Some(ir::Ownership::Own) && scan.is_counted(*p) {
@@ -1269,8 +1274,6 @@ fn scan_func(
             // A `let` always owns what it binds, and the scan runs backwards —
             // so the obligations are collected before it, or a use scanned
             // before its binder would not know there was one.
-            scan.plain.reserve(bound.len());
-            scan.owned.reserve(bound.len());
             for &b in &bound {
                 scan.plain.insert(b);
                 if scan.is_counted(b) {
@@ -1374,6 +1377,7 @@ fn scan_func(
             scratch.jumps = scan.jumps;
             scratch.tries = scan.tries;
             scratch.held = scan.held;
+            scratch.bound = scan.binds;
             scratch.sizes = sizes;
             scratch.empty();
         }
@@ -1684,6 +1688,8 @@ fn infer_ownership(
         .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if grows(k)));
     let pieces = (!opts.sharing).then_some(&growers);
     let mut members: Vec<Member> = Vec::new();
+    // What one body consumes, emptied for the next.
+    let mut consumed = LocalSet::default();
     for scc in order.iter() {
         // A function with no body consumes nothing and jumps nowhere, so its
         // row is final as seeded.
@@ -1699,11 +1705,11 @@ fn infer_ownership(
         // inputs and change nothing.
         if settles_once(deps, scc).is_some() {
             for &m in &members {
-                promote_consuming(counted, m, &mut own, pieces);
+                promote_consuming(counted, m, &mut own, pieces, &mut consumed);
             }
             continue;
         }
-        converge_scc(counted, &members, &mut own, pieces);
+        converge_scc(counted, &members, &mut own, pieces, &mut consumed);
     }
     own
 }
@@ -1821,14 +1827,15 @@ fn promote_consuming(
     }: Member,
     own: &mut Own,
     pieces: Option<&Dense<FuncIdx, bool>>,
+    consumed: &mut LocalSet,
 ) -> bool {
     // With nothing borrowed there is nothing to promote.
     if !own.get(i).contains(&ir::Ownership::Borrow) {
         return false;
     }
     crate::profile::work(crate::profile::Work::BodiesWalkedForConsumingUses, 1);
-    let mut consumed: HashSet<LocalId> = HashSet::default();
-    consuming_uses(body, own, counted, i, &mut consumed, pieces);
+    consumed.reset(f.locals.len());
+    consuming_uses(body, own, counted, i, consumed, pieces);
     let row = own.get(i);
     let promoted: Vec<ir::Ownership> = f
         .params
@@ -1859,11 +1866,12 @@ fn converge_scc(
     scc: &[Member],
     own: &mut Own,
     pieces: Option<&Dense<FuncIdx, bool>>,
+    consumed: &mut LocalSet,
 ) {
     loop {
         let mut changed = false;
         for &m in scc {
-            changed |= promote_consuming(counted, m, own, pieces);
+            changed |= promote_consuming(counted, m, own, pieces, consumed);
         }
         for (target, k) in loop_variables_taken(own, scc) {
             match own.get_mut(target).get_mut(k) {
@@ -1963,7 +1971,7 @@ fn consuming_uses(
     own: &Own,
     counted: &mut dyn Counted,
     self_index: FuncIdx,
-    out: &mut HashSet<LocalId>,
+    out: &mut LocalSet,
     pieces: Option<&Dense<FuncIdx, bool>>,
 ) {
     // `let n = r.push(..);`, as `(n, r)`: a name for the result of a growth,
@@ -1996,36 +2004,11 @@ fn consuming_uses(
             }
         });
     }
-    // Repeated to a fixpoint: whether a `match` consumes its scrutinee depends
-    // on whether the payloads it binds are consumed, and those are found by
-    // this same walk. It terminates because the set only grows and is bounded
-    // by the function's locals.
-    //
-    // Only a `let` or a `match` whose check failed can answer differently next
-    // round, and only once one of its bindings is in `out`. Where none is, the
-    // next round would add nothing, so it isn't run.
-    let mut waiting: Vec<Waiting<'_>> = Vec::new();
     let grew = Grew {
         grown: &grown,
         bases: &bases,
     };
-    loop {
-        let before = out.len();
-        waiting.clear();
-        collect_consuming(
-            body,
-            own,
-            counted,
-            self_index,
-            out,
-            pieces,
-            &grew,
-            &mut waiting,
-        );
-        if out.len() == before || !waiting.iter().any(|w| w.kept(out)) {
-            return;
-        }
-    }
+    collect_consuming(body, own, counted, self_index, out, pieces, &grew);
 }
 
 /// What [`consuming_uses`] finds once for every round of [`collect_consuming`].
@@ -2035,44 +2018,43 @@ struct Grew<'a, 'e> {
 }
 
 /// A `let` or a `match` that kept none of what it binds when
-/// [`collect_consuming`] reached it.
+/// [`collect_consuming`] reached it, with the value it takes if it ever does.
 enum Waiting<'e> {
-    Let(&'e typed::Pattern),
-    Match(&'e [typed::Arm]),
+    Let(&'e typed::Pattern, &'e Expr),
+    Match(&'e [typed::Arm], &'e Expr),
 }
 
-impl Waiting<'_> {
-    /// Whether it keeps something now.
-    fn kept(&self, out: &HashSet<LocalId>) -> bool {
-        match self {
-            Waiting::Let(pattern) => {
-                let mut kept = false;
-                pattern.each_bind(&mut |l| kept |= out.contains(&l));
-                kept
+impl<'e> Waiting<'e> {
+    /// The value it takes, if it keeps something now.
+    fn kept(&self, out: &LocalSet) -> Option<&'e Expr> {
+        let keeps = |p: &typed::Pattern| {
+            let mut kept = false;
+            p.each_bind(&mut |l| kept |= out.contains(&l));
+            kept
+        };
+        match *self {
+            Waiting::Let(pattern, value) => keeps(pattern).then_some(value),
+            Waiting::Match(arms, scrutinee) => {
+                arms.iter().any(|a| keeps(&a.pattern)).then_some(scrutinee)
             }
-            Waiting::Match(arms) => arms.iter().any(|a| {
-                let mut kept = false;
-                a.pattern.each_bind(&mut |l| kept |= out.contains(&l));
-                kept
-            }),
         }
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the round's inputs, and what it leaves waiting"
-)]
 fn collect_consuming<'e>(
     body: &'e Expr,
     own: &Own,
     counted: &mut dyn Counted,
     self_index: FuncIdx,
-    out: &mut HashSet<LocalId>,
+    out: &mut LocalSet,
     pieces: Option<&Dense<FuncIdx, bool>>,
     grew: &Grew<'_, 'e>,
-    waiting: &mut Vec<Waiting<'e>>,
 ) {
+    // Each `let` and `match`, which takes its value once it keeps a binding.
+    // That depends on what the rest of the body consumes, so they are asked
+    // after the walk, again each time the set grows. Nothing else the walk
+    // adds depends on the set, so the body is walked once.
+    let mut waiting: Vec<Waiting<'e>> = Vec::new();
     let Grew { grown, bases } = *grew;
     // The tail of a function is returned, and a `let` transfers into a local
     // whose own last use decides the rest, so both count as consuming.
@@ -2094,27 +2076,26 @@ fn collect_consuming<'e>(
     // over is moved into the growth instead, as below. And taking a block, an
     // `if` or a `match` takes what it answers: the inliner turns
     // `add(ctx, add(ctx, acc))` into a `let` of a block whose tail is a push.
-    let consume_one =
-        |e: &Expr, out: &mut HashSet<LocalId>, counted: &mut dyn Counted| match &e.kind {
-            // A name with no count holds nothing of anything, so keeping it
-            // takes nothing either: `.Some(val)` out of a tree node is a
-            // number, and taking the node for it made a descent own every
-            // node it passed.
-            ExprKind::Local(l) => {
-                if counted.counted(&e.ty) != Answer::No {
-                    out.insert(*l);
+    let consume_one = |e: &Expr, out: &mut LocalSet, counted: &mut dyn Counted| match &e.kind {
+        // A name with no count holds nothing of anything, so keeping it
+        // takes nothing either: `.Some(val)` out of a tree node is a
+        // number, and taking the node for it made a descent own every
+        // node it passed.
+        ExprKind::Local(l) => {
+            if counted.counted(&e.ty) != Answer::No {
+                out.insert(*l);
+            }
+        }
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } if pieces.is_some() => {
+            if let Some(root) = field_root(e) {
+                if counted.counted(&e.ty) == Answer::Yes {
+                    out.insert(root);
                 }
             }
-            ExprKind::Field { .. } | ExprKind::TupleIndex { .. } if pieces.is_some() => {
-                if let Some(root) = field_root(e) {
-                    if counted.counted(&e.ty) == Answer::Yes {
-                        out.insert(root);
-                    }
-                }
-            }
-            _ => {}
-        };
-    let consume = |e: &Expr, out: &mut HashSet<LocalId>, counted: &mut dyn Counted| {
+        }
+        _ => {}
+    };
+    let consume = |e: &Expr, out: &mut LocalSet, counted: &mut dyn Counted| {
         all_tails(e, &mut |t| {
             let mut at = t;
             while let ExprKind::CallFunc { func, args } = &at.kind {
@@ -2170,33 +2151,15 @@ fn collect_consuming<'e>(
         // `a_list_a_let_took_apart_and_handed_to_an_owning_function_grows_in_place`).
         ExprKind::Block { stmts, .. } => {
             for st in stmts {
-                let Stmt::Let { pattern, value, .. } = st else {
-                    continue;
-                };
-                let mut kept = false;
-                pattern.each_bind(&mut |l| kept |= out.contains(&l));
-                if kept {
-                    consume(value, out, counted);
-                } else {
-                    waiting.push(Waiting::Let(pattern));
+                if let Stmt::Let { pattern, value, .. } = st {
+                    waiting.push(Waiting::Let(pattern, value));
                 }
             }
         }
         // Taking a value apart and keeping a piece takes the whole: the piece
         // is a reference into it, and it outlives the match. This is where a
         // uniquely-owned value becomes a dying one (MEMORY.md §5.3).
-        ExprKind::Match { scrutinee, arms } => {
-            let kept = arms.iter().any(|a| {
-                let mut kept = false;
-                a.pattern.each_bind(&mut |l| kept |= out.contains(&l));
-                kept
-            });
-            if kept {
-                consume(scrutinee, out, counted);
-            } else {
-                waiting.push(Waiting::Match(arms));
-            }
-        }
+        ExprKind::Match { scrutinee, arms } => waiting.push(Waiting::Match(arms, scrutinee)),
         // Natively, a value grown twice in a row — `items.push(ctx, a).push(ctx,
         // b)`, or the same through a `let` — is taken by the first growth. Lent,
         // the first push grew it in place and answered a second count on the
@@ -2279,6 +2242,21 @@ fn collect_consuming<'e>(
         }
         true
     });
+    // To a fixpoint. It terminates because the set only grows and is bounded
+    // by the function's locals.
+    loop {
+        let before = out.len();
+        waiting.retain(|w| match w.kept(out) {
+            Some(value) => {
+                consume(value, out, counted);
+                false
+            }
+            None => true,
+        });
+        if out.len() == before {
+            return;
+        }
+    }
 }
 
 /// Hands `f` every expression whose value the enclosing one returns
@@ -2779,6 +2757,58 @@ impl Live {
     }
 }
 
+/// A set of one function's locals, a flag for each: what [`Scan`] asks of
+/// [`Scan::owned`], [`Scan::used`] and [`Scan::plain`] at nearly every node.
+/// [`LocalSet::reset`] sizes it to the function's locals and keeps the room
+/// it had. It answers in the locals' own order.
+#[derive(Default, Clone)]
+struct LocalSet {
+    has: Dense<LocalId, bool>,
+    len: usize,
+}
+
+impl LocalSet {
+    /// Empties it, sized for `n` locals.
+    fn reset(&mut self, n: usize) {
+        self.has.refill(n, false);
+        self.len = 0;
+    }
+
+    fn contains(&self, l: &LocalId) -> bool {
+        *self.has.get(*l)
+    }
+
+    /// Adds `l`, and answers whether it was missing.
+    fn insert(&mut self, l: LocalId) -> bool {
+        let had = std::mem::replace(self.has.get_mut(l), true);
+        self.len = self.len.saturating_add(usize::from(!had));
+        !had
+    }
+
+    /// Takes `l` out, and answers whether it was there.
+    fn remove(&mut self, l: &LocalId) -> bool {
+        let had = std::mem::replace(self.has.get_mut(*l), false);
+        self.len = self.len.saturating_sub(usize::from(had));
+        had
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn iter(&self) -> impl Iterator<Item = LocalId> + '_ {
+        self.has.entries().filter(|(_, has)| **has).map(|(l, _)| l)
+    }
+}
+
+impl Extend<LocalId> for LocalSet {
+    fn extend<I: IntoIterator<Item = LocalId>>(&mut self, locals: I) {
+        for l in locals {
+            self.insert(l);
+        }
+    }
+}
+
 /// What one branch left live, for [`Scan::balance`].
 enum Left {
     /// Scanned and taken back out: what it made live that was not live after
@@ -2815,12 +2845,12 @@ struct Scan<'a> {
     /// Every node's children, in order, flattened. See [`child_index`].
     child_ids: Vec<u32>,
     /// Locals this function has an obligation to drop.
-    owned: HashSet<LocalId>,
+    owned: LocalSet,
     sites: Vec<Site>,
     unclassified: Vec<Ty>,
     /// Every local the body mentions at all, which is what decides whether a
     /// parameter is dropped where it arrives.
-    used: HashSet<LocalId>,
+    used: LocalSet,
     /// Owned locals whose last use has been seen and whose drop has to land
     /// *after* the operation that read them. A borrow does not free anything,
     /// so the drop cannot go where the read is: `size(p)` has to keep `p`
@@ -2851,7 +2881,9 @@ struct Scan<'a> {
     /// The function's own parameter ownership, for a `Continue` that re-enters
     /// the loop it is inside: the loop's variables *are* the parameters
     /// (`typed::ExprKind::Loop`).
-    self_params: Vec<ir::Ownership>,
+    self_params: &'a [ir::Ownership],
+    /// What the `let` being scanned binds, kept for the next one.
+    binds: Vec<LocalId>,
     /// [`FuncPlan::inherits`], as it is found.
     inherits: Vec<(NodeId, LocalId)>,
     /// The right operand of a `&&` or `||` that is itself one, set as the
@@ -2887,7 +2919,7 @@ struct Scan<'a> {
     inherited: Vec<LocalId>,
     /// The function's parameters and every local a `let` binds: the locals
     /// [`Scan::inline_read`] may read without using.
-    plain: HashSet<LocalId>,
+    plain: LocalSet,
     /// Every `?` node this body holds, in the order the scan reached them.
     ///
     /// The scan runs backwards and a `?` is an exit the tree does not spell,
@@ -3145,7 +3177,7 @@ impl Scan<'_> {
     /// accumulator threaded through `foldCtx` still writes through. A `match`
     /// arm's payload is not seeded by either, here or there: [`Scan::match_`]
     /// adds one as it goes, into whichever set is current, which is this one.
-    fn enter_lambda(&mut self, params: &[LocalId], body: &Expr) -> HashSet<LocalId> {
+    fn enter_lambda(&mut self, params: &[LocalId], body: &Expr) -> LocalSet {
         let mut inside: HashSet<LocalId> = params.iter().copied().collect();
         typed::walk(body, &mut |e| match &e.kind {
             ExprKind::Block { stmts, .. } => {
@@ -3160,12 +3192,9 @@ impl Scan<'_> {
             ExprKind::Lambda { params, .. } => inside.extend(params.iter().copied()),
             _ => {}
         });
-        let kept: HashSet<LocalId> = self
-            .owned
-            .iter()
-            .copied()
-            .filter(|l| inside.contains(l))
-            .collect();
+        let mut kept = LocalSet::default();
+        kept.reset(self.func.locals.len());
+        kept.extend(self.owned.iter().filter(|l| inside.contains(l)));
         std::mem::replace(&mut self.owned, kept)
     }
 
@@ -3740,7 +3769,6 @@ impl Scan<'_> {
         let mut extra: Vec<LocalId> = if self.owned.len() < theirs.len() {
             self.owned
                 .iter()
-                .copied()
                 .filter(|l| theirs.contains(l) && wanted(l))
                 .collect()
         } else {
@@ -3757,11 +3785,7 @@ impl Scan<'_> {
     /// `live ∩ owned`, sorted, reading whichever is smaller.
     fn owned_live(&self, live: &Live) -> Vec<LocalId> {
         let mut held: Vec<LocalId> = if self.owned.len() < live.len() {
-            self.owned
-                .iter()
-                .copied()
-                .filter(|l| live.contains(l))
-                .collect()
+            self.owned.iter().filter(|l| live.contains(l)).collect()
         } else {
             live.iter().filter(|l| self.owned.contains(l)).collect()
         };
@@ -3887,7 +3911,10 @@ impl Scan<'_> {
                     let sid = self.child(id, k);
                     match s {
                         Stmt::Let { pattern, value, .. } => {
-                            let mut bound: Vec<LocalId> = Vec::new();
+                            // One buffer for every `let`: nothing reads it
+                            // past the initializer's scan.
+                            let mut bound = std::mem::take(&mut self.binds);
+                            bound.clear();
                             pattern.binds(&mut bound);
                             bound.sort_by_key(|l| l.index());
                             // `let _ = f(ctx);` **binds nothing**, so there is
@@ -3900,6 +3927,7 @@ impl Scan<'_> {
                             // `Stmt::Expr` is — borrowed, and the temporary it
                             // built dropped after it.
                             if bound.is_empty() {
+                                self.binds = bound;
                                 self.expr(value, sid, live, Mode::Borrow);
                                 self.drop_temporary(value, sid, sid);
                                 self.flush(sid);
@@ -3909,6 +3937,7 @@ impl Scan<'_> {
                                 for b in &bound {
                                     live.remove(b);
                                 }
+                                self.binds = bound;
                                 self.expr(value, sid, live, Mode::Borrow);
                                 self.flush(sid);
                                 continue;
@@ -3929,6 +3958,7 @@ impl Scan<'_> {
                                     live.remove(b);
                                 }
                             }
+                            self.binds = bound;
                             self.expr(value, sid, live, Mode::Own);
                             // **After the initializer, and the ordering is the
                             // whole of it.** The initializer is scanned at
@@ -4042,11 +4072,12 @@ impl Scan<'_> {
             // and not carried through it a last use, and therefore a drop
             // before the back edge rather than a block leaked per iteration.
             ExprKind::Continue { func, args, .. } => {
-                let row: Vec<ir::Ownership> = match func {
-                    Some(f) => self.ownership.get(*f).clone(),
+                let ownership = self.ownership;
+                let row: &[ir::Ownership] = match func {
+                    Some(f) => ownership.get(*f),
                     // Back into the enclosing loop, whose variables are this
                     // function's own parameters.
-                    None => self.self_params.clone(),
+                    None => self.self_params,
                 };
                 let key = jump_key(id, args, self);
                 live.clear();
@@ -4846,7 +4877,7 @@ impl Scan<'_> {
     fn takes(&mut self, body: &Expr, r: LocalId) -> bool {
         let mut hit = false;
         let own = self.ownership;
-        let params = &self.self_params;
+        let params = self.self_params;
         let counted = &mut *self.counted;
         let mut piece = |e: &Expr| {
             field_root(e) == Some(r)
@@ -4863,7 +4894,7 @@ impl Scan<'_> {
             hit |= match &e.kind {
                 ExprKind::CallFunc { func, args } => owned(own.get(*func), args, &mut piece),
                 ExprKind::Continue { func, args, .. } => {
-                    let row = func.map_or(params.as_slice(), |g| own.get(g).as_slice());
+                    let row = func.map_or(params, |g| own.get(g).as_slice());
                     owned(row, args, &mut piece)
                 }
                 ExprKind::StructUpdate { base, .. } => piece(base),
@@ -4960,12 +4991,8 @@ impl Scan<'_> {
         let mut deferred: Vec<LocalId> = if link {
             Vec::new()
         } else if self.owned.len() < self.size(rid) as usize {
-            let mut named: Vec<LocalId> = self
-                .owned
-                .iter()
-                .copied()
-                .filter(|l| self.names(rid, *l))
-                .collect();
+            let mut named: Vec<LocalId> =
+                self.owned.iter().filter(|l| self.names(rid, *l)).collect();
             named.sort_by_key(|l| l.index());
             named
         } else {
@@ -5442,9 +5469,9 @@ struct Scratch {
     child_at: Vec<u32>,
     child_ids: Vec<u32>,
     local_counted: Dense<LocalId, Option<bool>>,
-    owned: HashSet<LocalId>,
-    used: HashSet<LocalId>,
-    plain: HashSet<LocalId>,
+    owned: LocalSet,
+    used: LocalSet,
+    plain: LocalSet,
     escaped: HashSet<(NodeId, Target)>,
     pending: Vec<LocalId>,
     jumps: Vec<(NodeId, Position)>,
@@ -5461,12 +5488,6 @@ impl Scratch {
         self.addresses.clear();
         self.child_at.clear();
         self.child_ids.clear();
-        // A set's `clear` writes every slot it has room for, used or not.
-        for set in [&mut self.owned, &mut self.used, &mut self.plain] {
-            if !set.is_empty() {
-                set.clear();
-            }
-        }
         if !self.escaped.is_empty() {
             self.escaped.clear();
         }
@@ -5721,7 +5742,7 @@ fn dead_after(root: Option<LocalId>, live: &Live) -> bool {
     root.is_some_and(|r| !live.contains(&r))
 }
 
-fn dies_here(e: &Expr, owned: &HashSet<LocalId>, live: &Live) -> bool {
+fn dies_here(e: &Expr, owned: &LocalSet, live: &Live) -> bool {
     match &e.kind {
         ExprKind::Local(l) => owned.contains(l) && !live.contains(l),
         _ => false,
