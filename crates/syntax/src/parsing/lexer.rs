@@ -843,9 +843,14 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     out.reserve(text.len().saturating_add(tokens.len().saturating_mul(3)));
     let mut trivia = lexed.trivia.iter().peekable();
     let mut module_docs = lexed.module_docs.iter().peekable();
-    // Where the next `//!` line and the next run of doc lines are, so a token
-    // with neither, nearly every one, costs two comparisons.
-    let mut next_module_doc = module_docs.peek().map_or(u32::MAX, |(_, s)| s.start);
+    let records = &tokens.records;
+    // The first token after the next `//!` line, and the next token with doc
+    // lines above it: the tokens before both need nothing but their own bytes.
+    let after = |doc: Option<&&(Location, Span)>| {
+        let begins = doc.map_or(u32::MAX, |(_, s)| s.start);
+        records.partition_point(|r| r.loc.start < begins)
+    };
+    let mut next_module_doc = after(module_docs.peek());
     let mut next_trivia = trivia.peek().map_or(usize::MAX, |(at, _)| *at as usize);
     // Tokens are written to a buffer on the stack and moved to `out` a chunk
     // at a time: a write to a local array is a store, where a push re-reads
@@ -853,18 +858,17 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     let mut chunk = [0u8; CHUNK];
     let mut at = 0usize;
     let mut previous_end = 0usize;
-    let records = &tokens.records;
     let mut i = 0usize;
     while let Some(first) = records.get(i) {
         // A `//!` line is reported when it follows the first item, so where it sits matters.
         let begins = first.loc.start;
-        if next_module_doc <= begins {
+        if next_module_doc <= i {
             flush(out, &chunk, at);
             at = 0;
             while let Some((doc, _)) = module_docs.next_if(|(_, span)| span.start <= begins) {
                 out.extend_from_slice(format!("\0//!{i}:{}\n", lexed.doc(*doc)).as_bytes());
             }
-            next_module_doc = module_docs.peek().map_or(u32::MAX, |(_, s)| s.start);
+            next_module_doc = after(module_docs.peek());
         }
         if next_trivia == i {
             flush(out, &chunk, at);
@@ -878,19 +882,12 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
             }
             next_trivia = trivia.peek().map_or(usize::MAX, |(t, _)| *t as usize);
         }
-        // The tokens up to the next one with doc lines or a `//!` line above
-        // it, which the loop below writes with nothing else to look at.
         // At least the token at `i`, so the loop moves on.
-        let stop = next_trivia.max(i.saturating_add(1));
+        let stop = next_trivia.min(next_module_doc).max(i.saturating_add(1));
         let run = records.get(i..stop.min(records.len())).unwrap_or(&[]);
         let at_start = i == 0;
-        let mut written = run.len();
         for (n, record) in run.iter().enumerate() {
             let (kind, loc) = (record.kind, record.loc);
-            if n != 0 && loc.start >= next_module_doc {
-                written = n;
-                break;
-            }
             let (start, end) = (loc.start as usize, loc.end as usize);
             // The first token and the end of the file have no token on the
             // line before. Most gaps are empty or one space, which a byte
@@ -911,8 +908,9 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
             let len = end.saturating_sub(start);
             // Every token starts with its separator and kind, and a token
             // with a spelling goes on with its length, here one byte.
-            if let Some(head) = chunk.get_mut(at..at.saturating_add(3)) {
-                head.copy_from_slice(&[separator, kind as u8, len as u8]);
+            let head = [separator, kind as u8, len as u8];
+            for (to, byte) in chunk.iter_mut().skip(at).zip(head) {
+                *to = byte;
             }
             // A keyword or punctuator, every kind after `Eof`, lexes only
             // from its one spelling, so its kind says it all.
@@ -944,7 +942,7 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
             out.push(len as u8);
             out.extend_from_slice(src.get(start..end).unwrap_or(&[]));
         }
-        i = i.saturating_add(written);
+        i = i.saturating_add(run.len());
     }
     flush(out, &chunk, at);
     for (doc, _) in module_docs {
