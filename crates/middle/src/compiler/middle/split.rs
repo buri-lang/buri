@@ -126,6 +126,21 @@ struct Read {
     update: bool,
 }
 
+/// Whether `r`, one of a local's `n` reads in pieces, might be worth taking
+/// the local apart for.
+fn may_pay(r: &Read, n: usize) -> bool {
+    r.taking && (r.path.len() >= 2 || (r.path.len() == 1 && n > 1))
+}
+
+/// What [`Split::plan`] makes of a local.
+enum Plan {
+    /// Taken apart where it is bound.
+    Whole(Node),
+    /// Read whole somewhere too, so taken apart only where it is read in
+    /// pieces, if [`placeable`] finds a place: these are those reads.
+    Scoped(Vec<Read>),
+}
+
 /// How a local is taken apart: a piece of it a local holds, or a struct or a
 /// tuple taken apart further.
 struct Node {
@@ -163,20 +178,21 @@ impl Split<'_> {
         let mut scoped = Vec::new();
         for l in params.iter().copied().chain(std::mem::take(&mut self.lets)) {
             match self.plan(l) {
-                Some((node, None)) => plans.push((l, node)),
-                Some((node, Some(paths))) => scoped.push((l, node, paths)),
+                Some(Plan::Whole(node)) => plans.push((l, node)),
+                Some(Plan::Scoped(reads)) => scoped.push((l, reads)),
                 None => {}
             }
         }
-        for (l, mut node, paths) in scoped {
-            let known = tally(body, l, &mut *self.counted);
-            let mut cx = Placing {
-                apply: None,
-                counted: &mut *self.counted,
-            };
-            if !place(body, l, &mut cx, known) {
+        for (l, reads) in scoped {
+            // One walk tells whether there is a place, before anything is
+            // built for the local: most such locals have none.
+            let (known, placed) = placeable(body, l, &mut *self.counted);
+            if !placed {
                 continue;
             }
+            let Some((mut node, paths)) = self.tree(l, reads) else {
+                continue;
+            };
             for path in &paths {
                 self.name(&mut node, path);
             }
@@ -188,7 +204,7 @@ impl Split<'_> {
             };
             let plans = vec![(l, node)];
             let mut cx = Placing {
-                apply: Some((&plans, stmt)),
+                apply: (&plans, stmt),
                 counted: &mut *self.counted,
             };
             place(body, l, &mut cx, known);
@@ -341,9 +357,9 @@ impl Split<'_> {
     }
 
     /// How `l` is taken apart, if it pays to. A local taken apart only where
-    /// it is read in pieces ([`place`]) comes with the paths of those reads,
-    /// still to be named.
-    fn plan(&mut self, l: LocalId) -> Option<(Node, Option<Vec<Vec<FieldId>>>)> {
+    /// it is read in pieces ([`place`]) comes with its reads in pieces, and
+    /// [`Split::tree`] builds how once there is a place for it.
+    fn plan(&mut self, l: LocalId) -> Option<Plan> {
         let mut reads = self
             .seen
             .get_mut(l.index())
@@ -355,18 +371,30 @@ impl Split<'_> {
         // are.
         let scoped = reads.iter().any(|r| r.path.is_empty() && !r.update);
         reads.retain(|r| !r.path.is_empty() || r.update);
-        let n = reads.len();
-        let may_pay = |r: &Read| r.taking && (r.path.len() >= 2 || (r.path.len() == 1 && n > 1));
         // Taking the local apart only shortens a path, so a local no read
         // pays for as written is left before anything is built for it. A
         // local read whole is put back together there, and one whose type
         // the body never builds is never written back: both cost more counts
         // than they save.
-        let ty = self.root_ty(l);
-        if !reads.iter().any(may_pay) || !self.built.contains(&ty) {
+        if !reads.iter().any(|r| may_pay(r, reads.len())) || !self.built.contains(&self.root_ty(l))
+        {
             return None;
         }
-        let mut root = Node::leaf(ty);
+        if scoped {
+            return Some(Plan::Scoped(reads));
+        }
+        let (mut root, paths) = self.tree(l, reads)?;
+        for path in &paths {
+            self.name(&mut root, path);
+        }
+        Some(Plan::Whole(root))
+    }
+
+    /// How `l` is taken apart down to the pieces `reads` read, if one of them
+    /// pays for it, with the path of each read, still to be named.
+    fn tree(&mut self, l: LocalId, mut reads: Vec<Read>) -> Option<(Node, Vec<Vec<FieldId>>)> {
+        let n = reads.len();
+        let mut root = Node::leaf(self.root_ty(l));
         for read in &mut reads {
             let depth = self.insert(&mut root, &read.path);
             read.path.truncate(depth);
@@ -376,17 +404,8 @@ impl Split<'_> {
         }
         let pays = reads
             .iter()
-            .any(|r| may_pay(r) && self.counted.counted(&r.ty) == Answer::Yes);
-        if !pays {
-            return None;
-        }
-        if scoped {
-            return Some((root, Some(reads.into_iter().map(|r| r.path).collect())));
-        }
-        for read in &reads {
-            self.name(&mut root, &read.path);
-        }
-        Some((root, None))
+            .any(|r| may_pay(r, n) && self.counted.counted(&r.ty) == Answer::Yes);
+        pays.then(|| (root, reads.into_iter().map(|r| r.path).collect()))
     }
 
     /// Takes `node` apart along `path` as far as a struct or a tuple goes,
@@ -687,6 +706,7 @@ fn tally(e: &Expr, l: LocalId, counted: &mut dyn Counted) -> (u32, bool) {
 }
 
 fn tally_into(e: &Expr, l: LocalId, counted: &mut dyn Counted, out: &mut (u32, bool)) {
+    crate::profile::work(crate::profile::Work::NodesTalliedForSplits, 1);
     if let Some(r) = root(e) {
         if r == l {
             if matches!(e.kind, ExprKind::Local(_)) {
@@ -756,15 +776,14 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)
                     None => tail.as_deref_mut().is_some_and(|t| place(t, l, cx, here)),
                 };
             }
-            if let Some((plans, stmt)) = &cx.apply {
-                for s in stmts.iter_mut().skip(first) {
-                    rewrite(stmt_value_mut(s), plans);
-                }
-                if let Some(t) = tail {
-                    rewrite(t, plans);
-                }
-                stmts.insert(first, stmt.clone());
+            let (plans, stmt) = &cx.apply;
+            for s in stmts.iter_mut().skip(first) {
+                rewrite(stmt_value_mut(s), plans);
             }
+            if let Some(t) = tail {
+                rewrite(t, plans);
+            }
+            stmts.insert(first, stmt.clone());
             true
         }
         ExprKind::If { cond, then, else_ } => {
@@ -801,6 +820,89 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)
     }
 }
 
+/// [`tally`] of `e`, and whether [`place`] finds a place in it, in one walk.
+/// [`place`] asks the same of each part it goes into, so the answer for `e`
+/// follows from its parts' tallies and answers.
+fn placeable(e: &Expr, l: LocalId, counted: &mut dyn Counted) -> ((u32, bool), bool) {
+    let parts = |c: &Expr, counted: &mut dyn Counted| placeable(c, l, counted);
+    let (n, placed) = match &e.kind {
+        _ if root(e).is_some() => (tally(e, l, counted), true),
+        ExprKind::Block { stmts, tail } => {
+            let mut n = (0u32, false);
+            // The statement [`place`] goes into, with its tally and answer:
+            // the first after the last whole read with a read in pieces, or
+            // else the one holding that whole read.
+            let mut chosen = None;
+            let mut first = None;
+            let mut after = 0u32;
+            for x in stmts.iter().map(stmt_value).chain(tail.as_deref()) {
+                let (c, p) = parts(x, counted);
+                n = (n.0.saturating_add(c.0), n.1 || c.1);
+                if c.1 {
+                    (chosen, first, after) = (Some((c, p)), None, 0);
+                } else {
+                    after = after.saturating_add(c.0);
+                    if first.is_none() && c.0 > 0 {
+                        first = Some((c, p));
+                    }
+                }
+            }
+            let placed = match first.or(chosen) {
+                Some((here, p)) if after == 0 || here.0 == after => p,
+                Some(_) => true,
+                None => false,
+            };
+            (n, placed)
+        }
+        ExprKind::If { cond, then, else_ } => {
+            let c = tally(cond, l, counted);
+            let (t, tp) = parts(then, counted);
+            let (f, fp) = parts(else_, counted);
+            let whole = c.1 || t.1 || f.1;
+            let n = (c.0.saturating_add(t.0).saturating_add(f.0), whole);
+            let placed = match (c.0 == 0 || whole, t.0 > 0, f.0 > 0) {
+                (true, true, false) => tp,
+                (true, false, true) => fp,
+                _ => !whole,
+            };
+            (n, placed)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let mut n = tally(scrutinee, l, counted);
+            let mut holding = (0u32, false);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    let c = tally(g, l, counted);
+                    n = (n.0.saturating_add(c.0), n.1 || c.1);
+                }
+                let (c, p) = parts(&a.body, counted);
+                n = (n.0.saturating_add(c.0), n.1 || c.1);
+                if c.0 > 0 {
+                    holding = (holding.0.saturating_add(1), p);
+                }
+            }
+            (n, if holding.0 == 1 { holding.1 } else { !n.1 })
+        }
+        ExprKind::Loop { entries } => {
+            let mut n = (0u32, false);
+            let mut holding = (0u32, false);
+            for x in entries {
+                let (c, p) = parts(x, counted);
+                n = (n.0.saturating_add(c.0), n.1 || c.1);
+                if c.0 > 0 {
+                    holding = (holding.0.saturating_add(1), p);
+                }
+            }
+            (n, holding.0 == 1 && holding.1)
+        }
+        _ => {
+            let n = tally(e, l, counted);
+            (n, !n.1)
+        }
+    };
+    (n, n.0 > 0 && placed)
+}
+
 fn stmt_value(s: &Stmt) -> &Expr {
     match s {
         Stmt::Let { value, .. } | Stmt::Expr(value) => value,
@@ -814,19 +916,17 @@ fn stmt_value_mut(s: &mut Stmt) -> &mut Expr {
 }
 
 /// How [`place`] rewrites the reads in pieces, and what it puts in front of
-/// them. `None` only asks whether there is a place, so the pieces get names
-/// only for a local that is taken apart.
+/// them.
 struct Placing<'a> {
-    apply: Option<(&'a Plans, Stmt)>,
+    apply: (&'a Plans, Stmt),
     counted: &'a mut dyn Counted,
 }
 
 /// `e` with its reads rewritten to the pieces, after the `let` that takes
 /// the local apart.
 fn wrap(e: &mut Expr, cx: &mut Placing) -> bool {
-    if let Some((plans, stmt)) = &cx.apply {
-        rewrite(e, plans);
-        prepend(e, vec![stmt.clone()]);
-    }
+    let (plans, stmt) = &cx.apply;
+    rewrite(e, plans);
+    prepend(e, vec![stmt.clone()]);
     true
 }

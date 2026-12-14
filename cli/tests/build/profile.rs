@@ -4482,3 +4482,42 @@ fn a_test_process_is_handed_the_same_however_many_tests() {
         "each test process was handed {each:.0} bytes ({bytes} for {processes} processes)"
     );
 }
+
+/// A parameter read whole and in pieces at the bottom of `n` nested `if`s,
+/// so `split.rs` finds no place to take it apart.
+fn nested_whole_and_pieces(n: usize) -> (String, String) {
+    let mut inner = String::from("size(P { a: r.b, b: r.a }, r)");
+    for i in (0..n).rev() {
+        inner = format!("if (k > {i}) {{ {inner} }} else {{ {i} }}");
+    }
+    let items = format!(
+        "struct P {{\n    a: Str,\n    b: Str,\n}}\n\n\
+         fn size(x: P, y: P): Int {{\n    x.a.length() + y.b.length()\n}}\n\n\
+         fn deep(r: P, k: Int): Int {{\n    {inner}\n}}\n"
+    );
+    let body = String::from(
+        "    let _ = io.println(ctx, \"${deep(P { a: \"x\", b: \"yy\" }, 3)}\").ignore();\n",
+    );
+    (items, body)
+}
+
+/// **Finding where to take a local apart is linear in how deep it is read.**
+/// A local read whole and in pieces is taken apart only where it is read in
+/// pieces. The search for that place counted the local's reads again at
+/// every level it went down, so reads at the bottom of `n` nested `if`s were
+/// counted `n` times. PERFORMANCE.md §6.221.
+#[test]
+fn finding_where_to_take_a_local_apart_is_linear_in_how_deep_it_is_read() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    grows_linearly(
+        "finding where to take apart a local read at the bottom of nested `if`s",
+        |n| {
+            let (items, body) = nested_whole_and_pieces(n);
+            counted_work("native", &items, &body, "nodes tallied for splits")
+        },
+        50,
+    );
+}

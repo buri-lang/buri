@@ -342,9 +342,12 @@ pub enum Work {
     /// what the directory listing said: only symbolic links
     /// (`commands/format.rs`).
     ListedEntriesAsked,
+    /// Nodes counted for the reads of a local that `split.rs` would take
+    /// apart where it is read in pieces.
+    NodesTalliedForSplits,
 }
 
-const WORKS: usize = Work::ListedEntriesAsked as usize + 1;
+const WORKS: usize = Work::NodesTalliedForSplits as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -416,6 +419,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "bodies searched for inserts",
     "instructions judged for pairs",
     "listed entries asked about",
+    "nodes tallied for splits",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
