@@ -349,9 +349,9 @@ fn upserted<K: Hash + Equal, V, C: Allocator, A>(
         put(ctx, table, slots, at, tag, key, change(ctx, fallback, arg))
     } else {
         let position = positionAt(table, at);
-        let (rest, Slot(k, v)) = takeAt(ctx, slots, position);
+        let (rest, Slot(_, v)) = takeAt(ctx, slots, position);
         let changed = change(ctx, v, arg);
-        Map { table, slots: rest.replaceAt(ctx, position, Slot(k, changed)), size }
+        Map { table, slots: rest.replaceAt(ctx, position, Slot(key, changed)), size }
     }
 }
 
@@ -372,9 +372,9 @@ fn remade<K: Hash + Equal, V, C: Allocator, A>(
         put(ctx, table, slots, at, tag, key, make(ctx, .None, arg))
     } else {
         let position = positionAt(table, at);
-        let (rest, Slot(k, v)) = takeAt(ctx, slots, position);
+        let (rest, Slot(_, v)) = takeAt(ctx, slots, position);
         let made = make(ctx, .Some(v), arg);
-        Map { table, slots: rest.replaceAt(ctx, position, Slot(k, made)), size }
+        Map { table, slots: rest.replaceAt(ctx, position, Slot(key, made)), size }
     }
 }
 
