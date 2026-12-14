@@ -621,6 +621,9 @@ struct Function<'ctx> {
     /// [`owned::Owned::entered`], held once now: by the edge's block, its
     /// position among the block's edges, and the parameter's position.
     owned_args: Map<(usize, usize, usize), BasicValueEnum<'ctx>>,
+    /// The `unbox`es whose value only goes back into a box ([`Unit::moves`]),
+    /// with the box each one read once it is emitted.
+    moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
 }
 
 /// A block every check of one reason in a function branches to: a call to
@@ -776,6 +779,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             owned: self.owned_lists(code),
             owned_args: Map::default(),
+            moves: self.moves(code),
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -787,9 +791,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         for block in code.blocks() {
             for inst in &block.insts {
                 if let ir::Inst::Unbox {
-                    ty, variant, field, ..
+                    dest,
+                    ty,
+                    variant,
+                    field,
+                    ..
                 } = inst
                 {
+                    if state.moves.contains_key(dest) {
+                        continue;
+                    }
                     let shape = self.boxed_payload(ty.id(), *variant);
                     freed.extend(shape.get(field.index()).map(|f| f.1));
                 }
@@ -1747,6 +1758,61 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         fields.map(|f| self.reprs.boxes(&owner, f))
     }
 
+    /// The `unbox`es whose value is read once, as a boxed field of a variant
+    /// built in the same function. Such a value is a box's contents going
+    /// into a box of the same type, so the box itself goes, with its count:
+    /// nothing reads it or frees it, and the variant allocates nothing for
+    /// it. A box someone else holds too stays shared, as the value's counts
+    /// would have.
+    fn moves(&mut self, code: &ir::Code) -> Map<ir::ValueId, Option<PointerValue<'ctx>>> {
+        let mut unboxed: Map<ir::ValueId, u32> = Map::default();
+        for block in code.blocks() {
+            for inst in &block.insts {
+                if let ir::Inst::Unbox { dest, .. } = inst {
+                    unboxed.insert(*dest, 0);
+                }
+            }
+        }
+        let mut moves = Map::default();
+        if unboxed.is_empty() {
+            return moves;
+        }
+        let mut ops: Vec<ir::ValueId> = Vec::new();
+        for block in code.blocks() {
+            ops.clear();
+            for inst in &block.insts {
+                inst.operands(&mut ops);
+            }
+            block.term.operands(&mut ops);
+            ops.extend(block.term.targets().flat_map(|t| t.args.iter().copied()));
+            for v in &ops {
+                if let Some(n) = unboxed.get_mut(v) {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+        for block in code.blocks() {
+            for inst in &block.insts {
+                let ir::Inst::MakeEnum {
+                    ty,
+                    variant,
+                    fields,
+                    ..
+                } = inst
+                else {
+                    continue;
+                };
+                let boxes = self.boxed_payload(ty.id(), *variant);
+                for (f, (boxed, ..)) in fields.iter().zip(&boxes) {
+                    if *boxed && unboxed.get(f) == Some(&1) {
+                        moves.insert(*f, None);
+                    }
+                }
+            }
+        }
+        moves
+    }
+
     /// The same question of **one variant's** payload fields, with the size and
     /// alignment of each so that a boxed one can be allocated and read back.
     ///
@@ -2237,9 +2303,20 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         variant: VariantId,
         fields: &[ir::ValueId],
     ) {
+        let moved: Vec<bool> = fields
+            .iter()
+            .map(|f| matches!(state.moves.get(f), Some(Some(_))))
+            .collect();
         let parts: Vec<(Vec<Slot>, Vec<BasicValueEnum<'ctx>>)> = fields
             .iter()
             .map(|f| {
+                if let Some(Some(block)) = state.moves.get(f) {
+                    let slot = Slot {
+                        offset: 0,
+                        ty: SlotTy::Scalar(Scalar::Ptr),
+                    };
+                    return (vec![slot], vec![(*block).into()]);
+                }
                 let fs = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(*f));
                 let value = self.get(state, *f);
                 // A field held in memory travels as its address.
@@ -2259,7 +2336,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         {
             state.observed.allocates = true;
         }
-        let value = self.build_variant(state.b, e, variant, &parts);
+        let value = self.build_variant(state.b, e, variant, &parts, &moved);
         self.set(state, dest, value);
     }
 
@@ -2272,12 +2349,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// field, so that a value this backend builds for itself — the `Option` a
     /// `find` answers, the `.Ok` a `foldResult` carries out — is built by the
     /// same three cases as one the IR named.
+    ///
+    /// A field `moved` names is given as the box it already is
+    /// ([`Unit::moves`]), and goes into the variant as it is.
     fn build_variant(
         &mut self,
         b: At<'ctx>,
         e: ir::EnumTy,
         variant: VariantId,
         fields: &[(Vec<Slot>, Vec<BasicValueEnum<'ctx>>)],
+        moved: &[bool],
     ) -> BasicValueEnum<'ctx> {
         let id = e.id();
         let (slots, size) = {
@@ -2293,7 +2374,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .collect::<Vec<u32>>();
         let enum_repr = enum_layout.repr.clone();
         if repr::in_memory(&slots) {
-            return self.variant_in_memory(b, id, variant, fields, &slots, &enum_repr, &offsets);
+            return self.variant_in_memory(
+                b,
+                id,
+                (variant, moved),
+                fields,
+                &slots,
+                &enum_repr,
+                &offsets,
+            );
         }
         match enum_repr {
             EnumRepr::Bare { tag } => {
@@ -2327,7 +2416,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 for (i, (fs, pieces)) in fields.iter().enumerate() {
                     match boxes.get(i).copied() {
                         Some((true, size, align, mask)) => {
-                            let block = self.block_of_part(b, (size, align, mask), fs, pieces);
+                            let block = match (moved.get(i), pieces.as_slice()) {
+                                (Some(true), [one]) => ptr(*one),
+                                _ => self.block_of_part(b, (size, align, mask), fs, pieces),
+                            };
                             owned.push((
                                 vec![Slot {
                                     offset: 0,
@@ -2378,7 +2470,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         &mut self,
         b: At<'ctx>,
         id: ir::TypeId,
-        variant: VariantId,
+        (variant, moved): (VariantId, &[bool]),
         fields: &[(Vec<Slot>, Vec<BasicValueEnum<'ctx>>)],
         slots: &[Slot],
         enum_repr: &EnumRepr,
@@ -2418,7 +2510,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 pieces.as_slice(),
             ) {
                 (Some((true, size, falign, mask)), _, _) => {
-                    let block = self.block_of_part(b, (size, falign, mask), fs, pieces);
+                    let block = match (moved.get(i), pieces.as_slice()) {
+                        (Some(true), [one]) => ptr(*one),
+                        _ => self.block_of_part(b, (size, falign, mask), fs, pieces),
+                    };
                     let slot = [Slot {
                         offset: 0,
                         ty: SlotTy::Scalar(Scalar::Ptr),
@@ -2527,6 +2622,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             _ => ptr(self.payload_of(b, &enum_repr, at, &[pointer], whole)),
         };
+        if let Some(moved) = state.moves.get_mut(&dest) {
+            *moved = Some(block);
+            state.observed.opaque = true;
+            return;
+        }
         // A value held in memory is copied out first: the box it was read
         // from may be gone before its last read.
         let value = if repr::in_memory(&want) {
@@ -6654,6 +6754,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             owned: owned::Owned::default(),
             owned_args: Map::default(),
+            moves: Map::default(),
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)
@@ -8341,7 +8442,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.load_slots(b, buf, &slots, align)
             }
         };
-        let value = self.build_variant(b, e, arm.variant(), &[(slots, pieces)]);
+        let value = self.build_variant(b, e, arm.variant(), &[(slots, pieces)], &[]);
         self.set(state, dest, value);
     }
 
@@ -9897,7 +9998,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
         // `.Ok(narrowed)`.
         b.to_end(ok_bb);
-        let ok_value = self.build_variant(b, e, VariantId::OK, &[(ok_slots, vec![narrowed])]);
+        let ok_value = self.build_variant(b, e, VariantId::OK, &[(ok_slots, vec![narrowed])], &[]);
         let ok_end = b.block();
         b.br(join);
 
@@ -9915,7 +10016,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             &err_ty,
             &[(value_ty, value_str), (target_ty, target_str)],
         );
-        let err_value = self.build_variant(b, e, VariantId::ERR, &[range_error]);
+        let err_value = self.build_variant(b, e, VariantId::ERR, &[range_error], &[]);
         let err_end = b.block();
         b.br(join);
 

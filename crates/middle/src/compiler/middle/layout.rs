@@ -539,6 +539,12 @@ struct Group {
 }
 
 impl Cycles {
+    /// Whether `con` is in a cycle, so that some field of a value of it may be
+    /// boxed: [`Cycles::boxes`] is `false` for every field of any other.
+    pub fn recursive(&self, con: TyConId) -> bool {
+        self.groups.get(con).recursive
+    }
+
     /// [`Layouts::boxes`], which is this analysis's answer alone: a pass with
     /// no layout table asks it here.
     pub fn boxes(&self, owner: &Ty, field: &Ty) -> bool {

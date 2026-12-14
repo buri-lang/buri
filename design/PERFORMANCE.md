@@ -12907,6 +12907,66 @@ Measured and not taken:
   instructions an identifier against 119. It would save about 44 M (0.5%) for
   about 40 more lines.
 
+### 6.238 A node rebuilt on its way down hands its children on, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.33 to 2.22 over 43 programs. Every output matches,
+no program's peak memory rose, and no other program moved more than the
+noise, about 0.5%.
+
+| Program | Before | After |
+|---|---:|---:|
+| treap | 6.51 | 2.28 |
+| rbtree_del | 3.76 | 3.04 |
+| rbtree_ck | 3.09 | 2.35 |
+| rbtree | 2.82 | 2.01 |
+| cfold | 2.98 | 2.69 |
+
+```buri
+match (t) {
+    .Node { left, key: k, val: v, pri: p, right } => {
+        if (pri > p) {
+            let (low, high) = split(t, key);
+            ...
+        } else if (key < k) {
+            .Node { left: insert(left, key, val, pri), key: k, val: v, pri: p, right }
+        } ...
+```
+
+- **An arm that uses the node whole on one branch takes it apart on the
+  others** (`unboxes::take_apart`). Since `t` lives on, lowering counted each
+  child and then released `t`: every level freed two blocks and allocated two
+  new ones. The pass sinks those counts into the branches that don't use `t`,
+  then turns "count every field, release the node" into one `unbox` per boxed
+  child, handing the other fields' counts on.
+- **Each `unbox` sinks into the branch that reads it** (`unboxes::sink`). A
+  step down the tree read both children out of their blocks, though it goes
+  down one.
+- **On LLVM, a child read only to go back into a new node hands its block
+  on** (`Function::moves` in `emit.rs`): no load, no count test, no
+  allocation.
+
+Both passes run only in a function that names an enum whose layout may box
+a field. The counts sink only where every branch gives one back first, and
+the `unbox`es only where the function puts one back into a node. Run on
+every function, and copying counts that no branch gave back, the passes cost
+dev codegen about 0.6% more instructions a line; with these limits it's
+under 0.1%.
+
+Treap's insert went from 10.1B to 3.5B instructions. Copy-and-patch gets
+the first two but always unboxes through a retain and a release, so dev
+treap rose 1.4% (19.29B to 19.56B); dev rbtree_del and cfold didn't move.
+
+Guards, each failing without its change:
+
+- `rebuilt_paths::a_path_rebuilt_past_a_whole_node_arm_reuses_its_blocks`:
+  0 blocks and 607 instructions a step down a 1,024-key tree on LLVM, bound
+  700; it was 18 blocks and 3,198.
+- `rebuilt_paths::a_path_rebuilt_beside_an_arm_that_keeps_the_node_whole`:
+  inserts, splits, erasures and renames on shared and unshared trees with
+  `Str` fields, and arms that hand a child back whole, on every backend
+  and JavaScript, under the heap check.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

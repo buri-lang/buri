@@ -87,7 +87,7 @@ use crate::compiler::middle::ir::{
 };
 use crate::compiler::middle::layout::{self, EnumHead};
 use crate::compiler::middle::monomorphize::{FuncKind, Program, ProgramRoots};
-use crate::compiler::middle::{edge_values, narrow, pairs, rc, slices, steps};
+use crate::compiler::middle::{edge_values, narrow, pairs, rc, slices, steps, unboxes};
 use crate::compiler::semantics::layered::{Dense, DenseId};
 use crate::compiler::semantics::typed::{
     self, Arm, ArrayRest, Expr, ExprKind, FieldPat, Magnitude, NumberLit, OptionOrResult, PatKind,
@@ -357,6 +357,7 @@ fn lower_one(
                 node_values: HashMap::default(),
                 literals: Vec::new(),
                 last_closure: None,
+                boxing: false,
                 steps: &mut steps,
                 unit_of,
                 unit: *unit_of.get(i),
@@ -1025,6 +1026,9 @@ struct FnLower<'a> {
     /// What each node evaluated to, for the sites that name a temporary
     /// rather than a local.
     node_values: HashMap<rc::NodeId, ValueId>,
+    /// Whether the function names an enum that may box a field, the only
+    /// kind [`unboxes`] has work in.
+    boxing: bool,
     /// The constant aggregates, in order. A literal `Str` is immortal
     /// (VALUE-MODEL.md §3) and the rest own nothing, so [`FnLower::push`]
     /// drops a reference operation on one.
@@ -1080,10 +1084,66 @@ impl FnLower<'_> {
         slices::offsets(&mut self.code);
         narrow::run(&mut self.code);
         edge_values::sink(&mut self.code);
+        if self.boxing {
+            let shapes = self.unbox_shapes();
+            unboxes::take_apart(&mut self.code, &shapes);
+            unboxes::sink(&mut self.code);
+        }
         if self.code.return_in_place() {
             self.code.retain_reachable();
         }
         self.code
+    }
+
+    /// How each field is held, of each variant with a boxed field whose payload
+    /// is read out of a value released somewhere in the function
+    /// ([`unboxes::take_apart`]). Without a boxed field there is no box to keep
+    /// from being freed and built again.
+    fn unbox_shapes(&mut self) -> unboxes::Shapes {
+        let mut dropped: crate::hash::Set<ValueId> = crate::hash::Set::default();
+        for (_, block) in self.code.iter() {
+            for inst in &block.insts {
+                if let Inst::DecRef { value } = inst {
+                    dropped.insert(*value);
+                }
+            }
+        }
+        let mut wanted: Vec<(EnumTy, VariantId)> = Vec::new();
+        if !dropped.is_empty() {
+            for (_, block) in self.code.iter() {
+                for inst in &block.insts {
+                    if let Inst::GetPayload {
+                        agg, ty, variant, ..
+                    } = inst
+                    {
+                        if dropped.contains(agg) && !wanted.contains(&(*ty, *variant)) {
+                            wanted.push((*ty, *variant));
+                        }
+                    }
+                }
+            }
+        }
+        let mut shapes = unboxes::Shapes::default();
+        for (e, v) in wanted {
+            let head = self.types.list.enum_head(e);
+            let fields: Vec<Ty> = head.payloads(self.tables, v).map(|(_, f)| f).collect();
+            let kinds: Vec<unboxes::Field> = fields
+                .iter()
+                .map(|f| {
+                    if self.cycles.boxes(&head.ty, f) {
+                        unboxes::Field::Boxed
+                    } else if matches!(self.type_of(f), Type::Agg(_)) {
+                        unboxes::Field::Counted
+                    } else {
+                        unboxes::Field::Plain
+                    }
+                })
+                .collect();
+            if kinds.contains(&unboxes::Field::Boxed) {
+                shapes.insert((e, v), kinds);
+            }
+        }
+        shapes
     }
 
     /// The body, with a `Loop` at the root recognised: its header parameters
@@ -1191,6 +1251,7 @@ impl FnLower<'_> {
 
     /// `ty`, an instance of the enum `con`, as the enum it is.
     fn enum_of(&mut self, ty: &Ty, con: TyConId) -> EnumTy {
+        self.boxing = self.boxing || self.cycles.recursive(con);
         self.types.enum_of(self.tables, ty, con)
     }
 

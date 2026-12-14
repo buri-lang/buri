@@ -504,6 +504,11 @@ mod templates;
 // what they print, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod descents;
+// A tree rebuilt along one path beside an arm that keeps the node whole: what
+// each rebuild answers, and what a step costs, counted rather than timed, on
+// every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod rebuilt_paths;
 // Short lists built by pushes: what each holds at every length, beside lists
 // that share a prefix, and what building one costs, counted rather than
 // timed, on every backend built in.
