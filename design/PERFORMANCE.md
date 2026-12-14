@@ -12323,6 +12323,46 @@ natively. A key bound after the update, a tuple key and a map a later branch
 really reads still copy. `build::profile` holds the search for a place linear
 in how deep the reads are, in `nodes tallied for splits`.
 
+### 6.222 Lint skips findings for rules turned off, 2026-12-14
+
+Lint used to make a `no-comments` finding for every ordinary comment, record it,
+and drop it because the rule is off by default. Now `Text::of` makes them only
+where `REPO.buri` runs the rule, and the rule is part of what decides whether a
+kept `Text` still holds. The lint record stays safe because `REPO.buri`'s bytes
+are in the graph hash, so any rules edit re-lints every target.
+
+Three smaller repeats went with it:
+
+- The census asks the index which types derive something, instead of copying
+  every derived type in the program into each target's census.
+- `Text` keeps only the imported names a module also writes elsewhere, which
+  is all `unused-import` asks about. It used to keep every name.
+- `dead-code` resolves only imports into its own package. Resolving one asks
+  the disk whether the file is there.
+
+`unused-variable` also reads locals and `let` bindings off one walk with flag
+vectors, where it used to take two walks and a `BTreeSet`.
+
+On a private test build of 400k lines (`BURI_THREADS=1`, macOS, both binaries
+at once), other fell from 9,034.6 M to 8,549.8 M instructions and from 1.330 s
+to 1.303 s of CPU, under load 78–84. The results and output didn't change. A
+cold `buri lint //...` of the same repository, best of 3 at load 46–52, went
+from 5,012.9 M to 4,649.8 M in other (0.438 s to 0.418 s) and from 10.78 B to
+10.41 B for the whole process.
+
+The guards live in `cli/tests/build/profile.rs`:
+
+| Test | Counter |
+| --- | --- |
+| `a_lint_makes_no_finding_for_a_rule_turned_off` | `lint findings made for rules turned off` |
+| `a_lint_copies_no_derived_types_into_a_target` | `lint types held as read whole` |
+| `a_lint_keeps_only_imported_names_for_unused_imports` | `lint names kept for unused imports` |
+| `dead_code_resolves_only_imports_into_its_own_package` | `lint imports resolved for dead code` |
+| `unused_variables_walk_each_body_once` | `nodes walked for unused variables` |
+
+The LSP case `no_comments_turned_on_mid_session` turns the rule on while the
+server runs and checks that the comment it didn't report before is reported now.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
