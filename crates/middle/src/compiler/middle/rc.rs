@@ -4738,8 +4738,9 @@ impl Scan<'_> {
     /// each counted one a local this function owns, names once and reads
     /// nowhere after the match, and `None` for each uncounted one, which
     /// reads none of those locals. Empty where the tuple is anything else,
-    /// where no element is counted, where an arm has a guard or names the
-    /// whole tuple, and under `sharing`.
+    /// where no element is counted, where an arm has a guard, names the
+    /// whole tuple or gives one element more than four counted names, and
+    /// under `sharing`.
     fn split(
         &mut self,
         scrutinee: &Expr,
@@ -4749,10 +4750,18 @@ impl Scan<'_> {
         let ExprKind::Tuple(elems) = &scrutinee.kind else {
             return Vec::new();
         };
+        // At most four counted names per element, as [`Scan::apart`] allows:
+        // each name an arm binds is owned, and a long branching body over many
+        // owned names balances them in every branch, which is quadratic.
+        let mut small = |p: &Pattern| {
+            let mut names: Vec<LocalId> = Vec::new();
+            p.binds(&mut names);
+            names.into_iter().filter(|n| self.is_counted(*n)).count() <= 4
+        };
         let shaped = arms.iter().all(|a| {
             a.guard.is_none()
                 && match &a.pattern.kind {
-                    PatKind::Tuple(ps) => ps.len() == elems.len(),
+                    PatKind::Tuple(ps) => ps.len() == elems.len() && ps.iter().all(&mut small),
                     PatKind::Wild => true,
                     _ => false,
                 }
