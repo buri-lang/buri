@@ -918,11 +918,9 @@ impl<'p> Sites<'p> {
         let Some(body) = body else {
             return Sites::default();
         };
-        if plan.sites.is_empty()
-            && plan.moved.is_empty()
-            && plan.unboxes.is_empty()
-            && !plan.parts_apart.iter().any(|(_, _, boxed)| *boxed)
-        {
+        // Every id comes from the plan's addresses, so a plan that names no
+        // node has nothing to find.
+        if plan.addresses.named.is_empty() {
             return Sites::default();
         }
         debug_assert!(plan.sites.is_sorted_by_key(Sites::key));
