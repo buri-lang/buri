@@ -12693,6 +12693,62 @@ JavaScript outputs (test seed masked) are byte-identical.
 None of these do less work, only cheaper work, so they have no count; the
 goals rows hold them.
 
+### 6.232 A swap loop tests its list's count once, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.43 to 2.37 over 43 programs. Every output matches.
+
+| Program | Before | After |
+|---|---:|---:|
+| nbody | 4.09 | 3.07 |
+| pqueue | 2.18 | 1.77 |
+| dijkstra | 2.45 | 2.05 |
+| fannkuch | 4.38 | 3.75 |
+| brainfuck | 1.51 | 1.32 |
+| bytecode_vm | 3.26 | 3.18 |
+| pidigits | 3.81 | 3.72 |
+| sudoku | 3.34 | 3.42 |
+| unionfind | 1.98 | 2.03 |
+
+```buri
+fn reversed<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+  if (i >= j) { xs } else { reversed(ctx, swap(ctx, xs, i, j), i + 1, j - 1) }
+}
+```
+
+An open-coded `replaceAt` used to test the list's count and flags on every
+call. Now:
+
+- **The loop's entry takes the list over** (`owned.rs`, `own_edge` in
+  `emit.rs`). Where a loop parameter gets a list held once on its back edge,
+  the other edges test the list and copy it where it is shared
+  (`buri_rt_list_owned`). Inside the loop the list is known held once, so a
+  replace writes without testing. Only jumps take a list over; no program
+  here enters a loop through a branch.
+- **A replace on a list held once, past its end, calls nothing**: it changes
+  nothing. `reversePrefix` no longer calls and inlines into fannkuch's
+  `flipsOf`.
+- **A replace keeps the list's length**, so later bounds checks reuse it.
+
+A first version carried a flag through the loop's parameters instead. LLVM
+peeled the first iteration to fold the flag, and the peeled body was too big
+to inline.
+
+Keeping the length costs sudoku and unionfind 2.5%: the length now lives
+across the slow call in a callee-saved register, and unionfind's loop
+rebuilds a constant that used to stay in one. Without it astar costs 10%
+more, so it stays.
+
+Only the LLVM backend changed, so dev codegen costs the same.
+
+Guards: `swap_loops::a_swap_loop_tests_its_lists_count_once` (llvm 556
+instructions a pass, bound 650; it was about 770), and two answers tests under
+the heap check, one through `buri test`.
+
+A write loop in `collection_costs` went from 33 to 26 instructions a step. A
+generic swap's test sits in its own function, which the take-over can't see
+into, so it stays at about 36. That test's bound, 1.3 times a write, became 45
+instructions; without its shared slow path the swap cost 52.
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

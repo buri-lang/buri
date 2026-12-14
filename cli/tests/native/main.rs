@@ -668,3 +668,7 @@ mod fieldless_equality;
 // what each way of writing it answers, and what a step costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod read_first;
+// A loop that swaps elements of a list with `replaceAt`: what it answers,
+// held once or shared, and what a pass costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod swap_loops;

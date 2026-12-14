@@ -76,6 +76,7 @@ use inkwell::values::{
 };
 use inkwell::{FloatPredicate, IntPredicate};
 
+use super::owned;
 use super::route::{self, Route};
 use crate::compiler::backend::intrinsic_keys::{
     char_of, checked_kind, conversion_target, json_arm, native_body, prim_trait_op, CheckedKind,
@@ -614,6 +615,12 @@ struct Function<'ctx> {
     sole: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// [`Function::sole`] as it was before the instruction being emitted.
     sole_before: Option<(ir::ValueId, IntValue<'ctx>)>,
+    /// The lists held once wherever they are named ([`owned::find`]).
+    owned: owned::Owned,
+    /// Each list an edge takes over on the way into a parameter of
+    /// [`owned::Owned::entered`], held once now: by the edge's block, its
+    /// position among the block's edges, and the parameter's position.
+    owned_args: Map<(usize, usize, usize), BasicValueEnum<'ctx>>,
 }
 
 /// A block every check of one reason in a function branches to: a call to
@@ -755,6 +762,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             aborts: Vec::new(),
             sole: None,
             sole_before: None,
+            owned: self.owned_lists(code),
+            owned_args: Map::default(),
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -912,11 +921,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let end = emitted.end.get();
             for (k, target) in block.term.targets().enumerate() {
                 let from = state.edges.get(&(i, k)).copied().unwrap_or(end);
-                for (phi, arg) in state
+                for (at, (phi, arg)) in state
                     .block(target.block)
                     .phis
                     .iter()
                     .zip(target.args.iter())
+                    .enumerate()
                 {
                     let Some(phi) = phi else { continue };
                     // Every one of `from`'s edges is a real predecessor of the
@@ -932,7 +942,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     // straight-line arm (an `if` whose one side `failWith`s and
                     // whose other is `()`) verifying.
                     let mut values = Vec::with_capacity(phi.len());
-                    match *state.values.get(*arg) {
+                    let owned = state.owned_args.get(&(i, k, at)).copied();
+                    match owned.or(*state.values.get(*arg)) {
                         Some(BasicValueEnum::StructValue(agg)) => {
                             state.b.before_terminator(from);
                             leaves(state.b, agg.into(), &mut values);
@@ -978,6 +989,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ) {
         match term {
             ir::Term::Jump(t) => {
+                self.own_edge(state, code, (from, 0), t);
                 self.edge_copies(state, code, t);
                 state.b.br(state.block(t.block).start);
             }
@@ -3357,7 +3369,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             word.const_zero(),
             "splice.some",
         );
-        let go = b.and(inside, some, "splice.go");
+        // A list with an element in it has a block: only an empty list, or
+        // one of zero-sized elements, which is never open-coded, is null.
+        let go = if matches!(splice, Splice::Insert | Splice::Push | Splice::PutAt) {
+            b.and(inside, some, "splice.go")
+        } else {
+            inside
+        };
         // A list the last splice wrote in place still has a count of one; an
         // append still needs its room test. Where the last one called the
         // runtime instead, this one does too, rather than test the count: a
@@ -3368,14 +3386,25 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // A `putAt`, which may append, tests its count and room as an insert
         // does.
         let grows = matches!(splice, Splice::Insert | Splice::Push | Splice::PutAt);
-        let known = state.sole_before.filter(|(v, _)| *v == list && !grows);
+        let known = state
+            .sole_before
+            .filter(|(v, _)| *v == list && !grows)
+            .map(|(_, wrote)| wrote)
+            .or_else(|| {
+                let held = !grows && state.owned.safe.contains(&list);
+                held.then(|| self.ctx.bool_type().const_all_ones())
+            });
+        // A replace whose answer [`owned`] counts on being held once calls
+        // the runtime's owning entry (`buri_rt_map_replace_at_owned`), which
+        // copies a shared list even for an index outside it.
+        let owning = splice == Splice::Replace && state.owned.safe.contains(&dest);
         let room_for_one = |b: At<'ctx>, cap_raw: IntValue<'ctx>| {
             let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
             let grown = b.add(len, one, "splice.grown");
             let needed = b.mul(grown, stride_v, "splice.needed");
             b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
         };
-        if let Some((_, wrote)) = known {
+        if let Some(wrote) = known {
             let take = b.and(go, wrote, "splice.known");
             b.cond_br(take, fast, slow);
         } else {
@@ -3526,10 +3555,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
         b.to_end(slow);
         let carried = (stride, Some(*elem));
+        // A replace in a list known to be held once misses only an index
+        // outside it, which changes nothing: the runtime would only release
+        // the item, and one that holds no counts needs nothing. So it calls
+        // nothing, and a loop of such replaces calls nothing either.
+        let held = known.is_some_and(|w| w.get_zero_extended_constant() == Some(1));
+        let unchanged = splice == Splice::Replace && release.is_none() && held;
         // A copy of a shared list is the rare path: a loop writes in place.
         // An exchange reads the whole answer from the buffer after the join;
         // the others get the list's two words back from an out-of-line call.
         let called = match buf {
+            None if unchanged => Some((base, len)),
             Some(buf) => {
                 let mut argv = self.entry_args(state, code, entry, args, carried);
                 argv.push(buf.into());
@@ -3544,21 +3580,35 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             None => {
                 // Where this splice tested the count itself, the entry's own
                 // test would only repeat it.
-                let past = splice.past_in_place().filter(|_| known.is_none());
+                let past = if owning {
+                    Some("buri_rt_map_replace_at_owned")
+                } else {
+                    splice.past_in_place().filter(|_| known.is_none())
+                };
                 let out = (size, dalign);
                 Some(self.splice_slow(state, code, (entry, past), args, elem, out))
             }
         };
-        state.observed.allocates = true;
-        state.observed.opaque = true;
+        if !unchanged {
+            state.observed.allocates = true;
+            state.observed.opaque = true;
+        }
         let b = state.b;
         let slow_end = b.block();
         b.br(join);
 
         b.to_end(join);
         // Phis first: whether this splice wrote in place, for the next one.
+        // A replace that called nothing left the list as it was, held once.
+        // One that called the runtime answers a block held once too, where it
+        // owns ([`owned`]), but the next splice still goes the slow way after
+        // it: LLVM then keeps the two paths apart, and the fast one doesn't
+        // pay for an address the slow one changed.
         let wrote = matches!(splice, Splice::Replace | Splice::Remove).then(|| {
             let bit = self.ctx.bool_type();
+            if unchanged {
+                return bit.const_all_ones();
+            }
             let wrote = b.phi(bit, "splice.wrote");
             let (yes, no) = (bit.const_all_ones(), bit.const_zero());
             wrote.add_incoming(&[(&yes, fast_end), (&no, slow_end)]);
@@ -3571,9 +3621,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     called.or_ice("a splice with no buffer calls out of line");
                 let p = b.phi(self.ptr_ty(), "splice.ptr");
                 p.add_incoming(&[(&base, fast_end), (&called_ptr, slow_end)]);
-                let n = b.phi(word, "splice.n");
-                n.add_incoming(&[(&new_len, fast_end), (&called_len, slow_end)]);
-                let pieces = [p.as_basic_value(), n.as_basic_value()];
+                // A replace keeps its list's length, on either path: saying
+                // so lets LLVM keep the next splice's index test from this
+                // one's.
+                let n = if splice == Splice::Replace {
+                    len.as_basic_value_enum()
+                } else {
+                    let n = b.phi(word, "splice.n");
+                    n.add_incoming(&[(&new_len, fast_end), (&called_len, slow_end)]);
+                    n.as_basic_value()
+                };
+                let pieces = [p.as_basic_value(), n];
                 self.assemble(b, &dslots, &pieces)
             }
         };
@@ -5009,6 +5067,196 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.to_end(plain);
         shared
     }
+    /// [`owned::find`] over `code`, in a program with one thread. With a
+    /// second thread, a block another thread may reach is never written in
+    /// place, whatever this body knows about it.
+    fn owned_lists(&mut self, code: &ir::Code) -> owned::Owned {
+        if self.shares {
+            return owned::Owned::default();
+        }
+        let classify = |unit: &mut Self, inst: &ir::Inst| {
+            // A runtime row is called as an intrinsic, or as a function whose
+            // body is the row, as `Unit::call` routes it.
+            let (route, answer, dest, args) = match inst {
+                ir::Inst::CallIntrinsic {
+                    dest,
+                    key,
+                    answer,
+                    args,
+                } => (*unit.routes.calls.get(*key), *answer, dest, &args[..]),
+                ir::Inst::Call { dest, func, args } => match unit.func(*func).runtime() {
+                    Some(r) => (*unit.routes.bodies.get(r.key), r.answer, dest, &args[..]),
+                    None => return owned::ListUse::Other,
+                },
+                _ => return owned::ListUse::Other,
+            };
+            match route {
+                Route::OpenCoded("list.length") => match args.first() {
+                    Some(list) => owned::ListUse::Reads(*list),
+                    None => owned::ListUse::Other,
+                },
+                Route::Row(entry) => {
+                    let list = c_params(entry, args).find_map(|p| match p {
+                        CParam::Arg(runtime::Arg::Elems, a) => Some(a),
+                        _ => None,
+                    });
+                    let (Some(splice), ir::Answer::Out, Some(list)) =
+                        (Splice::of(entry.runs), answer, list)
+                    else {
+                        return owned::ListUse::Other;
+                    };
+                    // As `Unit::splice` decides: a replace is open-coded
+                    // wherever its element has a size.
+                    let fresh = splice == Splice::Replace
+                        && unit
+                            .generic_element(code, *dest, entry, args)
+                            .is_some_and(|elem| unit.reprs.of_ty(&elem).layout.stride != 0);
+                    owned::ListUse::Splice {
+                        list,
+                        dest: *dest,
+                        fresh,
+                    }
+                }
+                _ => owned::ListUse::Other,
+            }
+        };
+        owned::find(
+            code,
+            |inst| classify(self, inst),
+            |v| matches!(code.ty_of(v), ir::Type::Agg(ir::Agg::List(_))),
+        )
+    }
+
+    /// Makes each list the edge `(from, k)` passes into a parameter of
+    /// [`owned::Owned::entered`] held once, where it may not be already
+    /// ([`Unit::own_list`]), for [`Unit::fill_phis`] to pass on.
+    fn own_edge(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        (from, k): (usize, usize),
+        target: &ir::Target,
+    ) {
+        let params = &code.get(target.block).params;
+        for (at, (p, a)) in params.iter().zip(&target.args).enumerate() {
+            if !state.owned.entered.contains(p) || state.owned.safe.contains(a) {
+                continue;
+            }
+            let elem = self
+                .list_element(code.ty_of(*p))
+                .or_ice("a parameter that takes a list over is a list");
+            let f = self.own_list(&elem);
+            let value = self.get(state, *a);
+            let b = state.b;
+            let [base, len] = repr::disassemble_n(b, value);
+            let call = b.call(f, &[base.into(), len.into()]);
+            let owned = call
+                .try_as_basic_value()
+                .basic()
+                .or_ice("an owned list answers its block");
+            let slots = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(*p));
+            let list = self.assemble(b, &slots, &[owned, len]);
+            state.owned_args.insert((from, k, at), list);
+        }
+    }
+
+    /// The function that answers a list of `elem`s held once: its own block
+    /// where it already is, and otherwise the runtime's copy
+    /// (`buri_rt_list_owned`). One per element type in a unit, small enough
+    /// for LLVM to inline the test and leave the call out of line.
+    fn own_list(&mut self, elem: &Ty) -> FunctionValue<'ctx> {
+        let key = ("buri_rt_list_owned", *elem);
+        if let Some(f) = self.splices.get(&key) {
+            return *f;
+        }
+        let word = self.ctx.i64_type();
+        let ty = self
+            .ptr_ty()
+            .fn_type(&[self.ptr_ty().into(), word.into()], false);
+        let name = format!("buri.owned.{}", self.helpers);
+        self.helpers = self.helpers.saturating_add(1);
+        let f = self.module.add_function(&name, ty, Some(Linkage::Private));
+        self.splices.insert(key, f);
+        self.pending.push(Job::Own {
+            value: f,
+            elem: *elem,
+        });
+        f
+    }
+
+    /// [`Unit::own_list`]'s body: the count test of an open-coded splice,
+    /// and the runtime's copy where it fails. A null block, an empty list,
+    /// fails it, and the runtime hands it back.
+    fn build_own(&mut self, state: &mut Function<'ctx>, value: FunctionValue<'ctx>, elem: &Ty) {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let base = value
+            .get_nth_param(0)
+            .and_then(|p| p.try_into().ok())
+            .unwrap_or_else(|| self.ptr_ty().const_null());
+        let len = value
+            .get_nth_param(1)
+            .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value);
+        let header = word.array_type(2);
+        let none = self
+            .module
+            .get_global("buri.owned.none")
+            .unwrap_or_else(|| {
+                let g = self.module.add_global(header, None, "buri.owned.none");
+                g.set_linkage(Linkage::Private);
+                g.set_constant(true);
+                g.set_initializer(&header.const_zero());
+                g.set_alignment(16);
+                g
+            });
+        let past = b.byte_offset(none.as_pointer_value(), i64::from(HEADER_BYTES), "own.none");
+        let some = b.icmp(
+            IntPredicate::NE,
+            b.ptr_to_int(base, word, "own.addr"),
+            word.const_zero(),
+            "own.some",
+        );
+        let at = ptr(b.select(some, base, past, "own.at"));
+        let rc_at = b.byte_offset(at, i64::from(HEADER_RC_OFFSET), "own.rcp");
+        let cap_at = b.byte_offset(at, i64::from(HEADER_CAP_OFFSET), "own.capp");
+        let rc = b.load_int(word, rc_at, Align::of(8), "own.rc");
+        let cap = b.load_int(word, cap_at, Align::of(8), "own.cap");
+        let flags = word.const_int(CAP_SHARED_FLAG | layout::CAP_SETTLED_FLAG, false);
+        let unmarked = b.icmp(
+            IntPredicate::EQ,
+            b.and(cap, flags, "own.flags"),
+            word.const_zero(),
+            "own.unmarked",
+        );
+        let sole = b.icmp(IntPredicate::EQ, rc, word.const_int(1, false), "own.one");
+        let held = b.and(sole, unmarked, "own.held");
+        let keep = self.ctx.append_basic_block(value, "own.keep");
+        let copy = self.ctx.append_basic_block(value, "own.copy");
+        b.cond_br(held, keep, copy);
+        b.to_end(keep);
+        b.ret(base.as_basic_value_enum());
+        b.to_end(copy);
+        let carried = (self.reprs.of_ty(elem).layout.stride, Some(*elem));
+        let argv = [
+            base.into(),
+            len.into(),
+            self.entry_extra(runtime::Arg::Stride, carried),
+            self.entry_extra(runtime::Arg::Retain, carried),
+            self.entry_extra(runtime::Arg::Release, carried),
+        ];
+        let types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+            .iter()
+            .map(|a| metadata_type_of(self.ctx, *a))
+            .collect();
+        let f = self.declare_rt("buri_rt_list_owned", &types, Some(self.ptr_ty().into()));
+        let call = self.call_c(b, f, &argv);
+        attrs::cold_call(self.ctx, call);
+        let copied = call
+            .try_as_basic_value()
+            .basic()
+            .or_ice("the runtime answers the owned block");
+        b.ret(copied);
+    }
 
     /// A load of `buri_rt_shared_mask`, in a program that can fan out
     /// ([`Unit::shares`]), and `None` in one that can't.
@@ -5388,6 +5636,11 @@ enum Job<'ctx> {
         /// The answer buffer's size and alignment, or `None` for a symbol
         /// that answers the list in registers.
         out: Option<(u32, u32)>,
+    },
+    /// [`Unit::own_list`]'s function, for lists of `elem`s.
+    Own {
+        value: FunctionValue<'ctx>,
+        elem: Ty,
     },
     /// A closure's `code`: converts an environment *pointer* into the
     /// environment *leaves* the lifted lambda declares.
@@ -6291,7 +6544,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             | Job::Glue { value, .. }
             | Job::Env { value, .. }
             | Job::Kept { value, .. }
-            | Job::Splice { value, .. } => *value,
+            | Job::Splice { value, .. }
+            | Job::Own { value, .. } => *value,
             Job::Entry { value, .. } | Job::Equal { value, .. } => value.value(),
         };
         let entry = self.ctx.append_basic_block(value, "entry");
@@ -6312,6 +6566,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             aborts: Vec::new(),
             sole: None,
             sole_before: None,
+            owned: owned::Owned::default(),
+            owned_args: Map::default(),
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)
@@ -6343,6 +6599,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 out,
             } => {
                 self.build_splice_slow(&mut state, value, &symbol, &args, out);
+                return;
+            }
+            Job::Own { value, elem } => {
+                self.build_own(&mut state, value, &elem);
                 return;
             }
             Job::Glue {

@@ -442,6 +442,108 @@ pub unsafe extern "C" fn buri_rt_map_replace_at_slow(
     unsafe { replaced(ptr, len, at, item, stride, retain, release) }
 }
 
+/// [`buri_rt_map_replace_at`] for a backend that counts on its answer being
+/// held once, answering the list in registers. LLVM's open-coded replace
+/// calls it where its own test failed, in a program that never runs Buri code
+/// on a second thread, and skips the count test on every later splice of the
+/// answer.
+///
+/// So it never answers a shared block. An index outside the list changes
+/// nothing, as in [`buri_rt_map_replace_at`], but a block held twice is copied
+/// anyway. That case is rare, and the copy is what lets the backend skip the
+/// test.
+///
+/// # Safety
+/// As [`replace_slow`], less `out`.
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flattened row: list, index, item, element glue"
+)]
+pub unsafe extern "C" fn buri_rt_map_replace_at_owned(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    equal: *const u8,
+) -> BuriList {
+    let (n, s) = (len as usize, stride as usize);
+    let inside = at >= 0 && (at as u64) < len && s != 0;
+    // SAFETY: the caller promises a live block or null.
+    let unique = unsafe { buri_rt_unique_cap(ptr) }.is_some();
+    if inside && unique {
+        let mut out = BuriList {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+        };
+        // SAFETY: forwarded; `out` is a local.
+        unsafe {
+            buri_rt_map_replace_at(
+                ptr,
+                len,
+                at,
+                item,
+                stride,
+                retain,
+                release,
+                equal,
+                &raw mut out,
+            );
+        }
+        return out;
+    }
+    if inside || unique || ptr.is_null() || s == 0 {
+        // SAFETY: forwarded.
+        return unsafe { replaced(ptr, len, at, item, stride, retain, release) };
+    }
+    // SAFETY: the caller hands over the item, which goes nowhere. The block
+    // is held twice and covers `n` elements: the copy takes a count on each,
+    // and the count the call owns goes back.
+    unsafe {
+        release_one(item.cast_mut(), s, release);
+        let fresh = copied_block(n, s, n * s);
+        copy_retaining(fresh.ptr, ptr, n, s, retain);
+        give_back(ptr, s, release);
+        fresh
+    }
+}
+
+/// The list `ptr` of `len` elements, held once: the block itself where it
+/// already is, and otherwise a copy, with the count the call owns given back.
+/// LLVM calls it on the way into a loop that replaces elements of the list,
+/// in a program that never runs Buri code on a second thread, so that the
+/// loop's splices skip their count test.
+///
+/// # Safety
+/// `ptr` is a live block of `len` elements of `stride` bytes, or null, and the
+/// caller hands over one count of it. `retain` and `release` are the
+/// element's glue.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_list_owned(
+    ptr: *const u8,
+    len: u64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+) -> *mut u8 {
+    let (n, s) = (len as usize, stride as usize);
+    // SAFETY: the caller promises a live block or null.
+    if ptr.is_null() || s == 0 || unsafe { buri_rt_unique_cap(ptr) }.is_some() {
+        return ptr.cast_mut();
+    }
+    // SAFETY: the block covers `n` elements: the copy takes a count on each,
+    // and the count the call owns goes back.
+    unsafe {
+        let fresh = copied_block(n, s, n * s);
+        copy_retaining(fresh.ptr, ptr, n, s, retain);
+        give_back(ptr, s, release);
+        fresh.ptr
+    }
+}
+
 /// [`replace_slow`]'s answer, for it and [`buri_rt_map_replace_at_slow`] to
 /// hand back each its own way.
 ///
@@ -1160,6 +1262,59 @@ mod tests {
             assert_eq!(buri_rt_rc(xs.ptr), 1);
             buri_rt_free(replaced.ptr);
             buri_rt_free(inserted.ptr);
+            buri_rt_free(xs.ptr);
+        }
+    }
+
+    #[test]
+    fn the_owning_replace_never_answers_a_shared_block() {
+        let xs = ints(&[1, 2, 3], 4);
+        let nine: i64 = 9;
+        let item = (&raw const nine).cast();
+        // SAFETY: a second count stands for a second holder; each splice owns
+        // one count and gives it back.
+        unsafe {
+            buri_rt_incref(xs.ptr);
+            buri_rt_incref(xs.ptr);
+            let null = std::ptr::null();
+            let outside =
+                buri_rt_map_replace_at_owned(xs.ptr, xs.len, 7, item, 8, None, None, null);
+            let inside = buri_rt_map_replace_at_owned(xs.ptr, xs.len, 0, item, 8, None, None, null);
+            assert_ne!(outside.ptr, xs.ptr);
+            assert_eq!(read(&outside), [1, 2, 3]);
+            assert_eq!(read(&inside), [9, 2, 3]);
+            assert_eq!(buri_rt_rc(xs.ptr), 1);
+            // Held once now: both write in place, or change nothing.
+            let same = buri_rt_map_replace_at_owned(xs.ptr, xs.len, 9, item, 8, None, None, null);
+            assert_eq!(same.ptr, xs.ptr);
+            let written =
+                buri_rt_map_replace_at_owned(xs.ptr, xs.len, 2, item, 8, None, None, null);
+            assert_eq!(written.ptr, xs.ptr);
+            assert_eq!(read(&written), [1, 2, 9]);
+            buri_rt_free(outside.ptr);
+            buri_rt_free(inside.ptr);
+            buri_rt_free(xs.ptr);
+        }
+    }
+
+    #[test]
+    fn an_owned_list_is_a_copy_only_where_it_is_shared() {
+        let xs = ints(&[1, 2, 3], 4);
+        // SAFETY: a second count stands for a second holder; each call owns
+        // one count.
+        unsafe {
+            let same = buri_rt_list_owned(xs.ptr, xs.len, 8, None, None);
+            assert_eq!(same, xs.ptr);
+            buri_rt_incref(xs.ptr);
+            let copy = buri_rt_list_owned(xs.ptr, xs.len, 8, None, None);
+            assert_ne!(copy, xs.ptr);
+            assert_eq!(buri_rt_rc(xs.ptr), 1);
+            let copied = BuriList {
+                ptr: copy,
+                len: xs.len,
+            };
+            assert_eq!(read(&copied), [1, 2, 3]);
+            buri_rt_free(copy);
             buri_rt_free(xs.ptr);
         }
     }

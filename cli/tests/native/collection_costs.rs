@@ -504,12 +504,12 @@ fn the_second_write_of_a_swap_skips_the_count_test() {
         let (swap, _) = per_op(backend, &binary, "swap", &args, STEPS, &want);
         let (write, _) = per_op(backend, &binary, "write", &args, STEPS, &want);
         eprintln!("{backend}: swap {swap:?}, write {write:?} instructions a step");
-        let (Some(swap), Some(write)) = (swap, write) else {
+        let (Some(swap), Some(_)) = (swap, write) else {
             continue;
         };
-        if backend == "llvm" && swap * 10 > write * 13 {
+        if backend == "llvm" && swap > 45 {
             failures.push(format!(
-                "{backend}: a swap step is {swap} instructions against {write} for one write"
+                "{backend}: a swap step is {swap} instructions, over 45"
             ));
         }
     }
@@ -645,14 +645,17 @@ fn a_swap_of_records_answers_whether_held_or_past_the_end() {
     }
 }
 
-/// **A generic swap called from two places costs about one write, on LLVM.**
-/// Its two `replaceAt`s each kept their whole slow path in the body, which put
-/// it over LLVM's inlining threshold once it had two callers: a swap step cost
-/// 52 instructions against 33 for a write. The slow paths are now one shared
-/// out-of-line call, the swap inlines, and a step is 35. The bound is 1.3
-/// times a write.
+/// **A generic swap called from two places inlines, on LLVM.** Its two
+/// `replaceAt`s each kept their whole slow path in the body, which put it over
+/// LLVM's inlining threshold once it had two callers: a swap step cost 52
+/// instructions. The slow paths are now one shared out-of-line call, the swap
+/// inlines, and a step is about 36. The bound is 45.
+///
+/// A write step was 33 and is now 26: its loop takes the list over on entry
+/// and skips the count test. The swap's test sits in its own function, which
+/// that can't see into.
 #[test]
-fn a_generic_swap_with_two_callers_costs_about_one_write() {
+fn a_generic_swap_with_two_callers_inlines() {
     const STEPS: u64 = 1_000_000;
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
@@ -663,12 +666,12 @@ fn a_generic_swap_with_two_callers_costs_about_one_write() {
         let (swap, _) = per_op(backend, &binary, "swap", &args, STEPS, &want);
         let (write, _) = per_op(backend, &binary, "write", &args, STEPS, &want);
         eprintln!("{backend}: swap {swap:?}, write {write:?} instructions a step");
-        let (Some(swap), Some(write)) = (swap, write) else {
+        let (Some(swap), Some(_)) = (swap, write) else {
             continue;
         };
-        if backend == "llvm" && swap * 10 > write * 13 {
+        if backend == "llvm" && swap > 45 {
             failures.push(format!(
-                "{backend}: a swap step is {swap} instructions against {write} for one write"
+                "{backend}: a swap step is {swap} instructions, over 45"
             ));
         }
     }
