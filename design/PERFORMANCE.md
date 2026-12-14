@@ -12466,6 +12466,27 @@ Guards, each failing without its change:
 - `profile::taking_locals_apart_reuses_one_buffer_for_paths`: `split path
   buffers grown` is the same at 50 and 100 functions.
 
+### 6.225 The call graph's walk reads what the ownership rules need, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 12,710.2 to
+12,679.5 instructions per line, and its test build from 14,903.9 to 14,861.9
+(-0.28%). ci held (27,767.3 to 27,760.5). On macOS, `middle` of the
+monorepo-ci test build read 231.9 M at best for the base and 229.9 M for the
+change, three runs each at once under load 8. All 130 objects are
+byte-identical.
+
+The walk that builds `rc.rs`'s call graph now also notes, per body:
+
+- **Whether it holds a `Continue`.** Finding the loop variables a jump hands
+  on walks only those bodies. On the monorepo-ci test build that's 1,030 of
+  1,557 walks.
+- **Natively, its growths and functional updates.** Finding consuming uses no
+  longer walks the body for them first, which took 1,951 walks.
+
+Guard, failing without its change: `profile::loop_variables_walk_only_bodies_that_jump`.
+`bodies walked for loop variables` is the same at 20 and 40 recursive
+functions that never jump.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
