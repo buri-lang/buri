@@ -12153,6 +12153,39 @@ Tests:
   parts drawn` for 20 and 40 such views. Each extra view is now drawn twice;
   before, it was drawn three times.
 
+### 6.217 The rc plan and lowering do less work per node, 2026-12-13
+
+```text
+cold, one thread, arm64 callgrind, instructions a line     before     after   change
+ci dev-codegen                                             28,519.2  28,297.8    -0.8%
+monorepo-ci dev-codegen                                    13,249.1  13,119.2    -1.0%
+monorepo-ci test build dev-codegen                         15,714.1  15,570.9    -0.9%
+```
+
+On a private test build of 400k lines (`BURI_THREADS=1`, macOS), `middle` fell
+from 9.54 B to about 9.30 B instructions. Every object is byte-identical.
+
+- **No second numbering.** Lowering walked every body in pre-order to find the
+  node ids the rc plan names. The plan's own index walk now records each named
+  node's address (`rc::Addresses`), and lowering looks them up. A plan made for
+  another body, as a test's hand-written one is, still gets the walk, and debug
+  builds check both give the same ids.
+- **Shapes once a function.** `Types::of` keeps each type's machine shape, so a
+  type met at every node is one lookup. `list_of` keys by element type, so a hit
+  interns no list type.
+- **Sites as slices.** The plan's sites are sorted by key, so one key's sites
+  are two binary searches into them, not a copy out of a map of vectors.
+- **Fewer allocations in the plan's walks.** Each local's mentions sit in one
+  array, a node's children come back in an inline vector of six, and a child's
+  mode is read off its construct instead of a vector built per node.
+
+Tests:
+
+- `profile::lowering_numbers_no_node_the_plan_numbered` builds and runs a
+  program with counted values and reads `nodes numbered for sites`: 0.
+- `profile::lowering_shapes_each_type_once_a_function` reads `types shaped
+  for lowering` for 200 and 400 `let`s: the same.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
