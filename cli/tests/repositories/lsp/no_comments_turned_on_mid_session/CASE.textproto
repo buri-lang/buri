@@ -1,0 +1,9 @@
+doc: "turning no_comments on in REPO.buri while the language server runs reports the ordinary comment that was reported nowhere before, without the file being edited"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

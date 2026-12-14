@@ -1014,6 +1014,13 @@ impl Workspace {
         (self.targets().into_iter()).any(|t| t.package == package && self.generated.stopped(t))
     }
 
+    /// The package a `//` module path would be in, if it named a file there:
+    /// what [`Workspace::resolve_module`] finds before it asks the disk.
+    pub fn package_of_path(&self, path: &str) -> Option<PackageId> {
+        let rest = path.strip_prefix("//")?;
+        self.owning_prefix(rest).map(|(_, _, id)| id)
+    }
+
     /// The longest package path that is `rest`, a prefix of it ending before a
     /// `/`, or the root's, and what of `rest` follows it. Only those can
     /// contain `rest`, so each is one lookup rather than a scan of packages.

@@ -345,9 +345,21 @@ pub enum Work {
     /// Nodes counted for the reads of a local that `split.rs` would take
     /// apart where it is read in pieces.
     NodesTalliedForSplits,
+    /// Lint findings made for a rule the repository has turned off, and
+    /// dropped on the way out (`commands/lint.rs`).
+    FindingsMadeForRulesOff,
+    /// Types a lint census holds as read whole, summed over targets
+    /// (`commands/lint.rs`).
+    TypesHeldReadWhole,
+    /// Names a lint keeps per module for `unused-import` to ask about
+    /// (`commands/lint.rs`).
+    NamesKeptForUnusedImports,
+    /// Imports `dead-code` resolves, each a question to the disk
+    /// (`commands/lint.rs`).
+    ImportsResolvedForDeadCode,
 }
 
-const WORKS: usize = Work::NodesTalliedForSplits as usize + 1;
+const WORKS: usize = Work::ImportsResolvedForDeadCode as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -420,6 +432,10 @@ const WORK_NAMES: [&str; WORKS] = [
     "instructions judged for pairs",
     "listed entries asked about",
     "nodes tallied for splits",
+    "lint findings made for rules turned off",
+    "lint types held as read whole",
+    "lint names kept for unused imports",
+    "lint imports resolved for dead code",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

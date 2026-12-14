@@ -763,6 +763,137 @@ fn lint_lists_no_package_directory_the_repository_listing_holds() {
     );
 }
 
+/// **A lint makes no finding for a rule the repository has turned off**, so
+/// ordinary comments cost nothing under the default rules. `no-comments` is off
+/// unless `REPO.buri` names it, and every comment was a finding made, recorded
+/// and then dropped.
+#[test]
+fn a_lint_makes_no_finding_for_a_rule_turned_off() {
+    let made = |comments: usize| {
+        let scratch = Scratch::repo("profile-rules-off");
+        scratch.write("lib/money/BUILD.buri", "library {}\n");
+        let source: String = (0..comments)
+            .map(|i| format!("// one of the comments\nexport fn f{i}(): I64 {{ {i} }}\n"))
+            .collect();
+        scratch.write("lib/money/lib.buri", &source);
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        work_count(&run.all(), "lint findings made for rules turned off")
+    };
+    assert_eq!(made(2), Some(0.0), "two comments");
+    assert_eq!(made(8), Some(0.0), "eight comments");
+}
+
+/// **A lint asks which types derive something instead of copying them into
+/// every target's census.** Each target took its own copy of every derived
+/// type the program has, the standard library's included, and a field of a
+/// derived type is still read by its `derive`.
+#[test]
+fn a_lint_copies_no_derived_types_into_a_target() {
+    let held = |types: usize| {
+        let scratch = Scratch::repo("profile-derived-census");
+        scratch.write(
+            "lib/shapes/BUILD.buri",
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        let source: String = (0..types)
+            .map(|i| {
+                format!(
+                    "derive Equal, Show for Shape{i};\n\
+                     export struct Shape{i} {{\n    export size: I64,\n    label: Str,\n}}\n\
+                     export fn shape{i}(): Shape{i} {{ Shape{i} {{ size: {i}, label: \"s\" }} }}\n"
+                )
+            })
+            .collect();
+        scratch.write("lib/shapes/lib.buri", &source);
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        assert!(
+            !run.all().contains("[unused-field]"),
+            "a derived type's fields are read by its derive:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "lint types held as read whole")
+    };
+    assert_eq!(held(2), Some(0.0), "two derived types");
+    assert_eq!(held(8), Some(0.0), "eight derived types");
+}
+
+/// **A lint keeps only the imported names a module writes**, which are all
+/// `unused-import` asks about. Every distinct name the module wrote was copied
+/// out and kept, however many functions it declared.
+#[test]
+fn a_lint_keeps_only_imported_names_for_unused_imports() {
+    let kept = |functions: usize| {
+        let scratch = Scratch::repo("profile-imported-names");
+        scratch.write("lib/money/BUILD.buri", "library {}\n");
+        let mut source = String::from(
+            "from \"core/math\" import * as math;\nfrom \"core/str\" import * as unread;\n",
+        );
+        for i in 0..functions {
+            source.push_str(&format!(
+                "export fn f{i}(a{i}: Float): Float {{ math.squareRoot(a{i}) }}\n"
+            ));
+        }
+        scratch.write("lib/money/lib.buri", &source);
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        assert!(
+            run.all().contains("[unused-import]") && run.all().contains("unread"),
+            "the unread import is still reported:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "lint names kept for unused imports")
+    };
+    assert_eq!(kept(2), Some(1.0), "two functions");
+    assert_eq!(kept(8), Some(1.0), "eight functions");
+}
+
+/// **`dead-code` asks the disk only about imports into the package it
+/// lints.** Every import was resolved, a file lookup each for another
+/// package's, though only one naming a file of the same package says anything
+/// about its exports.
+#[test]
+fn dead_code_resolves_only_imports_into_its_own_package() {
+    let resolved = |packages: usize| {
+        let scratch = Scratch::repo("profile-dead-code-imports");
+        let mut source = String::from("from \"//lib/money/cents.buri\" import { cents };\n");
+        let mut sum = String::from("cents()");
+        for i in 0..packages {
+            scratch.write(
+                &format!("lib/p{i}/BUILD.buri"),
+                "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+            );
+            scratch.write(
+                &format!("lib/p{i}/lib.buri"),
+                &format!("export fn v{i}(): I64 {{ {i} }}\n"),
+            );
+            source.push_str(&format!("from \"//lib/p{i}\" import {{ v{i} }};\n"));
+            sum.push_str(&format!(" + v{i}()"));
+        }
+        source.push_str(&format!("export fn total(): I64 {{ {sum} }}\n"));
+        let deps: Vec<String> = (0..packages).map(|i| format!("\"//lib/p{i}\"")).collect();
+        scratch.write(
+            "lib/money/BUILD.buri",
+            &format!(
+                "library {{\n    sources: [\"cents.buri\"]\n    dependencies: [{}]\n}}\n",
+                deps.join(", ")
+            ),
+        );
+        scratch.write("lib/money/lib.buri", &source);
+        scratch.write("lib/money/cents.buri", "export fn cents(): I64 { 1 }\n");
+        let run = scratch.run_with_env(&["lint", "//lib/money"], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        assert!(
+            !run.all().contains("[dead-code]"),
+            "the sibling's export is imported:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "lint imports resolved for dead code")
+    };
+    assert_eq!(resolved(2), Some(1.0), "imports from two other packages");
+    assert_eq!(resolved(8), Some(1.0), "imports from eight other packages");
+}
+
 /// **The repository's listing asks about nothing the directory listing already
 /// said**: only a symbolic link is asked what it points at, and a file under a
 /// linked directory is still in the listing.

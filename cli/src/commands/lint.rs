@@ -981,10 +981,15 @@ fn package_rules(
 /// which of *these* checks run, not which errors a build may ignore.
 fn keep_what_the_repository_runs(session: &Session, diagnostics: &mut Diagnostics) {
     let rules = &session.workspace.repo.lint.rules;
+    let before = diagnostics.items.len();
     diagnostics.items.retain(|d| match d.code.as_deref() {
         Some(code) => crate::documentation::lints::find(code).is_none() || rules.enabled(code),
         None => true,
     });
+    crate::profile::work(
+        crate::profile::Work::FindingsMadeForRulesOff,
+        before - diagnostics.items.len(),
+    );
 }
 
 /// The line a command prints when this repository is not running the whole
@@ -1953,13 +1958,16 @@ struct Text {
     length: usize,
     hash: u64,
     role: crate::compiler::modules::Role,
+    /// Whether the repository runs `no-comments`. Every ordinary comment is
+    /// one of its findings, so they are made only where they will be heard.
+    comments: bool,
     /// `duplicate-import`, `todo-comment`, `no-comments`,
     /// `stranded-doc-comment`, `hand-rolled-hex-digits`,
     /// `time-unit-conversion`, `parameter-count` and `oversized-function`, in
     /// the order they are asked.
     findings: Vec<Diagnostic>,
-    /// The names written outside every `import` statement: what
-    /// [`check_unused_imports`] asks each imported name about.
+    /// The imported names also written outside every `import` statement:
+    /// what [`check_unused_imports`] asks each imported name about.
     used: crate::hash::Set<String>,
     /// One token for each name written anywhere but a type's mention of itself
     /// ([`Owned`]): what [`Names::of`] counts as written when nothing in the
@@ -1980,15 +1988,18 @@ impl Text {
         let hash = lexes.session.map.get(m.file).content_hash();
         let key = (m.file, lexes.session.map.name(m.file).to_string());
         let kept = TEXTS.with(|texts| texts.borrow().get(&key).cloned());
-        let now = (source.len(), hash, &m.role);
-        if let Some(kept) = kept.filter(|k| (k.length, k.hash, &k.role) == now) {
+        let comments = (lexes.session.workspace.repo.lint.rules).enabled("no-comments");
+        let now = (source.len(), hash, &m.role, comments);
+        if let Some(kept) = kept.filter(|k| (k.length, k.hash, &k.role, k.comments) == now) {
             return kept;
         }
         let mut found = Diagnostics::new();
         check_duplicate_imports(m, &mut found);
         let lexical = lexes.lexical(m);
         check_warning_comments(source, &lexical, m, &mut found);
-        check_comments(&lexical, m, &mut found);
+        if comments {
+            check_comments(&lexical, m, &mut found);
+        }
         check_stranded_docs(m, &mut found);
         check_hex_digit_tables(&lexical, m, &mut found);
         check_time_unit_conversions(source, &lexical, m, &mut found);
@@ -2030,15 +2041,28 @@ impl Text {
         }
         crate::profile::work(crate::profile::Work::NamesLookedUpForLint, idents.len());
         crate::profile::work(crate::profile::Work::DeclarationsCompared, compared);
-        let used = names
-            .into_iter()
-            .filter(|(_, (used, _))| *used)
-            .map(|(name, _)| name.to_string())
-            .collect();
+        // Only an imported name is ever asked about, so only those are kept.
+        let tree = &m.ast.tree;
+        let used = (m.ast.items.iter())
+            .filter_map(|item| match item {
+                crate::parsing::tree::Item::Import(i) => Some(&i.clause),
+                _ => None,
+            })
+            .flat_map(|clause| match clause {
+                crate::parsing::tree::ImportClause::Named(specs) => (tree.list(*specs).iter())
+                    .map(|sp| tree.name(sp.local()))
+                    .collect(),
+                crate::parsing::tree::ImportClause::Namespace(n) => vec![tree.name(*n)],
+            })
+            .filter(|name| names.get(name).is_some_and(|(used, _)| *used))
+            .map(str::to_string)
+            .collect::<crate::hash::Set<String>>();
+        crate::profile::work(crate::profile::Work::NamesKeptForUnusedImports, used.len());
         let read = std::rc::Rc::new(Text {
             length: source.len(),
             hash,
             role: m.role,
+            comments,
             findings: found.items,
             used,
             undeclared,
@@ -2368,7 +2392,9 @@ fn check_warning_comments(
     }
 }
 
-/// `no-comments`: one finding per ordinary comment, at its span.
+/// `no-comments`: one finding per ordinary comment, at its span. Asked only
+/// where the repository runs the rule, which is off by default: in most
+/// repositories every one of these findings would be dropped on the way out.
 ///
 /// Read off the lexer's trivia, which is the one place a doc comment is told
 /// apart: a `///` or `//!` line never becomes a [`Comment`], so it is never
@@ -2617,39 +2643,43 @@ fn check_unused_variables(
         if unchecked.body(fid) {
             continue;
         }
-        let mut read: BTreeSet<LocalId> = BTreeSet::new();
-        typed::walk(&body.expr, &mut |e| match &e.kind {
-            typed::ExprKind::Local(local) => {
-                read.insert(*local);
+        // One flag a local, read off one walk: what is read, and what a `let`
+        // binds.
+        let mut read = vec![false; body.locals.len()];
+        let mut bound: Vec<LocalId> = Vec::new();
+        let mut reads = |local: &LocalId| {
+            if let Some(flag) = read.get_mut(local.index()) {
+                *flag = true;
             }
+        };
+        typed::walk(&body.expr, &mut |e| match &e.kind {
+            typed::ExprKind::Local(local) => reads(local),
             // A capture reads the local it captures, whatever the lambda's
             // body then does with it.
-            typed::ExprKind::Lambda { captures, .. } => read.extend(captures.iter().copied()),
+            typed::ExprKind::Lambda { captures, .. } => captures.iter().for_each(&mut reads),
+            typed::ExprKind::Block { stmts, .. } => {
+                for s in stmts {
+                    if let typed::Stmt::Let { pattern, .. } = s {
+                        pattern.binds(&mut bound);
+                    }
+                }
+            }
             _ => {}
         });
 
-        let mut bound: Vec<LocalId> = Vec::new();
-        typed::walk(&body.expr, &mut |e| {
-            let typed::ExprKind::Block { stmts, .. } = &e.kind else {
-                return;
-            };
-            for s in stmts {
-                if let typed::Stmt::Let { pattern, .. } = s {
-                    pattern.binds(&mut bound);
-                }
+        let mut unread = vec![false; body.locals.len()];
+        for local in bound {
+            if let (Some(false), Some(flag)) = (
+                read.get(local.index()).copied(),
+                unread.get_mut(local.index()),
+            ) {
+                *flag = true;
             }
-        });
-
-        let unread: BTreeSet<usize> = bound
-            .into_iter()
-            .filter(|local| !read.contains(local))
-            .map(LocalId::index)
-            .collect();
-        let locals = body.locals.iter().enumerate();
+        }
         found.extend(
-            locals
-                .filter(|(i, _)| unread.contains(i))
-                .map(|(_, l)| (l.span, l.name.to_string())),
+            (body.locals.iter().zip(&unread))
+                .filter(|(_, unread)| **unread)
+                .map(|(l, _)| (l.span, l.name.to_string())),
         );
     }
     // `bodies` is a map, so the order findings are met in is not the order they
@@ -2802,6 +2832,7 @@ fn check_dead_code(
     // anything about that one module — but it still applies to the others.
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
     let mut taken_whole: BTreeSet<&str> = BTreeSet::new();
+    let mut resolved = 0;
     for m in analysis.package_modules(own) {
         for item in &m.ast.items {
             let (path, specs) = match item {
@@ -2815,6 +2846,13 @@ fn check_dead_code(
                 crate::parsing::tree::Item::ReExport(r) => (&r.path, &r.specs),
                 _ => continue,
             };
+            // Only a path into this package can be answered here, and which
+            // package a path is in needs no disk; whether the file is there
+            // does, and is asked only of those.
+            if session.workspace.package_of_path(path) != Some(own) {
+                continue;
+            }
+            resolved += 1;
             let Ok(loc) = session.workspace.resolve_module(path) else {
                 continue;
             };
@@ -2826,6 +2864,7 @@ fn check_dead_code(
             }
         }
     }
+    crate::profile::work(crate::profile::Work::ImportsResolvedForDeadCode, resolved);
 
     for m in analysis.package_modules(own) {
         // A surface file is the answer rather than the question: `lib.buri` and
@@ -3042,7 +3081,9 @@ fn check_unused_declarations(
                 fields,
                 form: StructForm::Record,
             } => {
-                if census.read_whole.contains(&id) {
+                // A `derive` is a fold over one type definition, so a type
+                // that derives anything has every field of it read.
+                if census.read_whole.contains(&id) || analysis.index.derived.contains(&id) {
                     continue;
                 }
                 for (i, f) in fields.iter().enumerate() {
@@ -3320,7 +3361,8 @@ struct Census {
     /// `(type, field)` read: projected out, or bound by a pattern.
     read: BTreeSet<(crate::compiler::semantics::types::TyConId, usize)>,
     /// Types every field of which is read at once, by something with no
-    /// projection to find: a `derive`, an intrinsic, a structural comparison.
+    /// projection to find: an intrinsic, a structural comparison. The types
+    /// that `derive` something are asked of the index instead.
     read_whole: BTreeSet<crate::compiler::semantics::types::TyConId>,
     /// `(type, variant)` built or named by a pattern.
     variants: BTreeSet<(
@@ -3353,11 +3395,6 @@ impl Census {
         let mut held: std::collections::BTreeMap<ModuleId, Cons> =
             std::collections::BTreeMap::new();
         let tables = &analysis.checked.tables;
-        // A `derive` is a fold over one type definition, so a type that derives
-        // anything has every field of it read.
-        census
-            .read_whole
-            .extend(analysis.index.derived.iter().copied());
         for (fid, body) in analysis.bodies_of(mine) {
             let info = tables.fn_info(fid);
             census.owner = info.self_ty;
@@ -3378,6 +3415,10 @@ impl Census {
                 census.walk(value);
             }
         }
+        crate::profile::work(
+            crate::profile::Work::TypesHeldReadWhole,
+            census.read_whole.len(),
+        );
         (census, Held { by_module: held })
     }
 
@@ -3601,8 +3642,8 @@ fn check_unused_imports(
     held: &Held,
     diagnostics: &mut Diagnostics,
 ) {
-    // Every name written outside the import statements. A re-export names what
-    // it exports, so it *is* a use.
+    // Every imported name written outside the import statements. A re-export
+    // names what it exports, so it *is* a use.
     let used = &read.used;
     let text = lexes.text(m.file);
     // Where the toolchain could not read, a mistake that took the space from

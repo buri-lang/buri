@@ -25,14 +25,14 @@
 //! A record holds what the **catalogue** found, and not what this repository
 //! chose to hear about: `REPO.buri`'s `rules` block is applied on the way out
 //! of [`crate::commands::lint::findings_for`], after a record has been read
-//! back. That is one decision and it settles two questions. A record written
-//! while a rule was off cannot serve a verdict for that rule once it is back
-//! on, because the record never held the *filtered* answer; and a rule turned
-//! off after a record was written is dropped from what that record replays.
-//! The rule set is therefore not in the key — it does not need to be, and
-//! putting it there would claim the record depends on something it does not.
-//! Editing `REPO.buri` re-analyses every target regardless: its bytes are in
-//! the graph hash below, because a build file decides what a closure is.
+//! back. A rule turned off after a record was written is dropped from what
+//! that record replays. The one exception is `no-comments`, whose findings are
+//! made only where the repository runs it: it is off by default and finds
+//! every ordinary comment, so a record holding them would be mostly findings
+//! nobody hears. That is safe because editing `REPO.buri` re-analyses every
+//! target: its bytes are in the graph hash below, because a build file decides
+//! what a closure is. So a record written while a rule was off never serves a
+//! verdict once it is back on.
 //!
 //! Every record under one build graph, build mode and toolchain is in one
 //! cache entry, the index, filed under an ordinary [`ActionKey`]. So the
