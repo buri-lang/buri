@@ -12210,6 +12210,52 @@ searched for inserts` stay the same at 50 and 100 functions that need neither,
 and `instructions judged for pairs` stays the same at 100 and 200 copies of a
 field with no release to pair with. The goals rows guard the rest.
 
+### 6.219 A collection updated through a second name is written in place, 2026-12-13
+
+```buri
+fn step<C: Allocator>(ctx: C, r: Reg, i: Int): Reg {
+    if (i == 0) { r } else {
+        let by = r.by.insert(ctx, i, [i]);
+        let next = if (r.seen.has(i)) { Reg { ..r, by: by } } else { Reg { ..r, by: by, seen: r.seen.insert(ctx, i) } };
+        step(ctx, next, i - 1)
+    }
+}
+```
+
+`r` is still read after `r.by.insert`, so the map had two references and each
+insert copied the whole table. Five shapes did this. Each copied a map, a set or
+a list once a step, so a loop of n steps cost O(n²):
+
+- a struct spread around an update of one of its fields
+- a projection out of a struct that is spread afterwards
+- another field read after the update, as above
+- a tuple accumulator still read after a projection
+- a `get`, then an insert of the changed value under the same key
+
+Two passes changed:
+
+- **`middle/split.rs`** used to leave a local whole if anything read it whole,
+  such as a base case's `if (i == 0) { r }`. Now it takes the local apart where
+  it is read in pieces, after its last whole read, as deep as one branch, arm,
+  loop entry or statement holds every such read. Each piece's last read then
+  takes the count, and the whole reads stay as they are.
+- **`monomorphize/upsert.rs`** rewrites each write of a value read with
+  `m.get(k).withDefault(d)`, even when the value is also read outside the
+  write, such as by `contains`. The `let` stays for the other reads. A call
+  without arguments, such as `set.empty()`, counts as a default here, since
+  the `let` evaluates it first.
+
+A value a later branch really reads still copies.
+
+The runtime suite has none of these shapes on a hot path. By instructions, astar
+went from 53.76 B to 53.42 B (-0.63%), and no other program moved more than
+0.06%. All 50 outputs match.
+
+`native::accidental_sharing` runs one program per shape on every backend and
+on JavaScript under the heap check. Natively, it reads `copied-bytes=0
+map-copies=0` from `BURI_RT_COUNTS=1`. A map a later branch reads must report
+`map-copies=299`.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
