@@ -197,17 +197,40 @@ pub struct Stencil {
     /// The same stencil with each immediate pair one `movz`, for operands that
     /// all fit sixteen bits. See [`narrow`](super::extract::narrow).
     pub narrow: Option<Box<Stencil>>,
-    /// The holes with an `imm12` field ([`Hole::lo12`]) and the ones with a
-    /// `movz` ([`Hole::movz`]), by index: the ones the emitter checks before
-    /// it copies this stencil as a twin, rather than look at every hole of it.
+    /// The holes with an `imm12` field ([`Hole::lo12`]), with what a literal
+    /// must be to fit each one ([`Fit`]), and the holes with a `movz`
+    /// ([`Hole::movz`]), by index: the ones the emitter checks before it
+    /// copies this stencil as a twin, rather than look at every hole of it.
     /// Filled when the library is read, and empty in one the extractor builds,
     /// which nothing copies.
-    pub lo12_holes: Vec<u32>,
+    pub lo12_fits: Vec<Fit>,
     pub movz_holes: Vec<u32>,
-    /// The library indices of the [`FOLD_SUFFIXES`] twins, or [`NO_TWIN`]
-    /// where there is none, read out of the stencil's row once rather than
-    /// on every copy. A narrow twin has none.
-    pub folds: [u32; FOLD_SUFFIXES_LEN],
+    /// The library indices of the [`FOLD_SUFFIXES`] twins it has, in that
+    /// order, read out of the stencil's row once rather than on every copy.
+    /// A narrow twin has none.
+    pub folds: Vec<u32>,
+}
+
+/// A hole with `imm12` fields, and the literals that fit all of them.
+///
+/// A field of scale `s` takes `v` when `v % s == 0` and `v / s < 4096`. Every
+/// scale is a power of two, so a literal fits every field of the hole when it
+/// is a multiple of the largest scale and below 4096 times the smallest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fit {
+    /// The hole's [`Hole::key`], which names its bind.
+    pub key: u64,
+    /// The largest scale less one: the low bits a fitting literal leaves clear.
+    pub align: u64,
+    /// 4096 times the smallest scale.
+    pub below: u64,
+}
+
+impl Fit {
+    /// Whether `v` fits every `imm12` field of the hole.
+    pub fn takes(&self, v: u64) -> bool {
+        v & self.align == 0 && v < self.below
+    }
 }
 
 impl Stencil {
@@ -224,9 +247,9 @@ impl Stencil {
             const_refs: Vec::new(),
             tail: None,
             narrow: None,
-            lo12_holes: Vec::new(),
+            lo12_fits: Vec::new(),
             movz_holes: Vec::new(),
-            folds: [NO_TWIN; FOLD_SUFFIXES_LEN],
+            folds: Vec::new(),
         }
     }
 }
@@ -499,9 +522,10 @@ impl Library {
                 STENCILS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (record, code) = (self.index.row(i, 2)?, self.index.row(i, 3)?);
                 let mut s = read_stencil(self.index.bytes, record, code).ok()?;
-                s.folds = std::array::from_fn(|k| {
-                    self.index.row(i, k.wrapping_add(4)).unwrap_or(NO_TWIN)
-                });
+                s.folds = (0..FOLD_SUFFIXES_LEN)
+                    .filter_map(|k| self.index.row(i, k.wrapping_add(4)))
+                    .filter(|j| *j != NO_TWIN)
+                    .collect();
                 Some(s)
             })
             .as_ref()
@@ -534,12 +558,11 @@ impl Library {
 
     /// The [`FOLD_SUFFIXES`] twins of `s` that the library has, in that
     /// order: [`Library::fold_twin`] for every `k`, by the indices `s` keeps
-    /// ([`Stencil::folds`]). [`NO_TWIN`] is past every stencil, so it reads
-    /// as none.
-    pub fn fold_twins(&self, s: &Stencil) -> impl Iterator<Item = &Stencil> {
+    /// ([`Stencil::folds`]).
+    pub fn fold_twins<'a>(&'a self, s: &'a Stencil) -> impl Iterator<Item = &'a Stencil> {
         s.folds
-            .into_iter()
-            .filter_map(move |j| self.stencil(j as usize))
+            .iter()
+            .filter_map(move |j| self.stencil(*j as usize))
     }
 
     /// The [`SWAP_SUFFIX`] twin of the stencil at `i`, and its index, if the
@@ -777,9 +800,26 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
     Ok(Stencil {
         name,
         code,
-        lo12_holes: having(|h| !h.lo12.is_empty()),
+        lo12_fits: holes
+            .iter()
+            .filter(|h| !h.lo12.is_empty())
+            .map(|h| {
+                let (most, least) =
+                    h.lo12
+                        .iter()
+                        .fold((1, u64::MAX), |(most, least), (_, scale)| {
+                            let scale = u64::from(*scale);
+                            (scale.max(most), scale.min(least))
+                        });
+                Fit {
+                    key: h.key,
+                    align: most.saturating_sub(1),
+                    below: least.saturating_mul(4096),
+                }
+            })
+            .collect(),
         movz_holes: having(|h| !h.movz.is_empty()),
-        folds: [NO_TWIN; FOLD_SUFFIXES_LEN],
+        folds: Vec::new(),
         holes,
         consts,
         consts_align,
@@ -941,9 +981,9 @@ mod tests {
                 at: 0,
             }],
             tail: Some(0),
-            lo12_holes: Vec::new(),
+            lo12_fits: Vec::new(),
             movz_holes: Vec::new(),
-            folds: [NO_TWIN; FOLD_SUFFIXES_LEN],
+            folds: Vec::new(),
             narrow: Some(Box::new(Stencil {
                 name: String::from("bin/add/i64/ff/f+narrow"),
                 code: vec![1, 2, 3, 4],
@@ -1035,7 +1075,14 @@ mod tests {
         assert_eq!(h.lo12, vec![(4, 8)]);
         assert_eq!(h.movz, vec![12]);
         // Reading it finds the holes a twin's fit is asked of.
-        assert_eq!(s.lo12_holes, vec![0]);
+        assert_eq!(
+            s.lo12_fits,
+            vec![Fit {
+                key: h.key,
+                align: 7,
+                below: 8 * 4096
+            }]
+        );
         assert_eq!(s.movz_holes, vec![0]);
         // The narrow twin is read with its stencil, code and all.
         let n = s.narrow.as_deref().unwrap();

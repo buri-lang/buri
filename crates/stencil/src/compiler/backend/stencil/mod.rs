@@ -896,9 +896,11 @@ fn assemble_unit(
         if let Some(i) = index.get(name) {
             return *i;
         }
+        // The name lives in `index` until every symbol is known, and moves
+        // onto its symbol then: one copy of it, not two.
         let i = symbols.len();
         symbols.push(object::Symbol {
-            name: String::from(name),
+            name: String::new(),
             defined: None,
             global: true,
             weak: false,
@@ -1174,6 +1176,13 @@ fn assemble_unit(
             offset: 0,
         };
         defs.insert(stack, (def, true, false));
+    }
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`want` filed each name under the index of the symbol it pushed"
+    )]
+    for (name, i) in index {
+        symbols[i].name = name;
     }
     for (i, s) in symbols.iter_mut().enumerate() {
         if let Some((def, global, weak)) = defs.remove(&i) {

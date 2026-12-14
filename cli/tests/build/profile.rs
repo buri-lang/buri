@@ -521,6 +521,44 @@ fn an_elf_unit_places_its_code_past_its_glue_by_a_search() {
     );
 }
 
+/// **A Linux link looks a symbol up a few times, not every relocation.** The
+/// in-process ELF linker asked its GOT for the slot of every relocation it
+/// wrote, its discarded groups for the section every relocation reached,
+/// and its globals for every local symbol, so a link of a small program
+/// made 52,067 lookups for 8,858 relocations. Now only a GOT relocation asks
+/// the GOT, only a section reached the first time asks the discarded groups,
+/// and only a global asks the globals: 18,316. Three lookups a relocation is
+/// the bound. The program runs.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "not run here: only a Linux link is written in process as ELF"
+)]
+fn a_linux_link_looks_a_symbol_up_a_few_times_not_every_relocation() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let scratch = large_shape("native", "", "");
+    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let report = run.all();
+    let relocations = work_count(&report, "relocations linked in process").unwrap();
+    let lookups = work_count(&report, "lookups linking in process").unwrap();
+    assert!(
+        relocations > 0.0,
+        "nothing linked in process:\n{}",
+        indent(&report)
+    );
+    assert!(
+        lookups < relocations * 3.0,
+        "{lookups} lookups for {relocations} relocations"
+    );
+}
+
 /// **The table of instantiated functions moves none of them as it fills.** It
 /// started empty and doubled, and each doubling copied every function it held
 /// to fresh memory, the dearest copy in a debug build. Now it starts with room

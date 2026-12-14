@@ -65,6 +65,13 @@ pub enum Count {
     ArchiveMemberChecks,
     /// A member of the host's `libgcc.a` handed to a Linux link.
     ToolchainArchiveMembers,
+    /// A relocation of a section a Linux link written in process kept
+    /// (`build/direct_elf.rs`).
+    LinkRelocations,
+    /// A name, discarded section or GOT slot a Linux link written in
+    /// process looked up in a table: a few per symbol, and none for most
+    /// relocations.
+    LinkLookups,
     /// A libSystem symbol a macOS link's cut `libSystem.tbd` named
     /// (`build/libsystem.rs`).
     SystemSymbols,
@@ -125,6 +132,8 @@ const NAMES: [&str; COUNTS_LEN] = [
     "toolchain archive bytes read",
     "archive member files checked",
     "toolchain archive members linked",
+    "relocations linked in process",
+    "lookups linking in process",
     "system library symbols linked",
     "new executables launched",
     "test processes",

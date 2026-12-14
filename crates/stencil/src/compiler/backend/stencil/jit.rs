@@ -185,7 +185,13 @@ impl Bind {
 /// [`abi::NO_SLOT`](super::abi::NO_SLOT), which no bind has.
 #[inline]
 fn bind_of<'b>(binds: &'b [Bind], h: &Hole) -> Option<&'b Bind> {
-    binds.iter().find(|b| b.slot == h.key)
+    bind_for(binds, h.key)
+}
+
+/// The bind for the slot whose code is `key`.
+#[inline]
+fn bind_for(binds: &[Bind], key: u64) -> Option<&Bind> {
+    binds.iter().find(|b| b.slot == key)
 }
 
 /// A stencil key, built without allocating ([`key!`]).
@@ -1162,8 +1168,8 @@ impl<'a> Jit<'a> {
     }
 
     /// The name [`Jit::sym`] gave `s`.
-    fn sym_name(&self, s: Sym) -> String {
-        self.syms.get(s.0 as usize).cloned().unwrap_or_default()
+    fn sym_name(&self, s: Sym) -> &str {
+        self.syms.get(s.0 as usize).map_or("", String::as_str)
     }
 
     /// Every helper this part generated, in the order it was laid out.
@@ -2369,17 +2375,12 @@ impl<'a> Jit<'a> {
         // `key+ifold+fold`, `key+fold` and `key+ifold` once for the whole
         // library, and this is the loop that used to build those three names
         // with `format!` per emitted instruction.
-        // Only the holes with an `imm12` field are asked (`Stencil::lo12_holes`).
-        let holes = |s: &'static Stencil, at: &'static [u32]| {
-            at.iter().filter_map(move |i| s.holes.get(*i as usize))
-        };
+        // Only the holes with an `imm12` field are asked (`Stencil::lo12_fits`).
         for f in lib.fold_twins(s) {
-            let fits = holes(f, &f.lo12_holes).all(|h| {
-                bind_of(binds, h).and_then(Bind::literal).is_some_and(|v| {
-                    h.lo12
-                        .iter()
-                        .all(|(_, sc)| v % u64::from(*sc) == 0 && v / u64::from(*sc) < 4096)
-                })
+            let fits = f.lo12_fits.iter().all(|fit| {
+                bind_for(binds, fit.key)
+                    .and_then(Bind::literal)
+                    .is_some_and(|v| fit.takes(v))
             });
             if fits {
                 s = f;
@@ -2389,7 +2390,8 @@ impl<'a> Jit<'a> {
         // Then its narrow form, when every value a pair would take fits the
         // one `movz` that form keeps (`extract::narrow`).
         if let Some(n) = s.narrow.as_deref() {
-            let fits = holes(n, &n.movz_holes).all(|h| {
+            let mut holes = n.movz_holes.iter().filter_map(|i| n.holes.get(*i as usize));
+            let fits = holes.all(|h| {
                 bind_of(binds, h).is_some_and(|b| match b.val {
                     Val::Lit(x) => x as u32 >> 16 == 0,
                     Val::Word(Datum::I(x)) => x >> 16 == 0,
@@ -2400,14 +2402,14 @@ impl<'a> Jit<'a> {
                 s = n;
             }
         }
-        // The hole on the stencil's last instruction, once the fold above has
-        // settled which twin is being copied.
-        let tail = s.tail.and_then(|t| s.holes.get(t));
         let mut len = s.code.len();
         // Fallthrough elision: the continuation is the next stencil, so the
         // trailing branch is not patched, it is dropped. One A64 instruction,
         // or the five bytes of an x86-64 `jmp rel32`.
         let tail_bytes = if self.target.is_arm64() { 4 } else { 5 };
+        // The hole on the stencil's last instruction, once the fold above has
+        // settled which twin is being copied.
+        let tail = s.tail.and_then(|t| s.holes.get(t));
         // The hole whose branch is dropped, or none past every hole.
         let mut elided = usize::MAX;
         if let Some(Val::Jump(V::Fall)) = tail.and_then(|h| bind_of(binds, h)).map(|b| &b.val) {
@@ -2511,9 +2513,9 @@ impl<'a> Jit<'a> {
                     }
                 }
                 V::Sym(n) => {
-                    let n = self.sym_name(n);
                     for off in &h.branches {
-                        self.branch_reloc(at + *off as u64, Target::Symbol(n.clone().into()));
+                        let n = String::from(self.sym_name(n));
+                        self.branch_reloc(at + *off as u64, Target::Symbol(n.into()));
                     }
                 }
                 // The stencil laid out immediately after this one, which
@@ -2653,7 +2655,7 @@ impl<'a> Jit<'a> {
             Datum::Ptr(x) => self.region.pool_target(Target::Here(x)),
             Datum::Ext(n) => self.region.pool_target(Target::Symbol(n.into())),
             Datum::Sym(n) => {
-                let n = self.sym_name(n);
+                let n = String::from(self.sym_name(n));
                 self.region.pool_target(Target::Symbol(n.into()))
             }
         }

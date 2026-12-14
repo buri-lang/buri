@@ -336,7 +336,8 @@ struct Obj<'a> {
     first_global: usize,
     /// Each COMDAT group: its signature and its sections.
     groups: Vec<(&'a [u8], Vec<u32>)>,
-    /// Each section linked to another by `SHF_LINK_ORDER`, and that other.
+    /// Each section linked to another by `SHF_LINK_ORDER`, and that other,
+    /// sorted by the other.
     linked: Vec<(u32, u32)>,
 }
 
@@ -425,11 +426,12 @@ impl<'a> Obj<'a> {
                 .collect::<Result<Vec<_>, _>>()?;
             groups.push((signature, members));
         }
-        let linked = sections
+        let mut linked: Vec<_> = sections
             .iter()
             .enumerate()
             .filter_map(|(i, s)| Some((i as u32, s.link_order?)))
             .collect();
+        linked.sort_by_key(|&(_, to)| to);
         Ok(Obj {
             bytes,
             linked,
@@ -724,6 +726,11 @@ struct Link<'a> {
     relative: usize,
     /// The thread-local template's start, size and alignment.
     tls: (u64, u64, u64),
+    /// The relocations of the kept sections.
+    relocations: u64,
+    /// The names, discarded sections and GOT slots looked up in a table:
+    /// [`Count::LinkLookups`](crate::build::counted::Count::LinkLookups).
+    lookups: std::cell::Cell<u64>,
 }
 
 fn align_up(v: u64, a: u64) -> u64 {
@@ -733,6 +740,29 @@ fn align_up(v: u64, a: u64) -> u64 {
 impl<'a> Link<'a> {
     fn file(&self, f: u32) -> Result<&'a Obj<'a>, String> {
         self.files.get(f as usize).copied().ok_or_else(cut)
+    }
+
+    fn looked_up(&self) {
+        self.lookups.set(self.lookups.get() + 1);
+    }
+
+    /// The definition, or reference, that won the global `name`.
+    fn global(&self, name: &[u8]) -> Option<Def> {
+        self.looked_up();
+        self.globals.get(name).copied()
+    }
+
+    /// Whether section `sec` of object `file` is in a group another
+    /// object's copy replaced.
+    fn discarded(&self, file: u32, sec: u32) -> bool {
+        self.looked_up();
+        self.discarded.contains(&(file, sec))
+    }
+
+    /// The GOT slot holding `to`'s address, as an offset into the GOT.
+    fn got_slot(&self, to: To<'a>) -> Option<u64> {
+        self.looked_up();
+        self.got.get(&to).copied()
     }
 
     /// Adds object `id`'s groups, sections and globals.
@@ -755,7 +785,7 @@ impl<'a> Link<'a> {
             let weak = u8::from(sym.bind() == STB_WEAK);
             // A definition in a group another object's copy replaced is a
             // reference to that copy.
-            let undefined = (sym.shndx == SHN_UNDEF) | self.discarded.contains(&(id, sym.shndx));
+            let undefined = (sym.shndx == SHN_UNDEF) | self.discarded(id, sym.shndx);
             let rank = match (sym.shndx, undefined) {
                 (SHN_COMMON, _) => COMMON,
                 (_, true) => UNDEF - weak,
@@ -766,7 +796,7 @@ impl<'a> Link<'a> {
                 sym: i as u32,
                 rank,
             };
-            let old = self.globals.get(sym.name).copied();
+            let old = self.global(sym.name);
             let old_rank = old.map_or(UNDEF_WEAK, |d| d.rank);
             ((rank, old_rank) != (STRONG, STRONG))
                 .then_some(())
@@ -793,7 +823,7 @@ impl<'a> Link<'a> {
     /// Pulls the archive members that define what's undefined.
     fn resolve(&mut self) -> Result<(), String> {
         while let Some(name) = self.pending.pop() {
-            let undefined = self.globals.get(name).is_some_and(|d| d.rank == UNDEF);
+            let undefined = self.global(name).is_some_and(|d| d.rank == UNDEF);
             let member = self.lib.lazy.get(name).copied();
             if let Some(m) = member.filter(|m| undefined && !self.pulled.contains_key(m)) {
                 let obj = self.lib.member(m)?;
@@ -806,8 +836,9 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
-    /// What symbol `sym` of object `file` is.
-    fn to(&mut self, file: u32, sym: u32) -> Result<To<'a>, String> {
+    /// Works out what every symbol of object `file` is, the first time one
+    /// of its sections is kept.
+    fn fill(&mut self, file: u32) -> Result<(), String> {
         let f = file as usize;
         if self.targets.get(f).is_none_or(Vec::is_empty) {
             let obj = self.file(file)?;
@@ -819,8 +850,15 @@ impl<'a> Link<'a> {
             }
             *self.targets.get_mut(f).ok_or_else(cut)? = all;
         }
+        Ok(())
+    }
+
+    /// What symbol `sym` of object `file` is, once [`Link::fill`] has
+    /// filled the object's: every kept section's object is filled before
+    /// anything after [`Link::collect`] asks.
+    fn target(&self, file: u32, sym: u32) -> Result<To<'a>, String> {
         self.targets
-            .get(f)
+            .get(file as usize)
             .and_then(|t| t.get(sym as usize))
             .copied()
             .ok_or_else(cut)
@@ -836,7 +874,7 @@ impl<'a> Link<'a> {
         if (i as usize) < obj.first_global {
             return Ok(in_section(file, s));
         }
-        let def = *self.globals.get(s.name).ok_or_else(cut)?;
+        let def = self.global(s.name).ok_or_else(cut)?;
         let start_stop = s
             .name
             .strip_prefix(b"__start_")
@@ -861,20 +899,30 @@ impl<'a> Link<'a> {
     /// Keeps section `sec` of object `file`, and what it keeps.
     fn mark(&mut self, file: u32, sec: u32) -> Result<(), String> {
         let obj = self.file(file)?;
+        let live = self
+            .live
+            .get(file as usize)
+            .and_then(|l| l.get(sec as usize))
+            .ok_or_else(cut)?;
+        // Most relocations reach a section that is already kept, which needs
+        // no look at the discarded groups.
+        if *live {
+            return Ok(());
+        }
         let wanted = obj
             .sections
             .get(sec as usize)
             .is_some_and(|s| s.out.is_some())
-            & !self.discarded.contains(&(file, sec));
-        let live = self
-            .live
-            .get_mut(file as usize)
-            .and_then(|l| l.get_mut(sec as usize))
-            .ok_or_else(cut)?;
-        if wanted & !*live {
-            *live = true;
+            & !self.discarded(file, sec);
+        if wanted {
+            #[expect(clippy::indexing_slicing, reason = "read just above")]
+            {
+                self.live[file as usize][sec as usize] = true;
+            }
             self.work.push((file, sec));
-            for &(child, _) in obj.linked.iter().filter(|(_, to)| *to == sec) {
+            let from = obj.linked.partition_point(|&(_, to)| to < sec);
+            let children = obj.linked.iter().skip(from);
+            for &(child, _) in children.take_while(|&&(_, to)| to == sec) {
                 self.mark(file, child)?;
             }
         }
@@ -888,10 +936,7 @@ impl<'a> Link<'a> {
             .iter()
             .map(|o| vec![false; o.sections.len()])
             .collect();
-        let start = *self
-            .globals
-            .get(b"_start".as_slice())
-            .ok_or("nothing defines _start")?;
+        let start = self.global(b"_start").ok_or("nothing defines _start")?;
         let entry = self.resolve_symbol(start.file, start.sym)?;
         self.reach(entry)?;
         for f in 0..self.files.len() as u32 {
@@ -909,8 +954,13 @@ impl<'a> Link<'a> {
         while let Some((f, s)) = self.work.pop() {
             let obj = self.file(f)?;
             let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
+            // Only an object a kept section relocates against has its symbols
+            // worked out: any other may name one nothing defines.
+            if sec.rela.1 != 0 {
+                self.fill(f)?;
+            }
             for r in obj.relas(sec) {
-                let to = self.to(f, r?.sym)?;
+                let to = self.target(f, r?.sym)?;
                 self.reach(to)?;
             }
         }
@@ -977,8 +1027,9 @@ impl<'a> Link<'a> {
     fn place_commons(&mut self) -> Result<(), String> {
         for f in 0..self.files.len() as u32 {
             let obj = self.file(f)?;
-            for (i, s) in obj.symbols.iter().enumerate().skip(obj.first_global) {
-                let def = self.globals.get(s.name).copied();
+            let globals = obj.symbols.iter().enumerate().skip(obj.first_global);
+            for (i, s) in globals.filter(|(_, s)| s.shndx == SHN_COMMON) {
+                let def = self.global(s.name);
                 if def.is_some_and(|d| d.rank == COMMON && (d.file, d.sym) == (f, i as u32)) {
                     self.common_of.insert(s.name, self.commons.len() as u32);
                     self.commons.push((s.name, s.size, s.value.max(1)));
@@ -1063,21 +1114,23 @@ impl<'a> Link<'a> {
         }
         // The GOT's slots, and the words that move with the program.
         let mut relative = 0usize;
+        let mut relocations = 0;
         for p in &placed {
             for &(f, s) in p.pieces.iter().filter(|(f, _)| *f != u32::MAX) {
                 let obj = self.file(f)?;
                 let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
                 for r in obj.relas(sec) {
                     let r = r?;
+                    relocations += 1;
                     if reads_got(self.machine, r.kind) {
-                        let to = self.to(f, r.sym)?;
-                        if !self.got.contains_key(&to) {
+                        let to = self.target(f, r.sym)?;
+                        if self.got_slot(to).is_none() {
                             self.got.insert(to, 8 * self.got_order.len() as u64);
                             self.got_order.push(to);
                             relative += usize::from(moves(to));
                         }
                     } else {
-                        let moving = absolute(self.machine, r.kind) & moves(self.to(f, r.sym)?);
+                        let moving = absolute(self.machine, r.kind) & moves(self.target(f, r.sym)?);
                         ((sec.flags & SHF_WRITE != 0) | !moving)
                             .then_some(())
                             .ok_or_else(|| {
@@ -1092,6 +1145,7 @@ impl<'a> Link<'a> {
             }
         }
         self.relative = relative;
+        self.relocations = relocations;
         self.placed = placed;
         Ok(())
     }
@@ -1318,9 +1372,12 @@ impl<'a> Link<'a> {
                     .get(s as usize)
                     .map_or(&b""[..], |s| s.name);
                 let at = self.addr.get(f as usize).and_then(|a| a.get(s as usize));
-                match self.placed.iter().find(|p| p.out == Out::EhFrame) {
-                    Some(empty) if name == b".eh_frame" => empty.addr,
-                    _ => placed(at, name)? + v,
+                let eh_frame = (name == b".eh_frame")
+                    .then(|| self.placed.iter().find(|p| p.out == Out::EhFrame))
+                    .flatten();
+                match eh_frame {
+                    Some(empty) => empty.addr,
+                    None => placed(at, name)? + v,
                 }
             }
             To::Abs(v) => v,
@@ -1358,16 +1415,14 @@ impl<'a> Link<'a> {
                 let mut relas = obj.relas(sec);
                 while let Some(r) = relas.next() {
                     let r = r?;
-                    let to = self
-                        .targets
-                        .get(f as usize)
-                        .and_then(|t| t.get(r.sym as usize))
-                        .copied()
-                        .ok_or_else(cut)?;
+                    let to = self.target(f, r.sym)?;
                     let place = addr + r.offset;
                     let at = base + r.offset as usize;
                     let s_a = self.value(to, layout)?.wrapping_add(r.addend as u64);
-                    let got = self.got.get(&to).map(|g| got_addr + g);
+                    let got = reads_got(self.machine, r.kind)
+                        .then(|| self.got_slot(to))
+                        .flatten()
+                        .map(|g| got_addr + g);
                     let skip = match self.machine {
                         EM_AARCH64 => self.aarch64(buf, at, r.kind, to, s_a, place, got)?,
                         _ => self.x86_64(buf, at, r.kind, s_a, r.addend, place, got)?,
@@ -1685,14 +1740,15 @@ impl<'a> Link<'a> {
             let obj = self.file(f)?;
             for (i, s) in obj.symbols.iter().enumerate().skip(1) {
                 let global = i >= obj.first_global;
-                let def = self.globals.get(s.name).copied();
-                let wins =
-                    def.is_some_and(|d| (d.file, d.sym) == (f, i as u32) && d.rank >= COMMON);
+                let wins = || {
+                    let def = self.global(s.name);
+                    def.is_some_and(|d| (d.file, d.sym) == (f, i as u32) && d.rank >= COMMON)
+                };
                 let named = !s.name.is_empty()
                     && !matches!(s.kind(), STT_SECTION | STT_FILE)
                     && !s.name.starts_with(b".L")
                     && !s.name.starts_with(b"$");
-                if !named || (global && !wins) {
+                if !named || (global && !wins()) {
                     continue;
                 }
                 let (shndx, value) = match s.shndx {
@@ -1850,6 +1906,8 @@ pub fn link(
         got_order: Vec::new(),
         relative: 0,
         tls: (0, 0, 1),
+        relocations: 0,
+        lookups: std::cell::Cell::new(0),
     };
     // The archive members a program pulls add about as many globals as its
     // own objects name, so twice those fits the table without growing it.
@@ -1927,7 +1985,7 @@ pub fn link(
             put64(buf, dynamic.offset as usize + 16 * i, tag)?;
             put64(buf, dynamic.offset as usize + 16 * i + 8, value)?;
         }
-        let start = *link.globals.get(b"_start".as_slice()).ok_or_else(cut)?;
+        let start = link.global(b"_start").ok_or_else(cut)?;
         let entry = link.value(link.resolve_symbol(start.file, start.sym)?, &layout)?;
         header(
             buf,
@@ -2073,7 +2131,11 @@ pub fn link(
     };
     write().inspect_err(|_| {
         let _ = std::fs::remove_file(out);
-    })
+    })?;
+    use crate::build::counted::{add_n, Count};
+    add_n(Count::LinkRelocations, link.relocations);
+    add_n(Count::LinkLookups, link.lookups.get());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2159,6 +2221,8 @@ mod tests {
             got_order: Vec::new(),
             relative: 0,
             tls: (0, 0, 1),
+            relocations: 0,
+            lookups: std::cell::Cell::new(0),
         };
         let page = if machine == EM_AARCH64 {
             0x10000
