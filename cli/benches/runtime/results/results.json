@@ -12,7 +12,7 @@
         "Zig": "zig 0.17.1; -O ReleaseFast",
         "Go": "go version go1.27.4 darwin/arm64; default go build",
         "Roc": "Roc compiler version nightly-2026-12-08-e7b92d0; roc build --opt=speed, echo platform",
-        "Buri": "buri from land/runtime-gap-4, the held-splice change on top of land/runtime-gap-3 (cargo build --release --features backend-llvm), for both columns, measured 2026-12-13 at a 1-minute load of 4–51. Compare its columns by instructions retired. The other languages are from 2026-12-10; buri build --release (LLVM) for Buri, the default dev build for Buri dev"
+        "Buri": "buri from land/runtime-gap-5, nested variants and matched pairs taken apart, on top of land/runtime-gap-4 (cargo build --release --features backend-llvm), for both columns, measured 2026-12-13 at a 1-minute load of 10–50. Compare its columns by instructions retired. The other languages are from 2026-12-10; buri build --release (LLVM) for Buri, the default dev build for Buri dev"
     },
     "runs_per_language": 5,
     "wall": "best of runs",
@@ -70,7 +70,7 @@
             "peak_bytes": 1.843,
             "size": 58.069,
             "compile_s": 4.716,
-            "fastest_count": 3,
+            "fastest_count": 2,
             "programs": 49
         },
         "roc": {
@@ -85,24 +85,24 @@
             "programs": 20
         },
         "buri": {
-            "wall_s": 2.122,
-            "cpu_s": 2.049,
-            "instructions": 2.626,
-            "cycles": 1.838,
-            "peak_bytes": 1.744,
-            "size": 13.862,
-            "compile_s": 1.661,
-            "fastest_count": 1,
+            "wall_s": 2.311,
+            "cpu_s": 2.085,
+            "instructions": 2.605,
+            "cycles": 1.875,
+            "peak_bytes": 1.745,
+            "size": 13.870,
+            "compile_s": 1.400,
+            "fastest_count": 2,
             "programs": 49
         },
         "buri_dev": {
-            "wall_s": 6.141,
-            "cpu_s": 5.886,
-            "instructions": 7.209,
-            "cycles": 5.338,
-            "peak_bytes": 1.801,
-            "size": 12.789,
-            "compile_s": 0.324,
+            "wall_s": 6.720,
+            "cpu_s": 6.698,
+            "instructions": 7.182,
+            "cycles": 5.540,
+            "peak_bytes": 1.807,
+            "size": 12.766,
+            "compile_s": 0.183,
             "fastest_count": 0,
             "programs": 49
         }
@@ -120,17 +120,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 27.62,
-                    "load_before": 15.82,
-                    "load_max": 35.89,
-                    "when": "2026-12-13 14:46:42"
+                    "load_after": 23.21,
+                    "load_before": 44.09,
+                    "load_max": 45.72,
+                    "when": "2026-12-13 18:19:10"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 27.62,
-                    "load_before": 15.82,
-                    "load_max": 35.89,
-                    "when": "2026-12-13 14:46:42"
+                    "load_after": 23.21,
+                    "load_before": 44.09,
+                    "load_max": 45.72,
+                    "when": "2026-12-13 18:19:10"
                 },
                 "roc": {
                     "attempts": 1,
@@ -208,26 +208,26 @@
                     "size": 86352
                 },
                 "buri": {
-                    "wall_s": 3.3040,
-                    "wall_median_s": 3.4718,
-                    "cpu_s": 3.150,
-                    "instructions": 55433128358,
-                    "cycles": 9790360436,
-                    "peak_bytes": 5833112,
-                    "max_rss_bytes": 6520832,
-                    "compile_s": 0.330,
-                    "size": 609344
+                    "wall_s": 2.2887,
+                    "wall_median_s": 2.3356,
+                    "cpu_s": 2.280,
+                    "instructions": 55309490956,
+                    "cycles": 8267933240,
+                    "peak_bytes": 5816728,
+                    "max_rss_bytes": 6504448,
+                    "compile_s": 0.270,
+                    "size": 609328
                 },
                 "buri_dev": {
-                    "wall_s": 24.0813,
-                    "wall_median_s": 43.4273,
-                    "cpu_s": 22.230,
-                    "instructions": 348163520267,
-                    "cycles": 73940214924,
-                    "peak_bytes": 6504856,
-                    "max_rss_bytes": 6914048,
+                    "wall_s": 18.1218,
+                    "wall_median_s": 18.5113,
+                    "cpu_s": 18.100,
+                    "instructions": 347929933689,
+                    "cycles": 67763587280,
+                    "peak_bytes": 6488472,
+                    "max_rss_bytes": 7192576,
                     "compile_s": 0.020,
-                    "size": 566340
+                    "size": 566324
                 }
             },
             "fastest": "c_o3"
@@ -244,17 +244,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 22.35,
-                    "load_before": 27.62,
-                    "load_max": 30.02,
-                    "when": "2026-12-13 14:48:16"
+                    "load_after": 36.66,
+                    "load_before": 23.21,
+                    "load_max": 43.20,
+                    "when": "2026-12-13 18:20:28"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 22.35,
-                    "load_before": 27.62,
-                    "load_max": 30.02,
-                    "when": "2026-12-13 14:48:16"
+                    "load_after": 36.66,
+                    "load_before": 23.21,
+                    "load_max": 43.20,
+                    "when": "2026-12-13 18:20:28"
                 },
                 "roc": {
                     "attempts": 1,
@@ -332,26 +332,26 @@
                     "size": 68128
                 },
                 "buri": {
-                    "wall_s": 2.7826,
-                    "wall_median_s": 4.1405,
-                    "cpu_s": 2.010,
-                    "instructions": 21585693595,
-                    "cycles": 6378721563,
-                    "peak_bytes": 12206512,
-                    "max_rss_bytes": 12386304,
-                    "compile_s": 0.120,
-                    "size": 574224
+                    "wall_s": 2.3273,
+                    "wall_median_s": 2.3504,
+                    "cpu_s": 1.910,
+                    "instructions": 21572022802,
+                    "cycles": 6226083358,
+                    "peak_bytes": 11780528,
+                    "max_rss_bytes": 12124160,
+                    "compile_s": 0.070,
+                    "size": 574208
                 },
                 "buri_dev": {
-                    "wall_s": 7.5849,
-                    "wall_median_s": 10.8075,
-                    "cpu_s": 7.380,
-                    "instructions": 79383537035,
-                    "cycles": 24559350206,
-                    "peak_bytes": 12239280,
-                    "max_rss_bytes": 12386304,
-                    "compile_s": 0.020,
-                    "size": 528420
+                    "wall_s": 8.4516,
+                    "wall_median_s": 10.6584,
+                    "cpu_s": 7.600,
+                    "instructions": 79390500636,
+                    "cycles": 25414573914,
+                    "peak_bytes": 12337584,
+                    "max_rss_bytes": 12779520,
+                    "compile_s": 0.010,
+                    "size": 528404
                 }
             },
             "fastest": "c_o3"
@@ -368,17 +368,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 18.05,
-                    "load_before": 22.35,
-                    "load_max": 22.35,
-                    "when": "2026-12-13 14:48:40"
+                    "load_after": 26.88,
+                    "load_before": 36.66,
+                    "load_max": 36.66,
+                    "when": "2026-12-13 18:20:49"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 18.05,
-                    "load_before": 22.35,
-                    "load_max": 22.35,
-                    "when": "2026-12-13 14:48:40"
+                    "load_after": 26.88,
+                    "load_before": 36.66,
+                    "load_max": 36.66,
+                    "when": "2026-12-13 18:20:49"
                 }
             },
             "languages": {
@@ -438,26 +438,26 @@
                     "size": 2429730
                 },
                 "buri": {
-                    "wall_s": 0.9568,
-                    "wall_median_s": 0.9616,
-                    "cpu_s": 0.940,
-                    "instructions": 7155119148,
-                    "cycles": 3206620319,
-                    "peak_bytes": 43532744,
-                    "max_rss_bytes": 44105728,
-                    "compile_s": 0.090,
+                    "wall_s": 0.8326,
+                    "wall_median_s": 0.8332,
+                    "cpu_s": 0.820,
+                    "instructions": 7154302552,
+                    "cycles": 3001800152,
+                    "peak_bytes": 43450824,
+                    "max_rss_bytes": 44072960,
+                    "compile_s": 0.080,
                     "size": 574288
                 },
                 "buri_dev": {
-                    "wall_s": 2.8477,
-                    "wall_median_s": 2.8639,
-                    "cpu_s": 2.830,
-                    "instructions": 24386220931,
-                    "cycles": 10067412247,
-                    "peak_bytes": 43516360,
+                    "wall_s": 2.5902,
+                    "wall_median_s": 2.5969,
+                    "cpu_s": 2.580,
+                    "instructions": 24384185147,
+                    "cycles": 9537295332,
+                    "peak_bytes": 43467208,
                     "max_rss_bytes": 44105728,
-                    "compile_s": 0.020,
-                    "size": 529972
+                    "compile_s": 0.010,
+                    "size": 529956
                 }
             },
             "fastest": "zig"
@@ -474,17 +474,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 16.18,
-                    "load_before": 18.05,
-                    "load_max": 18.05,
-                    "when": "2026-12-13 14:48:47"
+                    "load_after": 24.89,
+                    "load_before": 26.88,
+                    "load_max": 26.88,
+                    "when": "2026-12-13 18:20:55"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 16.18,
-                    "load_before": 18.05,
-                    "load_max": 18.05,
-                    "when": "2026-12-13 14:48:47"
+                    "load_after": 24.89,
+                    "load_before": 26.88,
+                    "load_max": 26.88,
+                    "when": "2026-12-13 18:20:55"
                 }
             },
             "languages": {
@@ -544,26 +544,26 @@
                     "size": 2446498
                 },
                 "buri": {
-                    "wall_s": 0.4541,
-                    "wall_median_s": 0.4878,
-                    "cpu_s": 0.440,
-                    "instructions": 7852648570,
-                    "cycles": 1575216552,
+                    "wall_s": 0.4053,
+                    "wall_median_s": 0.4075,
+                    "cpu_s": 0.390,
+                    "instructions": 7851004580,
+                    "cycles": 1485097088,
                     "peak_bytes": 26853760,
                     "max_rss_bytes": 27525120,
-                    "compile_s": 0.090,
-                    "size": 574112
+                    "compile_s": 0.070,
+                    "size": 574096
                 },
                 "buri_dev": {
-                    "wall_s": 0.5587,
-                    "wall_median_s": 0.5665,
-                    "cpu_s": 0.540,
-                    "instructions": 9843050642,
-                    "cycles": 2007657039,
+                    "wall_s": 0.5368,
+                    "wall_median_s": 0.5388,
+                    "cpu_s": 0.520,
+                    "instructions": 9842965594,
+                    "cycles": 1969355336,
                     "peak_bytes": 26870144,
                     "max_rss_bytes": 27492352,
-                    "compile_s": 0.020,
-                    "size": 512948
+                    "compile_s": 0.010,
+                    "size": 512932
                 }
             },
             "fastest": "buri"
@@ -580,17 +580,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 11.87,
-                    "load_before": 16.18,
-                    "load_max": 16.18,
-                    "when": "2026-12-13 14:49:22"
+                    "load_after": 15.02,
+                    "load_before": 24.89,
+                    "load_max": 24.89,
+                    "when": "2026-12-13 18:21:28"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 11.87,
-                    "load_before": 16.18,
-                    "load_max": 16.18,
-                    "when": "2026-12-13 14:49:22"
+                    "load_after": 15.02,
+                    "load_before": 24.89,
+                    "load_max": 24.89,
+                    "when": "2026-12-13 18:21:28"
                 }
             },
             "languages": {
@@ -650,25 +650,25 @@
                     "size": 2114946
                 },
                 "buri": {
-                    "wall_s": 1.5504,
-                    "wall_median_s": 1.5527,
-                    "cpu_s": 1.540,
-                    "instructions": 14952781089,
-                    "cycles": 5589678002,
+                    "wall_s": 1.5028,
+                    "wall_median_s": 1.5184,
+                    "cpu_s": 1.490,
+                    "instructions": 14952599015,
+                    "cycles": 5588387619,
                     "peak_bytes": 1458560,
                     "max_rss_bytes": 2080768,
-                    "compile_s": 0.080,
+                    "compile_s": 0.060,
                     "size": 523632
                 },
                 "buri_dev": {
-                    "wall_s": 4.2103,
-                    "wall_median_s": 4.2372,
-                    "cpu_s": 4.180,
-                    "instructions": 62188520687,
-                    "cycles": 15038308589,
-                    "peak_bytes": 1442176,
+                    "wall_s": 3.9924,
+                    "wall_median_s": 4.0465,
+                    "cpu_s": 3.980,
+                    "instructions": 62188913036,
+                    "cycles": 14904809610,
+                    "peak_bytes": 1458560,
                     "max_rss_bytes": 2064384,
-                    "compile_s": 0.040,
+                    "compile_s": 0.010,
                     "size": 477556
                 }
             },
@@ -686,17 +686,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 9.63,
-                    "load_before": 11.87,
-                    "load_max": 11.87,
-                    "when": "2026-12-13 14:50:24"
+                    "load_after": 33.83,
+                    "load_before": 15.02,
+                    "load_max": 42.02,
+                    "when": "2026-12-13 18:23:04"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 9.63,
-                    "load_before": 11.87,
-                    "load_max": 11.87,
-                    "when": "2026-12-13 14:50:24"
+                    "load_after": 33.83,
+                    "load_before": 15.02,
+                    "load_max": 42.02,
+                    "when": "2026-12-13 18:23:04"
                 }
             },
             "languages": {
@@ -756,26 +756,26 @@
                     "size": 2429922
                 },
                 "buri": {
-                    "wall_s": 2.3725,
-                    "wall_median_s": 2.3771,
-                    "cpu_s": 2.360,
-                    "instructions": 57930662554,
-                    "cycles": 8573819324,
+                    "wall_s": 2.8215,
+                    "wall_median_s": 4.5208,
+                    "cpu_s": 2.490,
+                    "instructions": 57937036752,
+                    "cycles": 8787614033,
                     "peak_bytes": 1507712,
-                    "max_rss_bytes": 2113536,
+                    "max_rss_bytes": 2097152,
                     "compile_s": 0.100,
-                    "size": 573584
+                    "size": 573568
                 },
                 "buri_dev": {
-                    "wall_s": 6.7608,
-                    "wall_median_s": 8.4733,
-                    "cpu_s": 6.730,
-                    "instructions": 120879312547,
-                    "cycles": 23758868740,
-                    "peak_bytes": 1491328,
+                    "wall_s": 11.0883,
+                    "wall_median_s": 11.3704,
+                    "cpu_s": 9.110,
+                    "instructions": 120911560534,
+                    "cycles": 28735854566,
+                    "peak_bytes": 1507712,
                     "max_rss_bytes": 2097152,
-                    "compile_s": 0.030,
-                    "size": 528340
+                    "compile_s": 0.010,
+                    "size": 528324
                 }
             },
             "fastest": "c_o2"
@@ -792,10 +792,10 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 7.36,
-                    "load_before": 9.63,
-                    "load_max": 9.63,
-                    "when": "2026-12-13 14:51:01"
+                    "load_after": 20.13,
+                    "load_before": 33.83,
+                    "load_max": 33.83,
+                    "when": "2026-12-13 18:23:44"
                 },
                 "roc": {
                     "attempts": 1,
@@ -806,10 +806,10 @@
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 7.36,
-                    "load_before": 9.63,
-                    "load_max": 9.63,
-                    "when": "2026-12-13 14:51:01"
+                    "load_after": 20.13,
+                    "load_before": 33.83,
+                    "load_max": 33.83,
+                    "when": "2026-12-13 18:23:44"
                 }
             },
             "languages": {
@@ -880,26 +880,26 @@
                     "size": 68272
                 },
                 "buri": {
-                    "wall_s": 1.3206,
-                    "wall_median_s": 1.3439,
-                    "cpu_s": 1.310,
-                    "instructions": 16296671699,
-                    "cycles": 4847112171,
-                    "peak_bytes": 14598528,
-                    "max_rss_bytes": 15237120,
+                    "wall_s": 1.3008,
+                    "wall_median_s": 1.3397,
+                    "cpu_s": 1.290,
+                    "instructions": 15497574012,
+                    "cycles": 4696326760,
+                    "peak_bytes": 15679872,
+                    "max_rss_bytes": 16318464,
                     "compile_s": 0.120,
                     "size": 573360
                 },
                 "buri_dev": {
-                    "wall_s": 4.7020,
-                    "wall_median_s": 4.7438,
-                    "cpu_s": 4.690,
-                    "instructions": 59301042043,
-                    "cycles": 16969192667,
-                    "peak_bytes": 65143216,
-                    "max_rss_bytes": 65781760,
+                    "wall_s": 4.8340,
+                    "wall_median_s": 5.0634,
+                    "cpu_s": 4.820,
+                    "instructions": 58634789414,
+                    "cycles": 17466219328,
+                    "peak_bytes": 71434672,
+                    "max_rss_bytes": 72073216,
                     "compile_s": 0.020,
-                    "size": 528788
+                    "size": 528772
                 }
             },
             "fastest": "c_o3"
@@ -916,17 +916,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 4.61,
-                    "load_before": 4.61,
-                    "load_max": 4.61,
-                    "when": "2026-12-13 13:37:55"
+                    "load_after": 20.13,
+                    "load_before": 20.13,
+                    "load_max": 20.13,
+                    "when": "2026-12-13 18:23:44"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 36.51,
-                    "load_before": 36.51,
-                    "load_max": 36.51,
-                    "when": "2026-12-12 20:46:36"
+                    "load_after": 20.13,
+                    "load_before": 20.13,
+                    "load_max": 20.13,
+                    "when": "2026-12-13 18:23:44"
                 },
                 "roc": {
                     "attempts": 1,
@@ -1004,26 +1004,26 @@
                     "size": 67680
                 },
                 "buri": {
-                    "wall_s": 0.0087,
-                    "wall_median_s": 0.0089,
+                    "wall_s": 0.0090,
+                    "wall_median_s": 0.0094,
                     "cpu_s": 0.000,
-                    "instructions": 105039180,
-                    "cycles": 23807666,
+                    "instructions": 104400839,
+                    "cycles": 23795983,
                     "peak_bytes": 16613808,
                     "max_rss_bytes": 17203200,
                     "compile_s": 0.050,
                     "size": 556224
                 },
                 "buri_dev": {
-                    "wall_s": 0.0312,
-                    "wall_median_s": 0.0339,
-                    "cpu_s": 0.020,
-                    "instructions": 341336471,
-                    "cycles": 76656849,
+                    "wall_s": 0.0202,
+                    "wall_median_s": 0.0204,
+                    "cpu_s": 0.010,
+                    "instructions": 341020254,
+                    "cycles": 64001884,
                     "peak_bytes": 16613808,
                     "max_rss_bytes": 17203200,
-                    "compile_s": 0.020,
-                    "size": 510164
+                    "compile_s": 0.010,
+                    "size": 510148
                 }
             },
             "fastest": "c_o3"
@@ -1040,17 +1040,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 4.61,
-                    "load_before": 4.61,
-                    "load_max": 4.61,
-                    "when": "2026-12-13 13:37:55"
+                    "load_after": 20.13,
+                    "load_before": 20.13,
+                    "load_max": 20.13,
+                    "when": "2026-12-13 18:23:45"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 38.07,
-                    "load_before": 36.51,
-                    "load_max": 38.07,
-                    "when": "2026-12-12 20:46:36"
+                    "load_after": 20.13,
+                    "load_before": 20.13,
+                    "load_max": 20.13,
+                    "when": "2026-12-13 18:23:45"
                 },
                 "roc": {
                     "attempts": 1,
@@ -1128,26 +1128,26 @@
                     "size": 67744
                 },
                 "buri": {
-                    "wall_s": 0.0142,
-                    "wall_median_s": 0.0146,
+                    "wall_s": 0.0140,
+                    "wall_median_s": 0.0141,
                     "cpu_s": 0.010,
-                    "instructions": 236325279,
-                    "cycles": 43074517,
+                    "instructions": 235699136,
+                    "cycles": 42594860,
                     "peak_bytes": 16515504,
-                    "max_rss_bytes": 17121280,
-                    "compile_s": 0.050,
+                    "max_rss_bytes": 17137664,
+                    "compile_s": 0.040,
                     "size": 556224
                 },
                 "buri_dev": {
-                    "wall_s": 0.0261,
-                    "wall_median_s": 0.0271,
-                    "cpu_s": 0.010,
-                    "instructions": 273385010,
-                    "cycles": 56068928,
-                    "peak_bytes": 16515504,
-                    "max_rss_bytes": 17121280,
+                    "wall_s": 0.0132,
+                    "wall_median_s": 0.0134,
+                    "cpu_s": 0.000,
+                    "instructions": 272669534,
+                    "cycles": 39986603,
+                    "peak_bytes": 16499120,
+                    "max_rss_bytes": 17104896,
                     "compile_s": 0.010,
-                    "size": 510164
+                    "size": 510148
                 }
             },
             "fastest": "zig"
@@ -1164,17 +1164,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 5.97,
-                    "load_before": 7.36,
-                    "load_max": 7.36,
-                    "when": "2026-12-13 14:51:39"
+                    "load_after": 22.32,
+                    "load_before": 20.13,
+                    "load_max": 25.20,
+                    "when": "2026-12-13 18:24:40"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 5.97,
-                    "load_before": 7.36,
-                    "load_max": 7.36,
-                    "when": "2026-12-13 14:51:39"
+                    "load_after": 22.32,
+                    "load_before": 20.13,
+                    "load_max": 25.20,
+                    "when": "2026-12-13 18:24:40"
                 },
                 "roc": {
                     "attempts": 1,
@@ -1252,26 +1252,26 @@
                     "size": 67840
                 },
                 "buri": {
-                    "wall_s": 1.0742,
-                    "wall_median_s": 1.0766,
+                    "wall_s": 1.0702,
+                    "wall_median_s": 1.0841,
                     "cpu_s": 1.060,
-                    "instructions": 4849612925,
-                    "cycles": 3863384909,
+                    "instructions": 4848470603,
+                    "cycles": 3859100059,
                     "peak_bytes": 35307976,
-                    "max_rss_bytes": 35913728,
-                    "compile_s": 0.070,
-                    "size": 574144
+                    "max_rss_bytes": 35897344,
+                    "compile_s": 0.060,
+                    "size": 574128
                 },
                 "buri_dev": {
-                    "wall_s": 5.1403,
-                    "wall_median_s": 5.2243,
-                    "cpu_s": 5.120,
-                    "instructions": 29968338949,
-                    "cycles": 18571001630,
-                    "peak_bytes": 35324360,
+                    "wall_s": 7.9460,
+                    "wall_median_s": 8.4694,
+                    "cpu_s": 6.600,
+                    "instructions": 29998841402,
+                    "cycles": 20781867758,
+                    "peak_bytes": 35340744,
                     "max_rss_bytes": 35897344,
-                    "compile_s": 0.020,
-                    "size": 530500
+                    "compile_s": 0.010,
+                    "size": 530484
                 }
             },
             "fastest": "c_o3"
@@ -1288,17 +1288,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 5.32,
-                    "load_before": 5.97,
-                    "load_max": 5.97,
-                    "when": "2026-12-13 14:51:52"
+                    "load_after": 20.25,
+                    "load_before": 22.32,
+                    "load_max": 22.32,
+                    "when": "2026-12-13 18:24:59"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 5.32,
-                    "load_before": 5.97,
-                    "load_max": 5.97,
-                    "when": "2026-12-13 14:51:52"
+                    "load_after": 20.25,
+                    "load_before": 22.32,
+                    "load_max": 22.32,
+                    "when": "2026-12-13 18:24:59"
                 }
             },
             "languages": {
@@ -1358,22 +1358,22 @@
                     "size": 2481586
                 },
                 "buri": {
-                    "wall_s": 0.5339,
-                    "wall_median_s": 0.5397,
-                    "cpu_s": 0.520,
-                    "instructions": 10095146392,
-                    "cycles": 1928905802,
+                    "wall_s": 0.6132,
+                    "wall_median_s": 0.6192,
+                    "cpu_s": 0.570,
+                    "instructions": 10095301533,
+                    "cycles": 1982980009,
                     "peak_bytes": 149422608,
                     "max_rss_bytes": 150028288,
-                    "compile_s": 0.170,
-                    "size": 609184
+                    "compile_s": 0.150,
+                    "size": 609168
                 },
                 "buri_dev": {
-                    "wall_s": 1.5882,
-                    "wall_median_s": 1.5970,
-                    "cpu_s": 1.570,
-                    "instructions": 22337073549,
-                    "cycles": 5739173227,
+                    "wall_s": 2.4204,
+                    "wall_median_s": 2.4730,
+                    "cpu_s": 2.050,
+                    "instructions": 22353214664,
+                    "cycles": 6729507348,
                     "peak_bytes": 149438992,
                     "max_rss_bytes": 150011904,
                     "compile_s": 0.020,
@@ -1394,17 +1394,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 5.17,
-                    "load_before": 5.32,
-                    "load_max": 5.32,
-                    "when": "2026-12-13 14:52:09"
+                    "load_after": 18.77,
+                    "load_before": 20.25,
+                    "load_max": 20.25,
+                    "when": "2026-12-13 18:25:21"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 5.17,
-                    "load_before": 5.32,
-                    "load_max": 5.32,
-                    "when": "2026-12-13 14:52:09"
+                    "load_after": 18.77,
+                    "load_before": 20.25,
+                    "load_max": 20.25,
+                    "when": "2026-12-13 18:25:21"
                 },
                 "roc": {
                     "attempts": 1,
@@ -1482,26 +1482,26 @@
                     "size": 85376
                 },
                 "buri": {
-                    "wall_s": 1.2904,
-                    "wall_median_s": 1.2977,
+                    "wall_s": 1.4406,
+                    "wall_median_s": 1.4995,
                     "cpu_s": 1.270,
-                    "instructions": 18833396727,
-                    "cycles": 4576651145,
+                    "instructions": 14099738161,
+                    "cycles": 4192240485,
                     "peak_bytes": 1618183680,
-                    "max_rss_bytes": 1618247680,
-                    "compile_s": 0.100,
-                    "size": 574192
+                    "max_rss_bytes": 1618231296,
+                    "compile_s": 0.110,
+                    "size": 574176
                 },
                 "buri_dev": {
-                    "wall_s": 1.5223,
-                    "wall_median_s": 1.5908,
-                    "cpu_s": 1.510,
-                    "instructions": 19470699659,
-                    "cycles": 5628452728,
+                    "wall_s": 1.9735,
+                    "wall_median_s": 2.3892,
+                    "cpu_s": 1.690,
+                    "instructions": 16125969551,
+                    "cycles": 5560184506,
                     "peak_bytes": 1618216448,
-                    "max_rss_bytes": 1618558976,
-                    "compile_s": 0.020,
-                    "size": 595460
+                    "max_rss_bytes": 1618526208,
+                    "compile_s": 0.010,
+                    "size": 562420
                 }
             },
             "fastest": "c_o3"
@@ -1518,17 +1518,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 4.54,
-                    "load_before": 5.17,
-                    "load_max": 5.17,
-                    "when": "2026-12-13 14:52:25"
+                    "load_after": 14.96,
+                    "load_before": 18.77,
+                    "load_max": 18.77,
+                    "when": "2026-12-13 18:25:44"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 4.54,
-                    "load_before": 5.17,
-                    "load_max": 5.17,
-                    "when": "2026-12-13 14:52:25"
+                    "load_after": 14.96,
+                    "load_before": 18.77,
+                    "load_max": 18.77,
+                    "when": "2026-12-13 18:25:44"
                 }
             },
             "languages": {
@@ -1588,26 +1588,26 @@
                     "size": 2430610
                 },
                 "buri": {
-                    "wall_s": 0.7306,
-                    "wall_median_s": 0.7377,
-                    "cpu_s": 0.710,
-                    "instructions": 4285240035,
-                    "cycles": 2793151410,
-                    "peak_bytes": 217514608,
-                    "max_rss_bytes": 217972736,
-                    "compile_s": 0.080,
+                    "wall_s": 0.9969,
+                    "wall_median_s": 1.7963,
+                    "cpu_s": 0.980,
+                    "instructions": 4287878881,
+                    "cycles": 3516167822,
+                    "peak_bytes": 218579568,
+                    "max_rss_bytes": 218529792,
+                    "compile_s": 0.070,
                     "size": 574304
                 },
                 "buri_dev": {
-                    "wall_s": 1.8431,
-                    "wall_median_s": 1.8969,
-                    "cpu_s": 1.820,
-                    "instructions": 14587586698,
-                    "cycles": 6937637170,
+                    "wall_s": 1.9673,
+                    "wall_median_s": 2.0374,
+                    "cpu_s": 1.960,
+                    "instructions": 14587039782,
+                    "cycles": 7205309827,
                     "peak_bytes": 217530992,
                     "max_rss_bytes": 218005504,
-                    "compile_s": 0.020,
-                    "size": 529956
+                    "compile_s": 0.010,
+                    "size": 529940
                 }
             },
             "fastest": "rust"
@@ -1616,34 +1616,34 @@
             "program": "dijkstra_shared",
             "area": "Algorithms",
             "from_roc": false,
-            "load_before": 4.54,
-            "load_after": 4.32,
-            "load_max": 4.54,
-            "measured_at": "2026-12-13 14:52:43",
+            "load_before": 14.96,
+            "load_after": 12.17,
+            "load_max": 14.96,
+            "measured_at": "2026-12-13 18:26:01",
             "attempts": 1,
             "lang_loads": {},
             "languages": {
                 "buri": {
-                    "wall_s": 0.7539,
-                    "wall_median_s": 0.8831,
-                    "cpu_s": 0.740,
-                    "instructions": 4285319764,
-                    "cycles": 2847746154,
-                    "peak_bytes": 217498224,
+                    "wall_s": 0.7655,
+                    "wall_median_s": 0.7891,
+                    "cpu_s": 0.750,
+                    "instructions": 4284862705,
+                    "cycles": 2803783883,
+                    "peak_bytes": 217514608,
                     "max_rss_bytes": 217972736,
-                    "compile_s": 0.080,
+                    "compile_s": 0.070,
                     "size": 574304
                 },
                 "buri_dev": {
-                    "wall_s": 2.0303,
-                    "wall_median_s": 2.1348,
-                    "cpu_s": 2.020,
-                    "instructions": 14588282717,
-                    "cycles": 7358593900,
+                    "wall_s": 1.8579,
+                    "wall_median_s": 1.9451,
+                    "cpu_s": 1.850,
+                    "instructions": 14587178202,
+                    "cycles": 6942028538,
                     "peak_bytes": 217530992,
-                    "max_rss_bytes": 218005504,
-                    "compile_s": 0.020,
-                    "size": 529956
+                    "max_rss_bytes": 218021888,
+                    "compile_s": 0.010,
+                    "size": 529940
                 }
             },
             "fastest": "buri"
@@ -1660,17 +1660,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 7.30,
-                    "load_before": 4.32,
-                    "load_max": 7.30,
-                    "when": "2026-12-13 14:53:37"
+                    "load_after": 5.93,
+                    "load_before": 12.17,
+                    "load_max": 12.17,
+                    "when": "2026-12-13 18:26:52"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 7.30,
-                    "load_before": 4.32,
-                    "load_max": 7.30,
-                    "when": "2026-12-13 14:53:37"
+                    "load_after": 5.93,
+                    "load_before": 12.17,
+                    "load_max": 12.17,
+                    "when": "2026-12-13 18:26:52"
                 },
                 "roc": {
                     "attempts": 1,
@@ -1748,26 +1748,26 @@
                     "size": 85216
                 },
                 "buri": {
-                    "wall_s": 1.6088,
-                    "wall_median_s": 1.7272,
-                    "cpu_s": 1.600,
-                    "instructions": 36514598656,
-                    "cycles": 5782621330,
+                    "wall_s": 1.5256,
+                    "wall_median_s": 1.6376,
+                    "cpu_s": 1.520,
+                    "instructions": 36513537243,
+                    "cycles": 5705667567,
                     "peak_bytes": 1786264,
-                    "max_rss_bytes": 2424832,
-                    "compile_s": 0.080,
-                    "size": 574096
+                    "max_rss_bytes": 2408448,
+                    "compile_s": 0.070,
+                    "size": 574080
                 },
                 "buri_dev": {
-                    "wall_s": 6.9969,
-                    "wall_median_s": 7.1922,
-                    "cpu_s": 6.990,
-                    "instructions": 95331673626,
-                    "cycles": 25530108568,
+                    "wall_s": 6.7885,
+                    "wall_median_s": 6.8432,
+                    "cpu_s": 6.770,
+                    "instructions": 95329797076,
+                    "cycles": 25467639862,
                     "peak_bytes": 1802648,
                     "max_rss_bytes": 2424832,
-                    "compile_s": 0.020,
-                    "size": 513028
+                    "compile_s": 0.010,
+                    "size": 513012
                 }
             },
             "fastest": "rust"
@@ -1784,17 +1784,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 20.33,
-                    "load_before": 7.30,
-                    "load_max": 20.33,
-                    "when": "2026-12-13 14:54:45"
+                    "load_after": 21.59,
+                    "load_before": 5.93,
+                    "load_max": 21.59,
+                    "when": "2026-12-13 18:28:24"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 20.33,
-                    "load_before": 7.30,
-                    "load_max": 20.33,
-                    "when": "2026-12-13 14:54:45"
+                    "load_after": 21.59,
+                    "load_before": 5.93,
+                    "load_max": 21.59,
+                    "when": "2026-12-13 18:28:24"
                 },
                 "roc": {
                     "attempts": 1,
@@ -1872,26 +1872,26 @@
                     "size": 68352
                 },
                 "buri": {
-                    "wall_s": 2.7030,
-                    "wall_median_s": 2.7938,
-                    "cpu_s": 2.670,
-                    "instructions": 43393994767,
-                    "cycles": 9963223812,
-                    "peak_bytes": 1327488,
-                    "max_rss_bytes": 1949696,
-                    "compile_s": 0.070,
+                    "wall_s": 2.6526,
+                    "wall_median_s": 2.6872,
+                    "cpu_s": 2.640,
+                    "instructions": 43394632771,
+                    "cycles": 9925826840,
+                    "peak_bytes": 1311104,
+                    "max_rss_bytes": 1933312,
+                    "compile_s": 0.060,
                     "size": 573648
                 },
                 "buri_dev": {
-                    "wall_s": 8.3630,
-                    "wall_median_s": 8.5368,
-                    "cpu_s": 8.200,
-                    "instructions": 146903653719,
-                    "cycles": 30323780919,
+                    "wall_s": 8.4463,
+                    "wall_median_s": 14.6304,
+                    "cpu_s": 8.330,
+                    "instructions": 146903964754,
+                    "cycles": 30504180577,
                     "peak_bytes": 1327488,
                     "max_rss_bytes": 1916928,
-                    "compile_s": 0.020,
-                    "size": 527748
+                    "compile_s": 0.010,
+                    "size": 527732
                 }
             },
             "fastest": "c_o3"
@@ -1908,17 +1908,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 21.73,
-                    "load_before": 20.33,
-                    "load_max": 23.58,
-                    "when": "2026-12-13 14:55:09"
+                    "load_after": 23.96,
+                    "load_before": 21.59,
+                    "load_max": 23.96,
+                    "when": "2026-12-13 18:29:01"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 21.73,
-                    "load_before": 20.33,
-                    "load_max": 23.58,
-                    "when": "2026-12-13 14:55:09"
+                    "load_after": 23.96,
+                    "load_before": 21.59,
+                    "load_max": 23.96,
+                    "when": "2026-12-13 18:29:01"
                 }
             },
             "languages": {
@@ -1978,26 +1978,26 @@
                     "size": 2446626
                 },
                 "buri": {
-                    "wall_s": 1.0627,
-                    "wall_median_s": 1.0774,
-                    "cpu_s": 1.050,
-                    "instructions": 7191046630,
-                    "cycles": 3824147007,
+                    "wall_s": 1.4418,
+                    "wall_median_s": 1.4758,
+                    "cpu_s": 1.190,
+                    "instructions": 7195877149,
+                    "cycles": 4025916994,
                     "peak_bytes": 1425792,
-                    "max_rss_bytes": 2064384,
-                    "compile_s": 0.080,
+                    "max_rss_bytes": 2080768,
+                    "compile_s": 0.070,
                     "size": 574016
                 },
                 "buri_dev": {
-                    "wall_s": 2.8509,
-                    "wall_median_s": 2.9084,
-                    "cpu_s": 2.840,
-                    "instructions": 26223360842,
-                    "cycles": 10238656830,
+                    "wall_s": 4.2400,
+                    "wall_median_s": 4.6425,
+                    "cpu_s": 3.510,
+                    "instructions": 26243970329,
+                    "cycles": 11343073858,
                     "peak_bytes": 1442176,
-                    "max_rss_bytes": 2080768,
-                    "compile_s": 0.020,
-                    "size": 513316
+                    "max_rss_bytes": 2097152,
+                    "compile_s": 0.010,
+                    "size": 513300
                 }
             },
             "fastest": "c_o2"
@@ -2014,17 +2014,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 24.06,
-                    "load_before": 21.73,
-                    "load_max": 24.06,
-                    "when": "2026-12-13 14:55:30"
+                    "load_after": 19.35,
+                    "load_before": 23.96,
+                    "load_max": 23.96,
+                    "when": "2026-12-13 18:29:21"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 24.06,
-                    "load_before": 21.73,
-                    "load_max": 24.06,
-                    "when": "2026-12-13 14:55:30"
+                    "load_after": 19.35,
+                    "load_before": 23.96,
+                    "load_max": 23.96,
+                    "when": "2026-12-13 18:29:21"
                 }
             },
             "languages": {
@@ -2084,26 +2084,26 @@
                     "size": 2430114
                 },
                 "buri": {
-                    "wall_s": 1.0995,
-                    "wall_median_s": 1.1513,
-                    "cpu_s": 1.070,
-                    "instructions": 4326844641,
-                    "cycles": 3862987371,
-                    "peak_bytes": 83919280,
+                    "wall_s": 0.9378,
+                    "wall_median_s": 1.0036,
+                    "cpu_s": 0.920,
+                    "instructions": 4322783399,
+                    "cycles": 3369786379,
+                    "peak_bytes": 83902896,
                     "max_rss_bytes": 84541440,
-                    "compile_s": 0.160,
+                    "compile_s": 0.110,
                     "size": 591152
                 },
                 "buri_dev": {
-                    "wall_s": 2.2327,
-                    "wall_median_s": 2.2374,
-                    "cpu_s": 2.210,
-                    "instructions": 9165905749,
-                    "cycles": 7901021979,
-                    "peak_bytes": 83919280,
-                    "max_rss_bytes": 84557824,
-                    "compile_s": 0.030,
-                    "size": 546804
+                    "wall_s": 2.1125,
+                    "wall_median_s": 2.2461,
+                    "cpu_s": 2.080,
+                    "instructions": 9165449770,
+                    "cycles": 7481872346,
+                    "peak_bytes": 83935664,
+                    "max_rss_bytes": 84590592,
+                    "compile_s": 0.010,
+                    "size": 546788
                 }
             },
             "fastest": "zig"
@@ -2120,17 +2120,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 16.76,
-                    "load_before": 24.06,
-                    "load_max": 24.06,
-                    "when": "2026-12-13 14:56:09"
+                    "load_after": 13.60,
+                    "load_before": 19.35,
+                    "load_max": 19.35,
+                    "when": "2026-12-13 18:30:02"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 16.76,
-                    "load_before": 24.06,
-                    "load_max": 24.06,
-                    "when": "2026-12-13 14:56:09"
+                    "load_after": 13.60,
+                    "load_before": 19.35,
+                    "load_max": 19.35,
+                    "when": "2026-12-13 18:30:02"
                 }
             },
             "languages": {
@@ -2190,25 +2190,25 @@
                     "size": 2446706
                 },
                 "buri": {
-                    "wall_s": 2.4770,
-                    "wall_median_s": 2.5046,
-                    "cpu_s": 2.450,
-                    "instructions": 46418966738,
-                    "cycles": 8568292950,
-                    "peak_bytes": 884245560,
+                    "wall_s": 2.3180,
+                    "wall_median_s": 2.4224,
+                    "cpu_s": 2.300,
+                    "instructions": 46408953317,
+                    "cycles": 8255927070,
+                    "peak_bytes": 884556856,
                     "max_rss_bytes": 883769344,
-                    "compile_s": 0.180,
-                    "size": 591696
+                    "compile_s": 0.140,
+                    "size": 591680
                 },
                 "buri_dev": {
-                    "wall_s": 3.8271,
-                    "wall_median_s": 3.9465,
-                    "cpu_s": 3.800,
-                    "instructions": 62659549541,
-                    "cycles": 13417168102,
-                    "peak_bytes": 884393016,
-                    "max_rss_bytes": 883785728,
-                    "compile_s": 0.030,
+                    "wall_s": 3.7514,
+                    "wall_median_s": 4.0692,
+                    "cpu_s": 3.720,
+                    "instructions": 62728204353,
+                    "cycles": 13313480194,
+                    "peak_bytes": 884098104,
+                    "max_rss_bytes": 883720192,
+                    "compile_s": 0.020,
                     "size": 547684
                 }
             },
@@ -2226,17 +2226,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 10.53,
-                    "load_before": 16.76,
-                    "load_max": 17.02,
-                    "when": "2026-12-13 14:57:46"
+                    "load_after": 29.48,
+                    "load_before": 13.60,
+                    "load_max": 29.48,
+                    "when": "2026-12-13 18:32:30"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 10.53,
-                    "load_before": 16.76,
-                    "load_max": 17.02,
-                    "when": "2026-12-13 14:57:46"
+                    "load_after": 29.48,
+                    "load_before": 13.60,
+                    "load_max": 29.48,
+                    "when": "2026-12-13 18:32:30"
                 }
             },
             "languages": {
@@ -2296,25 +2296,25 @@
                     "size": 2498738
                 },
                 "buri": {
-                    "wall_s": 2.9605,
-                    "wall_median_s": 3.6894,
-                    "cpu_s": 2.920,
-                    "instructions": 37651885492,
-                    "cycles": 10080459390,
-                    "peak_bytes": 50676168,
+                    "wall_s": 3.0810,
+                    "wall_median_s": 3.3543,
+                    "cpu_s": 3.060,
+                    "instructions": 37648488854,
+                    "cycles": 11092866906,
+                    "peak_bytes": 50643400,
                     "max_rss_bytes": 51298304,
-                    "compile_s": 0.200,
-                    "size": 644048
+                    "compile_s": 0.130,
+                    "size": 644032
                 },
                 "buri_dev": {
-                    "wall_s": 8.9105,
-                    "wall_median_s": 10.3624,
-                    "cpu_s": 8.860,
-                    "instructions": 88198610545,
-                    "cycles": 33047085061,
+                    "wall_s": 10.5466,
+                    "wall_median_s": 25.8632,
+                    "cpu_s": 10.530,
+                    "instructions": 88198156365,
+                    "cycles": 37993761683,
                     "peak_bytes": 50659784,
-                    "max_rss_bytes": 51347456,
-                    "compile_s": 0.030,
+                    "max_rss_bytes": 36651008,
+                    "compile_s": 0.020,
                     "size": 601652
                 }
             },
@@ -2332,17 +2332,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 10.22,
-                    "load_before": 10.53,
-                    "load_max": 12.11,
-                    "when": "2026-12-13 14:59:47"
+                    "load_after": 13.57,
+                    "load_before": 29.48,
+                    "load_max": 30.17,
+                    "when": "2026-12-13 18:34:29"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 10.22,
-                    "load_before": 10.53,
-                    "load_max": 12.11,
-                    "when": "2026-12-13 14:59:47"
+                    "load_after": 13.57,
+                    "load_before": 29.48,
+                    "load_max": 30.17,
+                    "when": "2026-12-13 18:34:29"
                 }
             },
             "languages": {
@@ -2402,26 +2402,26 @@
                     "size": 2446402
                 },
                 "buri": {
-                    "wall_s": 2.7647,
-                    "wall_median_s": 2.8380,
-                    "cpu_s": 2.640,
-                    "instructions": 31485478686,
-                    "cycles": 8333162045,
-                    "peak_bytes": 13189552,
-                    "max_rss_bytes": 13811712,
-                    "compile_s": 0.070,
-                    "size": 557472
+                    "wall_s": 4.5775,
+                    "wall_median_s": 5.1752,
+                    "cpu_s": 2.700,
+                    "instructions": 31491683104,
+                    "cycles": 8501485625,
+                    "peak_bytes": 13205936,
+                    "max_rss_bytes": 13828096,
+                    "compile_s": 0.060,
+                    "size": 557456
                 },
                 "buri_dev": {
-                    "wall_s": 15.5171,
-                    "wall_median_s": 17.2316,
-                    "cpu_s": 15.450,
-                    "instructions": 158233111345,
-                    "cycles": 53333342604,
-                    "peak_bytes": 13222320,
+                    "wall_s": 12.6316,
+                    "wall_median_s": 13.6073,
+                    "cpu_s": 12.510,
+                    "instructions": 158218886775,
+                    "cycles": 45007856513,
+                    "peak_bytes": 13205936,
                     "max_rss_bytes": 13811712,
                     "compile_s": 0.020,
-                    "size": 513620
+                    "size": 513604
                 }
             },
             "fastest": "zig"
@@ -2438,17 +2438,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 26.03,
-                    "load_before": 10.22,
-                    "load_max": 29.36,
-                    "when": "2026-12-13 15:00:53"
+                    "load_after": 25.15,
+                    "load_before": 13.57,
+                    "load_max": 25.15,
+                    "when": "2026-12-13 18:35:43"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 26.03,
-                    "load_before": 10.22,
-                    "load_max": 29.36,
-                    "when": "2026-12-13 15:00:53"
+                    "load_after": 25.15,
+                    "load_before": 13.57,
+                    "load_max": 25.15,
+                    "when": "2026-12-13 18:35:43"
                 }
             },
             "languages": {
@@ -2508,26 +2508,26 @@
                     "size": 2430114
                 },
                 "buri": {
-                    "wall_s": 1.0273,
-                    "wall_median_s": 1.2304,
-                    "cpu_s": 1.020,
-                    "instructions": 9005564320,
-                    "cycles": 3693126856,
+                    "wall_s": 3.6663,
+                    "wall_median_s": 4.5974,
+                    "cpu_s": 2.640,
+                    "instructions": 9025620972,
+                    "cycles": 8384596637,
                     "peak_bytes": 35766704,
-                    "max_rss_bytes": 36405248,
-                    "compile_s": 0.120,
-                    "size": 591088
+                    "max_rss_bytes": 36421632,
+                    "compile_s": 0.080,
+                    "size": 591072
                 },
                 "buri_dev": {
-                    "wall_s": 3.2719,
-                    "wall_median_s": 6.8957,
-                    "cpu_s": 3.250,
-                    "instructions": 18364983105,
-                    "cycles": 11553010104,
-                    "peak_bytes": 35783088,
-                    "max_rss_bytes": 36192256,
+                    "wall_s": 6.6715,
+                    "wall_median_s": 7.0239,
+                    "cpu_s": 5.040,
+                    "instructions": 18389671891,
+                    "cycles": 15904922109,
+                    "peak_bytes": 35799472,
+                    "max_rss_bytes": 36454400,
                     "compile_s": 0.020,
-                    "size": 547396
+                    "size": 547380
                 }
             },
             "fastest": "c_o2"
@@ -2544,17 +2544,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 24.92,
-                    "load_before": 26.03,
-                    "load_max": 35.69,
-                    "when": "2026-12-13 15:02:14"
+                    "load_after": 15.69,
+                    "load_before": 25.15,
+                    "load_max": 25.65,
+                    "when": "2026-12-13 18:36:48"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 24.92,
-                    "load_before": 26.03,
-                    "load_max": 35.69,
-                    "when": "2026-12-13 15:02:14"
+                    "load_after": 15.69,
+                    "load_before": 25.15,
+                    "load_max": 25.65,
+                    "when": "2026-12-13 18:36:48"
                 }
             },
             "languages": {
@@ -2614,26 +2614,26 @@
                     "size": 2446498
                 },
                 "buri": {
-                    "wall_s": 1.6563,
-                    "wall_median_s": 1.7314,
-                    "cpu_s": 1.630,
-                    "instructions": 25192726362,
-                    "cycles": 5836084133,
-                    "peak_bytes": 96469520,
-                    "max_rss_bytes": 96108544,
-                    "compile_s": 0.150,
-                    "size": 574976
+                    "wall_s": 2.2932,
+                    "wall_median_s": 2.3793,
+                    "cpu_s": 1.950,
+                    "instructions": 25190909486,
+                    "cycles": 6343557477,
+                    "peak_bytes": 97255952,
+                    "max_rss_bytes": 96649216,
+                    "compile_s": 0.100,
+                    "size": 574960
                 },
                 "buri_dev": {
-                    "wall_s": 7.0059,
-                    "wall_median_s": 7.5154,
-                    "cpu_s": 6.880,
-                    "instructions": 84388182956,
-                    "cycles": 24326429220,
-                    "peak_bytes": 95863312,
+                    "wall_s": 6.2966,
+                    "wall_median_s": 6.4429,
+                    "cpu_s": 6.260,
+                    "instructions": 84355314651,
+                    "cycles": 23354383995,
+                    "peak_bytes": 95568400,
                     "max_rss_bytes": 96124928,
-                    "compile_s": 0.020,
-                    "size": 531092
+                    "compile_s": 0.010,
+                    "size": 531076
                 }
             },
             "fastest": "c_o3"
@@ -2650,17 +2650,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 18.42,
-                    "load_before": 24.92,
-                    "load_max": 24.92,
-                    "when": "2026-12-13 15:02:43"
+                    "load_after": 22.69,
+                    "load_before": 15.69,
+                    "load_max": 22.69,
+                    "when": "2026-12-13 18:37:16"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 18.42,
-                    "load_before": 24.92,
-                    "load_max": 24.92,
-                    "when": "2026-12-13 15:02:43"
+                    "load_after": 22.69,
+                    "load_before": 15.69,
+                    "load_max": 22.69,
+                    "when": "2026-12-13 18:37:16"
                 }
             },
             "languages": {
@@ -2720,26 +2720,26 @@
                     "size": 2446434
                 },
                 "buri": {
-                    "wall_s": 0.8991,
-                    "wall_median_s": 0.9616,
-                    "cpu_s": 0.870,
-                    "instructions": 5536148079,
-                    "cycles": 2965642479,
+                    "wall_s": 0.6850,
+                    "wall_median_s": 0.6864,
+                    "cpu_s": 0.680,
+                    "instructions": 5526163822,
+                    "cycles": 2755277575,
                     "peak_bytes": 19382680,
                     "max_rss_bytes": 20021248,
-                    "compile_s": 0.080,
+                    "compile_s": 0.060,
                     "size": 556992
                 },
                 "buri_dev": {
-                    "wall_s": 2.9886,
-                    "wall_median_s": 3.2202,
-                    "cpu_s": 2.970,
-                    "instructions": 18622399311,
-                    "cycles": 10551066402,
+                    "wall_s": 2.9080,
+                    "wall_median_s": 3.5084,
+                    "cpu_s": 2.890,
+                    "instructions": 18611105629,
+                    "cycles": 10517486628,
                     "peak_bytes": 19399064,
                     "max_rss_bytes": 20037632,
-                    "compile_s": 0.020,
-                    "size": 513316
+                    "compile_s": 0.010,
+                    "size": 513300
                 }
             },
             "fastest": "c_o2"
@@ -2756,17 +2756,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 13.15,
-                    "load_before": 13.15,
-                    "load_max": 13.15,
-                    "when": "2026-12-13 13:41:07"
+                    "load_after": 22.69,
+                    "load_before": 22.69,
+                    "load_max": 22.69,
+                    "when": "2026-12-13 18:37:17"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 12.69,
-                    "load_before": 12.69,
-                    "load_max": 12.69,
-                    "when": "2026-12-12 21:01:43"
+                    "load_after": 22.69,
+                    "load_before": 22.69,
+                    "load_max": 22.69,
+                    "when": "2026-12-13 18:37:17"
                 },
                 "roc": {
                     "attempts": 1,
@@ -2844,26 +2844,26 @@
                     "size": 67840
                 },
                 "buri": {
-                    "wall_s": 0.0182,
-                    "wall_median_s": 0.0241,
+                    "wall_s": 0.0265,
+                    "wall_median_s": 0.0277,
                     "cpu_s": 0.010,
-                    "instructions": 300223842,
-                    "cycles": 53563907,
+                    "instructions": 300268392,
+                    "cycles": 64341001,
                     "peak_bytes": 3031448,
                     "max_rss_bytes": 3653632,
                     "compile_s": 0.050,
                     "size": 556144
                 },
                 "buri_dev": {
-                    "wall_s": 0.0608,
-                    "wall_median_s": 0.0610,
-                    "cpu_s": 0.050,
-                    "instructions": 1200196852,
-                    "cycles": 207869042,
-                    "peak_bytes": 3015064,
+                    "wall_s": 0.0756,
+                    "wall_median_s": 0.0791,
+                    "cpu_s": 0.060,
+                    "instructions": 1200123104,
+                    "cycles": 238206261,
+                    "peak_bytes": 3031448,
                     "max_rss_bytes": 3637248,
-                    "compile_s": 0.020,
-                    "size": 510340
+                    "compile_s": 0.010,
+                    "size": 510324
                 }
             },
             "fastest": "c_o3"
@@ -2880,17 +2880,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 16.19,
-                    "load_before": 18.42,
-                    "load_max": 18.42,
-                    "when": "2026-12-13 15:03:02"
+                    "load_after": 60.42,
+                    "load_before": 22.69,
+                    "load_max": 60.42,
+                    "when": "2026-12-13 18:38:34"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 16.19,
-                    "load_before": 18.42,
-                    "load_max": 18.42,
-                    "when": "2026-12-13 15:03:02"
+                    "load_after": 60.42,
+                    "load_before": 22.69,
+                    "load_max": 60.42,
+                    "when": "2026-12-13 18:38:34"
                 },
                 "roc": {
                     "attempts": 1,
@@ -2968,25 +2968,25 @@
                     "size": 67696
                 },
                 "buri": {
-                    "wall_s": 0.9239,
-                    "wall_median_s": 0.9728,
-                    "cpu_s": 0.910,
-                    "instructions": 9156351016,
-                    "cycles": 3298044163,
-                    "peak_bytes": 85574136,
-                    "max_rss_bytes": 83984384,
-                    "compile_s": 0.090,
-                    "size": 556944
+                    "wall_s": 3.5607,
+                    "wall_median_s": 3.8079,
+                    "cpu_s": 1.110,
+                    "instructions": 9175552254,
+                    "cycles": 3545329528,
+                    "peak_bytes": 86065656,
+                    "max_rss_bytes": 86179840,
+                    "compile_s": 0.060,
+                    "size": 556928
                 },
                 "buri_dev": {
-                    "wall_s": 1.9933,
-                    "wall_median_s": 2.1343,
-                    "cpu_s": 1.970,
-                    "instructions": 28543612389,
-                    "cycles": 7094010154,
-                    "peak_bytes": 85557752,
-                    "max_rss_bytes": 83984384,
-                    "compile_s": 0.020,
+                    "wall_s": 7.6542,
+                    "wall_median_s": 8.7102,
+                    "cpu_s": 2.640,
+                    "instructions": 28569648212,
+                    "cycles": 8373748732,
+                    "peak_bytes": 85836280,
+                    "max_rss_bytes": 86179840,
+                    "compile_s": 0.010,
                     "size": 511092
                 }
             },
@@ -3004,17 +3004,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 21.08,
-                    "load_before": 16.19,
-                    "load_max": 25.28,
-                    "when": "2026-12-13 15:05:22"
+                    "load_after": 49.79,
+                    "load_before": 60.42,
+                    "load_max": 66.94,
+                    "when": "2026-12-13 18:41:02"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 21.08,
-                    "load_before": 16.19,
-                    "load_max": 25.28,
-                    "when": "2026-12-13 15:05:22"
+                    "load_after": 49.79,
+                    "load_before": 60.42,
+                    "load_max": 66.94,
+                    "when": "2026-12-13 18:41:02"
                 }
             },
             "languages": {
@@ -3074,26 +3074,26 @@
                     "size": 2446498
                 },
                 "buri": {
-                    "wall_s": 3.3126,
-                    "wall_median_s": 5.8861,
-                    "cpu_s": 2.660,
-                    "instructions": 28008203775,
-                    "cycles": 8610234547,
-                    "peak_bytes": 1343872,
-                    "max_rss_bytes": 1998848,
-                    "compile_s": 0.100,
+                    "wall_s": 7.0909,
+                    "wall_median_s": 7.2873,
+                    "cpu_s": 2.800,
+                    "instructions": 27988376704,
+                    "cycles": 8851360316,
+                    "peak_bytes": 1327488,
+                    "max_rss_bytes": 1982464,
+                    "compile_s": 0.090,
                     "size": 608048
                 },
                 "buri_dev": {
-                    "wall_s": 10.8391,
-                    "wall_median_s": 13.7286,
-                    "cpu_s": 10.380,
-                    "instructions": 91149412561,
-                    "cycles": 33527036212,
+                    "wall_s": 7.7068,
+                    "wall_median_s": 8.3819,
+                    "cpu_s": 7.700,
+                    "instructions": 91019701325,
+                    "cycles": 28439510456,
                     "peak_bytes": 1360256,
-                    "max_rss_bytes": 2031616,
+                    "max_rss_bytes": 1982464,
                     "compile_s": 0.020,
-                    "size": 564884
+                    "size": 564868
                 }
             },
             "fastest": "rust"
@@ -3110,17 +3110,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 18.71,
-                    "load_before": 21.08,
-                    "load_max": 21.08,
-                    "when": "2026-12-13 15:05:38"
+                    "load_after": 43.03,
+                    "load_before": 49.79,
+                    "load_max": 49.79,
+                    "when": "2026-12-13 18:41:17"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 18.71,
-                    "load_before": 21.08,
-                    "load_max": 21.08,
-                    "when": "2026-12-13 15:05:38"
+                    "load_after": 43.03,
+                    "load_before": 49.79,
+                    "load_max": 49.79,
+                    "when": "2026-12-13 18:41:17"
                 }
             },
             "languages": {
@@ -3191,26 +3191,26 @@
                     "size": 68368
                 },
                 "buri": {
-                    "wall_s": 0.6790,
-                    "wall_median_s": 0.6909,
-                    "cpu_s": 0.650,
-                    "instructions": 5800221363,
-                    "cycles": 2175933208,
-                    "peak_bytes": 344949408,
-                    "max_rss_bytes": 344342528,
-                    "compile_s": 0.070,
-                    "size": 556912
+                    "wall_s": 0.5527,
+                    "wall_median_s": 0.5694,
+                    "cpu_s": 0.540,
+                    "instructions": 5838340606,
+                    "cycles": 2081747553,
+                    "peak_bytes": 342770336,
+                    "max_rss_bytes": 343277568,
+                    "compile_s": 0.050,
+                    "size": 556896
                 },
                 "buri_dev": {
-                    "wall_s": 1.6067,
-                    "wall_median_s": 1.6657,
-                    "cpu_s": 1.570,
-                    "instructions": 13341154349,
-                    "cycles": 5255052788,
-                    "peak_bytes": 344556192,
-                    "max_rss_bytes": 343851008,
-                    "compile_s": 0.020,
-                    "size": 512580
+                    "wall_s": 1.2638,
+                    "wall_median_s": 2.0186,
+                    "cpu_s": 1.240,
+                    "instructions": 13369682427,
+                    "cycles": 4495551026,
+                    "peak_bytes": 343851680,
+                    "max_rss_bytes": 343621632,
+                    "compile_s": 0.010,
+                    "size": 512564
                 }
             },
             "fastest": "c_o2"
@@ -3227,17 +3227,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 16.56,
-                    "load_before": 18.71,
-                    "load_max": 18.71,
-                    "when": "2026-12-13 15:06:03"
+                    "load_after": 33.44,
+                    "load_before": 43.03,
+                    "load_max": 43.03,
+                    "when": "2026-12-13 18:41:46"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 16.56,
-                    "load_before": 18.71,
-                    "load_max": 18.71,
-                    "when": "2026-12-13 15:06:03"
+                    "load_after": 33.44,
+                    "load_before": 43.03,
+                    "load_max": 43.03,
+                    "when": "2026-12-13 18:41:46"
                 }
             },
             "languages": {
@@ -3297,26 +3297,26 @@
                     "size": 2447010
                 },
                 "buri": {
-                    "wall_s": 1.3306,
-                    "wall_median_s": 1.3687,
-                    "cpu_s": 1.310,
-                    "instructions": 14023168361,
-                    "cycles": 4683470782,
-                    "peak_bytes": 2113944,
-                    "max_rss_bytes": 2736128,
-                    "compile_s": 0.090,
-                    "size": 574128
+                    "wall_s": 1.8299,
+                    "wall_median_s": 1.9490,
+                    "cpu_s": 1.590,
+                    "instructions": 14027888357,
+                    "cycles": 5170927676,
+                    "peak_bytes": 2163096,
+                    "max_rss_bytes": 2752512,
+                    "compile_s": 0.070,
+                    "size": 574112
                 },
                 "buri_dev": {
-                    "wall_s": 1.9330,
-                    "wall_median_s": 2.5343,
-                    "cpu_s": 1.900,
-                    "instructions": 38692856323,
-                    "cycles": 6709856335,
-                    "peak_bytes": 2146712,
-                    "max_rss_bytes": 2785280,
-                    "compile_s": 0.020,
-                    "size": 529844
+                    "wall_s": 2.6772,
+                    "wall_median_s": 2.7655,
+                    "cpu_s": 2.410,
+                    "instructions": 38698706963,
+                    "cycles": 7802096113,
+                    "peak_bytes": 2163096,
+                    "max_rss_bytes": 2801664,
+                    "compile_s": 0.010,
+                    "size": 529828
                 }
             },
             "fastest": "rust"
@@ -3333,17 +3333,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 11.37,
-                    "load_before": 11.37,
-                    "load_max": 11.37,
-                    "when": "2026-12-13 13:41:42"
+                    "load_after": 33.44,
+                    "load_before": 33.44,
+                    "load_max": 33.44,
+                    "when": "2026-12-13 18:41:46"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 4.91,
-                    "load_before": 4.91,
-                    "load_max": 4.91,
-                    "when": "2026-12-12 21:03:32"
+                    "load_after": 33.44,
+                    "load_before": 33.44,
+                    "load_max": 33.44,
+                    "when": "2026-12-13 18:41:46"
                 }
             },
             "languages": {
@@ -3414,26 +3414,26 @@
                     "size": 67696
                 },
                 "buri": {
-                    "wall_s": 0.0202,
-                    "wall_median_s": 0.0217,
+                    "wall_s": 0.0196,
+                    "wall_median_s": 0.0212,
                     "cpu_s": 0.010,
-                    "instructions": 135680495,
-                    "cycles": 39986336,
+                    "instructions": 135639928,
+                    "cycles": 39964021,
                     "peak_bytes": 1491328,
                     "max_rss_bytes": 2129920,
-                    "compile_s": 0.060,
+                    "compile_s": 0.040,
                     "size": 556224
                 },
                 "buri_dev": {
-                    "wall_s": 0.0223,
-                    "wall_median_s": 0.0226,
-                    "cpu_s": 0.010,
-                    "instructions": 315484472,
-                    "cycles": 75371731,
-                    "peak_bytes": 1507712,
+                    "wall_s": 0.0344,
+                    "wall_median_s": 0.0360,
+                    "cpu_s": 0.020,
+                    "instructions": 315375325,
+                    "cycles": 89606323,
+                    "peak_bytes": 1491328,
                     "max_rss_bytes": 2146304,
                     "compile_s": 0.010,
-                    "size": 511860
+                    "size": 511844
                 }
             },
             "fastest": "c_o3"
@@ -3450,17 +3450,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 46.60,
-                    "load_before": 16.56,
-                    "load_max": 50.60,
-                    "when": "2026-12-13 15:07:38"
+                    "load_after": 26.81,
+                    "load_before": 33.44,
+                    "load_max": 33.44,
+                    "when": "2026-12-13 18:42:11"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 46.60,
-                    "load_before": 16.56,
-                    "load_max": 50.60,
-                    "when": "2026-12-13 15:07:38"
+                    "load_after": 26.81,
+                    "load_before": 33.44,
+                    "load_max": 33.44,
+                    "when": "2026-12-13 18:42:11"
                 }
             },
             "languages": {
@@ -3520,22 +3520,22 @@
                     "size": 2430610
                 },
                 "buri": {
-                    "wall_s": 0.5697,
-                    "wall_median_s": 0.5859,
-                    "cpu_s": 0.550,
-                    "instructions": 5902473734,
-                    "cycles": 2012780955,
+                    "wall_s": 0.6030,
+                    "wall_median_s": 0.6048,
+                    "cpu_s": 0.580,
+                    "instructions": 5901434192,
+                    "cycles": 2091570755,
                     "peak_bytes": 18088368,
                     "max_rss_bytes": 18710528,
-                    "compile_s": 0.060,
+                    "compile_s": 0.070,
                     "size": 573664
                 },
                 "buri_dev": {
-                    "wall_s": 3.4160,
-                    "wall_median_s": 14.9142,
+                    "wall_s": 3.3147,
+                    "wall_median_s": 3.3804,
                     "cpu_s": 3.020,
-                    "instructions": 20248976942,
-                    "cycles": 9887261864,
+                    "instructions": 20174903074,
+                    "cycles": 9661466624,
                     "peak_bytes": 18088368,
                     "max_rss_bytes": 18694144,
                     "compile_s": 0.020,
@@ -3556,17 +3556,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 11.59,
-                    "load_before": 11.59,
-                    "load_max": 11.59,
-                    "when": "2026-12-13 13:41:49"
+                    "load_after": 26.81,
+                    "load_before": 26.81,
+                    "load_max": 26.81,
+                    "when": "2026-12-13 18:42:12"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 6.26,
-                    "load_before": 6.26,
-                    "load_max": 6.26,
-                    "when": "2026-12-12 21:03:49"
+                    "load_after": 26.81,
+                    "load_before": 26.81,
+                    "load_max": 26.81,
+                    "when": "2026-12-13 18:42:12"
                 }
             },
             "languages": {
@@ -3637,23 +3637,23 @@
                     "size": 67536
                 },
                 "buri": {
-                    "wall_s": 0.1197,
-                    "wall_median_s": 0.1456,
-                    "cpu_s": 0.100,
-                    "instructions": 821783198,
-                    "cycles": 358095097,
-                    "peak_bytes": 1327488,
-                    "max_rss_bytes": 1933312,
-                    "compile_s": 0.050,
+                    "wall_s": 0.0889,
+                    "wall_median_s": 0.0911,
+                    "cpu_s": 0.080,
+                    "instructions": 821476957,
+                    "cycles": 291136864,
+                    "peak_bytes": 1311104,
+                    "max_rss_bytes": 1916928,
+                    "compile_s": 0.070,
                     "size": 556064
                 },
                 "buri_dev": {
-                    "wall_s": 0.1333,
-                    "wall_median_s": 0.1337,
+                    "wall_s": 0.1460,
+                    "wall_median_s": 0.1492,
                     "cpu_s": 0.130,
-                    "instructions": 1380958036,
-                    "cycles": 474773741,
-                    "peak_bytes": 1311104,
+                    "instructions": 1380887888,
+                    "cycles": 488277854,
+                    "peak_bytes": 1327488,
                     "max_rss_bytes": 1949696,
                     "compile_s": 0.010,
                     "size": 510020
@@ -3673,17 +3673,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 11.59,
-                    "load_before": 11.59,
-                    "load_max": 11.59,
-                    "when": "2026-12-13 13:41:50"
+                    "load_after": 26.66,
+                    "load_before": 26.81,
+                    "load_max": 26.81,
+                    "when": "2026-12-13 18:42:15"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 6.00,
-                    "load_before": 6.26,
-                    "load_max": 6.26,
-                    "when": "2026-12-12 21:03:51"
+                    "load_after": 26.66,
+                    "load_before": 26.81,
+                    "load_max": 26.81,
+                    "when": "2026-12-13 18:42:15"
                 }
             },
             "languages": {
@@ -3754,22 +3754,22 @@
                     "size": 67728
                 },
                 "buri": {
-                    "wall_s": 0.1091,
-                    "wall_median_s": 0.1131,
-                    "cpu_s": 0.090,
-                    "instructions": 748074210,
-                    "cycles": 313370720,
+                    "wall_s": 0.0917,
+                    "wall_median_s": 0.0943,
+                    "cpu_s": 0.080,
+                    "instructions": 741705529,
+                    "cycles": 299212511,
                     "peak_bytes": 1393024,
                     "max_rss_bytes": 2031616,
-                    "compile_s": 0.050,
+                    "compile_s": 0.070,
                     "size": 556448
                 },
                 "buri_dev": {
-                    "wall_s": 0.2045,
-                    "wall_median_s": 0.2054,
-                    "cpu_s": 0.200,
-                    "instructions": 2784924321,
-                    "cycles": 731578954,
+                    "wall_s": 0.2279,
+                    "wall_median_s": 0.2290,
+                    "cpu_s": 0.210,
+                    "instructions": 2784872824,
+                    "cycles": 782004948,
                     "peak_bytes": 1393024,
                     "max_rss_bytes": 2048000,
                     "compile_s": 0.020,
@@ -3790,17 +3790,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 42.43,
-                    "load_before": 46.60,
-                    "load_max": 46.60,
-                    "when": "2026-12-13 15:09:15"
+                    "load_after": 23.64,
+                    "load_before": 26.66,
+                    "load_max": 26.66,
+                    "when": "2026-12-13 18:42:37"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 42.43,
-                    "load_before": 46.60,
-                    "load_max": 46.60,
-                    "when": "2026-12-13 15:09:15"
+                    "load_after": 23.64,
+                    "load_before": 26.66,
+                    "load_max": 26.66,
+                    "when": "2026-12-13 18:42:37"
                 }
             },
             "languages": {
@@ -3871,25 +3871,25 @@
                     "size": 133616
                 },
                 "buri": {
-                    "wall_s": 0.7903,
-                    "wall_median_s": 1.6660,
-                    "cpu_s": 0.690,
-                    "instructions": 6224486029,
-                    "cycles": 2317293134,
-                    "peak_bytes": 2163096,
+                    "wall_s": 0.6476,
+                    "wall_median_s": 0.7447,
+                    "cpu_s": 0.630,
+                    "instructions": 6207399529,
+                    "cycles": 2220060083,
+                    "peak_bytes": 2113944,
                     "max_rss_bytes": 2965504,
-                    "compile_s": 2.410,
-                    "size": 755152
+                    "compile_s": 2.120,
+                    "size": 755136
                 },
                 "buri_dev": {
-                    "wall_s": 11.7450,
-                    "wall_median_s": 15.7504,
-                    "cpu_s": 2.470,
-                    "instructions": 24482595422,
-                    "cycles": 8010392276,
-                    "peak_bytes": 2163096,
+                    "wall_s": 1.7863,
+                    "wall_median_s": 3.1217,
+                    "cpu_s": 1.780,
+                    "instructions": 24409323887,
+                    "cycles": 6430366915,
+                    "peak_bytes": 2130328,
                     "max_rss_bytes": 3080192,
-                    "compile_s": 0.030,
+                    "compile_s": 0.020,
                     "size": 842820
                 }
             },
@@ -3907,17 +3907,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 38.44,
-                    "load_before": 42.43,
-                    "load_max": 44.10,
-                    "when": "2026-12-13 15:10:49"
+                    "load_after": 14.71,
+                    "load_before": 23.64,
+                    "load_max": 23.64,
+                    "when": "2026-12-13 18:43:10"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 38.44,
-                    "load_before": 42.43,
-                    "load_max": 44.10,
-                    "when": "2026-12-13 15:10:49"
+                    "load_after": 14.71,
+                    "load_before": 23.64,
+                    "load_max": 23.64,
+                    "when": "2026-12-13 18:43:10"
                 }
             },
             "languages": {
@@ -3977,29 +3977,29 @@
                     "size": 2447410
                 },
                 "buri": {
-                    "wall_s": 0.5588,
-                    "wall_median_s": 0.6751,
-                    "cpu_s": 0.500,
-                    "instructions": 8561057321,
-                    "cycles": 1694571592,
-                    "peak_bytes": 1409408,
+                    "wall_s": 0.4246,
+                    "wall_median_s": 0.4303,
+                    "cpu_s": 0.420,
+                    "instructions": 8557848892,
+                    "cycles": 1541511317,
+                    "peak_bytes": 1425792,
                     "max_rss_bytes": 2097152,
-                    "compile_s": 0.120,
+                    "compile_s": 0.080,
                     "size": 608208
                 },
                 "buri_dev": {
-                    "wall_s": 5.2372,
-                    "wall_median_s": 15.3173,
-                    "cpu_s": 5.160,
-                    "instructions": 49773465062,
-                    "cycles": 18665300628,
-                    "peak_bytes": 1425792,
+                    "wall_s": 4.9936,
+                    "wall_median_s": 5.1804,
+                    "cpu_s": 4.960,
+                    "instructions": 49770519684,
+                    "cycles": 18591336305,
+                    "peak_bytes": 1442176,
                     "max_rss_bytes": 2097152,
-                    "compile_s": 0.040,
+                    "compile_s": 0.020,
                     "size": 564804
                 }
             },
-            "fastest": "go"
+            "fastest": "buri"
         },
         {
             "program": "rbtree",
@@ -4013,17 +4013,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 25.50,
-                    "load_before": 38.44,
-                    "load_max": 38.44,
-                    "when": "2026-12-13 15:11:29"
+                    "load_after": 18.31,
+                    "load_before": 14.71,
+                    "load_max": 20.43,
+                    "when": "2026-12-13 18:44:05"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 25.50,
-                    "load_before": 38.44,
-                    "load_max": 38.44,
-                    "when": "2026-12-13 15:11:29"
+                    "load_after": 18.31,
+                    "load_before": 14.71,
+                    "load_max": 20.43,
+                    "when": "2026-12-13 18:44:05"
                 }
             },
             "languages": {
@@ -4094,26 +4094,26 @@
                     "size": 68048
                 },
                 "buri": {
-                    "wall_s": 0.8712,
-                    "wall_median_s": 0.9278,
-                    "cpu_s": 0.860,
-                    "instructions": 19459939859,
-                    "cycles": 3121281191,
-                    "peak_bytes": 272335424,
+                    "wall_s": 0.8192,
+                    "wall_median_s": 0.8210,
+                    "cpu_s": 0.800,
+                    "instructions": 19128028127,
+                    "cycles": 3068456314,
+                    "peak_bytes": 272319040,
                     "max_rss_bytes": 272891904,
-                    "compile_s": 0.290,
-                    "size": 573008
+                    "compile_s": 0.200,
+                    "size": 589504
                 },
                 "buri_dev": {
-                    "wall_s": 5.2639,
-                    "wall_median_s": 5.4396,
-                    "cpu_s": 5.150,
-                    "instructions": 81934588962,
-                    "cycles": 18225818152,
-                    "peak_bytes": 272368192,
-                    "max_rss_bytes": 272924672,
-                    "compile_s": 0.060,
-                    "size": 528116
+                    "wall_s": 8.2027,
+                    "wall_median_s": 8.5837,
+                    "cpu_s": 6.450,
+                    "instructions": 82337061324,
+                    "cycles": 21042580062,
+                    "peak_bytes": 272400960,
+                    "max_rss_bytes": 272957440,
+                    "compile_s": 0.010,
+                    "size": 528100
                 }
             },
             "fastest": "zig"
@@ -4130,17 +4130,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 21.36,
-                    "load_before": 25.50,
-                    "load_max": 25.50,
-                    "when": "2026-12-13 15:11:42"
+                    "load_after": 17.80,
+                    "load_before": 18.31,
+                    "load_max": 18.31,
+                    "when": "2026-12-13 18:44:21"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 21.36,
-                    "load_before": 25.50,
-                    "load_max": 25.50,
-                    "when": "2026-12-13 15:11:42"
+                    "load_after": 17.80,
+                    "load_before": 18.31,
+                    "load_max": 18.31,
+                    "when": "2026-12-13 18:44:21"
                 }
             },
             "languages": {
@@ -4211,25 +4211,25 @@
                     "size": 84832
                 },
                 "buri": {
-                    "wall_s": 0.5120,
-                    "wall_median_s": 0.5451,
+                    "wall_s": 0.5025,
+                    "wall_median_s": 0.5344,
                     "cpu_s": 0.480,
-                    "instructions": 6708148296,
-                    "cycles": 1754963911,
+                    "instructions": 6628216293,
+                    "cycles": 1728822738,
                     "peak_bytes": 751846312,
-                    "max_rss_bytes": 751452160,
-                    "compile_s": 0.220,
-                    "size": 590048
+                    "max_rss_bytes": 752222208,
+                    "compile_s": 0.210,
+                    "size": 590032
                 },
                 "buri_dev": {
-                    "wall_s": 1.4018,
-                    "wall_median_s": 1.5504,
-                    "cpu_s": 1.370,
-                    "instructions": 18482921472,
-                    "cycles": 4893758961,
+                    "wall_s": 1.9510,
+                    "wall_median_s": 1.9883,
+                    "cpu_s": 1.670,
+                    "instructions": 18630336105,
+                    "cycles": 5422654660,
                     "peak_bytes": 751895464,
-                    "max_rss_bytes": 752271360,
-                    "compile_s": 0.040,
+                    "max_rss_bytes": 752287744,
+                    "compile_s": 0.010,
                     "size": 528740
                 }
             },
@@ -4247,17 +4247,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 13.50,
-                    "load_before": 21.36,
-                    "load_max": 21.36,
-                    "when": "2026-12-13 15:12:34"
+                    "load_after": 13.40,
+                    "load_before": 17.80,
+                    "load_max": 17.80,
+                    "when": "2026-12-13 18:45:35"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 13.50,
-                    "load_before": 21.36,
-                    "load_max": 21.36,
-                    "when": "2026-12-13 15:12:34"
+                    "load_after": 13.40,
+                    "load_before": 17.80,
+                    "load_max": 17.80,
+                    "when": "2026-12-13 18:45:35"
                 }
             },
             "languages": {
@@ -4328,26 +4328,26 @@
                     "size": 85200
                 },
                 "buri": {
-                    "wall_s": 1.3084,
-                    "wall_median_s": 1.5008,
-                    "cpu_s": 1.290,
-                    "instructions": 28084779648,
-                    "cycles": 4596586939,
+                    "wall_s": 1.8190,
+                    "wall_median_s": 1.8698,
+                    "cpu_s": 1.550,
+                    "instructions": 27380921779,
+                    "cycles": 5099032728,
                     "peak_bytes": 204554768,
-                    "max_rss_bytes": 205193216,
-                    "compile_s": 0.230,
+                    "max_rss_bytes": 205176832,
+                    "compile_s": 0.210,
                     "size": 589840
                 },
                 "buri_dev": {
-                    "wall_s": 6.1501,
-                    "wall_median_s": 7.3310,
-                    "cpu_s": 6.080,
-                    "instructions": 88617164316,
-                    "cycles": 21626576171,
+                    "wall_s": 8.3595,
+                    "wall_median_s": 9.1574,
+                    "cpu_s": 7.470,
+                    "instructions": 89036396780,
+                    "cycles": 25108978218,
                     "peak_bytes": 204587536,
-                    "max_rss_bytes": 205160448,
-                    "compile_s": 0.040,
-                    "size": 528484
+                    "max_rss_bytes": 205176832,
+                    "compile_s": 0.010,
+                    "size": 528468
                 }
             },
             "fastest": "c_o2"
@@ -4364,17 +4364,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 12.61,
-                    "load_before": 13.50,
-                    "load_max": 13.50,
-                    "when": "2026-12-13 15:13:18"
+                    "load_after": 10.18,
+                    "load_before": 13.40,
+                    "load_max": 13.40,
+                    "when": "2026-12-13 18:46:08"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 12.61,
-                    "load_before": 13.50,
-                    "load_max": 13.50,
-                    "when": "2026-12-13 15:13:18"
+                    "load_after": 10.18,
+                    "load_before": 13.40,
+                    "load_max": 13.40,
+                    "when": "2026-12-13 18:46:08"
                 }
             },
             "languages": {
@@ -4434,25 +4434,25 @@
                     "size": 2446834
                 },
                 "buri": {
-                    "wall_s": 1.5084,
-                    "wall_median_s": 1.5246,
-                    "cpu_s": 1.470,
-                    "instructions": 14580196056,
-                    "cycles": 4774765183,
-                    "peak_bytes": 384418560,
-                    "max_rss_bytes": 384286720,
-                    "compile_s": 0.150,
+                    "wall_s": 1.2208,
+                    "wall_median_s": 1.2278,
+                    "cpu_s": 1.200,
+                    "instructions": 14576784551,
+                    "cycles": 4392081803,
+                    "peak_bytes": 381813504,
+                    "max_rss_bytes": 382189568,
+                    "compile_s": 0.100,
                     "size": 575168
                 },
                 "buri_dev": {
-                    "wall_s": 4.2702,
-                    "wall_median_s": 5.8528,
-                    "cpu_s": 4.250,
-                    "instructions": 51465670904,
-                    "cycles": 15156691154,
-                    "peak_bytes": 334316240,
+                    "wall_s": 4.0741,
+                    "wall_median_s": 4.2046,
+                    "cpu_s": 4.050,
+                    "instructions": 51438825087,
+                    "cycles": 14901735302,
+                    "peak_bytes": 331711184,
                     "max_rss_bytes": 332152832,
-                    "compile_s": 0.020,
+                    "compile_s": 0.010,
                     "size": 548516
                 }
             },
@@ -4470,17 +4470,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 11.72,
-                    "load_before": 12.61,
-                    "load_max": 20.44,
-                    "when": "2026-12-13 15:17:37"
+                    "load_after": 15.26,
+                    "load_before": 10.18,
+                    "load_max": 19.19,
+                    "when": "2026-12-13 18:51:03"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 11.72,
-                    "load_before": 12.61,
-                    "load_max": 20.44,
-                    "when": "2026-12-13 15:17:37"
+                    "load_after": 15.26,
+                    "load_before": 10.18,
+                    "load_max": 19.19,
+                    "when": "2026-12-13 18:51:03"
                 }
             },
             "languages": {
@@ -4540,26 +4540,26 @@
                     "size": 2446530
                 },
                 "buri": {
-                    "wall_s": 4.3181,
-                    "wall_median_s": 4.4695,
-                    "cpu_s": 4.130,
-                    "instructions": 77881538406,
-                    "cycles": 14131762196,
+                    "wall_s": 3.5408,
+                    "wall_median_s": 3.9492,
+                    "cpu_s": 3.510,
+                    "instructions": 77871730530,
+                    "cycles": 12696684031,
                     "peak_bytes": 26952136,
                     "max_rss_bytes": 27525120,
-                    "compile_s": 0.130,
-                    "size": 541232
+                    "compile_s": 0.110,
+                    "size": 541216
                 },
                 "buri_dev": {
-                    "wall_s": 30.4377,
-                    "wall_median_s": 33.6011,
-                    "cpu_s": 27.460,
-                    "instructions": 330141710573,
-                    "cycles": 96555277524,
-                    "peak_bytes": 26968520,
-                    "max_rss_bytes": 27426816,
-                    "compile_s": 0.020,
-                    "size": 480484
+                    "wall_s": 28.4219,
+                    "wall_median_s": 47.9327,
+                    "cpu_s": 28.390,
+                    "instructions": 330027360516,
+                    "cycles": 99513351822,
+                    "peak_bytes": 26952136,
+                    "max_rss_bytes": 27410432,
+                    "compile_s": 0.010,
+                    "size": 480468
                 }
             },
             "fastest": "c_o3"
@@ -4576,17 +4576,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 12.66,
-                    "load_before": 11.72,
-                    "load_max": 12.66,
-                    "when": "2026-12-13 15:17:53"
+                    "load_after": 15.97,
+                    "load_before": 15.26,
+                    "load_max": 15.97,
+                    "when": "2026-12-13 18:51:19"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 12.66,
-                    "load_before": 11.72,
-                    "load_max": 12.66,
-                    "when": "2026-12-13 15:17:53"
+                    "load_after": 15.97,
+                    "load_before": 15.26,
+                    "load_max": 15.97,
+                    "when": "2026-12-13 18:51:19"
                 }
             },
             "languages": {
@@ -4646,26 +4646,26 @@
                     "size": 2449394
                 },
                 "buri": {
-                    "wall_s": 0.7213,
-                    "wall_median_s": 0.7379,
-                    "cpu_s": 0.710,
-                    "instructions": 4975884007,
-                    "cycles": 2432174196,
-                    "peak_bytes": 191332904,
-                    "max_rss_bytes": 189874176,
-                    "compile_s": 0.130,
-                    "size": 574176
+                    "wall_s": 0.7986,
+                    "wall_median_s": 0.8993,
+                    "cpu_s": 0.760,
+                    "instructions": 4991450457,
+                    "cycles": 2551724708,
+                    "peak_bytes": 191463976,
+                    "max_rss_bytes": 189857792,
+                    "compile_s": 0.120,
+                    "size": 574160
                 },
                 "buri_dev": {
-                    "wall_s": 1.3773,
-                    "wall_median_s": 1.9109,
-                    "cpu_s": 1.350,
-                    "instructions": 7746941890,
-                    "cycles": 4534454449,
-                    "peak_bytes": 191463976,
-                    "max_rss_bytes": 190889984,
-                    "compile_s": 0.020,
-                    "size": 513524
+                    "wall_s": 1.6449,
+                    "wall_median_s": 1.7168,
+                    "cpu_s": 1.390,
+                    "instructions": 7764404389,
+                    "cycles": 4571043030,
+                    "peak_bytes": 191480360,
+                    "max_rss_bytes": 190431232,
+                    "compile_s": 0.010,
+                    "size": 513508
                 }
             },
             "fastest": "rust"
@@ -4682,17 +4682,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 14.07,
-                    "load_before": 12.66,
-                    "load_max": 14.07,
-                    "when": "2026-12-13 15:18:07"
+                    "load_after": 16.39,
+                    "load_before": 15.97,
+                    "load_max": 16.39,
+                    "when": "2026-12-13 18:51:36"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 14.07,
-                    "load_before": 12.66,
-                    "load_max": 14.07,
-                    "when": "2026-12-13 15:18:07"
+                    "load_after": 16.39,
+                    "load_before": 15.97,
+                    "load_max": 16.39,
+                    "when": "2026-12-13 18:51:36"
                 }
             },
             "languages": {
@@ -4752,25 +4752,25 @@
                     "size": 2446434
                 },
                 "buri": {
-                    "wall_s": 0.4100,
-                    "wall_median_s": 0.4184,
-                    "cpu_s": 0.390,
-                    "instructions": 7941468668,
-                    "cycles": 1353936145,
-                    "peak_bytes": 1655168,
-                    "max_rss_bytes": 2326528,
-                    "compile_s": 0.090,
+                    "wall_s": 0.3603,
+                    "wall_median_s": 0.3629,
+                    "cpu_s": 0.350,
+                    "instructions": 7939024781,
+                    "cycles": 1251467380,
+                    "peak_bytes": 1671552,
+                    "max_rss_bytes": 2342912,
+                    "compile_s": 0.080,
                     "size": 608688
                 },
                 "buri_dev": {
-                    "wall_s": 1.6422,
-                    "wall_median_s": 1.9652,
-                    "cpu_s": 1.630,
-                    "instructions": 26311366597,
-                    "cycles": 5596247836,
-                    "peak_bytes": 1671552,
-                    "max_rss_bytes": 2326528,
-                    "compile_s": 0.020,
+                    "wall_s": 2.3258,
+                    "wall_median_s": 2.3577,
+                    "cpu_s": 1.970,
+                    "instructions": 26315240398,
+                    "cycles": 6364077516,
+                    "peak_bytes": 1704320,
+                    "max_rss_bytes": 2342912,
+                    "compile_s": 0.010,
                     "size": 565540
                 }
             },
@@ -4788,17 +4788,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 13.67,
-                    "load_before": 14.07,
-                    "load_max": 14.07,
-                    "when": "2026-12-13 15:18:15"
+                    "load_after": 16.54,
+                    "load_before": 16.39,
+                    "load_max": 16.76,
+                    "when": "2026-12-13 18:51:43"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 13.67,
-                    "load_before": 14.07,
-                    "load_max": 14.07,
-                    "when": "2026-12-13 15:18:15"
+                    "load_after": 16.54,
+                    "load_before": 16.39,
+                    "load_max": 16.76,
+                    "when": "2026-12-13 18:51:43"
                 }
             },
             "languages": {
@@ -4858,25 +4858,25 @@
                     "size": 2447106
                 },
                 "buri": {
-                    "wall_s": 0.3179,
-                    "wall_median_s": 0.3328,
+                    "wall_s": 0.3102,
+                    "wall_median_s": 0.3113,
                     "cpu_s": 0.300,
-                    "instructions": 3125276842,
-                    "cycles": 1067293290,
+                    "instructions": 3138935747,
+                    "cycles": 1062306698,
                     "peak_bytes": 408322768,
                     "max_rss_bytes": 408748032,
-                    "compile_s": 0.090,
-                    "size": 573760
+                    "compile_s": 0.070,
+                    "size": 573744
                 },
                 "buri_dev": {
-                    "wall_s": 0.7165,
-                    "wall_median_s": 0.7584,
-                    "cpu_s": 0.650,
-                    "instructions": 6053581519,
-                    "cycles": 2296402839,
+                    "wall_s": 0.7749,
+                    "wall_median_s": 0.8087,
+                    "cpu_s": 0.720,
+                    "instructions": 6079715789,
+                    "cycles": 2449134155,
                     "peak_bytes": 408322768,
-                    "max_rss_bytes": 408748032,
-                    "compile_s": 0.020,
+                    "max_rss_bytes": 408764416,
+                    "compile_s": 0.010,
                     "size": 511380
                 }
             },
@@ -4894,17 +4894,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 14.07,
-                    "load_before": 13.61,
-                    "load_max": 15.05,
-                    "when": "2026-12-13 15:18:57"
+                    "load_after": 16.78,
+                    "load_before": 16.54,
+                    "load_max": 18.63,
+                    "when": "2026-12-13 18:52:35"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 14.07,
-                    "load_before": 13.61,
-                    "load_max": 15.05,
-                    "when": "2026-12-13 15:18:57"
+                    "load_after": 16.78,
+                    "load_before": 16.54,
+                    "load_max": 18.63,
+                    "when": "2026-12-13 18:52:35"
                 }
             },
             "languages": {
@@ -4964,25 +4964,25 @@
                     "size": 2446802
                 },
                 "buri": {
-                    "wall_s": 1.8247,
-                    "wall_median_s": 2.0385,
-                    "cpu_s": 1.710,
-                    "instructions": 26279238203,
-                    "cycles": 5951649508,
+                    "wall_s": 2.3006,
+                    "wall_median_s": 2.3828,
+                    "cpu_s": 1.960,
+                    "instructions": 26283243264,
+                    "cycles": 6347483987,
                     "peak_bytes": 1524096,
                     "max_rss_bytes": 2211840,
-                    "compile_s": 0.120,
-                    "size": 591328
+                    "compile_s": 0.100,
+                    "size": 591312
                 },
                 "buri_dev": {
-                    "wall_s": 3.7789,
-                    "wall_median_s": 3.9413,
-                    "cpu_s": 3.720,
-                    "instructions": 56086277573,
-                    "cycles": 13777540259,
-                    "peak_bytes": 1606016,
-                    "max_rss_bytes": 2293760,
-                    "compile_s": 0.020,
+                    "wall_s": 3.7175,
+                    "wall_median_s": 6.9300,
+                    "cpu_s": 3.710,
+                    "instructions": 56085887159,
+                    "cycles": 13704442313,
+                    "peak_bytes": 1622400,
+                    "max_rss_bytes": 2310144,
+                    "compile_s": 0.010,
                     "size": 531332
                 }
             },
@@ -5000,17 +5000,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 14.37,
-                    "load_before": 14.07,
-                    "load_max": 16.26,
-                    "when": "2026-12-13 15:19:31"
+                    "load_after": 12.65,
+                    "load_before": 16.78,
+                    "load_max": 16.78,
+                    "when": "2026-12-13 18:52:56"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 14.37,
-                    "load_before": 14.07,
-                    "load_max": 16.26,
-                    "when": "2026-12-13 15:19:31"
+                    "load_after": 12.65,
+                    "load_before": 16.78,
+                    "load_max": 16.78,
+                    "when": "2026-12-13 18:52:56"
                 }
             },
             "languages": {
@@ -5070,26 +5070,26 @@
                     "size": 2447042
                 },
                 "buri": {
-                    "wall_s": 0.7648,
-                    "wall_median_s": 0.7778,
+                    "wall_s": 0.7631,
+                    "wall_median_s": 0.7689,
                     "cpu_s": 0.750,
-                    "instructions": 10285734232,
-                    "cycles": 2795654013,
+                    "instructions": 10331187165,
+                    "cycles": 2803321171,
                     "peak_bytes": 562135904,
                     "max_rss_bytes": 562479104,
-                    "compile_s": 0.150,
-                    "size": 591424
+                    "compile_s": 0.140,
+                    "size": 591408
                 },
                 "buri_dev": {
-                    "wall_s": 2.7485,
-                    "wall_median_s": 3.1831,
-                    "cpu_s": 2.710,
-                    "instructions": 27049523043,
-                    "cycles": 9960611341,
+                    "wall_s": 2.6802,
+                    "wall_median_s": 2.6899,
+                    "cpu_s": 2.670,
+                    "instructions": 27016727283,
+                    "cycles": 9872801986,
                     "peak_bytes": 562152288,
-                    "max_rss_bytes": 562511872,
+                    "max_rss_bytes": 562495488,
                     "compile_s": 0.020,
-                    "size": 548612
+                    "size": 548596
                 }
             },
             "fastest": "rust"
@@ -5106,17 +5106,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 10.67,
-                    "load_before": 14.37,
-                    "load_max": 14.37,
-                    "when": "2026-12-13 15:20:02"
+                    "load_after": 15.29,
+                    "load_before": 12.65,
+                    "load_max": 15.29,
+                    "when": "2026-12-13 18:53:45"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 10.67,
-                    "load_before": 14.37,
-                    "load_max": 14.37,
-                    "when": "2026-12-13 15:20:02"
+                    "load_after": 15.29,
+                    "load_before": 12.65,
+                    "load_max": 15.29,
+                    "when": "2026-12-13 18:53:45"
                 }
             },
             "languages": {
@@ -5176,26 +5176,26 @@
                     "size": 2429954
                 },
                 "buri": {
-                    "wall_s": 1.8698,
-                    "wall_median_s": 2.0560,
-                    "cpu_s": 1.850,
-                    "instructions": 10117214783,
-                    "cycles": 6823786090,
-                    "peak_bytes": 58360216,
-                    "max_rss_bytes": 59031552,
-                    "compile_s": 0.150,
+                    "wall_s": 1.7315,
+                    "wall_median_s": 3.3140,
+                    "cpu_s": 1.720,
+                    "instructions": 10110365609,
+                    "cycles": 6246621311,
+                    "peak_bytes": 58376600,
+                    "max_rss_bytes": 59047936,
+                    "compile_s": 0.120,
                     "size": 573456
                 },
                 "buri_dev": {
-                    "wall_s": 3.0049,
-                    "wall_median_s": 3.0760,
-                    "cpu_s": 2.990,
-                    "instructions": 19310528773,
-                    "cycles": 10811416201,
+                    "wall_s": 4.8627,
+                    "wall_median_s": 4.9560,
+                    "cpu_s": 4.380,
+                    "instructions": 19310656069,
+                    "cycles": 13933716099,
                     "peak_bytes": 58409368,
-                    "max_rss_bytes": 59097088,
-                    "compile_s": 0.020,
-                    "size": 529028
+                    "max_rss_bytes": 59080704,
+                    "compile_s": 0.010,
+                    "size": 512516
                 }
             },
             "fastest": "c_o3"
@@ -5212,17 +5212,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 10.29,
-                    "load_before": 10.67,
-                    "load_max": 11.16,
-                    "when": "2026-12-13 15:20:32"
+                    "load_after": 24.97,
+                    "load_before": 15.29,
+                    "load_max": 26.22,
+                    "when": "2026-12-13 18:54:38"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 10.29,
-                    "load_before": 10.67,
-                    "load_max": 11.16,
-                    "when": "2026-12-13 15:20:32"
+                    "load_after": 24.97,
+                    "load_before": 15.29,
+                    "load_max": 26.22,
+                    "when": "2026-12-13 18:54:38"
                 }
             },
             "languages": {
@@ -5282,25 +5282,25 @@
                     "size": 2447394
                 },
                 "buri": {
-                    "wall_s": 1.5840,
-                    "wall_median_s": 1.7690,
-                    "cpu_s": 1.550,
-                    "instructions": 29405474177,
-                    "cycles": 5549472492,
+                    "wall_s": 1.9511,
+                    "wall_median_s": 2.0164,
+                    "cpu_s": 1.800,
+                    "instructions": 29394898413,
+                    "cycles": 5880583697,
                     "peak_bytes": 1507712,
                     "max_rss_bytes": 2195456,
-                    "compile_s": 0.160,
-                    "size": 592336
+                    "compile_s": 0.140,
+                    "size": 592320
                 },
                 "buri_dev": {
-                    "wall_s": 2.8242,
-                    "wall_median_s": 2.9331,
-                    "cpu_s": 2.820,
-                    "instructions": 37926813806,
-                    "cycles": 10297324709,
+                    "wall_s": 5.3515,
+                    "wall_median_s": 6.9291,
+                    "cpu_s": 3.850,
+                    "instructions": 37943301743,
+                    "cycles": 12435391919,
                     "peak_bytes": 1540480,
-                    "max_rss_bytes": 2211840,
-                    "compile_s": 0.020,
+                    "max_rss_bytes": 2195456,
+                    "compile_s": 0.010,
                     "size": 548772
                 }
             },
@@ -5318,17 +5318,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 9.95,
-                    "load_before": 10.29,
-                    "load_max": 10.29,
-                    "when": "2026-12-13 15:20:39"
+                    "load_after": 22.20,
+                    "load_before": 24.97,
+                    "load_max": 24.97,
+                    "when": "2026-12-13 18:54:47"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 9.95,
-                    "load_before": 10.29,
-                    "load_max": 10.29,
-                    "when": "2026-12-13 15:20:39"
+                    "load_after": 22.20,
+                    "load_before": 24.97,
+                    "load_max": 24.97,
+                    "when": "2026-12-13 18:54:47"
                 }
             },
             "languages": {
@@ -5388,26 +5388,26 @@
                     "size": 2429826
                 },
                 "buri": {
-                    "wall_s": 0.3377,
-                    "wall_median_s": 0.3618,
-                    "cpu_s": 0.320,
-                    "instructions": 3293727862,
-                    "cycles": 1197499378,
-                    "peak_bytes": 107332112,
+                    "wall_s": 0.5794,
+                    "wall_median_s": 0.5846,
+                    "cpu_s": 0.560,
+                    "instructions": 3303538377,
+                    "cycles": 1853445632,
+                    "peak_bytes": 108118544,
                     "max_rss_bytes": 107905024,
                     "compile_s": 0.080,
                     "size": 573776
                 },
                 "buri_dev": {
-                    "wall_s": 0.7039,
-                    "wall_median_s": 0.7170,
-                    "cpu_s": 0.690,
-                    "instructions": 6161104598,
-                    "cycles": 2471952737,
+                    "wall_s": 0.7644,
+                    "wall_median_s": 0.7996,
+                    "cpu_s": 0.750,
+                    "instructions": 6160868723,
+                    "cycles": 2718634464,
                     "peak_bytes": 107332112,
-                    "max_rss_bytes": 107855872,
-                    "compile_s": 0.020,
-                    "size": 511620
+                    "max_rss_bytes": 106512384,
+                    "compile_s": 0.010,
+                    "size": 511604
                 }
             },
             "fastest": "c_o2"
@@ -5424,17 +5424,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 8.71,
-                    "load_before": 9.95,
-                    "load_max": 9.95,
-                    "when": "2026-12-13 15:20:51"
+                    "load_after": 19.47,
+                    "load_before": 22.20,
+                    "load_max": 22.20,
+                    "when": "2026-12-13 18:55:00"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 8.71,
-                    "load_before": 9.95,
-                    "load_max": 9.95,
-                    "when": "2026-12-13 15:20:51"
+                    "load_after": 19.47,
+                    "load_before": 22.20,
+                    "load_max": 22.20,
+                    "when": "2026-12-13 18:55:00"
                 }
             },
             "languages": {
@@ -5505,25 +5505,25 @@
                     "size": 67824
                 },
                 "buri": {
-                    "wall_s": 0.4271,
-                    "wall_median_s": 0.4401,
-                    "cpu_s": 0.420,
-                    "instructions": 1095433274,
-                    "cycles": 1514147692,
+                    "wall_s": 0.4453,
+                    "wall_median_s": 0.4674,
+                    "cpu_s": 0.430,
+                    "instructions": 1100235880,
+                    "cycles": 1600955479,
                     "peak_bytes": 65421744,
-                    "max_rss_bytes": 66043904,
-                    "compile_s": 0.090,
-                    "size": 573728
+                    "max_rss_bytes": 66060288,
+                    "compile_s": 0.080,
+                    "size": 573712
                 },
                 "buri_dev": {
-                    "wall_s": 1.4199,
-                    "wall_median_s": 1.5537,
-                    "cpu_s": 1.400,
-                    "instructions": 3760281187,
-                    "cycles": 5079242209,
+                    "wall_s": 1.6450,
+                    "wall_median_s": 1.6617,
+                    "cpu_s": 1.630,
+                    "instructions": 3766288263,
+                    "cycles": 5937898040,
                     "peak_bytes": 65438128,
                     "max_rss_bytes": 66043904,
-                    "compile_s": 0.030,
+                    "compile_s": 0.010,
                     "size": 513268
                 }
             },
@@ -5541,17 +5541,17 @@
             "lang_loads": {
                 "buri": {
                     "attempts": 1,
-                    "load_after": 15.06,
-                    "load_before": 8.71,
-                    "load_max": 15.06,
-                    "when": "2026-12-13 15:21:13"
+                    "load_after": 19.75,
+                    "load_before": 19.47,
+                    "load_max": 19.75,
+                    "when": "2026-12-13 18:55:33"
                 },
                 "buri_dev": {
                     "attempts": 1,
-                    "load_after": 15.06,
-                    "load_before": 8.71,
-                    "load_max": 15.06,
-                    "when": "2026-12-13 15:21:13"
+                    "load_after": 19.75,
+                    "load_before": 19.47,
+                    "load_max": 19.75,
+                    "when": "2026-12-13 18:55:33"
                 }
             },
             "languages": {
@@ -5611,26 +5611,26 @@
                     "size": 2498466
                 },
                 "buri": {
-                    "wall_s": 1.4329,
-                    "wall_median_s": 1.4419,
+                    "wall_s": 1.4203,
+                    "wall_median_s": 1.4517,
                     "cpu_s": 1.410,
-                    "instructions": 16674161278,
-                    "cycles": 5132307622,
+                    "instructions": 16643978155,
+                    "cycles": 5112168332,
                     "peak_bytes": 604226424,
                     "max_rss_bytes": 604553216,
-                    "compile_s": 0.180,
-                    "size": 609952
+                    "compile_s": 0.140,
+                    "size": 609936
                 },
                 "buri_dev": {
-                    "wall_s": 1.9875,
-                    "wall_median_s": 2.0391,
-                    "cpu_s": 1.970,
-                    "instructions": 25811029601,
-                    "cycles": 7149671838,
-                    "peak_bytes": 604259192,
-                    "max_rss_bytes": 604536832,
-                    "compile_s": 0.020,
-                    "size": 566980
+                    "wall_s": 3.2581,
+                    "wall_median_s": 3.7442,
+                    "cpu_s": 2.780,
+                    "instructions": 25808093395,
+                    "cycles": 8884402611,
+                    "peak_bytes": 605438864,
+                    "max_rss_bytes": 605716480,
+                    "compile_s": 0.030,
+                    "size": 566964
                 }
             },
             "fastest": "c_o3"
