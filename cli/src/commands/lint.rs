@@ -2138,11 +2138,10 @@ impl<'s> Spellings<'s> {
         });
     }
 
-    /// Whether `name` is written outside an import.
+    /// Whether `name` is written outside an import. An empty slot's flags
+    /// are both false.
     fn used(&self, name: &str) -> bool {
-        self.slots
-            .get(self.slot(name))
-            .is_some_and(|s| s.1 != 0 && s.2 .0)
+        self.slots.get(self.slot(name)).is_some_and(|s| s.2 .0)
     }
 }
 
@@ -3754,7 +3753,9 @@ impl<'a> Walk<'a> {
                     self.walked.ignored.push(e.span);
                 }
             }
-            typed::ExprKind::Match { .. } if discards_by_hand(self.analysis, e) => {
+            typed::ExprKind::Match { scrutinee, arms }
+                if discards_by_hand(self.analysis, scrutinee, arms) =>
+            {
                 self.walked.discards.push(e.span);
             }
             _ => {}
@@ -5139,14 +5140,15 @@ fn check_hand_rolled_discards(mut found: Vec<Span>, diagnostics: &mut Diagnostic
 }
 
 /// Whether an expression is the two-armed `match` that drops a `Result`.
-fn discards_by_hand(analysis: &crate::compiler::driver::Analysis, e: &typed::Expr) -> bool {
-    let typed::ExprKind::Match { scrutinee, arms } = &e.kind else {
-        return false;
-    };
+fn discards_by_hand(
+    analysis: &crate::compiler::driver::Analysis,
+    scrutinee: &typed::Expr,
+    arms: &[typed::Arm],
+) -> bool {
     if !declared_by(analysis, &scrutinee.ty, "core/result", "Result") {
         return false;
     }
-    let [first, second] = arms.as_slice() else {
+    let [first, second] = arms else {
         return false;
     };
     // A guard on the second of two arms leaves the first to catch everything,
