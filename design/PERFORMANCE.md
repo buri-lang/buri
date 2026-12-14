@@ -12183,6 +12183,13 @@ lowering` for 200 and 400 `let`s: the same. The goals rows guard the rest.
 
 ### 6.218 The native passes skip bodies with nothing for them, 2026-12-13
 
+```text
+cold, one thread, arm64 callgrind, instructions a line     before     after   change
+ci dev-codegen                                             28,297.8  28,092.1    -0.7%
+monorepo-ci dev-codegen                                    13,119.2  13,033.8    -0.7%
+monorepo-ci test build dev-codegen                         15,570.9  15,470.6    -0.6%
+```
+
 On a private test build of 400k lines (`BURI_THREADS=1`, macOS, both runs at
 once, load 15-60), `middle` fell from 9.32 B to 8.73 B instructions (-6.3%).
 Every object is byte-identical.
