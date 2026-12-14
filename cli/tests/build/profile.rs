@@ -1661,6 +1661,82 @@ fn lowering_shapes_each_type_once_a_function() {
     );
 }
 
+/// **Making calls of known functions direct walks only bodies that call a
+/// function value.** A program of `n` functions that call none is walked no
+/// more at twice the functions. PERFORMANCE.md §6.218.
+#[test]
+fn known_calls_walk_only_bodies_that_call_a_function_value() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let walked = |n| {
+        let (items, body, _) = many_patched_holes(n);
+        counted_work("native", &items, &body, "bodies walked for known calls")
+    };
+    let (small, large) = (walked(50), walked(100));
+    assert_eq!(
+        small, large,
+        "50 functions walked {small:?} bodies, 100 walked {large:?}"
+    );
+}
+
+/// **Moving a map insert ahead of a match searches only bodies that call
+/// one.** A program of `n` functions that insert into no map is searched no
+/// more at twice the functions. PERFORMANCE.md §6.218.
+#[test]
+fn moving_inserts_searches_only_bodies_that_call_one() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let searched = |n| {
+        let (items, body, _) = many_patched_holes(n);
+        counted_work("native", &items, &body, "bodies searched for inserts")
+    };
+    let (small, large) = (searched(50), searched(100));
+    assert_eq!(
+        small, large,
+        "50 functions searched {small:?} bodies, 100 searched {large:?}"
+    );
+}
+
+/// A function that lists a field of a record it owns `n` times: `n` counts
+/// taken, and no release of the same field after any of them.
+fn many_field_copies(n: usize) -> (String, String) {
+    let copies: Vec<String> = (0..n).map(|_| String::from("p.name")).collect();
+    let items = format!(
+        "struct P {{\n    name: Str,\n    n: Int,\n}}\n\n\
+         fn copies(p: P): Int {{\n    let xs = [{}];\n    xs.length() + p.n\n}}\n",
+        copies.join(", ")
+    );
+    let body = String::from(
+        "    let _ = io.println(ctx, \"${copies(P { name: \"a\", n: 1 })}\").ignore();\n",
+    );
+    (items, body)
+}
+
+/// **Cancelling count pairs judges only what lies between a pair.** An
+/// `incref` with no `decref` of the same counts after it is never a pair, so
+/// nothing after it is judged, however many there are.
+/// PERFORMANCE.md §6.218.
+#[test]
+fn cancelling_pairs_judges_only_between_a_pair() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let judged = |n| {
+        let (items, body) = many_field_copies(n);
+        counted_work("native", &items, &body, "instructions judged for pairs")
+    };
+    let (small, large) = (judged(100), judged(200));
+    assert_eq!(
+        small, large,
+        "100 copies judged {small:?} instructions, 200 judged {large:?}"
+    );
+}
+
 /// `n` functions, each folding two wide literals into its argument and
 /// calling the next: stencils whose holes are mostly literals and calls, so
 /// most of the emitter's work is patching them. Answers the source and what

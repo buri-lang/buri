@@ -77,13 +77,28 @@ pub fn run(program: &mut Program) {
     if inserts.is_empty() {
         return;
     }
+    let counted = rc::Syntactic::new(program);
+    let Program { funcs, shapes, .. } = program;
     let mut cx = Find {
         inserts: &inserts,
-        shapes: &program.shapes.clone(),
-        counted: rc::Syntactic::new(program),
+        shapes,
+        counted,
         keys: Set::default(),
     };
-    for f in program.funcs.iter_mut() {
+    for f in funcs.iter_mut() {
+        // Most bodies call no insert, and one walk tells them from the rest
+        // for less than a search.
+        let mut calls = false;
+        if let Some(body) = f.body() {
+            typed::walk(body, &mut |x| {
+                calls |=
+                    matches!(&x.kind, ExprKind::CallFunc { func, .. } if inserts.contains(func));
+            });
+        }
+        if !calls {
+            continue;
+        }
+        crate::profile::work(crate::profile::Work::BodiesSearchedForInserts, 1);
         // Both inserts a rewrite leaves take the key it names, which no
         // search accepts again.
         cx.keys.clear();

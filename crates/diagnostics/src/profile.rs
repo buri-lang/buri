@@ -329,9 +329,18 @@ pub enum Work {
     /// Types lowering worked out the machine shape of, once a function each
     /// (`lower.rs`).
     TypesShapedForLowering,
+    /// Function bodies walked for names bound to a function and called
+    /// directly (`known_calls.rs`).
+    BodiesWalkedForKnownCalls,
+    /// Function bodies searched for a map insert to move ahead of the match
+    /// that reads the key (`vacate.rs`).
+    BodiesSearchedForInserts,
+    /// Instructions between an `incref` and its candidate `decref` judged for
+    /// whether the pair may cancel (`pairs.rs`).
+    InstructionsJudgedForPairs,
 }
 
-const WORKS: usize = Work::TypesShapedForLowering as usize + 1;
+const WORKS: usize = Work::InstructionsJudgedForPairs as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -399,6 +408,9 @@ const WORK_NAMES: [&str; WORKS] = [
     "javascript programs rendered",
     "javascript programs reused",
     "types shaped for lowering",
+    "bodies walked for known calls",
+    "bodies searched for inserts",
+    "instructions judged for pairs",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

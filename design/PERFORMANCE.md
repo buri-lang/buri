@@ -12181,6 +12181,28 @@ from 9.54 B to about 9.30 B instructions. Every object is byte-identical.
 `profile::lowering_shapes_each_type_once_a_function` reads `types shaped for
 lowering` for 200 and 400 `let`s: the same. The goals rows guard the rest.
 
+### 6.218 The native passes skip bodies with nothing for them, 2026-12-13
+
+On a private test build of 400k lines (`BURI_THREADS=1`, macOS, both runs at
+once, load 15-60), `middle` fell from 9.32 B to 8.73 B instructions (-6.3%).
+Every object is byte-identical.
+
+- **Known calls.** `closures` already walks every body, so it notes which ones
+  call through a function value. `known_calls` walks only those.
+- **Map inserts.** `vacate` searched every body with a stack and a child vector
+  per node. One plain walk now finds the few bodies that call an insert first.
+- **Count pairs.** `pairs::cancel` judged every instruction after an `incref`
+  before it knew whether a matching `decref` came at all. It finds that
+  `decref` first, and most `incref`s have none.
+- **Fewer allocations.** `forward` keeps each block's statements in place,
+  `name_discards` asks whether a pattern binds anything without listing what,
+  and the rc plan's setup reads the subtree sizes in place.
+
+Three `profile` tests guard them: `bodies walked for known calls` and `bodies
+searched for inserts` stay the same at 50 and 100 functions that need neither,
+and `instructions judged for pairs` stays the same at 100 and 200 copies of a
+field with no release to pair with. The goals rows guard the rest.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree

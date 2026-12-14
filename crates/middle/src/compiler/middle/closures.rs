@@ -53,8 +53,12 @@ use crate::hash::Map as HashMap;
 
 /// Lifts every lambda to a top-level function over an explicit environment.
 ///
-/// `mint` notes what each function minted, as in `fuse::run`.
-pub fn run(program: &mut Program, mint: &mut Minting) {
+/// `mint` notes what each function minted, as in `fuse::run`. The answer says,
+/// for each function, whether its body may call through a function value: a
+/// lifted function is marked when the body it came out of was, which is what
+/// lets `known_calls` skip the rest without walking them again.
+pub fn run(program: &mut Program, mint: &mut Minting) -> Vec<bool> {
+    let mut calls_value: Vec<bool> = Vec::new();
     // Only the functions the program came in with: what this pass appends is
     // already converted, because a lambda nested inside another is lifted
     // while it is still part of the outer lambda's body.
@@ -64,21 +68,38 @@ pub fn run(program: &mut Program, mint: &mut Minting) {
         let Some(mut body) = func.take_body() else {
             continue;
         };
-        let parent = Parent {
-            locals: func.locals.clone(),
-            symbol: func.symbol.clone(),
-            debug_name: func.debug_name.clone(),
+        // Lent to the lambdas while they are lifted, and handed back: lifting
+        // reads the parent's table and names, and never the parent itself.
+        let mut parent = Parent {
+            locals: std::mem::take(&mut func.locals),
+            symbol: std::mem::take(&mut func.symbol),
+            debug_name: std::mem::take(&mut func.debug_name),
             first: program.funcs.len(),
+            calls_value: false,
         };
         let start = parent.first;
-        convert(&mut body, &parent, &mut program.funcs);
+        convert(&mut body, &mut parent, &mut program.funcs);
         mint.minted_from(i, start, &program.funcs);
-        program.funcs.get_mut(i).set_body(body);
+        let func = program.funcs.get_mut(i);
+        func.locals = parent.locals;
+        func.symbol = parent.symbol;
+        func.debug_name = parent.debug_name;
+        func.set_body(body);
+        if parent.calls_value {
+            calls_value.resize(program.funcs.len(), false);
+            for f in std::iter::once(i.index()).chain(start..program.funcs.len()) {
+                if let Some(c) = calls_value.get_mut(f) {
+                    *c = true;
+                }
+            }
+        }
     }
+    calls_value.resize(program.funcs.len(), false);
     if crate::profile::enabled() {
         let locals = (&program.funcs).into_iter().map(|f| f.locals.len()).sum();
         crate::profile::work(crate::profile::Work::LocalsAfterClosures, locals);
     }
+    calls_value
 }
 
 /// What a lifted function inherits from the function it was written inside.
@@ -94,14 +115,18 @@ struct Parent {
     /// later closure, and no codegen unit holding one matched another
     /// program's (`design/COMPILER_PIPELINE.md`, sharing codegen).
     first: usize,
+    /// Whether the parent's body, its lambdas' included, calls through a
+    /// function value.
+    calls_value: bool,
 }
 
 /// Depth first, so a lambda inside a lambda is converted while it is still in
 /// the outer one's body — which is what makes one pass enough, and what makes
 /// the inner one's captures resolvable: a nested lambda's parameters are
 /// locals of the same table as everything else it mentions.
-fn convert(e: &mut Expr, parent: &Parent, funcs: &mut Dense<FuncIdx, Func>) {
+fn convert(e: &mut Expr, parent: &mut Parent, funcs: &mut Dense<FuncIdx, Func>) {
     typed::children_mut(e, &mut |child| convert(child, parent, funcs));
+    parent.calls_value |= matches!(e.kind, ExprKind::CallValue { .. });
     let ExprKind::Lambda {
         params,
         body,

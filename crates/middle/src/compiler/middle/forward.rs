@@ -83,19 +83,20 @@ fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
         ExprKind::Block { stmts, tail } => {
             // In order, so `let b = a.items;` after `let a = acc.inner;` is a
             // path by the time it is reached.
-            for mut s in std::mem::take(stmts) {
-                let value = match &mut s {
+            stmts.retain_mut(|s| {
+                let value = match s {
                     Stmt::Let { value, .. } => value,
                     Stmt::Expr(e) => e,
                 };
                 forward(value, bases, paths);
-                match path_let(&s) {
+                match path_let(s) {
                     Some((name, path)) if !bases.contains(&name) => {
                         paths.insert(name, path.clone());
+                        false
                     }
-                    _ => stmts.push(s),
+                    _ => true,
                 }
-            }
+            });
             if let Some(t) = tail {
                 forward(t, bases, paths);
             }

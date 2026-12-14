@@ -959,9 +959,9 @@ fn name_in(locals: &mut typed::Locals, e: &mut Expr, counted: &mut dyn Counted) 
 }
 
 fn binds_something(p: &typed::Pattern) -> bool {
-    let mut bound: Vec<LocalId> = Vec::new();
-    p.binds(&mut bound);
-    !bound.is_empty()
+    let mut any = false;
+    p.each_bind(&mut |_| any = true);
+    any
 }
 
 /// Names every position under `p` that binds nothing and carries a count.
@@ -1205,8 +1205,8 @@ fn scan_func(
                 let_bound: bound,
                 addresses,
             } = BodyIndex::of(body, &f.locals);
-            let sizes: Vec<u32> = sizes.iter().copied().collect();
-            let (child_at, child_ids) = child_index(&sizes);
+            let sizes = sizes.as_slice();
+            let (child_at, child_ids) = child_index(sizes);
             // Each row becomes the number of jumps before it.
             let mut running = 0;
             for slot in &mut jumps_before {
@@ -1217,7 +1217,7 @@ fn scan_func(
                 func: f,
                 counted,
                 ownership,
-                sizes: &sizes,
+                sizes,
                 child_at,
                 child_ids,
                 owned: HashSet::default(),
@@ -1259,6 +1259,8 @@ fn scan_func(
             // A `let` always owns what it binds, and the scan runs backwards —
             // so the obligations are collected before it, or a use scanned
             // before its binder would not know there was one.
+            scan.plain.reserve(bound.len());
+            scan.owned.reserve(bound.len());
             for b in bound {
                 scan.plain.insert(b);
                 if scan.is_counted(b) {

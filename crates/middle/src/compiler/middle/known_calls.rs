@@ -29,17 +29,25 @@ use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
 use crate::compiler::semantics::types::{FuncIdx, LocalId};
 use crate::hash::Map;
 
-pub fn run(program: &mut Program) {
+/// `calls_value` is `closures::run`'s answer: a function it doesn't mark calls
+/// through no function value, so there is nothing here to make direct.
+pub fn run(program: &mut Program, calls_value: &[bool]) {
     // Every closure and reference can be called directly: `closures` names
     // each lifted lambda exactly once, where it was written, and its prologue
     // binds every capture in order. So a lifted lambda whose one reference
     // became a direct call is reached by nothing else, and its parameters are
     // this pass's to change.
     let mut unpack: Vec<FuncIdx> = Vec::new();
-    for f in program.funcs.iter_mut() {
+    for (f, _) in program
+        .funcs
+        .iter_mut()
+        .zip(calls_value)
+        .filter(|(_, calls)| **calls)
+    {
         let Some(body) = f.body_mut() else {
             continue;
         };
+        crate::profile::work(crate::profile::Work::BodiesWalkedForKnownCalls, 1);
         let Some(known) = known_names(body) else {
             continue;
         };

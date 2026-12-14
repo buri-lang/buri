@@ -100,10 +100,7 @@ pub fn cancel(code: &mut Code) {
             let Inst::IncRef { value: x } = inst else {
                 continue;
             };
-            if !paths.within(*x, &mut scratch) {
-                continue;
-            }
-            if let Some(j) = partner(&block.insts, &gone, i, paths.of(*x), &paths, &mut scratch) {
+            if let Some(j) = partner(&block.insts, &gone, i, *x, &paths, &mut scratch) {
                 // `j` is past `i`, so this marks the two of them.
                 for g in gone
                     .iter_mut()
@@ -160,29 +157,41 @@ struct Scratch {
     inside: Vec<Path>,
 }
 
-/// The `decref` after `insts[i]` that cancels it, if one does. `x` is the
-/// path of the value `insts[i]` retains.
+/// The `decref` after `insts[i]` that cancels it, if one does. `value` is
+/// what `insts[i]` retains.
 fn partner(
     insts: &[Inst],
     gone: &[bool],
     i: usize,
-    x: Path,
+    value: ValueId,
     paths: &Paths,
     scratch: &mut Scratch,
 ) -> Option<usize> {
+    let x = paths.of(value);
+    let after = || {
+        insts
+            .iter()
+            .enumerate()
+            .skip(i.saturating_add(1))
+            .take(WINDOW)
+            .filter(|(j, _)| !gone.get(*j).copied().unwrap_or(false))
+    };
+    // The first `decref` of the same counts is the only candidate, and most
+    // `incref`s have none: found first, before anything between is judged.
+    let (end, _) = after().find(
+        |(_, inst)| matches!(inst, Inst::DecRef { value } if paths.same(paths.of(*value), x)),
+    )?;
+    if !paths.within(value, scratch) {
+        return None;
+    }
     // Whether a use that may give a count away has been seen. Until one has,
     // the value holds the struct's count, so reading it is safe; after one,
     // it may be gone.
     let mut given = false;
-    let after = insts
-        .iter()
-        .enumerate()
-        .skip(i.saturating_add(1))
-        .take(WINDOW);
-    for (j, inst) in after.filter(|(j, _)| !gone.get(*j).copied().unwrap_or(false)) {
+    for (_, inst) in after().take_while(|(j, _)| *j != end) {
+        crate::profile::work(crate::profile::Work::InstructionsJudgedForPairs, 1);
         // Whether what the instruction does with its operands is judged.
         let judged = match inst {
-            Inst::DecRef { value } if paths.same(paths.of(*value), x) => return Some(j),
             // A read takes no count, and what it reads is judged where it is
             // used. Another field of a struct that holds the value is no read
             // of the value at all.
@@ -220,7 +229,7 @@ fn partner(
         }
         given |= first;
     }
-    None
+    Some(end)
 }
 
 /// The [`Path`] of every value read out of another one, and what each value

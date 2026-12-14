@@ -216,14 +216,14 @@ pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Repla
     // and before `closures` because fusion composes the *lambdas* and
     // `closures` is what turns a lambda into a lifted function.
     fuse::run(program, &mut fused);
-    closures::run(program, &mut lifted);
+    let calls_value = closures::run(program, &mut lifted);
     let mut minted = fused.minted;
     minted.append(&mut lifted.minted);
     fixed.extend(fused.replayed.into_iter().chain(lifted.replayed));
     // Right after `closures`, which is what makes a lambda a function a call
     // can name, and before `rc`, which then infers a known lambda's captures
     // like any other parameters.
-    known_calls::run(program);
+    known_calls::run(program, &calls_value);
     // After `closures`, so a name it forwards is never read from a lambda's
     // body, and before `rc`, whose moves out of a dying update see a field
     // read where the program read a name for it.
