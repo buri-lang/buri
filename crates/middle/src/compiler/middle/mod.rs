@@ -77,6 +77,7 @@ pub mod monomorphize;
 pub mod narrow;
 pub mod pairs;
 pub mod rc;
+pub mod read_first;
 pub mod slices;
 pub mod split;
 pub mod steps;
@@ -241,8 +242,10 @@ pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Repla
     // After `split`, which names a list a record held, and before
     // `lend_gets`, which would make the read an index.
     elements::run(program, &mut counted);
-    // Before `rc`, which lends a projection and retains what a call answers.
-    lower::lend_gets(program);
+    // Before `rc`, which lends a projection and retains what a call answers,
+    // and finds a list's last reference where a read moved first no longer
+    // follows it.
+    lower::lend_gets(program, &mut counted);
     // The last thing before the analysis, because it is the analysis's own
     // precondition rather than a transformation anybody else wants: a value a
     // `let` pattern skips over has no name, and `rc`'s plan can only release

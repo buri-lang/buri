@@ -5632,6 +5632,10 @@ fn rewrite_expr(
     typed::children_mut(e, &mut |c| {
         rewrite_expr(c, routed, hash_ty, forwards, locals, kept)
     });
+    if let Some(test) = tag_test(e) {
+        *e = test;
+        return;
+    }
     let replacement = match &e.kind {
         ExprKind::Intrinsic { name, args, .. } => {
             let op = Op::all().into_iter().find(|o| *name == o.intrinsic());
@@ -5664,6 +5668,67 @@ fn rewrite_expr(
         // A body written out here may call its fields' comparisons.
         names(e, kept);
     }
+}
+
+/// `x == .Variant`, where the variant carries nothing, as a test of `x`'s
+/// tag: `match x { .Variant => true, _ => false }`. Equal values of an enum
+/// have the same variant, and a variant without a payload is equal to every
+/// value of it, so the tag answers alone. The literal reads nothing, so leaving
+/// it unevaluated changes nothing, and `x` is still evaluated once.
+///
+/// Called, the generated equality was a cross-unit call that walks both
+/// operands' payloads; `number.min`'s `a.compare(b) == Order.Greater` was one.
+fn tag_test(e: &Expr) -> Option<Expr> {
+    let ExprKind::Intrinsic { name, args, .. } = &e.kind else {
+        return None;
+    };
+    if *name != Op::Eq.intrinsic() {
+        return None;
+    }
+    let fieldless = |a: &Expr| match &a.kind {
+        ExprKind::EnumLit {
+            con, variant, args, ..
+        } if args.is_empty() => Some((*con, *variant)),
+        _ => None,
+    };
+    let (value, (con, variant)) = match args.get(..2)? {
+        [a, b] => match (fieldless(a), fieldless(b)) {
+            (_, Some(lit)) => (a, lit),
+            (Some(lit), None) => (b, lit),
+            (None, None) => return None,
+        },
+        _ => return None,
+    };
+    let bool_ = |v: bool| Expr::new(ExprKind::Bool(v), e.ty, Span::NONE);
+    let arm = |kind: PatKind, body: Expr| Arm {
+        pattern: Pattern {
+            kind,
+            ty: value.ty,
+            span: Span::NONE,
+        },
+        guard: None,
+        body,
+        span: Span::NONE,
+    };
+    let fields = Vec::new();
+    Some(Expr::new(
+        ExprKind::Match {
+            scrutinee: Box::new(value.clone()),
+            arms: vec![
+                arm(
+                    PatKind::Variant {
+                        con,
+                        variant,
+                        fields,
+                    },
+                    bool_(true),
+                ),
+                arm(PatKind::Wild, bool_(false)),
+            ],
+        },
+        e.ty,
+        e.span,
+    ))
 }
 
 // ---------------------------------------------------------------------------

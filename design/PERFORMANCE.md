@@ -12570,6 +12570,70 @@ relocations before and 18,316 after; the bound is three a relocation. The fit
 check has no count of its own, since it makes each check cheaper rather than
 fewer; the goals rows hold it.
 
+### 6.229 Capturing lambdas inline, fieldless equality is a tag test, reads run first, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.55 to 2.43 over 43 programs. Every output matches.
+Only these five binaries changed:
+
+| Program | Before | After |
+|---|---:|---:|
+| bytecode_vm | 6.77 | 3.26 |
+| lru | 5.94 | 2.86 |
+| editdist | 5.69 | 3.81 |
+| quicksort | 4.08 | 3.68 |
+| sudoku | 3.85 | 3.34 |
+
+- **A function handed a capturing lambda is inlined at that call**, up to size
+  64 (`HANDED` in `inline.rs`). The lambda's closure is never built.
+- **`x == .Variant` is a match on `x`'s tag** when the variant carries nothing
+  (`tag_test` in `derives.rs`). It was a call of the derived equality, which
+  matched both operands. `number.min` is now small enough to inline.
+- **A list read in a later argument runs before an earlier argument that hands
+  the list on** (`read_first.rs`):
+
+  ```buri
+  pop(ctx, stack).replaceAt(ctx, i, top(stack))
+  // becomes
+  { let read = top(stack); pop(ctx, stack).replaceAt(ctx, i, read) }
+  ```
+
+  `pop` then holds the list's last reference and writes in place, where it
+  copied the whole stack before. Only reads that can't act or fail move:
+  `length`, `get` and what inlines to them, with `let`s, matches and
+  comparisons around them.
+
+The first version of the inlining rule took any lambda or function reference.
+It halved lru but cost dev codegen too much, since the middle end runs the
+same passes for both profiles. By arm64 instructions against the base commit:
+
+| Variant | ci | monorepo-ci | its test build | lru, B instructions |
+|---|---:|---:|---:|---:|
+| none | | | | 5.67 |
+| any lambda or reference | +16.7% | | +8.7% | 2.66 |
+| only at call position | +0.45% | +16.9% | +8.9% | 2.66 |
+| only a capturing lambda | +0.19% | +0.21% | +0.24% | 2.76 |
+
+A lambda that captures nothing, or a function reference, allocates nothing, so
+pasting the callee saves only an indirect call. Those are common. A lower size
+limit (24 or 32) kept lru's whole gain but still took them. The capturing rule
+landed.
+
+The moved reads cost no walk of their own: `lower::lend_gets` already visits
+every call bottom-up, and it runs them there. As a pass of its own, its one
+walk cost +0.33% of dev codegen without moving anything. All three changes
+together, by arm64 instructions against the baselines: +0.30% on `ci`, +0.35%
+on monorepo-ci and +0.40% on its test build.
+
+Guards, each failing without its change:
+
+- `handed_lambdas::a_function_called_with_a_lambda_builds_no_closure`
+- `fieldless_equality::a_fieldless_variant_compares_at_a_tag_matchs_cost`
+- `read_first::a_stack_read_after_it_was_handed_on_is_not_copied`
+
+`fieldless_equality` and `read_first` also check answers under the heap check,
+including a read through a function that prints, which keeps its place.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

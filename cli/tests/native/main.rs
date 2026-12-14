@@ -656,3 +656,15 @@ mod filled_lists;
 // through `buri run` on every backend.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod narrowed_steps;
+// A small function called with a capturing lambda from more than one place:
+// what it answers, and what a call costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod handed_lambdas;
+// A value compared with a fieldless variant: what each way of writing it
+// answers, and what a step costs next to matching the tag by hand.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod fieldless_equality;
+// A list read in a call's later argument after an earlier one handed it on:
+// what each way of writing it answers, and what a step costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod read_first;

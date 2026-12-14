@@ -68,6 +68,7 @@ use crate::compiler::middle::ir::{
     Target, Term, Type, UnOp, ValueId,
 };
 use crate::compiler::middle::monomorphize::{FuncKind, Program};
+use crate::compiler::middle::read_first::{self, ReadFirst};
 use crate::compiler::middle::{pairs, rc};
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind};
@@ -231,15 +232,30 @@ fn elem_of(list: &Ty) -> Option<Ty> {
 /// even where the caller only reads a field of it. An index is a projection,
 /// so `rc` lends it, and retains the element only where it outlives the list
 /// or is stored. `list.get` passed as a function value keeps its lowering.
-pub(crate) fn lend_gets(program: &mut Program) {
-    fn lend(e: &mut Expr, gets: &Dense<FuncIdx, bool>) {
-        typed::children_mut(e, &mut |c| lend(c, gets));
+///
+/// The same walk runs a call's later list reads before its earlier arguments
+/// ([`ReadFirst`]), so that pass costs no walk of its own.
+pub(crate) fn lend_gets(program: &mut Program, counted: &mut dyn rc::Counted) {
+    /// Lends `e`'s gets and runs its reads first, bottom-up, and answers
+    /// whether `e` reads a list.
+    fn lend(e: &mut Expr, gets: &Dense<FuncIdx, bool>, first: &mut ReadFirst) -> bool {
         let ExprKind::CallFunc { func, args } = &mut e.kind else {
-            return;
+            let mut reads = matches!(e.kind, ExprKind::Index { .. });
+            typed::children_mut(e, &mut |c| reads |= lend(c, gets, first));
+            return reads;
         };
+        let func = *func;
+        let mut reading = 0u64;
+        for (k, a) in args.iter_mut().enumerate() {
+            if lend(a, gets, first) {
+                reading |= 1 << k.min(63);
+            }
+        }
         crate::profile::work(crate::profile::Work::CalleesComparedForListReads, 1);
-        if !*gets.get(*func) {
-            return;
+        if !*gets.get(func) {
+            let stmts = first.at_call(args, reading);
+            read_first::wrap(e, stmts);
+            return reading != 0 || first.length_of(func);
         }
         let [base, index]: [Expr; 2] = std::mem::take(args)
             .try_into()
@@ -251,19 +267,25 @@ pub(crate) fn lend_gets(program: &mut Program) {
             index: Box::new(index),
             elem,
         };
+        true
     }
-    // A table rather than a list: a program has a `list.get` for each element
+    // Tables rather than lists: a program has a `list.get` for each element
     // type it reads, and every call in every body asks.
     let gets: Dense<FuncIdx, bool> = program
         .funcs
         .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if k == "list.get"));
-    if !gets.iter().any(|g| *g) {
+    let lengths: Dense<FuncIdx, bool> = program
+        .funcs
+        .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if k == "list.length"));
+    if !gets.iter().chain(lengths.iter()).any(|g| *g) {
         return;
     }
     for f in program.funcs.iter_mut() {
-        if let Some(body) = f.body_mut() {
-            lend(body, &gets);
-        }
+        let FuncKind::Body(body) = &mut f.kind else {
+            continue;
+        };
+        let mut first = ReadFirst::new(&lengths, &mut *counted, &mut f.locals);
+        lend(body, &gets, &mut first);
     }
 }
 

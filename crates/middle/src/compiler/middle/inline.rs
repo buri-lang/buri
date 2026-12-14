@@ -55,6 +55,18 @@ const SINGLE_USE: usize = 96;
 /// compound.
 const GROWTH: usize = 96;
 
+/// A body called with a lambda that captures as an argument is inlined at that
+/// call up to this size, wherever else it is called. Pasted, the lambda is a
+/// `let` that `known_calls` makes a direct call of, so the call allocates no
+/// closure for its captures and goes through no thunk, and LLVM sees the
+/// lambda's body where it is used.
+///
+/// Only a lambda that captures: one that captures nothing, or a function
+/// reference, allocates nothing, so pasting saves only an indirect call. Those
+/// are common, and taking them too cost dev codegen 17% more on the goals'
+/// monorepo (PERFORMANCE.md §6.229).
+const HANDED: usize = 64;
+
 /// Inlines and folds every function, callees before callers.
 ///
 /// **What a function ends up as depends only on its own body and on what its
@@ -262,7 +274,7 @@ impl Graph {
         let mut single = own.map(|_| None);
         for (i, o) in own.entries() {
             for &(j, call) in &o.edges {
-                if call && live.single(j) {
+                if call.is_call() && live.single(j) {
                     *single.get_mut(j) = Some(i);
                 }
                 if j == i {
@@ -308,14 +320,50 @@ impl Graph {
     /// return from *that* caller — skipping everything it meant to do with the
     /// result, at a type the caller does not even return. Nothing catches that
     /// afterwards.
-    fn inlinable(&self, own: &Dense<FuncIdx, Own>, caller: FuncIdx, callee: FuncIdx) -> bool {
+    fn inlinable(
+        &self,
+        own: &Dense<FuncIdx, Own>,
+        caller: FuncIdx,
+        callee: FuncIdx,
+        call: Use,
+    ) -> bool {
         let c = own.get(callee);
         if *self.recursive.get(callee) || c.has_try {
             return false;
         }
         let small = c.size <= SINGLE_USE;
         let trivial = c.size <= TRIVIAL || (*self.built.get(callee) <= TRIVIAL && small);
-        trivial || (*self.single.get(callee) == Some(caller) && small)
+        trivial
+            || (*self.single.get(callee) == Some(caller) && small)
+            || (call == Use::Handed && c.size <= HANDED)
+    }
+}
+
+/// How a body names a function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Use {
+    /// As a value.
+    Ref,
+    /// By a direct call.
+    Call,
+    /// By a direct call with a lambda that captures among its arguments.
+    Handed,
+}
+
+impl Use {
+    fn of(args: &[Expr]) -> Use {
+        let handed = args
+            .iter()
+            .any(|a| matches!(&a.kind, ExprKind::Lambda { captures, .. } if !captures.is_empty()));
+        if handed {
+            Use::Handed
+        } else {
+            Use::Call
+        }
+    }
+
+    fn is_call(self) -> bool {
+        self != Use::Ref
     }
 }
 
@@ -326,9 +374,8 @@ impl Graph {
 struct Own {
     size: usize,
     has_try: bool,
-    /// Every function this body names, in walk order, and whether by a call
-    /// (`true`) or as a value.
-    edges: Vec<(FuncIdx, bool)>,
+    /// Every function this body names, in walk order, and how.
+    edges: Vec<(FuncIdx, Use)>,
     /// Holds a node [`fold_expr`] could rewrite. Without one, and with nothing
     /// pasted in since, a fold would walk the body and change nothing.
     folds: bool,
@@ -346,8 +393,8 @@ impl Own {
         typed::walk(body, &mut |e| {
             own.size += 1;
             match &e.kind {
-                ExprKind::CallFunc { func, .. } => own.edges.push((*func, true)),
-                ExprKind::FuncRef(func) => own.edges.push((*func, false)),
+                ExprKind::CallFunc { func, args } => own.edges.push((*func, Use::of(args))),
+                ExprKind::FuncRef(func) => own.edges.push((*func, Use::Ref)),
                 ExprKind::Try { .. } => own.has_try = true,
                 _ => {}
             }
@@ -359,7 +406,15 @@ impl Own {
     /// The functions this body calls directly, which are the only ones the
     /// inliner can paste into it.
     fn callees(&self) -> impl Iterator<Item = FuncIdx> + '_ {
-        self.edges.iter().filter(|(_, call)| *call).map(|(j, _)| *j)
+        self.calls().map(|(j, _)| j)
+    }
+
+    /// Each direct call this body makes, with what it hands its callee.
+    fn calls(&self) -> impl Iterator<Item = (FuncIdx, Use)> + '_ {
+        self.edges
+            .iter()
+            .copied()
+            .filter(|(_, call)| call.is_call())
     }
 
     /// What a caller decides from, besides the graph: a change here is why a
@@ -411,8 +466,8 @@ fn walk(
     // A body that calls nothing inlinable would be walked to inline nothing.
     let left = own
         .get(i)
-        .callees()
-        .filter(|j| graph.inlinable(own, i, *j))
+        .calls()
+        .filter(|&(j, call)| graph.inlinable(own, i, j, call))
         .count();
     if left > 0 {
         let mut paste = Paste {
@@ -472,7 +527,7 @@ impl Live {
         };
         for o in own.iter() {
             for &(j, call) in &o.edges {
-                if call {
+                if call.is_call() {
                     *live.calls.get_mut(j) += 1;
                 } else {
                     *live.refs.get_mut(j) += 1;
@@ -542,7 +597,10 @@ impl Paste<'_> {
             return;
         };
         let callee = *func;
-        if !self.graph.inlinable(self.own, self.caller, callee) {
+        if !self
+            .graph
+            .inlinable(self.own, self.caller, callee, Use::of(args))
+        {
             return;
         }
         self.left = self.left.saturating_sub(1);
