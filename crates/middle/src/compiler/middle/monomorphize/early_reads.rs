@@ -217,7 +217,7 @@ impl Monomorphizer<'_> {
         let mut late = false;
         for s in before.iter().skip(at) {
             if let Stmt::Let { pattern, .. } = s {
-                pattern.each_bind(&mut |l| late = late || args.iter().any(|a| reads(a, l)));
+                pattern.each_bind(&mut |l| late |= args.iter().any(|a| reads(a, l)));
             }
         }
         (!late).then_some(at)

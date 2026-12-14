@@ -743,15 +743,11 @@ fn tally_into(e: &Expr, l: LocalId, counted: &mut dyn Counted, out: &mut (u32, b
 ///
 /// `s` dies where it is taken apart, so each piece's last read takes the
 /// count `s` held for it. A read that runs before that, in pieces or whole,
-/// and a whole read on another branch, are left as they are. Where no such
-/// place holds a read in pieces, `l` is left whole and this answers `false`.
+/// and a whole read on another branch, are left as they are.
 ///
-/// Called with nothing after `e` reading `l` whole, and keeps that true of
-/// every part it goes into.
-fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)) -> bool {
-    if parts == 0 {
-        return false;
-    }
+/// Called only where [`placeable`] found a place, with nothing after `e`
+/// reading `l` whole, and keeps that true of every part it goes into.
+fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (_, whole): (u32, bool)) {
     match &mut e.kind {
         ExprKind::Block { stmts, tail } => {
             let counts: Vec<(u32, bool)> = stmts
@@ -771,10 +767,11 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)
             let first = first.map_or(from.saturating_sub(1), |k| k.saturating_add(from));
             let here = counts.get(first).copied().unwrap_or_default();
             if after == 0 || here.0 == after {
-                return match stmts.get_mut(first) {
+                match stmts.get_mut(first) {
                     Some(s) => place(stmt_value_mut(s), l, cx, here),
-                    None => tail.as_deref_mut().is_some_and(|t| place(t, l, cx, here)),
-                };
+                    None => tail.iter_mut().for_each(|t| place(t, l, cx, here)),
+                }
+                return;
             }
             let (plans, stmt) = &cx.apply;
             for s in stmts.iter_mut().skip(first) {
@@ -784,7 +781,6 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)
                 rewrite(t, plans);
             }
             stmts.insert(first, stmt.clone());
-            true
         }
         ExprKind::If { cond, then, else_ } => {
             let c = tally(cond, l, cx.counted).0;
@@ -793,7 +789,7 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)
             match (c == 0 || whole, t.0 > 0, f.0 > 0) {
                 (true, true, false) => place(then, l, cx, t),
                 (true, false, true) => place(else_, l, cx, f),
-                _ => !whole && wrap(e, cx),
+                _ => wrap(e, cx),
             }
         }
         ExprKind::Match { arms, .. } => {
@@ -803,20 +799,19 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)
                 .filter(|(n, _)| n.0 > 0);
             match (holding.next(), holding.next()) {
                 (Some((n, body)), None) => place(body, l, cx, n),
-                _ => !whole && wrap(e, cx),
+                _ => wrap(e, cx),
             }
         }
         ExprKind::Loop { entries } => {
-            let mut holding = entries
+            // [`placeable`] found the one entry that holds them.
+            let held = entries
                 .iter_mut()
                 .map(|x| (tally(x, l, cx.counted), x))
-                .filter(|(n, _)| n.0 > 0);
-            match (holding.next(), holding.next()) {
-                (Some((n, entry)), None) => place(entry, l, cx, n),
-                _ => false,
-            }
+                .find(|(n, _)| n.0 > 0);
+            held.into_iter()
+                .for_each(|(n, entry)| place(entry, l, cx, n));
         }
-        _ => !whole && wrap(e, cx),
+        _ => wrap(e, cx),
     }
 }
 
@@ -924,9 +919,8 @@ struct Placing<'a> {
 
 /// `e` with its reads rewritten to the pieces, after the `let` that takes
 /// the local apart.
-fn wrap(e: &mut Expr, cx: &mut Placing) -> bool {
+fn wrap(e: &mut Expr, cx: &mut Placing) {
     let (plans, stmt) = &cx.apply;
     rewrite(e, plans);
     prepend(e, vec![stmt.clone()]);
-    true
 }
