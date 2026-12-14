@@ -528,8 +528,13 @@ fn later(node: &Expr, i: usize) -> impl Iterator<Item = &Expr> {
         ExprKind::Loop { .. } => true,
         _ => false,
     };
-    let rest = if alternatives { Vec::new() } else { kids(node) };
-    rest.into_iter().skip(i).skip(1)
+    let rest = kids(node);
+    let past = if alternatives {
+        rest.len()
+    } else {
+        i.saturating_add(1)
+    };
+    rest.into_iter().skip(past)
 }
 
 fn mentions(e: &Expr, l: LocalId) -> bool {

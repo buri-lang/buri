@@ -529,10 +529,10 @@ impl Balance<'_> {
             }
             _ => {
                 let kids = kids(e);
-                let modes = child_modes(e, kids.len(), self.own);
+                let modes = child_modes(e, self.own);
                 for (k, kid) in kids.iter().enumerate() {
                     let kid_id = self.child(id, k);
-                    let m = modes.get(k).copied().unwrap_or(Mode::Borrow);
+                    let m = modes.get(k);
                     let counted = matches!(self.counted.counted(&kid.ty.clone()), Answer::Yes);
                     // The same promotion `Scan::children` makes: a counted
                     // compound child is owned, and its value is a

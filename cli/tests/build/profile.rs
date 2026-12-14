@@ -1641,6 +1641,59 @@ fn closure_conversion_is_linear_in_a_functions_lambdas() {
     );
 }
 
+/// **Lowering numbers no node the reference-count plan already numbered.**
+/// The plan's scan records where each node it names is, so lowering looks a
+/// node's number up instead of walking the body again to find it. The program
+/// runs. PERFORMANCE.md §6.217.
+#[test]
+fn lowering_numbers_no_node_the_plan_numbered() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let (items, body) = wide_variant(20);
+    let scratch = large_shape("native", &items, &body);
+    let run = scratch.run_with_env(
+        &["build", "//app"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(!ran.stdout.is_empty());
+    assert_eq!(
+        work_count(&run.all(), "nodes numbered for sites"),
+        Some(0.0),
+        "{}",
+        indent(&run.all())
+    );
+}
+
+/// **Lowering works out each type's machine shape once a function.** A body
+/// of `n` `let`s asks for its few types at every node; twice the `let`s is the
+/// same count. PERFORMANCE.md §6.217.
+#[test]
+fn lowering_shapes_each_type_once_a_function() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let shaped = |n| {
+        let (items, body) = long_body(n);
+        counted_work("native", &items, &body, "types shaped for lowering")
+    };
+    let (small, large) = (shaped(200), shaped(400));
+    assert_eq!(
+        small, large,
+        "200 lets shaped {small:?} types, 400 shaped {large:?}"
+    );
+}
+
 /// `n` functions, each folding two wide literals into its argument and
 /// calling the next: stencils whose holes are mostly literals and calls, so
 /// most of the emitter's work is patching them. Answers the source and what

@@ -670,8 +670,12 @@ pub(super) struct Types {
     list: TypeList,
     records: HashMap<Ty, RecTy>,
     enums: HashMap<Ty, EnumTy>,
+    /// By element type, which a hit needn't intern a list type for.
     lists: HashMap<Ty, ListTy>,
     fns: HashMap<Ty, FnTy>,
+    /// What [`Types::of`] answered for each type it was asked about, so a
+    /// type met again, as most are at every node, is one lookup.
+    shapes: HashMap<Ty, Type>,
     /// Whether an entry is named. Each function's own table is not: nothing
     /// reads a function's own names, so [`Types::adopt`] names each type once
     /// per program rather than once per function that meets it.
@@ -766,12 +770,12 @@ impl Types {
 
     /// `[elem]`.
     pub(super) fn list_of(&mut self, tables: &Tables, elem: Ty) -> ListTy {
-        let ty = Ty::array(elem);
-        if let Some(l) = self.lists.get(&ty) {
+        if let Some(l) = self.lists.get(&elem) {
             return *l;
         }
+        let ty = Ty::array(elem);
         let l = self.list.push_list(self.name(tables, &ty), ty, elem);
-        self.lists.insert(ty, l);
+        self.lists.insert(elem, l);
         l
     }
 
@@ -854,18 +858,25 @@ impl Types {
     /// shape is an aggregate, and that includes `Str`, a list, a closure, a
     /// context and — where a tree reached lowering with one — `Ty::Error`.
     fn of(&mut self, tables: &Tables, ty: &Ty) -> Type {
-        if matches!(ty.kind(), TyKind::Unit) {
-            return Type::Unit;
+        if let Some(t) = self.shapes.get(ty) {
+            return *t;
         }
-        // A `derive Flags` struct is its word (`middle::flags`).
-        match tables
-            .as_prim(ty)
-            .or_else(|| tables.flags_word_of(ty))
-            .and_then(Type::of_prim)
-        {
-            Some(t) => t,
-            None => Type::Agg(self.agg(tables, ty)),
-        }
+        let t = if matches!(ty.kind(), TyKind::Unit) {
+            Type::Unit
+        } else {
+            // A `derive Flags` struct is its word (`middle::flags`).
+            match tables
+                .as_prim(ty)
+                .or_else(|| tables.flags_word_of(ty))
+                .and_then(Type::of_prim)
+            {
+                Some(t) => t,
+                None => Type::Agg(self.agg(tables, ty)),
+            }
+        };
+        self.shapes.insert(*ty, t);
+        crate::profile::work(crate::profile::Work::TypesShapedForLowering, 1);
+        t
     }
 }
 
@@ -876,74 +887,85 @@ impl Types {
 /// Where every reference-count operation goes, by node.
 ///
 /// `middle::rc` keys its sites by the pre-order index of an expression in one
-/// body, and [`rc::preorder`] is that numbering — used here rather than
-/// recomputed, because two implementations of a numbering is one edit away
-/// from an increment landing on the wrong value. The map is from the address
+/// body. Its scan records the address of each node its plan names
+/// ([`rc::Addresses`]), so this needn't walk the body again; a plan made for
+/// another body, as a test's hand-written one is, is numbered here by
+/// [`rc::preorder`], and debug builds check the two agree. The map is from the address
 /// of an expression, so lowering does not have to visit nodes in the order the
 /// numbering does: it asks the node it is holding what its number is. An
 /// address is an identity here because the body is borrowed, immutably, for
 /// the whole of the function's lowering — nothing moves and nothing is
 /// dropped, so no two nodes can share one.
 #[derive(Default)]
-struct Sites {
-    at: HashMap<(u32, rc::Position), Vec<rc::Site>>,
-    ids: HashMap<*const Expr, rc::NodeId>,
+struct Sites<'p> {
+    /// [`rc::FuncPlan::sites`], which [`rc::order_sites`] keeps in key order,
+    /// so one key's sites are one run of it.
+    sites: &'p [rc::Site],
+    ids: HashMap<usize, rc::NodeId>,
     /// [`rc::FuncPlan::moved`]: the replaced fields whose old value an update
     /// does not release, because the one read of it took the base's count.
-    moved: Vec<(rc::NodeId, FieldId)>,
+    moved: &'p [(rc::NodeId, FieldId)],
     /// [`rc::FuncPlan::unboxes`]: the arm bodies whose boxed names take
     /// their box's count ([`FnLower::unbox`]).
-    unboxes: Vec<rc::NodeId>,
+    unboxes: &'p [rc::NodeId],
 }
 
-impl Sites {
-    fn of(plan: &rc::FuncPlan, body: Option<&Expr>) -> Sites {
+impl<'p> Sites<'p> {
+    fn of(plan: &'p rc::FuncPlan, body: Option<&Expr>) -> Sites<'p> {
         let Some(body) = body else {
             return Sites::default();
         };
         if plan.sites.is_empty() && plan.moved.is_empty() && plan.unboxes.is_empty() {
             return Sites::default();
         }
+        debug_assert!(plan.sites.is_sorted_by_key(Sites::key));
         let mut sites = Sites {
-            moved: plan.moved.clone(),
-            unboxes: plan.unboxes.clone(),
-            ..Sites::default()
+            sites: &plan.sites,
+            ids: HashMap::default(),
+            moved: &plan.moved,
+            unboxes: &plan.unboxes,
         };
-        // Only a node the plan names needs its id: every other one has no
-        // sites, isn't a site's target and moved nothing.
-        let mut wanted: Vec<u32> = Vec::with_capacity(plan.sites.len().saturating_mul(2));
-        for site in &plan.sites {
-            wanted.push(site.node.0);
-            if let rc::Target::Node(n) = site.target {
-                wanted.push(n.0);
+        let walked = |sites: &mut Sites<'p>| {
+            // Only a node the plan names needs its id: every other one has no
+            // sites, isn't a site's target and moved nothing.
+            let wanted = plan.named();
+            sites.ids.reserve(wanted.len());
+            // Pre-order hands out ids in increasing order, so one cursor into
+            // the sorted list does.
+            let mut next = wanted.iter().peekable();
+            let mut nodes = 0usize;
+            rc::preorder(body, &mut |id, e| {
+                nodes = nodes.saturating_add(1);
+                if next.peek() == Some(&&id.0) {
+                    next.next();
+                    sites.ids.insert(std::ptr::from_ref(e).addr(), id);
+                }
+            });
+            nodes
+        };
+        // The plan recorded where its nodes are, for this body.
+        if plan.addresses.body == std::ptr::from_ref(body).addr() {
+            sites.ids.extend(plan.addresses.named.iter().copied());
+            #[cfg(debug_assertions)]
+            {
+                let mut again = Sites::default();
+                let _ = walked(&mut again);
+                debug_assert!(again.ids == sites.ids, "a plan's addresses are its body's");
             }
-        }
-        wanted.extend(plan.moved.iter().map(|(n, _)| n.0));
-        wanted.extend(plan.unboxes.iter().map(|n| n.0));
-        wanted.sort_unstable();
-        wanted.dedup();
-        sites.ids.reserve(wanted.len());
-        // Pre-order hands out ids in increasing order, so one cursor into the
-        // sorted list does.
-        let mut next = wanted.iter().peekable();
-        rc::preorder(body, &mut |id, e| {
-            if next.peek() == Some(&&id.0) {
-                next.next();
-                sites.ids.insert(std::ptr::from_ref(e), id);
-            }
-        });
-        for site in &plan.sites {
-            sites
-                .at
-                .entry((site.node.0, site.at))
-                .or_default()
-                .push(*site);
+        } else {
+            let nodes = walked(&mut sites);
+            crate::profile::work(crate::profile::Work::NodesNumberedForSites, nodes);
         }
         sites
     }
 
+    /// The key a site is filed under.
+    fn key(site: &rc::Site) -> (u32, u8) {
+        (site.node.0, site.at.ordinal())
+    }
+
     fn id_of(&self, e: &Expr) -> Option<rc::NodeId> {
-        self.ids.get(&std::ptr::from_ref(e)).copied()
+        self.ids.get(&std::ptr::from_ref(e).addr()).copied()
     }
 
     /// Whether the update at `node` moved field `index` out of its base.
@@ -958,11 +980,11 @@ impl Sites {
             .is_some_and(|n| self.unboxes.binary_search(&n).is_ok())
     }
 
-    fn get(&self, node: rc::NodeId, at: rc::Position) -> &[rc::Site] {
-        self.at
-            .get(&(node.0, at))
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+    fn get(&self, node: rc::NodeId, at: rc::Position) -> &'p [rc::Site] {
+        let key = (node.0, at.ordinal());
+        let start = self.sites.partition_point(|s| Sites::key(s) < key);
+        let end = self.sites.partition_point(|s| Sites::key(s) <= key);
+        self.sites.get(start..end).unwrap_or_default()
     }
 }
 
@@ -1008,7 +1030,7 @@ struct FnLower<'a> {
     /// The tuples `match` scrutinees built, for [`slices::apart`].
     tuples: Vec<ValueId>,
     /// Where `middle::rc` wants an `incref` or a `decref`.
-    sites: Sites,
+    sites: Sites<'a>,
     /// What each node evaluated to, for the sites that name a temporary
     /// rather than a local.
     node_values: HashMap<rc::NodeId, ValueId>,
@@ -1402,7 +1424,7 @@ impl FnLower<'_> {
     /// at. `drop` is left `None`: the per-type drop glue is generated from the
     /// layout table, which this pass does not have (`rc.rs`, the contract).
     fn rc(&mut self, node: rc::NodeId, at: rc::Position) {
-        let sites: Vec<rc::Site> = self.sites.get(node, at).to_vec();
+        let sites = self.sites.get(node, at);
         #[cfg(debug_assertions)]
         let mut emitted: Vec<(rc::RcOp, ValueId)> = Vec::new();
         for site in sites {

@@ -693,6 +693,7 @@ fn a_plan_site_becomes_an_instruction_at_its_node() {
             taken_apart: Vec::new(),
             unboxes: Vec::new(),
             inherited: Vec::new(),
+            addresses: rc::Addresses::default(),
         });
     }
 

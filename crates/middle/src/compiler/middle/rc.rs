@@ -332,7 +332,7 @@ pub enum Position {
 
 impl Position {
     /// The order the positions are emitted in at one node, for [`order_sites`].
-    fn ordinal(self) -> u8 {
+    pub fn ordinal(self) -> u8 {
         match self {
             Position::Before => 0,
             Position::After => 1,
@@ -426,6 +426,25 @@ pub struct FuncPlan {
     /// list. Each takes the scrutinee's mark rather than one of its own, as a
     /// `let`'s names do. Sorted.
     pub inherited: Vec<LocalId>,
+    /// Where in memory each node the rest of the plan names is.
+    pub addresses: Addresses,
+}
+
+/// The address of every node a [`FuncPlan`] names, so that `lower`, which
+/// asks the node it is holding what its pre-order id is, need not walk the
+/// body again to find out. Read only for the body the plan was made from:
+/// `body` is that body's address.
+#[derive(Clone, Default)]
+pub struct Addresses {
+    pub body: usize,
+    /// By address.
+    pub named: Vec<(usize, NodeId)>,
+}
+
+impl std::fmt::Debug for Addresses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} addresses", self.named.len())
+    }
 }
 
 impl Default for FuncPlan {
@@ -444,6 +463,7 @@ impl Default for FuncPlan {
             taken_apart: Vec::new(),
             unboxes: Vec::new(),
             inherited: Vec::new(),
+            addresses: Addresses::default(),
         }
     }
 }
@@ -454,6 +474,23 @@ impl FuncPlan {
         self.sites
             .iter()
             .filter(move |s| s.node == node && s.at == at)
+    }
+
+    /// Every node the plan names, sorted: each site's node and target node,
+    /// each update that moved a field and each arm that unboxes.
+    pub fn named(&self) -> Vec<u32> {
+        let mut wanted: Vec<u32> = Vec::with_capacity(self.sites.len().saturating_mul(2));
+        for site in &self.sites {
+            wanted.push(site.node.0);
+            if let Target::Node(n) = site.target {
+                wanted.push(n.0);
+            }
+        }
+        wanted.extend(self.moved.iter().map(|(n, _)| n.0));
+        wanted.extend(self.unboxes.iter().map(|n| n.0));
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted
     }
 }
 
@@ -1118,6 +1155,7 @@ fn scan_func(
             taken_apart: Vec::new(),
             unboxes: Vec::new(),
             inherited: Vec::new(),
+            addresses: Addresses::default(),
         };
         if let Some(body) = body {
             let BodyIndex {
@@ -1126,6 +1164,7 @@ fn scan_func(
                 mentions,
                 binders,
                 let_bound: bound,
+                addresses,
             } = BodyIndex::of(body, &f.locals);
             let sizes: Vec<u32> = sizes.iter().copied().collect();
             let (child_at, child_ids) = child_index(&sizes);
@@ -1252,6 +1291,15 @@ fn scan_func(
             // distinct as it fills it, which is what stops one block being
             // released twice on a failing path.
             order_sites(&mut plan.sites);
+            plan.addresses = Addresses {
+                body: std::ptr::from_ref(body).addr(),
+                named: plan
+                    .named()
+                    .into_iter()
+                    .filter_map(|n| Some((*addresses.get(n as usize)?, NodeId(n))))
+                    .collect(),
+            };
+            plan.addresses.named.sort_unstable();
         }
         plan
     }
@@ -2343,10 +2391,84 @@ fn effects_once(
 /// `preorder_matches_typed_walk` still says so. A `Vec` rather than the
 /// callback because the numbering needs each child's *index* and needs to
 /// stop early.
-pub fn kids(e: &Expr) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
+pub fn kids(e: &Expr) -> Kids<'_> {
+    let mut out = Kids {
+        len: 0,
+        inline: [e; KIDS_INLINE],
+        spill: Vec::new(),
+    };
     typed::children(e, &mut |k| out.push(k));
     out
+}
+
+/// How many children [`Kids`] holds without allocating, which is more than
+/// most nodes have.
+const KIDS_INLINE: usize = 6;
+
+/// A node's children, as [`kids`] collects them: in place up to
+/// [`KIDS_INLINE`], since the scan asks at nearly every node, and in a `Vec`
+/// past that.
+pub struct Kids<'e> {
+    len: usize,
+    /// The first children; the rows past `len` are filler.
+    inline: [&'e Expr; KIDS_INLINE],
+    /// Every child, once there are more than fit in `inline`.
+    spill: Vec<&'e Expr>,
+}
+
+impl<'e> Kids<'e> {
+    fn push(&mut self, k: &'e Expr) {
+        match self.inline.get_mut(self.len) {
+            Some(slot) => *slot = k,
+            None => {
+                if self.spill.is_empty() {
+                    self.spill.extend_from_slice(&self.inline);
+                }
+                self.spill.push(k);
+            }
+        }
+        self.len = self.len.saturating_add(1);
+    }
+}
+
+impl<'e> std::ops::Deref for Kids<'e> {
+    type Target = [&'e Expr];
+
+    fn deref(&self) -> &[&'e Expr] {
+        if self.spill.is_empty() {
+            self.inline.get(..self.len).unwrap_or_default()
+        } else {
+            &self.spill
+        }
+    }
+}
+
+impl<'e> IntoIterator for Kids<'e> {
+    type Item = &'e Expr;
+    type IntoIter = KidsIter<'e>;
+
+    fn into_iter(self) -> KidsIter<'e> {
+        KidsIter {
+            kids: self,
+            next: 0,
+        }
+    }
+}
+
+/// [`Kids`], by value.
+pub struct KidsIter<'e> {
+    kids: Kids<'e>,
+    next: usize,
+}
+
+impl<'e> Iterator for KidsIter<'e> {
+    type Item = &'e Expr;
+
+    fn next(&mut self) -> Option<&'e Expr> {
+        let k = self.kids.get(self.next).copied();
+        self.next = self.next.saturating_add(1);
+        k
+    }
 }
 
 /// Walks a body handing each node its [`NodeId`]. This is the numbering
@@ -2648,7 +2770,7 @@ struct Scan<'a> {
     diverged: bool,
     /// Where each local is named, by pre-order id, ascending, and the `let` or
     /// `match` that binds it, each with the lambda it is inside: [`Scan::names`].
-    mentions: Dense<LocalId, Vec<(u32, Option<u32>)>>,
+    mentions: Mentions,
     binders: Dense<LocalId, Option<(u32, Option<u32>)>>,
     /// The function's own parameter ownership, for a `Continue` that re-enters
     /// the loop it is inside: the loop's variables *are* the parameters
@@ -4733,7 +4855,7 @@ impl Scan<'_> {
         if self.binders.get(l).is_some_and(counts) {
             return false;
         }
-        let at = self.mentions.get(l);
+        let at = self.mentions.of(l);
         let first = at.partition_point(|(p, _)| *p < start);
         at.get(first..)
             .unwrap_or_default()
@@ -4819,10 +4941,10 @@ impl Scan<'_> {
     /// a count and cannot be freed underneath it.
     fn children(&mut self, e: &Expr, id: NodeId, live: &mut Live) {
         let kids = kids(e);
-        let modes = child_modes(e, kids.len(), self.ownership);
+        let modes = child_modes(e, self.ownership);
         let mut kept: Vec<LocalId> = Vec::new();
         for (k, kid) in kids.iter().enumerate() {
-            if modes.get(k).copied().unwrap_or(Mode::Borrow) != Mode::Borrow {
+            if modes.get(k) != Mode::Borrow {
                 continue;
             }
             // A projection that reads no reference out of its base does not
@@ -4843,7 +4965,7 @@ impl Scan<'_> {
             }
         }
         kept.sort_by_key(|l| l.index());
-        let handed = self.handed_over(&kids, id, &modes, live, &kept);
+        let handed = self.handed_over(&kids, id, modes, live, &kept);
         for l in kept.iter().chain(handed.iter().map(|(_, l)| l)) {
             self.enliven(live, *l);
         }
@@ -4852,7 +4974,7 @@ impl Scan<'_> {
         // what `handed` gives the construct once those children are done.
         for (k, kid) in kids.iter().enumerate().rev() {
             let kid_id = self.child(id, k);
-            let m = modes.get(k).copied().unwrap_or(Mode::Borrow);
+            let m = modes.get(k);
             if let Some((_, l)) = handed.iter().find(|(at, _)| *at == k) {
                 live.remove(l);
             }
@@ -5012,13 +5134,13 @@ impl Scan<'_> {
         &mut self,
         kids: &[&Expr],
         id: NodeId,
-        modes: &[Mode],
+        modes: Modes,
         live: &Live,
         kept: &[LocalId],
     ) -> Vec<(usize, LocalId)> {
         let mut out = Vec::new();
         for (k, kid) in kids.iter().enumerate() {
-            if modes.get(k).copied() != Some(Mode::Own) {
+            if modes.get(k) != Mode::Own {
                 continue;
             }
             let ExprKind::Local(l) = kid.kind else {
@@ -5077,30 +5199,106 @@ struct BodyIndex {
     /// and every lambda's captures, at their node, and every `let` and `match`
     /// pattern's names, at the binding node, each with the innermost lambda
     /// whose body it is in. By local.
-    mentions: Dense<LocalId, Vec<(u32, Option<u32>)>>,
+    mentions: Mentions,
     binders: Dense<LocalId, Option<(u32, Option<u32>)>>,
     /// What every `let` binds, in walk order.
     let_bound: Vec<LocalId>,
+    /// Each node's address, in pre-order.
+    addresses: Vec<usize>,
+}
+
+/// Where each local is named, by local, each local's places in pre-order:
+/// one array for the whole body rather than one per local.
+struct Mentions {
+    /// Where local `l`'s places start in `places`, by local, and one past
+    /// the end.
+    at: Vec<u32>,
+    places: Vec<(u32, Option<u32>)>,
+}
+
+impl Mentions {
+    /// Every place in `named`, which is in pre-order, filed by local.
+    fn file(named: &[(LocalId, (u32, Option<u32>))], locals: usize) -> Mentions {
+        let mut at = vec![0u32; locals.saturating_add(1)];
+        for (l, _) in named {
+            if let Some(n) = at.get_mut(l.index().saturating_add(1)) {
+                *n = n.saturating_add(1);
+            }
+        }
+        let mut running = 0u32;
+        for n in &mut at {
+            running = running.saturating_add(*n);
+            *n = running;
+        }
+        // Each local's next free place, starting where its places start.
+        let mut next = at.clone();
+        let mut places = vec![(0, None); named.len()];
+        for (l, place) in named {
+            if let Some(n) = next.get_mut(l.index()) {
+                if let Some(slot) = places.get_mut(*n as usize) {
+                    *slot = *place;
+                }
+                *n = n.saturating_add(1);
+            }
+        }
+        Mentions { at, places }
+    }
+
+    /// Where `l` is named, in pre-order.
+    fn of(&self, l: LocalId) -> &[(u32, Option<u32>)] {
+        let start = self.at.get(l.index()).copied().unwrap_or(0) as usize;
+        let end = self
+            .at
+            .get(l.index().saturating_add(1))
+            .copied()
+            .unwrap_or(0) as usize;
+        self.places.get(start..end).unwrap_or_default()
+    }
+}
+
+/// [`BodyIndex`] as its walk fills it.
+struct Indexing {
+    sizes: Dense<Pre, u32>,
+    jumps_before: Vec<u32>,
+    /// Each place a local is named, in pre-order, for [`Mentions::file`].
+    named: Vec<(LocalId, (u32, Option<u32>))>,
+    binders: Dense<LocalId, Option<(u32, Option<u32>)>>,
+    let_bound: Vec<LocalId>,
+    /// What one pattern binds, reused from one pattern to the next.
+    bound: Vec<LocalId>,
+    addresses: Vec<usize>,
 }
 
 impl BodyIndex {
     fn of(body: &Expr, locals: &typed::Locals) -> BodyIndex {
-        let mut ix = BodyIndex {
+        let mut ix = Indexing {
             sizes: Dense::new(),
             // Nothing is before the first node; each node's row follows.
             jumps_before: vec![0],
-            mentions: locals.map(|_| Vec::new()),
+            named: Vec::new(),
             binders: locals.map(|_| None),
             let_bound: Vec::new(),
+            bound: Vec::new(),
+            addresses: Vec::new(),
         };
         // The lambdas around the node being visited, innermost last.
         let mut lambdas: Vec<u32> = Vec::new();
         ix.go(body, &mut lambdas);
-        ix
+        BodyIndex {
+            sizes: ix.sizes,
+            jumps_before: ix.jumps_before,
+            mentions: Mentions::file(&ix.named, ix.binders.len()),
+            binders: ix.binders,
+            let_bound: ix.let_bound,
+            addresses: ix.addresses,
+        }
     }
+}
 
+impl Indexing {
     fn go(&mut self, e: &Expr, lambdas: &mut Vec<u32>) -> u32 {
         let pre = self.sizes.push(0);
+        self.addresses.push(std::ptr::from_ref(e).addr());
         let id = pre.id();
         let inside = lambdas.last().copied();
         let mut lambda = false;
@@ -5116,23 +5314,27 @@ impl BodyIndex {
             ExprKind::Block { stmts, .. } => {
                 for st in stmts {
                     if let Stmt::Let { pattern, .. } = st {
-                        let mut these = Vec::new();
+                        let mut these = std::mem::take(&mut self.bound);
+                        these.clear();
                         pattern.binds(&mut these);
                         for b in &these {
                             self.bind(*b, (id, inside));
                         }
-                        self.let_bound.extend(these);
+                        self.let_bound.extend_from_slice(&these);
+                        self.bound = these;
                     }
                 }
             }
             ExprKind::Match { arms, .. } => {
-                let mut bound: Vec<LocalId> = Vec::new();
+                let mut bound = std::mem::take(&mut self.bound);
+                bound.clear();
                 for a in arms {
                     a.pattern.binds(&mut bound);
                 }
-                for b in bound {
-                    self.bind(b, (id, inside));
+                for b in &bound {
+                    self.bind(*b, (id, inside));
                 }
+                self.bound = bound;
             }
             ExprKind::Continue { .. } => jump = 1,
             _ => {}
@@ -5153,7 +5355,7 @@ impl BodyIndex {
     }
 
     fn mention(&mut self, l: LocalId, at: (u32, Option<u32>)) {
-        self.mentions.get_mut(l).push(at);
+        self.named.push((l, at));
     }
 
     fn bind(&mut self, l: LocalId, at: (u32, Option<u32>)) {
@@ -5772,7 +5974,7 @@ fn fresh_leaf(e: &Expr) -> bool {
 /// A construction and an owning parameter take; a projection, a primitive
 /// operation, a condition and a runtime intrinsic read. The intrinsic row is
 /// the runtime ABI this module's header states.
-pub fn child_modes(e: &Expr, n: usize, own: &Own) -> Vec<Mode> {
+pub fn child_modes<'o>(e: &Expr, own: &'o Own) -> Modes<'o> {
     match &e.kind {
         ExprKind::StructLit { .. }
         | ExprKind::EnumLit { .. }
@@ -5782,7 +5984,7 @@ pub fn child_modes(e: &Expr, n: usize, own: &Own) -> Vec<Mode> {
         | ExprKind::StructUpdate { .. }
         // A closure environment is a construction over what it captured, which
         // is what `middle::closures` turned a `Lambda` into.
-        | ExprKind::Closure { .. } => vec![Mode::Own; n],
+        | ExprKind::Closure { .. } => Modes::All(Mode::Own),
         // A code pointer cannot carry a per-callee convention, so an indirect
         // call owns what it is *passed* — and borrows what it is *reached
         // through*.
@@ -5806,18 +6008,33 @@ pub fn child_modes(e: &Expr, n: usize, own: &Own) -> Vec<Mode> {
         // one: `(fn(x) => x + n)(3)`, which `middle::inline` produces whenever
         // it pastes a one-call higher-order function into its caller, is a
         // borrowing child, so [`Scan::drop_temporary`] drops it after the call.
-        ExprKind::CallValue { .. } => (0..n)
-            .map(|k| if k == 0 { Mode::Borrow } else { Mode::Own })
-            .collect(),
-        ExprKind::CallFunc { func, .. } => {
-            let row = own.get(*func);
-            (0..n)
-                .map(|k| match row.get(k) {
-                    Some(ir::Ownership::Borrow) => Mode::Borrow,
-                    _ => Mode::Own,
-                })
-                .collect()
+        ExprKind::CallValue { .. } => Modes::Called,
+        ExprKind::CallFunc { func, .. } => Modes::Row(own.get(*func)),
+        _ => Modes::All(Mode::Borrow),
+    }
+}
+
+/// [`child_modes`]'s answer: the mode of child `k`, without a list per node.
+#[derive(Clone, Copy)]
+pub enum Modes<'o> {
+    /// Every child takes the same.
+    All(Mode),
+    /// An indirect call: it borrows the callee and owns the arguments.
+    Called,
+    /// A direct call: the callee's row, owning past its end.
+    Row(&'o [ir::Ownership]),
+}
+
+impl Modes<'_> {
+    pub fn get(self, k: usize) -> Mode {
+        match self {
+            Modes::All(m) => m,
+            Modes::Called if k == 0 => Mode::Borrow,
+            Modes::Called => Mode::Own,
+            Modes::Row(row) => match row.get(k) {
+                Some(ir::Ownership::Borrow) => Mode::Borrow,
+                _ => Mode::Own,
+            },
         }
-        _ => vec![Mode::Borrow; n],
     }
 }

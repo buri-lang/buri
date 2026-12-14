@@ -326,9 +326,15 @@ pub enum Work {
     /// JavaScript programs whose minified text an earlier build's cache
     /// held, for the same generated code (`build/actions.rs`).
     JsProgramsReused,
+    /// Nodes lowering numbered itself, for a plan that didn't record where
+    /// they are (`lower.rs`).
+    NodesNumberedForSites,
+    /// Types lowering worked out the machine shape of, once a function each
+    /// (`lower.rs`).
+    TypesShapedForLowering,
 }
 
-const WORKS: usize = Work::JsProgramsReused as usize + 1;
+const WORKS: usize = Work::TypesShapedForLowering as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -395,6 +401,8 @@ const WORK_NAMES: [&str; WORKS] = [
     "helper threads started",
     "javascript programs rendered",
     "javascript programs reused",
+    "nodes numbered for sites",
+    "types shaped for lowering",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
