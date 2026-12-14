@@ -12999,6 +12999,51 @@ Measured and not taken:
 - **A table at twice the identifier count.** It saved 2.5 M for twice the
   memory.
 
+### 6.240 A node is taken apart past a color test, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.22 to 2.21 over 43 programs. Only the three
+red-black trees' binaries changed; every output matches and no peak memory
+rose (rbtree_ck's fell from 644 MB to 553 MB).
+
+| Program | Before | After |
+|---|---:|---:|
+| rbtree_ck | 2.40 | 2.04 |
+| rbtree | 2.01 | 1.79 |
+| rbtree_del | 3.04 | 2.89 |
+
+```buri
+.Node(.Black, a, ky, vy, b) => {
+    if (kx < ky) {
+        if (isRed(a)) { balance1(ky, vy, b, ins(a, kx, vx)) }
+        else { .Node(.Black, ins(a, kx, vx), ky, vy, b) }
+    } ...
+```
+
+- **An `unbox` leaps to where its readers' paths join** (`unboxes::leap`).
+  `isRed(a)` reads `a`'s tag, so `b`'s `unbox` couldn't sink into either
+  arm of the test and ran before it, on every path. Now it moves to the
+  nearest block that sees every reader, when the blocks in between only read
+  the node's tag and fields. The rebuilt node then takes the old one's block.
+- **Copy-and-patch unboxes a box it holds the only count of in place.** It
+  tests the count the way `decref` does, then frees the box without counting
+  the fields up and down. That undoes phase 10's dev cost and more.
+
+| Program, dev | Before | After |
+|---|---:|---:|
+| rbtree_del | 88.91B | 65.19B |
+| rbtree | 82.27B | 60.13B |
+| cfold | 58.64B | 46.25B |
+| treap | 19.56B | 14.67B |
+| deriv | 16.05B | 15.56B |
+
+Guards, each failing without its change:
+
+- `rebuilt_paths::a_node_rebuilt_past_a_color_test_reuses_its_block`: 0
+  blocks and 599 instructions a step on LLVM, bound 640; it was 719.
+- `rebuilt_paths::a_path_rebuilt_past_a_whole_node_arm_reuses_its_blocks`:
+  copy-and-patch costs 3,084 instructions a step, bound 3,400; it was 4,292.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
