@@ -12749,6 +12749,39 @@ A write loop in `collection_costs` went from 33 to 26 instructions a step. A
 generic swap's test sits in its own function, which the take-over can't see
 into, so it stays at about 36. That test's bound, 1.3 times a write, became 45
 instructions; without its shared slow path the swap cost 52.
+
+### 6.233 JavaScript probes each intrinsic once and names locals on first use, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 11,734.6 to
+11,608.1 instructions per line (-1.08%), its test build from 13,666.5 to
+13,288.3 (-2.77%) and ci from 26,075.9 to 25,839.9 (-0.91%). Callgrind of the
+monorepo-ci test build's emit phase on the VM read 435.6 M for the base and
+413.4 M for the change (-5.1%). On macOS, the two run side by side (best of 5,
+load 5 to 11), emit fell from 488.1 M to 457.9 M and the main process from
+2.357 B to 2.333 B. All 131 ELF files on the VM, all 142 Mach-O files on macOS
+and the 6 JavaScript outputs (test seed masked) are byte-identical.
+
+- **Each intrinsic's expansion is probed once per callee and argument count.**
+  `inline_intrinsic` built a probe of the callee's body around placeholder
+  arguments at every call to learn where each argument is read, then built
+  the real expansion. `Gen::expansions` now keeps those read positions.
+- **Intrinsics take their arguments instead of cloning them.** `numeric`
+  clones its first argument only on the branches that read it.
+- **A local gets its JavaScript name the first time the emitter reads it.**
+  `FnState` named every local of a function up front.
+- **`marks_for` skips bodies with no increments**, instead of walking them to
+  find nothing.
+- **`render` no longer keys each JavaScript program.** The build keys it by
+  `Generated::key` and never read the other one.
+
+Guards, failing without their change:
+
+- `profile::javascript_emission_probes_an_intrinsic_once`: 20 and 40 calls of
+  one intrinsic probe the same number of times; without the memo, 41 and 81.
+- `profile::javascript_emission_walks_only_bodies_with_marks`: 20 and 40
+  helpers of `Int`s walk the same number of bodies for marks; without the
+  early return, 22 and 42.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
