@@ -12666,6 +12666,33 @@ counting every node read 946 and 1,846. The other three make work cheaper
 rather than rarer, or run once a process, so they have no count; the goals
 rows hold them.
 
+### 6.231 Emitters spell numbers and names without the formatter, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 11,885.5 to
+11,734.6 instructions per line (-1.27%), its test build from 13,964.5 to
+13,666.5 (-2.13%) and ci from 26,305.4 to 26,075.9 (-0.87%). Callgrind of the
+monorepo-ci test build's main process on the VM read 1,632.1 M for the base
+and 1,610.1 M for the change, run side by side (load 1 to 4). Its emit phase
+fell from 456.2 M to 435.5 M (-4.5%). All 133 ELF files there, linked
+programs included, all 130 Mach-O files of the same build on macOS and its 6
+JavaScript outputs (test seed masked) are byte-identical.
+
+- **JavaScript numbers, names and quotes skip `format!`.** `push_int` writes
+  an integer's digits into the output, `local_name` filters bytes, and
+  `quote` appends in place. A number's precedence comes from the text the
+  printer writes anyway, so `number` runs once a literal, not twice.
+- **An intrinsic's key is split once, without a `Vec`.** `Gen::intrinsic`
+  peels `number.` and builds its runtime name a segment at a time. It fell
+  from 6.9 M to 3.5 M.
+- **`Gen::share` keys an expression by printing it**, not a statement wrapped
+  around a clone of it.
+- **SHA-256 pads in one update and writes hex from a table.**
+- **Stencil register allocation frees registers only when one is held.** The
+  scan over the held registers ran after every instruction.
+
+None of these do less work, only cheaper work, so they have no count; the
+goals rows hold them.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
