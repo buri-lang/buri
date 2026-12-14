@@ -12272,6 +12272,57 @@ and CPU moved by less than run-to-run noise (8,875.4 M vs 8,875.9 M, 1.168 s vs
 `listed entries asked about`: 0 with no links, and still above 0, with the
 linked file listed, once a directory is a link.
 
+### 6.221 A read after its collection's own update moves in front of it, 2026-12-13
+
+```buri
+let m2 = m.insert(ctx, k, [i]);
+let had = m.has(k);
+// becomes
+let read = m.has(k);
+let m2 = m.insert(ctx, k, [i]);
+let had = read;
+```
+
+`m` was still read after the insert, so the insert found the map shared and
+copied it, once per step. `monomorphize/early_reads.rs` now moves the read in
+front of the update. Then the insert holds the last reference and writes in
+place. It moves only reads that can't act or fail: `length`, `isEmpty`, `has`,
+`get`, `contains`, `first` and `last` on a stdlib map, set or list. A read that
+hashes or compares a key moves only when the key is a primitive. It moves only
+in front of an update of the same collection: `insert` and `remove`, or a
+list's `push`, `replaceAt`, `insertAt` and `removeAt`.
+
+A first version moved reads in front of any statement that consumed the
+collection, such as a `filter`. That rewrote 283 blocks of the `ci` workspace
+without saving a copy, and cost +0.9% of its dev codegen. A block runs the walk
+now only when one of its statements updates a collection that a later read
+reads.
+
+`split.rs` got cheaper too. A local read whole and in pieces is taken apart
+only where it is read in pieces (§6.219). The search for that place counted
+the local's reads again at every level it went down, and built the local's
+pieces before it knew whether a place existed. Most of the 244 such locals in
+the monorepo-ci test build have none. Now one bottom-up walk (`placeable`)
+answers before anything is built:
+
+- In the monorepo-ci test build, nodes counted went from 27,643 to 15,283.
+- At the bottom of 50 nested `if`s it counts 209 nodes, against 7,094 before.
+- Generated code is unchanged: the build's 129 objects are byte-identical.
+
+By arm64 instructions against the base commit, dev codegen moved +0.08% on
+`ci`, -0.09% on monorepo-ci and -0.08% on its test build. That's +0.20%,
++0.26% and +0.25% against the baselines.
+
+The runtime suite has none of these shapes. All 50 release binaries are
+byte-identical to the base commit's, and all 50 outputs match. The geomean
+against C -O3 stays at 2.468 (lowest of 5 by instructions, at load 2.5 to 5).
+
+`native::accidental_sharing` runs each shape on every backend and on
+JavaScript under the heap check, and reads `copied-bytes=0 map-copies=0`
+natively. A key bound after the update, a tuple key and a map a later branch
+really reads still copy. `build::profile` holds the search for a place linear
+in how deep the reads are, in `nodes tallied for splits`.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
