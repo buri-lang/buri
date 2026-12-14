@@ -456,7 +456,12 @@ impl Monomorphizer<'_> {
     /// makes of a type with no `impl`. `None` where the type has a `Show`, or
     /// where the descriptor's walk is the whole answer.
     pub(super) fn shown_by_shape(&mut self, recv: &Ty, args: &[Expr]) -> Option<ExprKind> {
-        if self.satisfies_once(TraitId::SHOW, recv) {
+        // The walks [`Self::unbounded_fn`] keeps a function for come first:
+        // they remember what they saw, and most types reach nothing.
+        let walked = self.hand_written(TraitId::SHOW, recv)
+            || self.reaches_hand_written(TraitId::SHOW, recv, true)
+            || self.opaque(TraitId::SHOW, recv);
+        if !walked || self.satisfies_once(TraitId::SHOW, recv) {
             return None;
         }
         let ctx = args.get(1).map(|a| a.ty);

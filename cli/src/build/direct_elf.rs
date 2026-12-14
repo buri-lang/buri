@@ -1851,6 +1851,14 @@ pub fn link(
         relative: 0,
         tls: (0, 0, 1),
     };
+    // The archive members a program pulls add about as many globals as its
+    // own objects name, so twice those fits the table without growing it.
+    let named: usize = link
+        .files
+        .iter()
+        .map(|o| o.symbols.len().saturating_sub(o.first_global))
+        .sum();
+    link.globals.reserve(2 * named);
     for id in 0..link.files.len() as u32 {
         link.add(id)?;
     }
