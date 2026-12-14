@@ -972,7 +972,7 @@ fn unused_variables_walk_each_body_once() {
             "each `b` is reported:\n{}",
             run.all()
         );
-        work_count(&run.all(), "nodes walked for unused variables")
+        work_count(&run.all(), "nodes lint walks in bodies")
     };
     let (two, eight) = (walked(2), walked(8));
     assert_eq!(
@@ -982,6 +982,48 @@ fn unused_variables_walk_each_body_once() {
     );
     // A block, the `let`'s value and the tail: three expressions a body.
     assert_eq!(two, Some(2.0 * 3.0), "one walk of each body");
+}
+
+/// **Lint walks each body once for every rule that reads it a node at a
+/// time.** The census, `unused-variable`, `ignored-result`,
+/// `hand-rolled-ignore`, `deep-nesting`, `unused-context` and
+/// `unused-context-bound` took a walk each, and the last took two.
+#[test]
+fn lint_walks_each_body_once_for_every_rule() {
+    let walked = |functions: usize| {
+        let scratch = Scratch::repo("profile-lint-walks");
+        scratch.write("lib/money/BUILD.buri", "library {}\n");
+        let mut source = String::from(
+            "from \"core/io\" import * as io;\n\
+             from \"platform/effect\" import { IoError, Stdout };\n",
+        );
+        for i in 0..functions {
+            source.push_str(&format!(
+                "export fn f{i}<C: Stdout>(ctx: C, r: Result<(), IoError>): Result<(), IoError> {{\n\
+                 \x20   let b = r;\n\
+                 \x20   io.println(ctx, \"x\")\n\
+                 }}\n"
+            ));
+        }
+        scratch.write("lib/money/lib.buri", &source);
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        assert_eq!(
+            run.all().matches("[unused-variable]").count(),
+            functions,
+            "each `b` is reported:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "nodes lint walks in bodies")
+    };
+    let (two, eight) = (walked(2), walked(8));
+    assert_eq!(
+        two.map(|n| n / 2.0),
+        eight.map(|n| n / 8.0),
+        "the same walk a body"
+    );
+    // The block and the `let`'s value are two expressions, and the call is
+    // four, as `io.println(ctx, "x")` alone reads.
+    assert_eq!(two, Some(2.0 * 6.0), "one walk of each body");
 }
 
 /// **The repository's listing asks about nothing the directory listing already

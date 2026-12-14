@@ -354,8 +354,9 @@ pub enum Work {
     /// Imports `dead-code` resolves, each a question to the disk
     /// (`commands/lint.rs`).
     ImportsResolvedForDeadCode,
-    /// Expressions `unused-variable` walks (`commands/lint.rs`).
-    NodesWalkedForUnusedVariables,
+    /// Expressions lint's one walk of each body visits, shared by the census
+    /// and the rules that read a body a node at a time (`commands/lint.rs`).
+    NodesWalkedForLint,
     /// Times a buffer the rc plan reuses from one function to the next had
     /// to grow: the scan's per-node buffers, the locals a `let` binds, and
     /// the locals a body consumes (`rc.rs`).
@@ -457,7 +458,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "lint findings made for rules turned off",
     "lint names kept for unused imports",
     "lint imports resolved for dead code",
-    "nodes walked for unused variables",
+    "nodes lint walks in bodies",
     "rc buffers grown",
     "split path buffers grown",
     "bodies walked for loop variables",

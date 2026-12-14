@@ -12359,7 +12359,7 @@ The guards live in `cli/tests/build/profile.rs`:
 | `a_lint_makes_no_finding_for_a_rule_turned_off` | `lint findings made for rules turned off` |
 | `a_lint_keeps_only_imported_names_for_unused_imports` | `lint names kept for unused imports` |
 | `dead_code_resolves_only_imports_into_its_own_package` | `lint imports resolved for dead code` |
-| `unused_variables_walk_each_body_once` | `nodes walked for unused variables` |
+| `unused_variables_walk_each_body_once` | `nodes lint walks in bodies` |
 
 The LSP case `no_comments_turned_on_mid_session` turns the rule on while the
 server runs and checks that the comment it didn't report before is reported now.
@@ -12966,6 +12966,38 @@ Guards, each failing without its change:
   inserts, splits, erasures and renames on shared and unshared trees with
   `Str` fields, and arms that hand a child back whole, on every backend
   and JavaScript, under the heap check.
+
+### 6.239 Lint walks each body once for every rule, 2026-12-14
+
+`other` on the private test build fell from 8,188–8,378 M to 8,041–8,073 M
+instructions (-2.2%), three pairs side by side at load 2–26. Test results match
+(6,048 passed, 96 failed). A cold `buri lint //...` of the workspace fell from
+4,555–4,573 M to 4,352–4,366 M (-4.5%), three runs each, alternated, at load
+17–21, with the same peak memory. It prints the same on both, as do all 707
+`cli/tests/repositories` cases.
+
+- **One walk feeds the census and every node-at-a-time rule.** The census,
+  unused variables, unused contexts and their bounds, discarded results,
+  hand-rolled discards and deep nesting each walked every body. They now read
+  one walk, then sort and report their own lists, so each rule's findings and
+  their order don't change. Those walks fell from 368 M to 185 M.
+- **The census reaches a type once a body.** A 1,024-entry direct-mapped table,
+  keyed on the interned type and the body, skips types the body already
+  mentioned. Mentions fell from about 80 M to 37 M.
+- **Lint's identifier map is an open-addressing table** sized to the next power
+  of two of the identifier count. It compares spellings in the source, so it
+  holds no strings. The text loop fell from 308 M to 288 M.
+
+Guard: `profile::lint_walks_each_body_once_for_every_rule`, which counts six
+nodes a body and failed before the change, when each rule walked on its own.
+The unit test
+`spellings_keep_each_name_apart` checks names that share a key's bytes.
+
+Measured and not taken:
+
+- **Skipping a type with no arguments in the census.** It saved nothing.
+- **A table at twice the identifier count.** It saved 2.5 M for twice the
+  memory.
 
 ### How steady each figure is
 

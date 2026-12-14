@@ -2019,25 +2019,24 @@ impl Text {
         let mut undeclared = Vec::new();
         // Each name once, with whether it is written outside an import and
         // whether it has its token in `undeclared`: one lookup an identifier.
-        let mut names: crate::hash::Map<&str, (bool, bool)> =
-            crate::hash::Map::with_capacity_and_hasher(idents.len(), Default::default());
+        let mut names = Spellings::new(source, idents.len());
         // Tallied here and counted once a module, so a profiled run's loop
         // carries no call an identifier.
         let mut compared = 0usize;
         for at in idents_of(&lexical, m.file) {
-            let name = source.get(at.start as usize..at.end as usize).unwrap_or("");
-            let (used, seen) = names.entry(name).or_default();
-            if !*used
-                && !imports
-                    .iter()
-                    .any(|i| at.start >= i.start && at.end <= i.end)
-            {
-                *used = true;
-            }
-            if !*seen && !owned.declares(name, at, &mut compared) {
-                *seen = true;
-                undeclared.push(at);
-            }
+            names.entry(at, |name, (used, seen)| {
+                if !*used
+                    && !imports
+                        .iter()
+                        .any(|i| at.start >= i.start && at.end <= i.end)
+                {
+                    *used = true;
+                }
+                if !*seen && !owned.declares(name, at, &mut compared) {
+                    *seen = true;
+                    undeclared.push(at);
+                }
+            });
         }
         crate::profile::work(crate::profile::Work::NamesLookedUpForLint, idents.len());
         crate::profile::work(crate::profile::Work::DeclarationsCompared, compared);
@@ -2054,7 +2053,7 @@ impl Text {
                     .collect(),
                 crate::parsing::tree::ImportClause::Namespace(n) => vec![tree.name(*n)],
             })
-            .filter(|name| names.get(name).is_some_and(|(used, _)| *used))
+            .filter(|name| names.used(name))
             .map(str::to_string)
             .collect::<crate::hash::Set<String>>();
         crate::profile::work(crate::profile::Work::NamesKeptForUnusedImports, used.len());
@@ -2069,6 +2068,81 @@ impl Text {
         });
         TEXTS.with(|texts| texts.borrow_mut().insert(key, std::rc::Rc::clone(&read)));
         read
+    }
+}
+
+/// Each name a module's identifiers spell once, with two flags: what
+/// [`Text::of`] keeps an identifier at a time.
+///
+/// Open addressing, keyed by a name's first and last few bytes and its
+/// length, so a lookup reads two words of the name before comparing it whole.
+/// A general map hashes every byte. The table has a slot for each identifier,
+/// rounded up to a power of two, and a module repeats most of its names, so
+/// few slots are full and a probe is short.
+struct Spellings<'s> {
+    source: &'s str,
+    /// Where a name starts and ends in `source`, and its flags. An empty
+    /// slot ends at 0, which no identifier does.
+    slots: Vec<(u32, u32, (bool, bool))>,
+}
+
+impl<'s> Spellings<'s> {
+    fn new(source: &'s str, names: usize) -> Spellings<'s> {
+        let slots = vec![(0, 0, (false, false)); names.next_power_of_two()];
+        Spellings { source, slots }
+    }
+
+    /// Where `name` is or goes.
+    fn slot(&self, name: &str) -> usize {
+        // Two loads of a name's ends, which overlap in a short name.
+        let bytes = name.as_bytes();
+        let ends = match (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
+            (Some(first), Some(last)) => {
+                u64::from_le_bytes(*first) ^ u64::from_le_bytes(*last).rotate_left(29)
+            }
+            _ => match (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+                (Some(first), Some(last)) => {
+                    u64::from(u32::from_le_bytes(*first)) << 32
+                        | u64::from(u32::from_le_bytes(*last))
+                }
+                _ => (bytes.iter()).fold(0, |key, b| key << 8 | u64::from(*b)),
+            },
+        };
+        let key = ends ^ bytes.len() as u64;
+        let mask = self.slots.len() - 1;
+        let mut at = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize & mask;
+        while let Some(&(start, end, _)) = self.slots.get(at).filter(|s| s.1 != 0) {
+            if self.source.as_bytes().get(start as usize..end as usize) == Some(bytes) {
+                break;
+            }
+            at = (at + 1) & mask;
+        }
+        at
+    }
+
+    /// Hands `f` the name the identifier at `at` spells and its flags:
+    /// whether it is written outside an import, and whether it has its token
+    /// in `undeclared`.
+    fn entry(&mut self, at: Span, mut f: impl FnMut(&str, (&mut bool, &mut bool))) {
+        let name = self
+            .source
+            .get(at.start as usize..at.end as usize)
+            .unwrap_or("");
+        let slot = self.slot(name);
+        (self.slots.get_mut(slot).into_iter()).for_each(|slot| {
+            if slot.1 == 0 {
+                *slot = (at.start, at.end, (false, false));
+            }
+            let (used, seen) = &mut slot.2;
+            f(name, (used, seen));
+        });
+    }
+
+    /// Whether `name` is written outside an import.
+    fn used(&self, name: &str) -> bool {
+        self.slots
+            .get(self.slot(name))
+            .is_some_and(|s| s.1 != 0 && s.2 .0)
     }
 }
 
@@ -2158,7 +2232,14 @@ fn check_hygiene(
     let own = target.package;
     let unchecked = Unchecked::of(analysis);
     let mine = modules_of(analysis, own);
-    let (census, held) = Census::of(analysis, own, &mine);
+    let (census, held, walked) = Census::of(analysis, own, &mine, &unchecked);
+    let Walked {
+        unused,
+        ignored,
+        discards,
+        nested,
+        contexts,
+    } = walked;
     let lexes = Lexes::new(session);
     for m in analysis.package_modules(own) {
         if !is_generated(m) {
@@ -2186,13 +2267,14 @@ fn check_hygiene(
         diagnostics,
     );
     check_ctx_rebindings(own, analysis, &unchecked, diagnostics);
-    check_unused_contexts(session, &lexes, target, analysis, &unchecked, diagnostics);
-    check_unused_context_bounds(session, target, analysis, &unchecked, diagnostics);
-    check_discarded_results(own, analysis, diagnostics);
-    check_hand_rolled_discards(own, analysis, &unchecked, diagnostics);
+    let shared = (&unchecked, &contexts);
+    check_unused_contexts(session, &lexes, target, analysis, shared, diagnostics);
+    check_unused_context_bounds(session, target, analysis, &contexts, diagnostics);
+    check_discarded_results(ignored, diagnostics);
+    check_hand_rolled_discards(discards, diagnostics);
     check_hand_rolled_comparators(session, own, analysis, &unchecked, diagnostics);
-    check_unused_variables(own, analysis, &unchecked, diagnostics);
-    check_deep_nesting(own, analysis, diagnostics);
+    check_unused_variables(unused, diagnostics);
+    check_deep_nesting(nested, diagnostics);
     check_tests_assert(own, analysis, &unchecked, diagnostics);
     check_test_titles(own, analysis, diagnostics);
 }
@@ -2628,63 +2710,7 @@ fn conversion_named(name: &str) -> Option<String> {
 /// Only `let`. A binding in a `match` arm or a lambda's parameter list is part
 /// of a shape being described rather than a name introduced for later, and
 /// asking whether one is read is a different question.
-fn check_unused_variables(
-    own: PackageId,
-    analysis: &Part<'_>,
-    unchecked: &Unchecked,
-    diagnostics: &mut Diagnostics,
-) {
-    use crate::compiler::semantics::types::LocalId;
-    let mine = editable_modules_of(analysis, own);
-    let mut found: Vec<(Span, String)> = Vec::new();
-    let mut walked = 0usize;
-    for (fid, body) in analysis.bodies_of(&mine) {
-        // The reads are what this counts, and a body that did not check has
-        // lost the ones under whatever it failed on.
-        if unchecked.body(fid) {
-            continue;
-        }
-        // One flag a local, read off one walk: what is read, and what a `let`
-        // binds.
-        let mut read = vec![false; body.locals.len()];
-        let mut bound: Vec<LocalId> = Vec::new();
-        let mut reads = |local: &LocalId| {
-            (read.get_mut(local.index()).into_iter()).for_each(|flag| *flag = true);
-        };
-        typed::walk(&body.expr, &mut |e| {
-            walked += 1;
-            match &e.kind {
-                typed::ExprKind::Local(local) => reads(local),
-                // A capture reads the local it captures, whatever the lambda's
-                // body then does with it.
-                typed::ExprKind::Lambda { captures, .. } => captures.iter().for_each(&mut reads),
-                typed::ExprKind::Block { stmts, .. } => {
-                    for s in stmts {
-                        if let typed::Stmt::Let { pattern, .. } = s {
-                            pattern.binds(&mut bound);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        });
-
-        let mut unread = vec![false; body.locals.len()];
-        for local in bound {
-            if let (Some(false), Some(flag)) = (
-                read.get(local.index()).copied(),
-                unread.get_mut(local.index()),
-            ) {
-                *flag = true;
-            }
-        }
-        found.extend(
-            (body.locals.iter().zip(&unread))
-                .filter(|(_, unread)| **unread)
-                .map(|(l, _)| (l.span, l.name.to_string())),
-        );
-    }
-    crate::profile::work(crate::profile::Work::NodesWalkedForUnusedVariables, walked);
+fn check_unused_variables(mut found: Vec<(Span, String)>, diagnostics: &mut Diagnostics) {
     // `bodies` is a map, so the order findings are met in is not the order they
     // are written in. Sorting here makes one run's report the same as the next.
     found.sort_by_key(|(span, _)| (span.file.0, span.start));
@@ -2695,12 +2721,7 @@ fn check_unused_variables(
 
 /// `deep-nesting`. Every enclosing branch is a condition the reader has to hold
 /// while reading the innermost one, and past a handful nobody holds them all.
-fn check_deep_nesting(own: PackageId, analysis: &Part<'_>, diagnostics: &mut Diagnostics) {
-    let mine = editable_modules_of(analysis, own);
-    let mut found: Vec<(Span, usize)> = Vec::new();
-    for (_, body) in analysis.bodies_of(&mine) {
-        nesting(&body.expr, 0, false, &mut found);
-    }
+fn check_deep_nesting(mut found: Vec<(Span, usize)>, diagnostics: &mut Diagnostics) {
     found.sort_by_key(|(span, _)| (span.file.0, span.start));
     for (span, depth) in found {
         diagnostics.push(
@@ -2708,46 +2729,6 @@ fn check_deep_nesting(own: PackageId, analysis: &Part<'_>, diagnostics: &mut Dia
                 .with_bind("depth", depth.to_string())
                 .with_bind("limit", MAXIMUM_NESTING.to_string()),
         );
-    }
-}
-
-/// Walks a body counting the branch bodies wrapped around each expression, and
-/// reports the outermost construct that sits past the limit.
-///
-/// `reported` is what keeps one deep nest from being one finding per level:
-/// once a subtree has been reported, the levels under it are the same finding.
-fn nesting(e: &typed::Expr, depth: usize, reported: bool, out: &mut Vec<(Span, usize)>) {
-    let report = |out: &mut Vec<(Span, usize)>| {
-        if depth >= MAXIMUM_NESTING && !reported {
-            out.push((e.span, depth + 1));
-            return true;
-        }
-        reported
-    };
-    match &e.kind {
-        typed::ExprKind::If { cond, then, else_ } => {
-            nesting(cond, depth, reported, out);
-            let reported = report(out);
-            nesting(then, depth + 1, reported, out);
-            // `else if` continues a ladder rather than nesting inside one: it
-            // is written at the same indentation and read as one decision.
-            let deeper = !matches!(else_.kind, typed::ExprKind::If { .. });
-            nesting(else_, depth + usize::from(deeper), reported, out);
-        }
-        typed::ExprKind::Match { scrutinee, arms } => {
-            nesting(scrutinee, depth, reported, out);
-            let reported = report(out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    nesting(g, depth, reported, out);
-                }
-                nesting(&a.body, depth + 1, reported, out);
-            }
-        }
-        // A lambda is a unit of reading of its own — extracting one is the fix
-        // this rule asks for — so its body starts again at nothing.
-        typed::ExprKind::Lambda { body, .. } => nesting(body, 0, false, out),
-        _ => typed::children(e, &mut |c| nesting(c, depth, reported, out)),
     }
 }
 
@@ -3366,15 +3347,49 @@ struct Census {
     /// The type the body being walked belongs to, whose own mentions of itself
     /// are not uses of it. See [`check_unused_declarations`].
     owner: Option<crate::compiler::semantics::types::TyConId>,
-    /// Reused across mentions so that walking a body is not one allocation per
-    /// expression.
-    scratch: Vec<crate::compiler::semantics::types::TyConId>,
     /// Every type the body being walked holds a value of, its own included:
     /// what [`Held`] keeps for the body's module. `None` outside a body.
     holding: Option<Cons>,
     /// The types the body being walked has mentioned, each of which says the
-    /// same thing the next time.
-    mentioned: crate::hash::Set<crate::compiler::semantics::types::Ty>,
+    /// same thing the next time: see [`Mentioned`].
+    mentioned: Mentioned,
+}
+
+/// The types a body has mentioned, as far as a fixed table remembers them.
+///
+/// A slot a type's identity picks holds the last type there and the body that
+/// mentioned it, so a body starts with nothing remembered without clearing
+/// anything. Two types that share a slot evict each other, and the one evicted
+/// is read again the next time: reading a type adds what it already added, so
+/// forgetting costs time and never changes an answer. Empty until a body is
+/// walked, because a census of a constant alone mentions too little to pay
+/// for the table.
+#[derive(Default)]
+struct Mentioned {
+    slots: Vec<(usize, u32)>,
+    /// Which body is being walked, counting from 1.
+    body: u32,
+}
+
+impl Mentioned {
+    const SLOTS: usize = 1024;
+
+    /// Forgets every type, for the next body.
+    fn next_body(&mut self) {
+        self.slots.resize(Self::SLOTS, (0, 0));
+        self.body += 1;
+    }
+
+    /// Whether `ty` is new to this body, remembering it.
+    fn first(&mut self, ty: crate::compiler::semantics::types::Ty) -> bool {
+        let key = (ty.identity(), self.body);
+        // The identity is an address, so its low bits are alignment.
+        let at = (key.0 >> 4) % Self::SLOTS;
+        let Some(slot) = self.slots.get_mut(at) else {
+            return true;
+        };
+        std::mem::replace(slot, key) != key
+    }
 }
 
 impl Census {
@@ -3383,22 +3398,46 @@ impl Census {
     /// value says nothing about them is not walked.
     ///
     /// One walk of the bodies answers [`Held`] too, which is the same walk
-    /// with nobody's own mentions left out.
-    fn of(analysis: &Part<'_>, own: PackageId, mine: &BTreeSet<ModuleId>) -> (Census, Held) {
-        let mut census = Census::default();
+    /// with nobody's own mentions left out, and [`Walked`]: every other rule
+    /// that reads a body a node at a time.
+    fn of<'a>(
+        analysis: &Part<'a>,
+        own: PackageId,
+        mine: &BTreeSet<ModuleId>,
+        unchecked: &Unchecked,
+    ) -> (Census, Held, Walked<'a>) {
         let mut held: std::collections::BTreeMap<ModuleId, Cons> =
             std::collections::BTreeMap::new();
         let tables = &analysis.checked.tables;
+        let mut walk = Walk {
+            analysis: analysis.whole,
+            census: Census::default(),
+            walked: Walked::default(),
+            read: Vec::new(),
+            bound: Vec::new(),
+            ctx: None,
+            ctx_read: false,
+            bounds: None,
+            nodes: 0,
+        };
         for (fid, body) in analysis.bodies_of(mine) {
             let info = tables.fn_info(fid);
+            let census = &mut walk.census;
             census.owner = info.self_ty;
-            census.mentioned.clear();
+            census.mentioned.next_body();
             census.holding = Some(held.remove(&info.module).unwrap_or_default());
-            census.walk(&body.expr);
-            held.insert(info.module, census.holding.take().unwrap_or_default());
+            // The shape rules ask only what a person can edit, and the rules
+            // that count reads only a body that checked.
+            let editable = !is_generated(analysis.loaded.module(info.module));
+            walk.body(fid, body, editable, editable && !unchecked.body(fid));
+            held.insert(info.module, walk.census.holding.take().unwrap_or_default());
         }
+        crate::profile::work(crate::profile::Work::NodesWalkedForLint, walk.nodes);
+        let Walk {
+            mut census, walked, ..
+        } = walk;
         census.owner = None;
-        census.mentioned.clear();
+        census.mentioned.next_body();
         let consts = &analysis.checked.consts;
         // The index lists only constants that have values.
         let about = analysis.index.consts_about(analysis.whole, own);
@@ -3409,7 +3448,7 @@ impl Census {
                 census.walk(value);
             }
         }
-        (census, Held { by_module: held })
+        (census, Held { by_module: held }, walked)
     }
 
     /// Every type something here says anything about.
@@ -3421,37 +3460,41 @@ impl Census {
     }
 
     fn walk(&mut self, root: &typed::Expr) {
-        // `typed::walk` does not descend into patterns, so the arms and the
-        // `let`s are taken here where the expression carrying them is met.
-        typed::walk(root, &mut |e| {
-            self.mention(&e.ty);
-            match &e.kind {
-                typed::ExprKind::StructLit { con, .. }
-                | typed::ExprKind::StructUpdate { con, .. } => self.builds(*con),
-                typed::ExprKind::EnumLit { con, variant, .. } => {
-                    self.builds(*con);
-                    self.variants.insert((*con, *variant));
-                }
-                typed::ExprKind::Field { base, index } => {
-                    // A field is read off a struct, which has a head.
-                    self.read
-                        .extend(base.ty.head().map(|con| (con, index.index())));
-                }
-                typed::ExprKind::Match { arms, .. } => {
-                    for a in arms {
-                        self.pattern(&a.pattern);
-                    }
-                }
-                typed::ExprKind::Block { stmts, .. } => {
-                    for s in stmts {
-                        if let typed::Stmt::Let { pattern, .. } = s {
-                            self.pattern(pattern);
-                        }
-                    }
-                }
-                _ => {}
+        typed::walk(root, &mut |e| self.node(e));
+    }
+
+    /// What one expression says. `typed::walk` does not descend into
+    /// patterns, so the arms and the `let`s are taken here where the
+    /// expression carrying them is met.
+    fn node(&mut self, e: &typed::Expr) {
+        self.mention(&e.ty);
+        match &e.kind {
+            typed::ExprKind::StructLit { con, .. } | typed::ExprKind::StructUpdate { con, .. } => {
+                self.builds(*con)
             }
-        });
+            typed::ExprKind::EnumLit { con, variant, .. } => {
+                self.builds(*con);
+                self.variants.insert((*con, *variant));
+            }
+            typed::ExprKind::Field { base, index } => {
+                // A field is read off a struct, which has a head.
+                self.read
+                    .extend(base.ty.head().map(|con| (con, index.index())));
+            }
+            typed::ExprKind::Match { arms, .. } => {
+                for a in arms {
+                    self.pattern(&a.pattern);
+                }
+            }
+            typed::ExprKind::Block { stmts, .. } => {
+                for s in stmts {
+                    if let typed::Stmt::Let { pattern, .. } = s {
+                        self.pattern(pattern);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn pattern(&mut self, p: &typed::Pattern) {
@@ -3496,16 +3539,233 @@ impl Census {
     }
 
     fn mention(&mut self, ty: &crate::compiler::semantics::types::Ty) {
-        if !self.mentioned.insert(*ty) {
+        if self.mentioned.first(*ty) {
+            self.reach(*ty);
+        }
+    }
+
+    /// Every type constructor a type is written in terms of, itself included,
+    /// is built.
+    fn reach(&mut self, ty: crate::compiler::semantics::types::Ty) {
+        use crate::compiler::semantics::types::TyKind;
+        match ty.kind() {
+            TyKind::Con(id, args) => {
+                self.builds(*id);
+                args.iter().for_each(|a| self.reach(*a));
+            }
+            TyKind::Array(elem) => self.reach(*elem),
+            TyKind::Tuple(elems) => elems.iter().for_each(|t| self.reach(*t)),
+            TyKind::Fn(params, ret) => {
+                params.iter().for_each(|t| self.reach(*t));
+                self.reach(*ret);
+            }
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => {}
+        }
+    }
+}
+
+/// What one walk of each of a package's bodies says, besides the [`Census`],
+/// for the rules that read a body a node at a time. A walk costs about as much
+/// as most of these rules do, so they share one rather than taking one each.
+///
+/// Every body is walked for every rule, and each rule keeps what it found only
+/// in the bodies it asks about. So each list is the one the rule's own walk
+/// would have made, in the same order.
+#[derive(Default)]
+struct Walked<'a> {
+    /// `unused-variable`: each local a `let` binds and nothing reads, in the
+    /// order of the bodies and then of the locals.
+    unused: Vec<(Span, String)>,
+    /// `ignored-result`: each call to `core/result.ignore`.
+    ignored: Vec<Span>,
+    /// `hand-rolled-ignore`: each `match` that drops a `Result` by hand.
+    discards: Vec<Span>,
+    /// `deep-nesting`: each construct past the limit, and how deep it sits.
+    nested: Vec<(Span, usize)>,
+    /// `unused-context` and `unused-context-bound`: what each body with a
+    /// `ctx` parameter that both rules ask about does with it.
+    contexts: crate::hash::Map<FnId, Context<'a>>,
+}
+
+/// What a body does with its `ctx` parameter: only one an `impl` does not
+/// supply, in a body that checked.
+struct Context<'a> {
+    param: &'a crate::compiler::semantics::types::ParamInfo,
+    /// Whether anything in the body names the parameter's local.
+    read: bool,
+    /// Which of the parameter's bounds the body exercises, where its type is a
+    /// type parameter with an effect among its bounds: see [`Bounds`].
+    used: BTreeSet<crate::compiler::semantics::types::TraitId>,
+}
+
+/// The walk behind [`Walked`], and what it holds about the body it is in.
+struct Walk<'a> {
+    analysis: &'a crate::compiler::driver::Analysis,
+    census: Census,
+    walked: Walked<'a>,
+    /// One flag a local of the body: whether it is read.
+    read: Vec<bool>,
+    /// The locals the body's `let`s bind.
+    bound: Vec<crate::compiler::semantics::types::LocalId>,
+    /// The body's `ctx` parameter's local, where [`Context`] asks about it.
+    ctx: Option<crate::compiler::semantics::types::LocalId>,
+    ctx_read: bool,
+    bounds: Option<Bounds<'a>>,
+    nodes: usize,
+}
+
+impl<'a> Walk<'a> {
+    /// Walks one body. `editable` is whether a person can edit it, which is
+    /// what the shape rules ask; `readable` is that and that it checked,
+    /// which is what the rules that count reads ask.
+    fn body(&mut self, fid: FnId, body: &'a typed::Body, editable: bool, readable: bool) {
+        use crate::compiler::semantics::types::{ParamRole, TyKind};
+        let tables = &self.analysis.checked.tables;
+        let info = tables.fn_info(fid);
+        self.read.clear();
+        self.read.resize(body.locals.len(), false);
+        self.bound.clear();
+        // An `impl`'s signature is its trait's, so neither context rule asks
+        // about one.
+        let param = (info.params.iter().zip(&body.params))
+            .find(|(p, _)| p.role == ParamRole::Ctx)
+            .filter(|_| readable && info.impl_of.is_none());
+        self.ctx = param.map(|(_, local)| *local);
+        self.ctx_read = false;
+        // A type parameter indexes its function's generics.
+        self.bounds = param
+            .and_then(|(p, _)| match p.ty.kind() {
+                TyKind::Param(gi) => info.generics.get(*gi as usize).map(|g| (*gi, g)),
+                _ => None,
+            })
+            .filter(|(_, g)| g.bounds.iter().any(|b| tables.trait_(*b).is_effect))
+            .map(|(gi, g)| Bounds::of(body, gi, &g.bounds));
+        let (ignored, discards, nested) = (
+            self.walked.ignored.len(),
+            self.walked.discards.len(),
+            self.walked.nested.len(),
+        );
+        self.visit(&body.expr, 0, false);
+        if !editable {
+            self.walked.ignored.truncate(ignored);
+            self.walked.nested.truncate(nested);
+        }
+        if !readable {
+            self.walked.discards.truncate(discards);
             return;
         }
-        self.scratch.clear();
-        let mut found = std::mem::take(&mut self.scratch);
-        cons_in(ty, &mut found);
-        for con in &found {
-            self.builds(*con);
+        let mut unread = vec![false; body.locals.len()];
+        for local in &self.bound {
+            if let (Some(false), Some(flag)) = (
+                self.read.get(local.index()).copied(),
+                unread.get_mut(local.index()),
+            ) {
+                *flag = true;
+            }
         }
-        self.scratch = found;
+        self.walked.unused.extend(
+            (body.locals.iter().zip(&unread))
+                .filter(|(_, unread)| **unread)
+                .map(|(l, _)| (l.span, l.name.to_string())),
+        );
+        if let Some((param, _)) = param {
+            let context = Context {
+                param,
+                read: self.ctx_read,
+                used: self.bounds.take().map(|b| b.used).unwrap_or_default(),
+            };
+            self.walked.contexts.insert(fid, context);
+        }
+    }
+
+    /// Walks `e`, outermost first, at `depth` branch bodies deep for
+    /// `deep-nesting`. `reported` is what keeps one deep nest from being one
+    /// finding per level: once a construct has been reported, the levels under
+    /// it are the same finding.
+    fn visit(&mut self, e: &'a typed::Expr, depth: usize, reported: bool) {
+        self.nodes += 1;
+        self.census.node(e);
+        self.node(e);
+        match &e.kind {
+            typed::ExprKind::If { cond, then, else_ } => {
+                self.visit(cond, depth, reported);
+                let reported = self.nests(e, depth, reported);
+                self.visit(then, depth + 1, reported);
+                // `else if` continues a ladder rather than nesting inside one:
+                // it is written at the same indentation and read as one
+                // decision.
+                let deeper = !matches!(else_.kind, typed::ExprKind::If { .. });
+                self.visit(else_, depth + usize::from(deeper), reported);
+            }
+            typed::ExprKind::Match { scrutinee, arms } => {
+                self.visit(scrutinee, depth, reported);
+                let reported = self.nests(e, depth, reported);
+                for a in arms {
+                    if let Some(g) = &a.guard {
+                        self.visit(g, depth, reported);
+                    }
+                    self.visit(&a.body, depth + 1, reported);
+                }
+            }
+            // A lambda is a unit of reading of its own — extracting one is the
+            // fix `deep-nesting` asks for — so its body starts again at nothing.
+            typed::ExprKind::Lambda { body, .. } => self.visit(body, 0, false),
+            _ => typed::children(e, &mut |c| self.visit(c, depth, reported)),
+        }
+    }
+
+    /// Reports `e`, a branch at `depth`, where it is the outermost construct
+    /// past the limit, and answers whether the levels under it are reported.
+    fn nests(&mut self, e: &typed::Expr, depth: usize, reported: bool) -> bool {
+        if depth >= MAXIMUM_NESTING && !reported {
+            self.walked.nested.push((e.span, depth + 1));
+            return true;
+        }
+        reported
+    }
+
+    fn node(&mut self, e: &'a typed::Expr) {
+        match &e.kind {
+            typed::ExprKind::Local(local) => {
+                self.reads(*local);
+                self.ctx_read |= self.ctx == Some(*local);
+            }
+            // A capture reads the local it captures, whatever the lambda's body
+            // then does with it.
+            typed::ExprKind::Lambda { captures, .. } => {
+                captures.iter().for_each(|local| self.reads(*local))
+            }
+            typed::ExprKind::Block { stmts, .. } => {
+                for s in stmts {
+                    if let typed::Stmt::Let { pattern, .. } = s {
+                        pattern.binds(&mut self.bound);
+                    }
+                }
+            }
+            typed::ExprKind::CallFn { func, .. } => {
+                let info = self.analysis.checked.tables.fn_info(func.id);
+                let module = || &self.analysis.loaded.module(info.module).path;
+                if info.name == "ignore" && module() == "core/result" {
+                    self.walked.ignored.push(e.span);
+                }
+            }
+            typed::ExprKind::Match { .. } if discards_by_hand(self.analysis, e) => {
+                self.walked.discards.push(e.span);
+            }
+            _ => {}
+        }
+        if let Some(bounds) = &mut self.bounds {
+            bounds.note(self.analysis, e);
+        }
+    }
+
+    fn reads(&mut self, local: crate::compiler::semantics::types::LocalId) {
+        (self.read.get_mut(local.index()).into_iter()).for_each(|flag| *flag = true);
     }
 }
 
@@ -3540,32 +3800,6 @@ impl Held {
                     c.module == declared_in && c.name == name
                 })
             })
-    }
-}
-
-/// Every type constructor a type is written in terms of, itself included.
-fn cons_in(
-    ty: &crate::compiler::semantics::types::Ty,
-    out: &mut Vec<crate::compiler::semantics::types::TyConId>,
-) {
-    use crate::compiler::semantics::types::TyKind;
-    match ty.kind() {
-        TyKind::Con(id, args) => {
-            out.push(*id);
-            args.iter().for_each(|a| cons_in(a, out));
-        }
-        TyKind::Array(elem) => cons_in(elem, out),
-        TyKind::Tuple(elems) => elems.iter().for_each(|t| cons_in(t, out)),
-        TyKind::Fn(params, ret) => {
-            params.iter().for_each(|t| cons_in(t, out));
-            cons_in(ret, out);
-        }
-        TyKind::Var(_)
-        | TyKind::Param(_)
-        | TyKind::Unit
-        | TyKind::Ctx(..)
-        | TyKind::SelfTy
-        | TyKind::Error => {}
     }
 }
 
@@ -3832,7 +4066,7 @@ fn check_unused_contexts(
     lexes: &Lexes<'_>,
     target: TargetId,
     analysis: &Part<'_>,
-    unchecked: &Unchecked,
+    (unchecked, contexts): (&Unchecked, &crate::hash::Map<FnId, Context<'_>>),
     diagnostics: &mut Diagnostics,
 ) {
     use crate::compiler::semantics::types::ParamRole;
@@ -3846,7 +4080,7 @@ fn check_unused_contexts(
             continue;
         }
         // A body binds a local for every parameter it declares.
-        let Some((index, (param, &ctx_local))) = info
+        let Some((index, (param, _))) = info
             .params
             .iter()
             .zip(&body.params)
@@ -3869,13 +4103,7 @@ fn check_unused_contexts(
         let used = if unchecked.body(fid) {
             names_ctx(&lexical, extent_of(info, body), param.span)
         } else {
-            let mut read = false;
-            typed::walk(&body.expr, &mut |e| {
-                if matches!(&e.kind, typed::ExprKind::Local(l) if *l == ctx_local) {
-                    read = true;
-                }
-            });
-            read
+            contexts.get(&fid).is_some_and(|c| c.read)
         };
         if used {
             continue;
@@ -4380,26 +4608,20 @@ fn check_unused_context_bounds(
     session: &Session,
     target: TargetId,
     analysis: &Part<'_>,
-    unchecked: &Unchecked,
+    contexts: &crate::hash::Map<FnId, Context<'_>>,
     diagnostics: &mut Diagnostics,
 ) {
-    use crate::compiler::semantics::types::{ParamRole, TyKind};
+    use crate::compiler::semantics::types::TyKind;
     let tables = &analysis.checked.tables;
     let mine = editable_modules_of(analysis, target.package);
     let mut found: Vec<(Span, String, String, Vec<crate::diagnostics::Edit>)> = Vec::new();
     for (fid, body) in analysis.bodies_of(&mine) {
         let info = tables.fn_info(fid);
-        if info.impl_of.is_some() || unchecked.body(fid) {
-            continue;
-        }
-        let Some((param, &ctx_local)) = info
-            .params
-            .iter()
-            .zip(&body.params)
-            .find(|(p, _)| p.role == ParamRole::Ctx)
-        else {
+        // Only a body that checked and that an `impl` does not supply.
+        let Some(context) = contexts.get(&fid) else {
             continue;
         };
+        let param = context.param;
         // A type parameter indexes its function's generics.
         let Some((gi, generic)) = (match param.ty.kind() {
             TyKind::Param(gi) => info.generics.get(*gi as usize).map(|g| (gi, g)),
@@ -4410,10 +4632,10 @@ fn check_unused_context_bounds(
         if !generic.bounds.iter().any(|b| tables.trait_(*b).is_effect) {
             continue;
         }
-        if !reads_ctx(body, ctx_local) {
+        if !context.read {
             continue;
         }
-        let used = bounds_used(analysis, body, *gi, &generic.bounds);
+        let used = &context.used;
         if generic.bounds.iter().all(|b| used.contains(b)) {
             continue;
         }
@@ -4460,84 +4682,77 @@ fn check_unused_context_bounds(
     }
 }
 
-/// Whether anything in the body names the context parameter's local.
-///
-/// The question [`check_unused_contexts`] asks, asked again here for the
-/// opposite reason: that rule reports a `no`, and this one has nothing to say
-/// about one. It is the tree alone, with no fallback to the text, because the
-/// only caller has already declined to speak for a body that did not check.
-fn reads_ctx(body: &typed::Body, ctx_local: crate::compiler::semantics::types::LocalId) -> bool {
-    let mut read = false;
-    typed::walk(&body.expr, &mut |e| {
-        if matches!(&e.kind, typed::ExprKind::Local(l) if *l == ctx_local) {
-            read = true;
-        }
-    });
-    read
+/// Which of a context parameter's bounds a body exercises, for
+/// [`check_unused_context_bounds`]: what the checker relied on, plus the uses
+/// that rule states by policy, read off the nodes the checker built.
+struct Bounds<'a> {
+    /// The parameter's type, `Ty::Param(gi)`.
+    gi: u32,
+    bounds: &'a [crate::compiler::semantics::types::TraitId],
+    used: BTreeSet<crate::compiler::semantics::types::TraitId>,
 }
 
-/// Which of a context parameter's bounds the body exercises.
-///
-/// What the checker relied on, plus the uses [`check_unused_context_bounds`]
-/// states by policy, read off the nodes the checker built.
-fn bounds_used(
-    analysis: &crate::compiler::driver::Analysis,
-    body: &typed::Body,
-    gi: u32,
-    bounds: &[crate::compiler::semantics::types::TraitId],
-) -> BTreeSet<crate::compiler::semantics::types::TraitId> {
-    use crate::compiler::semantics::types::TyKind;
-    let tables = &analysis.checked.tables;
-    // What the checker relied on, which is what removing a bound would break.
-    let mut used: BTreeSet<_> = body
-        .bounds_used
-        .iter()
-        .filter(|(i, _)| *i == gi)
-        .map(|(_, t)| *t)
-        .collect();
-    typed::walk(&body.expr, &mut |e| match &e.kind {
-        typed::ExprKind::CallTrait {
-            trait_id,
-            method,
-            recv,
-            targs,
-            ..
-        } => {
-            // An effect wrapper function may call the method on its context,
-            // which uses the bound that declares it.
-            if matches!(recv.kind(), TyKind::Param(i) if *i == gi) {
-                used.insert(*trait_id);
+impl<'a> Bounds<'a> {
+    fn of(
+        body: &typed::Body,
+        gi: u32,
+        bounds: &'a [crate::compiler::semantics::types::TraitId],
+    ) -> Bounds<'a> {
+        // What the checker relied on, which is what removing a bound would
+        // break.
+        let used = (body.bounds_used.iter())
+            .filter(|(i, _)| *i == gi)
+            .map(|(_, t)| *t)
+            .collect();
+        Bounds { gi, bounds, used }
+    }
+
+    fn note(&mut self, analysis: &crate::compiler::driver::Analysis, e: &typed::Expr) {
+        use crate::compiler::semantics::types::TyKind;
+        let (tables, gi, used) = (&analysis.checked.tables, self.gi, &mut self.used);
+        match &e.kind {
+            typed::ExprKind::CallTrait {
+                trait_id,
+                method,
+                recv,
+                targs,
+                ..
+            } => {
+                // An effect wrapper function may call the method on its
+                // context, which uses the bound that declares it.
+                if matches!(recv.kind(), TyKind::Param(i) if *i == gi) {
+                    used.insert(*trait_id);
+                }
+                let m = tables.trait_(*trait_id).methods.get(*method);
+                note_targs(&m.generics, targs, gi, used);
             }
-            let m = tables.trait_(*trait_id).methods.get(*method);
-            note_targs(&m.generics, targs, gi, &mut used);
-        }
-        // A callee that asks for a context of its own, and a callee taken as a
-        // value, which instantiates its generics in the same way.
-        // A lint reads the tree before monomorphization, so every callee is a
-        // declaration.
-        typed::ExprKind::CallFn {
-            func: typed::Callee { id, targs },
-            ..
-        }
-        | typed::ExprKind::FnRef(typed::Callee { id, targs }) => {
-            note_targs(&tables.fn_info(*id).generics, targs, gi, &mut used);
-        }
-        // A function-typed parameter, which uses every bound.
-        typed::ExprKind::CallValue { args, .. } => {
-            if args
-                .iter()
-                .any(|a| matches!(a.ty.kind(), TyKind::Param(i) if *i == gi))
-            {
-                used.extend(bounds.iter().copied());
+            // A callee that asks for a context of its own, and a callee taken
+            // as a value, which instantiates its generics in the same way.
+            // A lint reads the tree before monomorphization, so every callee
+            // is a declaration.
+            typed::ExprKind::CallFn {
+                func: typed::Callee { id, targs },
+                ..
             }
+            | typed::ExprKind::FnRef(typed::Callee { id, targs }) => {
+                note_targs(&tables.fn_info(*id).generics, targs, gi, used);
+            }
+            // A function-typed parameter, which uses every bound.
+            typed::ExprKind::CallValue { args, .. } => {
+                if args
+                    .iter()
+                    .any(|a| matches!(a.ty.kind(), TyKind::Param(i) if *i == gi))
+                {
+                    used.extend(self.bounds.iter().copied());
+                }
+            }
+            typed::ExprKind::StructLit { con, targs, .. }
+            | typed::ExprKind::EnumLit { con, targs, .. } => {
+                note_targs(&tables.tycon(*con).generics, targs, gi, used);
+            }
+            _ => {}
         }
-        typed::ExprKind::StructLit { con, targs, .. }
-        | typed::ExprKind::EnumLit { con, targs, .. } => {
-            note_targs(&tables.tycon(*con).generics, targs, gi, &mut used);
-        }
-        _ => {}
-    });
-    used
+    }
 }
 
 /// Every bound a generic item's own list demands of `Ty::Param(gi)`, at one
@@ -4658,35 +4873,11 @@ fn only_separators(text: &str, from: usize, to: usize, spans: &[Span]) -> bool {
 /// any other. It is reported like any other: the rule is that somebody
 /// decided, and a program whose report is all prints is a program that decided
 /// that many times.
-fn check_discarded_results(own: PackageId, analysis: &Part<'_>, diagnostics: &mut Diagnostics) {
-    for (span, _) in calls_into(analysis, own, "core/result", &["ignore"]) {
+fn check_discarded_results(mut found: Vec<Span>, diagnostics: &mut Diagnostics) {
+    found.sort_by_key(|span| (span.file.0, span.start));
+    for span in found {
         diagnostics.push(Diagnostic::templated("ignored-result", span));
     }
-}
-
-/// Every call site in `own`'s code that lands on one of `names` in `module`.
-fn calls_into(
-    analysis: &Part<'_>,
-    own: PackageId,
-    module: &str,
-    names: &[&str],
-) -> Vec<(Span, String)> {
-    let mine = modules_of(analysis, own);
-    let mut out = Vec::new();
-    for (_, body) in analysis.bodies_of(&mine) {
-        crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {
-            let typed::ExprKind::CallFn { func, .. } = &e.kind else {
-                return;
-            };
-            let info = analysis.checked.tables.fn_info(func.id);
-            let m = analysis.loaded.module(info.module);
-            if m.path == module && names.contains(&info.name.as_str()) {
-                out.push((e.span, info.name.clone()));
-            }
-        });
-    }
-    out.sort_by_key(|(session, _)| (session.file.0, session.start));
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -4940,24 +5131,7 @@ fn comparator_chain(
 /// nothing is done in either branch and the `Result` is gone. A match that
 /// answers anything in either arm is a match that handles something, and is
 /// not this.
-fn check_hand_rolled_discards(
-    own: PackageId,
-    analysis: &Part<'_>,
-    unchecked: &Unchecked,
-    diagnostics: &mut Diagnostics,
-) {
-    let mine = editable_modules_of(analysis, own);
-    let mut found: Vec<Span> = Vec::new();
-    for (fid, body) in analysis.bodies_of(&mine) {
-        if unchecked.body(fid) {
-            continue;
-        }
-        typed::walk(&body.expr, &mut |e| {
-            if discards_by_hand(analysis, e) {
-                found.push(e.span);
-            }
-        });
-    }
+fn check_hand_rolled_discards(mut found: Vec<Span>, diagnostics: &mut Diagnostics) {
     found.sort_by_key(|span| (span.file.0, span.start));
     for span in found {
         diagnostics.push(Diagnostic::templated("hand-rolled-ignore", span));
@@ -5229,6 +5403,35 @@ fn check_cycles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each spelling keeps its own flags, however its ends and length compare
+    /// with another's, in a table small enough that names share slots.
+    #[test]
+    fn spellings_keep_each_name_apart() {
+        let source = "a b ab ba abc abcd abce bbcd abcdefgh abcdefgi abcdefghabcdefgh \
+                      abcdefgxabcdefgh x_long_name_here x_long_name_hers";
+        let spans: Vec<Span> = (source.split(' '))
+            .scan(0usize, |at, word| {
+                let span = Span::new(FileId(0), *at, *at + word.len());
+                *at += word.len() + 1;
+                Some(span)
+            })
+            .collect();
+        let mut names = Spellings::new(source, spans.len());
+        for (i, at) in spans.iter().enumerate() {
+            names.entry(*at, |_, (used, _)| *used = i % 2 == 0);
+        }
+        for (i, at) in spans.iter().enumerate() {
+            let name = source.get(at.start as usize..at.end as usize).unwrap_or("");
+            assert_eq!(names.used(name), i % 2 == 0, "{name}");
+            names.entry(*at, |seen_as, (_, seen)| {
+                assert_eq!(seen_as, name);
+                assert!(!*seen, "{name} is met for the first time");
+                *seen = true;
+            });
+        }
+        assert!(!names.used("abcdefgz"), "a name never written");
+    }
 
     /// A function as the library's testing modules and a program both name it:
     /// its module, the type its methods hang off, and its own name.
