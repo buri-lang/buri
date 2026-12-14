@@ -843,50 +843,124 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     out.reserve(text.len().saturating_add(tokens.len().saturating_mul(3)));
     let mut trivia = lexed.trivia.iter().peekable();
     let mut module_docs = lexed.module_docs.iter().peekable();
+    // Where the next `//!` line and the next run of doc lines are, so a token
+    // with neither, nearly every one, costs two comparisons.
+    let mut next_module_doc = module_docs.peek().map_or(u32::MAX, |(_, s)| s.start);
+    let mut next_trivia = trivia.peek().map_or(usize::MAX, |(at, _)| *at as usize);
+    // Tokens are written to a buffer on the stack and moved to `out` a chunk
+    // at a time: a write to a local array is a store, where a push re-reads
+    // the vector's length and capacity from memory.
+    let mut chunk = [0u8; CHUNK];
+    let mut at = 0usize;
     let mut previous_end = 0usize;
-    for i in 0..tokens.len() {
-        let (kind, loc) = (tokens.kind(i), tokens.loc(i));
-        let (start, end) = (loc.start as usize, loc.end as usize);
+    let records = &tokens.records;
+    let mut i = 0usize;
+    while let Some(first) = records.get(i) {
         // A `//!` line is reported when it follows the first item, so where it sits matters.
-        while let Some((at, _)) = module_docs.next_if(|(_, span)| span.start <= loc.start) {
-            out.extend_from_slice(format!("\0//!{i}:{}\n", lexed.doc(*at)).as_bytes());
-        }
-        while let Some((_, above)) = trivia.next_if(|(at, _)| *at as usize == i) {
-            for line in lexed.doc_lines(above.docs) {
-                out.extend_from_slice(b"\0///");
-                out.extend_from_slice(line.as_bytes());
-                out.push(b'\n');
+        let begins = first.loc.start;
+        if next_module_doc <= begins {
+            flush(out, &chunk, at);
+            at = 0;
+            while let Some((doc, _)) = module_docs.next_if(|(_, span)| span.start <= begins) {
+                out.extend_from_slice(format!("\0//!{i}:{}\n", lexed.doc(*doc)).as_bytes());
             }
+            next_module_doc = module_docs.peek().map_or(u32::MAX, |(_, s)| s.start);
         }
-        // The first token and the end of the file have no token on the line before.
-        let gap = src.get(previous_end..start).unwrap_or(&[]);
-        let edge = i == 0 || kind == TokenKind::Eof;
-        let separator = if edge || gap.contains(&b'\n') {
-            b'\n'
-        } else {
-            b' '
-        };
-        let spelling = src.get(start..end).unwrap_or(&[]);
-        previous_end = end;
-        out.extend_from_slice(&[separator, kind as u8]);
-        // A keyword or punctuator, every kind after `Eof`, lexes only from its
-        // one spelling, so its kind says it all.
-        if kind as u8 > TokenKind::Eof as u8 {
-            continue;
+        if next_trivia == i {
+            flush(out, &chunk, at);
+            at = 0;
+            while let Some((_, above)) = trivia.next_if(|(t, _)| *t as usize == i) {
+                for line in lexed.doc_lines(above.docs) {
+                    out.extend_from_slice(b"\0///");
+                    out.extend_from_slice(line.as_bytes());
+                    out.push(b'\n');
+                }
+            }
+            next_trivia = trivia.peek().map_or(usize::MAX, |(t, _)| *t as usize);
         }
-        // Length-prefixed, so two token streams can't spell the same bytes.
-        let mut len = spelling.len();
-        while len >= 0x80 {
-            out.push((len as u8) | 0x80);
-            len >>= 7;
+        // The tokens up to the next one with doc lines or a `//!` line above
+        // it, which the loop below writes with nothing else to look at.
+        // At least the token at `i`, so the loop moves on.
+        let stop = next_trivia.max(i.saturating_add(1));
+        let run = records.get(i..stop.min(records.len())).unwrap_or(&[]);
+        let at_start = i == 0;
+        let mut written = run.len();
+        for (n, record) in run.iter().enumerate() {
+            let (kind, loc) = (record.kind, record.loc);
+            if n != 0 && loc.start >= next_module_doc {
+                written = n;
+                break;
+            }
+            let (start, end) = (loc.start as usize, loc.end as usize);
+            // The first token and the end of the file have no token on the
+            // line before. Most gaps are empty or one space, which a byte
+            // comparison settles without a search.
+            let gap = src.get(previous_end..start).unwrap_or(&[]);
+            let edge = (at_start && n == 0) || kind == TokenKind::Eof;
+            let broken = match gap {
+                [] => false,
+                [only] => *only == b'\n',
+                _ => gap.contains(&b'\n'),
+            };
+            let separator = if edge || broken { b'\n' } else { b' ' };
+            previous_end = end;
+            if at > CHUNK - ROOM {
+                flush(out, &chunk, at);
+                at = 0;
+            }
+            let len = end.saturating_sub(start);
+            // Every token starts with its separator and kind, and a token
+            // with a spelling goes on with its length, here one byte.
+            if let Some(head) = chunk.get_mut(at..at.saturating_add(3)) {
+                head.copy_from_slice(&[separator, kind as u8, len as u8]);
+            }
+            // A keyword or punctuator, every kind after `Eof`, lexes only
+            // from its one spelling, so its kind says it all.
+            if kind as u8 > TokenKind::Eof as u8 {
+                at = at.saturating_add(2);
+                continue;
+            }
+            // A short spelling is copied as a fixed sixteen bytes, of which
+            // the next write covers the excess: a pair of moves, not a call
+            // to `memcpy`.
+            let window = src
+                .get(start..start.saturating_add(16))
+                .filter(|_| len <= 16);
+            let rest = chunk.get_mut(at.saturating_add(3)..at.saturating_add(ROOM));
+            if let (Some(window), Some(rest)) = (window, rest) {
+                rest.copy_from_slice(window);
+                at = at.saturating_add(len).saturating_add(3);
+                continue;
+            }
+            flush(out, &chunk, at);
+            at = 0;
+            out.extend_from_slice(&[separator, kind as u8]);
+            // Length-prefixed, so two token streams can't spell the same bytes.
+            let mut len = len;
+            while len >= 0x80 {
+                out.push((len as u8) | 0x80);
+                len >>= 7;
+            }
+            out.push(len as u8);
+            out.extend_from_slice(src.get(start..end).unwrap_or(&[]));
         }
-        out.push(len as u8);
-        out.extend_from_slice(spelling);
+        i = i.saturating_add(written);
     }
-    for (at, _) in module_docs {
-        out.extend_from_slice(format!("\0//!end:{}\n", lexed.doc(*at)).as_bytes());
+    flush(out, &chunk, at);
+    for (doc, _) in module_docs {
+        out.extend_from_slice(format!("\0//!end:{}\n", lexed.doc(*doc)).as_bytes());
     }
     true
+}
+
+/// [`program_text`]'s stack buffer, and the room a token's write needs in it:
+/// a three-byte header and a sixteen-byte window.
+const CHUNK: usize = 1024;
+const ROOM: usize = 19;
+
+/// Moves what [`program_text`] has buffered to `out`.
+fn flush(out: &mut Vec<u8>, chunk: &[u8; CHUNK], at: usize) {
+    out.extend_from_slice(chunk.get(..at).unwrap_or(&[]));
 }
 
 pub fn lex(text: &str, file: FileId) -> Lexed<'_> {
@@ -2286,6 +2360,75 @@ mod tests {
                 Token::Eof
             ]
         );
+    }
+
+    /// `program_text` the plain way: one token at a time, every byte pushed.
+    fn spelled_one_token_at_a_time(text: &str) -> Vec<u8> {
+        let lexed = lex(text, FileId::NONE);
+        let (tokens, src) = (&lexed.tokens, text.as_bytes());
+        let mut out = Vec::new();
+        let mut trivia = lexed.trivia.iter().peekable();
+        let mut module_docs = lexed.module_docs.iter().peekable();
+        let mut previous_end = 0usize;
+        for i in 0..tokens.len() {
+            let (kind, loc) = (tokens.kind(i), tokens.loc(i));
+            let (start, end) = (loc.start as usize, loc.end as usize);
+            while let Some((at, _)) = module_docs.next_if(|(_, span)| span.start <= loc.start) {
+                out.extend_from_slice(format!("\0//!{i}:{}\n", lexed.doc(*at)).as_bytes());
+            }
+            while let Some((_, above)) = trivia.next_if(|(at, _)| *at as usize == i) {
+                for line in lexed.doc_lines(above.docs) {
+                    out.extend_from_slice(format!("\0///{line}\n").as_bytes());
+                }
+            }
+            let gap = src.get(previous_end..start).unwrap_or(&[]);
+            let broken = i == 0 || kind == TokenKind::Eof || gap.contains(&b'\n');
+            out.extend_from_slice(&[if broken { b'\n' } else { b' ' }, kind as u8]);
+            previous_end = end;
+            if kind as u8 > TokenKind::Eof as u8 {
+                continue;
+            }
+            let spelling = src.get(start..end).unwrap_or(&[]);
+            let mut len = spelling.len();
+            while len >= 0x80 {
+                out.push((len as u8) | 0x80);
+                len >>= 7;
+            }
+            out.push(len as u8);
+            out.extend_from_slice(spelling);
+        }
+        for (at, _) in module_docs {
+            out.extend_from_slice(format!("\0//!end:{}\n", lexed.doc(*at)).as_bytes());
+        }
+        out
+    }
+
+    /// `program_text` buffers its writes and copies short spellings in fixed
+    /// windows, so it is checked against the plain spelling on the cases
+    /// where those differ: spellings of 16 bytes and either side, of 128
+    /// bytes and more, a short one ending the file, more than one buffer's
+    /// worth, doc lines, and `//!` lines before and after the first item.
+    #[test]
+    fn program_text_spells_what_one_token_at_a_time_spells() {
+        let long = "x".repeat(200);
+        let many = "let a = b + c\n".repeat(200);
+        let cases = [
+            String::new(),
+            "x".to_string(),
+            "abcdefghijklmnop q abcdefghijklmnopq abcdefghijklmno".to_string(),
+            format!("let {long} = \"{long}\"\nlet y = {long}"),
+            "//! Module.\n\n/// Doc.\n/// More.\nlet a = 1\n//! Late.\nlet b = 2 // note\n"
+                .to_string(),
+            format!("/// Doc.\nfn f() {{\n{many}}}\n//! After."),
+            format!("{many}\n\n   a\t b  \n\n"),
+        ];
+        for text in &cases {
+            let mut out = vec![7];
+            assert!(program_text(text, &mut out), "{text:?} lexes");
+            let mut wanted = vec![7];
+            wanted.extend(spelled_one_token_at_a_time(text));
+            assert_eq!(out, wanted, "{text:?}");
+        }
     }
 }
 

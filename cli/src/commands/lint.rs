@@ -3357,9 +3357,9 @@ struct Census {
     /// Types a value of which is built, matched, or held by an expression.
     built: Cons,
     /// `(type, field)` read: projected out, or bound by a pattern.
-    read: BTreeSet<(crate::compiler::semantics::types::TyConId, usize)>,
+    read: crate::hash::Set<(crate::compiler::semantics::types::TyConId, usize)>,
     /// `(type, variant)` built or named by a pattern.
-    variants: BTreeSet<(
+    variants: crate::hash::Set<(
         crate::compiler::semantics::types::TyConId,
         crate::compiler::semantics::types::VariantId,
     )>,
