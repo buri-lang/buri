@@ -894,6 +894,36 @@ fn dead_code_resolves_only_imports_into_its_own_package() {
     assert_eq!(resolved(8), Some(1.0), "imports from eight other packages");
 }
 
+/// **`unused-variable` walks each body once**: what is read and what a `let`
+/// binds come off the same walk, which was two.
+#[test]
+fn unused_variables_walk_each_body_once() {
+    let walked = |functions: usize| {
+        let scratch = Scratch::repo("profile-unused-variables");
+        scratch.write("lib/money/BUILD.buri", "library {}\n");
+        let source: String = (0..functions)
+            .map(|i| format!("export fn f{i}(a: I64): I64 {{\n    let b = a;\n    a\n}}\n"))
+            .collect();
+        scratch.write("lib/money/lib.buri", &source);
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        assert_eq!(
+            run.all().matches("[unused-variable]").count(),
+            functions,
+            "each `b` is reported:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "nodes walked for unused variables")
+    };
+    let (two, eight) = (walked(2), walked(8));
+    assert_eq!(
+        two.map(|n| n / 2.0),
+        eight.map(|n| n / 8.0),
+        "the same walk a body"
+    );
+    // A block, the `let`'s value and the tail: three expressions a body.
+    assert_eq!(two, Some(2.0 * 3.0), "one walk of each body");
+}
+
 /// **The repository's listing asks about nothing the directory listing already
 /// said**: only a symbolic link is asked what it points at, and a file under a
 /// linked directory is still in the listing.

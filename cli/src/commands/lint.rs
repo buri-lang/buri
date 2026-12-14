@@ -2637,6 +2637,7 @@ fn check_unused_variables(
     use crate::compiler::semantics::types::LocalId;
     let mine = editable_modules_of(analysis, own);
     let mut found: Vec<(Span, String)> = Vec::new();
+    let mut walked = 0usize;
     for (fid, body) in analysis.bodies_of(&mine) {
         // The reads are what this counts, and a body that did not check has
         // lost the ones under whatever it failed on.
@@ -2652,19 +2653,22 @@ fn check_unused_variables(
                 *flag = true;
             }
         };
-        typed::walk(&body.expr, &mut |e| match &e.kind {
-            typed::ExprKind::Local(local) => reads(local),
-            // A capture reads the local it captures, whatever the lambda's
-            // body then does with it.
-            typed::ExprKind::Lambda { captures, .. } => captures.iter().for_each(&mut reads),
-            typed::ExprKind::Block { stmts, .. } => {
-                for s in stmts {
-                    if let typed::Stmt::Let { pattern, .. } = s {
-                        pattern.binds(&mut bound);
+        typed::walk(&body.expr, &mut |e| {
+            walked += 1;
+            match &e.kind {
+                typed::ExprKind::Local(local) => reads(local),
+                // A capture reads the local it captures, whatever the lambda's
+                // body then does with it.
+                typed::ExprKind::Lambda { captures, .. } => captures.iter().for_each(&mut reads),
+                typed::ExprKind::Block { stmts, .. } => {
+                    for s in stmts {
+                        if let typed::Stmt::Let { pattern, .. } = s {
+                            pattern.binds(&mut bound);
+                        }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         });
 
         let mut unread = vec![false; body.locals.len()];
@@ -2682,6 +2686,7 @@ fn check_unused_variables(
                 .map(|(l, _)| (l.span, l.name.to_string())),
         );
     }
+    crate::profile::work(crate::profile::Work::NodesWalkedForUnusedVariables, walked);
     // `bodies` is a map, so the order findings are met in is not the order they
     // are written in. Sorting here makes one run's report the same as the next.
     found.sort_by_key(|(span, _)| (span.file.0, span.start));

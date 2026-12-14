@@ -357,9 +357,11 @@ pub enum Work {
     /// Imports `dead-code` resolves, each a question to the disk
     /// (`commands/lint.rs`).
     ImportsResolvedForDeadCode,
+    /// Expressions `unused-variable` walks (`commands/lint.rs`).
+    NodesWalkedForUnusedVariables,
 }
 
-const WORKS: usize = Work::ImportsResolvedForDeadCode as usize + 1;
+const WORKS: usize = Work::NodesWalkedForUnusedVariables as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -436,6 +438,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "lint types held as read whole",
     "lint names kept for unused imports",
     "lint imports resolved for dead code",
+    "nodes walked for unused variables",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
