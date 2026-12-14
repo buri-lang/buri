@@ -12854,6 +12854,24 @@ Guards, each failing without its change:
 - `emptying_removes::a_list_that_empties_and_refills_keeps_its_block`: 1 to
   3 blocks for 100,000 rounds on both backends, bound 4; it was 100,000.
 
+### 6.236 Lint walks a helper the tests share once, 2026-12-14
+
+`other` on the private test build fell from 8,270–8,296 M to 8,142–8,165 M
+instructions (-1.6%), two runs each, alternated, at load 7–11. Bodies walked for
+`test-missing-assertion` fell from 27,570 to 11,865. Test results match (6,048
+passed, 96 failed), and `buri lint //...` prints the same on both.
+
+- **What a helper reaches is kept across tests.** `check_tests_assert` searched
+  from each test on its own, so every test walked the helpers it shares with the
+  others again. It now keeps, per function, whether it reaches an assertion. A
+  function is kept as reaching none only once everything it calls is known to
+  reach none, so a cycle still being walked decides nothing early.
+
+Guard: `profile::lint_walks_a_helper_the_tests_share_once`, which read 3.85
+times the walks at twice the tests before the change. The e2e case
+`linting/tests_sharing_helpers` orders tests so each one asks what the previous
+one found out, cycles included.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

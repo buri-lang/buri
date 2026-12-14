@@ -1,0 +1,79 @@
+from "core/testing/assert" import * as assert;
+from "//lib/kit" import { add };
+
+fn quiet(n: Int): Int {
+    add(n, 1)
+}
+
+fn deep(n: Int): () {
+    assert.equal(n, 2)
+}
+
+fn checks(n: Int): () {
+    deep(quiet(n))
+}
+
+fn ping(n: Int): Int {
+    if (n > 0) { pong(n - 1) } else { quiet(n) }
+}
+
+fn pong(n: Int): Int {
+    ping(n)
+}
+
+fn tick(n: Int): () {
+    if (n > 0) { tock(n - 1) } else { deep(2) }
+}
+
+fn tock(n: Int): () {
+    tick(n)
+}
+
+fn around(n: Int): () {
+    if (n > 0) { back(n - 1) } else { checks(1) }
+}
+
+fn back(n: Int): () {
+    around(n)
+}
+
+test "quiet alone" {
+    let _ = quiet(1);
+}
+
+test "quiet beside checks" {
+    let _ = quiet(1);
+    checks(1)
+}
+
+test "checks alone" {
+    checks(1)
+}
+
+test "quiet again" {
+    let _ = quiet(2);
+}
+
+test "ping and pong" {
+    let _ = ping(3);
+}
+
+test "pong alone" {
+    let _ = pong(2);
+}
+
+test "tock reaches deep" {
+    tock(2)
+}
+
+test "tick reaches deep" {
+    tick(1)
+}
+
+test "around reaches checks" {
+    around(2)
+}
+
+test "back reaches checks" {
+    back(1)
+}

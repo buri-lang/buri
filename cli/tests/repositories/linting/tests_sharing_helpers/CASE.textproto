@@ -1,0 +1,10 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "tests sharing helpers, in an order where what one test found out about a helper is what the next test asks: a helper that reaches no assertion reported for each test that reaches only it, one that reaches an assertion quiet for each test, and two pairs of functions calling each other, one reaching an assertion and one not"
+
+run {
+  args: ["lint", "//lib/kit"]
+  exit: 1
+  golden: "lint.txt"
+}

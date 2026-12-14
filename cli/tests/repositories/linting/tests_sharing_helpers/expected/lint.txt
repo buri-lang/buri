@@ -1,0 +1,32 @@
+warning: test "quiet alone" asserts nothing [test-missing-assertion]
+  --> lib/kit/test/kit.buri:40:1
+   |
+40 | test "quiet alone" {
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = nothing reachable from this test calls `core/testing/assert`, takes a snapshot or plans a fault, so it passes as long as it does not abort
+   = fix: assert what the test is for, or delete it
+warning: test "quiet again" asserts nothing [test-missing-assertion]
+  --> lib/kit/test/kit.buri:53:1
+   |
+53 | test "quiet again" {
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+   = nothing reachable from this test calls `core/testing/assert`, takes a snapshot or plans a fault, so it passes as long as it does not abort
+   = fix: assert what the test is for, or delete it
+warning: test "ping and pong" asserts nothing [test-missing-assertion]
+  --> lib/kit/test/kit.buri:57:1
+   |
+57 | test "ping and pong" {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = nothing reachable from this test calls `core/testing/assert`, takes a snapshot or plans a fault, so it passes as long as it does not abort
+   = fix: assert what the test is for, or delete it
+warning: test "pong alone" asserts nothing [test-missing-assertion]
+  --> lib/kit/test/kit.buri:61:1
+   |
+61 | test "pong alone" {
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = nothing reachable from this test calls `core/testing/assert`, takes a snapshot or plans a fault, so it passes as long as it does not abort
+   = fix: assert what the test is for, or delete it

@@ -2318,6 +2318,46 @@ fn lint_finds_a_tests_assertion_without_walking_what_it_compares() {
     );
 }
 
+/// **Lint walks a helper the tests share once, not once a test.** Each test
+/// called the top of a chain of helpers whose bottom asserts, and lint, asking
+/// for each test whether it reaches an assertion, walked the whole chain again:
+/// `n` tests over a chain of `n` walked the square of `n` bodies.
+#[test]
+fn lint_walks_a_helper_the_tests_share_once() {
+    grows_linearly(
+        "tests sharing a chain of helpers, walking bodies for assertions",
+        |n| {
+            let scratch = Scratch::repo("profile-assert-shared");
+            scratch.write(
+                "lib/chain/BUILD.buri",
+                "library {\n    test {\n        sources: [\"test/chain.buri\"]\n    }\n}\n",
+            );
+            scratch.write("lib/chain/lib.buri", "export fn one(): Int {\n    1\n}\n");
+            let mut tests = String::from(
+                "from \"core/testing/assert\" import * as assert;\n\
+                 from \"//lib/chain\" import { one };\n\
+                 \nfn h0(): () {\n    assert.equal(one(), 1)\n}\n",
+            );
+            for i in 1..n {
+                tests.push_str(&format!("\nfn h{i}(): () {{\n    h{}()\n}}\n", i - 1));
+            }
+            for i in 0..n {
+                tests.push_str(&format!("\ntest \"shared {i}\" {{\n    h{}()\n}}\n", n - 1));
+            }
+            scratch.write("lib/chain/test/chain.buri", &tests);
+            let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+            run.ok();
+            assert!(
+                !run.all().contains("test-missing-assertion"),
+                "{}",
+                indent(&run.all())
+            );
+            work_count(&run.all(), "bodies walked for assertions")
+        },
+        12,
+    );
+}
+
 /// A chain of `n` libraries, each calling the one before it.
 fn library_chain(scratch: &Scratch, n: usize) {
     for i in 0..n {

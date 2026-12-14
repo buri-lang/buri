@@ -5003,6 +5003,13 @@ fn discards_by_hand(analysis: &crate::compiler::driver::Analysis, e: &typed::Exp
 /// `assert`" — this fires on every test that asserts through a helper, which
 /// is most of the ones worth writing. So it is transitive: a test passes if
 /// anything reachable from it calls something that can fail the test.
+///
+/// A test also passes when something it reaches has a body that did not
+/// check: that body has lost whatever it called, so what is reachable from it
+/// is not something this can claim to know. Either way the answer is one
+/// fact about each function — whether it reaches an assertion or a body that
+/// did not check — and the package's tests share their helpers, so the fact
+/// is kept from one test to the next and each helper's body is walked once.
 fn check_tests_assert(
     own: PackageId,
     analysis: &Part<'_>,
@@ -5025,43 +5032,97 @@ fn check_tests_assert(
             || FAILING_TESTING_FUNCTIONS.contains(&(module, owner, info.name.as_str()))
     };
 
+    // Whether a function reaches an assertion or a body that did not check,
+    // for each function that is settled.
+    let mut known: crate::hash::Map<FnId, bool> = crate::hash::Map::default();
+    let mut seen: crate::hash::Set<FnId> = crate::hash::Set::default();
+    // The walk is depth first. Each function being walked has where its
+    // callees start in `pending`, and whether everything its body names was
+    // settled as reaching nothing when its callees were done.
+    let mut stack: Vec<(FnId, usize, bool)> = Vec::new();
+    let mut pending: Vec<FnId> = Vec::new();
     for case in analysis.tests_of(&mine) {
-        // Reachability from the test's body. The set is small — a test's
-        // closure is its helpers — so a plain worklist is the whole algorithm.
-        //
-        // A function is asked whether it asserts when a body names it, not
-        // when it is taken off the list. Either order finds the same answer,
-        // but `assert.equal(total(), 3)` names `total` after `assert.equal`,
-        // so taking the last one named first walked everything `total`
-        // reaches before looking at the assertion beside it.
-        let mut seen: BTreeSet<FnId> = BTreeSet::from([case.func]);
-        let mut queue = vec![case.func];
-        let mut found = asserts(case.func);
-        // A body that did not check has lost whatever it called, so what is
-        // reachable from it is not something this can claim to know.
-        let mut unreadable = false;
-        while let Some(f) = queue.pop().filter(|_| !found) {
-            if unchecked.body(f) {
-                unreadable = true;
-                break;
-            }
-            let Some(body) = analysis.checked.bodies.get(&f) else {
-                continue;
-            };
-            crate::profile::work(crate::profile::Work::BodiesWalkedForAssertions, 1);
-            crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {
-                match &e.kind {
-                    typed::ExprKind::CallFn { func, .. } | typed::ExprKind::FnRef(func)
-                        if !found && seen.insert(func.id) =>
-                    {
-                        found = asserts(func.id);
-                        queue.push(func.id);
+        let reaches = match known.get(&case.func) {
+            Some(reaches) => *reaches,
+            None => {
+                seen.clear();
+                seen.insert(case.func);
+                let mut found = asserts(case.func);
+                let mut next = Some(case.func);
+                while !found {
+                    if let Some(f) = next.take() {
+                        let start = pending.len();
+                        let body = match (unchecked.body(f), analysis.checked.bodies.get(&f)) {
+                            (false, Some(body)) => body,
+                            (lost, _) => {
+                                stack.push((f, start, true));
+                                found = lost;
+                                continue;
+                            }
+                        };
+                        crate::profile::work(crate::profile::Work::BodiesWalkedForAssertions, 1);
+                        let mut sure = true;
+                        crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {
+                            match &e.kind {
+                                typed::ExprKind::CallFn { func, .. }
+                                | typed::ExprKind::FnRef(func)
+                                    if !found =>
+                                {
+                                    let id = func.id;
+                                    match known.get(&id) {
+                                        Some(reaches) => found = *reaches,
+                                        None if seen.insert(id) => {
+                                            found = asserts(id);
+                                            pending.push(id);
+                                        }
+                                        // Named twice here, it is walked once
+                                        // as this body's callee. Named by a
+                                        // function still being walked, it is
+                                        // not settled until the test is.
+                                        None => {
+                                            sure &= pending
+                                                .get(start..)
+                                                .is_some_and(|own| own.contains(&id));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            };
+                        });
+                        stack.push((f, start, sure));
+                        continue;
                     }
-                    _ => {}
-                };
-            });
-        }
-        if found || unreadable {
+                    let Some(&(f, start, sure)) = stack.last() else {
+                        break;
+                    };
+                    if pending.len() > start {
+                        next = pending.pop();
+                        continue;
+                    }
+                    stack.pop();
+                    if sure {
+                        known.insert(f, false);
+                    } else if let Some(caller) = stack.last_mut() {
+                        caller.2 = false;
+                    }
+                }
+                if found {
+                    // Each function being walked calls the next, down to the
+                    // one that named what was found.
+                    for (f, _, _) in stack.drain(..) {
+                        known.insert(f, true);
+                    }
+                    pending.clear();
+                } else {
+                    // Everything reached was walked, and nothing was found.
+                    for f in seen.drain() {
+                        known.insert(f, false);
+                    }
+                }
+                found
+            }
+        };
+        if reaches {
             continue;
         }
         diagnostics.push(
