@@ -28,8 +28,10 @@
 //! **When it runs.** Only for a read that runs whenever its statement does,
 //! not inside a branch, a lambda or a nested block. It moves in front of the
 //! first earlier statement in its block that reads the same collection, or a
-//! part of it or something holding it, other than through such a read. On
-//! both backends, outside the standard library, like `upsert.rs`.
+//! part of it or something holding it, other than through such a read, when
+//! that statement updates the collection: an `insert` or a `remove`, or a
+//! list's `push`, `replaceAt`, `insertAt` or `removeAt`. On both backends,
+//! outside the standard library, like `upsert.rs`.
 
 use super::Monomorphizer;
 use crate::compiler::semantics::resolve::{Checked, Sym};
@@ -55,11 +57,17 @@ const COLLECTIONS: [(&str, &str, &[&str], &[&str]); 4] = [
     ),
 ];
 
+/// The updates a read moves in front of, of a map or a set.
+const UPDATES: [&str; 2] = ["insert", "remove"];
+
 /// A list's reads this moves: those that read no element, then `contains`.
 const LIST_READS: (&[&str], &[&str]) = (
     &["length", "isEmpty", "get", "first", "last"],
     &["contains"],
 );
+
+/// The updates a read moves in front of, of a list.
+const LIST_UPDATES: [&str; 4] = ["push", "replaceAt", "insertAt", "removeAt"];
 
 /// The reads this moves, of the collections this compilation loaded.
 #[derive(Default)]
@@ -69,6 +77,8 @@ pub(super) struct EarlyReads {
     /// Reads that hash or compare their second argument, moved only when it
     /// is a primitive.
     keyed: Vec<FnId>,
+    /// Updates, which write in place when they hold the last reference.
+    updates: Vec<FnId>,
 }
 
 impl EarlyReads {
@@ -86,25 +96,39 @@ impl EarlyReads {
             let method = |name: &&str| checked.tables.method(*con, name);
             out.plain.extend(plain.iter().filter_map(method));
             out.keyed.extend(keyed.iter().filter_map(method));
+            out.updates.extend(UPDATES.iter().filter_map(method));
         }
         let list = |name: &&str| checked.tables.array_methods.get(*name).copied();
         out.plain.extend(LIST_READS.0.iter().filter_map(list));
         out.keyed.extend(LIST_READS.1.iter().filter_map(list));
+        out.updates.extend(LIST_UPDATES.iter().filter_map(list));
         out
     }
 }
 
 impl Monomorphizer<'_> {
     /// Whether [`Monomorphizer::early_reads`] could move anything in the
-    /// block: a statement after the first, or the tail, runs a read it moves.
+    /// block: a statement updates a collection, and one after it, or the
+    /// tail, runs a read it moves of a collection some statement updates.
     pub(super) fn may_read_early(&self, stmts: &[Stmt], tail: Option<&Expr>) -> bool {
-        if !self.upsert_here || stmts.is_empty() {
+        let Some(first) = self.first_update(stmts) else {
             return false;
-        }
+        };
+        let roots: Vec<LocalId> = stmts
+            .iter()
+            .skip(first)
+            .filter_map(|s| self.updated(s).map(|(root, _)| root))
+            .collect();
         let mut found = false;
-        let later = stmts.iter().skip(1).map(stmt_expr).chain(tail);
+        let later = stmts
+            .iter()
+            .skip(first.saturating_add(1))
+            .map(stmt_expr)
+            .chain(tail);
         for e in later {
-            each_unconditional(e, &mut |x| found = found || self.read_call(x).is_some());
+            each_unconditional(e, &mut |x| {
+                found = found || self.read_call(x).is_some_and(|(r, ..)| roots.contains(&r))
+            });
             if found {
                 return true;
             }
@@ -114,7 +138,7 @@ impl Monomorphizer<'_> {
 
     /// Moves each read [`Monomorphizer::may_read_early`] looks for in front
     /// of the first earlier statement that reads its collection otherwise,
-    /// bound to a local of its own.
+    /// when that statement updates it, bound to a local of its own.
     pub(super) fn early_reads(
         &mut self,
         stmts: &mut Vec<Stmt>,
@@ -123,7 +147,8 @@ impl Monomorphizer<'_> {
     ) {
         // Each read moved, with the statement it goes in front of.
         let mut moved: Vec<(usize, Stmt)> = Vec::new();
-        for j in 1..=stmts.len() {
+        let first = self.first_update(stmts).unwrap_or(stmts.len());
+        for j in first.saturating_add(1)..=stmts.len() {
             let (before, rest) = stmts.split_at_mut(j);
             let Some(e) = rest.first_mut().map(stmt_expr_mut).or(tail.as_deref_mut()) else {
                 continue;
@@ -168,8 +193,9 @@ impl Monomorphizer<'_> {
     }
 
     /// The statement among `before` that `x`, a read this moves, goes in
-    /// front of: the first that reads its collection some other way, where
-    /// every name the read reads is bound before it.
+    /// front of: the first that reads its collection some other way, when it
+    /// updates the collection and every name the read reads is bound before
+    /// it.
     fn read_early(&self, before: &[Stmt], x: &Expr, targs: &[Ty]) -> Option<usize> {
         let (root, path, args) = self.read_call(x)?;
         if self.keyed(x)
@@ -180,9 +206,13 @@ impl Monomorphizer<'_> {
         {
             return None;
         }
-        let at = before
+        let (at, s) = before
             .iter()
-            .position(|s| self.reads_otherwise(stmt_expr(s), root, &path))?;
+            .enumerate()
+            .find(|(_, s)| self.reads_otherwise(stmt_expr(s), root, &path))?;
+        if self.updated(s) != Some((root, path)) {
+            return None;
+        }
         // A name the read reads, bound at or after `at`, isn't bound yet there.
         let mut late = false;
         for s in before.iter().skip(at) {
@@ -207,6 +237,26 @@ impl Monomorphizer<'_> {
         args.iter()
             .all(inert)
             .then_some((root, path, args.as_slice()))
+    }
+
+    /// The index of the first of `stmts` that updates a collection, outside
+    /// the standard library.
+    fn first_update(&self, stmts: &[Stmt]) -> Option<usize> {
+        if !self.upsert_here {
+            return None;
+        }
+        stmts.iter().position(|s| self.updated(s).is_some())
+    }
+
+    /// Where the collection `s` updates starts and its fields, when `s` is
+    /// an update of one, such as `let m2 = m.insert(ctx, k, v)`.
+    fn updated(&self, s: &Stmt) -> Option<(LocalId, Vec<FieldId>)> {
+        match &stmt_expr(s).kind {
+            ExprKind::CallFn { func, args } if self.early.updates.contains(&func.id) => {
+                args.first().and_then(place)
+            }
+            _ => None,
+        }
     }
 
     fn keyed(&self, x: &Expr) -> bool {
