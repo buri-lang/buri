@@ -22,6 +22,11 @@ fn write(at: &Path, body: &str) {
 /// `buri test //lib` on every backend, with `test` as the one test source.
 /// Each run must pass all `blocks` of it.
 pub(crate) fn passes(name: &str, test: &str, blocks: usize) {
+    passes_with(name, PRELUDE, test, blocks);
+}
+
+/// [`passes`] with `prelude` in place of this file's own.
+pub(crate) fn passes_with(name: &str, prelude: &str, test: &str, blocks: usize) {
     let repo = workspace(name);
     write(&repo.join("REPO.buri"), "");
     write(
@@ -32,7 +37,7 @@ pub(crate) fn passes(name: &str, test: &str, blocks: usize) {
         &repo.join("lib/lib.buri"),
         "export fn unused(): Int {\n    0\n}\n",
     );
-    write(&repo.join("lib/test/t.buri"), &format!("{PRELUDE}{test}"));
+    write(&repo.join("lib/test/t.buri"), &format!("{prelude}{test}"));
     let mut modes = crate::e2e::build_modes();
     modes.push(("js", &["--output=js"]));
     for (backend, flags) in modes {

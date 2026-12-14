@@ -124,6 +124,8 @@ struct Read<'a> {
     map: &'a Expr,
     key: &'a Expr,
     fns: &'a MapFns,
+    /// What `withDefault` was handed, where the read is a `let`'s.
+    default: Option<&'a Expr>,
 }
 
 impl Monomorphizer<'_> {
@@ -177,6 +179,18 @@ impl Monomorphizer<'_> {
                 .chain(tail.as_deref_mut())
                 .find(|e| uses(e, read.value) == total);
             let Some(fallback) = root.and_then(|e| self.write_in(&read, e, total, targs)) else {
+                // The value is read somewhere besides the write too, such as
+                // a test that decides whether to write at all. Each write
+                // that reads it becomes its own descent, and the `let` stays
+                // for the other reads.
+                let found_ty = pattern.ty;
+                let rest = after
+                    .iter_mut()
+                    .map(stmt_expr_mut)
+                    .chain(tail.as_deref_mut());
+                for e in rest {
+                    self.write_each(&read, found_ty, e, targs);
+                }
                 continue;
             };
             // The default stays where the `let` evaluated it, bound to the
@@ -257,6 +271,38 @@ impl Monomorphizer<'_> {
         }
     }
 
+    /// Rewrites every write under `e`, outside any lambda, that reads the
+    /// value `read` names, when its default is [`repeatable`]. The value read
+    /// where the `let` was is what the descent finds, since the map and the
+    /// key are names or fields of them.
+    fn write_each(&mut self, read: &Read, found_ty: Ty, e: &mut Expr, targs: &[Ty]) {
+        match &mut e.kind {
+            ExprKind::Lambda { .. } => {}
+            ExprKind::CallFn { func, args }
+                if is_write(read, func, args)
+                    && read.default.is_some_and(repeatable)
+                    && args.get(3).is_some_and(|v| uses(v, read.value) > 0) =>
+            {
+                let found = self.new_local("__found", self.sub(&found_ty, targs), e.span);
+                let mut args = args.clone();
+                if let Some(v) = args.get_mut(3) {
+                    rename(v, &|l| if l == read.value { found } else { l });
+                }
+                let renamed = Read {
+                    value: found,
+                    ..*read
+                };
+                let default = read.default.cloned();
+                if let Ok((kind, _)) =
+                    self.upsert(&renamed, func.clone(), args, e.span, targs, default)
+                {
+                    e.kind = kind;
+                }
+            }
+            _ => typed::children_mut(e, &mut |c| self.write_each(read, found_ty, c, targs)),
+        }
+    }
+
     /// `m.insert(ctx, k, <a value that reads m.get(k).withDefault(d)>)` as a
     /// call to `upserted`, when `d` reads the same wherever it is evaluated:
     /// it moves in front of the rest of the value, which runs in the descent.
@@ -304,6 +350,7 @@ impl Monomorphizer<'_> {
             map,
             key,
             fns,
+            default: None,
         };
         let args = vec![map.clone(), ctx.clone(), key.clone(), value];
         let (call, _) = self
@@ -516,7 +563,7 @@ fn read<'a>(upserts: &'a Upserts, pattern: &PatKind, value: &'a Expr) -> Option<
     let PatKind::Bind { local, sub: None } = *pattern else {
         return None;
     };
-    let (outer, [got, _]) = call(value)? else {
+    let (outer, [got, default]) = call(value)? else {
         return None;
     };
     let (get, [map, key]) = call(got)? else {
@@ -528,6 +575,7 @@ fn read<'a>(upserts: &'a Upserts, pattern: &PatKind, value: &'a Expr) -> Option<
         map,
         key,
         fns,
+        default: Some(default),
     })
 }
 
@@ -552,6 +600,13 @@ fn inline_default<'a>(
         && same(k, key)
         && inert(default))
     .then_some(default)
+}
+
+/// An [`inert`] default, or a call that takes nothing, such as `set.empty()`.
+/// The `let` a write keeps still evaluates it first, so evaluating it again
+/// answers the same: a call without arguments holds no context to act through.
+fn repeatable(e: &Expr) -> bool {
+    inert(e) || matches!(&e.kind, ExprKind::CallFn { args, .. } if args.is_empty())
 }
 
 /// A literal, a name, a field of one, or a list of those: evaluating it

@@ -160,10 +160,28 @@ impl Split<'_> {
     fn split_body(&mut self, body: &mut Expr, params: &[LocalId]) {
         self.collect(body, true);
         let mut plans: Plans = Vec::new();
+        let mut scoped: Plans = Vec::new();
         for l in params.iter().copied().chain(std::mem::take(&mut self.lets)) {
-            if let Some(node) = self.plan(l) {
-                plans.push((l, node));
+            match self.plan(l) {
+                Some((node, false)) => plans.push((l, node)),
+                Some((node, true)) => scoped.push((l, node)),
+                None => {}
             }
+        }
+        for (l, node) in scoped {
+            let span = self.locals.get(l).span;
+            let stmt = Stmt::Let {
+                pattern: self.pattern(&node, span),
+                value: Expr::new(ExprKind::Local(l), node.ty, span),
+                span,
+            };
+            let plans = vec![(l, node)];
+            let mut cx = Placing {
+                plans: &plans,
+                stmt,
+                counted: &mut *self.counted,
+            };
+            place(body, l, &mut cx);
         }
         if plans.is_empty() {
             return;
@@ -312,13 +330,20 @@ impl Split<'_> {
         self.locals.get(l).ty
     }
 
-    /// How `l` is taken apart, if it pays to.
-    fn plan(&mut self, l: LocalId) -> Option<Node> {
+    /// How `l` is taken apart, if it pays to, and whether only where it is
+    /// read in pieces ([`Scope`]) rather than where it is bound.
+    fn plan(&mut self, l: LocalId) -> Option<(Node, bool)> {
         let mut reads = self
             .seen
             .get_mut(l.index())
             .and_then(Option::take)
             .unwrap_or_default();
+        // A local read whole somewhere is taken apart only where it is read
+        // in pieces, if a part of the body holds every such read and no whole
+        // one runs after them there ([`place`]). The whole reads stay as they
+        // are.
+        let scoped = reads.iter().any(|r| r.path.is_empty() && !r.update);
+        reads.retain(|r| !r.path.is_empty() || r.update);
         let n = reads.len();
         let may_pay = |r: &Read| r.taking && (r.path.len() >= 2 || (r.path.len() == 1 && n > 1));
         // Taking the local apart only shortens a path, so a local no read
@@ -327,10 +352,7 @@ impl Split<'_> {
         // the body never builds is never written back: both cost more counts
         // than they save.
         let ty = self.root_ty(l);
-        if !reads.iter().any(may_pay)
-            || reads.iter().any(|r| r.path.is_empty() && !r.update)
-            || !self.built.contains(&ty)
-        {
+        if !reads.iter().any(may_pay) || !self.built.contains(&ty) {
             return None;
         }
         let mut root = Node::leaf(ty);
@@ -350,7 +372,7 @@ impl Split<'_> {
         for read in &reads {
             self.name(&mut root, &read.path);
         }
-        Some(root)
+        Some((root, scoped))
     }
 
     /// Takes `node` apart along `path` as far as a struct or a tuple goes,
@@ -638,4 +660,159 @@ fn prepend(e: &mut Expr, stmts: Vec<Stmt>) {
         ty,
         span,
     );
+}
+
+/// The reads of `l` under `e`: how many read a counted piece of it (a field
+/// path, or the base of a functional update), and whether any reads it whole.
+/// A piece with no count is a word of the local's own value, which `rc` reads
+/// without keeping the local alive, so it doesn't count.
+fn tally(e: &Expr, l: LocalId, counted: &mut dyn Counted) -> (u32, bool) {
+    let mut out = (0u32, false);
+    tally_into(e, l, counted, &mut out);
+    out
+}
+
+fn tally_into(e: &Expr, l: LocalId, counted: &mut dyn Counted, out: &mut (u32, bool)) {
+    if let Some(r) = root(e) {
+        if r == l {
+            if matches!(e.kind, ExprKind::Local(_)) {
+                out.1 = true;
+            } else if counted.counted(&e.ty) == Answer::Yes {
+                out.0 = out.0.saturating_add(1);
+            }
+        }
+        return;
+    }
+    if let ExprKind::StructUpdate { base, updates, .. } = &e.kind {
+        if matches!(base.kind, ExprKind::Local(b) if b == l) {
+            out.0 = out.0.saturating_add(1);
+            updates
+                .iter()
+                .for_each(|(_, u)| tally_into(u, l, counted, out));
+            return;
+        }
+    }
+    typed::children(e, &mut |c| tally_into(c, l, counted, out));
+}
+
+/// Takes `l` apart where it is read in pieces, for a local also read whole:
+/// `stmt` goes in front of the reads in pieces that run after every whole
+/// read, and those reads are rewritten to the pieces. It goes as deep as one
+/// branch of an `if` or a `match`, one entry of a loop, or one statement of a
+/// block holds them all.
+///
+/// ```text
+/// if (i == 0) { s } else { S { ..s, m: s.m.insert(ctx, i, i), n: s.n + 1 } }
+/// // becomes
+/// if (i == 0) { s } else { let S { m: a, n: b } = s; S { m: a.insert(ctx, i, i), n: b + 1 } }
+/// ```
+///
+/// `s` dies where it is taken apart, so each piece's last read takes the
+/// count `s` held for it. A read that runs before that, in pieces or whole,
+/// and a whole read on another branch, are left as they are. Where no such
+/// place holds a read in pieces, `l` is left whole and this answers `false`.
+///
+/// Called with nothing after `e` reading `l` whole, and keeps that true of
+/// every part it goes into.
+fn place(e: &mut Expr, l: LocalId, cx: &mut Placing) -> bool {
+    let (parts, whole) = tally(e, l, cx.counted);
+    if parts == 0 {
+        return false;
+    }
+    match &mut e.kind {
+        ExprKind::Block { stmts, tail } => {
+            let counts: Vec<(u32, bool)> = stmts
+                .iter()
+                .map(stmt_value)
+                .chain(tail.as_deref())
+                .map(|x| tally(x, l, cx.counted))
+                .collect();
+            let from = counts
+                .iter()
+                .rposition(|c| c.1)
+                .map_or(0, |k| k.saturating_add(1));
+            let after: u32 = counts.iter().skip(from).map(|c| c.0).sum();
+            // Every read in pieces runs before the last whole read is done:
+            // only the statement holding that read can have some after it.
+            let first = match counts.iter().skip(from).position(|c| c.0 > 0) {
+                Some(k) if after > 0 => k.saturating_add(from),
+                _ => from.saturating_sub(1),
+            };
+            if after == 0 || counts.get(first).is_some_and(|c| c.0 == after) {
+                return match stmts.get_mut(first) {
+                    Some(s) => place(stmt_value_mut(s), l, cx),
+                    None => tail.as_deref_mut().is_some_and(|t| place(t, l, cx)),
+                };
+            }
+            for s in stmts.iter_mut().skip(first) {
+                rewrite(stmt_value_mut(s), cx.plans);
+            }
+            if let Some(t) = tail {
+                rewrite(t, cx.plans);
+            }
+            stmts.insert(first, cx.stmt.clone());
+            true
+        }
+        ExprKind::If { cond, then, else_ } => {
+            let (c, t, f) = (
+                tally(cond, l, cx.counted).0,
+                tally(then, l, cx.counted).0,
+                tally(else_, l, cx.counted).0,
+            );
+            match (c == 0 || whole, t > 0, f > 0) {
+                (true, true, false) => place(then, l, cx),
+                (true, false, true) => place(else_, l, cx),
+                _ => !whole && wrap(e, cx),
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let guards = arms.iter().filter_map(|a| a.guard.as_ref());
+            let before = std::iter::once(&**scrutinee)
+                .chain(guards)
+                .any(|x| tally(x, l, cx.counted).0 > 0);
+            let mut holding = arms
+                .iter_mut()
+                .filter(|a| tally(&a.body, l, cx.counted).0 > 0);
+            match (holding.next(), holding.next()) {
+                (Some(arm), None) if !before || whole => place(&mut arm.body, l, cx),
+                _ => !whole && wrap(e, cx),
+            }
+        }
+        ExprKind::Loop { entries } => {
+            let mut holding = entries.iter_mut().filter(|x| tally(x, l, cx.counted).0 > 0);
+            match (holding.next(), holding.next()) {
+                (Some(entry), None) => place(entry, l, cx),
+                _ => false,
+            }
+        }
+        _ => !whole && wrap(e, cx),
+    }
+}
+
+fn stmt_value(s: &Stmt) -> &Expr {
+    match s {
+        Stmt::Let { value, .. } | Stmt::Expr(value) => value,
+    }
+}
+
+fn stmt_value_mut(s: &mut Stmt) -> &mut Expr {
+    match s {
+        Stmt::Let { value, .. } | Stmt::Expr(value) => value,
+    }
+}
+
+/// What [`place`] puts in front of the reads in pieces, and how it rewrites
+/// them.
+struct Placing<'a> {
+    plans: &'a Plans,
+    stmt: Stmt,
+    counted: &'a mut dyn Counted,
+}
+
+/// `e` with its reads rewritten to the pieces, after the `let` that takes
+/// the local apart.
+fn wrap(e: &mut Expr, cx: &mut Placing) -> bool {
+    rewrite(e, cx.plans);
+    prepend(e, vec![cx.stmt.clone()]);
+    true
 }
