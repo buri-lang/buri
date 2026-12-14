@@ -1973,6 +1973,26 @@ fn moving_inserts_searches_only_bodies_that_call_one() {
     );
 }
 
+/// **Finding what a `Continue` hands on walks only bodies that jump.** A
+/// program of `n` recursive functions, none ending in a tail call, walks no
+/// more bodies for it at twice the functions. PERFORMANCE.md §6.225.
+#[test]
+fn loop_variables_walk_only_bodies_that_jump() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let walked = |n| {
+        let (items, body) = recursive_chain(n);
+        counted_work("native", &items, &body, "bodies walked for loop variables")
+    };
+    let (small, large) = (walked(20), walked(40));
+    assert_eq!(
+        small, large,
+        "20 functions walked {small:?} bodies, 40 walked {large:?}"
+    );
+}
+
 /// A function that lists a field of a record it owns `n` times: `n` counts
 /// taken, and no release of the same field after any of them.
 fn many_field_copies(n: usize) -> (String, String) {

@@ -363,9 +363,12 @@ pub enum Work {
     /// Times the buffer `split.rs` keeps the paths of reads in, reused from
     /// one function to the next, had to grow.
     SplitPathsGrown,
+    /// Bodies of recursive functions walked for the loop variables a
+    /// `Continue` hands on owned (`rc.rs`).
+    BodiesWalkedForLoopVariables,
 }
 
-const WORKS: usize = Work::SplitPathsGrown as usize + 1;
+const WORKS: usize = Work::BodiesWalkedForLoopVariables as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -444,6 +447,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "nodes walked for unused variables",
     "rc buffers grown",
     "split path buffers grown",
+    "bodies walked for loop variables",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

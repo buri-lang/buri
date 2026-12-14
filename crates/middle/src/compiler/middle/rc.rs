@@ -1068,9 +1068,17 @@ pub fn answers(
 ) -> Answers {
     // One call graph and one callees-first order, shared by both fixpoints
     // that close over it.
-    let (deps, effects) = call_graph(program, fixed);
+    // Natively, which functions grow their receiver in place; under
+    // `sharing`, nothing, which is also what turns the native rules off.
+    let growers: Dense<FuncIdx, bool> = program
+        .funcs
+        .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if grows(k)));
+    let pieces = (!opts.sharing).then_some(&growers);
+    let (deps, effects, shapes) = call_graph(program, fixed, pieces);
     let order = super::strongly_connected(&deps);
-    let mut ownership = infer_ownership(program, counted, opts, &deps, &order, fixed);
+    let mut ownership = infer_ownership(
+        program, counted, opts, &deps, &order, fixed, &shapes, pieces,
+    );
     let (purity, can_abort) = infer_effects(program, &deps, &effects, &order, fixed);
     // A `Continue` into a fixed function promotes its row against the jumping
     // one's; its answers are already the whole program's, so they stand.
@@ -1620,6 +1628,10 @@ struct BodyEffects {
     calls: Vec<FuncIdx>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the program, its call graph and what the graph's walk read of each body"
+)]
 fn infer_ownership(
     program: &Program,
     counted: &mut dyn Counted,
@@ -1627,6 +1639,8 @@ fn infer_ownership(
     deps: &Deps,
     order: &super::Components<FuncIdx>,
     fixed: &Fixed,
+    shapes: &Dense<FuncIdx, Shape<'_>>,
+    pieces: Option<&Dense<FuncIdx, bool>>,
 ) -> Own {
     let mut own: Own = program.funcs.map(|f| {
         f.params
@@ -1681,12 +1695,6 @@ fn infer_ownership(
     // — and a function that calls nothing recursive is one component that
     // settles in a single pass. `super::strongly_connected` yields the
     // components callees-first, which is the order this needs.
-    // Natively, which functions grow their receiver in place; under
-    // `sharing`, nothing, which is also what turns the native rules off.
-    let growers: Dense<FuncIdx, bool> = program
-        .funcs
-        .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if grows(k)));
-    let pieces = (!opts.sharing).then_some(&growers);
     let mut members: Vec<Member> = Vec::new();
     // What one body consumes, emptied for the next.
     let mut consumed = LocalSet::default();
@@ -1698,7 +1706,12 @@ fn infer_ownership(
             let func = program.funcs.get(index);
             func.body()
                 .filter(|_| !fixed.contains_key(&index))
-                .map(|body| Member { index, func, body })
+                .map(|body| Member {
+                    index,
+                    func,
+                    body,
+                    shape: shapes.get(index),
+                })
         }));
         // A non-recursive singleton reads only rows that are already final, so
         // one evaluation is its fixed point: a second pass would read the same
@@ -1720,6 +1733,19 @@ struct Member<'p> {
     index: FuncIdx,
     func: &'p Func,
     body: &'p Expr,
+    shape: &'p Shape<'p>,
+}
+
+/// What [`call_graph`]'s walk of a body reads for the ownership rules, so
+/// they don't walk the body again for it.
+#[derive(Default)]
+struct Shape<'p> {
+    /// Whether the body holds a `Continue`, without which
+    /// [`loop_variables_taken`] finds nothing in it.
+    jumps: bool,
+    /// Natively, [`Grew`]'s growths and updated locals, in walk order.
+    grown: Vec<(LocalId, &'p Expr)>,
+    bases: Vec<LocalId>,
 }
 
 /// The one member of a component that is not recursive, which reads only rows
@@ -1748,9 +1774,14 @@ fn settles_once(deps: &Deps, scc: &[FuncIdx]) -> Option<FuncIdx> {
 ///
 /// A function in `fixed` is walked for neither: its answers are known, so
 /// nothing it reads can change them.
-fn call_graph(program: &Program, fixed: &Fixed) -> (Deps, Effects) {
+fn call_graph<'p>(
+    program: &'p Program,
+    fixed: &Fixed,
+    pieces: Option<&Dense<FuncIdx, bool>>,
+) -> (Deps, Effects, Dense<FuncIdx, Shape<'p>>) {
     let mut deps: Deps = program.funcs.map(|_| Vec::new());
     let mut effects: Effects = program.funcs.map(|_| None);
+    let mut shapes: Dense<FuncIdx, Shape<'p>> = program.funcs.map(|_| Shape::default());
     for (i, f) in program.funcs.entries() {
         let Some(body) = f.body().filter(|_| !fixed.contains_key(&i)) else {
             continue;
@@ -1761,6 +1792,7 @@ fn call_graph(program: &Program, fixed: &Fixed) -> (Deps, Effects) {
             aborts: false,
             calls: Vec::new(),
         };
+        let shape = shapes.get_mut(i);
         typed::walk(body, &mut |e| match &e.kind {
             ExprKind::CallFunc { func, .. } => {
                 deps.get_mut(i).push(*func);
@@ -1771,6 +1803,18 @@ fn call_graph(program: &Program, fixed: &Fixed) -> (Deps, Effects) {
                 deps.get_mut(i).push(target);
                 deps.get_mut(target).push(i);
                 fx.calls.extend(*func);
+                shape.jumps = true;
+            }
+            // `let n = r.push(..);`, as `(n, r)`, for [`Grew`].
+            ExprKind::Block { stmts, .. } => {
+                if let Some(g) = pieces {
+                    grown_in(stmts, g, &mut shape.grown);
+                }
+            }
+            ExprKind::StructUpdate { base, .. } => {
+                if let (Some(_), ExprKind::Local(l)) = (pieces, &base.kind) {
+                    shape.bases.push(*l);
+                }
             }
             // An indirect call reaches a code pointer this pass cannot name, so
             // it is whatever the worst function in the program is.
@@ -1812,7 +1856,29 @@ fn call_graph(program: &Program, fixed: &Fixed) -> (Deps, Effects) {
         row.sort_unstable();
         row.dedup();
     }
-    (deps, effects)
+    (deps, effects, shapes)
+}
+
+/// Each `let n = r.push(..);` among `stmts`, as `(n, r)`: a name for the
+/// result of a growth, and what was grown.
+fn grown_in<'p>(
+    stmts: &'p [Stmt],
+    growers: &Dense<FuncIdx, bool>,
+    out: &mut Vec<(LocalId, &'p Expr)>,
+) {
+    for st in stmts {
+        let Stmt::Let { pattern, value, .. } = st else {
+            continue;
+        };
+        let typed::PatKind::Bind { local, sub: None } = &pattern.kind else {
+            continue;
+        };
+        if let ExprKind::CallFunc { func, args } = &value.kind {
+            if let (true, Some(r)) = (grower(growers, *func), args.first()) {
+                out.push((*local, r));
+            }
+        }
+    }
 }
 
 /// One function's consuming pass: promotes every borrowed parameter the body
@@ -1824,6 +1890,7 @@ fn promote_consuming(
         index: i,
         func: f,
         body,
+        shape,
     }: Member,
     own: &mut Own,
     pieces: Option<&Dense<FuncIdx, bool>>,
@@ -1836,7 +1903,11 @@ fn promote_consuming(
     let room = consumed.capacity();
     consumed.reset(f.locals.len());
     grown(consumed.capacity() > room);
-    consuming_uses(body, own, counted, i, consumed, pieces);
+    let grew = Grew {
+        grown: &shape.grown,
+        bases: &shape.bases,
+    };
+    collect_consuming(body, own, counted, i, consumed, pieces, &grew);
     let row = own.get(i);
     let promoted: Vec<ir::Ownership> = f
         .params
@@ -1910,12 +1981,15 @@ fn converge_scc(
 /// it passes through and releasing the one before.
 fn loop_variables_taken(own: &Own, scc: &[Member]) -> Vec<(FuncIdx, usize)> {
     let mut out: Vec<(FuncIdx, usize)> = Vec::new();
+    // A body with no `Continue` hands nothing on, so it isn't walked.
     for &Member {
         index: i,
         func: f,
         body,
-    } in scc
+        ..
+    } in scc.iter().filter(|m| m.shape.jumps)
     {
+        crate::profile::work(crate::profile::Work::BodiesWalkedForLoopVariables, 1);
         let row = own.get(i);
         let mut lent: HashSet<LocalId> = f
             .params
@@ -1965,54 +2039,7 @@ fn projection_root(e: &Expr) -> Option<LocalId> {
     }
 }
 
-/// Every local this body consumes: stores in a construction, returns, captures,
-/// or passes to a parameter that owns it.
-fn consuming_uses(
-    body: &Expr,
-    own: &Own,
-    counted: &mut dyn Counted,
-    self_index: FuncIdx,
-    out: &mut LocalSet,
-    pieces: Option<&Dense<FuncIdx, bool>>,
-) {
-    // `let n = r.push(..);`, as `(n, r)`: a name for the result of a growth,
-    // and what was grown. And the locals a functional update is written over.
-    // Neither depends on `out`, so they're found once rather than per round.
-    let mut grown: Vec<(LocalId, &Expr)> = Vec::new();
-    let mut bases: Vec<LocalId> = Vec::new();
-    if let Some(g) = pieces {
-        typed::walk(body, &mut |e| {
-            if let ExprKind::StructUpdate { base, .. } = &e.kind {
-                if let ExprKind::Local(l) = base.kind {
-                    bases.push(l);
-                }
-            }
-            let ExprKind::Block { stmts, .. } = &e.kind else {
-                return;
-            };
-            for st in stmts {
-                let Stmt::Let { pattern, value, .. } = st else {
-                    continue;
-                };
-                let typed::PatKind::Bind { local, sub: None } = &pattern.kind else {
-                    continue;
-                };
-                if let ExprKind::CallFunc { func, args } = &value.kind {
-                    if let (true, Some(r)) = (grower(g, *func), args.first()) {
-                        grown.push((*local, r));
-                    }
-                }
-            }
-        });
-    }
-    let grew = Grew {
-        grown: &grown,
-        bases: &bases,
-    };
-    collect_consuming(body, own, counted, self_index, out, pieces, &grew);
-}
-
-/// What [`consuming_uses`] finds once for every round of [`collect_consuming`].
+/// What [`call_graph`] found once for every round of [`collect_consuming`].
 struct Grew<'a, 'e> {
     grown: &'a [(LocalId, &'e Expr)],
     bases: &'a [LocalId],
@@ -2042,6 +2069,8 @@ impl<'e> Waiting<'e> {
     }
 }
 
+/// Every local this body consumes: stores in a construction, returns, captures,
+/// or passes to a parameter that owns it.
 fn collect_consuming<'e>(
     body: &'e Expr,
     own: &Own,
