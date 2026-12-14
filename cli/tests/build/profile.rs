@@ -1838,6 +1838,43 @@ fn known_calls_walk_only_bodies_that_call_a_function_value() {
     );
 }
 
+/// **The rc plan's scan reuses its buffers from one function to the next.**
+/// A program of `n` functions of one size grows them no more often at twice
+/// the functions. PERFORMANCE.md §6.223.
+#[test]
+fn the_rc_plan_reuses_its_buffers_across_functions() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let grown = |n| {
+        let (items, body) = recursive_chain(n);
+        counted_work("native", &items, &body, "rc scan buffers grown")
+    };
+    let (small, large) = (grown(50), grown(100));
+    assert_eq!(
+        small, large,
+        "50 functions grew the buffers {small:?} times, 100 grew them {large:?}"
+    );
+}
+
+/// `n` functions of one size, each counting down by calling itself and then
+/// calling the next, so none is inlined and `main` stays the same size.
+fn recursive_chain(n: usize) -> (String, String) {
+    let items: String = (0..n)
+        .map(|i| {
+            let next = if i + 1 < n {
+                format!("f{}(1)", i + 1)
+            } else {
+                String::from("0")
+            };
+            format!("fn f{i}(k: Int): Int {{\n    if (k <= 0) {{ {next} }} else {{ f{i}(k - 1) + 1 }}\n}}\n\n")
+        })
+        .collect();
+    let body = String::from("    let _ = io.println(ctx, \"${f0(1)}\").ignore();\n");
+    (items, body)
+}
+
 /// **Moving a map insert ahead of a match searches only bodies that call
 /// one.** A program of `n` functions that insert into no map is searched no
 /// more at twice the functions. PERFORMANCE.md §6.218.

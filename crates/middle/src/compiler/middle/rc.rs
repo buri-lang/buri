@@ -2051,9 +2051,9 @@ impl Waiting<'_> {
                 kept
             }
             Waiting::Match(arms) => arms.iter().any(|a| {
-                let mut bound = Vec::new();
-                a.pattern.binds(&mut bound);
-                bound.iter().any(|b| out.contains(b))
+                let mut kept = false;
+                a.pattern.each_bind(&mut |l| kept |= out.contains(&l));
+                kept
             }),
         }
     }
@@ -2187,9 +2187,9 @@ fn collect_consuming<'e>(
         // uniquely-owned value becomes a dying one (MEMORY.md §5.3).
         ExprKind::Match { scrutinee, arms } => {
             let kept = arms.iter().any(|a| {
-                let mut bound = Vec::new();
-                a.pattern.binds(&mut bound);
-                bound.iter().any(|b| out.contains(b))
+                let mut kept = false;
+                a.pattern.each_bind(&mut |l| kept |= out.contains(&l));
+                kept
             });
             if kept {
                 consume(scrutinee, out, counted);
@@ -5584,9 +5584,14 @@ impl BodyIndex {
             bound: std::mem::take(&mut scratch.bound),
             addresses: std::mem::take(&mut scratch.addresses),
         };
+        let room = ix.addresses.capacity();
         // The lambdas around the node being visited, innermost last.
         let mut lambdas = std::mem::take(&mut scratch.lambdas);
         ix.go(body, &mut lambdas);
+        crate::profile::work(
+            crate::profile::Work::RcScanBuffersGrown,
+            usize::from(ix.addresses.capacity() > room),
+        );
         let mentions = Mentions::file(
             &ix.named,
             locals.len(),

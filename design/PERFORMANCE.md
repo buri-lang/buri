@@ -12421,6 +12421,24 @@ within about 1% of any other run. Wall time swings by 77–97% at that load.
 BURI_PROFILE=1 buri test //...          # the same count, split by phase
 ```
 
+### 6.223 The rc plan's scan reuses its buffers, 2026-12-14
+
+On a private test build of 400k lines (`BURI_THREADS=1`, macOS, both runs at
+once, load 2-42), `middle` fell from 8.82 B to 8.48 B instructions (-3.8%).
+Every object is byte-identical.
+
+- **Buffers.** Each worker keeps one `rc::Scratch` and the scan hands every
+  per-node and per-local buffer back to it, so a function allocates only when
+  it is larger than any before it on that worker.
+- **Mentions.** A counting sort files each local's mentions into one array
+  with a start per local.
+- **Smaller savings.** Whether a local is counted is asked once per function,
+  `try`s are read in place rather than cloned, and a match arm's binds are
+  checked without listing them.
+
+`profile::the_rc_plan_reuses_its_buffers_across_functions` guards it: `rc scan
+buffers grown` stays the same at 50 and 100 functions of one size.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
