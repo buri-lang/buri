@@ -87,11 +87,9 @@ pub fn run(program: &mut Program, mint: &mut Minting) -> Vec<bool> {
         func.set_body(body);
         if parent.calls_value {
             calls_value.resize(program.funcs.len(), false);
-            for f in std::iter::once(i.index()).chain(start..program.funcs.len()) {
-                if let Some(c) = calls_value.get_mut(f) {
-                    *c = true;
-                }
-            }
+            let parent_row = calls_value.iter_mut().skip(i.index()).take(1);
+            parent_row.for_each(|c| *c = true);
+            calls_value.iter_mut().skip(start).for_each(|c| *c = true);
         }
     }
     calls_value.resize(program.funcs.len(), false);

@@ -38,15 +38,12 @@ pub fn run(program: &mut Program, calls_value: &[bool]) {
     // became a direct call is reached by nothing else, and its parameters are
     // this pass's to change.
     let mut unpack: Vec<FuncIdx> = Vec::new();
-    for (f, _) in program
-        .funcs
-        .iter_mut()
-        .zip(calls_value)
+    // Only a function with a body calls anything, so `closures` marks no
+    // other.
+    let bodies = (program.funcs.iter_mut().zip(calls_value))
         .filter(|(_, calls)| **calls)
-    {
-        let Some(body) = f.body_mut() else {
-            continue;
-        };
+        .filter_map(|(f, _)| f.body_mut());
+    for body in bodies {
         crate::profile::work(crate::profile::Work::BodiesWalkedForKnownCalls, 1);
         let Some(known) = known_names(body) else {
             continue;

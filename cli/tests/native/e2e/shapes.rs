@@ -1265,3 +1265,32 @@ fn a_list_whose_release_is_longer_than_a_megabyte_of_code_gives_every_block_back
     let (source, expected) = wide_enum_list(9000);
     prints_built_by_buri("e2e-shape-wide-enum-list", &source, &expected);
 }
+
+/// A record of `n` strings, made at run time, copied, and read through both
+/// copies before each is released.
+fn shared_wide_record(n: usize) -> (String, Vec<String>) {
+    let decl: String = (0..n).map(|i| format!("    f{i}: Str,\n")).collect();
+    let values = join(
+        (0..n).map(|i| format!("f{i}: str.format(ctx, \"v${{k + {i}}}\")")),
+        ", ",
+    );
+    let last = n - 1;
+    let source = format!(
+        "{HEAD}\nstruct W {{\n{decl}}}\n\n\
+         fn width(w: W): Int {{\n    w.f0.length() + w.f{last}.length()\n}}\n\n\
+         fn twice<C: Allocator>(ctx: C, k: Int): Int {{\n    let w = W {{ {values} }};\n    \
+         let copy = w;\n    width(copy) + width(w)\n}}\n\n{MAIN}{}    .Ok(())\n}}\n",
+        say("\"${twice(ctx, list.range(ctx, 3, 4).length() + 2)}\""),
+    );
+    let width = 2 + format!("v{}", 3 + last).len();
+    (source, vec![format!("{}", 2 * width)])
+}
+
+/// **A record of forty strings, copied and read through both copies, gives
+/// every block back.** Built by `buri build`, as a user's is.
+#[test]
+fn a_record_of_forty_strings_shared_and_released_gives_every_block_back() {
+    unless_ready!();
+    let (source, expected) = shared_wide_record(40);
+    prints_built_by_buri("e2e-shape-shared-wide-record", &source, &expected);
+}
