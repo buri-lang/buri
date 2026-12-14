@@ -41,11 +41,10 @@ impl<'a> Gen<'a> {
             return self.js_implemented(key, args, f);
         }
         if let Some(rest) = key.strip_prefix("number.") {
-            match rest.split_once('.') {
-                None => return self.numeric_free(rest, f),
-                Some((ty, name)) if !name.contains('.') => return self.numeric(ty, name, args),
-                Some(_) => {}
-            }
+            return match rest.split_once('.') {
+                None => self.numeric_free(rest, f),
+                Some((ty, name)) => self.numeric(ty, name, args),
+            };
         }
         // `json.decode` is asked for a type rather than handed one, so what it
         // compiles to is the descriptor walk over `T` and the document. The
