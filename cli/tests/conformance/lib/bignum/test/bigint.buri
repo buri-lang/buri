@@ -14,8 +14,9 @@ from "core/list" import * as list;
 from "core/number" import * as number;
 from "core/order" import { Order };
 from "core/testing/assert" import * as assert;
-from "platform/effect" import { Allocator };
-from "platform/effect/testing" import { alloc };
+from "platform/effect" import { Allocator, Ui };
+from "platform/effect/testing" import { alloc, headless, recorder };
+from "ui/signal" import { signal, watch };
 
 // --- of, zero and text -----------------------------------------------------------
 
@@ -31,6 +32,18 @@ test "of and text round-trip every Int" {
     assert.equal(bigint.of(16777216).text(ctx), "16777216");
     assert.equal(bigint.of(number.maxValue<I64>()).text(ctx), "9223372036854775807");
     assert.equal(bigint.of(number.minValue<I64>()).text(ctx), "-9223372036854775808");
+}
+
+test "a watcher writes the integer it reads, whatever its sign and size" {
+    let ctx = context {
+        Ui: headless(),
+    };
+    let log = recorder();
+    let n = signal(ctx, bigint.of(0));
+    let _ = watch(ctx, fn(s) => log.record(n.get(s).text(s)));
+    let _ = n.set(ctx, bigint.of(-5));
+    let _ = n.set(ctx, bigint.of(123456789012345));
+    assert.equal(log.recorded(), ["0", "-5", "123456789012345"]);
 }
 
 test "zero has one shape, however it was reached" {

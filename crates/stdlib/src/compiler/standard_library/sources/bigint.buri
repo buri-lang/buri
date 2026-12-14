@@ -583,17 +583,18 @@ fn downFrom<C: Allocator>(
     match (limbs.get(at)) {
         .None => (acc, carried),
         .Some(limb) => {
-            let here = carried * BASE + limb;
-            downFrom(
-                ctx,
-                limbs,
-                divisor,
-                at - 1,
-                here % divisor,
-                acc.push(ctx, here / divisor),
-            )
+            let (digit, rest) = divideLimb(carried, limb, divisor);
+            downFrom(ctx, limbs, divisor, at - 1, rest, acc.push(ctx, digit))
         },
     }
+}
+
+/// `carried` and `limb` read as one number over `divisor`: the quotient limb
+/// and the remainder carried down. Not generic, so its divisions count once
+/// rather than once per allocator.
+fn divideLimb(carried: Int, limb: Int, divisor: Int): (Int, Int) {
+    let here = carried * BASE + limb;
+    (here / divisor, here % divisor)
 }
 
 /// Schoolbook long division: bring one limb down, find the quotient limb, take
