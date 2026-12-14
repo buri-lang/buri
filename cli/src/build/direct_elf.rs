@@ -550,6 +550,8 @@ impl Library {
                     bytes,
                     obj: OnceLock::new(),
                 }));
+            // Sized once for the whole table, not grown a rehash at a time.
+            library.lazy.reserve(symbols.len());
             for (name, member) in symbols {
                 library.lazy.entry(name).or_insert(member);
             }

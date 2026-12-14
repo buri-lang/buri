@@ -204,16 +204,24 @@ fn runtime_declarations(pretty: bool) -> &'static [RuntimeDecl] {
 
 fn scan_runtime_names() -> HashSet<String> {
     let src = crate::compiler::backend::js::runtime_source();
-    // Each piece after a keyword starts with the declared name, past its `$`.
-    ["function $", "const $", "let $"]
-        .into_iter()
-        .flat_map(|kw| src.split(kw).skip(1))
-        .map(|rest| {
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
-                .collect();
-            format!("${name}")
+    // A declared name is the run of identifier bytes from a `$` that a keyword
+    // stands right before. One pass over the `$`s finds them all, where a
+    // search of the whole source per keyword read it three times.
+    src.match_indices('$')
+        .filter_map(|(at, _)| {
+            let (before, from) = src.split_at(at);
+            ["function ", "const ", "let "]
+                .iter()
+                .any(|kw| before.ends_with(kw))
+                .then_some(from)
+        })
+        .map(|from| {
+            let name = from
+                .bytes()
+                .skip(1)
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$')
+                .count();
+            String::from(from.split_at(1 + name).0)
         })
         .collect()
 }
@@ -2581,13 +2589,18 @@ impl<'a> Gen<'a> {
     /// The locals this node marks before it runs: a lambda's captures, and an
     /// arm's payload bindings.
     fn mark_locals(&mut self, e: &typed::Expr, out: &mut Vec<Stmt>) {
+        // Only a node with locals to mark is remembered: most nodes have none,
+        // and remembering every node visited was a set insert each.
         let key = node_key(e);
-        if !self.func.marks.done.insert(key) {
-            return;
-        }
-        let Some(locals) = self.func.marks.locals.get(&key).cloned() else {
+        let marks = &mut self.func.marks;
+        let Some(locals) = marks.locals.get(&key) else {
             return;
         };
+        crate::profile::work(crate::profile::Work::JsNodesRememberedAsMarked, 1);
+        if !marks.done.insert(key) {
+            return;
+        }
+        let locals = locals.clone();
         for l in locals {
             let name = self.local_name_of(&l);
             out.push(Stmt::Expr(Expr::call(

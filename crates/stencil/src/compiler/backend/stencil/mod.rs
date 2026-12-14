@@ -908,11 +908,24 @@ fn assemble_unit(
         index.insert(String::from(name), i);
         i
     };
-    // What each symbol `want` handed out is defined as, by its index: where,
-    // whether it is global and whether it is weak. Written onto the symbols once
-    // every one is known.
-    let mut defs: crate::hash::Map<usize, (object::Definition, bool, bool)> =
-        crate::hash::Map::default();
+    // Defines the symbol `want` handed out as `i`: where, whether it is global
+    // and whether it is weak.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`want` pushed the symbol `i` names before handing `i` out"
+    )]
+    fn define(
+        symbols: &mut [object::Symbol],
+        i: usize,
+        def: object::Definition,
+        global: bool,
+        weak: bool,
+    ) {
+        let s = &mut symbols[i];
+        s.defined = Some(def);
+        s.global = global;
+        s.weak = weak;
+    }
 
     // Every member of this unit is defined here and visible outside it: a call
     // from another unit is a relocation against this name.
@@ -923,7 +936,7 @@ fn assemble_unit(
             section: 0,
             offset: *entry,
         };
-        defs.insert(at, (def, true, false));
+        define(&mut symbols, at, def, true, false);
     }
 
     // The functions the unit generated for itself (`glue.rs`). Drop and copy
@@ -934,7 +947,14 @@ fn assemble_unit(
     // namespace per part (`glue::symbol`).
     let mut glue: Vec<(usize, u64, u64)> = Vec::new();
     for h in helper_symbols {
-        let repeat = h.shared && index.get(&h.name).is_some_and(|i| defs.contains_key(i));
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`want` filed each name under the index of the symbol it pushed"
+        )]
+        let repeat = h.shared
+            && index
+                .get(&h.name)
+                .is_some_and(|i| symbols[*i].defined.is_some());
         let name = if repeat {
             format!("{}$again{}", h.name, glue.len())
         } else {
@@ -946,7 +966,7 @@ fn assemble_unit(
             offset: h.at,
         };
         let global = h.shared && !repeat;
-        defs.insert(ix, (def, global, global));
+        define(&mut symbols, ix, def, global, global);
         if h.shared {
             glue.push((ix, h.at, h.end));
         }
@@ -998,7 +1018,7 @@ fn assemble_unit(
     }
     // Most relocations name the pool or a function of the program, so those
     // two remember their symbol rather than hashing its name every time.
-    let mut pool_sym: crate::hash::Map<usize, usize> = crate::hash::Map::default();
+    let mut pool_sym: Vec<Option<usize>> = vec![None; anchors.len()];
     let mut func_sym: crate::hash::Map<FuncIdx, usize> = crate::hash::Map::default();
     out.reserve(
         emitted
@@ -1018,9 +1038,12 @@ fn assemble_unit(
                     .partition_point(|a| *a <= r.addend)
                     .saturating_sub(1);
                 let at = anchors.get(k).copied().unwrap_or(0);
-                let sym = *pool_sym
-                    .entry(k)
-                    .or_insert_with(|| want(&mut symbols, &mut index, &pool_anchor(k)));
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "`k` is a position in `anchors`, which `pool_sym` is as long as"
+                )]
+                let sym = *pool_sym[k]
+                    .get_or_insert_with(|| want(&mut symbols, &mut index, &pool_anchor(k)));
                 (sym, r.addend.saturating_sub(at))
             }
             region::Target::Func(f) => (
@@ -1048,7 +1071,7 @@ fn assemble_unit(
             section: POOL,
             offset: at.unsigned_abs(),
         };
-        defs.insert(anchor, (def, false, false));
+        define(&mut symbols, anchor, def, false, false);
     }
 
     // The three sections a unit has, under whichever container's names. Only
@@ -1113,20 +1136,12 @@ fn assemble_unit(
         // ELF keeps or drops the whole section with the unit's code
         // (`SHF_LINK_ORDER`), so only Mach-O's blocks need a symbol each.
         for offset in starts.into_iter().filter(|_| !target.is_elf()) {
-            defs.insert(
-                symbols.len(),
-                (
-                    object::Definition {
-                        section: at,
-                        offset,
-                    },
-                    false,
-                    false,
-                ),
-            );
             symbols.push(object::Symbol {
                 name: String::from("buri$sites"),
-                defined: None,
+                defined: Some(object::Definition {
+                    section: at,
+                    offset,
+                }),
                 global: false,
                 weak: false,
             });
@@ -1147,7 +1162,7 @@ fn assemble_unit(
                 section: 0,
                 offset: at,
             };
-            defs.insert(ix, (def, true, false));
+            define(&mut symbols, ix, def, true, false);
             for (off, kind, target, addend) in shim.relocs {
                 let sym = want(&mut symbols, &mut index, &name_of(program, &target));
                 out.push(object::Reloc {
@@ -1175,7 +1190,7 @@ fn assemble_unit(
             section: sections.len(),
             offset: 0,
         };
-        defs.insert(stack, (def, true, false));
+        define(&mut symbols, stack, def, true, false);
     }
     #[expect(
         clippy::indexing_slicing,
@@ -1183,13 +1198,6 @@ fn assemble_unit(
     )]
     for (name, i) in index {
         symbols[i].name = name;
-    }
-    for (i, s) in symbols.iter_mut().enumerate() {
-        if let Some((def, global, weak)) = defs.remove(&i) {
-            s.defined = Some(def);
-            s.global = global;
-            s.weak = weak;
-        }
     }
 
     if target.is_elf() {

@@ -1263,6 +1263,29 @@ fn javascript_cleanup_is_linear_in_a_functions_length() {
     );
 }
 
+/// **The JavaScript emitter remembers only the nodes that mark locals.** A
+/// node reached twice must mark its locals once, and remembering every node
+/// visited was a set insert each. A function of `Int`s marks none, so the count
+/// stays put as it grows.
+#[test]
+fn javascript_emission_remembers_only_nodes_that_mark_locals() {
+    let remembered = |n| {
+        let (items, body) = long_body(n);
+        counted_work(
+            "node",
+            &items,
+            &body,
+            "javascript nodes remembered as marked",
+        )
+        .unwrap()
+    };
+    let (small, large) = (remembered(100), remembered(200));
+    assert_eq!(
+        small, large,
+        "{large:.0} nodes remembered as marked for 200 bindings, {small:.0} for 100"
+    );
+}
+
 /// A function of `n` bindings, each read twice by the next. It calls itself,
 /// so it is never inlined into `main`.
 fn long_body(n: usize) -> (String, String) {

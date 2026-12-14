@@ -370,9 +370,12 @@ pub enum Work {
     /// symbols and relocations of an ELF unit's code once its glue is carved
     /// out (`stencil/mod.rs`).
     GlueCutsSearched,
+    /// Nodes the JavaScript emitter remembered as having marked their
+    /// locals, so a node reached twice marks once (`js/generate.rs`).
+    JsNodesRememberedAsMarked,
 }
 
-const WORKS: usize = Work::GlueCutsSearched as usize + 1;
+const WORKS: usize = Work::JsNodesRememberedAsMarked as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -453,6 +456,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "split path buffers grown",
     "bodies walked for loop variables",
     "glue cuts searched",
+    "javascript nodes remembered as marked",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
