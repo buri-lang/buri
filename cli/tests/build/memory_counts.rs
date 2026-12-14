@@ -103,7 +103,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     let a = m.insert(host.alloc, 1000, 1);
     let b = a.insert(host.alloc, 1001, 2);
     let c = m.remove(host.alloc, 5);
-    let _ = io.println(host.stdout, "${m.has(5)} ${b.length()} ${c.length()}").ignore();
+    let _ = io.println(host.stdout, "${m.keys(host.alloc).length()} ${b.length()} ${c.length()}").ignore();
     .Ok(())
 }
 "#;
