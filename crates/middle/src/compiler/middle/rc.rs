@@ -4761,7 +4761,7 @@ impl Scan<'_> {
         let shaped = arms.iter().all(|a| {
             a.guard.is_none()
                 && match &a.pattern.kind {
-                    PatKind::Tuple(ps) => ps.len() == elems.len() && ps.iter().all(&mut small),
+                    PatKind::Tuple(ps) => ps.iter().all(&mut small),
                     PatKind::Wild => true,
                     _ => false,
                 }
@@ -4779,8 +4779,7 @@ impl Scan<'_> {
             }
             match &e.kind {
                 ExprKind::Local(l)
-                    if self.is_counted(*l)
-                        && self.owned.contains(l)
+                    if self.owned.contains(l)
                         && !live.contains(l)
                         && !parts.contains(&Some(*l)) =>
                 {

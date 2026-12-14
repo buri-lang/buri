@@ -487,6 +487,99 @@ test "nested patterns and matched pairs" {
     passes("nested-pairs", test, 1);
 }
 
+/// Pairs that can't be split into two scrutinees, and pairs whose payloads
+/// sit unboxed in their variants: a pair borrowed from a value read later, one read again after the
+/// match, one value matched against itself, a pair beside a number read off
+/// one of them, a pair built by the match, and two text payloads.
+#[test]
+fn pairs_answer_the_same_however_they_are_held() {
+    let test = r#"
+enum Ex { Num(Int), Name(Str), Sum(Ex, Ex) }
+
+fn named<C: Allocator>(ctx: C, s: Str): Ex {
+    .Name(str.format(ctx, "${s}"))
+}
+
+fn count(e: Ex): Int {
+    match (e) {
+        .Sum(l, r) => count(l) + count(r),
+        _ => 1,
+    }
+}
+
+fn peek(w: Ex): Int {
+    let n = match (w) {
+        .Sum(a, b) => match ((a, b)) {
+            (.Num(x), .Num(y)) => x + y,
+            (.Sum(_, _), .Name(_)) => 10,
+            _ => 0,
+        },
+        _ => 0,
+    };
+    n + count(w)
+}
+
+fn after(a: Ex, b: Ex): Ex {
+    let n = match ((a, b)) {
+        (.Num(x), .Name(_)) => x,
+        _ => 0,
+    };
+    .Sum(a, .Num(n))
+}
+
+fn twice<C: Allocator>(ctx: C, s: Str): Int {
+    let a = named(ctx, s);
+    match ((a, a)) {
+        (.Name(x), .Name(y)) => x.length() + y.length(),
+        _ => 0,
+    }
+}
+
+fn sized<C: Allocator>(ctx: C, s: Str): Int {
+    let e: Ex = .Sum(named(ctx, s), named(ctx, s));
+    match ((e, count(e))) {
+        (.Sum(.Name(x), _), n) => x.length() + n,
+        _ => 0,
+    }
+}
+
+fn one(e: Ex): Ex {
+    .Sum(e, .Num(1))
+}
+
+fn built<C: Allocator>(ctx: C, s: Str): Str {
+    match ((one(named(ctx, s)), named(ctx, s))) {
+        (.Sum(.Name(x), _), .Name(y)) => str.format(ctx, "${x}${y}"),
+        _ => "none",
+    }
+}
+
+fn texts<C: Allocator>(ctx: C, n: Int): Str {
+    let g = grow(ctx, n);
+    let h = grow(ctx, n + 1);
+    match ((g, h)) {
+        (.Fit(s), .Split(l, _, r)) => str.format(ctx, "${s}${l}${r}"),
+        (.Split(l, _, _), .Fit(s)) => str.format(ctx, "${l}${s}"),
+        _ => "none",
+    }
+}
+
+test "pairs however they are held" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(peek(.Sum(.Num(1), .Num(2))), 5);
+    assert.equal(peek(.Sum(.Sum(.Num(1), .Num(2)), named(ctx, "a"))), 13);
+    assert.equal(count(after(.Num(4), named(ctx, "b"))), 2);
+    assert.equal(count(after(named(ctx, "c"), named(ctx, "d"))), 2);
+    assert.equal(twice(ctx, "abc"), 6);
+    assert.equal(sized(ctx, "xy"), 4);
+    assert.equal(built(ctx, "q"), "qq");
+    assert.equal(texts(ctx, 2), "fit2l3r3");
+    assert.equal(texts(ctx, 1), "l1fit2");
+}
+"#;
+    passes("pairs-held", test, 1);
+}
+
 /// A sum folded into the number at its left, as a symbolic simplifier does:
 /// `folded` adds 1 to `.Add(.Val(n), x)` each step, and `zero` adds 0, which
 /// answers its right argument unchanged.
