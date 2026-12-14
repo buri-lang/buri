@@ -464,6 +464,63 @@ fn a_unit_is_joined_without_copying_its_first_part() {
     assert!(copied(600) > 0.0, "a unit of two parts joins them");
 }
 
+/// `n` functions, the `i`th dropping an empty list nested `i` deep, whose drop
+/// glue is its own, and a `main` printing the sum of each at nought: `0`.
+fn nested_lists_dropped(n: usize) -> (String, String) {
+    let items: String = (1..=n)
+        .map(|i| {
+            let ty = format!("{}Int{}", "[".repeat(i), "]".repeat(i));
+            format!("fn f{i}(k: Int): Int {{\n    let v: {ty} = [];\n    v.length() + k\n}}\n\n")
+        })
+        .collect();
+    let calls: Vec<String> = (1..=n).map(|i| format!("f{i}(0)")).collect();
+    let body = format!(
+        "    let _ = io.println(ctx, \"${{{}}}\").ignore();\n",
+        calls.join(" + ")
+    );
+    (items, body)
+}
+
+/// **An ELF unit places its code past its glue by a search, not a walk.** On
+/// ELF each shared glue body is cut out of a unit's code into a section of
+/// its own, and every symbol and relocation in the code moves back by the
+/// glue cut before it. Each one walked the cuts from the first, so a unit
+/// with twice the glue and twice the code walked about four times the cuts:
+/// 3.65 times, from 40 glue bodies to 80. A binary search asks the logarithm
+/// of the cuts instead, 2.36 times; three times is the bound. The program
+/// runs.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "not run here: only ELF objects carve their glue out"
+)]
+fn an_elf_unit_places_its_code_past_its_glue_by_a_search() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let searched = |n: usize| {
+        let (items, body) = nested_lists_dropped(n);
+        let scratch = large_shape("native", &items, &body);
+        let run = scratch.run_with_env(
+            &["build", "//app"],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+        let ran = std::process::Command::new(binary).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "0\n");
+        work_count(&run.all(), "glue cuts searched").unwrap()
+    };
+    let (small, large) = (searched(40), searched(80));
+    assert!(small > 0.0, "40 glue bodies, and no cut searched");
+    assert!(
+        large <= small * 3.0,
+        "{large:.0} glue cuts searched for 80 glue bodies, {:.2} times the {small:.0} for 40",
+        large / small
+    );
+}
+
 /// **The table of instantiated functions moves none of them as it fills.** It
 /// started empty and doubled, and each doubling copied every function it held
 /// to fresh memory, the dearest copy in a debug build. Now it starts with room

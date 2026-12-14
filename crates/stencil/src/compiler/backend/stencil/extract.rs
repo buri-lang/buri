@@ -379,6 +379,7 @@ fn finish_arm64(raws: Vec<RawFn>) -> Result<Vec<Stencil>, String> {
                     h.sites.push(Site { off, kind: sk });
                 }
                 None => holes.push(Hole {
+                    key: hname.code(),
                     name: hname,
                     kind: hk,
                     sites: vec![Site { off, kind: sk }],

@@ -366,9 +366,13 @@ pub enum Work {
     /// Bodies of recursive functions walked for the loop variables a
     /// `Continue` hands on owned (`rc.rs`).
     BodiesWalkedForLoopVariables,
+    /// Glue cuts the stencil backend compared an offset with, to place the
+    /// symbols and relocations of an ELF unit's code once its glue is carved
+    /// out (`stencil/mod.rs`).
+    GlueCutsSearched,
 }
 
-const WORKS: usize = Work::BodiesWalkedForLoopVariables as usize + 1;
+const WORKS: usize = Work::GlueCutsSearched as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -448,6 +452,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "rc buffers grown",
     "split path buffers grown",
     "bodies walked for loop variables",
+    "glue cuts searched",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

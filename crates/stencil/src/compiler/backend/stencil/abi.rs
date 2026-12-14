@@ -338,9 +338,58 @@ impl HoleName {
             None => HoleName::Symbol(name.to_string()),
         }
     }
+
+    /// The slot's [`Slot::code`], or [`NO_SLOT`] for a symbol, which no bind
+    /// names.
+    pub fn code(&self) -> u64 {
+        match self {
+            HoleName::Slot(s) => s.code(),
+            HoleName::Symbol(_) => NO_SLOT,
+        }
+    }
 }
 
+/// The [`HoleName::code`] of a symbol: no [`Slot::code`] is this.
+pub const NO_SLOT: u64 = u64::MAX;
+
 impl Slot {
+    /// The slot as one number, equal for two slots exactly when the slots are
+    /// equal: the emitter finds a hole's bind by comparing these, one integer
+    /// each, where the slots themselves are enums inside enums and a return
+    /// shape is a string. The class is the top byte; a numbered family's
+    /// numbers, far below their fields' widths, and a return shape's one
+    /// distinct byte ([`RETURN_SHAPES`]) are the rest.
+    #[inline]
+    pub fn code(self) -> u64 {
+        let (class, n): (u64, u64) = match self {
+            Slot::Lit(Lit::A) => (1, 0),
+            Slot::Lit(Lit::B) => (1, 1),
+            Slot::Lit(Lit::C) => (1, 2),
+            Slot::Lit(Lit::D) => (1, 3),
+            Slot::Lit(Lit::E) => (1, 4),
+            Slot::Lit(Lit::N) => (1, 5),
+            Slot::Lit(Lit::P) => (1, 6),
+            Slot::Lit(Lit::Q) => (1, 7),
+            Slot::Lit(Lit::S(i)) => (2, i as u64),
+            Slot::Lit(Lit::G(i)) => (3, i as u64),
+            Slot::Word(Word::K) => (4, 0),
+            Slot::Word(Word::M) => (4, 1),
+            Slot::Word(Word::R) => (4, 2),
+            Slot::Jump(Jump::Cont) => (5, 0),
+            Slot::Jump(Jump::Cont0) => (5, 1),
+            Slot::Jump(Jump::T) => (5, 2),
+            Slot::Jump(Jump::F) => (5, 3),
+            Slot::Jump(Jump::Callee) => (5, 4),
+            Slot::Jump(Jump::Rt { ints, floats, ret }) => (
+                6,
+                (ints as u64).wrapping_shl(32)
+                    | (floats as u64).wrapping_shl(16)
+                    | u64::from(ret.as_bytes().first().copied().unwrap_or(0)),
+            ),
+        };
+        class.wrapping_shl(56) | n
+    }
+
     /// The slot spelled `JIT_{name}`.
     fn of(name: &str) -> Option<Slot> {
         Some(match name {

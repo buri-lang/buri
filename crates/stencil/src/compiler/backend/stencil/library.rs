@@ -130,6 +130,9 @@ pub struct Site {
 #[derive(Clone, Debug)]
 pub struct Hole {
     pub name: HoleName,
+    /// `name`'s [`HoleName::code`], which is what the emitter matches a bind
+    /// against.
+    pub key: u64,
     pub kind: HoleKind,
     /// The relocation records this hole was built from, grouped. Populated by
     /// the build script's extractor and **empty in a decoded library**: the
@@ -728,6 +731,7 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
             _ => HoleKind::Branch,
         };
         holes.push(Hole {
+            key: hname.code(),
             name: hname,
             kind,
             sites: Vec::new(),
@@ -917,6 +921,7 @@ mod tests {
             code: vec![1, 2, 3, 4, 5, 6, 7, 8],
             holes: vec![Hole {
                 name: HoleName::of("JIT_A"),
+                key: HoleName::of("JIT_A").code(),
                 kind: HoleKind::Imm32,
                 sites: vec![Site {
                     off: 0,

@@ -84,11 +84,22 @@ pub enum V {
 /// What [`Jit::emit`] binds one hole to: a value of the class the hole's
 /// [`Slot`] is declared in, so a hole is only ever handed a value its
 /// relocation can hold.
+///
+/// The slot is kept as its [`Slot::code`], worked out where the bind is made:
+/// most binds name a slot the call site spells, so the code is a constant
+/// there, and finding a hole's bind is one integer compare per bind.
 #[derive(Clone, Debug)]
-pub enum Bind {
-    Lit(Lit, u64),
-    Word(Word, Datum),
-    Jump(Jump, V),
+pub struct Bind {
+    slot: u64,
+    val: Val,
+}
+
+/// What a [`Bind`] holds, by the class of its slot.
+#[derive(Clone, Debug)]
+enum Val {
+    Lit(u64),
+    Word(Datum),
+    Jump(V),
 }
 
 /// A full-width datum: a [`Word`] hole's value.
@@ -114,62 +125,67 @@ pub enum Datum {
 pub struct Sym(u32);
 
 impl Lit {
+    #[inline]
     pub fn of(self, x: u64) -> Bind {
-        Bind::Lit(self, x)
+        Bind {
+            slot: Slot::Lit(self).code(),
+            val: Val::Lit(x),
+        }
     }
 }
 
 impl Word {
+    #[inline]
+    fn bind(self, d: Datum) -> Bind {
+        Bind {
+            slot: Slot::Word(self).code(),
+            val: Val::Word(d),
+        }
+    }
+
     pub fn lit(self, x: u64) -> Bind {
-        Bind::Word(self, Datum::I(x))
+        self.bind(Datum::I(x))
     }
 
     pub fn ptr(self, x: u64) -> Bind {
-        Bind::Word(self, Datum::Ptr(x))
+        self.bind(Datum::Ptr(x))
     }
 
     pub fn ext(self, n: &'static str) -> Bind {
-        Bind::Word(self, Datum::Ext(n))
+        self.bind(Datum::Ext(n))
     }
 
     pub fn sym(self, n: Sym) -> Bind {
-        Bind::Word(self, Datum::Sym(n))
+        self.bind(Datum::Sym(n))
     }
 }
 
 impl Jump {
+    #[inline]
     pub fn to(self, v: V) -> Bind {
-        Bind::Jump(self, v)
+        Bind {
+            slot: Slot::Jump(self).code(),
+            val: Val::Jump(v),
+        }
     }
 }
 
 impl Bind {
-    fn binds(&self, slot: &Slot) -> bool {
-        match (self, slot) {
-            (Bind::Lit(l, _), Slot::Lit(s)) => l == s,
-            (Bind::Word(w, _), Slot::Word(s)) => w == s,
-            (Bind::Jump(j, _), Slot::Jump(s)) => j == s,
-            _ => false,
-        }
-    }
-
     /// The literal, where this is one: what a folded twin's `imm12` takes.
     fn literal(&self) -> Option<u64> {
-        match *self {
-            Bind::Lit(_, x) | Bind::Word(_, Datum::I(x)) => Some(x),
+        match self.val {
+            Val::Lit(x) | Val::Word(Datum::I(x)) => Some(x),
             _ => None,
         }
     }
 }
 
 /// The bind for hole `h`, where the caller named it. Asked for every hole of
-/// every emitted stencil, so it is inlined.
+/// every emitted stencil, so it is inlined. A symbol's code is
+/// [`abi::NO_SLOT`](super::abi::NO_SLOT), which no bind has.
 #[inline]
 fn bind_of<'b>(binds: &'b [Bind], h: &Hole) -> Option<&'b Bind> {
-    match &h.name {
-        HoleName::Slot(slot) => binds.iter().find(|b| b.binds(slot)),
-        HoleName::Symbol(_) => None,
-    }
+    binds.iter().find(|b| b.slot == h.key)
 }
 
 /// A stencil key, built without allocating ([`key!`]).
@@ -2374,9 +2390,9 @@ impl<'a> Jit<'a> {
         // one `movz` that form keeps (`extract::narrow`).
         if let Some(n) = s.narrow.as_deref() {
             let fits = holes(n, &n.movz_holes).all(|h| {
-                bind_of(binds, h).is_some_and(|b| match *b {
-                    Bind::Lit(_, x) => x as u32 >> 16 == 0,
-                    Bind::Word(_, Datum::I(x)) => x >> 16 == 0,
+                bind_of(binds, h).is_some_and(|b| match b.val {
+                    Val::Lit(x) => x as u32 >> 16 == 0,
+                    Val::Word(Datum::I(x)) => x >> 16 == 0,
                     _ => false,
                 })
             });
@@ -2394,7 +2410,7 @@ impl<'a> Jit<'a> {
         let tail_bytes = if self.target.is_arm64() { 4 } else { 5 };
         // The hole whose branch is dropped, or none past every hole.
         let mut elided = usize::MAX;
-        if let Some(Bind::Jump(_, V::Fall)) = tail.and_then(|h| bind_of(binds, h)) {
+        if let Some(Val::Jump(V::Fall)) = tail.and_then(|h| bind_of(binds, h)).map(|b| &b.val) {
             elided = s.tail.unwrap_or(usize::MAX);
             len = len.saturating_sub(tail_bytes);
         }
@@ -2482,8 +2498,8 @@ impl<'a> Jit<'a> {
     /// the library was built, any hole whose relocation is not the one its
     /// slot's class is declared with, so the bind's class is the hole's kind.
     fn patch_hole(&mut self, at: u64, end: u64, h: &Hole, b: &Bind) {
-        match b {
-            Bind::Jump(_, v) => match *v {
+        match &b.val {
+            Val::Jump(v) => match *v {
                 // A call out of the program: `bl` a symbol the linker
                 // resolves. The prototype planted a veneer holding the
                 // address of a function in its own process; there is no
@@ -2531,7 +2547,7 @@ impl<'a> Jit<'a> {
                     }
                 }
             },
-            Bind::Lit(_, x) => {
+            Val::Lit(x) => {
                 let x = *x;
                 if !self.target.is_arm64() {
                     // One instruction rewritten in place, where A64 rewrites a
@@ -2552,7 +2568,7 @@ impl<'a> Jit<'a> {
                     self.patch_movz(at + u64::from(*o), x as u32);
                 }
             }
-            Bind::Word(_, d) => {
+            Val::Word(d) => {
                 if !self.target.is_arm64() {
                     self.patch_imm64_x86_64(at, h, d);
                     return;

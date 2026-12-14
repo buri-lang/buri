@@ -1235,21 +1235,35 @@ fn carve(
 ) -> Vec<object::Section> {
     let mut cuts: Vec<(usize, u64, u64)> = glue.to_vec();
     cuts.sort_by_key(|c| c.1);
+    // `upto[k]`: the bytes the first `k` cuts remove.
+    let upto: Vec<u64> = std::iter::once(0)
+        .chain(cuts.iter().scan(0u64, |sum, (_, at, end)| {
+            *sum = sum.saturating_add(end.saturating_sub(*at));
+            Some(*sum)
+        }))
+        .collect();
     // Where an offset in the old code section lands: a carved section and the
     // offset within it, or the code section and the offset less what was cut
-    // before it.
+    // before it. The cuts don't overlap, so only the last one starting at or
+    // before the offset can hold it, and a binary search finds that one: a
+    // walk of the cuts for every symbol and relocation was quadratic in a
+    // unit's glue.
+    let searched = std::cell::Cell::new(0usize);
     let place = |offset: u64| -> (usize, u64) {
-        let mut removed = 0u64;
-        for (k, (_, at, end)) in cuts.iter().enumerate() {
-            if offset < *at {
-                break;
-            }
-            if offset < *end {
-                return (first.saturating_add(k), offset.saturating_sub(*at));
-            }
-            removed = removed.saturating_add(end.saturating_sub(*at));
+        let k = cuts.partition_point(|c| {
+            searched.set(searched.get().saturating_add(1));
+            c.1 <= offset
+        });
+        match cuts.get(k.wrapping_sub(1)).filter(|c| offset < c.2) {
+            Some((_, at, _)) => (
+                first.saturating_add(k.saturating_sub(1)),
+                offset.saturating_sub(*at),
+            ),
+            None => (
+                CODE,
+                offset.saturating_sub(upto.get(k).copied().unwrap_or(0)),
+            ),
         }
-        (CODE, offset.saturating_sub(removed))
     };
     for s in symbols.iter_mut() {
         if let Some(d) = s.defined.as_mut().filter(|d| d.section == CODE) {
@@ -1259,6 +1273,7 @@ fn carve(
     for r in relocs.iter_mut().filter(|r| r.section == CODE) {
         (r.section, r.offset) = place(r.offset);
     }
+    crate::profile::work(crate::profile::Work::GlueCutsSearched, searched.get());
     let mut kept = Vec::with_capacity(code.len());
     let mut sections = Vec::with_capacity(cuts.len());
     let mut from = 0u64;

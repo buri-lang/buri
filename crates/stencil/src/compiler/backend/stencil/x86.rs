@@ -447,6 +447,7 @@ fn one(
             }
             None => {
                 holes.push(Hole {
+                    key: hname.code(),
                     name: hname,
                     kind: hk,
                     sites: Vec::new(),
