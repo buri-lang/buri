@@ -12256,6 +12256,22 @@ on JavaScript under the heap check. Natively, it reads `copied-bytes=0
 map-copies=0` from `BURI_RT_COUNTS=1`. A map a later branch reads must report
 `map-copies=299`.
 
+### 6.220 The repository walk reads file types off the listing, 2026-12-13
+
+The walk behind the lint store's graph key (`format::walk`) used to `stat` every
+entry to ask whether it was a directory, and `stat` every directory again on the
+way in. It now reads the type off `read_dir`, as `collect_packages` and lint's
+package walk already did, and asks only about a symbolic link.
+
+On a private test build of 400k lines (`BURI_THREADS=1`, macOS, both runs at
+once, load 2-50), that is about 2,900 fewer `stat` calls. Other's instructions
+and CPU moved by less than run-to-run noise (8,875.4 M vs 8,875.9 M, 1.168 s vs
+1.166 s).
+
+`profile::the_repository_listing_asks_only_about_symbolic_links` counts
+`listed entries asked about`: 0 with no links, and still above 0, with the
+linked file listed, once a directory is a link.
+
 ## 7. Profiling, on this platform
 
 There is no `perf` on macOS and no hardware-counter dependency in the tree
