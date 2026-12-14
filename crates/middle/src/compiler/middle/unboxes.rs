@@ -40,6 +40,9 @@
 //!    only where the original did;
 //!  * each read of the value is in a block one of those dominates, so it can
 //!    read that block's copy.
+//!
+//! Where a branch forks and joins again before the reads, [`leap`] moves the
+//! `unbox` to the join instead, and it sinks on from there.
 
 use crate::compiler::middle::ir::{self, BlockId, Code, EnumTy, Inst, PerBlock, ValueId};
 use crate::compiler::semantics::types::{FieldId, Prim, VariantId};
@@ -408,9 +411,12 @@ pub fn sink(code: &mut Code) {
             .rev()
             .collect();
         for (i, d, inst) in unboxes {
-            if sink_one(code, (b, i, d, inst), &mut readers, (&preds, &dom)) {
-                work.extend(code.get(b).term.targets().map(|t| t.block));
-            }
+            work.extend(sink_one(
+                code,
+                (b, i, d, inst),
+                &mut readers,
+                (&preds, &dom),
+            ));
         }
     }
 }
@@ -419,35 +425,37 @@ pub fn sink(code: &mut Code) {
 type Unbox = (ValueId, EnumTy, VariantId, FieldId);
 
 /// Moves the `unbox` of `what` at `i` in `b`, defining `d`, into each block
-/// `b` goes to, where the module docs allow it. Whether it moved.
+/// `b` goes to, where the module docs allow it, or [`leap`]s it to where its
+/// reads join. The blocks it moved to.
 fn sink_one(
     code: &mut Code,
     (b, i, d, what): (BlockId, usize, ValueId, Unbox),
     readers: &mut Map<ValueId, Vec<BlockId>>,
     (preds, dom): (&PerBlock<Vec<BlockId>>, &ir::Dominance),
-) -> bool {
+) -> Vec<BlockId> {
     let block = code.get(b);
     let after = block.insts.get(i.saturating_add(1)..).unwrap_or_default();
     if after.iter().any(|x| reads(x, d) || builds(x)) || term_reads(&block.term, d) {
-        return false;
+        return Vec::new();
     }
     // Every `unbox` has a reader, since its value holds counts something must
     // give back; with no reader in `b`, the terminator goes somewhere.
     let targets: Vec<BlockId> = block.term.targets().map(|t| t.block).collect();
-    if !targets.iter().all(|t| preds.get(*t).as_slice() == [b]) {
-        return false;
-    }
-    let uses = readers.remove(&d).unwrap_or_default();
     let owner = |u: BlockId| {
         targets
             .iter()
             .copied()
             .find(|t| dom.dominates(t.index(), u.index()))
     };
-    if uses.iter().any(|u| owner(*u).is_none()) {
-        readers.insert(d, uses);
-        return false;
+    let uses = readers.get(&d).cloned().unwrap_or_default();
+    if !targets.iter().all(|t| preds.get(*t).as_slice() == [b])
+        || uses.iter().any(|u| owner(*u).is_none())
+    {
+        return leap(code, (b, i, what.0), &uses, (preds, dom))
+            .into_iter()
+            .collect();
     }
+    readers.remove(&d);
     code.get_mut(b).insts.remove(i);
     let ty = code.ty_of(d);
     for t in targets.iter().copied() {
@@ -477,7 +485,84 @@ fn sink_one(
         }
         readers.insert(nd, mine);
     }
-    true
+    targets
+}
+
+/// Moves the `unbox` at `i` in `b`, of a field of `agg`, to the start of the
+/// block `j` its reads first share, where the blocks between are a fork that
+/// joins again, as `isRed(a)` does inline:
+///
+/// ```text
+/// b12():
+///   v93 = unbox.#1.4 v0
+///   branch v52, b17(), b16()
+/// b16():  jump b15(false)
+/// b17():  branch v56, b18(), b16()
+/// b18():  jump b15(true)
+/// b15(v49: i1):
+///   branch v49, b19(), b20()
+/// ```
+///
+/// `j` is the block that `b` dominates, that dominates every read, and that
+/// every other such block dominates. Each block between is reached only from
+/// `b` or from another between, goes only to another or to `j`, and neither
+/// reads the value, builds one, nor touches `agg` except to read it in place.
+/// So `j` is entered once for each run of `b`, and the `unbox` runs there
+/// exactly once on every way it ran before. From `j` it keeps sinking.
+fn leap(
+    code: &mut Code,
+    (b, i, agg): (BlockId, usize, ValueId),
+    uses: &[BlockId],
+    (preds, dom): (&PerBlock<Vec<BlockId>>, &ir::Dominance),
+) -> Option<BlockId> {
+    let candidates: Vec<BlockId> = code
+        .iter()
+        .map(|(c, _)| c)
+        .filter(|c| {
+            *c != b
+                && dom.dominates(b.index(), c.index())
+                && uses.iter().all(|u| dom.dominates(c.index(), u.index()))
+        })
+        .collect();
+    let deepest = candidates.iter().copied().find(|c| {
+        candidates
+            .iter()
+            .all(|o| dom.dominates(o.index(), c.index()))
+    });
+    let j = deepest?;
+    let Some(Inst::Unbox { dest: d, .. }) = code.get(b).insts.get(i).cloned() else {
+        return None;
+    };
+    let mut between: Vec<BlockId> = Vec::new();
+    let mut work: Vec<BlockId> = code.get(b).term.targets().map(|t| t.block).collect();
+    while let Some(c) = work.pop() {
+        if c == j || between.contains(&c) {
+            continue;
+        }
+        let block = code.get(c);
+        let quiet = block.insts.iter().all(|x| {
+            !builds(x)
+                && !reads(x, d)
+                && (!reads(x, agg)
+                    || matches!(
+                        x,
+                        Inst::GetTag { .. } | Inst::GetPayload { .. } | Inst::GetField { .. }
+                    ))
+        });
+        if c == b || !quiet || term_reads(&block.term, d) || block.term.targets().next().is_none() {
+            return None;
+        }
+        between.push(c);
+        work.extend(block.term.targets().map(|t| t.block));
+    }
+    let inside = |p: &BlockId| *p == b || between.contains(p);
+    if !preds.get(j).iter().all(inside) || !between.iter().all(|c| preds.get(*c).iter().all(inside))
+    {
+        return None;
+    }
+    let inst = code.get_mut(b).insts.remove(i);
+    code.get_mut(j).insts.insert(0, inst);
+    Some(j)
 }
 
 /// The blocks that read each value in `made`, each once.

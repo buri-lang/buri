@@ -337,6 +337,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// The most instructions a step of [`TOUCHES`] may cost: ten levels.
 const TOUCH_STEP: u64 = 700;
 
+/// The most instructions a step of [`TOUCHES`] may cost on copy-and-patch.
+const TOUCH_STEP_STENCIL: u64 = 3_400;
+
 /// **A node rebuilt on its way down hands its children's blocks on, on LLVM.**
 /// The arm that splits the node whole kept the node alive, so each level
 /// counted both children, released the node, freed its two blocks and
@@ -345,7 +348,10 @@ const TOUCH_STEP: u64 = 700;
 /// to the new node as it is: no blocks, and about 607 instructions a step,
 /// under [`TOUCH_STEP`] with room for the machine's noise. The block count is
 /// exact, so that bound needs no headroom. The copy-and-patch backend still
-/// frees each child's block and allocates a new one.
+/// frees each child's block and allocates a new one, but it unboxes a node it
+/// holds the only count of without counting the node's fields up and down:
+/// about 3,084 instructions a step, down from 4,292, under
+/// [`TOUCH_STEP_STENCIL`].
 #[test]
 fn a_path_rebuilt_past_a_whole_node_arm_reuses_its_blocks() {
     const STEPS: u64 = 100_000;
@@ -357,6 +363,11 @@ fn a_path_rebuilt_past_a_whole_node_arm_reuses_its_blocks() {
             per_op(backend, &binary, "touched", &[&steps], STEPS, "1024\n");
         eprintln!("{backend}: {instructions:?} instructions a step, {blocks} blocks");
         if backend != "llvm" {
+            if let Some(i) = instructions.filter(|i| *i > TOUCH_STEP_STENCIL) {
+                failures.push(format!(
+                    "{backend}: {i} instructions a step, over {TOUCH_STEP_STENCIL}"
+                ));
+            }
             continue;
         }
         if blocks > 0 {
@@ -365,6 +376,129 @@ fn a_path_rebuilt_past_a_whole_node_arm_reuses_its_blocks() {
         if let Some(i) = instructions.filter(|i| *i > TOUCH_STEP) {
             failures.push(format!(
                 "{backend}: {i} instructions a step, over {TOUCH_STEP}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A red-black tree whose path to a key is rebuilt with that key's flag
+/// set, testing whether a child is red before it rebuilds the node.
+const RESETS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Environment, Stdout };
+
+enum Color {
+    Red,
+    Black,
+}
+
+enum Tree {
+    Leaf,
+    Node(Color, Tree, Int, Bool, Tree),
+}
+
+fn isRed(t: Tree): Bool {
+    match (t) {
+        .Node(.Red, _, _, _, _) => true,
+        _ => false,
+    }
+}
+
+fn reset(t: Tree, kx: Int, vx: Bool): Tree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node(.Red, a, ky, vy, b) => {
+            if (kx < ky) {
+                .Node(.Red, reset(a, kx, vx), ky, vy, b)
+            } else if (ky < kx) {
+                .Node(.Red, a, ky, vy, reset(b, kx, vx))
+            } else {
+                .Node(.Red, a, ky, vx, b)
+            }
+        },
+        .Node(.Black, a, ky, vy, b) => {
+            if (kx < ky) {
+                if (isRed(a)) {
+                    .Node(.Black, reset(a, kx, vx), ky, vy, b)
+                } else {
+                    .Node(.Black, reset(a, kx, vx), ky, vy, b)
+                }
+            } else if (ky < kx) {
+                if (isRed(b)) {
+                    .Node(.Black, a, ky, vy, reset(b, kx, vx))
+                } else {
+                    .Node(.Black, a, ky, vy, reset(b, kx, vx))
+                }
+            } else {
+                .Node(.Black, a, ky, vx, b)
+            }
+        },
+    }
+}
+
+fn built(lo: Int, hi: Int, red: Bool): Tree {
+    if (lo >= hi) {
+        .Leaf
+    } else {
+        let mid = (lo + hi) / 2;
+        let c = if (red) { Color.Red } else { Color.Black };
+        .Node(c, built(lo, mid, !red), mid, false, built(mid + 1, hi, !red))
+    }
+}
+
+fn count(t: Tree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Node(_, l, _, v, r) => count(l) + (if (v) { 1 } else { 0 }) + count(r),
+    }
+}
+
+fn steps(t: Tree, i: Int, n: Int): Tree {
+    if (i >= n) { t } else { steps(reset(t, i * 7 % 1024, i % 2 == 0), i + 1, n) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let n = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let t = built(0, 1024, false);
+  let answer = if (args.first().withDefault("none") == "reset") { count(steps(t, 0, n)) } else { 0 };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The most instructions a step of [`RESETS`] may cost on LLVM: ten levels.
+const RESET_STEP: u64 = 640;
+
+/// **A node rebuilt after testing a child's color hands its block on, on
+/// LLVM.** Each black node tests whether the child it walks into is red
+/// before it rebuilds the node. That test reads the node, so the node was
+/// taken apart only after both of its arms joined, and each level counted the
+/// node's fields up and down: about 719 instructions a step. Now the node is
+/// taken apart where the arms join, past the test, and the rebuilt node
+/// takes the old one's block: about 581 instructions a step, under
+/// [`RESET_STEP`].
+#[test]
+fn a_node_rebuilt_past_a_color_test_reuses_its_block() {
+    const STEPS: u64 = 100_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("resets", RESETS);
+        let steps = STEPS.to_string();
+        let (instructions, blocks) = per_op(backend, &binary, "reset", &[&steps], STEPS, "512\n");
+        eprintln!("{backend}: {instructions:?} instructions a step, {blocks} blocks");
+        if backend != "llvm" {
+            continue;
+        }
+        if blocks > 0 {
+            failures.push(format!("{backend}: {blocks} blocks for {STEPS} steps"));
+        }
+        if let Some(i) = instructions.filter(|i| *i > RESET_STEP) {
+            failures.push(format!(
+                "{backend}: {i} instructions a step, over {RESET_STEP}"
             ));
         }
     }

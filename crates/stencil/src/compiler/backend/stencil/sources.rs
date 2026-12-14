@@ -2400,6 +2400,19 @@ fn memory_counts(o: &mut Out, suffix: &str, marked: &str) {
         }
         // === G2 end =========================================================
     }
+    // The branch `Inst::Unbox` takes on a box it holds the only count of:
+    // the same test `decref/free` makes before it frees, so a box this
+    // passes would have died at the release, and the value it held keeps the
+    // counts the box gave it. A marked box takes the other arm, which counts.
+    o.push(
+        &format!("unique/br{suffix}"),
+        format!(
+            "void $NAME(ARGS) {{ uint64_t p = AT(uint64_t, _JIT_A); \
+             if (p && *(uint64_t *)(p - 16) == 1 && !({marked})) \
+             {{ __attribute__((musttail)) return _JIT_T(PASS); }} \
+             else {{ __attribute__((musttail)) return _JIT_F(PASS); }} }}"
+        ),
+    );
 }
 
 /// (e) and (f): supernodes over two and three IR operations.

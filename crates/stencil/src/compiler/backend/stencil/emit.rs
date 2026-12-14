@@ -89,6 +89,9 @@ const DROP: [&str; 4] = [
     "decref/drop/at",
     "decref/drop/shared/at",
 ];
+/// The branch an `Inst::Unbox` takes on a box nothing else holds. It has no
+/// `/at` twins: an `unbox` reads the box's pointer from a frame slot.
+const UNIQUE: [&str; 4] = ["unique/br", "unique/br/shared", "", ""];
 const FREE: [&str; 4] = [
     "decref/free",
     "decref/free/shared",
@@ -530,9 +533,9 @@ impl<'a> Jit<'a> {
                 }
                 self.load_w(st.at(*dest), src, w)
             }
-            // The value with counts of its own, then the box released: what
-            // `llvm/emit.rs`'s `unbox` does on its shared path, which is
-            // right on both. A box nothing else holds dies here.
+            // A box nothing else holds is freed and its value keeps the
+            // box's counts; otherwise the value takes counts of its own and
+            // the box is released, as `llvm/emit.rs`'s `unbox` does.
             Inst::Unbox {
                 dest,
                 agg,
@@ -556,6 +559,21 @@ impl<'a> Jit<'a> {
                 self.mv(st.scratch, src, 8);
                 let block = st.scratch;
                 self.unbox_from(st.at(*dest), block, w);
+                let (shared, done) = (st.label(), st.label());
+                let (key, mask) = self.count_key(UNIQUE, None);
+                self.emit(
+                    key,
+                    &[
+                        Lit::A.of(u64::from(block)),
+                        mask,
+                        Jump::T.to(V::Fall),
+                        Jump::F.to(V::Blk(shared)),
+                    ],
+                );
+                self.count_block(st, block, None, Op::Release, None);
+                self.emit("jump", &[Jump::T.to(V::Blk(done))]);
+                let here = self.region.code_addr();
+                st.place(shared, here);
                 self.rc(prog, code, st, *dest, Op::Retain);
                 let glue = self.rc_counted(&field_ty).then(|| {
                     self.helper(Helper::Walk {
@@ -564,6 +582,8 @@ impl<'a> Jit<'a> {
                     })
                 });
                 self.count_block(st, block, None, Op::Release, glue);
+                let here = self.region.code_addr();
+                st.place(done, here);
             }
             Inst::GetTag { dest, agg, ty } => self.get_tag(prog, st, *dest, *agg, *ty),
             Inst::MakeClosure { dest, func, env } => {
@@ -1540,6 +1560,22 @@ impl<'a> Jit<'a> {
         field: Option<u32>,
         glue: Option<Sym>,
     ) {
+        let (key, mask) = self.count_key(keys, field);
+        self.emit(
+            key,
+            &[
+                Lit::A.of(u64::from(at)),
+                Lit::N.of(u64::from(field.unwrap_or(0))),
+                glue.map_or(Word::M.lit(0), |g| Word::M.sym(g)),
+                mask,
+                cont.to(V::Fall),
+            ],
+        );
+    }
+
+    /// The key of `keys` a count of a block takes, `/at` with `field`, and
+    /// the binding of its `R` hole.
+    fn count_key(&self, keys: [&'static str; 4], field: Option<u32>) -> (&'static str, Bind) {
         let mask = if self.shares {
             Word::R.ext(runtime::SHARED_MASK)
         } else {
@@ -1552,16 +1588,7 @@ impl<'a> Jit<'a> {
             (false, true) => plain_at,
             (true, true) => shared_at,
         };
-        self.emit(
-            key,
-            &[
-                Lit::A.of(u64::from(at)),
-                Lit::N.of(u64::from(field.unwrap_or(0))),
-                glue.map_or(Word::M.lit(0), |g| Word::M.sym(g)),
-                mask,
-                cont.to(V::Fall),
-            ],
-        );
+        (key, mask)
     }
 
     /// A comparison of two `Str`s, through one helper. The six orderings are
