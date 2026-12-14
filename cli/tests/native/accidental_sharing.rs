@@ -232,6 +232,18 @@ fn lateKey<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
     }
 }
 
+fn readFirst<C: Allocator>(ctx: C, m: Map<Int, [Int]>, s: Set<Int>, i: Int): Int {
+    if (i == 0) { lengths(ctx, m) + s.length() } else {
+        let k = i % 50;
+        let s2 = s.insert(ctx, k);
+        let c = lengths(ctx, m) % 7;
+        let m2 = m.insert(ctx, k, [c]);
+        let had = m.has(k);
+        let n = s2.length();
+        readFirst(ctx, if (had) { m2 } else { m2.insert(ctx, k + 100, [n]) }, s2, i - 1)
+    }
+}
+
 fn pairKey<C: Allocator>(ctx: C, m: Map<(Int, Int), Int>, i: Int): Map<(Int, Int), Int> {
     if (i == 0) { m } else {
         let k = (i % 20, 1);
@@ -286,6 +298,7 @@ fn answer<C: Allocator>(ctx: C, mode: Str, n: Int): Int {
         "field-after" => total(ctx, fieldAfter(ctx, empty(), n)),
         "late-key" => lengths(ctx, lateKey(ctx, map.empty(), n)),
         "pair-key" => pairKey(ctx, map.empty(), n).length(),
+        "read-first" => readFirst(ctx, map.empty(), set.empty(), n),
         "kept-after" => lengths(ctx, keptAfter(ctx, map.empty(), n)),
         _ => 0,
     }
@@ -293,7 +306,7 @@ fn answer<C: Allocator>(ctx: C, mode: Str, n: Int): Int {
 "#;
 
 /// Each mode of [`PROGRAM`] with 300 steps, and what it answers.
-const ANSWERS: [(&str, &str); 23] = [
+const ANSWERS: [(&str, &str); 24] = [
     ("spread-read", "50000250"),
     ("spread-fold", "300300"),
     ("search", "5156140"),
@@ -316,6 +329,7 @@ const ANSWERS: [(&str, &str); 23] = [
     ("field-after", "30000270"),
     ("late-key", "50075"),
     ("pair-key", "40"),
+    ("read-first", "100150"),
     ("kept-after", "50050"),
 ];
 
@@ -361,7 +375,7 @@ fn an_update_through_a_second_name_copies_nothing() {
                 .unwrap_or_default();
             let copies = match mode {
                 "kept" | "kept-after" => Some(" map-copies=299"),
-                "fresh-default" | "late-key" | "pair-key" => None,
+                "fresh-default" | "late-key" | "pair-key" | "read-first" => None,
                 _ => Some(" copied-bytes=0 map-copies=0"),
             };
             if copies.is_some_and(|c| !line.contains(c)) {
