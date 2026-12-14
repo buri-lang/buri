@@ -1833,8 +1833,9 @@ fn promote_consuming(
     if !own.get(i).contains(&ir::Ownership::Borrow) {
         return false;
     }
-    crate::profile::work(crate::profile::Work::BodiesWalkedForConsumingUses, 1);
+    let room = consumed.capacity();
     consumed.reset(f.locals.len());
+    grown(consumed.capacity() > room);
     consuming_uses(body, own, counted, i, consumed, pieces);
     let row = own.get(i);
     let promoted: Vec<ir::Ownership> = f
@@ -2050,6 +2051,7 @@ fn collect_consuming<'e>(
     pieces: Option<&Dense<FuncIdx, bool>>,
     grew: &Grew<'_, 'e>,
 ) {
+    crate::profile::work(crate::profile::Work::BodiesWalkedForConsumingUses, 1);
     // Each `let` and `match`, which takes its value once it keeps a binding.
     // That depends on what the rest of the body consumes, so they are asked
     // after the walk, again each time the set grows. Nothing else the walk
@@ -2796,6 +2798,10 @@ impl LocalSet {
         self.len
     }
 
+    fn capacity(&self) -> usize {
+        self.has.capacity()
+    }
+
     fn iter(&self) -> impl Iterator<Item = LocalId> + '_ {
         self.has.entries().filter(|(_, has)| **has).map(|(l, _)| l)
     }
@@ -2807,6 +2813,12 @@ impl Extend<LocalId> for LocalSet {
             self.insert(l);
         }
     }
+}
+
+/// Counts a buffer the rc plan reuses from one function to the next that
+/// had to grow for this one.
+fn grown(grew: bool) {
+    crate::profile::work(crate::profile::Work::RcBuffersGrown, usize::from(grew));
 }
 
 /// What one branch left live, for [`Scan::balance`].
@@ -3915,7 +3927,9 @@ impl Scan<'_> {
                             // past the initializer's scan.
                             let mut bound = std::mem::take(&mut self.binds);
                             bound.clear();
+                            let room = bound.capacity();
                             pattern.binds(&mut bound);
+                            grown(bound.capacity() > room);
                             bound.sort_by_key(|l| l.index());
                             // `let _ = f(ctx);` **binds nothing**, so there is
                             // no name for the "bound and never read" drop below
@@ -5610,10 +5624,7 @@ impl BodyIndex {
         // The lambdas around the node being visited, innermost last.
         let mut lambdas = std::mem::take(&mut scratch.lambdas);
         ix.go(body, &mut lambdas);
-        crate::profile::work(
-            crate::profile::Work::RcScanBuffersGrown,
-            usize::from(ix.addresses.capacity() > room),
-        );
+        grown(ix.addresses.capacity() > room);
         let mentions = Mentions::file(
             &ix.named,
             locals.len(),

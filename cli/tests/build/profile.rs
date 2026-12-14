@@ -1838,9 +1838,10 @@ fn known_calls_walk_only_bodies_that_call_a_function_value() {
     );
 }
 
-/// **The rc plan's scan reuses its buffers from one function to the next.**
-/// A program of `n` functions of one size grows them no more often at twice
-/// the functions. PERFORMANCE.md §6.223.
+/// **The rc plan reuses its buffers from one function to the next.** A
+/// program of `n` functions of one size grows them no more often at twice
+/// the functions: the scan's per-node buffers (PERFORMANCE.md §6.223), and
+/// the locals a `let` binds and a body consumes (§6.224).
 #[test]
 fn the_rc_plan_reuses_its_buffers_across_functions() {
     if let Some(why) = ci::native_host_gap() {
@@ -1849,7 +1850,7 @@ fn the_rc_plan_reuses_its_buffers_across_functions() {
     }
     let grown = |n| {
         let (items, body) = recursive_chain(n);
-        counted_work("native", &items, &body, "rc scan buffers grown")
+        counted_work("native", &items, &body, "rc buffers grown")
     };
     let (small, large) = (grown(50), grown(100));
     assert_eq!(
@@ -1858,20 +1859,57 @@ fn the_rc_plan_reuses_its_buffers_across_functions() {
     );
 }
 
+/// **Finding what a function consumes walks its body once.** A parameter
+/// handed down a chain of `n` `let`s and returned costs no more walks at
+/// twice the chain. PERFORMANCE.md §6.223.
+#[test]
+fn finding_what_a_function_consumes_walks_its_body_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let walked = |n| {
+        let (items, body) = let_chain(n);
+        counted_work("native", &items, &body, "bodies walked for consuming uses")
+    };
+    let (small, large) = (walked(10), walked(20));
+    assert_eq!(
+        small, large,
+        "a chain of 10 `let`s walked {small:?} bodies, 20 walked {large:?}"
+    );
+}
+
+/// A function that hands its parameter down a chain of `n` `let`s and
+/// returns the last, calling itself so it is not inlined.
+fn let_chain(n: usize) -> (String, String) {
+    let lets: String = (1..=n)
+        .map(|i| format!("        let a{i} = a{};\n", i - 1))
+        .collect();
+    let items = format!(
+        "fn pass(s: Str, k: Int): Str {{\n    if (k <= 0) {{\n        let a0 = s;\n{lets}        a{n}\n    }} else {{\n        pass(s, k - 1)\n    }}\n}}\n"
+    );
+    let body =
+        String::from("    let _ = io.println(ctx, pass(\"tag\".repeat(ctx, 2), 3)).ignore();\n");
+    (items, body)
+}
+
 /// `n` functions of one size, each counting down by calling itself and then
-/// calling the next, so none is inlined and `main` stays the same size.
+/// calling the next, so none is inlined and `main` stays the same size. Each
+/// binds a `let` and borrows a string.
 fn recursive_chain(n: usize) -> (String, String) {
     let items: String = (0..n)
         .map(|i| {
             let next = if i + 1 < n {
-                format!("f{}(1)", i + 1)
+                format!("f{}(s, 1)", i + 1)
             } else {
                 String::from("0")
             };
-            format!("fn f{i}(k: Int): Int {{\n    if (k <= 0) {{ {next} }} else {{ f{i}(k - 1) + 1 }}\n}}\n\n")
+            format!("fn f{i}(s: Str, k: Int): Int {{\n    let j = k - 1;\n    if (k <= 0) {{ {next} }} else {{ f{i}(s, j) + 1 }}\n}}\n\n")
         })
         .collect();
-    let body = String::from("    let _ = io.println(ctx, \"${f0(1)}\").ignore();\n");
+    let body = String::from(
+        "    let _ = io.println(ctx, \"${f0(\"tag\".repeat(ctx, 2), 1)}\").ignore();\n",
+    );
     (items, body)
 }
 

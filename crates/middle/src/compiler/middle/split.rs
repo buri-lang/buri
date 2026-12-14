@@ -55,6 +55,7 @@ use crate::compiler::semantics::typed::{
 use crate::compiler::semantics::types::{self, FieldId, LocalId, Ty, TyConId, TyKind};
 use crate::diagnostics::Span;
 use crate::hash::Map;
+use std::ops::Range;
 
 pub fn run(program: &mut Program, counted: &mut dyn Counted) {
     let shapes = &program.shapes;
@@ -73,6 +74,8 @@ pub fn run(program: &mut Program, counted: &mut dyn Counted) {
         .collect();
     // One buffer for every body's reads.
     let mut seen: Vec<Option<Vec<Read>>> = Vec::new();
+    // One buffer for the paths of those reads.
+    let mut paths: Vec<FieldId> = Vec::new();
     // Whether a value of each type could be worth taking apart, asked once
     // a type for the whole program.
     let mut worth: Map<Ty, bool> = Map::default();
@@ -81,6 +84,7 @@ pub fn run(program: &mut Program, counted: &mut dyn Counted) {
             continue;
         };
         seen.clear();
+        paths.clear();
         seen.extend(f.locals.iter().map(|l| {
             let candidate = match l.ty.kind() {
                 TyKind::Tuple(_) => true,
@@ -108,6 +112,7 @@ pub fn run(program: &mut Program, counted: &mut dyn Counted) {
             kept: &kept,
             locals: &mut f.locals,
             seen: &mut seen,
+            paths: &mut paths,
             lets: Vec::new(),
             built: Vec::new(),
         };
@@ -118,7 +123,8 @@ pub fn run(program: &mut Program, counted: &mut dyn Counted) {
 /// One read of a local: the fields and tuple positions it goes through, what
 /// it reads, and whether the read may be kept.
 struct Read {
-    path: Vec<FieldId>,
+    /// Where its path is in [`Split::paths`].
+    path: Range<usize>,
     ty: Ty,
     taking: bool,
     /// Whether this is the base of a functional update, which taking the
@@ -165,6 +171,8 @@ struct Split<'a> {
     /// The reads of each local this pass may take apart, a struct or a tuple
     /// holding something counted; `None` for every other local.
     seen: &'a mut Vec<Option<Vec<Read>>>,
+    /// The paths of those reads, one after another.
+    paths: &'a mut Vec<FieldId>,
     /// The locals a `let` binds by name, in the order they were reached.
     lets: Vec<LocalId>,
     /// The struct and tuple types the body builds.
@@ -193,9 +201,7 @@ impl Split<'_> {
             let Some((mut node, paths)) = self.tree(l, reads) else {
                 continue;
             };
-            for path in &paths {
-                self.name(&mut node, path);
-            }
+            self.name_all(&mut node, &paths);
             let span = self.locals.get(l).span;
             let stmt = Stmt::Let {
                 pattern: self.pattern(&node, span),
@@ -343,7 +349,7 @@ impl Split<'_> {
         };
         if let Some(Some(reads)) = self.seen.get_mut(root.index()) {
             reads.push(Read {
-                path: path(e),
+                path: path(e, self.paths),
                 ty: e.ty,
                 taking,
                 update,
@@ -384,24 +390,22 @@ impl Split<'_> {
             return Some(Plan::Scoped(reads));
         }
         let (mut root, paths) = self.tree(l, reads)?;
-        for path in &paths {
-            self.name(&mut root, path);
-        }
+        self.name_all(&mut root, &paths);
         Some(Plan::Whole(root))
     }
 
     /// How `l` is taken apart down to the pieces `reads` read, if one of them
     /// pays for it, with the path of each read, still to be named.
-    fn tree(&mut self, l: LocalId, mut reads: Vec<Read>) -> Option<(Node, Vec<Vec<FieldId>>)> {
+    fn tree(&mut self, l: LocalId, mut reads: Vec<Read>) -> Option<(Node, Vec<Range<usize>>)> {
         let n = reads.len();
         let mut root = Node::leaf(self.root_ty(l));
+        let paths = std::mem::take(self.paths);
         for read in &mut reads {
-            let depth = self.insert(&mut root, &read.path);
-            read.path.truncate(depth);
+            let depth = self.insert(&mut root, at(&paths, &read.path));
+            read.path.end = read.path.start.saturating_add(depth);
+            read.ty = root.reach(at(&paths, &read.path)).0.ty;
         }
-        for read in &mut reads {
-            read.ty = root.reach(&read.path).0.ty;
-        }
+        *self.paths = paths;
         let pays = reads
             .iter()
             .any(|r| may_pay(r, n) && self.counted.counted(&r.ty) == Answer::Yes);
@@ -425,6 +429,15 @@ impl Split<'_> {
             Some(kid) => self.insert(kid, rest).saturating_add(1),
             None => 0,
         }
+    }
+
+    /// Names the pieces the reads at `paths` reach.
+    fn name_all(&mut self, node: &mut Node, paths: &[Range<usize>]) {
+        let buffer = std::mem::take(self.paths);
+        for path in paths {
+            self.name(node, at(&buffer, path));
+        }
+        *self.paths = buffer;
     }
 
     /// Names the piece `path` reaches, and every piece under it where a read
@@ -582,16 +595,21 @@ fn root(e: &Expr) -> Option<LocalId> {
     }
 }
 
-/// The fields a chain of field and tuple reads goes through, outermost last.
-fn path(e: &Expr) -> Vec<FieldId> {
-    match &e.kind {
-        ExprKind::Field { base, index } | ExprKind::TupleIndex { base, index } => {
-            let mut path = path(base);
-            path.push(*index);
-            path
-        }
-        _ => Vec::new(),
+/// Adds the fields a chain of field and tuple reads goes through to `out`,
+/// outermost last, and answers where they are.
+fn path(mut e: &Expr, out: &mut Vec<FieldId>) -> Range<usize> {
+    let start = out.len();
+    while let ExprKind::Field { base, index } | ExprKind::TupleIndex { base, index } = &e.kind {
+        out.push(*index);
+        e = base;
     }
+    out.get_mut(start..).unwrap_or_default().reverse();
+    start..out.len()
+}
+
+/// The path at `range` in `paths`.
+fn at<'p>(paths: &'p [FieldId], range: &Range<usize>) -> &'p [FieldId] {
+    paths.get(range.clone()).unwrap_or_default()
 }
 
 /// Replaces every read of a planned local under `e` with the pieces it reads.
@@ -600,9 +618,10 @@ fn path(e: &Expr) -> Vec<FieldId> {
 fn rewrite(e: &mut Expr, plans: &Plans) {
     if let Some(root) = root(e) {
         if let Some(plan) = planned(plans, root) {
-            let path = path(e);
-            let (node, depth) = plan.reach(&path);
-            if depth < path.len() {
+            let mut fields = Vec::new();
+            path(e, &mut fields);
+            let (node, depth) = plan.reach(&fields);
+            if depth < fields.len() {
                 typed::children_mut(e, &mut |c| rewrite(c, plans));
             } else {
                 *e = node.rebuild(e.span);
@@ -624,7 +643,10 @@ fn rewrite(e: &mut Expr, plans: &Plans) {
 /// if it is one: a piece read whole has every field named, and one read
 /// only as itself is a local.
 fn updated<'p>(base: &Expr, plans: &'p Plans) -> Option<&'p Node> {
-    let (node, _) = planned(plans, root(base)?)?.reach(&path(base));
+    let plan = planned(plans, root(base)?)?;
+    let mut fields = Vec::new();
+    path(base, &mut fields);
+    let (node, _) = plan.reach(&fields);
     (!node.kids.is_empty()).then_some(node)
 }
 

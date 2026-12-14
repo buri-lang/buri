@@ -356,12 +356,13 @@ pub enum Work {
     ImportsResolvedForDeadCode,
     /// Expressions `unused-variable` walks (`commands/lint.rs`).
     NodesWalkedForUnusedVariables,
-    /// Functions whose body outgrew the per-node buffers the rc plan's scan
-    /// reuses from one function to the next (`rc.rs`).
-    RcScanBuffersGrown,
+    /// Times a buffer the rc plan reuses from one function to the next had
+    /// to grow: the scan's per-node buffers, the locals a `let` binds, and
+    /// the locals a body consumes (`rc.rs`).
+    RcBuffersGrown,
 }
 
-const WORKS: usize = Work::RcScanBuffersGrown as usize + 1;
+const WORKS: usize = Work::RcBuffersGrown as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -438,7 +439,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "lint names kept for unused imports",
     "lint imports resolved for dead code",
     "nodes walked for unused variables",
-    "rc scan buffers grown",
+    "rc buffers grown",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
