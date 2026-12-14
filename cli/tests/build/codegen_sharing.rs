@@ -1883,3 +1883,129 @@ fn each_kind_of_edit_to_a_unit_reaches_its_object() {
     assert!(compiled > 0, "moving the abort compiled nothing");
     assert_eq!(aborted(&scratch), place(30));
 }
+
+/// `//lib/shapes`: a `Held` holding a list of `Inner`s, each holding a
+/// `Mood`, and a function that makes one. Each edit swaps one piece of the
+/// source for another.
+const SHAPES: &str = "export enum Mood {\n    Calm,\n    Loud(Str),\n}\n\n\
+     export struct Inner {\n    export mood: Mood,\n    export n: Int,\n}\n\n\
+     export struct Held {\n    export first: Str,\n    export pad: Int,\n    \
+     export more: Str,\n    export second: Int,\n    export items: [Inner],\n}\n\n\
+     export fn made(): Held {\n    \
+     Held { first: \"first\", pad: 0, more: \"more\", second: 2, \
+     items: [Inner { mood: .Loud(\"loud\"), n: 3 }] }\n}\n";
+
+/// `//lib/use`: reads `Held`'s fields, and is never edited.
+const SHAPES_USE: &str = "from \"platform/effect\" import { Allocator };\n\
+     from \"core/str\" import * as str;\n\
+     from \"//lib/shapes\" import { Held };\n\n\
+     export fn said<C: Allocator>(ctx: C, held: Held, k: Int): Str {\n    \
+     str.format(ctx, \"${held.first} ${held.second} ${held.items.length()} ${k}\")\n}\n";
+
+/// `//cmd/shapes`: holds a `Held` behind an actor, whose code is sized from
+/// `Held`'s layout and the layouts it reaches, and prints what the actor
+/// answers.
+const SHAPES_MAIN: &str = "from \"core/actor\" import * as actor;\n\
+     from \"core/actor\" import { Actor, Stepped };\n\
+     from \"platform/effect\" import { Allocator, Stdout, Tasks };\n\
+     from \"native\" import { NativeHost };\n\
+     from \"core/io\" import * as io;\n\
+     from \"//lib/shapes\" import { Held, made };\n\
+     from \"//lib/use\" import { said };\n\n\
+     fn holder<C: Allocator>(): Actor<C, Held, Int, Str> {\n    \
+     Actor {\n        \
+     state: made(),\n        \
+     step: fn(c, held, k) => Stepped { state: held, answer: said(c, held, k) },\n        \
+     onStop: .None,\n    \
+     }\n}\n\n\
+     export fn main(host: NativeHost): Result<(), Str> {\n    \
+     let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Tasks: host.tasks };\n    \
+     let held = actor.start(ctx, holder());\n    \
+     let said = held.sendMessage(ctx, 1).withDefault(\"none\");\n    \
+     let _ = io.println(ctx, said).ignore();\n    \
+     let _ = held.stop(ctx).ignore();\n    \
+     .Ok(())\n}\n";
+
+/// **Each kind of edit to a type reaches the objects sized from it.** The
+/// standard library's actor code holds `//lib/shapes`'s `Held`, and names it
+/// alike whatever its fields are. One edit at a time changes a field's type,
+/// the fields' order, a variant of a type reached across a list, or a field of
+/// that type, and the rebuilt executable prints the same, runs clean, and is
+/// byte for byte the one a clean build makes.
+#[test]
+fn each_kind_of_edit_to_a_type_reaches_the_objects_sized_from_it() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = Scratch::repo("codegen-sharing-shapes");
+    scratch.write(
+        "lib/shapes/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/shapes/lib.buri", SHAPES);
+    scratch.write(
+        "lib/use/BUILD.buri",
+        "library {\n  dependencies: [\"//lib/shapes\"]\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/use/lib.buri", SHAPES_USE);
+    scratch.write(
+        "cmd/shapes/BUILD.buri",
+        &format!(
+            "binary {{\n  dependencies: [\"//lib/shapes\", \"//lib/use\"]\n  outputs: [{{ platform: \"native\", variant: \"{}\" }}]\n}}\n",
+            host_variant()
+        ),
+    );
+    scratch.write("cmd/shapes/main.buri", SHAPES_MAIN);
+    let ran = |scratch: &Scratch, edit: &str| {
+        let (out, code, err) = checked_run(scratch, "cmd/shapes");
+        assert_eq!(
+            (out.as_str(), code),
+            ("first 2 1 1\n", Some(0)),
+            "{edit}: {err}"
+        );
+    };
+    build(&scratch, "//cmd/shapes", false);
+    ran(&scratch, "before any edit");
+
+    let edits: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "a field's type",
+            &[("pad: Int,", "pad: Str,"), ("pad: 0,", "pad: \"pad\",")],
+        ),
+        (
+            "the fields' order",
+            &[(
+                "export pad: Int,\n    export more: Str,",
+                "export more: Str,\n    export pad: Int,",
+            )],
+        ),
+        (
+            "a variant added",
+            &[(
+                "    Loud(Str),\n",
+                "    Loud(Str),\n    Torn(Str, Str, Str),\n",
+            )],
+        ),
+        (
+            "a nested field's type",
+            &[("n: Int,", "n: Str,"), ("n: 3 }", "n: \"three\" }")],
+        ),
+    ];
+    for (edit, swaps) in edits {
+        for (from, to) in swaps {
+            scratch.edit("lib/shapes/lib.buri", from, to);
+        }
+        build(&scratch, "//cmd/shapes", false);
+        ran(&scratch, edit);
+        let rebuilt = executable(&scratch, "cmd/shapes");
+        scratch.run(&["clean"]).ok();
+        build(&scratch, "//cmd/shapes", false);
+        assert!(
+            executable(&scratch, "cmd/shapes") == rebuilt,
+            "{edit}: the rebuilt executable differs from a clean build's"
+        );
+        scratch.write("lib/shapes/lib.buri", SHAPES);
+        build(&scratch, "//cmd/shapes", false);
+    }
+}

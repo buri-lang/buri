@@ -2536,7 +2536,7 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// The IR hash covers bytes a [`Keyer`](super::unit_key::Keyer) writes from
 /// each function's structure: every field emission reads, with callees and
 /// types named by content, never by `FuncIdx` or `TypeId`. The layout hash is
-/// text, `Layout`'s `Debug`, so a reader can print what moved it.
+/// made of the closure digest of each type the unit names ([`Shapes::closure`]).
 ///
 /// The types a unit "names" are the aggregates in its functions' signatures, in
 /// their values' types, and in the structural operations that take one. But the
@@ -2559,12 +2559,12 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// owner's own computed layout; a field behind a pointer, a list element, or an
 /// erased carrier's element is caught now. See [`Shapes::closure_signature`].
 ///
-/// The shape lines are sorted **as text**, not by `TypeId`. A `TypeId` is a
+/// The digests are sorted by value, not by `TypeId`. A `TypeId` is a
 /// program-global interning index, so ordering by it makes an unrelated unit's
-/// `shapes` string depend on which types some other module happened to name
-/// first — the same defect the IR hash would have if it named callees by
-/// `FuncIdx`. Sorting the rendered lines gives a total order derived from the
-/// content, so the string moves only when a layout this unit names moves.
+/// term depend on which types some other module happened to name first — the
+/// same defect the IR hash would have if it named callees by `FuncIdx`. A
+/// digest is derived from content, so the term moves only when a layout this
+/// unit names moves.
 ///
 /// A unit `known` has hashes for is not keyed again: they are its hashes, from
 /// another program's lowering of it ([`lower_unbuilt`]). Who names a function
@@ -2610,10 +2610,17 @@ fn unit_hashes(
             (hash_bytes(&keyer.bytes), types, compared)
         },
     );
-    // Then each unit's layout term, on this thread, so that one [`Shapes`]
-    // memo renders each type once. The units of a program reach mostly the
-    // same types, and a memo per core rendered each of them once per core.
-    let mut shapes = Shapes::new(tables);
+    // Then each unit's layout term, on this thread, against the one
+    // [`ShapeMemo`] every program over these tables shares, so that each type
+    // is rendered and closed over once per build. The units of a program reach
+    // mostly the same types, and a memo per core did each of them once per
+    // core.
+    let mut memo = tables
+        .later::<UnitMemo>()
+        .shapes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut shapes = Shapes::new(tables, &mut memo);
     known
         .iter()
         .zip(named)
@@ -2752,6 +2759,8 @@ struct UnitHashes {
 struct UnitMemo {
     shared: std::sync::atomic::AtomicBool,
     made: std::sync::Mutex<Made>,
+    /// Every program's layout terms read it ([`Shapes`]), shared or not.
+    shapes: std::sync::Mutex<ShapeMemo>,
 }
 
 /// What [`UnitMemo`] keeps of each unit and each function, by its key.
@@ -3348,111 +3357,289 @@ fn agrees_with_full_making(
 
 /// One type's line in a unit's layout term, and the types it reaches.
 struct Shape {
-    /// The digest of `show(ty) layout`, one entry of
-    /// [`Shapes::closure_signature`].
+    /// The digest of the type's name and computed layout ([`layout_bytes`]).
     line: [u8; 32],
     /// Its type arguments and constituent parts, then — for a nominal type —
     /// the types of its fields or its variants' fields, which is where a shape
-    /// reached only across a pointer lives.
+    /// reached only across a pointer lives. Only types with a layout ([`shaped`]).
     reaches: Vec<crate::compiler::semantics::types::Ty>,
+    /// The digest of every line this type reaches, itself included, once
+    /// [`Shapes::closure`] has walked it.
+    closure: Option<[u8; 32]>,
 }
 
-/// A memo of [`Shape`]s, over one program's `Tables`.
+/// The [`Shape`] of each type any program over one `Tables` has keyed.
 ///
-/// A program's units name mostly the same types — strings, lists, the
-/// prelude's options — so each type is rendered and walked once per program
-/// rather than once per unit that reaches it. A line is a function of the type
-/// and `tables` alone, so the memo changes no key.
-struct Shapes<'a> {
-    tables: &'a Tables,
-    layouts: layout::Layouts<'a>,
-    memo: crate::hash::Map<crate::compiler::semantics::types::Ty, Shape>,
+/// A line, its reaches and its closure are functions of the type and the
+/// tables alone, so the memo changes no key. The programs of one build name
+/// mostly the same types — strings, lists, the prelude's options — so each
+/// type is rendered, walked and closed over once per build rather than once
+/// per program, or once per unit that reaches it.
+#[derive(Default)]
+struct ShapeMemo {
+    shapes: crate::hash::Map<crate::compiler::semantics::types::Ty, Shape>,
+    /// The recursion analysis a layout is computed over, by how many
+    /// constructors the tables held when it was made: tables only grow, and an
+    /// analysis made before they grew doesn't know the new constructors.
+    cycles: crate::hash::Map<usize, std::sync::Arc<layout::Cycles>>,
 }
 
-impl<'a> Shapes<'a> {
-    fn new(tables: &'a Tables) -> Self {
+/// One program's walk over a [`ShapeMemo`].
+struct Shapes<'a, 'm> {
+    tables: &'a Tables,
+    /// Made the first time a type the memo lacks needs its layout.
+    layouts: Option<layout::Layouts<'a>>,
+    memo: &'m mut ShapeMemo,
+    /// A line's bytes, kept between types so it is allocated once.
+    bytes: Vec<u8>,
+}
+
+/// Whether a type has a layout worth folding in. A bare parameter or an
+/// inference variable has none, and cannot be reached in a monomorphized
+/// program anyway.
+fn shaped(ty: crate::compiler::semantics::types::Ty) -> bool {
+    use crate::compiler::semantics::types::TyKind;
+    !matches!(
+        ty.kind(),
+        TyKind::Var(_) | TyKind::Param(_) | TyKind::SelfTy | TyKind::Error
+    )
+}
+
+/// Appends type `ty`'s line to `out`: its name, then every field of its
+/// computed `layout`, each behind a tag or a count, so two different lines
+/// never write the same bytes.
+///
+/// A type is written by its name, `types::show`, never by an interning index.
+fn layout_bytes(
+    tables: &Tables,
+    ty: crate::compiler::semantics::types::Ty,
+    layout: &layout::Layout,
+    out: &mut Vec<u8>,
+) {
+    use crate::compiler::semantics::types;
+    use layout::{At, EnumRepr, Repr};
+    fn word(out: &mut Vec<u8>, n: u32) {
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    fn name(out: &mut Vec<u8>, name: &str) {
+        word(out, name.len() as u32);
+        out.extend_from_slice(name.as_bytes());
+    }
+    fn at(out: &mut Vec<u8>, a: &At) {
+        match a {
+            At::Word(_) => out.push(0),
+            At::Byte(_) => out.push(1),
+        }
+        word(out, a.bytes());
+    }
+    fn ats<'x>(out: &mut Vec<u8>, all: impl ExactSizeIterator<Item = &'x At>) {
+        word(out, all.len() as u32);
+        for a in all {
+            at(out, a);
+        }
+    }
+    name(out, &types::show(tables, None, &[], &ty));
+    word(out, layout.size);
+    word(out, layout.align);
+    word(out, layout.stride);
+    ats(out, layout.fields.iter());
+    match &layout.repr {
+        Repr::Zero => out.push(0),
+        Repr::Scalar(s) => {
+            out.push(1);
+            out.push(*s as u8);
+        }
+        Repr::Str => out.push(2),
+        Repr::List => out.push(3),
+        Repr::Closure => out.push(4),
+        Repr::Aggregate => out.push(5),
+        Repr::Enum { repr, variants } => {
+            out.push(6);
+            match repr {
+                EnumRepr::Bare { tag } => {
+                    out.push(0);
+                    out.push(*tag as u8);
+                }
+                EnumRepr::Niche { null_at, payload } => {
+                    out.push(1);
+                    word(out, null_at.bytes());
+                    name(out, &types::show(tables, None, &[], payload));
+                }
+                EnumRepr::Tagged { tag, payload } => {
+                    out.push(2);
+                    out.push(*tag as u8);
+                    word(out, *payload);
+                }
+            }
+            word(out, variants.len() as u32);
+            for fields in variants {
+                ats(out, fields.iter());
+            }
+        }
+    }
+}
+
+impl<'a, 'm> Shapes<'a, 'm> {
+    fn new(tables: &'a Tables, memo: &'m mut ShapeMemo) -> Self {
         Shapes {
             tables,
-            layouts: layout::Layouts::new(tables),
-            memo: crate::hash::Map::default(),
+            layouts: None,
+            memo,
+            bytes: Vec::new(),
         }
     }
 
-    /// The layout term for one unit: the computed layout of every type in the
-    /// transitive closure of the types the unit names, as the digest of each
-    /// type's rendered line, sorted.
+    /// The layout term for one unit: the closure digest ([`Shapes::closure`])
+    /// of each aggregate the unit's functions name ([`Keyer`](super::unit_key::Keyer)),
+    /// sorted.
     ///
-    /// Seeded with the aggregates a unit's functions name ([`Keyer`](super::unit_key::Keyer))
-    /// and then walked through every type each of those reaches — type
-    /// arguments, an array's element, a tuple's or a closure's parts, and a
-    /// struct's fields or an enum's variants' fields. A one-level `Layout`
-    /// stops at a pointer, a list's `{ ptr, len }`, or an erased carrier, so a
-    /// type whose shape a unit's glue is sized from — but which the unit
-    /// reaches only across one of those boundaries — would otherwise be absent
-    /// from the key (buri-lang/buri#196). The closure reaches it, so a change
-    /// to its shape moves the layout hash and the unit is rebuilt rather than
-    /// served stale.
+    /// A one-level `Layout` stops at a pointer, a list's `{ ptr, len }`, or an
+    /// erased carrier, so a type whose shape a unit's glue is sized from — but
+    /// which the unit reaches only across one of those boundaries — would
+    /// otherwise be absent from the key (buri-lang/buri#196). A closure digest
+    /// covers every line its type reaches, so a change to any of those shapes
+    /// moves the layout hash and the unit is rebuilt rather than served stale.
     ///
-    /// A `HashSet` of the visited `Ty` bounds the walk: a recursive type (a
-    /// `Tree` whose `Node` holds a `Tree`) is entered once. Each type is
-    /// rendered by `types::show`, which is derived from the type and not from
-    /// its interning index, so — like the sort being on the line's digest —
-    /// the term moves only when a layout it names moves. Sorting digests
-    /// rather than lines compares a byte or two where lines share long
-    /// prefixes, and the line is rendered and digested once per program.
+    /// Each digest is derived from content, never from an interning index, so
+    /// — like the sort being on the digests — the term moves only when a
+    /// layout it names moves.
     fn closure_signature(
         &mut self,
         seeds: impl Iterator<Item = crate::compiler::semantics::types::Ty>,
     ) -> String {
-        use crate::compiler::semantics::types::{Ty, TyKind};
-
-        let mut seen: crate::hash::Set<Ty> = crate::hash::Set::default();
-        let mut stack: Vec<Ty> = seeds.collect();
-        while let Some(ty) = stack.pop() {
-            // Only the shaped types have a layout worth folding in; a bare
-            // parameter or an inference variable has none and cannot be
-            // reached in a monomorphized program anyway.
-            if matches!(
-                ty.kind(),
-                TyKind::Var(_) | TyKind::Param(_) | TyKind::SelfTy | TyKind::Error
-            ) {
-                continue;
-            }
-            if !seen.insert(ty) {
-                continue;
-            }
-            stack.extend(self.shape(ty).reaches.iter().copied());
-        }
-        let mut lines: Vec<[u8; 32]> = seen
-            .iter()
-            .filter_map(|ty| self.memo.get(ty))
-            .map(|shape| shape.line)
+        let mut digests: Vec<[u8; 32]> = seeds
+            .filter(|ty| shaped(*ty))
+            .map(|ty| self.closure(ty))
             .collect();
-        lines.sort_unstable();
+        digests.sort_unstable();
+        digests.dedup();
         let mut h = crate::build::cache::Sha256::new();
-        for line in &lines {
-            h.update(line);
-        }
+        h.update(digests.as_flattened());
         h.finish()
+    }
+
+    /// The digest of every line `root` reaches, itself included: type
+    /// arguments, an array's element, a tuple's or a closure's parts, and a
+    /// struct's fields or an enum's variants' fields, transitively.
+    ///
+    /// Types that reach each other — a `Tree` whose `Node` holds a `Tree` —
+    /// share one digest: the strongly connected components of the reach graph
+    /// are found with Tarjan's algorithm, and a component's digest is its
+    /// members' lines, sorted, then the digests of the components it reaches,
+    /// sorted. Every line a type reaches is in its own component or behind a
+    /// component it reaches, so a change to any of them moves the digest. Each
+    /// component is digested once per build, however many units reach it.
+    fn closure(&mut self, root: crate::compiler::semantics::types::Ty) -> [u8; 32] {
+        use crate::compiler::semantics::types::Ty;
+        use crate::diagnostics::Invariant as _;
+
+        if let Some(done) = self.shape(root).closure {
+            return done;
+        }
+        // Tarjan's visit order and low link per type this walk entered.
+        let mut order: crate::hash::Map<Ty, (u32, u32)> = crate::hash::Map::default();
+        let mut component: Vec<Ty> = Vec::new();
+        let mut calls: Vec<(Ty, usize)> = vec![(root, 0)];
+        order.insert(root, (0, 0));
+        component.push(root);
+        while let Some(&mut (v, ref mut next)) = calls.last_mut() {
+            let reaches = &self
+                .memo
+                .shapes
+                .get(&v)
+                .or_ice("an entered type is shaped")
+                .reaches;
+            if let Some(&w) = reaches.get(*next) {
+                *next = next.saturating_add(1);
+                if self.shape(w).closure.is_some() {
+                    continue;
+                }
+                match order.get(&w) {
+                    // Still on the component stack: every type this walk
+                    // entered and didn't close is.
+                    Some(&(seen, _)) => {
+                        let low = &mut order.get_mut(&v).or_ice("a type on the walk was entered").1;
+                        *low = (*low).min(seen);
+                    }
+                    None => {
+                        let n = order.len() as u32;
+                        order.insert(w, (n, n));
+                        component.push(w);
+                        calls.push((w, 0));
+                    }
+                }
+                continue;
+            }
+            calls.pop();
+            let (seen, low) = *order.get(&v).or_ice("a type on the walk was entered");
+            if let Some(&(parent, _)) = calls.last() {
+                let up = &mut order
+                    .get_mut(&parent)
+                    .or_ice("a type on the walk was entered")
+                    .1;
+                *up = (*up).min(low);
+            }
+            if seen != low {
+                continue;
+            }
+            let at = component
+                .iter()
+                .rposition(|t| *t == v)
+                .or_ice("a component's root is on the stack");
+            let members = component.split_off(at);
+            let shapes = &mut self.memo.shapes;
+            let of = |t: &Ty| shapes.get(t).or_ice("an entered type is shaped");
+            let mut lines: Vec<[u8; 32]> = members.iter().map(|t| of(t).line).collect();
+            lines.sort_unstable();
+            // Every type a member reaches outside the component was closed
+            // before it, and no member is closed yet.
+            let mut beyond: Vec<[u8; 32]> = members
+                .iter()
+                .flat_map(|t| &of(t).reaches)
+                .filter_map(|w| shapes.get(w).and_then(|s| s.closure))
+                .collect();
+            beyond.sort_unstable();
+            beyond.dedup();
+            let mut h = crate::build::cache::Sha256::new();
+            h.update(&(lines.len() as u32).to_le_bytes());
+            for line in lines.iter().chain(&beyond) {
+                h.update(line);
+            }
+            let digest = h.finish_bytes();
+            for t in &members {
+                shapes
+                    .get_mut(t)
+                    .or_ice("an entered type is shaped")
+                    .closure = Some(digest);
+            }
+        }
+        self.memo
+            .shapes
+            .get(&root)
+            .and_then(|s| s.closure)
+            .or_ice("the walk closed its root")
     }
 
     fn shape(&mut self, ty: crate::compiler::semantics::types::Ty) -> &Shape {
         use crate::compiler::semantics::types::{self, TyKind};
+        use crate::diagnostics::Invariant as _;
 
-        let tables = self.tables;
-        let layouts = &mut self.layouts;
-        self.memo.entry(ty).or_insert_with(|| {
+        if !self.memo.shapes.contains_key(&ty) {
             crate::profile::work(crate::profile::Work::TypeLayoutsKeyed, 1);
+            let tables = self.tables;
+            let memo = &mut *self.memo;
+            let layouts = self.layouts.get_or_insert_with(|| {
+                let cycles = memo
+                    .cycles
+                    .entry(tables.tycons.len())
+                    .or_insert_with(|| std::sync::Arc::new(layout::Cycles::new(tables)))
+                    .clone();
+                layout::Layouts::with_cycles(tables, cycles)
+            });
+            self.bytes.clear();
+            layout_bytes(tables, ty, &layouts.shared(&ty), &mut self.bytes);
             let mut line = crate::build::cache::Sha256::new();
-            line.update(
-                format!(
-                    "{} {:?}\n",
-                    types::show(tables, None, &[], &ty),
-                    layouts.of(ty)
-                )
-                .as_bytes(),
-            );
-            let line = line.finish_bytes();
+            line.update(&self.bytes);
             let mut reaches = Vec::new();
             match ty.kind() {
                 TyKind::Con(id, args) => {
@@ -3472,8 +3659,18 @@ impl<'a> Shapes<'a> {
                 TyKind::Ctx(..) => reaches.extend(types::field_types(tables, &ty)),
                 _ => {}
             }
-            Shape { line, reaches }
-        })
+            reaches.retain(|t| shaped(*t));
+            let shape = Shape {
+                line: line.finish_bytes(),
+                reaches,
+                closure: None,
+            };
+            memo.shapes.insert(ty, shape);
+        }
+        self.memo
+            .shapes
+            .get(&ty)
+            .or_ice("a type just shaped is in the memo")
     }
 }
 
