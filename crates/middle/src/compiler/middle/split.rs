@@ -160,15 +160,26 @@ impl Split<'_> {
     fn split_body(&mut self, body: &mut Expr, params: &[LocalId]) {
         self.collect(body, true);
         let mut plans: Plans = Vec::new();
-        let mut scoped: Plans = Vec::new();
+        let mut scoped = Vec::new();
         for l in params.iter().copied().chain(std::mem::take(&mut self.lets)) {
             match self.plan(l) {
-                Some((node, false)) => plans.push((l, node)),
-                Some((node, true)) => scoped.push((l, node)),
+                Some((node, None)) => plans.push((l, node)),
+                Some((node, Some(paths))) => scoped.push((l, node, paths)),
                 None => {}
             }
         }
-        for (l, node) in scoped {
+        for (l, mut node, paths) in scoped {
+            let known = tally(body, l, &mut *self.counted);
+            let mut cx = Placing {
+                apply: None,
+                counted: &mut *self.counted,
+            };
+            if !place(body, l, &mut cx, known) {
+                continue;
+            }
+            for path in &paths {
+                self.name(&mut node, path);
+            }
             let span = self.locals.get(l).span;
             let stmt = Stmt::Let {
                 pattern: self.pattern(&node, span),
@@ -177,11 +188,10 @@ impl Split<'_> {
             };
             let plans = vec![(l, node)];
             let mut cx = Placing {
-                plans: &plans,
-                stmt,
+                apply: Some((&plans, stmt)),
                 counted: &mut *self.counted,
             };
-            place(body, l, &mut cx);
+            place(body, l, &mut cx, known);
         }
         if plans.is_empty() {
             return;
@@ -330,9 +340,10 @@ impl Split<'_> {
         self.locals.get(l).ty
     }
 
-    /// How `l` is taken apart, if it pays to, and whether only where it is
-    /// read in pieces ([`Scope`]) rather than where it is bound.
-    fn plan(&mut self, l: LocalId) -> Option<(Node, bool)> {
+    /// How `l` is taken apart, if it pays to. A local taken apart only where
+    /// it is read in pieces ([`place`]) comes with the paths of those reads,
+    /// still to be named.
+    fn plan(&mut self, l: LocalId) -> Option<(Node, Option<Vec<Vec<FieldId>>>)> {
         let mut reads = self
             .seen
             .get_mut(l.index())
@@ -369,10 +380,13 @@ impl Split<'_> {
         if !pays {
             return None;
         }
+        if scoped {
+            return Some((root, Some(reads.into_iter().map(|r| r.path).collect())));
+        }
         for read in &reads {
             self.name(&mut root, &read.path);
         }
-        Some((root, scoped))
+        Some((root, None))
     }
 
     /// Takes `node` apart along `path` as far as a struct or a tuple goes,
@@ -714,8 +728,7 @@ fn tally_into(e: &Expr, l: LocalId, counted: &mut dyn Counted, out: &mut (u32, b
 ///
 /// Called with nothing after `e` reading `l` whole, and keeps that true of
 /// every part it goes into.
-fn place(e: &mut Expr, l: LocalId, cx: &mut Placing) -> bool {
-    let (parts, whole) = tally(e, l, cx.counted);
+fn place(e: &mut Expr, l: LocalId, cx: &mut Placing, (parts, whole): (u32, bool)) -> bool {
     if parts == 0 {
         return false;
     }
@@ -736,46 +749,51 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing) -> bool {
             // statement holding that read can have some after it.
             let first = counts.iter().skip(from).position(|c| c.0 > 0);
             let first = first.map_or(from.saturating_sub(1), |k| k.saturating_add(from));
-            if after == 0 || counts.get(first).is_some_and(|c| c.0 == after) {
+            let here = counts.get(first).copied().unwrap_or_default();
+            if after == 0 || here.0 == after {
                 return match stmts.get_mut(first) {
-                    Some(s) => place(stmt_value_mut(s), l, cx),
-                    None => tail.as_deref_mut().is_some_and(|t| place(t, l, cx)),
+                    Some(s) => place(stmt_value_mut(s), l, cx, here),
+                    None => tail.as_deref_mut().is_some_and(|t| place(t, l, cx, here)),
                 };
             }
-            for s in stmts.iter_mut().skip(first) {
-                rewrite(stmt_value_mut(s), cx.plans);
+            if let Some((plans, stmt)) = &cx.apply {
+                for s in stmts.iter_mut().skip(first) {
+                    rewrite(stmt_value_mut(s), plans);
+                }
+                if let Some(t) = tail {
+                    rewrite(t, plans);
+                }
+                stmts.insert(first, stmt.clone());
             }
-            if let Some(t) = tail {
-                rewrite(t, cx.plans);
-            }
-            stmts.insert(first, cx.stmt.clone());
             true
         }
         ExprKind::If { cond, then, else_ } => {
-            let (c, t, f) = (
-                tally(cond, l, cx.counted).0,
-                tally(then, l, cx.counted).0,
-                tally(else_, l, cx.counted).0,
-            );
-            match (c == 0 || whole, t > 0, f > 0) {
-                (true, true, false) => place(then, l, cx),
-                (true, false, true) => place(else_, l, cx),
+            let c = tally(cond, l, cx.counted).0;
+            let t = tally(then, l, cx.counted);
+            let f = tally(else_, l, cx.counted);
+            match (c == 0 || whole, t.0 > 0, f.0 > 0) {
+                (true, true, false) => place(then, l, cx, t),
+                (true, false, true) => place(else_, l, cx, f),
                 _ => !whole && wrap(e, cx),
             }
         }
         ExprKind::Match { arms, .. } => {
             let mut holding = arms
                 .iter_mut()
-                .filter(|a| tally(&a.body, l, cx.counted).0 > 0);
+                .map(|a| (tally(&a.body, l, cx.counted), &mut a.body))
+                .filter(|(n, _)| n.0 > 0);
             match (holding.next(), holding.next()) {
-                (Some(arm), None) => place(&mut arm.body, l, cx),
+                (Some((n, body)), None) => place(body, l, cx, n),
                 _ => !whole && wrap(e, cx),
             }
         }
         ExprKind::Loop { entries } => {
-            let mut holding = entries.iter_mut().filter(|x| tally(x, l, cx.counted).0 > 0);
+            let mut holding = entries
+                .iter_mut()
+                .map(|x| (tally(x, l, cx.counted), x))
+                .filter(|(n, _)| n.0 > 0);
             match (holding.next(), holding.next()) {
-                (Some(entry), None) => place(entry, l, cx),
+                (Some((n, entry)), None) => place(entry, l, cx, n),
                 _ => false,
             }
         }
@@ -795,18 +813,20 @@ fn stmt_value_mut(s: &mut Stmt) -> &mut Expr {
     }
 }
 
-/// What [`place`] puts in front of the reads in pieces, and how it rewrites
-/// them.
+/// How [`place`] rewrites the reads in pieces, and what it puts in front of
+/// them. `None` only asks whether there is a place, so the pieces get names
+/// only for a local that is taken apart.
 struct Placing<'a> {
-    plans: &'a Plans,
-    stmt: Stmt,
+    apply: Option<(&'a Plans, Stmt)>,
     counted: &'a mut dyn Counted,
 }
 
 /// `e` with its reads rewritten to the pieces, after the `let` that takes
 /// the local apart.
 fn wrap(e: &mut Expr, cx: &mut Placing) -> bool {
-    rewrite(e, cx.plans);
-    prepend(e, vec![cx.stmt.clone()]);
+    if let Some((plans, stmt)) = &cx.apply {
+        rewrite(e, plans);
+        prepend(e, vec![stmt.clone()]);
+    }
     true
 }
