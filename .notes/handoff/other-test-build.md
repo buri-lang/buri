@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md.
 
 ## Landed in phase 2
 
@@ -14,10 +14,15 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 
 - `check_tests_assert` keeps per function whether it reaches an assertion, across tests: 27.6k bodies walked fell to 11.9k, `other` -1.6%. Guard: `profile::lint_walks_a_helper_the_tests_share_once`. E2E: `linting/tests_sharing_helpers`.
 
+## Landed in phase 5
+
+- `program_text` writes runs of plain tokens through a stack buffer, short spellings as a 16-byte window: 476 M to 340 M over 1,371 files, byte-identical, `other` -1.6%. No work count drops; unit test `program_text_spells_what_one_token_at_a_time_spells`.
+- The census's `read` and `variants` sets are hash sets (-12 M).
+
 ## Left, by CPU saved
 
-- **Lint census** (~263 M): `Census::mention` per expression. One walk already. It would need a cheaper type mention, not fewer walks.
-- **`Text::of` identifiers** (~164 M): one hash lookup per identifier plus `Owned::declares`.
-- **Typed walks**: lint still runs about ten separate `typed::walk`s per body. Fusing them is a big refactor.
-- **Test keys** (1.10 B): the full lex in `program_text` is what the token-stream key is made of. Identical invalidation needs it. Sharing the lex with the parse holds tokens in memory, and a whitespace stripper reuses less. Both are trade-offs, not done. Phase 4 tried streaming program text into SHA-256 through a buffered sink and a per-line newline cursor: byte-identical, but slower (487 M against 475 M over 1,371 files), so not landed. The emission itself costs ~270 M of the ~450 M; the lex ~175 M.
+- **`Text::of`** (~284 M a lint of the private copy; identifier loop 117 M): an open-addressing table keyed by an 8-byte prefix took 60 instructions an identifier against 119 in a bench (~44 M, ~0.5%), about 40 lines. Not done.
+- **Lint census** (~155 M; bodies loop 152 M, 915k mentions, 29% miss `mentioned`): skipping a type equal to the last one saved only 0.9 M, not landed. Needs a cheaper miss path.
+- **Typed walks**: about ten `typed::walk`s a body, ~40 instructions a node each, ~260 M together from `check_ctx_rebindings` through `check_test_titles`. Fusing them is a big refactor.
+- **Test keys**: `program_text` is now ~148 M of emission over a ~192 M lex. Streaming into SHA-256 was slower (phase 4). Sharing the lex with the parse is a trade-off awaiting the user.
 - **Repeated repo walks**: `collect_packages` plus the sources listing cost about 0.02 s together. Taking packages from the listing changes edge cases (a dangling or non-file `BUILD.buri`), and `Workspace::load` runs before `Sources` exists. Not done.

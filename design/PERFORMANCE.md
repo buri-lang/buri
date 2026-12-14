@@ -12872,6 +12872,41 @@ times the walks at twice the tests before the change. The e2e case
 `linting/tests_sharing_helpers` orders tests so each one asks what the previous
 one found out, cycles included.
 
+### 6.237 `program_text` writes through a stack buffer, 2026-12-14
+
+`other` on the private test build fell from 8,464 / 8,292 M to 8,307 / 8,185 M
+instructions (-1.6%), two runs each, side by side, at load 2–29. Test results
+match (6,048 passed, 96 failed). `program_text` over the workspace's 1,371
+files fell from 476 M to 340 M, with the lex at 192 M of both. Its output is
+byte-identical over those files and over the repository's 10,469.
+On the `monorepo` goals workspace, `other` fell from 20,397 to 20,325
+instructions a line in a build and from 16,264 to 15,877 in a test build.
+
+- **Runs of plain tokens skip the doc checks.** Only a token with doc lines or
+  a `//!` line above it needs more than its own bytes. The loop finds the next
+  such token and writes the run up to it in an inner loop.
+- **Writes go to a 1 KB stack buffer.** A store to a local array replaces a
+  push that re-reads the vector's length and capacity.
+- **A spelling of 16 bytes or fewer is copied as a fixed 16-byte window.** The
+  next write covers the excess, so it costs two moves, not a `memcpy` call.
+- **An empty or one-byte gap is settled by a comparison**, not a search for a
+  newline.
+
+Lint's census also keeps its `(type, field)` and `(type, variant)` sets as hash
+sets, which saves 12 M of its 167 M. Nothing reads their order.
+
+No work count drops, so there's no new guard. The unit test
+`program_text_spells_what_one_token_at_a_time_spells` checks the output against
+a plain token-at-a-time spelling at the buffer and window edges.
+
+Measured and not taken:
+
+- **Skipping the census's type lookup when a type repeats the last one.** 16%
+  of mentions repeat, but it saved 0.9 M.
+- **An open-addressing table for lint's identifier map.** It takes 60
+  instructions an identifier against 119. It would save about 44 M (0.5%) for
+  about 40 more lines.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
