@@ -666,16 +666,6 @@ impl<J> Queue<J> {
     /// heavy one the budget has room for, whichever is queued first; and only
     /// when there is neither, the highest-ranked run.
     fn take(&self) -> Option<(J, Held<'_>)> {
-        self.take_or(true)
-    }
-
-    /// The job [`Queue::take`] would start, without waiting for one: `None`
-    /// when there is none to start now.
-    fn take_now(&self) -> Option<(J, Held<'_>)> {
-        self.take_or(false)
-    }
-
-    fn take_or(&self, wait: bool) -> Option<(J, Held<'_>)> {
         let mut state = self.lock();
         loop {
             let held = state.held;
@@ -700,7 +690,7 @@ impl<J> Queue<J> {
             if let Some((_, job)) = state.later.pop_first() {
                 return Some((job, Held { room: None }));
             }
-            if state.closed || !wait {
+            if state.closed {
                 return None;
             }
             state = self
@@ -1098,16 +1088,16 @@ where
     };
     let phase = crate::profile::current();
     if width <= 1 && one_thread() {
+        // The queue closes only after `drive` returns, so a wait for a result
+        // always finds a job here: with none queued, no result could come.
         let next = || {
-            let Some((job, held)) = queue.take_now() else {
-                return false;
-            };
-            let _phase = crate::profile::adopt(phase);
-            let tell = Tell { results: &results };
-            results.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || work(job, held, &queue, &tell),
-            )));
-            true
+            let _ = queue.take().map(|(job, held)| {
+                let _phase = crate::profile::adopt(phase);
+                let tell = Tell { results: &results };
+                results.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || work(job, held, &queue, &tell),
+                )));
+            });
         };
         let _ = results.inline.set(&next);
         let _closing = Closing(&queue);
@@ -1177,8 +1167,8 @@ pub struct Results<'a, R> {
     inbox: std::sync::Mutex<std::collections::VecDeque<std::thread::Result<R>>>,
     arrived: std::sync::Condvar,
     /// Under [`one_thread`], runs the next job on the thread that waits for a
-    /// result, and says whether there was one.
-    inline: std::sync::OnceLock<&'a (dyn Fn() -> bool + Sync)>,
+    /// result.
+    inline: std::sync::OnceLock<&'a (dyn Fn() + Sync)>,
 }
 
 impl<R> Results<'_, R> {
@@ -1200,11 +1190,9 @@ impl<R> Results<'_, R> {
             }
             if let Some(next) = self.inline.get() {
                 drop(inbox);
-                let ran = next();
+                next();
                 inbox = self.lock();
-                if ran {
-                    continue;
-                }
+                continue;
             }
             inbox = self
                 .arrived
