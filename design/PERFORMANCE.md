@@ -12542,6 +12542,34 @@ with the walk and 2.36 times with the search; the bound is 3. The bind change
 has no count of its own, since it makes each lookup cheaper rather than
 fewer; the goals rows hold it.
 
+### 6.228 Twin fits take one compare, and the ELF linker looks up less, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 12,449.5 to
+12,061.1 instructions per line (-3.12%), its test build from 14,585.2 to
+14,202.9 (-2.62%) and ci from 27,574.9 to 26,647.0 (-3.37%). Callgrind of the
+monorepo-ci test build's main process on the VM read 2,042.4 M for the base
+and 2,005.5 M for the change (load 3 to 5). All 145 ELF files there, linked
+programs included, and all 142 Mach-O objects of the same build on macOS are
+byte-identical.
+
+- **A fold twin's fit is one mask and one compare per hole.** Every `imm12`
+  scale is a power of two, so a literal fits all of a hole's fields when its
+  low bits under the largest scale are clear and it is below 4096 times the
+  smallest. `library::Fit` keeps both, with the hole's slot code. A stencil
+  keeps only the fold twins it has. `Jit::emit_key` fell from 94.0 M to
+  88.6 M.
+- **The in-process ELF linker looks up less.** Only a GOT relocation asks the
+  GOT, only a section reached the first time asks the discarded groups, and
+  only global symbols ask the globals. `SHF_LINK_ORDER` children come from a
+  binary search, and `.eh_frame`'s address is found only for `.eh_frame`.
+  `direct_elf` fell from 118.6 M to 90.8 M.
+
+Guard, failing without its change: `profile::a_linux_link_looks_a_symbol_up_a_few_times_not_every_relocation`
+(Linux only). A small program's link made 52,067 lookups for 8,858
+relocations before and 18,316 after; the bound is three a relocation. The fit
+check has no count of its own, since it makes each check cheaper rather than
+fewer; the goals rows hold it.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
