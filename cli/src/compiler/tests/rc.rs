@@ -14,7 +14,7 @@ use super::local_id;
 use crate::compiler::middle::ir;
 use crate::compiler::middle::monomorphize::{self, Func, Program};
 use crate::compiler::middle::rc::*;
-use crate::compiler::semantics::typed::{self, Expr, ExprKind, Stmt};
+use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
 use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty, TyKind};
 use crate::diagnostics::{Diagnostics, SourceMap};
 use crate::hash::Map as HashMap;
@@ -201,7 +201,8 @@ struct Balance<'a> {
     /// Arm bodies that take their scrutinee apart (`FuncPlan::taken_apart`),
     /// with the scrutinee and the counted names the pattern binds: the
     /// scrutinee's count becomes one count per name as the arm is entered.
-    taken_at: HashMap<NodeId, (Target, Vec<LocalId>)>,
+    /// A split match's arm may take apart several elements, each its own.
+    taken_at: HashMap<NodeId, Vec<(Target, Vec<LocalId>)>>,
     errors: Vec<String>,
 }
 
@@ -300,7 +301,7 @@ impl Balance<'_> {
         for l in self.fresh_at.get(&id).cloned().unwrap_or_default() {
             st.bump(l, 1);
         }
-        if let Some((t, names)) = self.taken_at.get(&id).cloned() {
+        for (t, names) in self.taken_at.get(&id).cloned().unwrap_or_default() {
             match t {
                 Target::Node(n) => st.bump_temp(n, -1),
                 Target::Local(l) | Target::LocalExcept(l, _) => st.bump(l, -1),
@@ -395,7 +396,9 @@ impl Balance<'_> {
                 // The scrutinee's own mode is decided by the plan: a drop
                 // of it at an arm entry is what "the match consumed it"
                 // looks like from outside.
-                let consumed = self.consumes_scrutinee(scrutinee)
+                let split = self.plan.split.binary_search(&id).is_ok();
+                let consumed = split
+                    || self.consumes_scrutinee(scrutinee)
                     || (matches!(scrutinee.kind, ExprKind::Local(_))
                         && self.takes_apart(id, arms.iter().map(|a| a.guard.is_some())));
                 // The same promotion the scan makes for a compound scrutinee.
@@ -433,6 +436,16 @@ impl Balance<'_> {
                         st.bump(*l, 1);
                     }
                 }
+                // A split match's elements are each consumed the same way.
+                if let (true, ExprKind::Tuple(elems)) = (split, &scrutinee.kind) {
+                    for e in elems {
+                        if let ExprKind::Local(l) = &e.kind {
+                            if self.counted_local(*l) {
+                                st.bump(*l, 1);
+                            }
+                        }
+                    }
+                }
                 let mut k = 1usize;
                 let mut branches: Vec<(&Expr, NodeId, Mode)> = Vec::new();
                 for a in arms {
@@ -454,7 +467,25 @@ impl Balance<'_> {
                         let mut names: Vec<LocalId> = Vec::new();
                         a.pattern.binds(&mut names);
                         names.retain(|b| self.counted_local(*b));
-                        self.taken_at.insert(bid, (whole, names));
+                        self.taken_at.insert(bid, vec![(whole, names)]);
+                    }
+                    if let (true, PatKind::Tuple(ps), ExprKind::Tuple(elems)) =
+                        (split, &a.pattern.kind, &scrutinee.kind)
+                    {
+                        for &(_, k, _) in self.plan.parts_apart.iter().filter(|p| p.0 == bid) {
+                            let (Some(p), Some(ExprKind::Local(t))) =
+                                (ps.get(k as usize), elems.get(k as usize).map(|e| &e.kind))
+                            else {
+                                continue;
+                            };
+                            let mut names: Vec<LocalId> = Vec::new();
+                            p.binds(&mut names);
+                            names.retain(|b| self.counted_local(*b));
+                            self.taken_at
+                                .entry(bid)
+                                .or_default()
+                                .push((Target::Local(*t), names));
+                        }
                     }
                     branches.push((&a.body, bid, mode));
                     k += 1;

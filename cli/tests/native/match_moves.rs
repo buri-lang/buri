@@ -404,6 +404,181 @@ test "children moved out of their boxes" {
     passes("boxed-children", test, 1);
 }
 
+/// A child's own children moved out under a pattern of its variant, and a
+/// tuple of two values the function is done with, each element its own
+/// scrutinee: taken apart, handed back whole by an arm that names it rather
+/// than the pattern, read beside a pattern that names its parts, released
+/// unread, and matched beside a number. Each tree is also matched while
+/// something else still holds it, which keeps every part.
+#[test]
+fn nested_patterns_and_matched_pairs_move_children_out() {
+    let test = r#"
+enum Ex { Num(Int), Name(Str), Sum(Ex, Ex) }
+
+fn sum(a: Ex, b: Ex): Ex {
+    match ((a, b)) {
+        (.Num(x), .Num(y)) => .Num(x + y),
+        (.Num(0), _) => b,
+        (_, .Num(0)) => a,
+        (.Num(x), .Sum(.Num(y), r)) => sum(.Num(x + y), r),
+        (.Sum(.Name(n), l), .Sum(.Sum(p, q), r)) => .Sum(.Name(n), .Sum(l, .Sum(p, .Sum(q, r)))),
+        (.Sum(l, r), _) => sum(l, sum(r, b)),
+        _ => .Sum(a, b),
+    }
+}
+
+fn shown<C: Allocator>(ctx: C, e: Ex): Str {
+    match (e) {
+        .Num(n) => str.format(ctx, "${n}"),
+        .Name(s) => s,
+        .Sum(l, r) => str.format(ctx, "(${shown(ctx, l)}+${shown(ctx, r)})"),
+    }
+}
+
+fn named<C: Allocator>(ctx: C, s: Str): Ex {
+    .Name(str.format(ctx, "${s}"))
+}
+
+fn inner(e: Ex): Str {
+    match (e) {
+        .Sum(.Sum(.Name(s), _), _) => s,
+        .Sum(.Name(s), .Num(_)) => s,
+        _ => "none",
+    }
+}
+
+fn beside(e: Ex, n: Int): Ex {
+    match ((e, n)) {
+        (.Sum(.Num(x), r), 0) => .Sum(r, .Num(x)),
+        (.Sum(l, _), 1) => l,
+        (other, _) => other,
+    }
+}
+
+fn reread<C: Allocator>(ctx: C, a: Ex, b: Ex): Str {
+    match ((a, b)) {
+        (.Sum(l, _), .Name(s)) => str.format(ctx, "${s}:${shown(ctx, l)}:${shown(ctx, a)}"),
+        (_, other) => shown(ctx, other),
+    }
+}
+
+test "nested patterns and matched pairs" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(shown(ctx, sum(.Num(1), .Num(2))), "3");
+    assert.equal(shown(ctx, sum(.Num(0), named(ctx, "x"))), "x");
+    assert.equal(shown(ctx, sum(named(ctx, "y"), .Num(0))), "y");
+    assert.equal(shown(ctx, sum(.Num(2), .Sum(.Num(3), named(ctx, "z")))), "(5+z)");
+    let left: Ex = .Sum(named(ctx, "a"), named(ctx, "b"));
+    let right: Ex = .Sum(.Sum(named(ctx, "c"), named(ctx, "d")), named(ctx, "e"));
+    assert.equal(shown(ctx, sum(left, right)), "(a+(b+(c+(d+e))))");
+    let kept: Ex = .Sum(.Sum(named(ctx, "f"), .Num(4)), named(ctx, "g"));
+    assert.equal(shown(ctx, sum(kept, named(ctx, "h"))), "(f+(4+(g+h)))");
+    assert.equal(shown(ctx, kept), "((f+4)+g)");
+    assert.equal(inner(kept), "f");
+    assert.equal(inner(.Sum(named(ctx, "i"), .Num(1))), "i");
+    assert.equal(inner(.Sum(.Num(1), .Num(1))), "none");
+    assert.equal(shown(ctx, beside(.Sum(.Num(7), named(ctx, "j")), 0)), "(j+7)");
+    assert.equal(shown(ctx, beside(kept, 1)), "(f+4)");
+    assert.equal(shown(ctx, beside(kept, 2)), "((f+4)+g)");
+    assert.equal(reread(ctx, kept, named(ctx, "k")), "k:(f+4):((f+4)+g)");
+    assert.equal(reread(ctx, .Num(1), named(ctx, "m")), "m");
+}
+"#;
+    passes("nested-pairs", test, 1);
+}
+
+/// A sum folded into the number at its left, as a symbolic simplifier does:
+/// `folded` adds 1 to `.Add(.Val(n), x)` each step, and `zero` adds 0, which
+/// answers its right argument unchanged.
+const SUMS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+enum E { Val(Int), Var(Str), Add(E, E) }
+
+fn add(a: E, b: E): E {
+  match ((a, b)) {
+    (.Val(x), .Val(y)) => .Val(x + y),
+    (.Val(0), _) => b,
+    (_, .Val(0)) => a,
+    (.Val(x), .Add(.Val(y), r)) => add(.Val(x + y), r),
+    _ => .Add(a, b),
+  }
+}
+
+fn folded(e: E, k: Int): E {
+  if (k == 0) { e } else { folded(add(.Val(1), e), k - 1) }
+}
+
+fn zero(e: E, k: Int): E {
+  if (k == 0) { e } else { zero(add(.Val(0), e), k - 1) }
+}
+
+fn first(e: E): Int {
+  match (e) {
+    .Add(.Val(n), _) => n,
+    _ => -1,
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let k = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let start: E = .Add(.Val(0), .Var("x".repeat(ctx, 3)));
+  let answer = if (mode == "folded") {
+    first(folded(start, k))
+  } else if (mode == "zero") {
+    first(zero(start, k)) + k
+  } else {
+    0
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The most instructions a step of adding zero may cost.
+const ZERO_STEP: u64 = 65;
+
+/// **A sum folded into its left number reuses the blocks it took apart, on
+/// LLVM, and adding zero takes no count.** The match is on a pair of the two
+/// arguments, and one arm names a variant inside a boxed child. The pair took
+/// a count on each argument and released it after the arms: adding zero cost
+/// 89 instructions a step on LLVM and 117 on the copy-and-patch backend.
+/// Each element is now a scrutinee of its own, and the step is 46 and 55,
+/// under [`ZERO_STEP`] with room for the machine's noise. Each fold
+/// allocated the two boxes of the new sum and freed the old two. The block
+/// count is exact, so that bound needs no headroom. The copy-and-patch
+/// backend still frees the old boxes and allocates new ones.
+#[test]
+fn a_sum_folded_through_a_matched_pair_reuses_its_blocks() {
+    const STEPS: u64 = 200_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("sums", SUMS);
+        let steps = STEPS.to_string();
+        let args = [steps.as_str()];
+        let want = format!("{STEPS}\n");
+        let (folded, blocks) = per_op(backend, &binary, "folded", &args, STEPS, &want);
+        let (zero, _) = per_op(backend, &binary, "zero", &args, STEPS, &want);
+        eprintln!(
+            "{backend}: folded {folded:?} ({blocks} blocks), zero {zero:?} instructions a step"
+        );
+        if backend == "llvm" && blocks > 0 {
+            failures.push(format!("{backend}: {blocks} blocks for {STEPS} folds"));
+        }
+        if let Some(zero) = zero.filter(|z| *z > ZERO_STEP) {
+            failures.push(format!(
+                "{backend}: adding zero is {zero} instructions a step, over {ZERO_STEP}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Two payloads swapped through a tail call, `ops` times, against the same two
 /// carried as arguments: a value built only to be taken apart again.
 const SWAPS: &str = r#"

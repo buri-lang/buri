@@ -422,6 +422,15 @@ pub struct FuncPlan {
     /// a box nothing else holds is freed without touching what it held.
     /// Sorted. Native only.
     pub unboxes: Vec<NodeId>,
+    /// The `match`es, by their nodes, on a tuple whose every counted element
+    /// is a local the function is done with: each element is a scrutinee of
+    /// its own, which each arm takes apart, hands on or releases. The tuple
+    /// itself holds no count. Sorted. Native only. See [`Scan::split`].
+    pub split: Vec<NodeId>,
+    /// The tuple positions of a [`FuncPlan::split`] match that an arm takes
+    /// apart, by the arm body's node, and whether the position moves a boxed
+    /// field out, as [`FuncPlan::unboxes`] does a whole pattern's. Sorted.
+    pub parts_apart: Vec<(NodeId, u32, bool)>,
     /// Under [`Options::sharing`], the names those arms bind that can reach a
     /// list. Each takes the scrutinee's mark rather than one of its own, as a
     /// `let`'s names do. Sorted.
@@ -481,6 +490,8 @@ impl Default for FuncPlan {
             moved: Vec::new(),
             taken_apart: Vec::new(),
             unboxes: Vec::new(),
+            split: Vec::new(),
+            parts_apart: Vec::new(),
             inherited: Vec::new(),
             addresses: Addresses::default(),
         }
@@ -496,7 +507,8 @@ impl FuncPlan {
     }
 
     /// Every node the plan names, sorted: each site's node and target node,
-    /// each update that moved a field and each arm that unboxes.
+    /// each update that moved a field and each arm that unboxes, whole or
+    /// by tuple position.
     pub fn named(&self) -> Vec<u32> {
         let mut wanted: Vec<u32> = Vec::with_capacity(self.sites.len().saturating_mul(2));
         for site in &self.sites {
@@ -507,6 +519,12 @@ impl FuncPlan {
         }
         wanted.extend(self.moved.iter().map(|(n, _)| n.0));
         wanted.extend(self.unboxes.iter().map(|n| n.0));
+        wanted.extend(
+            self.parts_apart
+                .iter()
+                .filter(|(_, _, boxed)| *boxed)
+                .map(|(n, _, _)| n.0),
+        );
         wanted.sort_unstable();
         wanted.dedup();
         wanted
@@ -1173,6 +1191,8 @@ fn scan_func(
             moved: Vec::new(),
             taken_apart: Vec::new(),
             unboxes: Vec::new(),
+            split: Vec::new(),
+            parts_apart: Vec::new(),
             inherited: Vec::new(),
             addresses: Addresses::default(),
         };
@@ -1220,6 +1240,8 @@ fn scan_func(
                 moved: Vec::new(),
                 taken_apart: Vec::new(),
                 unboxes: Vec::new(),
+                split: Vec::new(),
+                parts_apart: Vec::new(),
                 boxed: false,
                 inherited: Vec::new(),
                 plain: f.params.iter().copied().collect(),
@@ -1303,6 +1325,10 @@ fn scan_func(
             plan.taken_apart.sort_unstable();
             plan.unboxes = scan.unboxes;
             plan.unboxes.sort_unstable();
+            plan.split = scan.split;
+            plan.split.sort_unstable();
+            plan.parts_apart = scan.parts_apart;
+            plan.parts_apart.sort_unstable();
             plan.inherited = scan.inherited;
             plan.inherited.sort_unstable();
             // By node, so `lower` can find one `?`'s list by a binary search
@@ -2820,6 +2846,10 @@ struct Scan<'a> {
     taken_apart: Vec<NodeId>,
     /// [`FuncPlan::unboxes`], as it fills.
     unboxes: Vec<NodeId>,
+    /// [`FuncPlan::split`], as it fills.
+    split: Vec<NodeId>,
+    /// [`FuncPlan::parts_apart`], as it fills.
+    parts_apart: Vec<(NodeId, u32, bool)>,
     /// Whether the last [`Scan::apart`] met a boxed field.
     boxed: bool,
     /// [`FuncPlan::inherited`], as it fills.
@@ -3553,19 +3583,19 @@ impl Scan<'_> {
     ///
     /// `left` is what [`Scan::branches`] answered, `tick` the set's tick before
     /// it ran, and `ids` where each branch's drops go. The union of the
-    /// branches is left in `live`, less `token`: a consumed scrutinee, which is
-    /// out of the balancing question.
+    /// branches is left in `live`, less `tokens`: consumed scrutinees, which
+    /// are out of the balancing question.
     fn balance(
         &mut self,
         live: &mut Live,
         tick: u64,
         ids: &[NodeId],
         left: Branches,
-        token: Option<LocalId>,
+        tokens: &[LocalId],
     ) {
         let left = match left {
             Branches::Whole(wholes) => {
-                self.balance_whole(live, ids, &wholes, token);
+                self.balance_whole(live, ids, &wholes, tokens);
                 return;
             }
             Branches::Split(left) => left,
@@ -3575,11 +3605,9 @@ impl Scan<'_> {
         let mut kept_extra: Vec<LocalId> = Vec::new();
         for l in &left {
             if let Left::Added(added) = l {
-                kept_extra.extend(
-                    added.iter().copied().filter(|x| {
-                        Some(*x) != token && !live.contains(x) && self.owned.contains(x)
-                    }),
-                );
+                kept_extra.extend(added.iter().copied().filter(|x| {
+                    !tokens.contains(x) && !live.contains(x) && self.owned.contains(x)
+                }));
             }
         }
         kept_extra.sort_by_key(|l| l.index());
@@ -3591,8 +3619,8 @@ impl Scan<'_> {
                 }
             }
         }
-        if let Some(t) = token {
-            live.remove(&t);
+        for t in tokens {
+            live.remove(t);
         }
         // What any other branch lacks is an owned local some branch made live
         // and it did not.
@@ -3618,14 +3646,14 @@ impl Scan<'_> {
         live: &mut Live,
         ids: &[NodeId],
         left: &[Whole],
-        token: Option<LocalId>,
+        tokens: &[LocalId],
     ) {
         let mut union: HashSet<LocalId> = HashSet::default();
         for mine in left {
             union.extend(mine.live.iter().copied());
         }
-        if let Some(t) = token {
-            union.remove(&t);
+        for t in tokens {
+            union.remove(t);
         }
         for (bid, mine) in ids.iter().zip(left) {
             let extra = self.owned_extra(&mine.live, &union);
@@ -3912,7 +3940,7 @@ impl Scan<'_> {
                         every &= me.diverged;
                     })
                 });
-                self.balance(live, tick, &ids, left, None);
+                self.balance(live, tick, &ids, left, &[]);
                 let cid = self.child(id, 0);
                 self.expr(cond, cid, live, Mode::Borrow);
                 // What the condition read for the last time is dropped after
@@ -4221,7 +4249,11 @@ impl Scan<'_> {
             }
             _ => None,
         };
-        let owns = token.is_some();
+        let parts = match token {
+            Some(_) => Vec::new(),
+            None => self.split(scrutinee, arms, live),
+        };
+        let owns = token.is_some() || !parts.is_empty();
         // A scrutinee the match built dies with it, so its arms take it apart
         // too ([`Scan::arm`]). Only where no arm needs the whole value kept.
         // Under `sharing` the names then own what they bind, as a `let`'s
@@ -4260,7 +4292,7 @@ impl Scan<'_> {
             .any(|a| a.guard.is_some() || binds_something(&a.pattern));
         let root = match token {
             Some(_) => None,
-            None if inline || !reads_words => None,
+            None if owns || inline || !reads_words => None,
             None => {
                 borrowed_root(scrutinee).filter(|r| self.is_counted(*r) && self.owned.contains(r))
             }
@@ -4322,7 +4354,7 @@ impl Scan<'_> {
             if let Some(r) = holds {
                 me.enliven(live, r);
             }
-            me.arm(a, *gid, *bid, live, mode, token, built, retains);
+            me.arm(a, *gid, *bid, live, mode, (token, &parts), built, retains);
             if let Some(r) = holds {
                 me.push(*bid, Position::After, RcOp::DecRef, Target::Local(r));
             }
@@ -4345,7 +4377,14 @@ impl Scan<'_> {
         // is out of the balancing question entirely. Leaving it in made
         // `balance` add, to each arm that was done with it, the drop that arm
         // had already been given: two decrements against one count.
-        self.balance(live, tick, &ids, left, token);
+        let tokens: Vec<LocalId> = token
+            .into_iter()
+            .chain(parts.iter().flatten().copied())
+            .collect();
+        self.balance(live, tick, &ids, left, &tokens);
+        if !parts.is_empty() {
+            self.split.push(id);
+        }
         self.held.truncate(held);
         let sid = self.child(id, 0);
         // A counted compound scrutinee is owned for `Scan::children`'s reason:
@@ -4432,11 +4471,14 @@ impl Scan<'_> {
         bid: NodeId,
         live: &mut Live,
         mode: Mode,
-        token: Option<LocalId>,
+        (token, parts): (Option<LocalId>, &[Option<LocalId>]),
         built: Option<NodeId>,
         retains: bool,
     ) {
-        let owns = token.is_some() || retains || (built.is_some() && binds_something(&a.pattern));
+        let owns = token.is_some()
+            || !parts.is_empty()
+            || retains
+            || (built.is_some() && binds_something(&a.pattern));
         let mut bound: Vec<LocalId> = Vec::new();
         a.pattern.binds(&mut bound);
         bound.sort_by_key(|l| l.index());
@@ -4581,6 +4623,13 @@ impl Scan<'_> {
                 self.push(bid, Position::Before, RcOp::DecRef, Target::Local(*b));
             }
         }
+        if !parts.is_empty() {
+            self.arm_parts(a, bid, live, parts, &fresh_bound);
+            for b in &bound {
+                live.remove(b);
+            }
+            return;
+        }
         // A scrutinee the arm is done with is taken apart: each name keeps the
         // count the scrutinee held for it, and an unread name is released here.
         // Never under a guard, which holds the token and rules out `built`.
@@ -4629,6 +4678,112 @@ impl Scan<'_> {
         for b in &bound {
             live.remove(b);
         }
+    }
+
+    /// [`Scan::arm`] for a [`FuncPlan::split`] match, where each element of
+    /// the tuple is a scrutinee of its own. One the body reads is the body's
+    /// to dispose of, and each of its names the body reads takes a count of
+    /// its own at the entry. One the arm is done with is taken apart, as
+    /// [`Scan::arm`] takes apart a whole scrutinee, where its pattern can be;
+    /// otherwise its names take counts in the same way and it is released at
+    /// the entry.
+    fn arm_parts(
+        &mut self,
+        a: &typed::Arm,
+        bid: NodeId,
+        live: &Live,
+        parts: &[Option<LocalId>],
+        fresh_bound: &[LocalId],
+    ) {
+        let mut retained: Vec<LocalId> = Vec::new();
+        let mut dropped: Vec<LocalId> = Vec::new();
+        let ps: &[Pattern] = match &a.pattern.kind {
+            PatKind::Tuple(ps) => ps,
+            _ => &[],
+        };
+        for (k, t) in parts.iter().enumerate() {
+            let Some(t) = *t else {
+                continue;
+            };
+            let done = !live.contains(&t);
+            let Some(p) = ps.get(k) else {
+                if done {
+                    dropped.push(t);
+                }
+                continue;
+            };
+            let mut names: Vec<LocalId> = Vec::new();
+            p.binds(&mut names);
+            names.retain(|b| !fresh_bound.contains(b) && self.is_counted(*b));
+            if done && !names.is_empty() && self.apart(p) {
+                let at = u32::try_from(k).unwrap_or(u32::MAX);
+                self.parts_apart.push((bid, at, self.boxed));
+                dropped.extend(names.iter().filter(|b| !live.contains(b)));
+            } else {
+                retained.extend(names.iter().filter(|b| live.contains(b)));
+                if done {
+                    dropped.push(t);
+                }
+            }
+        }
+        for b in retained {
+            self.push(bid, Position::Before, RcOp::IncRef, Target::Local(b));
+        }
+        for b in dropped {
+            self.push(bid, Position::Before, RcOp::DecRef, Target::Local(b));
+        }
+    }
+
+    /// The elements of a tuple scrutinee, as [`FuncPlan::split`] reads them:
+    /// each counted one a local this function owns, names once and reads
+    /// nowhere after the match, and `None` for each uncounted one, which
+    /// reads none of those locals. Empty where the tuple is anything else,
+    /// where no element is counted, where an arm has a guard or names the
+    /// whole tuple, and under `sharing`.
+    fn split(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[typed::Arm],
+        live: &Live,
+    ) -> Vec<Option<LocalId>> {
+        let ExprKind::Tuple(elems) = &scrutinee.kind else {
+            return Vec::new();
+        };
+        let shaped = arms.iter().all(|a| {
+            a.guard.is_none()
+                && match &a.pattern.kind {
+                    PatKind::Tuple(ps) => ps.len() == elems.len(),
+                    PatKind::Wild => true,
+                    _ => false,
+                }
+        });
+        if self.opts.sharing || !shaped {
+            return Vec::new();
+        }
+        let mut parts: Vec<Option<LocalId>> = Vec::with_capacity(elems.len());
+        let mut read: Vec<LocalId> = Vec::new();
+        for e in elems {
+            if !self.counted_ty(&e.ty.clone()) {
+                collect_locals(e, &mut read);
+                parts.push(None);
+                continue;
+            }
+            match &e.kind {
+                ExprKind::Local(l)
+                    if self.is_counted(*l)
+                        && self.owned.contains(l)
+                        && !live.contains(l)
+                        && !parts.contains(&Some(*l)) =>
+                {
+                    parts.push(Some(*l));
+                }
+                _ => return Vec::new(),
+            }
+        }
+        if parts.iter().all(Option::is_none) || read.iter().any(|l| parts.contains(&Some(*l))) {
+            return Vec::new();
+        }
+        parts
     }
 
     /// Whether `body` hands `r` on, or a counted piece of it: to a parameter
@@ -4686,7 +4841,8 @@ impl Scan<'_> {
     /// A position with no name holds nothing counted. A boxed field of a
     /// variant is a block of its own: its name takes the block's count and
     /// `lower` moves the value out of it ([`FuncPlan::unboxes`]), so it needs
-    /// a name of its own. A boxed struct field, or one under `sharing`, is
+    /// a name of its own, or a variant pattern that takes the moved value
+    /// apart in turn. A boxed struct field, or one under `sharing`, is
     /// left to the scrutinee's release. An array pattern reads elements out
     /// of a list's block, and an alternative names what one side matched and
     /// not the other's.
@@ -4698,7 +4854,10 @@ impl Scan<'_> {
             PatKind::Variant { fields, .. } if !self.opts.sharing => fields.iter().all(|f| {
                 if self.counted.boxes(&p.ty, &f.pattern.ty) {
                     self.boxed = true;
-                    matches!(f.pattern.kind, PatKind::Bind { .. }) && self.takes_apart(&f.pattern)
+                    matches!(
+                        f.pattern.kind,
+                        PatKind::Bind { .. } | PatKind::Variant { .. }
+                    ) && self.takes_apart(&f.pattern)
                 } else {
                     self.takes_apart(&f.pattern)
                 }

@@ -907,6 +907,10 @@ struct Sites<'p> {
     /// [`rc::FuncPlan::unboxes`]: the arm bodies whose boxed names take
     /// their box's count ([`FnLower::unbox`]).
     unboxes: &'p [rc::NodeId],
+    /// [`rc::FuncPlan::parts_apart`]: by the arm body, the tuple positions
+    /// of a split match that the arm takes apart, and whether each moves a
+    /// boxed field out.
+    parts_apart: &'p [(rc::NodeId, u32, bool)],
 }
 
 impl<'p> Sites<'p> {
@@ -914,7 +918,11 @@ impl<'p> Sites<'p> {
         let Some(body) = body else {
             return Sites::default();
         };
-        if plan.sites.is_empty() && plan.moved.is_empty() && plan.unboxes.is_empty() {
+        if plan.sites.is_empty()
+            && plan.moved.is_empty()
+            && plan.unboxes.is_empty()
+            && !plan.parts_apart.iter().any(|(_, _, boxed)| *boxed)
+        {
             return Sites::default();
         }
         debug_assert!(plan.sites.is_sorted_by_key(Sites::key));
@@ -923,6 +931,7 @@ impl<'p> Sites<'p> {
             ids: HashMap::default(),
             moved: &plan.moved,
             unboxes: &plan.unboxes,
+            parts_apart: &plan.parts_apart,
         };
         // The plan recorded where its nodes are, for this body.
         debug_assert!(
@@ -952,6 +961,16 @@ impl<'p> Sites<'p> {
     fn unboxes(&self, body: &Expr) -> bool {
         self.id_of(body)
             .is_some_and(|n| self.unboxes.binary_search(&n).is_ok())
+    }
+
+    /// The tuple positions whose boxed names the arm with this body moves out
+    /// of their boxes, in a match [`rc::FuncPlan::split`] names.
+    fn part_unboxes(&self, body: &Expr) -> impl Iterator<Item = u32> + '_ {
+        let n = self.id_of(body);
+        self.parts_apart
+            .iter()
+            .filter(move |(m, _, boxed)| *boxed && Some(*m) == n)
+            .map(|(_, k, _)| *k)
     }
 
     fn get(&self, node: rc::NodeId, at: rc::Position) -> &'p [rc::Site] {
@@ -2616,6 +2635,24 @@ impl FnLower<'_> {
         if self.sites.unboxes(&arm.body) {
             self.unbox_in(s, &arm.pattern);
         }
+        let parts: Vec<u32> = self.sites.part_unboxes(&arm.body).collect();
+        if let (false, PatKind::Tuple(ps)) = (parts.is_empty(), &arm.pattern.kind) {
+            let rec = self.record_of(&arm.pattern.ty);
+            let elements: Dense<FieldId, &Pattern> = ps.iter().collect();
+            for (i, p) in elements.entries() {
+                if !parts.contains(&(i.index() as u32)) {
+                    continue;
+                }
+                let ty = self.type_of(&p.ty);
+                let f = self.emit(ty, |dest| Inst::GetField {
+                    dest,
+                    agg: s,
+                    ty: rec,
+                    field: i,
+                });
+                self.unbox_in(f, p);
+            }
+        }
     }
 
     fn unbox_in(&mut self, val: ValueId, pat: &Pattern) {
@@ -2664,7 +2701,9 @@ impl FnLower<'_> {
     }
 
     /// One field of [`FnLower::unbox_in`]'s variant: a boxed name moves its
-    /// value out of the box, and a pattern under it is walked for more.
+    /// value out of the box, a boxed variant pattern moves it out and takes
+    /// it apart in turn, and a pattern under an unboxed field is walked for
+    /// more.
     fn unbox_field(
         &mut self,
         val: ValueId,
@@ -2683,6 +2722,15 @@ impl FnLower<'_> {
                 field: f.index,
             });
             self.bind(*local, v);
+        } else if let (true, PatKind::Variant { .. }) = (boxed, &f.pattern.kind) {
+            let v = self.emit(ty, |dest| Inst::Unbox {
+                dest,
+                agg: val,
+                ty: enum_ty,
+                variant,
+                field: f.index,
+            });
+            self.unbox_in(v, &f.pattern);
         } else if self.holds_box(&f.pattern) {
             let v = self.emit(ty, |dest| Inst::GetPayload {
                 dest,
