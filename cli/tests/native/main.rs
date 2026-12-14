@@ -431,6 +431,19 @@ mod split_text;
 // in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod hash_text;
+// An integer hashed: the number at every width, and what one `Int` hash
+// costs, counted rather than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod int_hashes;
+// Text read a character at a time and split into words: `charAt` and
+// `isSpace` on ASCII text and text that isn't, and what one `words` costs,
+// counted rather than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod ascii_reads;
+// A square root: the root at the ends of the float range, and what one costs,
+// counted rather than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod square_roots;
 // Lists `list.range` and `reverse` fill: their elements at every length,
 // stride and end of `Int`, and what an element costs, counted rather than
 // timed, on every backend built in.

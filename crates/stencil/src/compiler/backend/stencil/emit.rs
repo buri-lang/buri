@@ -3950,6 +3950,14 @@ impl Jit<'_> {
             P::U128 => self.c_call(runtime::HASH_U128, st, &[a, w, w8], &[], dest, "i"),
             P::I64 => self.c_call(runtime::HASH_I64, st, &[a, w], &[], dest, "i"),
             P::U64 => self.c_call(runtime::HASH_U64, st, &[a, w], &[], dest, "i"),
+            // A slot holds a narrow integer zero-extended, and JavaScript
+            // mixes a negative one's sign bits too (`ToUint32`).
+            P::I8 | P::I16 => {
+                let bits = if prim == P::I8 { 8 } else { 16 };
+                let scr = st.scratch + super::rtcall::SPARE_WORD * 8;
+                let at = self.widen(v, scr, bits, true);
+                self.c_call(runtime::MIX, st, &[a, Src::Word(at)], &[], dest, "i");
+            }
             _ => self.c_call(runtime::MIX, st, &[a, w], &[], dest, "i"),
         }
     }

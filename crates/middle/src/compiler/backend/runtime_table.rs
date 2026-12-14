@@ -2461,6 +2461,9 @@ pub const SHOW_STR: &str = "buri_rt_show_str";
 /// `buri_rt_mix(h: u64, x: u32) -> u64` — one 32-bit word into the
 /// accumulator. Every `Bool` and every integer up to 32 bits goes through this.
 pub const MIX: &str = "buri_rt_mix";
+/// The FNV-1a prime `buri_rt_mix` multiplies by, for a backend that open-codes
+/// the mix.
+pub const HASH_PRIME: u32 = 0x0100_0193;
 /// `buri_rt_hash_i64(h: u64, x: i64) -> u64` and `buri_rt_hash_u64` — a
 /// 64-bit integer as its fewest 32-bit words, so every bit is mixed.
 pub const HASH_I64: &str = "buri_rt_hash_i64";

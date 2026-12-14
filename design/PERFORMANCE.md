@@ -12487,6 +12487,36 @@ Guard, failing without its change: `profile::loop_variables_walk_only_bodies_tha
 `bodies walked for loop variables` is the same at 20 and 40 recursive
 functions that never jump.
 
+### 6.226 Release code calls the runtime less, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.63 to 2.55 over 43 programs. Every output matches.
+
+| Program | Before | After |
+|---|---:|---:|
+| wordcount | 6.27 | 3.18 |
+| nbody | 4.85 | 4.09 |
+| knucleotide | 4.51 | 4.28 |
+| hashmap | 2.47 | 2.34 |
+| sort_std | 1.55 | 1.28 |
+| raytracer | 1.64 | 1.37 |
+
+- **Integer hashes in line.** The release backend mixes an `Int`'s one, two
+  or three 32-bit words without a branch or a call.
+- **ASCII `charAt` and `isSpace`.** On an ASCII string the release backend
+  reads the byte, and `isSpace` below 0x80 is two compares. Other text still
+  goes to the runtime.
+- **`math.squareRoot`** is `llvm.sqrt`.
+
+Guards, each failing without its change:
+
+- `int_hashes::an_int_hashes_without_a_call`
+- `ascii_reads::an_ascii_character_read_makes_no_call`
+- `square_roots::a_square_root_makes_no_call`
+
+`int_hashes` also caught a copy-and-patch bug: a negative `I8` or `I16`
+hashed without its sign bits, so it disagreed with JavaScript. Fixed.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

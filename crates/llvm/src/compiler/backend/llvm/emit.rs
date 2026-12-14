@@ -3180,7 +3180,96 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
         }
         let argv = self.entry_args(state, code, entry, args, carried);
-        self.call_entry(state, code, dest, entry, answer, argv);
+        match (entry.key, answer, args) {
+            ("str.charAt", ir::Answer::Sum(e), &[text, at]) => {
+                let fast = self.ascii_char_at(state, text, at);
+                self.call_sum_or(state, dest, e, entry, argv, Some(fast));
+            }
+            ("character.isSpace", ir::Answer::Bool, &[c]) => {
+                self.is_space(state, code, dest, entry, c, argv);
+            }
+            // One instruction, rounded as the runtime's `f64::sqrt` is.
+            ("math.squareRoot", _, &[x]) => {
+                let x = self.get(state, x);
+                let ty = x.get_type();
+                let v = self.llvm_intrinsic(state.b, build::known().sqrt, [ty], &[x.into()]);
+                self.set(state, dest, v);
+            }
+            _ => self.call_entry(state, code, dest, entry, answer, argv),
+        }
+    }
+
+    /// Whether `str.charAt(text, at)` is a byte of an ASCII string, and that
+    /// byte's address. Such a string's scalars are its bytes, so the character
+    /// is the byte, and the runtime's walk is only for the rest.
+    fn ascii_char_at(
+        &mut self,
+        state: &mut Function<'ctx>,
+        text: ir::ValueId,
+        at: ir::ValueId,
+    ) -> (IntValue<'ctx>, PointerValue<'ctx>) {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let value = self.get(state, text);
+        let [_, ptr_v, raw] = repr::disassemble_n(b, value);
+        let raw = int(raw);
+        let at = int(self.get(state, at));
+        let bytes = b.and(raw, word.const_int(STR_LEN_MASK, false), "char.bytes");
+        let flag = b.and(raw, word.const_int(STR_ASCII_FLAG, false), "char.ascii");
+        let ascii = b.icmp(IntPredicate::NE, flag, word.const_zero(), "char.isascii");
+        // Unsigned, so a negative index is outside too.
+        let inside = b.icmp(IntPredicate::ULT, at, bytes, "char.in");
+        let fast = b.and(ascii, inside, "char.fast");
+        (fast, b.offset(ptr(ptr_v), at, "char.at"))
+    }
+
+    /// `character.isSpace(c)`: below 0x80 the answer is a tab through a
+    /// carriage return, or a space; past it the runtime's table answers.
+    fn is_space(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        dest: ir::ValueId,
+        entry: &runtime::Entry,
+        c: ir::ValueId,
+        argv: Vec<BasicMetadataValueEnum<'ctx>>,
+    ) {
+        let b = state.b;
+        let i32t = self.ctx.i32_type();
+        let c = int(self.get(state, c));
+        let space = b.icmp(IntPredicate::EQ, c, i32t.const_int(0x20, false), "space.sp");
+        let shifted = b.sub(c, i32t.const_int(0x09, false), "space.c");
+        let control = b.icmp(
+            IntPredicate::ULT,
+            shifted,
+            i32t.const_int(5, false),
+            "space.ctl",
+        );
+        let low = b.or(space, control, "space.low");
+        let ascii = b.icmp(
+            IntPredicate::ULT,
+            c,
+            i32t.const_int(0x80, false),
+            "space.ascii",
+        );
+        let here = b.block();
+        let call = self.ctx.append_basic_block(state.value, "space.call");
+        let join = self.ctx.append_basic_block(state.value, "space.done");
+        b.cond_br(ascii, join, call);
+        b.to_end(call);
+        self.call_entry(state, code, dest, entry, ir::Answer::Bool, argv);
+        let b = state.b;
+        let called = int(self.get(state, dest));
+        let called_end = b.block();
+        b.br(join);
+        b.to_end(join);
+        let low = b.zext(low, called.get_type(), "space.w");
+        let phi = b.phi(called.get_type(), "space");
+        phi.add_incoming(&[
+            (&low as &dyn BasicValue<'ctx>, here),
+            (&called as &dyn BasicValue<'ctx>, called_end),
+        ]);
+        self.set(state, dest, phi.as_basic_value());
     }
 
     /// One of `core/map`'s splices, or `list.push`, with the write in
@@ -4138,7 +4227,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 return;
             }
             ir::Answer::Sum(e) => {
-                self.call_sum(state, dest, e, entry, argv);
+                self.call_sum_or(state, dest, e, entry, argv, None);
                 return;
             }
             ir::Answer::Res(e) => {
@@ -7102,13 +7191,18 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// that: `list.get`, the one row generic in its element, is lowered inline
     /// (`lower::lists`), and the language has no method values to reach it
     /// another way.
-    fn call_sum(
+    ///
+    /// With `fast`, a condition and a byte's address: where the condition
+    /// holds, the payload is that byte, widened to a `Char`, and the entry is
+    /// not called (`str.charAt` on an ASCII string).
+    fn call_sum_or(
         &mut self,
         state: &mut Function<'ctx>,
         dest: ir::ValueId,
         e: ir::EnumTy,
         entry: &runtime::Entry,
         mut argv: Vec<BasicMetadataValueEnum<'ctx>>,
+        fast: Option<(IntValue<'ctx>, PointerValue<'ctx>)>,
     ) {
         let b = state.b;
         let (some_at, none_at) = (VariantId::SOME, VariantId::NONE);
@@ -7135,12 +7229,36 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             &param_types,
             Some(i32t.as_basic_type_enum()),
         );
+        // `BURI_OK` is `-1`, sign-extended into the `i32` the C side returns.
+        let ok = i32t.const_int(runtime::BURI_OK as u64, true);
+        let byte = fast.map(|(cond, at)| {
+            let read = self.ctx.append_basic_block(state.value, "sum.byte");
+            let call = self.ctx.append_basic_block(state.value, "sum.call");
+            b.cond_br(cond, read, call);
+            b.to_end(read);
+            let byte = int(b.load(self.ctx.i8_type(), at, Align::of(1), "sum.b"));
+            b.store(out, b.zext(byte, i32t, "sum.c"), Align::of(4));
+            b.to_end(call);
+            read
+        });
         let call = self.call_c(b, f, &argv);
         state.observed.allocates = true;
         state.observed.opaque = true;
-        let disc = int(b.answer(call));
-        // `BURI_OK` is `-1`, sign-extended into the `i32` the C side returns.
-        let ok = i32t.const_int(runtime::BURI_OK as u64, true);
+        let mut disc = int(b.answer(call));
+        if let Some(read) = byte {
+            let called = b.block();
+            let met = self.ctx.append_basic_block(state.value, "sum.met");
+            b.br(met);
+            b.to_end(read);
+            b.br(met);
+            b.to_end(met);
+            let phi = b.phi(i32t, "sum.disc");
+            phi.add_incoming(&[
+                (&ok as &dyn BasicValue<'ctx>, read),
+                (&disc as &dyn BasicValue<'ctx>, called),
+            ]);
+            disc = phi.as_basic_value().into_int_value();
+        }
         let is_ok = b.icmp(IntPredicate::EQ, disc, ok, "sum.ok");
         let some_bb = self.ctx.append_basic_block(state.value, "sum.some");
         let none_bb = self.ctx.append_basic_block(state.value, "sum.none");
@@ -7932,12 +8050,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             Prim::F64 => (runtime::HASH_F64, vec![value.into()]),
             // Wider than 32 bits, every word goes across, so every bit is mixed.
             Prim::I64 | Prim::U64 => {
-                let symbol = if prim == Prim::I64 {
-                    runtime::HASH_I64
-                } else {
-                    runtime::HASH_U64
-                };
-                (symbol, vec![value.into()])
+                let out = self.hash_word(b, int(acc), int(value), prim == Prim::I64);
+                self.set(state, dest, out.into());
+                return;
             }
             Prim::I128 | Prim::U128 => {
                 let (lo, hi) = self.halves(b, int(value));
@@ -7957,7 +8072,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 } else {
                     b.zext(v, i32t, "hash.z")
                 };
-                (runtime::MIX, vec![narrowed.into()])
+                let out = self.mix(b, int(acc), narrowed);
+                self.set(state, dest, out.into());
+                return;
             }
         };
         let mut argv: Vec<BasicMetadataValueEnum<'ctx>> = vec![acc.into()];
@@ -7970,6 +8087,55 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let call = self.call_c(b, f, &argv);
         let out = b.answer(call);
         self.set(state, dest, out);
+    }
+
+    /// `buri_rt_mix(h, x)`, open-coded: one FNV-1a step on `h`'s low 32 bits,
+    /// zero-extended back to the `U64` a hash is.
+    fn mix(&self, b: At<'ctx>, h: IntValue<'ctx>, x: IntValue<'ctx>) -> IntValue<'ctx> {
+        let i32t = self.ctx.i32_type();
+        let low = b.trunc(h, i32t, "mix.h");
+        let mixed = b.xor(low, x, "mix.x");
+        let prime = i32t.const_int(u64::from(runtime::HASH_PRIME), false);
+        let product = b.mul(mixed, prime, "mix.m");
+        b.zext(product, self.ctx.i64_type(), "mix")
+    }
+
+    /// `buri_rt_hash_i64` or `buri_rt_hash_u64`, open-coded and branch-free:
+    /// the value's fewest 32-bit words, low first, as `cli/runtime/hash.rs`
+    /// mixes them.
+    ///
+    /// - An `I64` mixes its low word, and its high word too unless the low
+    ///   word sign-extends to the whole value.
+    /// - A `U64` mixes its low word, its high word unless the value is below
+    ///   2^31, and a word of zeros too when the high word's top bit is set.
+    fn hash_word(
+        &self,
+        b: At<'ctx>,
+        h: IntValue<'ctx>,
+        x: IntValue<'ctx>,
+        signed: bool,
+    ) -> IntValue<'ctx> {
+        let (i32t, word) = (self.ctx.i32_type(), self.ctx.i64_type());
+        let lo = b.trunc(x, i32t, "hash.lo");
+        let hi = b.trunc(
+            b.lshr(x, word.const_int(32, false), "hash.sh"),
+            i32t,
+            "hash.hi",
+        );
+        let one = self.mix(b, h, lo);
+        let two = self.mix(b, one, hi);
+        if signed {
+            let narrow = b.sext(lo, word, "hash.back");
+            let fits = b.icmp(IntPredicate::EQ, narrow, x, "hash.fits");
+            int(b.select(fits, one, two, "hash"))
+        } else {
+            let limit = word.const_int(1 << 31, false);
+            let fits = b.icmp(IntPredicate::ULT, x, limit, "hash.fits");
+            let high = b.icmp(IntPredicate::SLT, x, word.const_zero(), "hash.top");
+            let three = self.mix(b, two, i32t.const_zero());
+            let wide = int(b.select(high, three, two, "hash.wide"));
+            int(b.select(fits, one, wide, "hash"))
+        }
     }
 
     /// The handful of `str.*` and `list.*` entries that are a load or a copy.
@@ -9150,7 +9316,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         task: &Wide<'_, 'ctx>,
     ) -> bool {
         let argv = self.wide_op_args(state.b, task);
-        self.call_sum(state, dest, e, &runtime::I128_CHECKED_ENTRY, argv);
+        self.call_sum_or(state, dest, e, &runtime::I128_CHECKED_ENTRY, argv, None);
         true
     }
 

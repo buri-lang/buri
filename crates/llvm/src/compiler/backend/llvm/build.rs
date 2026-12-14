@@ -827,6 +827,7 @@ pub struct Known {
     pub ssub_overflow: Intrinsic,
     pub usub_overflow: Intrinsic,
     pub smul_overflow: Intrinsic,
+    pub sqrt: Intrinsic,
     pub umul_overflow: Intrinsic,
 }
 
@@ -870,6 +871,7 @@ impl Known {
             ssub_overflow: intrinsic("llvm.ssub.with.overflow"),
             usub_overflow: intrinsic("llvm.usub.with.overflow"),
             smul_overflow: intrinsic("llvm.smul.with.overflow"),
+            sqrt: intrinsic("llvm.sqrt"),
             umul_overflow: intrinsic("llvm.umul.with.overflow"),
         };
         // LLVM answers 0 for a name it doesn't know. Taken apart whole, so a
@@ -900,6 +902,7 @@ impl Known {
             ssub_overflow,
             usub_overflow,
             smul_overflow,
+            sqrt,
             umul_overflow,
         } = &known;
         let ids = [
@@ -928,6 +931,7 @@ impl Known {
             &ssub_overflow.0,
             &usub_overflow.0,
             &smul_overflow.0,
+            &sqrt.0,
             &umul_overflow.0,
         ];
         crate::diagnostics::invariant(
