@@ -3276,9 +3276,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // skips is most of what keeps the function holding a `swap` small
         // enough to inline.
         let rc_at = b.byte_offset(base, i64::from(HEADER_RC_OFFSET), "splice.rcp");
-        let known = state.sole_before.filter(|(v, _)| *v == list && !appends);
-        // A `putAt` past the end needs room for one more, where it may append.
-        let puts_past = splice == Splice::PutAt && release.is_none();
+        // A `putAt`, which may append, tests its count and room as an insert
+        // does.
+        let grows = matches!(splice, Splice::Insert | Splice::Push | Splice::PutAt);
+        let known = state.sole_before.filter(|(v, _)| *v == list && !grows);
         let room_for_one = |b: At<'ctx>, cap_raw: IntValue<'ctx>| {
             let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
             let grown = b.add(len, one, "splice.grown");
@@ -3286,20 +3287,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
         };
         if let Some((_, wrote)) = known {
-            let mut take = b.and(go, wrote, "splice.known");
-            if splice == Splice::PutAt {
-                let within = b.icmp(IntPredicate::ULT, at, len, "splice.within");
-                if puts_past {
-                    let fits = self.ctx.append_basic_block(state.value, "splice.fits");
-                    b.cond_br(take, fits, slow);
-                    b.to_end(fits);
-                    let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
-                    let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
-                    take = b.or(within, room_for_one(b, cap_raw), "splice.fine");
-                } else {
-                    take = b.and(take, within, "splice.take");
-                }
-            }
+            let take = b.and(go, wrote, "splice.known");
             b.cond_br(take, fast, slow);
         } else {
             let probe = self.ctx.append_basic_block(state.value, "splice.probe");
@@ -3332,7 +3320,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             if splice == Splice::PutAt {
                 let within = b.icmp(IntPredicate::ULT, at, len, "splice.within");
-                let fine = if puts_past {
+                // Past the end it needs room for one more, where it may append.
+                let fine = if release.is_none() {
                     b.or(within, room_for_one(b, cap_raw), "splice.fine")
                 } else {
                     within

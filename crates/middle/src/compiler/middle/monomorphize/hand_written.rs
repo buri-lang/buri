@@ -455,15 +455,11 @@ impl Monomorphizer<'_> {
     /// it with that bound waived ([`Self::hand_written`]): the walk a report
     /// makes of a type with no `impl`. `None` where the type has a `Show`, or
     /// where the descriptor's walk is the whole answer.
+    ///
+    /// A type with a `Show` never gets here: [`Self::hand_written_derive`]
+    /// takes any that reaches a hand-written one, and a derived one reaches
+    /// nothing else that the walk keeps a function for.
     pub(super) fn shown_by_shape(&mut self, recv: &Ty, args: &[Expr]) -> Option<ExprKind> {
-        // The walks [`Self::unbounded_fn`] keeps a function for come first:
-        // they remember what they saw, and most types reach nothing.
-        let walked = self.hand_written(TraitId::SHOW, recv)
-            || self.reaches_hand_written(TraitId::SHOW, recv, true)
-            || self.opaque(TraitId::SHOW, recv);
-        if !walked || self.satisfies_once(TraitId::SHOW, recv) {
-            return None;
-        }
         let ctx = args.get(1).map(|a| a.ty);
         let func = self.unbounded_fn(Op::Show, *recv, ctx)?;
         Some(ExprKind::CallFunc {
@@ -548,9 +544,12 @@ impl Monomorphizer<'_> {
                     return false;
                 }
                 match self.tables().impls.get(&(trait_id, *con)) {
+                    // Only a walk with `unbounded` meets a hand-written `impl`
+                    // whose bounds fail: a `Show`'s own bound is waived, and
+                    // checking holds the others.
                     Some(imp) if !imp.is_derived() => {
                         self.hand_written(trait_id, ty)
-                            || (unbounded && self.parts_reach(trait_id, ty, unbounded, seen))
+                            || self.parts_reach(trait_id, ty, unbounded, seen)
                     }
                     Some(_) => self.parts_reach(trait_id, ty, unbounded, seen),
                     None if unbounded => self.parts_reach(trait_id, ty, unbounded, seen),
