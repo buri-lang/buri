@@ -2067,6 +2067,38 @@ test "a list a let takes out of a kept record is not written through" {
     assert.equal(start.items, [1]);
 }
 
+fn pairedWith(b: Basket, n: Int): (Int, Basket) {
+    (n, b)
+}
+
+// A pattern that reaches into a piece of a new value names pieces of that
+// piece, and a push onto one must leave a kept piece alone: on JavaScript only
+// the outermost value was asked whether it was shared.
+test "a list a let takes out of a kept record inside a new pair is not written through" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let kept = basketApart(ctx, Basket { label: "k", items: list.empty<Int>() }, 1);
+    let (n, Basket { label, items }) = pairedWith(kept, 7);
+    let grown = items.push(ctx, 2);
+    assert.equal(grown, [1, 2]);
+    assert.equal(kept.items, [1]);
+    assert.equal((n, label), (7, "k"));
+}
+
+test "a list a match arm takes out of a kept record inside a new pair is not written through" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let kept = basketApart(ctx, Basket { label: "k", items: list.empty<Int>() }, 1);
+    let grown = match (pairedWith(kept, 7)) {
+        (0, _) => [],
+        (_, Basket { label: _, items }) => items.push(ctx, 2),
+    };
+    assert.equal(grown, [1, 2]);
+    assert.equal(kept.items, [1]);
+}
+
 // --- an update whose record dies in it --------------------------------------
 //
 // Natively, an update that is the last use of its record takes the record's own

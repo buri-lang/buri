@@ -1833,20 +1833,76 @@ impl<'a> Gen<'a> {
     /// string holds nothing a push writes, so it is left alone.
     fn inherit_marks(&mut self, pattern: &typed::Pattern, subject: &Expr, out: &mut Vec<Stmt>) {
         let mut pieces = Vec::new();
-        Self::typed_binds(pattern, &mut pieces);
-        for (l, ty) in pieces {
+        self.bound_paths(pattern, subject, &mut Vec::new(), &mut pieces);
+        for (l, ty, path) in pieces {
             if self.tables.as_prim(&ty).is_none() {
-                self.inherit_mark(l, subject, out);
+                self.inherit_mark(l, &path, out);
             }
         }
     }
 
-    fn inherit_mark(&mut self, l: LocalId, subject: &Expr, out: &mut Vec<Stmt>) {
+    /// Marks `l` once per value on its path that may be shared, outermost
+    /// first: `x` in `(a, Slot(k, x))` is shared if the pair is, and also if
+    /// only the `Slot` is.
+    fn inherit_mark(&mut self, l: LocalId, path: &[Expr], out: &mut Vec<Stmt>) {
         let name = self.local_name_of(&l);
-        out.push(Stmt::Expr(Expr::call(
-            Expr::ident("$fromShared"),
-            vec![subject.clone(), Expr::ident(name)],
-        )));
+        for holder in path {
+            out.push(Stmt::Expr(Expr::call(
+                Expr::ident("$fromShared"),
+                vec![holder.clone(), Expr::ident(name.clone())],
+            )));
+        }
+    }
+
+    /// Every name a pattern binds outside an array or `or` pattern, with its
+    /// type and each value that holds it, read as [`Self::bind`] reads them:
+    /// `at` is the value `pattern` matches, and `path` the values around it.
+    fn bound_paths(
+        &self,
+        pattern: &typed::Pattern,
+        at: &Expr,
+        path: &mut Vec<Expr>,
+        out: &mut Vec<(LocalId, Ty, Vec<Expr>)>,
+    ) {
+        match &pattern.kind {
+            PatKind::Bind { local, sub } => {
+                out.push((*local, pattern.ty, path.clone()));
+                if let Some(s) = sub {
+                    self.bound_paths(s, at, path, out);
+                }
+            }
+            PatKind::Tuple(ps) => {
+                path.push(at.clone());
+                for (i, p) in ps.iter().enumerate() {
+                    let piece = Expr::index(at.clone(), Expr::Num(F64(i as f64)));
+                    self.bound_paths(p, &piece, path, out);
+                }
+                path.pop();
+            }
+            PatKind::Struct { con, fields } => {
+                path.push(at.clone());
+                for f in fields {
+                    let piece = self.field_of(*con, at, f.index.index());
+                    self.bound_paths(&f.pattern, &piece, path, out);
+                }
+                path.pop();
+            }
+            PatKind::Variant { fields, .. } => {
+                path.push(at.clone());
+                let nested = self.option_nesting(&pattern.ty);
+                for f in fields {
+                    let piece = match nested {
+                        Some(nested) => self.option_value(at.clone(), nested),
+                        None => {
+                            Expr::index(at.clone(), Expr::Num(F64((f.index.index() + 1) as f64)))
+                        }
+                    };
+                    self.bound_paths(&f.pattern, &piece, path, out);
+                }
+                path.pop();
+            }
+            _ => {}
+        }
     }
 
     /// The marks an arm's names take where the arm owns what it binds, as a
@@ -1873,10 +1929,10 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         let mut pieces = Vec::new();
-        Self::typed_binds(pattern, &mut pieces);
-        for (l, _) in pieces {
+        self.bound_paths(pattern, subject, &mut Vec::new(), &mut pieces);
+        for (l, _, path) in pieces {
             if Some(l) != itself && self.func.marks.inherited.contains(&l) {
-                self.inherit_mark(l, subject, out);
+                self.inherit_mark(l, &path, out);
             }
         }
     }
@@ -1898,24 +1954,6 @@ impl<'a> Gen<'a> {
             Expr::bin(BinOp::BitAnd, subject.clone(), mask),
             zero,
         )
-    }
-
-    /// Every name a pattern binds outside an array or `or` pattern, with its
-    /// type.
-    fn typed_binds(p: &typed::Pattern, out: &mut Vec<(LocalId, Ty)>) {
-        match &p.kind {
-            PatKind::Bind { local, sub } => {
-                out.push((*local, p.ty));
-                if let Some(s) = sub {
-                    Self::typed_binds(s, out);
-                }
-            }
-            PatKind::Tuple(ps) => ps.iter().for_each(|k| Self::typed_binds(k, out)),
-            PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => fields
-                .iter()
-                .for_each(|k| Self::typed_binds(&k.pattern, out)),
-            _ => {}
-        }
     }
 
     /// A `match` in statement position: each arm's body is emitted in tail
