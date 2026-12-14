@@ -348,9 +348,6 @@ pub enum Work {
     /// Lint findings made for a rule the repository has turned off, and
     /// dropped on the way out (`commands/lint.rs`).
     FindingsMadeForRulesOff,
-    /// Types a lint census holds as read whole, summed over targets
-    /// (`commands/lint.rs`).
-    TypesHeldReadWhole,
     /// Names a lint keeps per module for `unused-import` to ask about
     /// (`commands/lint.rs`).
     NamesKeptForUnusedImports,
@@ -435,7 +432,6 @@ const WORK_NAMES: [&str; WORKS] = [
     "listed entries asked about",
     "nodes tallied for splits",
     "lint findings made for rules turned off",
-    "lint types held as read whole",
     "lint names kept for unused imports",
     "lint imports resolved for dead code",
     "nodes walked for unused variables",

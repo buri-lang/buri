@@ -12334,7 +12334,9 @@ are in the graph hash, so any rules edit re-lints every target.
 Three smaller repeats went with it:
 
 - The census asks the index which types derive something, instead of copying
-  every derived type in the program into each target's census.
+  every derived type in the program into each target's census. Its other
+  source of whole-type reads, intrinsic calls, never appears in a checked body,
+  so that set is gone.
 - `Text` keeps only the imported names a module also writes elsewhere, which
   is all `unused-import` asks about. It used to keep every name.
 - `dead-code` resolves only imports into its own package. Resolving one asks
@@ -12355,7 +12357,6 @@ The guards live in `cli/tests/build/profile.rs`:
 | Test | Counter |
 | --- | --- |
 | `a_lint_makes_no_finding_for_a_rule_turned_off` | `lint findings made for rules turned off` |
-| `a_lint_copies_no_derived_types_into_a_target` | `lint types held as read whole` |
 | `a_lint_keeps_only_imported_names_for_unused_imports` | `lint names kept for unused imports` |
 | `dead_code_resolves_only_imports_into_its_own_package` | `lint imports resolved for dead code` |
 | `unused_variables_walk_each_body_once` | `nodes walked for unused variables` |

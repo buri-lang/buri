@@ -784,41 +784,6 @@ fn a_lint_makes_no_finding_for_a_rule_turned_off() {
     assert_eq!(made(8), Some(0.0), "eight comments");
 }
 
-/// **A lint asks which types derive something instead of copying them into
-/// every target's census.** Each target took its own copy of every derived
-/// type the program has, the standard library's included, and a field of a
-/// derived type is still read by its `derive`.
-#[test]
-fn a_lint_copies_no_derived_types_into_a_target() {
-    let held = |types: usize| {
-        let scratch = Scratch::repo("profile-derived-census");
-        scratch.write(
-            "lib/shapes/BUILD.buri",
-            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
-        );
-        let source: String = (0..types)
-            .map(|i| {
-                format!(
-                    "derive Equal, Show for Shape{i};\n\
-                     export struct Shape{i} {{\n    export size: I64,\n    label: Str,\n}}\n\
-                     export fn shape{i}(): Shape{i} {{ Shape{i} {{ size: {i}, label: \"s\" }} }}\n"
-                )
-            })
-            .collect();
-        scratch.write("lib/shapes/lib.buri", &source);
-        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
-        run.ok();
-        assert!(
-            !run.all().contains("[unused-field]"),
-            "a derived type's fields are read by its derive:\n{}",
-            run.all()
-        );
-        work_count(&run.all(), "lint types held as read whole")
-    };
-    assert_eq!(held(2), Some(0.0), "two derived types");
-    assert_eq!(held(8), Some(0.0), "eight derived types");
-}
-
 /// **A lint keeps only the imported names a module writes**, which are all
 /// `unused-import` asks about. Every distinct name the module wrote was copied
 /// out and kept, however many functions it declared.

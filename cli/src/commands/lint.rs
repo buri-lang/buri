@@ -2649,9 +2649,7 @@ fn check_unused_variables(
         let mut read = vec![false; body.locals.len()];
         let mut bound: Vec<LocalId> = Vec::new();
         let mut reads = |local: &LocalId| {
-            if let Some(flag) = read.get_mut(local.index()) {
-                *flag = true;
-            }
+            (read.get_mut(local.index()).into_iter()).for_each(|flag| *flag = true);
         };
         typed::walk(&body.expr, &mut |e| {
             walked += 1;
@@ -2858,10 +2856,7 @@ fn check_dead_code(
                 continue;
             }
             resolved += 1;
-            let Ok(loc) = session.workspace.resolve_module(path) else {
-                continue;
-            };
-            if loc.in_package().map(|m| m.package) != Some(own) {
+            if session.workspace.resolve_module(path).is_err() {
                 continue;
             }
             for sp in m.ast.tree.list(*specs) {
@@ -2941,11 +2936,9 @@ fn check_dead_code(
 /// that binds it. Filling one in at a literal is a write: a field every literal
 /// supplies and nothing ever consults is the finding, which is why
 /// `Option`-field elision changes nothing here — a field the author no longer
-/// has to write is still a field nobody reads. Two things read every field at
-/// once and leave no projection behind to find, and both count: a `derive`,
-/// which is a fold over the whole type definition (SPEC 5.12.3), and a value
-/// handed to an intrinsic or compared structurally, which is the runtime
-/// reading a value this rule cannot see into. `S { f: _ }` is a mention rather
+/// has to write is still a field nobody reads. A `derive` reads every field at
+/// once and leaves no projection behind to find, and it counts: it is a fold
+/// over the whole type definition (SPEC 5.12.3). `S { f: _ }` is a mention rather
 /// than a read — that is how a reader says they do not need it, and it is what
 /// `_` says in a `let`.
 ///
@@ -3088,7 +3081,7 @@ fn check_unused_declarations(
             } => {
                 // A `derive` is a fold over one type definition, so a type
                 // that derives anything has every field of it read.
-                if census.read_whole.contains(&id) || analysis.index.derived.contains(&id) {
+                if analysis.index.derived.contains(&id) {
                     continue;
                 }
                 for (i, f) in fields.iter().enumerate() {
@@ -3365,10 +3358,6 @@ struct Census {
     built: Cons,
     /// `(type, field)` read: projected out, or bound by a pattern.
     read: BTreeSet<(crate::compiler::semantics::types::TyConId, usize)>,
-    /// Types every field of which is read at once, by something with no
-    /// projection to find: an intrinsic, a structural comparison. The types
-    /// that `derive` something are asked of the index instead.
-    read_whole: BTreeSet<crate::compiler::semantics::types::TyConId>,
     /// `(type, variant)` built or named by a pattern.
     variants: BTreeSet<(
         crate::compiler::semantics::types::TyConId,
@@ -3420,10 +3409,6 @@ impl Census {
                 census.walk(value);
             }
         }
-        crate::profile::work(
-            crate::profile::Work::TypesHeldReadWhole,
-            census.read_whole.len(),
-        );
         (census, Held { by_module: held })
     }
 
@@ -3432,7 +3417,6 @@ impl Census {
         self.built
             .iter()
             .chain(self.read.iter().map(|(con, _)| *con))
-            .chain(self.read_whole.iter().copied())
             .chain(self.variants.iter().map(|(con, _)| *con))
     }
 
@@ -3452,13 +3436,6 @@ impl Census {
                     // A field is read off a struct, which has a head.
                     self.read
                         .extend(base.ty.head().map(|con| (con, index.index())));
-                }
-                typed::ExprKind::Intrinsic { args, .. } => {
-                    for a in args {
-                        let mut whole = Vec::new();
-                        cons_in(&a.ty, &mut whole);
-                        self.read_whole.extend(whole);
-                    }
                 }
                 typed::ExprKind::Match { arms, .. } => {
                     for a in arms {
