@@ -373,9 +373,15 @@ pub enum Work {
     /// Nodes the JavaScript emitter remembered as having marked their
     /// locals, so a node reached twice marks once (`js/generate.rs`).
     JsNodesRememberedAsMarked,
+    /// Function bodies the JavaScript emitter walked for where their sharing
+    /// marks go (`js/generate.rs`).
+    JsBodiesWalkedForMarks,
+    /// Intrinsics the JavaScript emitter expanded against placeholders, to
+    /// see whether a call to one may be pasted (`js/generate.rs`).
+    JsIntrinsicExpansionsProbed,
 }
 
-const WORKS: usize = Work::JsNodesRememberedAsMarked as usize + 1;
+const WORKS: usize = Work::JsIntrinsicExpansionsProbed as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -457,6 +463,8 @@ const WORK_NAMES: [&str; WORKS] = [
     "bodies walked for loop variables",
     "glue cuts searched",
     "javascript nodes remembered as marked",
+    "javascript bodies walked for marks",
+    "javascript intrinsic expansions probed",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

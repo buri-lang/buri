@@ -16,9 +16,3 @@ pub mod compiler {
 
 use buri_diagnostics::{diagnostics, parallel, profile};
 use buri_hash::hash;
-
-mod build {
-    pub mod cache {
-        pub use buri_hash::build::action_key::ActionKey;
-    }
-}

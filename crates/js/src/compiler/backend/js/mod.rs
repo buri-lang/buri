@@ -360,19 +360,20 @@ impl Generated {
             let stmts = javascript::minify_live(stmts, roots, release, &places, hashes);
             javascript::print_module(stmts, !release).into_bytes()
         };
+        // No unit carries a key: the build keys a JavaScript program by its
+        // generated code ([`Generated::key`]) and never reads one here, so
+        // hashing every byte printed was work nothing used.
         let mut emitted = Vec::with_capacity(chunks.len().saturating_add(1));
-        let bytes = render(stmts, &roots, 0);
         emitted.push(Emitted {
             name: String::from("main.mjs"),
-            key: Some(crate::build::cache::ActionKey::of(&bytes)),
-            bytes,
+            key: None,
+            bytes: render(stmts, &roots, 0),
         });
         for (n, (chunk, roots)) in chunks.into_iter().enumerate() {
-            let bytes = render(chunk, &roots, n.saturating_add(1));
             emitted.push(Emitted {
                 name: format!("chunk.{n}.mjs"),
-                key: Some(crate::build::cache::ActionKey::of(&bytes)),
-                bytes,
+                key: None,
+                bytes: render(chunk, &roots, n.saturating_add(1)),
             });
         }
         emitted

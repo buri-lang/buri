@@ -56,9 +56,12 @@ pub struct Output {
 /// and `merged_group` cleared two of the three. Entering a function now
 /// replaces the whole value, so there is no partially-reset state: a leftover
 /// `names` map would emit another function's variable names.
-struct FnState {
-    /// The current function's local names, indexed by `LocalId`.
-    names: Dense<LocalId, String>,
+struct FnState<'a> {
+    /// The current function's locals.
+    locals: &'a typed::Locals,
+    /// Their names, indexed by `LocalId`, each spelled the first time it is
+    /// asked for: many locals are never named in the emitted text.
+    names: Dense<LocalId, std::sync::OnceLock<String>>,
     temp: usize,
     /// What a `Continue` in this function's body rebinds.
     loops: LoopSlots,
@@ -100,15 +103,12 @@ fn node_key(e: &typed::Expr) -> usize {
     std::ptr::from_ref(e) as usize
 }
 
-impl FnState {
+impl<'a> FnState<'a> {
     /// The state for a function whose locals are named positionally.
-    fn for_locals(locals: &typed::Locals) -> FnState {
-        let names = locals
-            .entries()
-            .map(|(li, l)| local_name(li.index(), &l.name))
-            .collect();
+    fn for_locals(locals: &'a typed::Locals) -> FnState<'a> {
         FnState {
-            names,
+            locals,
+            names: locals.map(|_| std::sync::OnceLock::new()),
             temp: 0,
             loops: LoopSlots::default(),
             marks: Marks::default(),
@@ -135,7 +135,7 @@ pub struct Gen<'a> {
     pub(crate) program: &'a Program,
     pub(crate) tables: &'a Tables,
     /// State for the function currently being emitted.
-    func: FnState,
+    func: FnState<'a>,
     pub(crate) missing: Vec<String>,
     defensive_aborts: bool,
     /// Declarations a helper needed to emit alongside what it returned.
@@ -166,7 +166,17 @@ pub struct Gen<'a> {
     /// Which descriptors can hold a value of their own type. See
     /// [`Gen::recursive`].
     recursive: std::sync::Mutex<HashMap<usize, bool>>,
+    /// What [`Gen::inline_intrinsic`] learned of each callee, awaited or not,
+    /// with each argument count. See [`Expansion`].
+    expansions: HashMap<(FuncIdx, bool, usize), Option<Expansion>>,
 }
+
+/// Where the expansion of a call to an intrinsic reads each of its arguments:
+/// for argument `i`, each position among the names the expansion reads, and
+/// whether that read is conditional. Learned once per callee from an expansion
+/// against placeholders, which is a function of the callee, whether it is
+/// awaited and the argument count alone.
+type Expansion = Box<[Vec<(usize, bool)>]>;
 
 /// The runtime's exports, so a missing one is a build error rather than a
 /// `ReferenceError` at run time. Scanned once per process.
@@ -243,6 +253,7 @@ impl<'a> Gen<'a> {
             program,
             tables,
             func: FnState {
+                locals: const { &Dense::new() },
                 names: Dense::new(),
                 temp: 0,
                 loops: LoopSlots::default(),
@@ -261,6 +272,7 @@ impl<'a> Gen<'a> {
             sync: false,
             places: HashMap::default(),
             recursive: std::sync::Mutex::default(),
+            expansions: HashMap::default(),
         }
     }
 
@@ -348,6 +360,11 @@ impl<'a> Gen<'a> {
         for site in plan.sites.iter().filter(|s| s.op == rc::RcOp::IncRef) {
             increments.entry(site.node).or_default().push(site);
         }
+        // Most bodies have no increment, and walking one finds nothing.
+        if increments.is_empty() {
+            return marks;
+        }
+        crate::profile::work(crate::profile::Work::JsBodiesWalkedForMarks, 1);
         rc::preorder(body, &mut |node, e| {
             let Some(sites) = increments.get(&node) else {
                 return;
@@ -397,12 +414,12 @@ pub fn unimplemented_intrinsics(program: &Program, tables: &Tables) -> Vec<Strin
             continue;
         };
         g.func = FnState::for_locals(&f.locals);
-        let args: Vec<Expr> = f
+        let mut args: Vec<Expr> = f
             .params
             .iter()
             .map(|p| Expr::ident(g.local_name_of(p)))
             .collect();
-        if g.intrinsic(false, key, &args, f).is_none() {
+        if g.intrinsic(false, key, &mut args, f).is_none() {
             out.push(key.clone());
         }
     }
@@ -745,7 +762,7 @@ impl<'a> Gen<'a> {
     fn function(
         &mut self,
         fi: FuncIdx,
-        f: &monomorphize::Func,
+        f: &'a monomorphize::Func,
         plan: &rc::FuncPlan,
         sync: bool,
     ) -> Emitted {
@@ -782,8 +799,8 @@ impl<'a> Gen<'a> {
                 out
             }
             FuncKind::Intrinsic(key) => {
-                let args: Vec<Expr> = params.iter().map(|p| Expr::ident(p.clone())).collect();
-                match self.intrinsic(is_async, key, &args, f) {
+                let mut args: Vec<Expr> = params.iter().map(|p| Expr::ident(p.clone())).collect();
+                match self.intrinsic(is_async, key, &mut args, f) {
                     Some(e) => vec![Stmt::Return(Some(e))],
                     None => {
                         self.missing.push(key.clone());
@@ -858,17 +875,18 @@ impl<'a> Gen<'a> {
         // The worker's name for constant `i` is `const_name(i)`. A constant
         // may hold an earlier one, so each is renamed before it is interned —
         // interning compares printed text.
-        let mut names: HashMap<String, String> = HashMap::default();
-        let rename = |names: &HashMap<String, String>, name: &mut String| {
-            if let Some(shared) = names.get(name.as_str()) {
+        // Indexed by `i`, and read by the number a name spells.
+        let mut names: Vec<String> = Vec::with_capacity(consts.len());
+        let rename = |names: &[String], name: &mut String| {
+            if let Some(shared) = const_index(name).and_then(|i| names.get(i)) {
                 name.clone_from(shared);
             }
         };
         // Each passed `intern`'s test on the worker, so it is shared here too.
-        for (i, mut c) in consts.into_iter().enumerate() {
+        for mut c in consts {
             javascript::rename_idents_in_expr(&mut c, &mut |n| rename(&names, n));
             let shared = self.share(c);
-            names.insert(const_name(i), shared);
+            names.push(shared);
         }
         javascript::rename_idents(std::slice::from_mut(&mut decl), &mut |n| rename(&names, n));
         decl
@@ -1225,7 +1243,12 @@ impl<'a> Gen<'a> {
 
     /// The JavaScript name of a local of the function being emitted.
     fn local_name_of(&self, local: &LocalId) -> String {
-        self.func.names.get(*local).clone()
+        let locals = self.func.locals;
+        self.func
+            .names
+            .get(*local)
+            .get_or_init(|| local_name(local.index(), &locals.get(*local).name))
+            .clone()
     }
 
     /// Shares a constant aggregate instead of rebuilding it.
@@ -1284,7 +1307,15 @@ impl<'a> Gen<'a> {
     ///
     /// A literal argument is exempt from all three: duplicating, skipping or
     /// reordering one is unobservable.
-    fn inline_intrinsic(&mut self, index: FuncIdx, waits: bool, args: &[Expr]) -> Option<Expr> {
+    ///
+    /// The expansion takes `args` where it can; they are left as they were
+    /// whenever it answers `None`.
+    fn inline_intrinsic(
+        &mut self,
+        index: FuncIdx,
+        waits: bool,
+        args: &mut Vec<Expr>,
+    ) -> Option<Expr> {
         // Copied out of `self` so the callee's borrow does not outlive the
         // `&mut self` the expansion needs.
         let program = self.program;
@@ -1292,37 +1323,26 @@ impl<'a> Gen<'a> {
         if callee.body().is_some() {
             return None;
         }
-        let key = callee.intrinsic_key()?.to_string();
+        let key = callee.intrinsic_key()?;
         // A `js` file's method is awaited and its answer converted, which is
         // the wrapper's own body and nothing a caller should paste.
-        if program.hosted.js_implemented.contains(&key) {
+        if program.hosted.js_implemented.contains(key) {
             return None;
         }
 
-        // Built once against placeholders, purely to see what the expansion
-        // does with each argument.
-        let names: Vec<String> = (0..args.len()).map(|i| format!("$$arg{i}")).collect();
-        let probe: Vec<Expr> = names.iter().map(|n| Expr::ident(n.clone())).collect();
-        let shape = self.intrinsic(waits, &key, &probe, callee)?;
-        if js_size(&shape) > MAX_INLINE_INTRINSIC {
-            return None;
+        let probed = (index, waits, args.len());
+        if !self.expansions.contains_key(&probed) {
+            let expansion = self.expansion(waits, key, args.len(), callee);
+            self.expansions.insert(probed, expansion);
         }
-
-        let mut reads = Vec::new();
-        survey_args(&shape, false, &mut reads);
+        let reads = self.expansions.get(&probed)?.as_ref()?;
         // Where the expansion reads each argument that isn't a literal: at
         // most once, unconditionally, and after the argument before it.
         let mut next = 0usize;
-        for (name, arg) in names.iter().zip(args) {
+        for (at, arg) in reads.iter().zip(args.iter()) {
             if arg.is_pure_literal() {
                 continue;
             }
-            let at: Vec<(usize, bool)> = reads
-                .iter()
-                .enumerate()
-                .filter(|(_, (read, _))| read == name)
-                .map(|(k, &(_, conditional))| (k, conditional))
-                .collect();
             match at.as_slice() {
                 [] => {}
                 [(k, false)] if *k >= next => next = k.saturating_add(1),
@@ -1330,7 +1350,41 @@ impl<'a> Gen<'a> {
             }
         }
 
-        self.intrinsic(waits, &key, args, callee)
+        self.intrinsic(waits, key, args, callee)
+    }
+
+    /// The [`Expansion`] of a call to `callee`, built against placeholders
+    /// purely to see what it does with each argument; `None` where it has no
+    /// expansion or one too large to paste.
+    fn expansion(
+        &mut self,
+        waits: bool,
+        key: &str,
+        arity: usize,
+        callee: &monomorphize::Func,
+    ) -> Option<Expansion> {
+        crate::profile::work(crate::profile::Work::JsIntrinsicExpansionsProbed, 1);
+        let names: Vec<String> = (0..arity).map(|i| format!("$$arg{i}")).collect();
+        let mut probe: Vec<Expr> = names.iter().map(|n| Expr::ident(n.clone())).collect();
+        let shape = self.intrinsic(waits, key, &mut probe, callee)?;
+        if js_size(&shape) > MAX_INLINE_INTRINSIC {
+            return None;
+        }
+        let mut reads = Vec::new();
+        survey_args(&shape, false, &mut reads);
+        Some(
+            names
+                .iter()
+                .map(|name| {
+                    reads
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (read, _))| read == name)
+                        .map(|(k, &(_, conditional))| (k, conditional))
+                        .collect()
+                })
+                .collect(),
+        )
     }
 }
 
@@ -1369,6 +1423,13 @@ fn shareable(e: &Expr) -> bool {
 
 fn const_name(i: usize) -> String {
     format!("$k{i}")
+}
+
+/// The `i` whose [`const_name`] `name` is, if it is one. Nothing else the
+/// emitter names is `$k` and a number: a local is `<word>_<i>`, and the
+/// runtime's `$k` names go on with a letter.
+fn const_index(name: &str) -> Option<usize> {
+    name.strip_prefix("$k")?.parse().ok()
 }
 
 /// The artifact's thunk holding everything chunk `n` borrows from it.
@@ -2637,7 +2698,7 @@ impl<'a> Gen<'a> {
             ExprKind::Char(c) => Expr::Str(c.to_string()),
             ExprKind::Bool(b) => Expr::Bool(*b),
             ExprKind::Unit => Expr::Num(F64(0.0)),
-            ExprKind::Local(l) => Expr::ident(self.func.names.get(*l).clone()),
+            ExprKind::Local(l) => Expr::ident(self.local_name_of(l)),
             ExprKind::Const(_) => Expr::Num(F64(0.0)),
             // A callee still naming a declaration means monomorphization did
             // not run over this tree.
@@ -2645,8 +2706,8 @@ impl<'a> Gen<'a> {
             ExprKind::FuncRef(f) => Expr::ident(self.symbol(*f)),
             ExprKind::CallFunc { func: idx, args } => {
                 let at = self.call_of(*idx, args);
-                let args = self.exprs(args, out);
-                let call = match self.inline_intrinsic(*idx, at.parks, &args) {
+                let mut args = self.exprs(args, out);
+                let call = match self.inline_intrinsic(*idx, at.parks, &mut args) {
                     // An inlined intrinsic is the same callee spelled at the
                     // call site, so it is awaited on the same answer.
                     Some(x) => x,

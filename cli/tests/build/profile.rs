@@ -1286,6 +1286,58 @@ fn javascript_emission_remembers_only_nodes_that_mark_locals() {
     );
 }
 
+/// **The JavaScript emitter walks only the bodies that have marks.** It
+/// walked every body for where its sharing marks go, and a body of `Int`s has
+/// none. A count of the bodies walked, which no load can move.
+#[test]
+fn javascript_emission_walks_only_bodies_with_marks() {
+    let walked = |n| {
+        let (items, body) = twin_helpers(n);
+        counted_work("node", &items, &body, "javascript bodies walked for marks").unwrap()
+    };
+    let (few, many) = (walked(20), walked(40));
+    assert_eq!(
+        few, many,
+        "{many} bodies walked for marks with 40 helpers of `Int`s, {few} with 20"
+    );
+}
+
+/// **The JavaScript emitter probes an intrinsic once, not once per call.**
+/// Whether a call to an intrinsic may be pasted at its call site is learned
+/// from an expansion against placeholders, and that expansion was built again
+/// at every call. A count of the expansions probed, which no load can move,
+/// and the program still prints what its source says.
+#[test]
+fn javascript_emission_probes_an_intrinsic_once() {
+    let calls = |n: usize| {
+        let sum: Vec<String> = (0..n).map(|i| format!("s.trim().length() * {i}")).collect();
+        let items = format!("fn total(s: Str): Int {{\n    {}\n}}\n", sum.join(" + "));
+        let body =
+            "    let _ = io.println(ctx, \"total ${total(\" a\")}\").ignore();\n".to_string();
+        (items, body)
+    };
+    let probed = |n| {
+        let (items, body) = calls(n);
+        counted_work(
+            "node",
+            &items,
+            &body,
+            "javascript intrinsic expansions probed",
+        )
+        .unwrap()
+    };
+    let (few, many) = (probed(20), probed(40));
+    assert_eq!(
+        few, many,
+        "{many} intrinsic expansions probed for 40 calls, {few} for 20"
+    );
+    let (items, body) = calls(12);
+    large_shape("node", &items, &body)
+        .run(&["run", "//app"])
+        .ok()
+        .says("total 66");
+}
+
 /// A function of `n` bindings, each read twice by the next. It calls itself,
 /// so it is never inlined into `main`.
 fn long_body(n: usize) -> (String, String) {

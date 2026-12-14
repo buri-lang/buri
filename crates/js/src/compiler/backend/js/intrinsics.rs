@@ -20,11 +20,13 @@ impl<'a> Gen<'a> {
     /// depends on the **step it was handed** and an inlined intrinsic is
     /// emitted from its caller's body. A combinator whose step parks there
     /// runs the runtime's awaiting twin.
+    ///
+    /// It may take `args`, but only on a branch that answers `Some`.
     pub(crate) fn intrinsic(
         &mut self,
         waits: bool,
         key: &str,
-        args: &[Expr],
+        args: &mut Vec<Expr>,
         f: &Func,
     ) -> Option<Expr> {
         // A cell whose type reaches a hand-written `Equal` is written with it,
@@ -66,17 +68,17 @@ impl<'a> Gen<'a> {
         // A shift or rotate reads its count the same way, so a widened count
         // goes in as it was, and a literal count as a `number`: converting a
         // `BigInt` is a call into the engine, and hashing rotates by literals.
-        let unwidened;
+        let mut unwidened;
         let args = if key == "str.charAt" {
             unwidened = args.iter().map(unwiden).collect::<Vec<_>>();
-            &unwidened[..]
+            &mut unwidened
         } else if key.starts_with("bits.shift") || key.starts_with("bits.rotate") {
             unwidened = args
                 .iter()
                 .enumerate()
                 .map(|(i, a)| if i == 1 { count(a) } else { a.clone() })
                 .collect::<Vec<_>>();
-            &unwidened[..]
+            &mut unwidened
         } else {
             args
         };
@@ -119,8 +121,10 @@ impl<'a> Gen<'a> {
         {
             name.truncate(unflat);
         }
+        // The arguments are moved rather than copied: this branch always
+        // answers, so a caller never needs them back.
         if self.runtime_has(&name) {
-            let mut all = args.to_vec();
+            let mut all = std::mem::take(args);
             if let Some(d) = f.desc {
                 all.push(Expr::ident(
                     crate::compiler::backend::js::generate::descriptor_name(d),
@@ -183,19 +187,20 @@ impl<'a> Gen<'a> {
 
     fn numeric(&mut self, ty: &str, name: &str, args: &[Expr]) -> Option<Expr> {
         let from = Prim::all().iter().copied().find(|p| p.name() == ty)?;
-        let a = args.first().cloned();
+        // Copied where an arm reads it, so an arm that takes two copies once.
+        let a = || args.first().cloned();
 
         // --- Conversions ---------------------------------------------------
         if name == "toChar" {
-            return Some(Expr::call(Expr::ident("$toChar"), vec![a?]));
+            return Some(Expr::call(Expr::ident("$toChar"), vec![a()?]));
         }
         if let Some(target) = name.strip_prefix("wrapTo") {
             let to = Prim::all().iter().copied().find(|p| p.name() == target)?;
-            return Some(self.wrap_conversion(a?, from, to));
+            return Some(self.wrap_conversion(a()?, from, to));
         }
         if let Some(target) = name.strip_prefix("to") {
             if let Some(to) = Prim::all().iter().copied().find(|p| p.name() == target) {
-                return Some(self.conversion(a?, from, to));
+                return Some(self.conversion(a()?, from, to));
             }
         }
 
@@ -205,7 +210,7 @@ impl<'a> Gen<'a> {
         match name {
             // `abs` of a signed minimum is outside the type and aborts.
             "abs" => {
-                let v = a?;
+                let v = a()?;
                 let abs = if from.is_bigint() {
                     Expr::call(Expr::ident("$absBig"), vec![v])
                 } else {
@@ -218,7 +223,7 @@ impl<'a> Gen<'a> {
                 })
             }
             "signum" => {
-                let v = a?;
+                let v = a()?;
                 // The answer is the argument's own type, so its three values
                 // are written in the argument's own representation.
                 let zero = int_const(from, 0);
@@ -251,10 +256,10 @@ impl<'a> Gen<'a> {
                         .unwrap_or_else(|| Expr::call(Expr::ident("$cmp"), vec![x, y])),
                 )
             }
-            "hash" => Some(Expr::call(Expr::ident("$hash"), vec![a?])),
+            "hash" => Some(Expr::call(Expr::ident("$hash"), vec![a()?])),
             // A JSON number keeps its text, which is the number's `show`.
             "toJson" => {
-                let v = a?;
+                let v = a()?;
                 let text = if from == Prim::F32 {
                     Expr::call(Expr::ident("$f32"), vec![v])
                 } else if from.is_float() {
@@ -265,7 +270,7 @@ impl<'a> Gen<'a> {
                 Some(Expr::call(Expr::ident("$json_num"), vec![text]))
             }
             "show" => {
-                let v = a?;
+                let v = a()?;
                 // `number.<T>.show` is a number's: `Bool`, `Char` and `Str`
                 // show through their own keys. An integer is a `number` or a
                 // `BigInt`, and `String` renders both in decimal with no
@@ -280,7 +285,7 @@ impl<'a> Gen<'a> {
             }
             "negate" => {
                 let neg = crate::compiler::semantics::typed::UnaryOp::Neg;
-                Some(self.prim_unary_pub(neg, from, a?))
+                Some(self.prim_unary_pub(neg, from, a()?))
             }
             "add" | "subtract" | "multiply" | "divide" | "remainder" => {
                 let op = match name {
@@ -366,7 +371,7 @@ impl<'a> Gen<'a> {
             }
             // `0 - x` rather than `-x`, so negating zero is `0` and not `-0`.
             "checkedNegate" => {
-                let v = a?;
+                let v = a()?;
                 let (lo, hi) = from.int_range()?;
                 let bound = if from.is_bigint() {
                     "$checkedInBig"
