@@ -2962,8 +2962,9 @@ impl Scan<'_> {
     fn owe_on_escape(&mut self, node: NodeId, target: Target) {
         let size = self.sizes.get(node.0 as usize).copied().unwrap_or(1);
         let end = node.0.saturating_add(size);
-        for k in 0..self.tries.len() {
-            let Some(&t) = self.tries.get(k) else { break };
+        let mut k = 0;
+        while let Some(&t) = self.tries.get(k) {
+            k += 1;
             if t.0 <= node.0 || t.0 >= end {
                 continue;
             }
@@ -5264,8 +5265,9 @@ impl Scan<'_> {
         if !counted {
             return;
         }
-        for k in 0..self.tries.len() {
-            let Some(&t) = self.tries.get(k) else { break };
+        let mut k = 0;
+        while let Some(&t) = self.tries.get(k) {
+            k += 1;
             if t.0 >= start && t.0 < end {
                 self.push_escape(t, Target::Node(kid_id));
             }
@@ -5506,6 +5508,10 @@ struct Mentions {
 impl Mentions {
     /// Every place in `named`, which is in pre-order, filed by local: a
     /// counting sort, so each local's places stay in pre-order.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every named local is below `locals`, and each local's run of `places` holds exactly its count"
+    )]
     fn file(
         named: &[(LocalId, (u32, Option<u32>))],
         locals: usize,
@@ -5515,9 +5521,7 @@ impl Mentions {
         starts.clear();
         starts.resize(locals.saturating_add(1), 0);
         for (l, _) in named {
-            if let Some(n) = starts.get_mut(l.index().saturating_add(1)) {
-                *n += 1;
-            }
+            starts[l.index() + 1] += 1;
         }
         let mut running = 0;
         for n in &mut starts {
@@ -5529,12 +5533,9 @@ impl Mentions {
         places.clear();
         places.resize(named.len(), (0, None));
         for (l, at) in named {
-            if let Some(slot) = next.get_mut(l.index()) {
-                if let Some(place) = places.get_mut(*slot as usize) {
-                    *place = *at;
-                }
-                *slot += 1;
-            }
+            let slot = &mut next[l.index()];
+            places[*slot as usize] = *at;
+            *slot += 1;
         }
         Mentions { places, starts }
     }
