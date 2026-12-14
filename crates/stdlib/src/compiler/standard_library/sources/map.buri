@@ -188,13 +188,10 @@ fn vacantFrom(table: [U64], mask: Int, at: Int): Int {
     if (wordAt(table, at) == 0) { at } else { vacantFrom(table, mask, at + 1 & mask) }
 }
 
-/// The place of the word naming position `want - 1`, searching from `at`, or
-/// `-1` when the search reaches an empty place first.
+/// The place of the word naming position `want - 1`, searching from `at`,
+/// which the table holds.
 fn placeOf(table: [U64], mask: Int, want: U64, at: Int): Int {
-    let word = wordAt(table, at);
-    if (word == 0) {
-        -1
-    } else if (word & LOW == want) {
+    if (wordAt(table, at) & LOW == want) {
         at
     } else {
         placeOf(table, mask, want, at + 1 & mask)
@@ -270,12 +267,16 @@ fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int): [U64] {
         let last = n - 1;
         let tag = wordAt(table, room + last);
         let shifted = vacate(ctx, table, mask, at, at + 1 & mask);
-        // The last entry's word, which is gone when it was the one removed.
-        let place = placeOf(shifted, mask, n.wrapToU64(), homeOf(tag, mask));
-        shifted
-            .replaceAt(ctx, place, wordOf(tag, position))
-            .replaceAt(ctx, room + position, tag)
-            .removeAt(ctx, room + last)
+        if (position == last) {
+            // The entry removed was the last, whose word went with it.
+            shifted.removeAt(ctx, room + last)
+        } else {
+            let place = placeOf(shifted, mask, n.wrapToU64(), homeOf(tag, mask));
+            shifted
+                .replaceAt(ctx, place, wordOf(tag, position))
+                .replaceAt(ctx, room + position, tag)
+                .removeAt(ctx, room + last)
+        }
     }
 }
 
