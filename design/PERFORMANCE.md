@@ -12517,6 +12517,31 @@ Guards, each failing without its change:
 `int_hashes` also caught a copy-and-patch bug: a negative `I8` or `I16`
 hashed without its sign bits, so it disagreed with JavaScript. Fixed.
 
+### 6.227 Stencil binds match holes by a number, and ELF carving searches its cuts, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 12,679.5 to
+12,449.5 instructions per line (-1.81%), its test build from 14,861.9 to
+14,585.2 (-1.86%) and ci from 27,760.5 to 27,574.9 (-0.67%). Callgrind of the
+monorepo-ci test build's main process on the VM read 1,682.7 M for the base
+and 1,666.3 M for the change, one after the other at load 0.7 to 1.4. All 129
+ELF objects there and all 142 Mach-O objects of the same build on macOS are
+byte-identical.
+
+- **A bind names its slot by a `u64`.** `Slot::code` packs a slot's class and
+  number, and each decoded `Hole` keeps its name's code in `key`. Finding a
+  hole's bind compared `HoleName`s, an enum match per bind; now it compares
+  two integers. `Jit::emit_key` fell from 63.4 M to 50.3 M.
+- **`carve` places an offset by a binary search over the glue cuts.** It
+  walked the cuts from the first for every symbol and relocation, which is
+  quadratic in a unit's glue. `upto` holds the bytes the cuts before each one
+  remove. `assemble_unit` fell from 20.8 M to 16.5 M.
+
+Guard, failing without its change: `profile::an_elf_unit_places_its_code_past_its_glue_by_a_search`
+(Linux only). `glue cuts searched` grew 3.65 times from 40 glue bodies to 80
+with the walk and 2.36 times with the search; the bound is 3. The bind change
+has no count of its own, since it makes each lookup cheaper rather than
+fewer; the goals rows hold it.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
