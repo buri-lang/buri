@@ -12782,6 +12782,27 @@ Guards, failing without their change:
   helpers of `Int`s walk the same number of bodies for marks; without the
   early return, 22 and 42.
 
+### 6.234 An ELF COMDAT group names its symbol by index, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 11,608.1 to
+11,574.0 instructions per line (-0.29%), its test build from 13,288.3 to
+13,242.5 (-0.34%) and ci from 25,839.9 to 25,806.5 (-0.13%). Callgrind of the
+monorepo-ci test build's codegen phases on the VM read 1,118.9 M for the base
+and 1,113.1 M for the change (-0.5%). macOS writes Mach-O, which this doesn't
+touch: side by side (best of 5, load 13) emit read 456.5 M and 460.3 M, within
+its noise. All 145 ELF files on the VM, all 142 Mach-O files on macOS and the
+6 JavaScript outputs (test seed masked) are byte-identical.
+
+- **A carved glue section carries its group's symbol as an index.** `elf::write`
+  searched every symbol by name for each group, quadratic in a unit's glue.
+  `assemble_unit` alone fell by 3.5 M.
+- **A string table name is hashed once.** `Strtab::add` looked a name up, then
+  inserted it; it now goes through the map's entry. The symbol names' table
+  reserves room for every symbol, so it never grows.
+
+No guard: the search is gone rather than rarer, and the goals rows hold the
+rest.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
