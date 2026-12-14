@@ -82,7 +82,13 @@ runs:
         if [ -n "$(find "$kept" -type f -print -quit)" ]; then
           echo "name=buri-build-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_JOB-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')" >> "$GITHUB_OUTPUT"
         fi
+    # A failed upload leaves no artifact, so main's next cache lacks only this
+    # job's part: a later build misses those entries and builds them again,
+    # with the same result. It does not fail the job, whose checks all passed
+    # before this step; GitHub's blob store sometimes stalls an upload this
+    # size for ten minutes (12-14).
     - if: steps.kept.outputs.name
+      continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
         name: ${{ steps.kept.outputs.name }}
