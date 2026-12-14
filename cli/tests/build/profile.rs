@@ -763,6 +763,37 @@ fn lint_lists_no_package_directory_the_repository_listing_holds() {
     );
 }
 
+/// **The repository's listing asks about nothing the directory listing already
+/// said**: only a symbolic link is asked what it points at, and a file under a
+/// linked directory is still in the listing.
+#[test]
+fn the_repository_listing_asks_only_about_symbolic_links() {
+    let scratch = Scratch::repo("profile-listing-asks");
+    scratch.write(
+        "lib/money/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/money/lib.buri", "export fn one(): I64 { 1 }\n");
+    scratch.write(
+        "vendor/node_modules/kept/stray.buri",
+        "export fn stray(): I64 { 3 }\n",
+    );
+    let lint = || scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+    let asked = |run: &str| work_count(run, "listed entries asked about").unwrap();
+    assert_eq!(asked(&lint().all()), 0.0, "a repository with no links");
+    std::os::unix::fs::symlink(
+        "../../vendor/node_modules/kept",
+        scratch.path("lib/money/linked"),
+    )
+    .unwrap();
+    let run = lint().all();
+    assert!(
+        run.contains("lib/money/linked/stray.buri belongs to no library or binary"),
+        "{run}"
+    );
+    assert!(asked(&run) > 0.0, "a repository with a linked directory");
+}
+
 /// **A page's repository reads its packages' files off one listing** of the
 /// repository rather than listing each package's directories, and still stops
 /// on a file no rule lists.

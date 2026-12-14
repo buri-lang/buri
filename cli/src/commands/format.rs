@@ -614,6 +614,18 @@ fn walk(
         }
         return;
     }
+    walk_dir(dir, out, schemas, unreadable, skipped);
+}
+
+/// [`walk`] under a directory. Whether an entry is a directory comes with the
+/// listing, so only a symbolic link is asked about what it points at.
+fn walk_dir(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    schemas: bool,
+    unreadable: &mut Vec<(PathBuf, std::io::Error)>,
+    skipped: &mut Vec<PathBuf>,
+) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -634,9 +646,16 @@ fn walk(
             skipped.push(p);
             continue;
         }
-        if p.is_dir() {
+        let is_dir = match e.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => {
+                crate::profile::work(crate::profile::Work::ListedEntriesAsked, 1);
+                p.is_dir()
+            }
+        };
+        if is_dir {
             if !crate::build::workspace::is_root(&p) {
-                walk(&p, out, schemas, unreadable, skipped);
+                walk_dir(&p, out, schemas, unreadable, skipped);
             }
         } else if p
             .extension()

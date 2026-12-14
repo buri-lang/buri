@@ -338,9 +338,13 @@ pub enum Work {
     /// Instructions between an `incref` and its candidate `decref` judged for
     /// whether the pair may cancel (`pairs.rs`).
     InstructionsJudgedForPairs,
+    /// Entries of the repository's source listing asked what they are beyond
+    /// what the directory listing said: only symbolic links
+    /// (`commands/format.rs`).
+    ListedEntriesAsked,
 }
 
-const WORKS: usize = Work::InstructionsJudgedForPairs as usize + 1;
+const WORKS: usize = Work::ListedEntriesAsked as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -411,6 +415,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "bodies walked for known calls",
     "bodies searched for inserts",
     "instructions judged for pairs",
+    "listed entries asked about",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
