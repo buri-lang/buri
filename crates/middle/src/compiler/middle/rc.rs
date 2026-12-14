@@ -1149,10 +1149,10 @@ impl Answers {
             .collect();
         let funcs: Dense<FuncIdx, FuncPlan> = crate::parallel::map_items_with(
             &entries,
-            || counted.clone(),
-            |worker, _, &(i, f)| {
+            || (counted.clone(), Scratch::default()),
+            |(worker, scratch), _, &(i, f)| {
                 let body = f.body().filter(|_| scan(i));
-                scan_func(worker, self, opts, &lent, i, f, body)
+                scan_func(worker, scratch, self, opts, &lent, i, f, body)
             },
         )
         .into_iter()
@@ -1169,8 +1169,13 @@ impl Answers {
 /// answers and its own classifier, and writes nothing shared — which is what
 /// lets `analyze` run it across the cores. Its sites come from `body`, which
 /// is `f`'s body or nothing.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the worker's two halves, the program's answers, and the function"
+)]
 fn scan_func(
     counted: &mut dyn Counted,
+    scratch: &mut Scratch,
     answers: &Answers,
     opts: &Options,
     lent: &Dense<FuncIdx, bool>,
@@ -1204,9 +1209,12 @@ fn scan_func(
                 binders,
                 let_bound: bound,
                 addresses,
-            } = BodyIndex::of(body, &f.locals);
-            let sizes = sizes.as_slice();
-            let (child_at, child_ids) = child_index(sizes);
+            } = BodyIndex::of(body, &f.locals, scratch);
+            let mut child_at = std::mem::take(&mut scratch.child_at);
+            let mut child_ids = std::mem::take(&mut scratch.child_ids);
+            child_index(sizes.as_slice(), &mut child_at, &mut child_ids);
+            let mut local_counted = std::mem::take(&mut scratch.local_counted);
+            local_counted.refill(f.locals.len(), None);
             // Each row becomes the number of jumps before it.
             let mut running = 0;
             for slot in &mut jumps_before {
@@ -1216,17 +1224,18 @@ fn scan_func(
             let mut scan = Scan {
                 func: f,
                 counted,
+                local_counted,
                 ownership,
-                sizes,
+                sizes: sizes.as_slice(),
                 child_at,
                 child_ids,
-                owned: HashSet::default(),
+                owned: std::mem::take(&mut scratch.owned),
                 sites: Vec::new(),
                 unclassified: Vec::new(),
-                used: HashSet::default(),
-                pending: Vec::new(),
+                used: std::mem::take(&mut scratch.used),
+                pending: std::mem::take(&mut scratch.pending),
                 floor: 0,
-                jumps: Vec::new(),
+                jumps: std::mem::take(&mut scratch.jumps),
                 diverged: false,
                 mentions,
                 binders,
@@ -1244,13 +1253,14 @@ fn scan_func(
                 parts_apart: Vec::new(),
                 boxed: false,
                 inherited: Vec::new(),
-                plain: f.params.iter().copied().collect(),
-                tries: Vec::new(),
-                escaped: HashSet::default(),
-                held: Vec::new(),
+                plain: std::mem::take(&mut scratch.plain),
+                tries: std::mem::take(&mut scratch.tries),
+                escaped: std::mem::take(&mut scratch.escaped),
+                held: std::mem::take(&mut scratch.held),
                 opts,
                 lent,
             };
+            scan.plain.extend(f.params.iter().copied());
             for (k, p) in f.params.iter().enumerate() {
                 if plan.params.get(k).copied() == Some(ir::Ownership::Own) && scan.is_counted(*p) {
                     scan.owned.insert(*p);
@@ -1261,7 +1271,7 @@ fn scan_func(
             // before its binder would not know there was one.
             scan.plain.reserve(bound.len());
             scan.owned.reserve(bound.len());
-            for b in bound {
+            for &b in &bound {
                 scan.plain.insert(b);
                 if scan.is_counted(b) {
                     scan.owned.insert(b);
@@ -1347,6 +1357,25 @@ fn scan_func(
                     .collect(),
             };
             plan.addresses.named.sort_unstable();
+            scratch.jumps_before = scan.jumps_before;
+            scratch.binders = scan.binders;
+            scratch.let_bound = bound;
+            scratch.addresses = addresses;
+            scratch.places = scan.mentions.places;
+            scratch.starts = scan.mentions.starts;
+            scratch.child_at = scan.child_at;
+            scratch.child_ids = scan.child_ids;
+            scratch.local_counted = scan.local_counted;
+            scratch.owned = scan.owned;
+            scratch.used = scan.used;
+            scratch.plain = scan.plain;
+            scratch.escaped = scan.escaped;
+            scratch.pending = scan.pending;
+            scratch.jumps = scan.jumps;
+            scratch.tries = scan.tries;
+            scratch.held = scan.held;
+            scratch.sizes = sizes;
+            scratch.empty();
         }
         plan
     }
@@ -2539,10 +2568,9 @@ pub fn preorder(body: &Expr, f: &mut impl FnMut(NodeId, &Expr)) {
 /// is enough to find the next sibling and not enough to find the `k`th child
 /// without walking to it. This walks each node's children once — the total is
 /// one entry per edge, so it is linear — and [`Scan::child`] is then a lookup.
-fn child_index(sizes: &[u32]) -> (Vec<u32>, Vec<u32>) {
-    let n = sizes.len();
-    let mut at: Vec<u32> = Vec::with_capacity(n.saturating_add(1));
-    let mut ids: Vec<u32> = Vec::with_capacity(n);
+fn child_index(sizes: &[u32], at: &mut Vec<u32>, ids: &mut Vec<u32>) {
+    at.reserve(sizes.len().saturating_add(1));
+    ids.reserve(sizes.len());
     for (i, size) in sizes.iter().enumerate() {
         at.push(u32::try_from(ids.len()).unwrap_or(u32::MAX));
         let node = u32::try_from(i).unwrap_or(u32::MAX);
@@ -2554,7 +2582,6 @@ fn child_index(sizes: &[u32]) -> (Vec<u32>, Vec<u32>) {
         }
     }
     at.push(u32::try_from(ids.len()).unwrap_or(u32::MAX));
-    (at, ids)
 }
 
 pub fn subtree_sizes(e: &Expr, out: &mut Vec<u32>) -> u32 {
@@ -2779,6 +2806,8 @@ struct Whole {
 struct Scan<'a> {
     func: &'a Func,
     counted: &'a mut dyn Counted,
+    /// [`Scan::is_counted`]'s answer for each local, once asked.
+    local_counted: Dense<LocalId, Option<bool>>,
     ownership: &'a Own,
     sizes: &'a [u32],
     /// Where node `i`'s children start in `child_ids`, by node id.
@@ -2882,9 +2911,17 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn is_counted(&mut self, l: LocalId) -> bool {
-        let local = self.func.locals.get(l);
-        let ty = local.ty;
-        self.counted_ty(&ty)
+        match *self.local_counted.get(l) {
+            Some(counted) => counted,
+            None => {
+                let ty = self.func.locals.get(l).ty;
+                // An unknown type is filed in `unclassified` the first time
+                // it is met, which is all that list keeps of it.
+                let counted = self.counted_ty(&ty);
+                *self.local_counted.get_mut(l) = Some(counted);
+                counted
+            }
+        }
     }
 
     fn counted_ty(&mut self, ty: &Ty) -> bool {
@@ -2925,7 +2962,8 @@ impl Scan<'_> {
     fn owe_on_escape(&mut self, node: NodeId, target: Target) {
         let size = self.sizes.get(node.0 as usize).copied().unwrap_or(1);
         let end = node.0.saturating_add(size);
-        for t in self.tries.clone() {
+        for k in 0..self.tries.len() {
+            let Some(&t) = self.tries.get(k) else { break };
             if t.0 <= node.0 || t.0 >= end {
                 continue;
             }
@@ -2959,6 +2997,11 @@ impl Scan<'_> {
     /// has not run yet.
     fn take_pending(&mut self) -> Vec<LocalId> {
         let floor = self.floor.min(self.pending.len());
+        // Most constructs raise nothing, and `split_off` at the start of the
+        // list would hand back a fresh buffer of the old one's capacity.
+        if floor == self.pending.len() {
+            return Vec::new();
+        }
         let mut pending = self.pending.split_off(floor);
         pending.sort_by_key(|l| l.index());
         pending.dedup();
@@ -5218,8 +5261,12 @@ impl Scan<'_> {
             kid_id.0.saturating_add(size(kid_id)),
             id.0.saturating_add(size(id)),
         );
-        for t in self.tries.clone() {
-            if counted && t.0 >= start && t.0 < end {
+        if !counted {
+            return;
+        }
+        for k in 0..self.tries.len() {
+            let Some(&t) = self.tries.get(k) else { break };
+            if t.0 >= start && t.0 < end {
                 self.push_escape(t, Target::Node(kid_id));
             }
         }
@@ -5374,6 +5421,60 @@ impl Scan<'_> {
     }
 }
 
+/// The buffers one worker's scans reuse from one function to the next. Most
+/// bodies are small, and a fresh allocation for each of these cost more than
+/// the scan of such a body. Each is empty between scans; only its room carries
+/// over. None of them is a set whose order the plan reads.
+#[derive(Default)]
+struct Scratch {
+    sizes: Dense<Pre, u32>,
+    jumps_before: Vec<u32>,
+    named: Vec<(LocalId, (u32, Option<u32>))>,
+    binders: Dense<LocalId, Option<(u32, Option<u32>)>>,
+    let_bound: Vec<LocalId>,
+    bound: Vec<LocalId>,
+    addresses: Vec<usize>,
+    lambdas: Vec<u32>,
+    places: Vec<(u32, Option<u32>)>,
+    starts: Vec<u32>,
+    child_at: Vec<u32>,
+    child_ids: Vec<u32>,
+    local_counted: Dense<LocalId, Option<bool>>,
+    owned: HashSet<LocalId>,
+    used: HashSet<LocalId>,
+    plain: HashSet<LocalId>,
+    escaped: HashSet<(NodeId, Target)>,
+    pending: Vec<LocalId>,
+    jumps: Vec<(NodeId, Position)>,
+    tries: Vec<NodeId>,
+    held: Vec<LocalId>,
+}
+
+impl Scratch {
+    /// Empties every buffer a scan handed back.
+    fn empty(&mut self) {
+        self.sizes.refill(0, 0);
+        self.jumps_before.clear();
+        self.let_bound.clear();
+        self.addresses.clear();
+        self.child_at.clear();
+        self.child_ids.clear();
+        // A set's `clear` writes every slot it has room for, used or not.
+        for set in [&mut self.owned, &mut self.used, &mut self.plain] {
+            if !set.is_empty() {
+                set.clear();
+            }
+        }
+        if !self.escaped.is_empty() {
+            self.escaped.clear();
+        }
+        self.pending.clear();
+        self.jumps.clear();
+        self.tries.clear();
+        self.held.clear();
+    }
+}
+
 /// What [`scan_func`] reads about a body before it scans it, from one walk.
 struct BodyIndex {
     /// [`subtree_sizes`].
@@ -5395,26 +5496,60 @@ struct BodyIndex {
 /// Where each local is named, by local, each local's places in pre-order:
 /// one array for the whole body rather than one per local.
 struct Mentions {
-    places: Vec<(LocalId, (u32, Option<u32>))>,
+    /// The places, local by local.
+    places: Vec<(u32, Option<u32>)>,
+    /// Where each local's places start in [`Mentions::places`], by local
+    /// index, and one past the end.
+    starts: Vec<u32>,
 }
 
 impl Mentions {
-    /// Every place in `named`, which is in pre-order, filed by local.
-    fn file(mut named: Vec<(LocalId, (u32, Option<u32>))>) -> Mentions {
-        // Stable, so each local's places stay in pre-order.
-        named.sort_by_key(|(l, _)| l.index());
-        Mentions { places: named }
+    /// Every place in `named`, which is in pre-order, filed by local: a
+    /// counting sort, so each local's places stay in pre-order.
+    fn file(
+        named: &[(LocalId, (u32, Option<u32>))],
+        locals: usize,
+        mut places: Vec<(u32, Option<u32>)>,
+        mut starts: Vec<u32>,
+    ) -> Mentions {
+        starts.clear();
+        starts.resize(locals.saturating_add(1), 0);
+        for (l, _) in named {
+            if let Some(n) = starts.get_mut(l.index().saturating_add(1)) {
+                *n += 1;
+            }
+        }
+        let mut running = 0;
+        for n in &mut starts {
+            running += *n;
+            *n = running;
+        }
+        // Each local's run is filled from its start; `next` walks it.
+        let mut next = starts.clone();
+        places.clear();
+        places.resize(named.len(), (0, None));
+        for (l, at) in named {
+            if let Some(slot) = next.get_mut(l.index()) {
+                if let Some(place) = places.get_mut(*slot as usize) {
+                    *place = *at;
+                }
+                *slot += 1;
+            }
+        }
+        Mentions { places, starts }
     }
 
     /// Where `l` is named from pre-order id `start` on, in pre-order.
     fn of(&self, l: LocalId, start: u32) -> impl Iterator<Item = (u32, Option<u32>)> + '_ {
-        let first = self
-            .places
-            .partition_point(|(m, (p, _))| (m.index(), *p) < (l.index(), start));
-        let rest = self.places.get(first..).unwrap_or_default();
-        rest.iter()
-            .take_while(move |(m, _)| *m == l)
-            .map(|(_, p)| *p)
+        let from = self.starts.get(l.index()).copied().unwrap_or(0) as usize;
+        let to = self
+            .starts
+            .get(l.index().saturating_add(1))
+            .copied()
+            .unwrap_or(0) as usize;
+        let mine = self.places.get(from..to).unwrap_or_default();
+        let first = mine.partition_point(|(p, _)| *p < start);
+        mine.get(first..).unwrap_or_default().iter().copied()
     }
 }
 
@@ -5432,24 +5567,40 @@ struct Indexing {
 }
 
 impl BodyIndex {
-    fn of(body: &Expr, locals: &typed::Locals) -> BodyIndex {
+    /// The index of `body`, in buffers taken from `scratch`, which
+    /// [`Scratch::empty`] hands back emptied.
+    fn of(body: &Expr, locals: &typed::Locals, scratch: &mut Scratch) -> BodyIndex {
+        let mut binders = std::mem::take(&mut scratch.binders);
+        binders.refill(locals.len(), None);
+        let mut jumps_before = std::mem::take(&mut scratch.jumps_before);
+        // Nothing is before the first node; each node's row follows.
+        jumps_before.push(0);
         let mut ix = Indexing {
-            sizes: Dense::new(),
-            // Nothing is before the first node; each node's row follows.
-            jumps_before: vec![0],
-            named: Vec::new(),
-            binders: locals.map(|_| None),
-            let_bound: Vec::new(),
-            bound: Vec::new(),
-            addresses: Vec::new(),
+            sizes: std::mem::take(&mut scratch.sizes),
+            jumps_before,
+            named: std::mem::take(&mut scratch.named),
+            binders,
+            let_bound: std::mem::take(&mut scratch.let_bound),
+            bound: std::mem::take(&mut scratch.bound),
+            addresses: std::mem::take(&mut scratch.addresses),
         };
         // The lambdas around the node being visited, innermost last.
-        let mut lambdas: Vec<u32> = Vec::new();
+        let mut lambdas = std::mem::take(&mut scratch.lambdas);
         ix.go(body, &mut lambdas);
+        let mentions = Mentions::file(
+            &ix.named,
+            locals.len(),
+            std::mem::take(&mut scratch.places),
+            std::mem::take(&mut scratch.starts),
+        );
+        scratch.lambdas = lambdas;
+        scratch.named = ix.named;
+        scratch.named.clear();
+        scratch.bound = ix.bound;
         BodyIndex {
             sizes: ix.sizes,
             jumps_before: ix.jumps_before,
-            mentions: Mentions::file(ix.named),
+            mentions,
             binders: ix.binders,
             let_bound: ix.let_bound,
             addresses: ix.addresses,

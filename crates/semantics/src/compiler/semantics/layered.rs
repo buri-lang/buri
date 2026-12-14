@@ -340,6 +340,16 @@ impl<I: DenseId, T> Dense<I, T> {
         self.rows.is_empty()
     }
 
+    /// Empties the table and fills it with `n` copies of `row`, keeping the
+    /// rows it already had room for.
+    pub fn refill(&mut self, n: usize, row: T)
+    where
+        T: Clone,
+    {
+        self.rows.clear();
+        self.rows.resize(n, row);
+    }
+
     pub fn push(&mut self, row: T) -> I {
         let id = mint(self.rows.len());
         self.rows.push(row);
