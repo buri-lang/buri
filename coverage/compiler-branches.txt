@@ -4,7 +4,7 @@
 # coverage job measured; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-untested 64 of 18752
+untested 63 of 18983
 area cli/build 0 of 2189
 area cli/documentation 1 of 490
 area cli/format 0 of 102
@@ -20,26 +20,26 @@ area crates/docs 0 of 296
 area crates/hash 0 of 20
 area crates/js 18 of 1210
 area crates/llvm 0 of 682
-area crates/middle 19 of 3202
+area crates/middle 18 of 3206
 area crates/project 0 of 1320
 area crates/semantics 0 of 2504
 area crates/stdlib 0 of 12
 area crates/stencil 5 of 1644
 area crates/syntax 0 of 1506
-0 of 340 cli/src/build/actions.rs
-0 of 54 cli/src/build/cache.rs
+0 of 376 cli/src/build/actions.rs
+0 of 72 cli/src/build/cache.rs
 0 of 20 cli/src/build/counted.rs
 0 of 92 cli/src/build/coverage.rs
 0 of 62 cli/src/build/direct.rs
 0 of 142 cli/src/build/direct_elf.rs
 0 of 32 cli/src/build/exe_identity.rs
 0 of 0 cli/src/build/fell_back.rs
-0 of 146 cli/src/build/generators.rs
+0 of 152 cli/src/build/generators.rs
 0 of 238 cli/src/build/hosted.rs
 0 of 70 cli/src/build/image.rs
 0 of 12 cli/src/build/launcher.rs
 0 of 26 cli/src/build/libsystem.rs
-0 of 211 cli/src/build/link.rs
+0 of 210 cli/src/build/link.rs
 0 of 24 cli/src/build/members.rs
 0 of 0 cli/src/build/mod.rs
 0 of 0 cli/src/build/musl.rs
@@ -53,7 +53,8 @@ area crates/syntax 0 of 1506
 0 of 18 cli/src/build/spawn.rs
 0 of 30 cli/src/build/splice.rs
 0 of 14 cli/src/build/test_host.rs
-0 of 108 cli/src/build/tools.rs
+0 of 110 cli/src/build/tools.rs
+0 of 6 cli/src/build/unit_key.rs
 0 of 308 cli/src/build/workspace.rs
 0 of 0 cli/src/build/writable.rs
 0 of 0 cli/src/commands/add/mod.rs
@@ -65,7 +66,7 @@ area crates/syntax 0 of 1506
 0 of 32 cli/src/commands/generate.rs
 0 of 26 cli/src/commands/init.rs
 1 of 2 cli/src/commands/interrupt.rs
-0 of 570 cli/src/commands/lint.rs
+0 of 574 cli/src/commands/lint.rs
 0 of 40 cli/src/commands/lint_cache.rs
 0 of 20 cli/src/commands/mod.rs
 0 of 38 cli/src/commands/query.rs
@@ -77,8 +78,8 @@ area crates/syntax 0 of 1506
 0 of 32 cli/src/commands/watch.rs
 0 of 0 cli/src/compiler/backend/mod.rs
 1 of 2 cli/src/compiler/backend/runtime_native.rs
-0 of 72 cli/src/compiler/driver.rs
-1 of 226 cli/src/compiler/modules.rs
+0 of 74 cli/src/compiler/driver.rs
+1 of 230 cli/src/compiler/modules.rs
 0 of 4 cli/src/compiler/snapshot.rs
 0 of 4 cli/src/documentation/assemble.rs
 1 of 174 cli/src/documentation/examples.rs
@@ -119,9 +120,9 @@ area crates/syntax 0 of 1506
 0 of 0 crates/backend/src/compiler/backend/task_thread.rs
 0 of 98 crates/diagnostics/src/diagnostics.rs
 0 of 48 crates/diagnostics/src/json.rs
-0 of 56 crates/diagnostics/src/parallel.rs
+0 of 68 crates/diagnostics/src/parallel.rs
 1 of 50 crates/diagnostics/src/profile.rs
-0 of 54 crates/diagnostics/src/progress.rs
+0 of 62 crates/diagnostics/src/progress.rs
 0 of 0 crates/docs/src/documentation/errors.rs
 0 of 18 crates/docs/src/documentation/frontmatter.rs
 0 of 0 crates/docs/src/documentation/lints.rs
@@ -135,11 +136,11 @@ area crates/syntax 0 of 1506
 1 of 346 crates/js/src/compiler/backend/js/generate.rs
 0 of 106 crates/js/src/compiler/backend/js/intrinsics.rs
 17 of 598 crates/js/src/compiler/backend/js/javascript.rs
-0 of 6 crates/js/src/compiler/backend/js/mod.rs
+0 of 14 crates/js/src/compiler/backend/js/mod.rs
 0 of 140 crates/js/src/compiler/backend/js/park.rs
 0 of 58 crates/llvm/src/compiler/backend/llvm/attrs.rs
 0 of 10 crates/llvm/src/compiler/backend/llvm/build.rs
-0 of 458 crates/llvm/src/compiler/backend/llvm/emit.rs
+0 of 518 crates/llvm/src/compiler/backend/llvm/emit.rs
 0 of 46 crates/llvm/src/compiler/backend/llvm/exits.rs
 0 of 16 crates/llvm/src/compiler/backend/llvm/mod.rs
 0 of 44 crates/llvm/src/compiler/backend/llvm/repr.rs
@@ -151,7 +152,7 @@ area crates/syntax 0 of 1506
 0 of 30 crates/middle/src/compiler/middle/chunks.rs
 0 of 16 crates/middle/src/compiler/middle/closures.rs
 3 of 48 crates/middle/src/compiler/middle/coverage/derived.rs
-0 of 136 crates/middle/src/compiler/middle/coverage/mod.rs
+0 of 140 crates/middle/src/compiler/middle/coverage/mod.rs
 0 of 20 crates/middle/src/compiler/middle/dce.rs
 0 of 40 crates/middle/src/compiler/middle/decision.rs
 4 of 364 crates/middle/src/compiler/middle/derives.rs
@@ -161,22 +162,22 @@ area crates/syntax 0 of 1506
 0 of 18 crates/middle/src/compiler/middle/forward.rs
 0 of 28 crates/middle/src/compiler/middle/fuse.rs
 0 of 78 crates/middle/src/compiler/middle/inline.rs
-0 of 88 crates/middle/src/compiler/middle/ir.rs
+0 of 62 crates/middle/src/compiler/middle/ir.rs
 0 of 26 crates/middle/src/compiler/middle/ir/packed.rs
 0 of 10 crates/middle/src/compiler/middle/keys.rs
 0 of 28 crates/middle/src/compiler/middle/known_calls.rs
 0 of 48 crates/middle/src/compiler/middle/layout.rs
-0 of 180 crates/middle/src/compiler/middle/lower.rs
+0 of 192 crates/middle/src/compiler/middle/lower.rs
 0 of 100 crates/middle/src/compiler/middle/lower/lists.rs
 0 of 20 crates/middle/src/compiler/middle/mod.rs
-7 of 208 crates/middle/src/compiler/middle/monomorphize.rs
+7 of 216 crates/middle/src/compiler/middle/monomorphize.rs
 0 of 106 crates/middle/src/compiler/middle/monomorphize/erase.rs
-2 of 180 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
+1 of 178 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
 0 of 52 crates/middle/src/compiler/middle/monomorphize/narrow.rs
 0 of 116 crates/middle/src/compiler/middle/monomorphize/upsert.rs
 0 of 30 crates/middle/src/compiler/middle/narrow.rs
 0 of 62 crates/middle/src/compiler/middle/pairs.rs
-2 of 726 crates/middle/src/compiler/middle/rc.rs
+2 of 734 crates/middle/src/compiler/middle/rc.rs
 0 of 100 crates/middle/src/compiler/middle/slices.rs
 0 of 78 crates/middle/src/compiler/middle/split.rs
 0 of 26 crates/middle/src/compiler/middle/steps.rs
@@ -204,21 +205,21 @@ area crates/syntax 0 of 1506
 0 of 24 crates/semantics/src/compiler/semantics/decorative.rs
 0 of 22 crates/semantics/src/compiler/semantics/derived_walk.rs
 0 of 88 crates/semantics/src/compiler/semantics/exhaustiveness.rs
-0 of 474 crates/semantics/src/compiler/semantics/expressions.rs
+0 of 476 crates/semantics/src/compiler/semantics/expressions.rs
 0 of 50 crates/semantics/src/compiler/semantics/icons.rs
-0 of 296 crates/semantics/src/compiler/semantics/inference.rs
+0 of 300 crates/semantics/src/compiler/semantics/inference.rs
 0 of 4 crates/semantics/src/compiler/semantics/intern.rs
 0 of 6 crates/semantics/src/compiler/semantics/layered.rs
 0 of 2 crates/semantics/src/compiler/semantics/name.rs
 0 of 82 crates/semantics/src/compiler/semantics/patterns.rs
 0 of 28 crates/semantics/src/compiler/semantics/reactive.rs
-0 of 438 crates/semantics/src/compiler/semantics/resolve.rs
+0 of 442 crates/semantics/src/compiler/semantics/resolve.rs
 0 of 24 crates/semantics/src/compiler/semantics/resolve/constructible.rs
 0 of 70 crates/semantics/src/compiler/semantics/resolve/endless.rs
 0 of 150 crates/semantics/src/compiler/semantics/resolve/platforms.rs
-0 of 440 crates/semantics/src/compiler/semantics/styles.rs
+0 of 464 crates/semantics/src/compiler/semantics/styles.rs
 0 of 22 crates/semantics/src/compiler/semantics/typed.rs
-0 of 156 crates/semantics/src/compiler/semantics/types.rs
+0 of 160 crates/semantics/src/compiler/semantics/types.rs
 0 of 0 crates/semantics/src/compiler/standard_library.rs
 0 of 12 crates/stdlib/src/compiler/standard_library/mod.rs
 0 of 4 crates/stencil/src/compiler/backend/stencil/abi.rs
@@ -227,21 +228,21 @@ area crates/syntax 0 of 1506
 0 of 408 crates/stencil/src/compiler/backend/stencil/emit.rs
 0 of 122 crates/stencil/src/compiler/backend/stencil/glue.rs
 0 of 10 crates/stencil/src/compiler/backend/stencil/homes.rs
-1 of 798 crates/stencil/src/compiler/backend/stencil/jit.rs
+1 of 796 crates/stencil/src/compiler/backend/stencil/jit.rs
 0 of 4 crates/stencil/src/compiler/backend/stencil/library.rs
 0 of 16 crates/stencil/src/compiler/backend/stencil/lists.rs
-2 of 50 crates/stencil/src/compiler/backend/stencil/mod.rs
+2 of 52 crates/stencil/src/compiler/backend/stencil/mod.rs
 1 of 42 crates/stencil/src/compiler/backend/stencil/object.rs
 0 of 14 crates/stencil/src/compiler/backend/stencil/region.rs
 0 of 12 crates/stencil/src/compiler/backend/stencil/route.rs
-0 of 98 crates/stencil/src/compiler/backend/stencil/rtcall.rs
+0 of 110 crates/stencil/src/compiler/backend/stencil/rtcall.rs
 0 of 0 crates/stencil/src/compiler/backend/stencil/runtime.rs
 0 of 4 crates/stencil/src/compiler/backend/stencil/sites.rs
 0 of 464 crates/syntax/src/formatting.rs
 0 of 30 crates/syntax/src/layout.rs
 0 of 20 crates/syntax/src/parsing/flat.rs
 0 of 192 crates/syntax/src/parsing/lexer.rs
-0 of 16 crates/syntax/src/parsing/lexical.rs
+0 of 28 crates/syntax/src/parsing/lexical.rs
 0 of 0 crates/syntax/src/parsing/mod.rs
 0 of 782 crates/syntax/src/parsing/parser.rs
 0 of 2 crates/syntax/src/parsing/tree.rs
