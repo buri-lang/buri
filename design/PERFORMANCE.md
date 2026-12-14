@@ -13023,8 +13023,8 @@ rose (rbtree_ck's fell from 644 MB to 553 MB).
 - **An `unbox` leaps to where its readers' paths join** (`unboxes::leap`).
   `isRed(a)` reads `a`'s tag, so `b`'s `unbox` couldn't sink into either
   arm of the test and ran before it, on every path. Now it moves to the
-  nearest block that sees every reader, when the blocks in between only read
-  the node's tag and fields. The rebuilt node then takes the old one's block.
+  nearest block that sees every reader, when every block in between leads on
+  to it. The rebuilt node then takes the old one's block.
 - **Copy-and-patch unboxes a box it holds the only count of in place.** It
   tests the count the way `decref` does, then frees the box without counting
   the fields up and down. That undoes phase 10's dev cost and more.

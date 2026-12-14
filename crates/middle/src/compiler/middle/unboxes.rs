@@ -451,7 +451,7 @@ fn sink_one(
     if !targets.iter().all(|t| preds.get(*t).as_slice() == [b])
         || uses.iter().any(|u| owner(*u).is_none())
     {
-        return leap(code, (b, i, what.0), &uses, (preds, dom))
+        return leap(code, (b, i), &uses, (preds, dom))
             .into_iter()
             .collect();
     }
@@ -504,14 +504,18 @@ fn sink_one(
 /// ```
 ///
 /// `j` is the block that `b` dominates, that dominates every read, and that
-/// every other such block dominates. Each block between is reached only from
-/// `b` or from another between, goes only to another or to `j`, and neither
-/// reads the value, builds one, nor touches `agg` except to read it in place.
-/// So `j` is entered once for each run of `b`, and the `unbox` runs there
-/// exactly once on every way it ran before. From `j` it keeps sinking.
+/// every other such block dominates. No block between reads the value: each
+/// is reached from `b` without passing `j`, which every read is behind. Each
+/// is reached only from `b` or from another between, and so is `j`, so `j` is
+/// entered once for each run of `b` and the `unbox` runs there exactly once
+/// on every way it ran before. That holds because no loop the lowering
+/// writes reads the value: a list walk reads its list and calls its closure,
+/// never reading a node made before it. So no loop holds `j`. The blocks
+/// between may read the node: what they read, the `unbox` that ran before
+/// them didn't free. From `j` it keeps sinking.
 fn leap(
     code: &mut Code,
-    (b, i, agg): (BlockId, usize, ValueId),
+    (b, i): (BlockId, usize),
     uses: &[BlockId],
     (preds, dom): (&PerBlock<Vec<BlockId>>, &ir::Dominance),
 ) -> Option<BlockId> {
@@ -524,15 +528,11 @@ fn leap(
                 && uses.iter().all(|u| dom.dominates(c.index(), u.index()))
         })
         .collect();
-    let deepest = candidates.iter().copied().find(|c| {
+    let j = candidates.iter().copied().find(|c| {
         candidates
             .iter()
             .all(|o| dom.dominates(o.index(), c.index()))
-    });
-    let j = deepest?;
-    let Some(Inst::Unbox { dest: d, .. }) = code.get(b).insts.get(i).cloned() else {
-        return None;
-    };
+    })?;
     let mut between: Vec<BlockId> = Vec::new();
     let mut work: Vec<BlockId> = code.get(b).term.targets().map(|t| t.block).collect();
     while let Some(c) = work.pop() {
@@ -540,26 +540,18 @@ fn leap(
             continue;
         }
         let block = code.get(c);
-        let quiet = block.insts.iter().all(|x| {
-            !builds(x)
-                && !reads(x, d)
-                && (!reads(x, agg)
-                    || matches!(
-                        x,
-                        Inst::GetTag { .. } | Inst::GetPayload { .. } | Inst::GetField { .. }
-                    ))
-        });
-        if c == b || !quiet || term_reads(&block.term, d) || block.term.targets().next().is_none() {
-            return None;
-        }
+        block.term.targets().next()?;
         between.push(c);
         work.extend(block.term.targets().map(|t| t.block));
     }
     let inside = |p: &BlockId| *p == b || between.contains(p);
-    if !preds.get(j).iter().all(inside) || !between.iter().all(|c| preds.get(*c).iter().all(inside))
-    {
-        return None;
-    }
+    crate::diagnostics::invariant(
+        between
+            .iter()
+            .chain([&j])
+            .all(|c| preds.get(*c).iter().all(inside)),
+        "no lowered loop holds the block an unbox leaps to",
+    );
     let inst = code.get_mut(b).insts.remove(i);
     code.get_mut(j).insts.insert(0, inst);
     Some(j)
