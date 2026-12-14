@@ -144,8 +144,9 @@ pub struct Section {
     pub attributes: u32,
     pub data: Vec<u8>,
     /// The COMDAT group this section is the one member of, by its signature
-    /// symbol. ELF only: `mod.rs` sets it on the ELF path and `elf.rs` reads it.
-    pub group: Option<String>,
+    /// symbol's index in the object's symbols. ELF only: `mod.rs` sets it on
+    /// the ELF path and `elf.rs` reads it.
+    pub group: Option<usize>,
 }
 
 /// A symbol this object defines or references.

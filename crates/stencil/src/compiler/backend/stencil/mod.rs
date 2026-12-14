@@ -1303,7 +1303,7 @@ fn carve(
             align: region::CODE_ALIGN,
             attributes: object::CODE_ATTRIBUTES,
             zerofill: 0,
-            group: symbol.filter(|s| s.weak).map(|s| s.name.clone()),
+            group: symbol.is_some_and(|s| s.weak).then_some(*sym),
             data: code
                 .get(*at as usize..*end as usize)
                 .unwrap_or_default()

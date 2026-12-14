@@ -144,23 +144,24 @@ struct Strtab<'a> {
 }
 
 impl<'a> Strtab<'a> {
-    fn new() -> Strtab<'a> {
+    /// Room for `names` names up front, so the map never grows.
+    fn new(names: usize) -> Strtab<'a> {
+        let mut seen = crate::hash::Map::default();
+        seen.reserve(names);
         Strtab {
             bytes: vec![0],
-            seen: crate::hash::Map::default(),
+            seen,
         }
     }
     /// Every name asked for is a section's or a symbol's, and none is empty.
     fn add(&mut self, s: impl Into<Cow<'a, str>>) -> u32 {
-        let s = s.into();
-        if let Some(at) = self.seen.get(s.as_ref()) {
-            return *at;
-        }
-        let at = self.bytes.len() as u32;
-        self.bytes.extend_from_slice(s.as_bytes());
-        self.bytes.push(0);
-        self.seen.insert(s, at);
-        at
+        let bytes = &mut self.bytes;
+        *self.seen.entry(s.into()).or_insert_with_key(|s| {
+            let at = bytes.len() as u32;
+            bytes.extend_from_slice(s.as_bytes());
+            bytes.push(0);
+            at
+        })
     }
 }
 
@@ -307,8 +308,10 @@ pub fn write(
     }
 
     // ---- names -----------------------------------------------------------
-    let mut shstr = Strtab::new();
-    let mut strtab = Strtab::new();
+    // Section names repeat (every carved glue section is `.text`), so only
+    // the symbol names, which are unique, size their table up front.
+    let mut shstr = Strtab::new(0);
+    let mut strtab = Strtab::new(symbols.len());
     // Laid out in the order the headers are written, so that the string table
     // is a function of the section list alone.
     let sec_name: Vec<u32> = sections.iter().map(|s| shstr.add(s.name)).collect();
@@ -446,12 +449,10 @@ pub fn write(
     // the symbol that names the group. The linker keeps the first group of a
     // name it meets and discards the rest, bytes and relocations both.
     for (i, s) in sections.iter().enumerate() {
-        let Some(signature) = &s.group else { continue };
-        let symbol = symbols
-            .iter()
-            .position(|sym| &sym.name == signature)
-            .and_then(|old| slot.get(old).copied())
-            .ok_or_else(|| format!("section group {signature} names no symbol"))?;
+        let Some(signature) = s.group else { continue };
+        let symbol = slot.get(signature).copied().ok_or_else(|| {
+            format!("section group names symbol {signature}, which does not exist")
+        })?;
         let mut members = GRP_COMDAT.to_le_bytes().to_vec();
         members.extend_from_slice(&u32::from(out_section(i)).to_le_bytes());
         if let Some(r) = rela_index.get(i).copied().flatten() {
@@ -666,7 +667,7 @@ mod tests {
     /// table is the names in the order first asked for.
     #[test]
     fn a_string_table_writes_each_name_once() {
-        let mut t = Strtab::new();
+        let mut t = Strtab::new(0);
         let a = t.add("f");
         let b = t.add("f2");
         assert_eq!((t.add("f"), t.add("f2")), (a, b));
