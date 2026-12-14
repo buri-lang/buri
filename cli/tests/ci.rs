@@ -1449,11 +1449,17 @@ fn every_memcheck_run_is_in_exactly_one_shard() {
     );
 }
 
-/// **No memcheck run repeats a test `modules` runs.**
+/// **Each memcheck test is in one run.**
 ///
 /// `modules` runs the native suite less what it skips, and every other run of
-/// the suite picks tests by name. A test both pick runs twice on the shards'
-/// time, so each name a run picks must contain one `modules` skips.
+/// the suite picks tests by name. libtest matches both as substrings. A test
+/// two runs pick runs twice on the shards' time, and a test `modules` skips
+/// that no run picks isn't checked at all. So each name a run picks must
+/// contain one `modules` skips, each skip must be picked, no two runs' picks
+/// may overlap, and a module's name may not end another's, as `trims::` would
+/// pick `list_trims::`. The conformance runs pick the same test on purpose,
+/// each built another way, and memcheck runs no test `float_parity`,
+/// `differential` or `cross` hold, for the workflow's reasons.
 #[test]
 fn no_memcheck_run_repeats_a_test_modules_runs() {
     let path = repo_root().join(".github/workflows/memcheck.yml");
@@ -1471,15 +1477,17 @@ fn no_memcheck_run_repeats_a_test_modules_runs() {
         .collect::<Vec<_>>()
         .join("\n")
         .replace("\\\n", " ");
-    let mut picks: Vec<(String, String)> = Vec::new();
+    // (run, pick, whether the run sets the conformance build)
+    let mut picks: Vec<(String, String, bool)> = Vec::new();
     let mut skips: Vec<String> = Vec::new();
     for arm in arms.split(";;") {
         let Some((name, command)) = arm.split_once(')') else {
             continue;
         };
-        let Some((_, args)) = command.split_once("\"$native\"") else {
+        let Some((env, args)) = command.split_once("\"$native\"") else {
             continue;
         };
+        let conformance = env.contains("BURI_CONFORMANCE_BUILD=");
         let name = name.trim().to_string();
         let mut args = args.split_whitespace();
         while let Some(arg) = args.next() {
@@ -1494,7 +1502,7 @@ fn no_memcheck_run_repeats_a_test_modules_runs() {
                     name != "modules",
                     "memcheck.yml's `modules` picks `{arg}`; it runs all it does not skip"
                 );
-                picks.push((name.clone(), arg.to_string()));
+                picks.push((name.clone(), arg.to_string(), conformance));
             }
         }
     }
@@ -1505,11 +1513,55 @@ fn no_memcheck_run_repeats_a_test_modules_runs() {
         skips.len(),
         picks.len()
     );
-    for (run, pick) in &picks {
+    for (run, pick, _) in &picks {
         assert!(
             skips.iter().any(|skip| pick.contains(skip.as_str())),
             "memcheck.yml's run `{run}` picks `{pick}`, and `modules` runs it too: skip it there"
         );
+    }
+    let unchecked = ["float_parity::", "differential::", "cross::"];
+    for skip in &skips {
+        assert!(
+            unchecked.contains(&skip.as_str())
+                || picks
+                    .iter()
+                    .any(|(_, pick, _)| pick.contains(skip.as_str())),
+            "memcheck.yml's `modules` skips `{skip}`, and no run picks it: those tests run nowhere"
+        );
+    }
+    for (i, (run, pick, conformance)) in picks.iter().enumerate() {
+        for (other, theirs, both) in &picks[i + 1..] {
+            assert!(
+                !(pick.contains(theirs.as_str()) || theirs.contains(pick.as_str()))
+                    || (*conformance && *both),
+                "memcheck.yml's runs `{run}` and `{other}` both pick `{pick}` and `{theirs}`, \
+                 so their tests run twice"
+            );
+        }
+    }
+    let main = repo_root().join("cli/tests/native/main.rs");
+    let main = std::fs::read_to_string(&main)
+        .unwrap_or_else(|e| panic!("{} cannot be read: {e}", main.display()));
+    let modules: Vec<&str> = main
+        .lines()
+        .filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';'))
+        .collect();
+    assert!(
+        modules.len() >= 100,
+        "only {} module(s) were read from cli/tests/native/main.rs, and there were 127 when \
+         this was written; the reading above has stopped seeing them",
+        modules.len()
+    );
+    for filter in skips.iter().chain(picks.iter().map(|(_, pick, _)| pick)) {
+        let Some(module) = filter.strip_suffix("::") else {
+            continue;
+        };
+        for other in &modules {
+            assert!(
+                *other == module || !other.ends_with(module),
+                "memcheck.yml's `{filter}` also matches the native module `{other}`"
+            );
+        }
     }
     println!("{} pick(s), {} skip(s)", picks.len(), skips.len());
 }
