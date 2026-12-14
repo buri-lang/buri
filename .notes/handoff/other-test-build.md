@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md.
 
 ## Landed in phase 2
 
@@ -19,10 +19,17 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `program_text` writes runs of plain tokens through a stack buffer, short spellings as a 16-byte window: 476 M to 340 M over 1,371 files, byte-identical, `other` -1.6%. No work count drops; unit test `program_text_spells_what_one_token_at_a_time_spells`.
 - The census's `read` and `variants` sets are hash sets (-12 M).
 
+## Landed in phase 6
+
+- One walk of each body feeds the census and the unused-variable, unused-context, context-bound, discarded-result, hand-rolled-discard and deep-nesting rules; each rule sorts its own list, so findings and order are unchanged. Those walks: 368 M to 185 M. Guard: `profile::lint_walks_each_body_once_for_every_rule` (the work label is now `nodes lint walks in bodies`).
+- The census skips types a body already mentioned through a 1,024-entry direct-mapped table (mentions ~80 M to 37 M).
+- `Text::of`'s identifier map is an open-addressing table over source spellings (`Spellings`): text loop 308 M to 288 M. Unit test `spellings_keep_each_name_apart`.
+- `other` on the private test build -2.2%; cold lint of the private copy -4.5%.
+
 ## Left, by CPU saved
 
-- **`Text::of`** (~284 M a lint of the private copy; identifier loop 117 M): an open-addressing table keyed by an 8-byte prefix took 60 instructions an identifier against 119 in a bench (~44 M, ~0.5%), about 40 lines. Not done.
-- **Lint census** (~155 M; bodies loop 152 M, 915k mentions, 29% miss `mentioned`): skipping a type equal to the last one saved only 0.9 M, not landed. Needs a cheaper miss path.
-- **Typed walks**: about ten `typed::walk`s a body, ~40 instructions a node each, ~260 M together from `check_ctx_rebindings` through `check_test_titles`. Fusing them is a big refactor.
-- **Test keys**: `program_text` is now ~148 M of emission over a ~192 M lex. Streaming into SHA-256 was slower (phase 4). Sharing the lex with the parse is a trade-off awaiting the user.
+- **Census node** (~132 M inside the fused walk): mostly `reach`/`builds` on misses and the `Con` bitset work. The bare walk is ~74 M of the fused 185 M.
+- **Other lint rules** on the private copy: `unused_declarations` ~48 M, `tests_assert` ~42 M, `dead_code` ~39 M, `Text::of`'s other checks (~288 M with the lex).
+- **Remaining typed walks**: `check_ctx_rebindings` through `check_test_titles` still walk on their own; folding them into `Walk::node` is the same pattern as phase 6.
+- **Test keys**: `program_text` is ~148 M of emission over a ~192 M lex. Sharing the lex with the parse is a trade-off awaiting the user.
 - **Repeated repo walks**: `collect_packages` plus the sources listing cost about 0.02 s together. Taking packages from the listing changes edge cases (a dangling or non-file `BUILD.buri`), and `Workspace::load` runs before `Sources` exists. Not done.
