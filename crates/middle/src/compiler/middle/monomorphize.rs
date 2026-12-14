@@ -34,6 +34,7 @@ use crate::diagnostics::{invariant_with, Diagnostic, Diagnostics, Invariant as _
 use crate::hash::{fnv1a, Map as HashMap, FNV1A};
 use buri_syntax::parsing::flat;
 
+mod early_reads;
 mod erase;
 mod hand_written;
 mod narrow;
@@ -812,6 +813,8 @@ pub struct Monomorphizer<'a> {
     ctx_canon: std::cell::RefCell<HashMap<Vec<(TraitId, Ty)>, Ty>>,
     /// What `upsert.rs` rewrites a map's read and write back into.
     upserts: upsert::Upserts,
+    /// The collection reads `early_reads.rs` moves.
+    early: early_reads::EarlyReads,
     /// Whether the body being built is outside the standard library, the only
     /// code whose reads and writes back `upsert.rs` rewrites.
     upsert_here: bool,
@@ -961,6 +964,7 @@ pub fn run_unfinished<'a>(
 ) -> (Program, Unfinished<'a>) {
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
+    let early = early_reads::EarlyReads::find(checked, &module_paths);
     let mut m = Monomorphizer {
         checked,
         extracted,
@@ -1001,6 +1005,7 @@ pub fn run_unfinished<'a>(
         },
         ctx_canon: Default::default(),
         upserts,
+        early,
         upsert_here: false,
         site_module: None,
         site_in_test: false,
@@ -2786,11 +2791,15 @@ impl Monomorphizer<'_> {
                 elem: self.sub(elem, targs),
             },
             ExprKind::Block { stmts, tail } => {
-                if self.may_upsert(stmts, tail.as_deref()) {
+                let upsert = self.may_upsert(stmts, tail.as_deref());
+                if upsert || self.may_read_early(stmts, tail.as_deref()) {
                     // Rewriting the reads takes the block apart, so it works
                     // on a copy of this block alone.
                     let (mut stmts, mut tail) = (stmts.clone(), tail.clone());
-                    self.upsert_block(&mut stmts, &mut tail, targs);
+                    if upsert {
+                        self.upsert_block(&mut stmts, &mut tail, targs);
+                    }
+                    self.early_reads(&mut stmts, &mut tail, targs);
                     self.block(&stmts, tail.as_deref(), targs)
                 } else {
                     self.block(stmts, tail.as_deref(), targs)

@@ -180,6 +180,76 @@ fn kept<C: Allocator>(ctx: C, n: Int): Reg {
     }, empty())
 }
 
+fn hasAfter<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+    if (i == 0) { m } else {
+        let k = i % 50;
+        let m2 = m.insert(ctx, k, [i]);
+        let had = m.has(k);
+        hasAfter(ctx, if (had) { m2 } else { m2.insert(ctx, k + 100, []) }, i - 1)
+    }
+}
+
+fn getAfter<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+    if (i == 0) { m } else {
+        let k = i % 40;
+        let m2 = m.insert(ctx, k, [i, i]);
+        let old = m.get(k).map(fn(xs) => xs.length()).withDefault(0);
+        getAfter(ctx, m2.insert(ctx, k + 100, [old]), i - 1)
+    }
+}
+
+fn countAfter<C: Allocator>(ctx: C, s: Set<Int>, n: Int, i: Int): Int {
+    if (i == 0) { n * 1000 + s.length() } else {
+        let s2 = s.insert(ctx, i % 70);
+        countAfter(ctx, s2, n + s.length() + if (s.isEmpty()) { 1 } else { 0 }, i - 1)
+    }
+}
+
+fn pushAfter<C: Allocator>(ctx: C, xs: [Int], n: Int, i: Int): Int {
+    if (i == 0) { n * 1000 + xs.length() } else {
+        let k = i % 7;
+        let ys = xs.push(ctx, k);
+        let seen = xs.contains(k);
+        pushAfter(ctx, ys, n + xs.length() % 3 + if (seen) { 1 } else { 0 } + xs.get(0).withDefault(0), i - 1)
+    }
+}
+
+fn fieldAfter<C: Allocator>(ctx: C, r: Reg, i: Int): Reg {
+    if (i == 0) { r } else {
+        let k = i % 30;
+        let by = r.by.insert(ctx, k, [i]);
+        let had = r.by.has(k);
+        fieldAfter(ctx, Reg { ..r, by: by, next: r.next + if (had) { 1 } else { 0 } }, i - 1)
+    }
+}
+
+fn lateKey<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+    if (i == 0) { m } else {
+        let m2 = m.insert(ctx, i % 50, [i]);
+        let k = i % 25;
+        let had = m.has(k);
+        lateKey(ctx, if (had) { m2 } else { m2.insert(ctx, k + 100, []) }, i - 1)
+    }
+}
+
+fn pairKey<C: Allocator>(ctx: C, m: Map<(Int, Int), Int>, i: Int): Map<(Int, Int), Int> {
+    if (i == 0) { m } else {
+        let k = (i % 20, 1);
+        let m2 = m.insert(ctx, k, i);
+        let had = m.has(k);
+        pairKey(ctx, if (had) { m2 } else { m2.insert(ctx, (i, 2), 0) }, i - 1)
+    }
+}
+
+fn keptAfter<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+    if (i == 0) { m } else {
+        let k = i % 50;
+        let m2 = m.insert(ctx, k, [i]);
+        let had = m.has(k);
+        keptAfter(ctx, if (had) { m } else { m2 }, i - 1)
+    }
+}
+
 fn answer<C: Allocator>(ctx: C, mode: Str, n: Int): Int {
     match (mode) {
         "spread-read" => total(ctx, spreadRead(ctx, empty(), n)),
@@ -209,13 +279,21 @@ fn answer<C: Allocator>(ctx: C, mode: Str, n: Int): Int {
         "alternate" => total(ctx, alternate(ctx, empty(), n)),
         "fresh-default" => lengths(ctx, appendedFresh(ctx, map.empty(), n)),
         "kept" => total(ctx, kept(ctx, n)),
+        "has-after" => lengths(ctx, hasAfter(ctx, map.empty(), n)),
+        "get-after" => lengths(ctx, getAfter(ctx, map.empty(), n)),
+        "length-after" => countAfter(ctx, set.empty(), 0, n),
+        "push-after" => pushAfter(ctx, [], 0, n),
+        "field-after" => total(ctx, fieldAfter(ctx, empty(), n)),
+        "late-key" => lengths(ctx, lateKey(ctx, map.empty(), n)),
+        "pair-key" => pairKey(ctx, map.empty(), n).length(),
+        "kept-after" => lengths(ctx, keptAfter(ctx, map.empty(), n)),
         _ => 0,
     }
 }
 "#;
 
 /// Each mode of [`PROGRAM`] with 300 steps, and what it answers.
-const ANSWERS: [(&str, &str); 15] = [
+const ANSWERS: [(&str, &str); 23] = [
     ("spread-read", "50000250"),
     ("spread-fold", "300300"),
     ("search", "5156140"),
@@ -231,6 +309,14 @@ const ANSWERS: [(&str, &str); 15] = [
     ("alternate", "40100100"),
     ("fresh-default", "311010"),
     ("kept", "215000000"),
+    ("has-after", "50100"),
+    ("get-after", "120080"),
+    ("length-after", "18516070"),
+    ("push-after", "2387300"),
+    ("field-after", "30000270"),
+    ("late-key", "50075"),
+    ("pair-key", "40"),
+    ("kept-after", "50050"),
 ];
 
 /// **Every pattern answers the same on every backend and on JavaScript, and
@@ -257,6 +343,7 @@ fn an_update_through_a_second_name_copies_nothing() {
     let source = format!(
         "from \"native\" import {{ NativeHost }};\nfrom \"core/env\" import * as env;\nfrom \"core/io\" import * as io;\n{IMPORTS}from \"platform/effect\" import {{ Allocator, Environment, Stdout }};\n\n{PROGRAM}\nexport fn main(host: NativeHost): Result<(), Str> {{\n    let ctx = context {{ Allocator: host.alloc, Environment: host.env, Stdout: host.stdout }};\n    let mode = env.arguments(ctx).first().withDefault(\"none\");\n    io.println(ctx, \"${{answer(ctx, mode, 300)}}\").mapErr(fn(_e) => \"stdout\")\n}}\n"
     );
+    let mut wrong = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("accidental-sharing", &source);
         for (mode, want) in ANSWERS {
@@ -272,14 +359,15 @@ fn an_update_through_a_second_name_copies_nothing() {
                 .lines()
                 .find(|l| l.starts_with("buri counts: "))
                 .unwrap_or_default();
-            match mode {
-                "kept" => assert!(line.contains(" map-copies=299"), "{backend} {mode}: {line}"),
-                "fresh-default" => {}
-                _ => assert!(
-                    line.contains(" copied-bytes=0 map-copies=0"),
-                    "{backend} {mode}: {line}"
-                ),
+            let copies = match mode {
+                "kept" | "kept-after" => Some(" map-copies=299"),
+                "fresh-default" | "late-key" | "pair-key" => None,
+                _ => Some(" copied-bytes=0 map-copies=0"),
+            };
+            if copies.is_some_and(|c| !line.contains(c)) {
+                wrong.push(format!("{backend} {mode}: {line}"));
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
