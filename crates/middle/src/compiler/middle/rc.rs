@@ -432,13 +432,32 @@ pub struct FuncPlan {
 
 /// The address of every node a [`FuncPlan`] names, so that `lower`, which
 /// asks the node it is holding what its pre-order id is, need not walk the
-/// body again to find out. Read only for the body the plan was made from:
-/// `body` is that body's address.
-#[derive(Clone, Default)]
+/// body again to find out. `body` is the address of the body the plan was
+/// made from.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Addresses {
     pub body: usize,
     /// By address.
     pub named: Vec<(usize, NodeId)>,
+}
+
+impl Addresses {
+    /// The addresses of the nodes `named`, sorted pre-order ids, by a walk of
+    /// `body`: what the scan records without one.
+    pub fn of(body: &Expr, named: &[u32]) -> Addresses {
+        let mut found = Vec::with_capacity(named.len());
+        let mut next = named.iter().peekable();
+        preorder(body, &mut |id, e| {
+            if next.next_if_eq(&&id.0).is_some() {
+                found.push((std::ptr::from_ref(e).addr(), id));
+            }
+        });
+        found.sort_unstable();
+        Addresses {
+            body: std::ptr::from_ref(body).addr(),
+            named: found,
+        }
+    }
 }
 
 impl std::fmt::Debug for Addresses {
@@ -1296,7 +1315,7 @@ fn scan_func(
                 named: plan
                     .named()
                     .into_iter()
-                    .filter_map(|n| Some((*addresses.get(n as usize)?, NodeId(n))))
+                    .filter_map(|n| addresses.get(n as usize).map(|&a| (a, NodeId(n))))
                     .collect(),
             };
             plan.addresses.named.sort_unstable();
@@ -4855,13 +4874,10 @@ impl Scan<'_> {
         if self.binders.get(l).is_some_and(counts) {
             return false;
         }
-        let at = self.mentions.of(l);
-        let first = at.partition_point(|(p, _)| *p < start);
-        at.get(first..)
-            .unwrap_or_default()
-            .iter()
+        self.mentions
+            .of(l, start)
             .take_while(|(p, _)| *p < end)
-            .any(|m| counts(*m))
+            .any(counts)
     }
 
     /// [`Scan::names_in`]'s walk. It descends exactly where [`Scan::expr_at`]
@@ -5210,49 +5226,26 @@ struct BodyIndex {
 /// Where each local is named, by local, each local's places in pre-order:
 /// one array for the whole body rather than one per local.
 struct Mentions {
-    /// Where local `l`'s places start in `places`, by local, and one past
-    /// the end.
-    at: Vec<u32>,
-    places: Vec<(u32, Option<u32>)>,
+    places: Vec<(LocalId, (u32, Option<u32>))>,
 }
 
 impl Mentions {
     /// Every place in `named`, which is in pre-order, filed by local.
-    fn file(named: &[(LocalId, (u32, Option<u32>))], locals: usize) -> Mentions {
-        let mut at = vec![0u32; locals.saturating_add(1)];
-        for (l, _) in named {
-            if let Some(n) = at.get_mut(l.index().saturating_add(1)) {
-                *n = n.saturating_add(1);
-            }
-        }
-        let mut running = 0u32;
-        for n in &mut at {
-            running = running.saturating_add(*n);
-            *n = running;
-        }
-        // Each local's next free place, starting where its places start.
-        let mut next = at.clone();
-        let mut places = vec![(0, None); named.len()];
-        for (l, place) in named {
-            if let Some(n) = next.get_mut(l.index()) {
-                if let Some(slot) = places.get_mut(*n as usize) {
-                    *slot = *place;
-                }
-                *n = n.saturating_add(1);
-            }
-        }
-        Mentions { at, places }
+    fn file(mut named: Vec<(LocalId, (u32, Option<u32>))>) -> Mentions {
+        // Stable, so each local's places stay in pre-order.
+        named.sort_by_key(|(l, _)| l.index());
+        Mentions { places: named }
     }
 
-    /// Where `l` is named, in pre-order.
-    fn of(&self, l: LocalId) -> &[(u32, Option<u32>)] {
-        let start = self.at.get(l.index()).copied().unwrap_or(0) as usize;
-        let end = self
-            .at
-            .get(l.index().saturating_add(1))
-            .copied()
-            .unwrap_or(0) as usize;
-        self.places.get(start..end).unwrap_or_default()
+    /// Where `l` is named from pre-order id `start` on, in pre-order.
+    fn of(&self, l: LocalId, start: u32) -> impl Iterator<Item = (u32, Option<u32>)> + '_ {
+        let first = self
+            .places
+            .partition_point(|(m, (p, _))| (m.index(), *p) < (l.index(), start));
+        let rest = self.places.get(first..).unwrap_or_default();
+        rest.iter()
+            .take_while(move |(m, _)| *m == l)
+            .map(|(_, p)| *p)
     }
 }
 
@@ -5287,7 +5280,7 @@ impl BodyIndex {
         BodyIndex {
             sizes: ix.sizes,
             jumps_before: ix.jumps_before,
-            mentions: Mentions::file(&ix.named, ix.binders.len()),
+            mentions: Mentions::file(ix.named),
             binders: ix.binders,
             let_bound: ix.let_bound,
             addresses: ix.addresses,

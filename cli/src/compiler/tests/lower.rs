@@ -682,7 +682,7 @@ fn a_plan_site_becomes_an_instruction_at_its_node() {
         } else {
             Vec::new()
         };
-        plan.funcs.push(rc::FuncPlan {
+        let mut func = rc::FuncPlan {
             params,
             purity: ir::Purity::Pure,
             can_abort: false,
@@ -694,7 +694,11 @@ fn a_plan_site_becomes_an_instruction_at_its_node() {
             unboxes: Vec::new(),
             inherited: Vec::new(),
             addresses: rc::Addresses::default(),
-        });
+        };
+        if let Some(body) = f.body() {
+            func.addresses = rc::Addresses::of(body, &func.named());
+        }
+        plan.funcs.push(func);
     }
 
     let units = crate::compiler::middle::lower::units(&program);

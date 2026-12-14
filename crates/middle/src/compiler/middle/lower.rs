@@ -888,9 +888,8 @@ impl Types {
 ///
 /// `middle::rc` keys its sites by the pre-order index of an expression in one
 /// body. Its scan records the address of each node its plan names
-/// ([`rc::Addresses`]), so this needn't walk the body again; a plan made for
-/// another body, as a test's hand-written one is, is numbered here by
-/// [`rc::preorder`], and debug builds check the two agree. The map is from the address
+/// ([`rc::Addresses`]), so this needn't walk the body again; debug builds
+/// check that [`rc::preorder`] numbers them the same. The map is from the address
 /// of an expression, so lowering does not have to visit nodes in the order the
 /// numbering does: it asks the node it is holding what its number is. An
 /// address is an identity here because the body is borrowed, immutably, for
@@ -925,37 +924,12 @@ impl<'p> Sites<'p> {
             moved: &plan.moved,
             unboxes: &plan.unboxes,
         };
-        let walked = |sites: &mut Sites<'p>| {
-            // Only a node the plan names needs its id: every other one has no
-            // sites, isn't a site's target and moved nothing.
-            let wanted = plan.named();
-            sites.ids.reserve(wanted.len());
-            // Pre-order hands out ids in increasing order, so one cursor into
-            // the sorted list does.
-            let mut next = wanted.iter().peekable();
-            let mut nodes = 0usize;
-            rc::preorder(body, &mut |id, e| {
-                nodes = nodes.saturating_add(1);
-                if next.peek() == Some(&&id.0) {
-                    next.next();
-                    sites.ids.insert(std::ptr::from_ref(e).addr(), id);
-                }
-            });
-            nodes
-        };
         // The plan recorded where its nodes are, for this body.
-        if plan.addresses.body == std::ptr::from_ref(body).addr() {
-            sites.ids.extend(plan.addresses.named.iter().copied());
-            #[cfg(debug_assertions)]
-            {
-                let mut again = Sites::default();
-                let _ = walked(&mut again);
-                debug_assert!(again.ids == sites.ids, "a plan's addresses are its body's");
-            }
-        } else {
-            let nodes = walked(&mut sites);
-            crate::profile::work(crate::profile::Work::NodesNumberedForSites, nodes);
-        }
+        debug_assert!(
+            plan.addresses == rc::Addresses::of(body, &plan.named()),
+            "a plan's addresses are its body's"
+        );
+        sites.ids.extend(plan.addresses.named.iter().copied());
         sites
     }
 

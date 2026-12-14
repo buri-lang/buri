@@ -12167,9 +12167,8 @@ from 9.54 B to about 9.30 B instructions. Every object is byte-identical.
 
 - **No second numbering.** Lowering walked every body in pre-order to find the
   node ids the rc plan names. The plan's own index walk now records each named
-  node's address (`rc::Addresses`), and lowering looks them up. A plan made for
-  another body, as a test's hand-written one is, still gets the walk, and debug
-  builds check both give the same ids.
+  node's address (`rc::Addresses`), and lowering looks them up. Debug builds
+  check that a walk finds the same ids.
 - **Shapes once a function.** `Types::of` keeps each type's machine shape, so a
   type met at every node is one lookup. `list_of` keys by element type, so a hit
   interns no list type.
@@ -12179,12 +12178,8 @@ from 9.54 B to about 9.30 B instructions. Every object is byte-identical.
   array, a node's children come back in an inline vector of six, and a child's
   mode is read off its construct instead of a vector built per node.
 
-Tests:
-
-- `profile::lowering_numbers_no_node_the_plan_numbered` builds and runs a
-  program with counted values and reads `nodes numbered for sites`: 0.
-- `profile::lowering_shapes_each_type_once_a_function` reads `types shaped
-  for lowering` for 200 and 400 `let`s: the same.
+`profile::lowering_shapes_each_type_once_a_function` reads `types shaped for
+lowering` for 200 and 400 `let`s: the same. The goals rows guard the rest.
 
 ## 7. Profiling, on this platform
 
