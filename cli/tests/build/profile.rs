@@ -1859,6 +1859,46 @@ fn the_rc_plan_reuses_its_buffers_across_functions() {
     );
 }
 
+/// **Taking locals apart keeps the paths of their reads in one buffer.** A
+/// program of `n` functions of one size, each reading two fields of a record,
+/// grows it no more often at twice the functions. PERFORMANCE.md §6.223.
+#[test]
+fn taking_locals_apart_reuses_one_buffer_for_paths() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let grown = |n| {
+        let (items, body) = field_reading_chain(n);
+        counted_work("native", &items, &body, "split path buffers grown")
+    };
+    let (small, large) = (grown(50), grown(100));
+    assert_eq!(
+        small, large,
+        "50 functions grew the buffer {small:?} times, 100 grew it {large:?}"
+    );
+}
+
+/// `n` functions of one size, each reading two fields of a record, counting
+/// down by calling itself and then calling the next.
+fn field_reading_chain(n: usize) -> (String, String) {
+    let funcs: String = (0..n)
+        .map(|i| {
+            let next = if i + 1 < n {
+                format!("f{}(r, 1)", i + 1)
+            } else {
+                String::from("0")
+            };
+            format!("fn f{i}(r: P, k: Int): Int {{\n    if (k <= 0) {{ {next} }} else {{ f{i}(r, k - 1) + r.a.length() + r.b.length() }}\n}}\n\n")
+        })
+        .collect();
+    let items = format!("struct P {{\n    a: Str,\n    b: Str,\n}}\n\n{funcs}");
+    let body = String::from(
+        "    let _ = io.println(ctx, \"${f0(P { a: \"x\", b: \"yy\" }, 1)}\").ignore();\n",
+    );
+    (items, body)
+}
+
 /// **Finding what a function consumes walks its body once.** A parameter
 /// handed down a chain of `n` `let`s and returned costs no more walks at
 /// twice the chain. PERFORMANCE.md §6.223.

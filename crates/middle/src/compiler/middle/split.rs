@@ -348,8 +348,14 @@ impl Split<'_> {
             return false;
         };
         if let Some(Some(reads)) = self.seen.get_mut(root.index()) {
+            let room = self.paths.capacity();
+            let path = path(e, self.paths);
+            crate::profile::work(
+                crate::profile::Work::SplitPathsGrown,
+                usize::from(self.paths.capacity() > room),
+            );
             reads.push(Read {
-                path: path(e, self.paths),
+                path,
                 ty: e.ty,
                 taking,
                 update,

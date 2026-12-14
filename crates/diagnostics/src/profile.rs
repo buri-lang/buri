@@ -360,9 +360,12 @@ pub enum Work {
     /// to grow: the scan's per-node buffers, the locals a `let` binds, and
     /// the locals a body consumes (`rc.rs`).
     RcBuffersGrown,
+    /// Times the buffer `split.rs` keeps the paths of reads in, reused from
+    /// one function to the next, had to grow.
+    SplitPathsGrown,
 }
 
-const WORKS: usize = Work::RcBuffersGrown as usize + 1;
+const WORKS: usize = Work::SplitPathsGrown as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -440,6 +443,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "lint imports resolved for dead code",
     "nodes walked for unused variables",
     "rc buffers grown",
+    "split path buffers grown",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
