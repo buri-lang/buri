@@ -701,6 +701,19 @@ fn emit_unit(
     for &(member, code) in &members {
         emitter.define(member, code);
     }
+    // The small leaves this unit calls in other units, copied in for the
+    // inliner. The unit's key carries each copy's body.
+    let mut copies = Vec::new();
+    for &(member, _) in &members {
+        crate::compiler::backend::linkage::copied_into(
+            program,
+            program.funcs.get(member),
+            &mut copies,
+        );
+    }
+    for (callee, code) in copies {
+        emitter.define_copy(callee, code);
+    }
     if owns_entry {
         match root {
             Some(Root::Main(e)) => {

@@ -785,3 +785,82 @@ fn dropping_a_list_of_strings_in_release_code_costs_little_more_than_one_of_ints
         lits.saturating_sub(ints) / 2_000_000
     );
 }
+
+/// A repository whose `//cmd/app` prints `pick.pick` of 2 and 5 and of 5
+/// and 2, where `//lib/pick`'s `pick(a, b)` answers `a * 3 + 1` when `a op b`
+/// holds and `b * 2 - 1` otherwise. Two calls, and a body past a few nodes, so
+/// the caller's IR keeps the calls rather than `middle::inline` pasting it.
+fn picking(name: &str) -> crate::sweep::Owned {
+    let repo = scratch(name);
+    let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native/release");
+    std::fs::create_dir_all(repo.join("lib/pick")).unwrap();
+    std::fs::create_dir_all(repo.join("cmd/app")).unwrap();
+    std::fs::copy(release.join("REPO.buri"), repo.join("REPO.buri")).unwrap();
+    std::fs::write(
+        repo.join("lib/pick/BUILD.buri"),
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    )
+    .unwrap();
+    write_pick(&repo, "<");
+    std::fs::write(
+        repo.join("cmd/app/BUILD.buri"),
+        "binary {\n    dependencies: [\"//lib/pick\"]\n    outputs: [\n        { platform: \"native\" },\n    ]\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("cmd/app/main.buri"),
+        r#"from "core/io" import * as io;
+from "//lib/pick" import * as pick;
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let xs = [1, 2];
+    let n = xs.length();
+    let _ = io.println(host.stdout, "${pick.pick(n, 5)} ${pick.pick(5, n)}").ignore();
+    .Ok(())
+}
+"#,
+    )
+    .unwrap();
+    repo
+}
+
+/// [`picking`]'s `pick`, comparing with `op`.
+fn write_pick(repo: &Path, op: &str) {
+    std::fs::write(
+        repo.join("lib/pick/lib.buri"),
+        format!(
+            "export fn pick(a: Int, b: Int): Int {{\n    if (a {op} b) {{ a * 3 + 1 }} else {{ b * 2 - 1 }}\n}}\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// `buri run [flags] //cmd/app` in `repo`, under the heap check: what it
+/// printed.
+fn run_picking(repo: &Path, flags: &[&str]) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(repo)
+        .arg("run")
+        .args(flags)
+        .arg("//cmd/app");
+    let ran = crate::shared::ran_command(crate::shared::heap_checked(&mut cmd));
+    assert_eq!(ran.status, 0, "{flags:?}: {}\n{}", ran.stdout, ran.stderr);
+    ran.stdout
+}
+
+/// **Editing a small function another unit calls changes what the caller
+/// does, in release and in dev.** A release build copies `pick`'s body into
+/// the caller's unit, so the caller's cached object must not outlive the
+/// body it copied.
+#[test]
+fn editing_a_copied_function_rebuilds_its_callers() {
+    skip_unless_executable!();
+    let repo = picking("cross-unit-edit");
+    for flags in [&["--release"][..], &[]] {
+        write_pick(&repo, "<");
+        assert_eq!(run_picking(&repo, flags), "7 3\n", "{flags:?}");
+        write_pick(&repo, ">");
+        assert_eq!(run_picking(&repo, flags), "9 16\n", "{flags:?}");
+    }
+}

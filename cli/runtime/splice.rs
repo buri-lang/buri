@@ -771,22 +771,18 @@ pub unsafe extern "C" fn buri_rt_map_remove_at(
         // `(at, n)` moves down by one, and the slot that frees up is zeroed,
         // because the block's glue walks its whole capacity and would release
         // the copy left there a second time.
+        //
+        // A list this empties keeps its block, so a stack that empties and
+        // fills again, such as a call stack back at the top, pushes into it
+        // rather than allocating a new one each time.
         unsafe {
             release_one(p.add(at * s), s, release);
             move_small(p.add((at + 1) * s), p.add(at * s), (total - at) * s);
             std::ptr::write_bytes(p.add(total * s), 0, s);
-            if total == 0 {
-                give_back(p, s, release);
-                out.write(BuriList {
-                    ptr: std::ptr::null_mut(),
-                    len: 0,
-                });
-            } else {
-                out.write(BuriList {
-                    ptr: p,
-                    len: total as u64,
-                });
-            }
+            out.write(BuriList {
+                ptr: p,
+                len: total as u64,
+            });
         }
         return;
     }
@@ -860,18 +856,11 @@ pub unsafe extern "C" fn buri_rt_list_slice_owned(
             }
             move_small(p.add(from * s), p, total * s);
             std::ptr::write_bytes(p.add(total * s), 0, from * s);
-            if total == 0 {
-                give_back(p, s, release);
-                out.write(BuriList {
-                    ptr: std::ptr::null_mut(),
-                    len: 0,
-                });
-            } else {
-                out.write(BuriList {
-                    ptr: p,
-                    len: total as u64,
-                });
-            }
+            // An emptied list keeps its block, as in `buri_rt_map_remove_at`.
+            out.write(BuriList {
+                ptr: p,
+                len: total as u64,
+            });
         }
         return;
     }
@@ -927,18 +916,11 @@ pub unsafe extern "C" fn buri_rt_list_take(
                 release_one(p.add(i * s), s, release);
             }
             std::ptr::write_bytes(p.add(total * s), 0, (len_ - total) * s);
-            if total == 0 {
-                give_back(p, s, release);
-                out.write(BuriList {
-                    ptr: std::ptr::null_mut(),
-                    len: 0,
-                });
-            } else {
-                out.write(BuriList {
-                    ptr: p,
-                    len: total as u64,
-                });
-            }
+            // An emptied list keeps its block, as in `buri_rt_map_remove_at`.
+            out.write(BuriList {
+                ptr: p,
+                len: total as u64,
+            });
         }
         return;
     }
@@ -1060,18 +1042,11 @@ pub unsafe extern "C" fn buri_rt_map_swap_remove(
             copy_small(p.add(last * s), p.add(at * s), s);
         }
         std::ptr::write_bytes(p.add(last * s), 0, s);
-        if last == 0 {
-            give_back(p, s, release);
-            out.write(BuriList {
-                ptr: std::ptr::null_mut(),
-                len: 0,
-            });
-        } else {
-            out.write(BuriList {
-                ptr: p,
-                len: last as u64,
-            });
-        }
+        // An emptied list keeps its block, as in `buri_rt_map_remove_at`.
+        out.write(BuriList {
+            ptr: p,
+            len: last as u64,
+        });
     }
 }
 
@@ -1494,11 +1469,12 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_last_element_frees_the_block() {
+    fn removing_the_last_element_keeps_the_block() {
         let xs = ints(&[7], 1);
         let mut out = ints(&[], 1);
         let spare_block = out.ptr;
-        // SAFETY: the call owns the one count.
+        // SAFETY: the call owns the one count, and hands it back with the
+        // emptied list.
         unsafe {
             buri_rt_map_remove_at(
                 xs.ptr,
@@ -1510,8 +1486,9 @@ mod tests {
                 std::ptr::null(),
                 &raw mut out,
             );
-            assert!(out.ptr.is_null());
+            assert_eq!(out.ptr, xs.ptr);
             assert_eq!(out.len, 0);
+            crate::memory::buri_rt_decref(out.ptr, None);
             buri_rt_free(spare_block);
         }
     }
@@ -1586,7 +1563,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rest_slice_that_keeps_nothing_frees_the_block() {
+    fn a_rest_slice_that_keeps_nothing_keeps_the_block() {
         let _latch = crate::memory::latch();
         let xs = ints(&[7], 1);
         let mut out = ints(&[], 1);
@@ -1602,9 +1579,10 @@ mod tests {
                 Some(count_release),
                 &raw mut out,
             );
-            assert!(out.ptr.is_null());
+            assert_eq!(out.ptr, xs.ptr);
             assert_eq!(out.len, 0);
             assert_eq!(RELEASED.take(), [7]);
+            crate::memory::buri_rt_decref(out.ptr, None);
             buri_rt_free(spare_block);
         }
     }

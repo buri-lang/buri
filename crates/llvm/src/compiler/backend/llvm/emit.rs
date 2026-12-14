@@ -729,6 +729,18 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.define_code(idx, func, code, value);
     }
 
+    /// Defines another unit's function `idx` here as an `available_externally`
+    /// copy of its body, `code`, for the inliner
+    /// ([`linkage::copyable`](crate::compiler::backend::linkage::copyable)).
+    /// Its own unit's object still holds the definition every call that
+    /// isn't inlined reaches.
+    pub fn define_copy(&mut self, idx: FuncIdx, code: &ir::Code) {
+        let func = self.func(idx);
+        let value = self.declare(idx);
+        self.define_code(idx, func, code, value);
+        value.set_linkage(Linkage::AvailableExternally);
+    }
+
     /// `func`'s body, `code`, into `value`.
     fn define_code(
         &mut self,
@@ -2679,12 +2691,18 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             (r.layout.stride, r.slots.clone(), r.layout.align)
         };
         let bytes = u64::from(stride).saturating_mul(elems.len() as u64);
+        let values: Vec<BasicValueEnum<'ctx>> = elems.iter().map(|e| self.get(state, *e)).collect();
+        if let Some(block) = self.immortal_list(state.b, &element_slots, bytes, &values) {
+            let len = self.ctx.i64_type().const_int(elems.len() as u64, false);
+            let value = self.assemble(state.b, &list_slots, &[block.into(), len.into()]);
+            self.set(state, dest, value);
+            return;
+        }
         state.observed.allocates = true;
         let size = self.ctx.i64_type().const_int(bytes, false);
         let block = self.alloc(state.b, size, "list");
-        for (i, e) in elems.iter().enumerate() {
+        for (i, value) in values.into_iter().enumerate() {
             let at = u64::from(stride).saturating_mul(i as u64);
-            let value = self.get(state, *e);
             let p = state.b.byte_offset(block, at as i64, "elem");
             self.store_value(state.b, p, &element_slots, element_align, value);
         }
@@ -2692,6 +2710,74 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let values = [block.into(), len.into()];
         let value = self.assemble(state.b, &list_slots, &values);
         self.set(state, dest, value);
+    }
+
+    /// A list literal whose elements are all constant numbers, as a block of
+    /// this unit's data rather than an allocation: a header with the count
+    /// `IMMORTAL`, then the elements. Answers the payload, or `None` where an
+    /// element isn't a lone constant `I8` to `I64`, `F32` or `F64`, which
+    /// fills its stride.
+    ///
+    /// A table such as sha256's round constants, read in a loop, was an
+    /// allocation, a copy of every element and a free on each pass. Nothing
+    /// writes into it: every write in place first tests the count for 1, and
+    /// a copy of it is a fresh block. The global stays writable, because an
+    /// `incref` stores the saturated count back, `IMMORTAL` over itself, as
+    /// the runtime's own immortal blocks allow (`buri_rt_fieldless`).
+    fn immortal_list(
+        &mut self,
+        b: At<'ctx>,
+        element_slots: &[Slot],
+        bytes: u64,
+        values: &[BasicValueEnum<'ctx>],
+    ) -> Option<PointerValue<'ctx>> {
+        let [Slot {
+            offset: 0,
+            ty: SlotTy::Scalar(scalar),
+        }] = element_slots
+        else {
+            return None;
+        };
+        // Each value has the slot's type, so it reads as that type's constant.
+        let ints = || {
+            values
+                .iter()
+                .map(|v| Some(v.into_int_value()).filter(|i| i.is_const()))
+                .collect::<Option<Vec<_>>>()
+        };
+        let floats = || {
+            values
+                .iter()
+                .map(|v| Some(v.into_float_value()).filter(|f| f.is_const()))
+                .collect::<Option<Vec<_>>>()
+        };
+        let payload = match scalar {
+            Scalar::I8 => self.ctx.i8_type().const_array(&ints()?),
+            Scalar::I16 => self.ctx.i16_type().const_array(&ints()?),
+            Scalar::I32 => self.ctx.i32_type().const_array(&ints()?),
+            Scalar::I64 => self.ctx.i64_type().const_array(&ints()?),
+            Scalar::F32 => self.ctx.f32_type().const_array(&floats()?),
+            Scalar::F64 => self.ctx.f64_type().const_array(&floats()?),
+            _ => return None,
+        };
+        let word = self.ctx.i64_type();
+        let init = self.ctx.const_struct(
+            &[
+                word.const_int(IMMORTAL, false).into(),
+                word.const_int(bytes, false).into(),
+                payload.into(),
+            ],
+            false,
+        );
+        let global = self.module.add_global(init.get_type(), None, "buri.list");
+        global.set_initializer(&init);
+        global.set_linkage(Linkage::Private);
+        global.set_alignment(HEAP_ALIGN);
+        Some(b.byte_offset(
+            global.as_pointer_value(),
+            i64::from(HEADER_BYTES),
+            "list.lit",
+        ))
     }
 
     /// `[a, b, ..rest]`'s `rest`: a fresh block holding the elements from

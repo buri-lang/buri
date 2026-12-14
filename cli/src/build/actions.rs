@@ -2568,8 +2568,11 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 ///
 /// A unit `known` has hashes for is not keyed again: they are its hashes, from
 /// another program's lowering of it ([`lower_unbuilt`]). Who names a function
-/// from another unit is in the hash only where `linkage` says the backend
-/// reads it.
+/// from another unit, and which bodies from other units the unit takes
+/// ([`linkage::copied_into`]), are in the hash only where `linkage` says the
+/// backend reads them.
+///
+/// [`linkage::copied_into`]: crate::compiler::backend::linkage::copied_into
 fn unit_hashes(
     program: &ir::Program,
     tables: &Tables,
@@ -2595,6 +2598,7 @@ fn unit_hashes(
             }
             keyer.begin();
             let mut compared = Vec::new();
+            let mut copied = Vec::new();
             for &at in &unit.funcs {
                 keyer.function(program.funcs.get(at), at);
                 // The LLVM backend drops a function no other unit names
@@ -2602,6 +2606,24 @@ fn unit_hashes(
                 let elsewhere = elsewhere.as_ref().is_some_and(|named| *named.get(at));
                 keyer.tag(u8::from(elsewhere));
                 beyond_rendering(program, &owned, at, declared, keyer, &mut compared);
+                if linkage {
+                    crate::compiler::backend::linkage::copied_into(
+                        program,
+                        program.funcs.get(at),
+                        &mut copied,
+                    );
+                }
+            }
+            // The backend copies these bodies from other units into this one's
+            // object, so each is in the bytes, and the types it names in the
+            // layout term.
+            if linkage {
+                keyer.tag(5);
+                keyer.len(copied.len());
+                for (at, _) in copied {
+                    keyer.function(program.funcs.get(at), at);
+                    beyond_rendering(program, &owned, at, declared, keyer, &mut compared);
+                }
             }
             let types = std::mem::take(&mut keyer.named);
             compared

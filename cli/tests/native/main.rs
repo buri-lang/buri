@@ -664,6 +664,18 @@ mod handed_lambdas;
 // answers, and what a step costs next to matching the tag by hand.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod fieldless_equality;
+// Small functions of another unit, copied into their callers in release:
+// what they answer, and what a call costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod cross_unit_copies;
+// List literals of constant numbers: what programs that read, change and
+// share them answer, and what reading one in a loop costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod constant_tables;
+// A list that `removeAt` empties and pushes refill: what such programs
+// answer, and how many blocks the refills take.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod emptying_removes;
 // A list read in a call's later argument after an earlier one handed it on:
 // what each way of writing it answers, and what a step costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

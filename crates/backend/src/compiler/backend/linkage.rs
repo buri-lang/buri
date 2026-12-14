@@ -6,7 +6,7 @@
 //! cached object that dropped a function must not serve a program in which
 //! another unit calls it.
 
-use crate::compiler::middle::ir::{Body, Inst, Program};
+use crate::compiler::middle::ir::{Body, Code, Const, Func, Inst, Program, Term};
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::FuncIdx;
 
@@ -46,6 +46,71 @@ fn named_from(program: &Program, own_unit: bool) -> Dense<FuncIdx, bool> {
         *named.get_mut(*func) = true;
     }
     named
+}
+
+/// The most instructions a function may hold for [`copyable`] to take it.
+pub const COPIED: usize = 24;
+
+/// The body the LLVM backend copies into each other unit that calls `func`,
+/// `available_externally`, so the inliner can see through a call such as
+/// `number.min` across units; `None` where it copies nothing. At `-O0` the
+/// copies are dropped unread.
+///
+/// A copy may only name what every object can reach, so the body is a leaf of
+/// at most [`COPIED`] instructions: no call of a Buri function, no closure, no
+/// count touched, nothing built, and no string literal. What's left is
+/// arithmetic, comparisons, reads, aborts and the runtime's own operations,
+/// such as an `Int`'s `compare`, which each object reaches by itself.
+///
+/// A body that never returns is no use to the inliner, and it's what a
+/// function another program lowered is stubbed with (`lower::Make::Stub`), so
+/// it isn't taken: its real body is in its own unit's object.
+///
+/// The copy is read from the IR, not from the callee's own object, so the
+/// caller's codegen key carries the body (`build::actions::unit_hashes`). The
+/// key and the emitter both ask [`copied_into`], so they read one list.
+pub fn copyable<'p>(program: &Program, func: &'p Func) -> Option<&'p Code> {
+    let Body::Code(code) = &func.body else {
+        return None;
+    };
+    let returns = code
+        .blocks()
+        .iter()
+        .any(|b| matches!(b.term, Term::Return(_)));
+    let mut insts = code.blocks().iter().flat_map(|b| &b.insts);
+    let small = insts.clone().nth(COPIED).is_none();
+    let leaf = insts.all(|inst| match inst {
+        Inst::Const { value, .. } => !matches!(value, Const::Str(_)),
+        Inst::Unary { .. }
+        | Inst::Binary { .. }
+        | Inst::GetField { .. }
+        | Inst::GetTag { .. }
+        | Inst::ArrayLen { .. }
+        | Inst::ArrayGet { .. }
+        | Inst::CallIntrinsic { .. }
+        | Inst::Abort { .. } => true,
+        Inst::Call { func, .. } => program.funcs.get(*func).runtime().is_some(),
+        _ => false,
+    });
+    [returns, small, leaf].iter().all(|ok| *ok).then_some(code)
+}
+
+/// Appends to `out` each function `func` calls in another unit that
+/// [`copyable`] copies in, with its body, once each, in order of first call.
+pub fn copied_into<'p>(program: &'p Program, func: &Func, out: &mut Vec<(FuncIdx, &'p Code)>) {
+    let Body::Code(code) = &func.body else { return };
+    for inst in code.blocks().iter().flat_map(|b| &b.insts) {
+        let Inst::Call { func: callee, .. } = inst else {
+            continue;
+        };
+        let target = program.funcs.get(*callee);
+        if target.unit == func.unit || out.iter().any(|(f, _)| f == callee) {
+            continue;
+        }
+        if let Some(body) = copyable(program, target) {
+            out.push((*callee, body));
+        }
+    }
 }
 
 #[cfg(test)]

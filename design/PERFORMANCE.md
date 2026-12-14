@@ -12803,6 +12803,57 @@ its noise. All 145 ELF files on the VM, all 142 Mach-O files on macOS and the
 No guard: the search is gone rather than rarer, and the goals rows hold the
 rest.
 
+### 6.235 Release copies small callees across units, keeps constant tables, and emptied lists keep their block, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.37 to 2.33 over 43 programs. Every output matches.
+No other program moved more than the noise, about 0.5%.
+
+| Program | Before | After |
+|---|---:|---:|
+| sha256 | 4.60 | 2.55 |
+| editdist | 3.81 | 3.36 |
+| lru | 2.82 | 2.78 |
+| trie | 3.83 | 3.78 |
+
+- **LLVM copies small callees from other units** (`linkage::copyable`,
+  `Unit::define_copy`). A leaf of at most 24 instructions, with no call of a
+  Buri function, no counts and no string literal, goes into each other unit
+  that calls it, `available_externally`, so LLVM inlines `number.min` into
+  editdist's loop. The caller's key carries each copied body and the types it
+  names (`unit_hashes`, tag 5). A stubbed body never returns, so it's never
+  copied. Dev builds use copy-and-patch, so only release sees the copies.
+- **A list literal of constant numbers is a block of the program's data**
+  (`immortal_list` in `emit.rs`). sha256 rebuilt its 64 round constants, a
+  256-byte allocation, copy and free, on every round. The block's count is
+  immortal, so it's never freed and every write copies it first. It stays
+  writable because an increment stores the saturated count back.
+- **A list nothing else holds keeps its block when `removeAt`, `take`, a
+  `..rest` slice or a map's `remove` empties it** (`splice.rs`). The next push
+  writes into it instead of allocating. A round that empties and refills a
+  list went from 371 to 189 instructions on LLVM and from 479 to 347 on
+  copy-and-patch. bytecode_vm's release build never empties its stack, so it
+  didn't move. An emptied list now holds its capacity until it dies, as a
+  `Vec` does.
+
+Release build cost, cold, over the private workspace: 5,575B instructions
+before and 5,574B after, 622 and 615 CPU-seconds. Over eight benchmark
+programs it fell 1%, since constant tables lower to less IR. Dev codegen
+doesn't change: copies and constant tables are LLVM only, and dev
+binaries of sha256, editdist and bytecode_vm count the same instructions.
+
+Guards, each failing without its change:
+
+- `release::editing_a_copied_function_rebuilds_its_callers`: without
+  the key term the release build prints the old answer after an edit.
+- `cross_unit_copies::a_call_of_another_units_small_function_costs_what_the_test_costs`:
+  `number.min` costs 12 instructions a step, as the test in place does; bound
+  2 apart.
+- `constant_tables::reading_a_constant_table_in_a_loop_allocates_nothing`: 0
+  blocks and 12 instructions a read on LLVM, bound 20; it was about 60.
+- `emptying_removes::a_list_that_empties_and_refills_keeps_its_block`: 1 to
+  3 blocks for 100,000 rounds on both backends, bound 4; it was 100,000.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
