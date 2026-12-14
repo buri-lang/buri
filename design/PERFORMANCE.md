@@ -12634,6 +12634,38 @@ Guards, each failing without its change:
 `fieldless_equality` and `read_first` also check answers under the heap check,
 including a read through a function that prints, which keeps its place.
 
+### 6.230 JavaScript remembers fewer nodes, and a unit defines its symbols in place, 2026-12-14
+
+The goals count on the VM fell for dev codegen: monorepo-ci from 12,061.1 to
+11,885.5 instructions per line (-1.46%), its test build from 14,202.9 to
+13,964.5 (-1.68%) and ci from 26,647.0 to 26,305.4 (-1.28%). Callgrind of the
+monorepo-ci test build's main process on the VM read 1,641.9 M for the base
+and 1,628.3 M for the change, run side by side (load 1 to 3). Its emit phase
+fell from 468.9 M to 455.8 M and its link phase from 74.2 M to 73.4 M. All
+133 ELF files there, linked programs included, and all 142 Mach-O objects of
+the same build on macOS are byte-identical.
+
+- **The JavaScript emitter remembers only nodes that mark locals.**
+  `Gen::mark_locals` put every node it visited into a set, so a node reached
+  twice would mark once. Most nodes have nothing to mark, so it now asks
+  first and remembers only those that do.
+- **The runtime's declared names come from one pass.** `scan_runtime_names`
+  split the 486 KB `runtime.js` once per keyword. It now walks the `$`s once
+  and keeps those a `function `, `const ` or `let ` stands right before.
+- **A unit defines its symbols in place.** `assemble_unit` kept each
+  definition in a map by symbol index and copied them onto the symbols at the
+  end. It now writes each one straight onto its symbol, and the pool anchors'
+  symbols sit in a list by anchor. It fell from 16.7 M to 15.9 M.
+- **The ELF linker sizes its library map once.** `Library::read` grew the
+  map of archive symbols a rehash at a time.
+
+Guard, failing without its change:
+`profile::javascript_emission_remembers_only_nodes_that_mark_locals`. A
+function of 100 and of 200 `Int` bindings remembers the same number of nodes;
+counting every node read 946 and 1,846. The other three make work cheaper
+rather than rarer, or run once a process, so they have no count; the goals
+rows hold them.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
