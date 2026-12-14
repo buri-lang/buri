@@ -141,6 +141,38 @@ fn grouped<C: Allocator>(ctx: C, m: Map<Int, Set<Int>>, i: Int): Map<Int, Set<In
     if (i == 0) { m } else { grouped(ctx, addMember(ctx, m, i % 10, i), i - 1) }
 }
 
+fn capped<C: Allocator>(ctx: C, index: Map<Int, [Int]>, at: Int, key: Int): Map<Int, [Int]> {
+    let current = index.get(at).withDefault([]);
+    if (current.length() > 3) { index.insert(ctx, at, [key]) } else { index.insert(ctx, at, current.push(ctx, key)) }
+}
+
+fn cappedAll<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+    if (i == 0) { m } else { cappedAll(ctx, capped(ctx, m, i % 10, i), i - 1) }
+}
+
+fn alternate<C: Allocator>(ctx: C, r: Reg, i: Int): Reg {
+    if (i == 0) { r } else {
+        match (i % 3) {
+            0 => alternate(ctx, Reg { ..r, by: r.by.insert(ctx, i % 40, [i]) }, i - 1),
+            1 => alternate(ctx, Reg { ..r, seen: r.seen.insert(ctx, i) }, i - 1),
+            _ => alternate(ctx, Reg { ..r, order: r.order.push(ctx, i) }, i - 1),
+        }
+    }
+}
+
+fn fresh<C: Allocator>(ctx: C, at: Int): [Int] {
+    [at].push(ctx, 0)
+}
+
+fn appendFresh<C: Allocator>(ctx: C, index: Map<Int, [Int]>, at: Int, key: Int): Map<Int, [Int]> {
+    let current = index.get(at).withDefault(fresh(ctx, at));
+    if (current.contains(key)) { index } else { index.insert(ctx, at, current.push(ctx, key)) }
+}
+
+fn appendedFresh<C: Allocator>(ctx: C, m: Map<Int, [Int]>, i: Int): Map<Int, [Int]> {
+    if (i == 0) { m } else { appendedFresh(ctx, appendFresh(ctx, m, i % 10, i), i - 1) }
+}
+
 fn kept<C: Allocator>(ctx: C, n: Int): Reg {
     list.range(ctx, 0, n).foldCtx(ctx, fn(c, r: Reg, x) => {
         let by = appendKey(c, r.by, x % 7, x);
@@ -173,6 +205,9 @@ fn answer<C: Allocator>(ctx: C, mode: Str, n: Int): Int {
         },
         "appended" => lengths(ctx, appended(ctx, map.empty(), n)),
         "grouped" => grouped(ctx, map.empty(), n).values(ctx).fold(fn(a, v) => a + v.length(), 0),
+        "capped" => lengths(ctx, cappedAll(ctx, map.empty(), n)),
+        "alternate" => total(ctx, alternate(ctx, empty(), n)),
+        "fresh-default" => lengths(ctx, appendedFresh(ctx, map.empty(), n)),
         "kept" => total(ctx, kept(ctx, n)),
         _ => 0,
     }
@@ -180,7 +215,7 @@ fn answer<C: Allocator>(ctx: C, mode: Str, n: Int): Int {
 "#;
 
 /// Each mode of [`PROGRAM`] with 300 steps, and what it answers.
-const ANSWERS: [(&str, &str); 12] = [
+const ANSWERS: [(&str, &str); 15] = [
     ("spread-read", "50000250"),
     ("spread-fold", "300300"),
     ("search", "5156140"),
@@ -192,6 +227,9 @@ const ANSWERS: [(&str, &str); 12] = [
     ("tuple-set", "300090"),
     ("appended", "300010"),
     ("grouped", "300"),
+    ("capped", "20010"),
+    ("alternate", "40100100"),
+    ("fresh-default", "311010"),
     ("kept", "215000000"),
 ];
 
@@ -212,6 +250,8 @@ fn an_update_through_a_second_name_answers_the_same_everywhere() {
 /// **None of the patterns copies a map, a set or a list, in a dev build or a
 /// release one.** `kept` reads the old record in its first branch after
 /// updating the map, so its map is really shared and each update copies it.
+/// `fresh-default`'s default is a call with arguments, which may act through
+/// them, so the write doesn't run it a second time and its lists still copy.
 #[test]
 fn an_update_through_a_second_name_copies_nothing() {
     let source = format!(
@@ -232,13 +272,13 @@ fn an_update_through_a_second_name_copies_nothing() {
                 .lines()
                 .find(|l| l.starts_with("buri counts: "))
                 .unwrap_or_default();
-            if mode == "kept" {
-                assert!(line.contains(" map-copies=299"), "{backend} {mode}: {line}");
-            } else {
-                assert!(
+            match mode {
+                "kept" => assert!(line.contains(" map-copies=299"), "{backend} {mode}: {line}"),
+                "fresh-default" => {}
+                _ => assert!(
                     line.contains(" copied-bytes=0 map-copies=0"),
                     "{backend} {mode}: {line}"
-                );
+                ),
             }
         }
     }

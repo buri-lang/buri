@@ -285,9 +285,8 @@ impl Monomorphizer<'_> {
             {
                 let found = self.new_local("__found", self.sub(&found_ty, targs), e.span);
                 let mut args = args.clone();
-                if let Some(v) = args.get_mut(3) {
-                    rename(v, &|l| if l == read.value { found } else { l });
-                }
+                args.iter_mut()
+                    .for_each(|v| rename(v, &|l| if l == read.value { found } else { l }));
                 let renamed = Read {
                     value: found,
                     ..*read

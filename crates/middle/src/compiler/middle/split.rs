@@ -732,12 +732,10 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing) -> bool {
                 .rposition(|c| c.1)
                 .map_or(0, |k| k.saturating_add(1));
             let after: u32 = counts.iter().skip(from).map(|c| c.0).sum();
-            // Every read in pieces runs before the last whole read is done:
-            // only the statement holding that read can have some after it.
-            let first = match counts.iter().skip(from).position(|c| c.0 > 0) {
-                Some(k) if after > 0 => k.saturating_add(from),
-                _ => from.saturating_sub(1),
-            };
+            // With no read in pieces after the last whole read, only the
+            // statement holding that read can have some after it.
+            let first = counts.iter().skip(from).position(|c| c.0 > 0);
+            let first = first.map_or(from.saturating_sub(1), |k| k.saturating_add(from));
             if after == 0 || counts.get(first).is_some_and(|c| c.0 == after) {
                 return match stmts.get_mut(first) {
                     Some(s) => place(stmt_value_mut(s), l, cx),
@@ -765,16 +763,12 @@ fn place(e: &mut Expr, l: LocalId, cx: &mut Placing) -> bool {
                 _ => !whole && wrap(e, cx),
             }
         }
-        ExprKind::Match { scrutinee, arms } => {
-            let guards = arms.iter().filter_map(|a| a.guard.as_ref());
-            let before = std::iter::once(&**scrutinee)
-                .chain(guards)
-                .any(|x| tally(x, l, cx.counted).0 > 0);
+        ExprKind::Match { arms, .. } => {
             let mut holding = arms
                 .iter_mut()
                 .filter(|a| tally(&a.body, l, cx.counted).0 > 0);
             match (holding.next(), holding.next()) {
-                (Some(arm), None) if !before || whole => place(&mut arm.body, l, cx),
+                (Some(arm), None) => place(&mut arm.body, l, cx),
                 _ => !whole && wrap(e, cx),
             }
         }
