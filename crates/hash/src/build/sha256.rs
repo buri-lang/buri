@@ -128,11 +128,15 @@ impl Sha256 {
         self.field(s.as_bytes());
     }
 
+    #[expect(clippy::indexing_slicing, reason = "a nibble indexes sixteen digits")]
     pub fn finish(mut self) -> String {
         self.pad();
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = String::with_capacity(64);
         for word in self.state {
-            out.push_str(&format!("{word:08x}"));
+            for nibble in (0..8).rev() {
+                out.push(char::from(HEX[(word >> (nibble * 4)) as usize & 15]));
+            }
         }
         out
     }
@@ -147,12 +151,16 @@ impl Sha256 {
         out
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`zeros` is under 64, the zeros' length"
+    )]
     fn pad(&mut self) {
         let bits = self.length.wrapping_mul(8);
         self.update(&[0x80]);
-        while self.buffered != 56 {
-            self.update(&[0]);
-        }
+        // Zeros up to eight bytes short of a block's end.
+        let zeros = (64 + 56 - self.buffered) % 64;
+        self.update(&[0; 64][..zeros]);
         self.update(&bits.to_be_bytes());
     }
 }

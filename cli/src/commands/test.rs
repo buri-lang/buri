@@ -2498,7 +2498,11 @@ fn run_bundle(bundle: &str, run: &JsRun, roots: &[Root], shared: &Shared) -> JsR
         .flags
         .filter
         .as_ref()
-        .map(|f| javascript::quote(f))
+        .map(|f| {
+            let mut quoted = String::new();
+            javascript::quote(&mut quoted, f);
+            quoted
+        })
         .unwrap_or_else(|| "null".into());
     // `$run` is `async`, and this is module top level of an `.mjs` file.
     let driver = format!("$write(1,JSON.stringify(await $run({filter})));\n");

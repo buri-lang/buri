@@ -40,11 +40,12 @@ impl<'a> Gen<'a> {
         if self.program.hosted.js_implemented.contains(key) {
             return self.js_implemented(key, args, f);
         }
-        let parts: Vec<&str> = key.split('.').collect();
-        match parts.as_slice() {
-            ["number", ty, name] => return self.numeric(ty, name, args),
-            ["number", name] => return self.numeric_free(name, f),
-            _ => {}
+        if let Some(rest) = key.strip_prefix("number.") {
+            match rest.split_once('.') {
+                None => return self.numeric_free(rest, f),
+                Some((ty, name)) if !name.contains('.') => return self.numeric(ty, name, args),
+                Some(_) => {}
+            }
         }
         // `json.decode` is asked for a type rather than handed one, so what it
         // compiles to is the descriptor walk over `T` and the document. The
@@ -95,8 +96,10 @@ impl<'a> Gen<'a> {
         // Each suffix is tried in place on one buffer and taken back off when
         // the runtime has no such twin.
         let mut name = String::with_capacity(key.len().saturating_add(10));
-        name.push('$');
-        name.extend(key.chars().map(|c| if c == '.' { '_' } else { c }));
+        for (i, part) in key.split('.').enumerate() {
+            name.push(if i == 0 { '$' } else { '_' });
+            name.push_str(part);
+        }
         let plain = name.len();
         if waits {
             name.push_str("Await");
@@ -128,7 +131,7 @@ impl<'a> Gen<'a> {
         }
         // The four structural operations are defined for every primitive, and
         // the runtime implements them once rather than per type.
-        match parts.last().copied() {
+        match key.rsplit('.').next() {
             Some("equal") => {
                 let (x, y) = (args.first()?, args.get(1)?);
                 Some(Expr::bin(BinOp::StrictEq, x.clone(), y.clone()))
@@ -145,7 +148,7 @@ impl<'a> Gen<'a> {
             // `Str` and `Char` are both JavaScript strings, and a `Char` is a
             // one-character one, so both are a JSON string.
             Some("toJson") => {
-                let helper = if parts.first() == Some(&"bool") {
+                let helper = if key.split('.').next() == Some("bool") {
                     "$json_bool"
                 } else {
                     "$json_str"

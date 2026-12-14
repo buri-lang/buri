@@ -1163,18 +1163,16 @@ enum EqKind {
 }
 
 fn local_name(i: usize, original: &str) -> String {
-    use std::fmt::Write as _;
     // Distinct per local even when a name is shadowed, which Buri allows both
     // in nested scopes and within one block. Built in one buffer.
-    let mut name = String::with_capacity(original.len().saturating_add(4));
+    let mut name = String::with_capacity(original.len().saturating_add(8));
     // A source name starts with a letter or `_`, and a generated one is a word,
     // so the result is an identifier; with nothing kept it is still `_<i>`.
-    name.extend(
-        original
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_'),
-    );
-    let _ = write!(name, "_{i}");
+    // A byte of a character past ASCII is never kept, so bytes do.
+    let kept = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    name.extend(original.bytes().filter(kept).map(char::from));
+    name.push('_');
+    javascript::push_int(&mut name, i as i64);
     name
 }
 
@@ -1250,7 +1248,7 @@ impl<'a> Gen<'a> {
 
     /// The name of the shared constant `e`, made if it is new.
     fn share(&mut self, e: Expr) -> String {
-        let key = javascript::print(&[Stmt::Expr(e.clone())], false);
+        let key = javascript::print_expr(&e);
         if let Some(i) = self.const_index.get(&key) {
             return const_name(*i);
         }

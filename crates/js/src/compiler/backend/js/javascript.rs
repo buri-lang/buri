@@ -454,10 +454,6 @@ impl Expr {
             // `(void 0).x` and `(-1).x` keep their parentheses.
             Expr::Undefined => 13,
             Expr::BigInt(d) if d.starts_with('-') => 13,
-            Expr::Num(F64(n)) if n.is_infinite() => BinOp::Div.prec(),
-            Expr::Num(F64(n)) if n.is_sign_negative() && !n.is_nan() => 13,
-            // `1.x` reads as a malformed number, where `(1).x` is a property.
-            Expr::Num(F64(n)) if !n.is_nan() && !number(*n).contains(['.', 'e']) => 15,
             _ => 17,
         }
     }
@@ -1229,6 +1225,20 @@ pub fn print(stmts: &[Stmt], pretty: bool) -> String {
     print_measured(stmts, pretty).0
 }
 
+/// One expression, printed compactly: what [`print`] writes for it as a
+/// statement, less the `;` (and the parentheses an object needs there).
+pub fn print_expr(e: &Expr) -> String {
+    let mut p = Printer {
+        out: String::new(),
+        pretty: false,
+        depth: 0,
+        nesting: 0,
+        deepest: 0,
+    };
+    p.expr(e, 0);
+    p.out
+}
+
 /// The printed text, and how deep its expressions nest.
 fn print_measured(stmts: &[Stmt], pretty: bool) -> (String, usize) {
     let mut p = Printer {
@@ -1529,18 +1539,25 @@ impl Printer {
     }
 
     fn expr_unmeasured(&mut self, e: &Expr, parent_prec: u8) {
-        let prec = e.prec();
+        // A number is spelled once, for its binding and its text.
+        let (prec, number_text) = match e {
+            Expr::Num(F64(n)) => {
+                let text = number(*n);
+                (number_prec(*n, &text), text)
+            }
+            _ => (e.prec(), String::new()),
+        };
         let paren = prec < parent_prec;
         if paren {
             self.out.push('(');
         }
         match e {
-            Expr::Num(F64(n)) => self.out.push_str(&number(*n)),
+            Expr::Num(_) => self.out.push_str(&number_text),
             Expr::BigInt(s) => {
                 self.out.push_str(s);
                 self.out.push('n');
             }
-            Expr::Str(s) => self.out.push_str(&quote(s)),
+            Expr::Str(s) => quote(&mut self.out, s),
             Expr::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
             Expr::Null => self.out.push_str("null"),
             Expr::Undefined => self.out.push_str("void 0"),
@@ -1719,7 +1736,8 @@ pub fn number(n: f64) -> String {
     // far less than the shortest-float search below. One ending in no zero is
     // never shorter as an exponent, which spells every digit and more.
     if n.fract() == 0.0 && n.abs() < 1e15 {
-        let s = (n as i64).to_string();
+        let mut s = String::new();
+        push_int(&mut s, n as i64);
         if !s.ends_with('0') {
             return s;
         }
@@ -1741,23 +1759,61 @@ pub fn number(n: f64) -> String {
     s
 }
 
-pub fn quote(s: &str) -> String {
+/// How tightly a number binds, printed as `text` ([`number`]): a literal
+/// printed as an operator expression binds like one, so `(-1).x` keeps its
+/// parentheses.
+fn number_prec(n: f64, text: &str) -> u8 {
+    if n.is_infinite() {
+        BinOp::Div.prec()
+    } else if n.is_sign_negative() && !n.is_nan() {
+        13
+    } else if !n.is_nan() && !text.contains(['.', 'e']) {
+        // `1.x` reads as a malformed number, where `(1).x` is a property.
+        15
+    } else {
+        17
+    }
+}
+
+/// Appends `n` in decimal, as `to_string` spells it, without the formatter.
+pub(crate) fn push_int(out: &mut String, n: i64) {
+    if n < 0 {
+        out.push('-');
+    }
+    let mut m = n.unsigned_abs();
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    for d in digits.iter_mut().rev() {
+        *d = b'0' + (m % 10) as u8;
+        at -= 1;
+        m /= 10;
+        if m == 0 {
+            break;
+        }
+    }
+    let s = digits
+        .get(at..)
+        .and_then(|d| std::str::from_utf8(d).ok())
+        .unwrap_or_default();
+    out.push_str(s);
+}
+
+/// Appends `s` as a string literal to `out`.
+pub fn quote(out: &mut String, s: &str) {
     // Most strings need no escape at all: printable ASCII, with no
     // backslash or quote.
     if s.bytes()
         .all(|b| (0x20..0x7f).contains(&b) && !matches!(b, b'\\' | b'\'' | b'"'))
     {
-        let mut out = String::with_capacity(s.len() + 2);
         out.push('\'');
         out.push_str(s);
         out.push('\'');
-        return out;
+        return;
     }
     // Pick whichever quote needs less escaping.
     let singles = s.matches('\'').count();
     let doubles = s.matches('"').count();
     let q = if singles <= doubles { '\'' } else { '"' };
-    let mut out = String::with_capacity(s.len() + 2);
     out.push(q);
     for c in s.chars() {
         match c {
@@ -1779,7 +1835,6 @@ pub fn quote(s: &str) -> String {
         }
     }
     out.push(q);
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -5186,8 +5241,13 @@ const $c = 1;
 
     #[test]
     fn strings_pick_the_cheaper_quote() {
-        assert_eq!(quote("it's"), "\"it's\"");
-        assert_eq!(quote("say \"hi\""), "'say \"hi\"'");
+        let quoted = |s| {
+            let mut out = String::new();
+            quote(&mut out, s);
+            out
+        };
+        assert_eq!(quoted("it's"), "\"it's\"");
+        assert_eq!(quoted("say \"hi\""), "'say \"hi\"'");
     }
 
     #[test]

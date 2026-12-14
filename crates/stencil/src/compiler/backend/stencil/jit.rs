@@ -4386,22 +4386,27 @@ impl<'a> Jit<'a> {
             for (r, b) in busyf.iter_mut().enumerate() {
                 *b = (r < basef).then_some(Held::Promoted);
             }
+            // How many registers hold a value this pass gave them: with none,
+            // there is nothing to free.
+            let mut held = 0usize;
             for (k, i) in block.insts.iter().enumerate() {
                 // Free every register whose value was last used here.
-                for b in busy.iter_mut().chain(busyf.iter_mut()) {
-                    if let Some(held) = *b {
-                        let Held::Value(v) = held else {
-                            continue; // a promoted register, not this pass's
-                        };
-                        // No entry means the value is not used in this block
-                        // at all.
-                        let live = used(v).is_some_and(|u| u.last > k);
-                        if !live {
-                            *b = None;
+                if held > 0 {
+                    for b in busy.iter_mut().chain(busyf.iter_mut()) {
+                        // A promoted register is not this pass's to free.
+                        if let Some(Held::Value(v)) = *b {
+                            // No entry means the value is not used in this
+                            // block at all.
+                            let live = used(v).is_some_and(|u| u.last > k);
+                            if !live {
+                                *b = None;
+                                held -= 1;
+                            }
                         }
                     }
                 }
                 if ent(barrier, k, 0) != 0 {
+                    held = 0;
                     // Nothing survives a zero-register stencil, except the
                     // promoted values, which are not the local allocator's and
                     // whose regions contain no barrier.
@@ -4488,6 +4493,7 @@ impl<'a> Jit<'a> {
                     .find(|(_, b)| b.is_none())
                 {
                     *b = Some(Held::Value(dest));
+                    held += 1;
                     *out.get_mut(dest) = Some(*r);
                 }
             }
