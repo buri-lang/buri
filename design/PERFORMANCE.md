@@ -12436,8 +12436,35 @@ Every object is byte-identical.
   `try`s are read in place rather than cloned, and a match arm's binds are
   checked without listing them.
 
-`profile::the_rc_plan_reuses_its_buffers_across_functions` guards it: `rc scan
+`profile::the_rc_plan_reuses_its_buffers_across_functions` guards it: `rc
 buffers grown` stays the same at 50 and 100 functions of one size.
+
+### 6.224 The rc plan's sets are dense and consuming uses take one walk, 2026-12-14
+
+The goals count on the VM fell for dev codegen: ci from 27,863.2 to 27,767.3
+instructions per line, monorepo-ci from 12,890.4 to 12,710.2, and its test
+build from 15,228.9 to 14,903.9 (-2.1%). On macOS, `middle` of the monorepo-ci
+test build fell from 383.8 M to 368.8 M instructions (-3.9%, both runs at
+once, load 2-5). Every object is byte-identical, on both workspaces.
+
+- **Dense sets.** The scan's owned, used and plain locals are a flag per local
+  rather than a hash set.
+- **One walk for consuming uses.** The walk collects each `let` and `match`
+  once, then rechecks only those until the set stops growing. Before, each
+  round walked the whole body again, so a chain of `n` `let`s took `n` walks.
+- **Reused buffers.** A `let`'s binds, the locals a body consumes and the
+  paths `split.rs` records each live in one buffer reused from one function
+  to the next, and a jump reads its ownership row in place rather than
+  copying it.
+
+Guards, each failing without its change:
+
+- `profile::finding_what_a_function_consumes_walks_its_body_once`: `bodies
+  walked for consuming uses` is the same for chains of 10 and 20 `let`s.
+- `profile::the_rc_plan_reuses_its_buffers_across_functions`: `rc buffers
+  grown` is the same at 50 and 100 functions.
+- `profile::taking_locals_apart_reuses_one_buffer_for_paths`: `split path
+  buffers grown` is the same at 50 and 100 functions.
 
 ### How steady each figure is
 

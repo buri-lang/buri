@@ -1861,7 +1861,7 @@ fn the_rc_plan_reuses_its_buffers_across_functions() {
 
 /// **Taking locals apart keeps the paths of their reads in one buffer.** A
 /// program of `n` functions of one size, each reading two fields of a record,
-/// grows it no more often at twice the functions. PERFORMANCE.md §6.223.
+/// grows it no more often at twice the functions. PERFORMANCE.md §6.224.
 #[test]
 fn taking_locals_apart_reuses_one_buffer_for_paths() {
     if let Some(why) = ci::native_host_gap() {
@@ -1901,7 +1901,7 @@ fn field_reading_chain(n: usize) -> (String, String) {
 
 /// **Finding what a function consumes walks its body once.** A parameter
 /// handed down a chain of `n` `let`s and returned costs no more walks at
-/// twice the chain. PERFORMANCE.md §6.223.
+/// twice the chain. PERFORMANCE.md §6.224.
 #[test]
 fn finding_what_a_function_consumes_walks_its_body_once() {
     if let Some(why) = ci::native_host_gap() {
