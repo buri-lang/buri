@@ -75,14 +75,12 @@ impl EarlyReads {
     pub(super) fn find(checked: &Checked, module_paths: &[String]) -> EarlyReads {
         let mut out = EarlyReads::default();
         for (path, ty, plain, keyed) in COLLECTIONS {
-            let Some((_, scope)) = checked
+            let Some(Sym::Ty(con)) = checked
                 .scopes
                 .entries()
                 .find(|(id, _)| module_paths.get(id.index()).is_some_and(|p| p == path))
+                .and_then(|(_, scope)| scope.own.get(ty))
             else {
-                continue;
-            };
-            let Some(Sym::Ty(con)) = scope.own.get(ty) else {
                 continue;
             };
             let method = |name: &&str| checked.tables.method(*con, name);
@@ -173,12 +171,15 @@ impl Monomorphizer<'_> {
     /// front of: the first that reads its collection some other way, where
     /// every name the read reads is bound before it.
     fn read_early(&self, before: &[Stmt], x: &Expr, targs: &[Ty]) -> Option<usize> {
-        let args = self.read_call(x)?;
-        let (receiver, rest) = args.split_first()?;
-        if self.keyed(x) && !rest.iter().all(|a| primitive(self.sub(&a.ty, targs))) {
+        let (root, path, args) = self.read_call(x)?;
+        if self.keyed(x)
+            && !args
+                .iter()
+                .skip(1)
+                .all(|a| primitive(self.sub(&a.ty, targs)))
+        {
             return None;
         }
-        let (root, path) = place(receiver)?;
         let at = before
             .iter()
             .position(|s| self.reads_otherwise(stmt_expr(s), root, &path))?;
@@ -192,15 +193,20 @@ impl Monomorphizer<'_> {
         (!late).then_some(at)
     }
 
-    /// The arguments of `x`, when it is a read this moves, with a receiver
-    /// and arguments it can read earlier.
-    fn read_call<'e>(&self, x: &'e Expr) -> Option<&'e [Expr]> {
+    /// Where the receiver of `x` starts and its fields, with the arguments,
+    /// when `x` is a read this moves with a receiver and arguments it can
+    /// read earlier.
+    fn read_call<'e>(&self, x: &'e Expr) -> Option<(LocalId, Vec<FieldId>, &'e [Expr])> {
         let ExprKind::CallFn { func, args } = &x.kind else {
             return None;
         };
-        let known = self.early.plain.contains(&func.id) || self.early.keyed.contains(&func.id);
-        (known && args.first().is_some_and(|r| place(r).is_some()) && args.iter().all(inert))
-            .then_some(args.as_slice())
+        if !self.early.plain.contains(&func.id) && !self.early.keyed.contains(&func.id) {
+            return None;
+        }
+        let (root, path) = args.first().and_then(place)?;
+        args.iter()
+            .all(inert)
+            .then_some((root, path, args.as_slice()))
     }
 
     fn keyed(&self, x: &Expr) -> bool {
@@ -215,13 +221,11 @@ impl Monomorphizer<'_> {
             let n = p.len().min(path.len());
             return r == root && p.get(..n) == path.get(..n);
         }
-        if let Some(args) = self.read_call(e) {
-            if args.first().and_then(place).is_some_and(|(r, _)| r == root) {
-                return args
-                    .iter()
-                    .skip(1)
-                    .any(|a| self.reads_otherwise(a, root, path));
-            }
+        if let Some((_, _, args)) = self.read_call(e).filter(|(r, ..)| *r == root) {
+            return args
+                .iter()
+                .skip(1)
+                .any(|a| self.reads_otherwise(a, root, path));
         }
         let mut found = false;
         typed::children(e, &mut |c| {
