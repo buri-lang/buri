@@ -153,6 +153,34 @@ fn suites_with_no_test_blocks_run_nothing() {
         .says("0 passed, 0 failed, 0 skipped");
 }
 
+/// A suite whose code checks but cannot be instantiated fails to compile with
+/// the error at the call, and the suite built beside it still passes.
+#[test]
+fn a_suite_that_fails_to_instantiate_leaves_its_neighbour_passing() {
+    let scratch = Scratch::repo("corners-instantiation");
+    library(&scratch, "a", "        sources: [\"test/t.buri\"]\n", "");
+    scratch.write(
+        "lib/a/lib.buri",
+        "export struct Point(export Int);\n\nexport trait Describe {\n    fn describe(self): Int;\n}\n\nimpl<T> Describe for Point {\n    fn describe(self): Int { self.0 }\n}\n\nexport fn go<D: Describe>(d: D): Int {\n    d.describe()\n}\n",
+    );
+    scratch.write(
+        "lib/a/test/t.buri",
+        "from \"core/testing/assert\" import * as assert;\nfrom \"//lib/a\" import { go, Point };\n\ntest \"go\" {\n    assert.equal(go(Point(1)), 1);\n}\n",
+    );
+    library(
+        &scratch,
+        "b",
+        "        sources: [\"test/t.buri\"]\n",
+        &blocks("b", 1),
+    );
+    scratch
+        .run(&["test", "//..."])
+        .exits(1)
+        .says("1 passed, 0 failed, 0 skipped, 1 failed to compile")
+        .says("lib/a/lib.buri:12:5")
+        .says("[undetermined-type]");
+}
+
 /// With no C compiler to link with, a native suite is refused by name, the note
 /// says that the C compiler is what is missing, and the fix says how to run it
 /// on JavaScript instead.
