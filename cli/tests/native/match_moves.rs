@@ -1113,3 +1113,96 @@ fn keeping_part_of_a_value_the_match_built_costs_no_extra_count() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A match on a value an `if` chose: made in both branches, passed in from
+/// outside in one, the same variant from both, and matched again or handed
+/// on whole by an arm. Each arm answers what the value holds, and every text
+/// is released once.
+#[test]
+fn a_match_on_a_value_an_if_chose_takes_the_arm_it_holds() {
+    let test = r#"
+fn passed<C: Allocator>(ctx: C, o: Option<Str>, c: Bool): Str {
+    let r = if (c) { Option.Some(str.format(ctx, "made")) } else { o };
+    match (r) {
+        .Some(s) => s,
+        .None => "none",
+    }
+}
+
+fn same<C: Allocator>(ctx: C, c: Bool): Str {
+    let r = if (c) { Option.Some(str.format(ctx, "left")) } else { .Some(str.format(ctx, "right")) };
+    match (r) {
+        .Some(s) => s,
+        .None => "none",
+    }
+}
+
+fn whole<C: Allocator>(ctx: C, c: Bool): Option<Str> {
+    let r = if (c) { Option.Some(str.format(ctx, "kept")) } else { .None };
+    match (r) {
+        .Some(_) => r,
+        .None => .Some("empty"),
+    }
+}
+
+fn counted<C: Allocator>(ctx: C, c: Bool): Int {
+    let r = if (c) { Option.Some(str.format(ctx, "four")) } else { .None };
+    match (r) {
+        .Some(_) => size(r),
+        .None => 0,
+    }
+}
+
+fn size(o: Option<Str>): Int {
+    o.map(fn(s) => s.length()).withDefault(-1)
+}
+
+fn chosen<C: Allocator>(ctx: C, c: Bool): Str {
+    let r = if (c) { Option.Some(str.format(ctx, "x${c}")) } else { .None };
+    match (r) {
+        .Some(s) => str.format(ctx, "${s}${s.length()}"),
+        .None => "none",
+    }
+}
+
+fn guarded<C: Allocator>(ctx: C, c: Bool, n: Int): Str {
+    let r = if (c) { Option.Some(str.format(ctx, "g${n}")) } else { .None };
+    match (r) {
+        .Some(s) if n > 0 => s,
+        .Some(s) => str.format(ctx, "${s}!"),
+        .None => "none",
+    }
+}
+
+test "a value passed in" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(passed(ctx, .Some(str.format(ctx, "given")), false), "given");
+    assert.equal(passed(ctx, .None, false), "none");
+    assert.equal(passed(ctx, .Some(str.format(ctx, "given")), true), "made");
+}
+
+test "the same variant from both branches" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(same(ctx, true), "left");
+    assert.equal(same(ctx, false), "right");
+}
+
+test "an arm hands the value on" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(whole(ctx, true), .Some("kept"));
+    assert.equal(whole(ctx, false), .Some("empty"));
+    assert.equal(counted(ctx, true), 4);
+    assert.equal(counted(ctx, false), 0);
+}
+
+test "an arm reads the payload" {
+    let ctx = context { Allocator: alloc() };
+    assert.equal(chosen(ctx, true), "xtrue5");
+    assert.equal(chosen(ctx, false), "none");
+    assert.equal(guarded(ctx, true, 1), "g1");
+    assert.equal(guarded(ctx, true, 0), "g0!");
+    assert.equal(guarded(ctx, false, 1), "none");
+}
+"#;
+    passes("joined-matches", test, 4);
+}

@@ -14,6 +14,9 @@
 //! is a plain `sub` where `v` is above another value. A loop counter is the
 //! common case: its step had an overflow check on every iteration.
 //!
+//! An index below a list's length read unsigned is below it read signed
+//! too, since a length is never negative.
+//!
 //! A fact holds in the block the branch leads to, and in each block reached
 //! only from one where it holds. Only an earlier block passes its facts on,
 //! so a loop's way back never does.
@@ -21,10 +24,20 @@
 use crate::compiler::middle::ir::{BinOp, Code, Const, Inst, PerBlock, Term, ValueId};
 use crate::compiler::semantics::types::Prim;
 
+/// What a value is, where it matters here.
+#[derive(Clone, Copy, PartialEq)]
+enum Is {
+    Other,
+    /// The constant `1`.
+    One,
+    /// A list's length.
+    Length,
+}
+
 /// Makes every checked `+ 1` and `- 1` past a strict bound plain ([the
 /// module docs](self)).
 pub fn run(code: &mut Code) {
-    let mut one = code.per_value(false);
+    let mut is = code.per_value(Is::Other);
     let mut compare = code.per_value(None);
     let mut steps = false;
     for (_, block) in code.iter() {
@@ -37,7 +50,7 @@ pub fn run(code: &mut Code) {
                             bits,
                             negative: false,
                         },
-                } if bits.get() == 1 => *one.get_mut(dest) = true,
+                } if bits.get() == 1 => *is.get_mut(dest) = Is::One,
                 Inst::Binary {
                     dest,
                     op: op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
@@ -50,6 +63,7 @@ pub fn run(code: &mut Code) {
                     op: BinOp::AddChecked | BinOp::SubChecked,
                     ..
                 } => steps = true,
+                Inst::ArrayLen { dest, .. } => *is.get_mut(dest) = Is::Length,
                 _ => {}
             }
         }
@@ -75,6 +89,11 @@ pub fn run(code: &mut Code) {
                 (Some((BinOp::Lt, prim, l, r)), true, false)
                 | (Some((BinOp::Ge, prim, l, r)), false, true) => {
                     here.push((prim, l, r));
+                    // Below a length, which is at most `Int`'s maximum, read
+                    // unsigned: so at least `0` and below it read signed too.
+                    if prim == Prim::U64 && *is.get(r) == Is::Length {
+                        here.push((Prim::I64, l, r));
+                    }
                 }
                 (Some((BinOp::Gt, prim, l, r)), true, false)
                 | (Some((BinOp::Le, prim, l, r)), false, true) => {
@@ -100,11 +119,12 @@ pub fn run(code: &mut Code) {
             let above = |v: ValueId| known.iter().any(|f| f.0 == *prim && f.2 == v);
             match *op {
                 BinOp::AddChecked
-                    if (*one.get(*rhs) && below(*lhs)) || (*one.get(*lhs) && below(*rhs)) =>
+                    if (*is.get(*rhs) == Is::One && below(*lhs))
+                        || (*is.get(*lhs) == Is::One && below(*rhs)) =>
                 {
                     *op = BinOp::Add;
                 }
-                BinOp::SubChecked if *one.get(*rhs) && above(*lhs) => *op = BinOp::Sub,
+                BinOp::SubChecked if *is.get(*rhs) == Is::One && above(*lhs) => *op = BinOp::Sub,
                 _ => {}
             }
         }

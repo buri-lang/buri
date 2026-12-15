@@ -15,7 +15,9 @@
 //! from outside the loop or a constant: `+ c`, `- c`, `c - x`, `* constant`,
 //! `/ constant`. Each step is monotone, so where neither end of a source's
 //! range leaves `Int` at any step, no value in between does. A `% constant`
-//! starts a chain of its own, below the constant. A running total `a + t`
+//! starts a chain of its own, below the constant. A `+`, `-` or `*` of two
+//! values that each have a range takes their ends' sums or products; for a
+//! `*`, every end must stay below `2^31` in size. A running total `a + t`
 //! (or `a - t`) whose `a` comes round the loop is a *sum*: it can't leave
 //! `Int` while `|start| < 2^62`, every `|t| < 2^32` and fewer than `2^30`
 //! sums have run, so the copy also counts its trips. The loop's index is
@@ -33,15 +35,19 @@
 //! same message. Only the time spent differs.
 //!
 //! **What qualifies.** A loop with no loop inside it, entered by one jump.
-//! Its instructions read and compute only: no call, no count, no store, no
-//! abort but the checked operations and a `/` or `%` by a constant that is
-//! neither `0` nor `-1`. Every checked operation is at `Int`, and each is a
+//! Its instructions read and compute only: no count, no store, no abort but
+//! the checked operations and an `Int` `/` or `%` by a constant that is
+//! neither `0` nor `-1`. A call is pasted in first where its body is a short
+//! run of such instructions that the unit's key carries; a conversion that
+//! answers its target type stays a call; any other call stops the loop
+//! qualifying. Every checked operation is at `Int`, and each is a
 //! step or a sum. One test, in a block every trip runs, leaves the loop when
 //! an index reaches an end from outside it, and the index grows by `1` every
 //! trip with the middle end's own wrapping `+`. So the copy ends after as many
 //! trips as the loop, whatever its wrapped values are. A list is read only at
 //! that index or at one from outside the loop. These are the loops `lower`
-//! writes for `core/list`'s folds.
+//! writes for `core/list`'s folds, and those of a function that calls itself
+//! with its index one higher until a list's `get` finds nothing.
 //!
 //! **The copy is of the loop alone.** The blocks after it, which the loop and
 //! its copy both lead to, read the loop's values through parameters of their
@@ -49,9 +55,7 @@
 //! of its ways out leads to, and that reads one of its values, stops the loop
 //! qualifying. Every loop in a function that qualifies gets a copy.
 //!
-//! A program's own loops step their counters with a checked `+`, so they
-//! don't qualify, and no loop versioning made ([`super::versioned`]) is one
-//! of these.
+//! No loop versioning made ([`super::versioned`]) is one of these.
 //!
 //! Only the LLVM backend asks: on the stencil backend a check is one branch
 //! after a flag-setting add, and a recorded range costs more than it.
@@ -68,13 +72,33 @@
 
 use crate::compiler::middle::ir;
 use crate::compiler::semantics::typed::Magnitude;
-use crate::compiler::semantics::types::{Prim, Scalar};
+use crate::compiler::semantics::types::{FuncIdx, Prim, Scalar};
 use crate::diagnostics::Invariant;
 use crate::hash::{Map, Set};
 
+/// What a call in a loop is to the copy.
+pub(super) enum Callee<'p> {
+    /// A body to paste where the call is: one in this unit, or one the unit
+    /// copies in, so the unit's key already carries it.
+    Body(&'p ir::Code),
+    /// A function that neither aborts nor has an effect, kept as a call.
+    Pure,
+    /// Anything else, which stops a loop that calls it qualifying.
+    Other,
+}
+
 /// `code` with each loop that qualifies given a deferred copy, or `None`
-/// where none does.
-pub(super) fn defer(code: &ir::Code) -> Option<ir::Code> {
+/// where none does. `callee` says what each function it calls is.
+pub(super) fn defer<'p>(
+    code: &ir::Code,
+    callee: &dyn Fn(FuncIdx) -> Callee<'p>,
+) -> Option<ir::Code> {
+    // Most functions have no loop, and those need nothing pasted.
+    code.iter()
+        .any(|(id, b)| b.term.targets().any(|t| t.block <= id))
+        .then_some(())?;
+    let pasted = pasted(code, callee);
+    let code = pasted.as_ref().unwrap_or(code);
     // Most functions have no checked operation, and those need no dominator
     // tree.
     code.blocks()
@@ -82,13 +106,23 @@ pub(super) fn defer(code: &ir::Code) -> Option<ir::Code> {
         .flat_map(|b| &b.insts)
         .any(|i| matches!(i, ir::Inst::Binary { op, .. } if checked(*op)))
         .then_some(())?;
+    let calls: Set<FuncIdx> = code
+        .blocks()
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(|i| match i {
+            ir::Inst::Call { func, .. } => Some(*func),
+            _ => None,
+        })
+        .filter(|f| matches!(callee(*f), Callee::Pure))
+        .collect();
     // A copy only adds blocks, so the loops written are the blocks before
     // the first copy, each tried once, in order.
     let written = code.blocks().len();
     let mut done: Option<ir::Code> = None;
     let mut from = 1;
     loop {
-        let loops = Loops::new(done.as_ref().unwrap_or(code));
+        let loops = Loops::new(done.as_ref().unwrap_or(code), &calls);
         let Some((next, header)) = (from..written)
             .find_map(|h| loops.plan(h))
             .map(|plan| (loops.apply(&plan), plan.header))
@@ -98,6 +132,97 @@ pub(super) fn defer(code: &ir::Code) -> Option<ir::Code> {
         from = header.saturating_add(1);
         done = Some(next);
     }
+}
+
+/// The most instructions a pasted body may hold.
+const PASTED: usize = 24;
+
+/// `code` with each call of a body [`Callee::Body`] gives pasted where the
+/// call was; `None` where nothing was pasted. So a loop that calls a small
+/// function, as LLVM would inline it, defers that function's operations with
+/// its own.
+fn pasted<'p>(code: &ir::Code, callee: &dyn Fn(FuncIdx) -> Callee<'p>) -> Option<ir::Code> {
+    let calls = |i: &ir::Inst| matches!(i, ir::Inst::Call { func, .. } if matches!(callee(*func), Callee::Body(_)));
+    code.blocks()
+        .iter()
+        .flat_map(|b| &b.insts)
+        .any(calls)
+        .then_some(())?;
+    let mut next = code.clone();
+    let mut any = false;
+    for (id, block) in code.iter() {
+        let mut insts = Vec::with_capacity(block.insts.len());
+        for inst in &block.insts {
+            let body = match inst {
+                ir::Inst::Call { dest, func, args } => match callee(*func) {
+                    Callee::Body(body) => paste(&mut next, body, *dest, args),
+                    Callee::Pure | Callee::Other => None,
+                },
+                _ => None,
+            };
+            any |= body.is_some();
+            match body {
+                Some(body) => insts.extend(body),
+                None => insts.push(inst.clone()),
+            }
+        }
+        next.get_mut(id).insts = insts;
+    }
+    any.then_some(next)
+}
+
+/// `body`'s instructions, called with `args`, as instructions of `code`,
+/// the one that makes what `body` returns answering `dest`; `None` where
+/// `body` isn't one block of at most [`PASTED`] instructions that read and
+/// compute.
+fn paste(
+    code: &mut ir::Code,
+    body: &ir::Code,
+    dest: ir::ValueId,
+    args: &[ir::ValueId],
+) -> Option<Vec<ir::Inst>> {
+    let block = body.get(ir::BlockId::ENTRY);
+    let ir::Term::Return(answer) = block.term else {
+        return None;
+    };
+    let reads = |inst: &ir::Inst| match inst {
+        ir::Inst::Const { value, .. } => !matches!(value, ir::Const::Str(_)),
+        ir::Inst::Unary { .. }
+        | ir::Inst::Binary { .. }
+        | ir::Inst::GetField { .. }
+        | ir::Inst::GetTag { .. }
+        | ir::Inst::ArrayLen { .. }
+        | ir::Inst::ArrayGet { .. }
+        | ir::Inst::Call { .. } => true,
+        _ => false,
+    };
+    let small = block.insts.len() <= PASTED;
+    let made = block.insts.iter().any(|i| i.results().contains(&answer));
+    (small && made && block.insts.iter().all(reads)).then_some(())?;
+    let mut values: Map<ir::ValueId, ir::ValueId> = block
+        .params
+        .iter()
+        .copied()
+        .zip(args.iter().copied())
+        .collect();
+    let mut out = Vec::with_capacity(block.insts.len());
+    for inst in &block.insts {
+        let mut inst = inst.clone();
+        inst.operands_mut(|v| *v = values.get(v).copied().unwrap_or(*v));
+        inst.results_mut().into_iter().for_each(|r| {
+            let to = match *r == answer {
+                true => dest,
+                false => code.value(body.ty_of(*r)),
+            };
+            values.insert(*r, to);
+            *r = to;
+        });
+        if let ir::Inst::Unary { site, .. } | ir::Inst::Binary { site, .. } = &mut inst {
+            *site = (body.site_place(*site)).map_or(ir::Site::NONE, |p| code.site(p.into()));
+        }
+        out.push(inst);
+    }
+    Some(out)
 }
 
 /// Swaps each value a terminator reads itself, not counting its edges'
@@ -134,6 +259,8 @@ const MIN: i128 = i64::MIN as i128;
 const TERM: i128 = 1 << 32;
 /// A sum's start stays below this in size.
 const START: i128 = 1 << 62;
+/// Both sides of a product of two ranges stay below this in size.
+const PRODUCT: i128 = 1 << 31;
 /// Fewer than this many sums run, over every trip.
 const SUMS: i128 = 1 << 30;
 
@@ -159,6 +286,14 @@ enum Range {
     },
     /// `x / c`, by a constant that is neither `0` nor `-1`.
     Div { x: ir::ValueId, c: ir::ValueId },
+    /// A checked `x * y` of two values that each have a range.
+    Product { x: ir::ValueId, y: ir::ValueId },
+    /// A checked `x + y` or `x - y` of two values that each have a range.
+    Pair {
+        op: ir::BinOp,
+        x: ir::ValueId,
+        y: ir::ValueId,
+    },
 }
 
 /// One loop's copy: what it records and what its ways out test.
@@ -194,10 +329,13 @@ struct Loops<'c> {
     defs: Map<ir::ValueId, (usize, &'c ir::Inst)>,
     /// The block each block parameter belongs to, and its position.
     params: Map<ir::ValueId, (usize, usize)>,
+    /// The functions the loop may call: each neither aborts nor has an
+    /// effect.
+    calls: &'c Set<FuncIdx>,
 }
 
 impl<'c> Loops<'c> {
-    fn new(code: &'c ir::Code) -> Self {
+    fn new(code: &'c ir::Code, calls: &'c Set<FuncIdx>) -> Self {
         let mut defs = Map::default();
         let mut params = Map::default();
         for (id, block) in code.iter() {
@@ -216,6 +354,7 @@ impl<'c> Loops<'c> {
             preds: code.preds(),
             defs,
             params,
+            calls,
         }
     }
 
@@ -252,16 +391,45 @@ impl<'c> Loops<'c> {
     /// constant, or made in it from such values by an instruction that
     /// neither aborts nor reads memory a trip could change.
     fn invariant(&self, body: &Set<usize>, v: ir::ValueId) -> bool {
-        let is_param = self.params.get(&v).is_some_and(|(b, _)| body.contains(b));
         match self.inside(body, v) {
-            None => !is_param,
+            None => match self.params.get(&v) {
+                Some((b, k)) if body.contains(b) => self.passed_back(body, *b, *k),
+                _ => true,
+            },
             Some(ir::Inst::Const { .. }) => true,
-            Some(ir::Inst::GetField { agg, .. }) => self.invariant(body, *agg),
+            Some(ir::Inst::GetField { agg, .. } | ir::Inst::ArrayLen { array: agg, .. }) => {
+                self.invariant(body, *agg)
+            }
             Some(ir::Inst::Binary { op, lhs, rhs, .. }) => {
                 !op.may_abort() && self.invariant(body, *lhs) && self.invariant(body, *rhs)
             }
             Some(_) => false,
         }
+    }
+
+    /// Whether the `k`th parameter of `b` heads the loop, and every edge in
+    /// the loop that comes back to it passes it unchanged, as a function
+    /// that calls itself passes an argument it doesn't change.
+    fn passed_back(&self, body: &Set<usize>, b: usize, k: usize) -> bool {
+        let p = self.block(b).params.get(k).copied();
+        let header = self
+            .preds
+            .get(ir::BlockId::at(b))
+            .iter()
+            .any(|q| !body.contains(&q.index()));
+        header
+            && self
+                .preds
+                .get(ir::BlockId::at(b))
+                .iter()
+                .filter(|q| body.contains(&q.index()))
+                .all(|q| {
+                    self.block(q.index())
+                        .term
+                        .targets()
+                        .filter(|t| t.block.index() == b)
+                        .all(|t| t.args.get(k).copied() == p)
+                })
     }
 
     /// Whether every instruction in the loop only reads and computes, and
@@ -279,6 +447,12 @@ impl<'c> Loops<'c> {
             | ir::Inst::ArrayLen { .. } => true,
             ir::Inst::ArrayGet { index, .. } => *index == counter || self.invariant(body, *index),
             ir::Inst::Unary { op, .. } => !matches!(op, ir::UnOp::Neg),
+            ir::Inst::Call { func, .. } => self.calls.contains(func),
+            ir::Inst::Binary {
+                op: ir::BinOp::Div | ir::BinOp::Rem,
+                prim: Prim::F64,
+                ..
+            } => true,
             ir::Inst::Binary {
                 op: ir::BinOp::Div | ir::BinOp::Rem,
                 rhs,
@@ -610,16 +784,32 @@ impl<'c> Loops<'c> {
                 ..
             }) => {
                 let (x, c, first) = match (*op, invariant(lhs), invariant(rhs)) {
-                    (ir::BinOp::MulChecked, _, _) => match self.constant(*rhs) {
-                        Some(_) => (*lhs, *rhs, false),
-                        None => {
-                            self.constant(*lhs)?;
-                            (*rhs, *lhs, false)
+                    (ir::BinOp::MulChecked, _, _) => {
+                        match (self.constant(*lhs), self.constant(*rhs)) {
+                            (_, Some(_)) => (*lhs, *rhs, false),
+                            (Some(_), None) => (*rhs, *lhs, false),
+                            (None, None) => {
+                                self.range(plan, *lhs)?;
+                                self.range(plan, *rhs)?;
+                                let r = Range::Product { x: *lhs, y: *rhs };
+                                plan.ranges.insert(v, r);
+                                return Some(r);
+                            }
                         }
-                    },
+                    }
                     (_, _, true) => (*lhs, *rhs, false),
                     (_, true, false) => (*rhs, *lhs, *op == ir::BinOp::SubChecked),
-                    _ => return None,
+                    _ => {
+                        self.range(plan, *lhs)?;
+                        self.range(plan, *rhs)?;
+                        let r = Range::Pair {
+                            op: *op,
+                            x: *lhs,
+                            y: *rhs,
+                        };
+                        plan.ranges.insert(v, r);
+                        return Some(r);
+                    }
                 };
                 self.range(plan, x)?;
                 Range::Step {
@@ -930,6 +1120,53 @@ impl Test<'_, '_> {
                 let b = out.binary(ir::BinOp::Div, Prim::I64, b, c);
                 (a, b, seen)
             }
+            // Each end below `2^31` in size, so no product passes `2^62`, and
+            // the lowest and highest of the four corners.
+            Range::Product { x, y } => {
+                let (a, b, sx) = self.ends(out, x);
+                let (c, d, sy) = self.ends(out, y);
+                let seen = out.both(sx, sy);
+                let big = [a, b, c, d].map(|e| out.beyond(e, PRODUCT));
+                let big = big
+                    .into_iter()
+                    .reduce(|p, q| out.binary(ir::BinOp::BitOr, Prim::Bool, p, q))
+                    .or_ice("a product has four ends");
+                self.flag(out, big, seen);
+                let corners = [(a, c), (a, d), (b, c), (b, d)]
+                    .map(|(p, q)| out.binary(ir::BinOp::Mul, Prim::I64, p, q));
+                let [first, rest @ ..] = corners;
+                let (low, high) = rest.into_iter().fold((first, first), |(l, h), p| {
+                    (
+                        out.toward(ir::BinOp::Lt, p, l),
+                        out.toward(ir::BinOp::Gt, p, h),
+                    )
+                });
+                (low, high, seen)
+            }
+            // The lowest of one side with the lowest of the other, or with
+            // its highest where the other is taken away, and so on.
+            Range::Pair { op, x, y } => {
+                let (a, b, sx) = self.ends(out, x);
+                let (c, d, sy) = self.ends(out, y);
+                let seen = out.both(sx, sy);
+                let [lx, hx, ly, hy] = [(a, b, ir::BinOp::Lt), (a, b, ir::BinOp::Gt)]
+                    .into_iter()
+                    .chain([(c, d, ir::BinOp::Lt), (c, d, ir::BinOp::Gt)])
+                    .map(|(p, q, o)| out.toward(o, p, q))
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .ok()
+                    .or_ice("a pair has four ends");
+                let (low, high) = match op {
+                    ir::BinOp::SubChecked => ((lx, hy), (hx, ly)),
+                    _ => ((lx, ly), (hx, hy)),
+                };
+                let [(ra, fa), (rb, fb)] =
+                    [low, high].map(|(p, q)| out.step(op, p, q, None, false));
+                let over = out.binary(ir::BinOp::BitOr, Prim::Bool, fa, fb);
+                self.flag(out, over, seen);
+                (ra, rb, seen)
+            }
             Range::Step { op, x, c, first } => {
                 let (a, b, seen) = self.ends(out, x);
                 let cv = self.loops.constant(c);
@@ -987,6 +1224,14 @@ impl Out<'_> {
             },
         });
         dest
+    }
+
+    /// Whether the sources under both sides were seen.
+    fn both(&mut self, x: Option<ir::ValueId>, y: Option<ir::ValueId>) -> Option<ir::ValueId> {
+        match (x, y) {
+            (Some(p), Some(q)) => Some(self.binary(ir::BinOp::BitAnd, Prim::Bool, p, q)),
+            (p, q) => p.or(q),
+        }
     }
 
     fn flag(&mut self, v: bool) -> ir::ValueId {

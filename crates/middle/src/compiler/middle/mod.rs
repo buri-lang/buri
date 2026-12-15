@@ -69,6 +69,7 @@ pub mod inline;
 pub mod ir;
 pub mod keys;
 pub mod known_calls;
+pub mod known_tags;
 pub mod layout;
 pub mod lower;
 pub mod monomorphize;

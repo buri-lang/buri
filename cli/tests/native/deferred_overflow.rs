@@ -40,6 +40,31 @@ fn nested(xs: [Int]): Int { xs.fold(fn(a, x) => a + xs.fold(fn(b, y) => b + x * 
 fn counted(xs: [Int], i: Int, acc: Int): Int {
     if (i >= xs.length()) { acc } else { counted(xs, i + 1, acc + xs.get(i).withDefault(0) * 3) }
 }
+
+fn weight(i: Int, j: Int): Int { (i + j) * (i + j) / 2 + i + 1 }
+
+fn rows(xs: [Int], i: Int, j: Int, acc: Int): Int {
+    match (xs.get(j)) {
+        .None => acc,
+        .Some(x) => rows(xs, i, j + 1, acc + weight(i, j) % 1000 * x),
+    }
+}
+
+fn columns(xs: [Int], i: Int, j: Int, acc: Int): Int {
+    match (xs.get(j)) {
+        .None => acc,
+        .Some(x) => columns(xs, i, j + 1, acc + (weight(j, i) - j * 3) % 1000 * x),
+    }
+}
+
+fn share(i: Int, j: Int): Float { 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1).toF64() }
+
+fn shares(xs: [Int], i: Int, j: Int, acc: Int): Int {
+    match (xs.get(j)) {
+        .None => acc,
+        .Some(x) => shares(xs, i, j + 1, acc + x * (if (share(i, j) > 0.001) { 1 } else { 2 })),
+    }
+}
 "#;
 
 /// What the `buri test` source imports.
@@ -67,15 +92,18 @@ fn answer<C: Allocator>(ctx: C, name: Str, xs: [Int], k: Int): Str {
         "elevens" => str.format(ctx, "${elevens(xs)}"),
         "thirds" => str.format(ctx, "${thirds(xs)}"),
         "nested" => str.format(ctx, "${nested(xs)}"),
+        "rows" => str.format(ctx, "${rows(xs, k, 0, 0)}"),
+        "columns" => str.format(ctx, "${columns(xs, k, 0, 0)}"),
+        "shares" => str.format(ctx, "${shares(xs, k, 0, 0)}"),
         _ => str.format(ctx, "${counted(xs, 0, k)}"),
     }
 }
 "#;
 
 /// The loops [`ANSWER`] names.
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 17] = [
     "scaled", "total", "below", "steps", "added", "negated", "divided", "times", "sixes", "sevens",
-    "elevens", "thirds", "nested", "counted",
+    "elevens", "thirds", "nested", "rows", "columns", "shares", "counted",
 ];
 
 /// What the loop `name` answers over `xs` with `k`, or `None` where one of
@@ -122,9 +150,44 @@ fn expected(name: &str, xs: &[i64], k: i64) -> Option<String> {
             )
         })?
         .to_string(),
+        "rows" => {
+            let mut acc = 0i64;
+            for (j, x) in (0i64..).zip(xs) {
+                acc = acc.checked_add((weight(k, j)? % 1000).checked_mul(*x)?)?;
+            }
+            acc.to_string()
+        }
+        "columns" => {
+            let mut acc = 0i64;
+            for (j, x) in (0i64..).zip(xs) {
+                let w = weight(j, k)?.checked_sub(j * 3)?;
+                acc = acc.checked_add((w % 1000).checked_mul(*x)?)?;
+            }
+            acc.to_string()
+        }
+        "shares" => {
+            let mut acc = 0i64;
+            for (j, x) in (0i64..).zip(xs) {
+                let s = k.checked_add(j)?;
+                let n = s.checked_mul(s.checked_add(1)?)? / 2;
+                let share = 1.0 / n.checked_add(k)?.checked_add(1)? as f64;
+                acc = acc.checked_add(x.checked_mul(if share > 0.001 { 1 } else { 2 })?)?;
+            }
+            acc.to_string()
+        }
         _ => fold(k, &|a, x| a.checked_add(x.checked_mul(3)?))?.to_string(),
     })
 }
+
+/// `weight` in [`LOOPS`], or `None` where it leaves `Int`.
+fn weight(i: i64, j: i64) -> Option<i64> {
+    let s = i.checked_add(j)?;
+    (s.checked_mul(s)? / 2).checked_add(i)?.checked_add(1)
+}
+
+/// The size from which a square leaves `Int`: `ROOT * ROOT` does and
+/// `(ROOT - 1) * ROOT` doesn't.
+const ROOT: i64 = 3_037_000_500;
 
 /// The program: `<name> <n> <k> [<at> <value>]...` prints what the loop
 /// `name` answers over `0..n` with each `value` put `at` its index. `print
@@ -143,6 +206,16 @@ fn placed<C: Allocator>(ctx: C, xs: [Int], at: [Int], i: Int): [Int] {
     }
 }
 
+fn printed<C: Stdout>(ctx: C, xs: [Int], i: Int, j: Int, acc: Int): Int {
+    match (xs.get(j)) {
+        .None => acc,
+        .Some(x) => {
+            let _ = io.println(ctx, "${x}").ignore();
+            printed(ctx, xs, i, j + 1, acc + weight(i, j) % 1000 * x)
+        },
+    }
+}
+
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
     let args = env.arguments(ctx).map(ctx, fn(s) => s.toInt().withDefault(0));
@@ -157,6 +230,7 @@ export fn main(host: NativeHost): Result<(), Str> {
             }, 0);
             str.format(ctx, "${sum}")
         },
+        "printRows" => str.format(ctx, "${printed(ctx, xs, args.get(2).withDefault(0), 0, 0)}"),
         _ => answer(host.alloc, name, xs, args.get(2).withDefault(0)),
     };
     io.println(ctx, said).mapErr(fn(_e) => "stdout")
@@ -208,6 +282,17 @@ fn runs() -> Vec<Run> {
         ("counted", i64::MAX - 1, vec![]),
         ("counted", i64::MAX - 1, vec![(0, -1)]),
     ]);
+    // A product of two values from the loop that leaves `Int` at the first,
+    // a middle and the last trip, or at the first below zero, and ones that
+    // come within a trip of it.
+    for name in ["rows", "columns", "shares"] {
+        runs.extend(AT.map(|at| (name, ROOT - at, vec![])));
+        runs.extend([
+            (name, ROOT - 37, vec![]),
+            (name, -ROOT, vec![]),
+            (name, 1 - ROOT, vec![]),
+        ]);
+    }
     runs
 }
 
@@ -285,6 +370,41 @@ fn a_loop_that_prints_stops_at_the_operation_that_overflows() {
         ));
         assert_eq!(r.status, 0, "{backend}: {}", r.stderr);
         assert_eq!(r.stdout, "0\n1\n2\n3\n18\n", "{backend}");
+    }
+}
+
+/// **A function that calls itself and prints stops at the product that
+/// overflows**, having printed each element up to and including that trip's
+/// and nothing after, natively, on every backend. Under the heap check.
+#[test]
+fn a_self_calling_loop_that_prints_stops_at_the_product_that_overflows() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("deferred-overflow-print-rows", &program());
+        for at in AT {
+            let args = [
+                "printRows".to_string(),
+                "37".into(),
+                (ROOT - at).to_string(),
+            ];
+            let r = ran_command(heap_checked(
+                std::process::Command::new(&binary).args(&args),
+            ));
+            let printed: String = (0..=at).map(|x| format!("{x}\n")).collect();
+            assert_ne!(r.status, 0, "{backend} {args:?}: printed {}", r.stdout);
+            assert_eq!(r.stdout, printed, "{backend} {args:?}");
+            assert!(
+                r.stderr.starts_with("abort: integer overflow\n"),
+                "{backend} {args:?}: {}",
+                r.stderr
+            );
+        }
+        let r = ran_command(heap_checked(std::process::Command::new(&binary).args([
+            "printRows",
+            "3",
+            "1",
+        ])));
+        assert_eq!(r.status, 0, "{backend}: {}", r.stderr);
+        assert_eq!(r.stdout, "0\n1\n2\n16\n", "{backend}");
     }
 }
 
@@ -388,11 +508,81 @@ fn a_scaled_fold_costs_few_instructions_an_element() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The kernel the cost of a trip of a function that calls itself is measured
+/// on: `k` rounds of `shares` over [`ELEMENTS`] elements, each round with its
+/// own `i`. `main` takes `k` and prints the sum of every round's answer.
+const SHARES_ROUNDS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn share(i: Int, j: Int): Float { 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1).toF64() }
+
+fn shares(xs: [Int], i: Int, j: Int, acc: Int): Int {
+    match (xs.get(j)) {
+        .None => acc,
+        .Some(x) => shares(xs, i, j + 1, acc + x * (if (share(i, j) > 0.001) { 1 } else { 2 })),
+    }
+}
+
+fn rounds(xs: [Int], k: Int, acc: Int): Int {
+    if (k == 0) { acc } else { rounds(xs, k - 1, (acc + shares(xs, k, 0, 0)) % 1000000007) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+    let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+    io.println(ctx, "${rounds(list.range(host.alloc, 0, 10000), k, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`SHARES_ROUNDS`] prints for `k` rounds.
+fn shares_rounds(k: u64) -> String {
+    let xs: Vec<i64> = (0..ELEMENTS).collect();
+    let acc = (1..=k as i64).rev().fold(0, |acc, k| {
+        let s = expected("shares", &xs, k).and_then(|s| s.parse::<i64>().ok());
+        (acc + s.unwrap_or_default()) % 1_000_000_007
+    });
+    format!("{acc}\n")
+}
+
+/// What a trip of [`SHARES_ROUNDS`] may cost on LLVM on arm64, in
+/// instructions. It measured 28.0 with a check per operation and 16.0 once
+/// they were deferred.
+const TRIP_BOUND: f64 = 17.0;
+
+/// **A function that calls itself over a list, with a product of two values
+/// that change every trip, costs few instructions a trip**, counted rather
+/// than timed, and answers as Rust's checked arithmetic does on every
+/// backend.
+#[test]
+fn a_self_calling_loop_costs_few_instructions_a_trip() {
+    let rounds = (20, 120);
+    let trips = (rounds.1 - rounds.0) * ELEMENTS as u64;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("deferred-overflow-trip-cost", SHARES_ROUNDS);
+        let n = crate::collection_costs::steps_cost(backend, &binary, rounds, shares_rounds);
+        let each = n.map(|n| n as f64 / trips as f64);
+        eprintln!("{backend}: {each:?} instructions a trip");
+        let bounded = backend == "llvm" && cfg!(target_arch = "aarch64");
+        if bounded && each.is_some_and(|e| e > TRIP_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions a trip, over {TRIP_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// **The loops answer the same in a program `buri build --release` made**,
 /// with their list and `k` read at run time, so nothing about them is known
 /// while the program compiles. Each loop's multiplier takes its own shape:
 /// `* 3` and `* 6` become shifts and an add; `* 7`, `* 11`, `* -3` and `* k`
-/// stay multiplies.
+/// stay multiplies. `rows`, `columns` and `shares` call themselves, through a
+/// function they call, and multiply values that change every trip.
 #[test]
 fn loops_that_only_compute_answer_the_same_when_built_by_the_cli() {
     if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {
@@ -427,7 +617,9 @@ fn loops_that_only_compute_answer_the_same_when_built_by_the_cli() {
     );
     assert_eq!(built.status, 0, "{}\n{}", built.stdout, built.stderr);
     let binary = repo.join(".buri/out/native").join(&variant).join("app/app");
-    for name in ["scaled", "times", "sixes", "sevens", "elevens", "thirds"] {
+    for name in [
+        "scaled", "times", "sixes", "sevens", "elevens", "thirds", "rows", "columns", "shares",
+    ] {
         let r = ran_command(heap_checked(
             std::process::Command::new(&binary).args([name, "37", "5"]),
         ));

@@ -760,7 +760,31 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let code = versioned.as_ref().unwrap_or(code);
         // Only aarch64 defers ([`deferred`]): its copy vectorizes there.
         let arm = (self.module.get_triple().as_str().to_bytes()).starts_with(b"aarch64");
-        let deferred = arm.then(|| deferred::defer(code)).flatten();
+        // A callee's body is read only where the unit's key carries it: in
+        // this unit, or copied in (`linkage::copied_into`).
+        let callee = |f: FuncIdx| {
+            let target = self.program.funcs.get(f);
+            match &target.body {
+                // A conversion that answers its target type is one
+                // instruction that neither aborts nor has an effect.
+                ir::Body::Runtime(r) => match *self.routes.bodies.get(r.key) {
+                    Route::Numeric(from, op) => match conversion_target(op) {
+                        Some(to)
+                            if op.starts_with("wrapTo")
+                                || conversion_is_exact(from.prim(), to.prim()) =>
+                        {
+                            deferred::Callee::Pure
+                        }
+                        _ => deferred::Callee::Other,
+                    },
+                    _ => deferred::Callee::Other,
+                },
+                ir::Body::Code(body) if target.unit == func.unit => deferred::Callee::Body(body),
+                _ => crate::compiler::backend::linkage::copyable(self.program, target)
+                    .map_or(deferred::Callee::Other, deferred::Callee::Body),
+            }
+        };
+        let deferred = arm.then(|| deferred::defer(code, &callee)).flatten();
         let code = deferred.as_ref().unwrap_or(code);
         let entry = self.ctx.append_basic_block(value, "entry");
         let starts =
