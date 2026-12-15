@@ -71,21 +71,16 @@ struct Loops<'c, F> {
     replaced: F,
     dom: ir::Dominance,
     preds: ir::PerBlock<Vec<ir::BlockId>>,
-    /// Each value's defining block, and the instruction where one defines it.
-    defs: Map<ir::ValueId, (usize, Option<&'c ir::Inst>)>,
+    /// The instruction defining each value an instruction defines.
+    defs: Map<ir::ValueId, &'c ir::Inst>,
 }
 
 impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
     fn new(code: &'c ir::Code, replaced: F) -> Self {
         let mut defs = Map::default();
-        for (id, b) in code.iter() {
-            for p in &b.params {
-                defs.insert(*p, (id.index(), None));
-            }
-            for inst in &b.insts {
-                for r in inst.results() {
-                    defs.insert(*r, (id.index(), Some(inst)));
-                }
+        for inst in code.blocks().iter().flat_map(|b| &b.insts) {
+            for r in inst.results() {
+                defs.insert(*r, inst);
             }
         }
         Loops {
@@ -98,14 +93,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
     }
 
     fn inst(&self, v: ir::ValueId) -> Option<&'c ir::Inst> {
-        self.defs.get(&v).and_then(|d| d.1)
-    }
-
-    /// Whether `v` is defined inside the loop `h` heads, rather than before it.
-    fn inside(&self, h: usize, v: ir::ValueId) -> bool {
-        self.defs
-            .get(&v)
-            .is_some_and(|d| self.dom.dominates(h, d.0))
+        self.defs.get(&v).copied()
     }
 
     /// The arguments each edge into `h` from inside the loop passes.
@@ -128,8 +116,9 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
     /// `v`'s value on entry to the loop `h` heads, where every trip moves it
     /// only one way, by a constant that isn't negative: up for `ops` an add,
     /// down for a subtract. Either the checked operation, or the wrapping one
-    /// the middle end writes where it showed the answer stays in range. A
-    /// value from before the loop never moves.
+    /// the middle end writes where it showed the answer stays in range. `v`
+    /// is a parameter of the header: a loop is a function calling itself, so
+    /// every value from before it arrives as one.
     fn start(
         &self,
         h: usize,
@@ -137,9 +126,6 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         v: ir::ValueId,
         ops: [ir::BinOp; 2],
     ) -> Option<ir::ValueId> {
-        if !self.inside(h, v) {
-            return Some(v);
-        }
         let k = self.param(h, v)?;
         let steps = self.latches(h).all(|args| {
             args.get(k).is_some_and(|a| {
@@ -182,8 +168,8 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
     }
 
     /// The length at the loop's entry of a list `xs` inside it, where every
-    /// trip keeps that length: `xs` comes from a list before the loop, or from
-    /// a header parameter every trip passes a `replaceAt` of itself.
+    /// trip keeps that length: `xs` comes from a header parameter every trip
+    /// passes on itself or a `replaceAt` of itself.
     fn entry_len_of(
         &self,
         h: usize,
@@ -191,9 +177,6 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         xs: ir::ValueId,
     ) -> Option<ir::ValueId> {
         let root = self.unreplaced(xs);
-        if !self.inside(h, root) {
-            return Some(root);
-        }
         let k = self.param(h, root)?;
         let kept = self
             .latches(h)
@@ -215,10 +198,12 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         // A block entered once, with no way back, is no loop: every value in
         // it would read as one that never moves.
         self.latches(h).next()?;
-        // The guard: the first branch, past jumps nothing else enters.
+        // The guard: the first branch, past jumps nothing else enters. The
+        // header is entered from outside and from a latch, so a walk back to
+        // it stops here too.
         let mut at = header;
         while let ir::Term::Jump(t) = &self.code.get(at).term {
-            if t.block == header || self.preds.get(t.block).len() != 1 {
+            if self.preds.get(t.block).len() != 1 {
                 return None;
             }
             at = t.block;

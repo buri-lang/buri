@@ -70,12 +70,40 @@ fn reversedText<C: Allocator>(ctx: C, xs: [Str], i: Int, j: Int): [Str] {
         reversedText(ctx, xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a), i + 1, j - 1)
     }
 }
+
+fn sortedAt<C: Allocator>(ctx: C, xs: [Int], i: Int, n: Int, acc: Int): Int {
+    if (i >= n) { acc } else {
+        let down = xs.sortBy(ctx, fn(p, q) => q.compare(p));
+        sortedAt(ctx, xs, i + 1, n, acc + xs.get(i).withDefault(100) * 10 + down.get(i).withDefault(100))
+    }
+}
+
+fn emptyAt(xs: [Int], i: Int, n: Int, acc: Int): Int {
+    if (i >= n) { acc } else {
+        emptyAt(xs, i + 1, n, acc + xs.get(i).withDefault(100) + list.empty<Int>().get(i).withDefault(1))
+    }
+}
+
+fn sortFirst<C: Allocator>(ctx: C, xs: [Int], i: Int, n: Int): [Int] {
+    let down = xs.sortBy(ctx, fn(p, q) => q.compare(p));
+    if (i >= n) { down } else { sortFirst(ctx, down, i + 1, n) }
+}
+"#;
+
+/// What the `buri test` source imports.
+const PRELUDE: &str = r#"from "core/list" import * as list;
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
 "#;
 
 /// The answers, one per line of [`WANT`]: each loop with its indices inside
 /// the list, then with one starting outside it at either end. Loops that
 /// can't be shown in bounds too: a step that isn't a constant, an index one
-/// past the counter, a list that grows, and a guard that isn't `<`.
+/// past the counter, a list that grows, and a guard that isn't `<`. Then
+/// loops beside other code: a sort inside the loop, a list made on each
+/// trip, and a sort before the guard.
 const ANSWERS: &str = r#"
 fn answers<C: Allocator>(ctx: C): [Str] {
     let xs = [0, 1, 2, 3, 4, 5];
@@ -90,12 +118,13 @@ fn answers<C: Allocator>(ctx: C): [Str] {
         str.format(ctx, "${skipping(xs, 0, 6, 2, 0)} ${ahead(xs, 0, 6, 0)} ${upTo(xs, 1, 4, 0)}"),
         str.format(ctx, "${growing(ctx, xs, 4, 8)} ${xs}"),
         str.format(ctx, "${reversedText(ctx, words, 0, 2)} ${reversedText(ctx, words, 1, 3)} ${words}"),
+        str.format(ctx, "${sortedAt(ctx, xs, 0, 3, 0)} ${sortedAt(ctx, xs, 4, 8, 0)} ${emptyAt(xs, 0, 6, 0)} ${emptyAt(xs, -1, 1, 0)} ${sortFirst(ctx, xs, 0, 2)}"),
     ]
 }
 "#;
 
 /// What [`ANSWERS`] answers, line by line.
-const WANT: [&str; 9] = [
+const WANT: [&str; 10] = [
     "[5, 4, 3, 2, 1, 0] [0, 0, 5, 4, 3, 2] [2, 1, 0, 0, 4, 5]",
     "[5, 4, 3, 2, 1, 0] [0, 1, 0, 0, 0, 5] [0, 0, 0, 3, 4, 5]",
     "[5, 1, 4, 3, 2, 0] [0, 1, 2, 0, 4, 5] [0, 0, 2, 3, 4, 5]",
@@ -105,6 +134,7 @@ const WANT: [&str; 9] = [
     "6 115 6",
     "[0, 1, 2, 3, 4, 5, 4, 5, 4, 5] [0, 1, 2, 3, 4, 5]",
     "[\"u\", \"v6\", \"w6\"] [\"w6\", \"-\", \"u\"] [\"w6\", \"v6\", \"u\"]",
+    "42 2291 21 102 [5, 4, 3, 2, 1, 0]",
 ];
 
 /// **A loop whose indices stay inside its list answers as it would with
@@ -115,7 +145,8 @@ const WANT: [&str; 9] = [
 #[test]
 fn a_loop_inside_its_list_answers_as_with_every_check() {
     let program = format!(
-        "from \"core/io\" import * as io;\nfrom \"core/str\" import * as str;\n\
+        "from \"core/io\" import * as io;\nfrom \"core/list\" import * as list;\n\
+         from \"core/str\" import * as str;\n\
          from \"native\" import {{ NativeHost }};\n\
          from \"platform/effect\" import {{ Allocator }};\n{LOOPS}{ANSWERS}\n\
          export fn main(host: NativeHost): Result<(), Str> {{\n\
@@ -141,5 +172,5 @@ fn loops_inside_their_lists_answer_the_same_under_buri_test() {
          \x20   assert.equal(answers(ctx), [{}]);\n}}\n",
         want.join(", ")
     );
-    crate::match_moves::passes("versioned-loops-cli", &test, 1);
+    crate::match_moves::passes_with("versioned-loops-cli", PRELUDE, &test, 1);
 }
