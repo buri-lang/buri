@@ -1543,3 +1543,122 @@ fn a_wide_element_is_copied_without_a_call() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Rounds of 64 pushes onto a list that starts empty each round. `main` takes
+/// the round count and prints how many elements the rounds held in all.
+const PUSHES: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn filled<C: Allocator>(ctx: C, xs: [Int], i: Int): [Int] {
+    if (i == 64) { xs } else { filled(ctx, xs.push(ctx, i * 3), i + 1) }
+}
+
+fn rounds<C: Allocator>(ctx: C, k: Int, acc: Int): Int {
+    if (k == 0) { acc } else { rounds(ctx, k - 1, acc + filled(ctx, [], 0).length()) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  io.println(ctx, "${rounds(ctx, k, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The two counts of rounds [`PUSH_BOUND`] is measured between.
+const PUSH_ROUNDS: (u64, u64) = (1_000, 11_000);
+
+/// What a push of [`PUSHES`] costs on LLVM, in instructions, growth of the
+/// list included. It measured 47.7 while LLVM couldn't tell that the element
+/// a push writes is not the list's count, which the push had just stored, and
+/// 42.0 once the element's offset was marked as one that never wraps. The
+/// bound sits between the two.
+const PUSH_BOUND: f64 = 45.0;
+
+/// **A push onto a list held once reads back no count it just stored, on
+/// LLVM.** A push in place stores the list's count and the caller lowers it
+/// straight after; with the element write between them proven not to touch
+/// the count, the stored count is carried to the caller's test and the pair
+/// folds.
+#[test]
+fn a_push_reads_back_no_count_it_just_stored() {
+    let (fewer, more) = PUSH_ROUNDS;
+    let pushes = (more - fewer) * 64;
+    let answer = |k: u64| format!("{}\n", k * 64);
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("list-pushes", PUSHES);
+        let n = steps_cost(backend, &binary, PUSH_ROUNDS, answer);
+        let each = n.map(|n| n as f64 / pushes as f64);
+        eprintln!("{backend}: {each:?} instructions a push");
+        if backend == "llvm" && each.is_some_and(|e| e > PUSH_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions a push, over {PUSH_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `alter` steps that count 64 keys in a map, each key found from the 64th
+/// step on. `main` takes the step count and prints the count of key 5.
+const ALTERS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn counted<C: Allocator>(ctx: C, m: Map<Int, Int>, i: Int, n: Int): Map<Int, Int> {
+    if (i == n) {
+        m
+    } else {
+        counted(ctx, m.alter(ctx, i * 7 % 64, fn(o) => .Some(o.withDefault(0) + 1)), i + 1, n)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let n = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let answer = counted(ctx, map.empty<Int, Int>(), 0, n).get(5).withDefault(0);
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The two counts of steps [`ALTER_BOUND`] is measured between.
+const ALTER_STEPS: (u64, u64) = (10_000, 110_000);
+
+/// What an `alter` step of [`ALTERS`] costs on LLVM, in instructions. It
+/// measured 158.3 when `alter` copied the found value out and wrote the
+/// entry back whole, 149.3 once it moved the entry out instead, with no count
+/// test for a list held once, and 134.4 once the moved-out value went to the
+/// update and the entry was rewritten in place. The bound sits between the
+/// last two.
+const ALTER_BOUND: f64 = 142.0;
+
+/// **An `alter` of a key the map holds moves its value through the update,
+/// on LLVM.** The value is moved out of its entry, so the update gets it held
+/// once and no count goes up and down for it, and the answer goes back into
+/// the same entry.
+#[test]
+fn an_alter_of_a_held_key_moves_its_value_through_the_update() {
+    let (fewer, more) = ALTER_STEPS;
+    // Key 5 is `i * 7 % 64` for every `i` that is 19 modulo 64.
+    let answer = |n: u64| format!("{}\n", (n + 44) / 64);
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("map-alters", ALTERS);
+        let n = steps_cost(backend, &binary, ALTER_STEPS, answer);
+        let each = n.map(|n| n as f64 / (more - fewer) as f64);
+        eprintln!("{backend}: {each:?} instructions an alter");
+        if backend == "llvm" && each.is_some_and(|e| e > ALTER_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions an alter, over {ALTER_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
