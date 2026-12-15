@@ -883,12 +883,14 @@ fn an_internal_error_reports_a_toolchain_bug_and_exits_70() {
 }
 
 /// A panic that is not a failed write to stdout keeps Rust's own report and
-/// exit status: `buri` ends it the way a panicking Rust process ends.
+/// ends `buri` the way a panicking Rust process ends: status 101 in a build
+/// that unwinds, and an abort in the release build, which sets
+/// `panic = "abort"`. Either way it fails.
 #[test]
-fn a_panic_reports_itself_and_exits_101() {
+fn a_panic_reports_itself_and_fails() {
     let s = app("adversarial-panic");
     let run = s.run_with_env(&["build"], &[("BURI_PANIC_TEST", "1")]);
-    assert_eq!(run.code, 101, "{}", indent(&run.all()));
+    assert_ne!(run.code, 0, "{}", indent(&run.all()));
     assert!(
         run.stderr
             .contains("BURI_PANIC_TEST asked for a panic in build"),

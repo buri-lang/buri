@@ -69,10 +69,19 @@ fn main() {
         if path.is_empty() {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(Path::new(path)) else {
-            eprintln!("error: {path} cannot be read");
-            unreadable += 1;
-            continue;
+        let text = match std::fs::read_to_string(Path::new(path)) {
+            Ok(text) => text,
+            // The compiler refuses a source that is not UTF-8 before parsing
+            // it, which is a rejection like any other.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                out.push_str(&format!("{:<9}{path}\n", "rejects"));
+                continue;
+            }
+            Err(_) => {
+                eprintln!("error: {path} cannot be read");
+                unreadable += 1;
+                continue;
+            }
         };
         // A `SourceMap` per file: nothing here renders a diagnostic, and the
         // question is only whether there is one.
