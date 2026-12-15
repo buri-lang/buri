@@ -255,28 +255,23 @@ fn moved<C: Allocator>(
 }
 
 /// The table of `n` entries after the entry the index names at `at` left
-/// `slots`, and the last entry moved into its position. A negative `at`
-/// removed nothing.
+/// `slots`, and the last entry moved into its position.
 fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int): [U64] {
-    if (at < 0) {
-        table
+    let room = table.length() - n;
+    let mask = room - 1;
+    let position = positionAt(table, at);
+    let last = n - 1;
+    let tag = wordAt(table, room + last);
+    let shifted = vacate(ctx, table, mask, at, at + 1 & mask);
+    if (position == last) {
+        // The entry removed was the last, whose word went with it.
+        shifted.removeAt(ctx, room + last)
     } else {
-        let room = table.length() - n;
-        let mask = room - 1;
-        let position = positionAt(table, at);
-        let last = n - 1;
-        let tag = wordAt(table, room + last);
-        let shifted = vacate(ctx, table, mask, at, at + 1 & mask);
-        if (position == last) {
-            // The entry removed was the last, whose word went with it.
-            shifted.removeAt(ctx, room + last)
-        } else {
-            let place = placeOf(shifted, mask, n.wrapToU64(), homeOf(tag, mask));
-            shifted
-                .replaceAt(ctx, place, wordOf(tag, position))
-                .replaceAt(ctx, room + position, tag)
-                .removeAt(ctx, room + last)
-        }
+        let place = placeOf(shifted, mask, n.wrapToU64(), homeOf(tag, mask));
+        shifted
+            .replaceAt(ctx, place, wordOf(tag, position))
+            .replaceAt(ctx, room + position, tag)
+            .removeAt(ctx, room + last)
     }
 }
 
@@ -317,8 +312,7 @@ fn put<K, V, C: Allocator>(
     }
 }
 
-/// The map without the entry the search that answered `at` found, or as it
-/// was when it found nothing.
+/// The map without the entry the search that answered `at` found.
 fn cut<K, V, C: Allocator>(
     ctx: C,
     table: [U64],
