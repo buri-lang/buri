@@ -224,6 +224,7 @@ fn an_executable_the_machine_s_linker_made_differ_names_that_linker() {
     let out = hang::capped_output(cmd, &what, hang::cap());
     let run = Run {
         code: out.status.code().unwrap_or(-1),
+        signal: std::os::unix::process::ExitStatusExt::signal(&out.status),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         what,

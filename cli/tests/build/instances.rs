@@ -61,6 +61,7 @@ fn build_and_run(scratch: &Scratch, name: &str, source: &str) -> Run {
         .unwrap_or_else(|e| panic!("cannot run //cmd/{name}: {e}"));
     Run {
         code: out.status.code().unwrap_or(-1),
+        signal: std::os::unix::process::ExitStatusExt::signal(&out.status),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         what: format!("//cmd/{name}"),

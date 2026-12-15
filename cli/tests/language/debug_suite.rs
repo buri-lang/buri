@@ -153,6 +153,7 @@ fn read_back(text: &str) -> Result<Run, String> {
     assert_eq!(rest.len(), stderr, "an answer's stderr is cut short");
     Ok(Run {
         code: code.parse().unwrap(),
+        signal: None,
         stdout: stdout.to_string(),
         stderr: rest.to_string(),
         what: what.to_string(),
@@ -165,6 +166,7 @@ fn read_back(text: &str) -> Result<Run, String> {
 fn an_answer_reads_back_as_it_was_written() {
     let run = Run {
         code: 3,
+        signal: None,
         stdout: String::from("é 🙂 1 passed\n"),
         stderr: String::from("error: one\n  |\n"),
         what: String::from("buri test //... --force"),

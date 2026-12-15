@@ -165,7 +165,15 @@ fn command() -> ExitCode {
     #[cfg(feature = "test-hooks")]
     #[expect(clippy::panic, reason = "a panic is what this hook is for")]
     if std::env::var_os("BURI_PANIC_TEST").is_some() {
-        panic!("BURI_PANIC_TEST asked for a panic in {}", args.command);
+        // How this build ends a panic, so the test knows which ending to see.
+        #[cfg(panic = "abort")]
+        const ENDING: &str = "abort";
+        #[cfg(not(panic = "abort"))]
+        const ENDING: &str = "unwind";
+        panic!(
+            "BURI_PANIC_TEST asked for a panic in {} (panic = {ENDING})",
+            args.command
+        );
     }
 
     if matches!(args.command.as_str(), "help" | "--help" | "-h") {

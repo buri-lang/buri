@@ -409,6 +409,7 @@ impl Server {
         let status = self.child.capped_wait().unwrap();
         Run {
             code: status.code().unwrap_or(-1),
+            signal: std::os::unix::process::ExitStatusExt::signal(&status),
             stdout: format!("{}{rest}", self.read),
             stderr: String::new(),
             what: String::from("buri lsp"),

@@ -883,20 +883,22 @@ fn an_internal_error_reports_a_toolchain_bug_and_exits_70() {
 }
 
 /// A panic that is not a failed write to stdout keeps Rust's own report and
-/// ends `buri` the way a panicking Rust process ends: status 101 in a build
-/// that unwinds, and an abort in the release build, which sets
-/// `panic = "abort"`. Either way it fails.
+/// ends `buri` the way a panicking Rust process of its build ends: status 101
+/// where it unwinds, and `SIGABRT` where it was built with `panic = "abort"`,
+/// as the release build is.
 #[test]
-fn a_panic_reports_itself_and_fails() {
+fn a_panic_reports_itself_and_ends_as_its_build_does() {
     let s = app("adversarial-panic");
     let run = s.run_with_env(&["build"], &[("BURI_PANIC_TEST", "1")]);
-    assert_ne!(run.code, 0, "{}", indent(&run.all()));
-    assert!(
-        run.stderr
-            .contains("BURI_PANIC_TEST asked for a panic in build"),
-        "{}",
-        indent(&run.all())
-    );
+    let aborts = run
+        .stderr
+        .contains("BURI_PANIC_TEST asked for a panic in build (panic = abort)");
+    let unwinds = run
+        .stderr
+        .contains("BURI_PANIC_TEST asked for a panic in build (panic = unwind)");
+    assert!(aborts || unwinds, "{}", indent(&run.all()));
+    let ending = if aborts { (-1, Some(6)) } else { (101, None) };
+    assert_eq!((run.code, run.signal), ending, "{}", indent(&run.all()));
     assert!(
         !run.stderr.contains("cannot write to stdout"),
         "{}",

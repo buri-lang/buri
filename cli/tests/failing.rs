@@ -478,6 +478,7 @@ fn run_ignoring_sigchld(dir: &std::path::Path, args: &[&str]) -> Run {
     let out = hang::capped_output(cmd, &what, hang::cap());
     Run {
         code: out.status.code().unwrap_or(-1),
+        signal: std::os::unix::process::ExitStatusExt::signal(&out.status),
         stdout: strip_ansi(&String::from_utf8_lossy(&out.stdout)),
         stderr: strip_ansi(&String::from_utf8_lossy(&out.stderr)),
         what,

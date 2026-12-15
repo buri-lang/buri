@@ -1291,6 +1291,7 @@ fn drive_session(case: &str, dir: &Path, args: &[&str], session: &str) -> super:
     let stderr = String::from_utf8_lossy(&stderr);
     super::Run {
         code: status.code().unwrap_or(-1),
+        signal: std::os::unix::process::ExitStatusExt::signal(&status),
         stdout: super::strip_ansi(&format!("{read_early}{}", String::from_utf8_lossy(&rest))),
         stderr: super::strip_ansi(&stderr),
         what: format!("buri {}", args.join(" ")),

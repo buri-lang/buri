@@ -63,6 +63,7 @@ fn drive(driver: &Scratch, artifact: &Path, manifest: &Path) -> Run {
         .expect("the javascript runtime runs");
     Run {
         code: out.status.code().unwrap_or(-1),
+        signal: std::os::unix::process::ExitStatusExt::signal(&out.status),
         stdout: String::from_utf8_lossy(&out.stdout).to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         what: format!(

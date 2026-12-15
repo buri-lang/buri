@@ -12,6 +12,7 @@
 #![allow(dead_code, unused_imports)]
 
 use self::hang::Capped;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -334,7 +335,10 @@ pub fn is_a_diagnostic_with_no_fix(line: &str) -> bool {
 }
 
 pub struct Run {
+    /// The exit status, or -1 when a signal ended the process.
     pub code: i32,
+    /// The signal that ended the process, if one did.
+    pub signal: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     /// What was run, so a failure can say so without the caller repeating it.
@@ -690,12 +694,11 @@ fn run_in_raw(
             .stderr(Stdio::from(err))
             .spawn()
             .expect("the buri binary runs");
-        let code = hang::wait_capped(&mut child, &what, hang::cap())
-            .code()
-            .unwrap_or(-1);
+        let status = hang::wait_capped(&mut child, &what, hang::cap());
         // The caller reads the file back; nothing came down a pipe.
         return Run {
-            code,
+            code: status.code().unwrap_or(-1),
+            signal: status.signal(),
             stdout: String::new(),
             stderr: String::new(),
             what,
@@ -734,6 +737,7 @@ fn run_in_raw(
     };
     Run {
         code: out.status.code().unwrap_or(-1),
+        signal: out.status.signal(),
         stdout: strip_ansi(&String::from_utf8_lossy(&out.stdout)),
         stderr: strip_ansi(&String::from_utf8_lossy(&out.stderr)),
         what,
@@ -898,6 +902,7 @@ impl Scratch {
         let status = hang::wait_capped(&mut child, &what, hang::cap());
         let run = Run {
             code: status.code().unwrap_or(-1),
+            signal: status.signal(),
             stdout: strip_ansi(&String::from_utf8_lossy(&stdout.take())),
             stderr: strip_ansi(&String::from_utf8_lossy(&stderr.take())),
             what,
@@ -965,6 +970,7 @@ impl Scratch {
             .expect("the javascript runtime runs");
         Run {
             code: status.code().unwrap_or(-1),
+            signal: status.signal(),
             stdout: std::fs::read_to_string(&out_path).unwrap(),
             stderr: std::fs::read_to_string(&err_path).unwrap(),
             what: format!("{} {} > file 2> file", js_runtime(), artifact.display()),
@@ -982,6 +988,7 @@ impl Scratch {
             .expect("the javascript runtime runs");
         Run {
             code: out.status.code().unwrap_or(-1),
+            signal: out.status.signal(),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
             what: format!("{} {}", js_runtime(), artifact.display()),
