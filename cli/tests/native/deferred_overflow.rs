@@ -1,0 +1,303 @@
+//! Loops over a list that only compute, natively: what they answer, and that
+//! one whose `Int` arithmetic overflows anywhere stops with an overflow, at
+//! every position in a list, whether or not the loop prints on its way.
+
+use crate::shared::{heap_checked, ran_command};
+
+/// The loops, shared by the program and the `buri test` source.
+const LOOPS: &str = r#"
+fn scaled<C: Allocator>(ctx: C, xs: [Int], k: Int): Int {
+    xs.map(ctx, fn(x) => x * 3 + k)
+        .filter(ctx, fn(x) => x % 2 == 0)
+        .map(ctx, fn(x) => x / 2 + 1)
+        .fold(fn(a, x) => a + x, 0)
+}
+
+fn total(xs: [Int]): Int { xs.fold(fn(a, x) => a + x, 0) }
+
+fn below(xs: [Int], k: Int): Int { xs.fold(fn(a, x) => a - (k - x) * 5, 7) }
+
+fn steps(xs: [Int], k: Int): Bool { xs.any(fn(x) => x * -4 - 1 > k) }
+
+fn added(xs: [Int]): Int { xs.fold(fn(a, x) => x * 3 + a, 1) }
+
+fn negated(xs: [Int]): Int { xs.fold(fn(a, x) => a + -x * 2, 0) }
+
+fn divided(xs: [Int], k: Int): Int { xs.fold(fn(a, x) => a + x / k, 0) }
+
+fn times(xs: [Int], k: Int): Int { xs.fold(fn(a, x) => a + x * k, 0) }
+
+fn nested(xs: [Int]): Int { xs.fold(fn(a, x) => a + xs.fold(fn(b, y) => b + x * y, 0), 0) }
+
+fn counted(xs: [Int], i: Int, acc: Int): Int {
+    if (i >= xs.length()) { acc } else { counted(xs, i + 1, acc + xs.get(i).withDefault(0) * 3) }
+}
+"#;
+
+/// What the `buri test` source imports.
+const PRELUDE: &str = r#"from "core/list" import * as list;
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+"#;
+
+/// Each loop, by name, with `xs` and `k`, as text.
+const ANSWER: &str = r#"
+fn answer<C: Allocator>(ctx: C, name: Str, xs: [Int], k: Int): Str {
+    match (name) {
+        "scaled" => str.format(ctx, "${scaled(ctx, xs, k)}"),
+        "total" => str.format(ctx, "${total(xs)}"),
+        "below" => str.format(ctx, "${below(xs, k)}"),
+        "steps" => str.format(ctx, "${steps(xs, k)}"),
+        "added" => str.format(ctx, "${added(xs)}"),
+        "negated" => str.format(ctx, "${negated(xs)}"),
+        "divided" => str.format(ctx, "${divided(xs, k)}"),
+        "times" => str.format(ctx, "${times(xs, k)}"),
+        "nested" => str.format(ctx, "${nested(xs)}"),
+        _ => str.format(ctx, "${counted(xs, 0, k)}"),
+    }
+}
+"#;
+
+/// The loops [`ANSWER`] names.
+const NAMES: [&str; 10] = [
+    "scaled", "total", "below", "steps", "added", "negated", "divided", "times", "nested",
+    "counted",
+];
+
+/// What the loop `name` answers over `xs` with `k`, or `None` where one of
+/// its operations leaves `Int`.
+fn expected(name: &str, xs: &[i64], k: i64) -> Option<String> {
+    let fold = |start: i64, f: &dyn Fn(i64, i64) -> Option<i64>| {
+        xs.iter().try_fold(start, |a, x| f(a, *x))
+    };
+    Some(match name {
+        "scaled" => {
+            let mut sum = 0i64;
+            for x in xs {
+                let y = x.checked_mul(3)?.checked_add(k)?;
+                if y % 2 == 0 {
+                    sum = sum.checked_add((y / 2).checked_add(1)?)?;
+                }
+            }
+            sum.to_string()
+        }
+        "total" => fold(0, &|a, x| a.checked_add(x))?.to_string(),
+        "below" => fold(7, &|a, x| a.checked_sub(k.checked_sub(x)?.checked_mul(5)?))?.to_string(),
+        "steps" => {
+            let mut any = false;
+            for x in xs {
+                any = x.checked_mul(-4)?.checked_sub(1)? > k;
+                if any {
+                    break;
+                }
+            }
+            any.to_string()
+        }
+        "added" => fold(1, &|a, x| x.checked_mul(3)?.checked_add(a))?.to_string(),
+        "negated" => fold(0, &|a, x| a.checked_add(x.checked_neg()?.checked_mul(2)?))?.to_string(),
+        "divided" => fold(0, &|a, x| a.checked_add(x / k))?.to_string(),
+        "times" => fold(0, &|a, x| a.checked_add(x.checked_mul(k)?))?.to_string(),
+        "nested" => fold(0, &|a, x| {
+            a.checked_add(
+                xs.iter()
+                    .try_fold(0i64, |b, y| b.checked_add(x.checked_mul(*y)?))?,
+            )
+        })?
+        .to_string(),
+        _ => fold(k, &|a, x| a.checked_add(x.checked_mul(3)?))?.to_string(),
+    })
+}
+
+/// The program: `<name> <n> <k> [<at> <value>]...` prints what the loop
+/// `name` answers over `0..n` with each `value` put `at` its index. `print
+/// <n> [<at> <value>]...` prints each element's triple as it goes, then
+/// their sum.
+const PROGRAM: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+
+fn placed<C: Allocator>(ctx: C, xs: [Int], at: [Int], i: Int): [Int] {
+    if (i + 1 >= at.length()) {
+        xs
+    } else {
+        placed(ctx, xs.replaceAt(ctx, at.get(i).withDefault(0), at.get(i + 1).withDefault(0)), at, i + 2)
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+    let args = env.arguments(ctx).map(ctx, fn(s) => s.toInt().withDefault(0));
+    let name = env.arguments(ctx).first().withDefault("");
+    let n = args.get(1).withDefault(0);
+    let xs = placed(host.alloc, list.range(host.alloc, 0, n), args.drop(host.alloc, 3), 0);
+    let said = match (name) {
+        "print" => {
+            let sum = xs.fold(fn(a, x) => {
+                let _ = io.println(host.stdout, "${x}").ignore();
+                a + x * 3
+            }, 0);
+            str.format(ctx, "${sum}")
+        },
+        _ => answer(host.alloc, name, xs, args.get(2).withDefault(0)),
+    };
+    io.println(ctx, said).mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The list `0..n` with each `(at, value)` put at its index.
+fn list(n: i64, puts: &[(i64, i64)]) -> Vec<i64> {
+    (0..n)
+        .map(|i| {
+            puts.iter()
+                .rev()
+                .find(|(at, _)| *at == i)
+                .map_or(i, |(_, v)| *v)
+        })
+        .collect()
+}
+
+/// Positions in a list of 37: the first, middle and last of an 8-element
+/// chunk, the first of the next, and the 5-element remainder.
+const AT: [i64; 7] = [0, 3, 7, 8, 20, 32, 36];
+
+/// One run: a loop's name, its `k`, and the `(at, value)` puts.
+type Run = (&'static str, i64, Vec<(i64, i64)>);
+
+/// The runs, as `(name, k, puts)` over `0..37`: each loop with nothing out of
+/// range, then a value at each position in [`AT`] that takes one of its
+/// operations out of `Int`, then a total that leaves `Int` and comes back,
+/// and values that come close to the edge without leaving it.
+fn runs() -> Vec<Run> {
+    let big = 4_000_000_000_000_000_000i64;
+    let mut runs: Vec<_> = NAMES.iter().map(|n| (*n, 5, vec![])).collect();
+    for at in AT {
+        for name in NAMES {
+            runs.push((name, 2, vec![(at, big)]));
+            runs.push((name, 2, vec![(at, -big)]));
+        }
+    }
+    runs.extend([
+        ("total", 0, vec![(0, i64::MAX), (1, 1), (2, -5)]),
+        ("total", 0, vec![(30, i64::MAX), (31, 1), (32, -500)]),
+        ("total", 0, vec![(5, i64::MAX - 1000), (6, -i64::MAX)]),
+        ("total", 0, vec![(5, i64::MIN), (6, -1)]),
+        ("scaled", 0, vec![(9, i64::MAX / 3 - 1)]),
+        ("scaled", 0, vec![(9, i64::MIN / 3)]),
+        ("below", i64::MAX, vec![(2, -1)]),
+        ("below", 1 << 61, vec![(2, -(1 << 61)), (3, 1 << 60)]),
+        ("steps", i64::MIN, vec![(36, i64::MIN / 4)]),
+        ("counted", i64::MAX - 1, vec![]),
+        ("counted", i64::MAX - 1, vec![(0, -1)]),
+    ]);
+    runs
+}
+
+/// **A loop that only computes answers as it would with a check per
+/// operation, and stops with an overflow exactly when one of its operations
+/// leaves `Int`**, natively, on every backend: wherever in the list that
+/// happens, for every loop, and for totals that leave `Int` and come back.
+/// Under the heap check.
+#[test]
+fn a_loop_that_only_computes_stops_exactly_when_it_overflows() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("deferred-overflow", &program());
+        for (name, k, puts) in runs() {
+            let mut args = vec![name.to_string(), "37".into(), k.to_string()];
+            args.extend(
+                puts.iter()
+                    .flat_map(|(at, v)| [at.to_string(), v.to_string()]),
+            );
+            let r = ran_command(heap_checked(
+                std::process::Command::new(&binary).args(&args),
+            ));
+            match expected(name, &list(37, &puts), k) {
+                Some(v) => {
+                    assert_eq!(r.status, 0, "{backend} {args:?}: {}", r.stderr);
+                    assert_eq!(r.stdout, format!("{v}\n"), "{backend} {args:?}");
+                }
+                None => {
+                    assert_ne!(r.status, 0, "{backend} {args:?}: printed {}", r.stdout);
+                    assert_eq!(r.stdout, "", "{backend} {args:?}");
+                    assert!(
+                        r.stderr.starts_with("abort: integer overflow\n"),
+                        "{backend} {args:?}: {}",
+                        r.stderr
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// **A loop that prints stops at the operation that overflows**, having
+/// printed each element up to and including that one and nothing after,
+/// natively, on every backend. Under the heap check.
+#[test]
+fn a_loop_that_prints_stops_at_the_operation_that_overflows() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("deferred-overflow-print", &program());
+        for at in AT {
+            let big = i64::MAX / 2;
+            let args = [
+                "print".to_string(),
+                "37".into(),
+                "0".into(),
+                at.to_string(),
+                big.to_string(),
+            ];
+            let r = ran_command(heap_checked(
+                std::process::Command::new(&binary).args(&args),
+            ));
+            let printed: String = list(37, &[(at, big)])
+                .iter()
+                .take(at as usize + 1)
+                .map(|x| format!("{x}\n"))
+                .collect();
+            assert_ne!(r.status, 0, "{backend} {args:?}: printed {}", r.stdout);
+            assert_eq!(r.stdout, printed, "{backend} {args:?}");
+            assert!(
+                r.stderr.starts_with("abort: integer overflow\n"),
+                "{backend} {args:?}: {}",
+                r.stderr
+            );
+        }
+        let r = ran_command(heap_checked(
+            std::process::Command::new(&binary).args(["print", "4", "0"]),
+        ));
+        assert_eq!(r.status, 0, "{backend}: {}", r.stderr);
+        assert_eq!(r.stdout, "0\n1\n2\n3\n18\n", "{backend}");
+    }
+}
+
+fn program() -> String {
+    format!(
+        "from \"core/list\" import * as list;\nfrom \"core/str\" import * as str;\n\
+         from \"platform/effect\" import {{ Allocator, Environment, Stdout }};\n{LOOPS}{ANSWER}{PROGRAM}"
+    )
+}
+
+/// **The same loops answer the same through `buri test`**, on every backend,
+/// in release and on JavaScript, where nothing leaves `Int`. Under the heap
+/// check.
+#[test]
+fn loops_that_only_compute_answer_the_same_under_buri_test() {
+    let xs: Vec<i64> = (0..37).map(|i| i * 7 - 100).collect();
+    let want: Vec<String> = NAMES
+        .iter()
+        .map(|n| format!("{:?}", expected(n, &xs, 5).unwrap_or_default()))
+        .collect();
+    let xs_src: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let test = format!(
+        "{LOOPS}{ANSWER}\ntest \"loops that only compute\" {{\n\
+         \x20   let ctx = context {{ Allocator: alloc() }};\n\
+         \x20   let xs = [{}];\n\
+         \x20   assert.equal([{}].mapCtx(ctx, fn(c, n) => answer(c, n, xs, 5)), [{}]);\n}}\n",
+        xs_src.join(", "),
+        NAMES.map(|n| format!("{n:?}")).join(", "),
+        want.join(", ")
+    );
+    crate::match_moves::passes_with("deferred-overflow-cli", PRELUDE, &test, 1);
+}
