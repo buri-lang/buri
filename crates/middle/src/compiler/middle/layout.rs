@@ -586,6 +586,42 @@ impl Cycles {
         }))
     }
 
+    /// [`Cycles::recursive`] for one constructor, walking only the
+    /// constructors it reaches: for a pass that asks about a few of a
+    /// program's many.
+    pub fn reaches_itself(
+        shapes: &crate::compiler::middle::monomorphize::Shapes,
+        con: TyConId,
+    ) -> bool {
+        use crate::compiler::middle::monomorphize::ConShape;
+        use crate::diagnostics::Invariant;
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![con];
+        while let Some(at) = stack.pop() {
+            let shape = shapes
+                .cons
+                .get(at.index())
+                .or_ice("every constructor a field names has a shape");
+            let fields: &[Ty] = match shape {
+                ConShape::Struct(tys) | ConShape::Enum(tys) => tys,
+                ConShape::Prim(_) => &[],
+            };
+            let mut next = Vec::new();
+            for ty in fields {
+                inline_cons(ty, &mut next);
+            }
+            for c in next {
+                if c == con {
+                    return true;
+                }
+                if seen.insert(c) {
+                    stack.push(c);
+                }
+            }
+        }
+        false
+    }
+
     /// Every constructor's declared field types, in `TyConId` order.
     fn from_fields(cons: impl Iterator<Item = Vec<Ty>>) -> Cycles {
         let edges: Dense<TyConId, Vec<TyConId>> = cons
