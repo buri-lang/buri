@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert`; its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text`; figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks; figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread; profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once; probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work; probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert`; its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text`; figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks; figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread; profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once; probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work; probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md. Phase 10 walked the repository once and chose the linker once; probe and figures in ~/.buri-perf/other-test-build-10-2026-12-14.md, notes in its commit message.
 
 ## Landed in phase 2
 
@@ -45,7 +45,17 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `plain_anchors` matches fixed-width pieces and reuses `json::quote_or_escape`: 149 M to 65 M over 172,670 anchors. No work count drops; covered by the generator unit tests.
 - `other` -2.9% (medians 7,332 to 7,122 M). Test results and lint output identical on the private copy.
 
+## Landed in phase 10
+
+- The workspace finds its packages in the lint records' `Listing` (`Workspace::load_listed`, `session::open_graph_listed`); a warm `Sources` opens from the listing its graph key walked. `collect_packages` is gone. Guard: `profile::a_run_that_lints_walks_the_repository_once` (count `repository directories listed`). E2E: `rare_paths::packages_are_found_through_links_and_unlistable_directories`.
+- `actions::Linkers` asks `link::select` once a run per target, not once a suite (73.5 M). Guard: `profile::a_test_run_selects_its_linker_once` (count `linkers selected for keys`).
+- `graph_key` hashes the build files' text the session loaded. Guard: `profile::a_test_run_reads_no_build_file_again_to_key_its_graph` (count `files read for keys`).
+- `other` -2.5% (medians 7,111 to 6,930 M). Test results and lint output identical on the private copy.
+
 ## Left, by CPU saved
+
+- **Phase 10 probe** (M): `ask_kept` start 77 and read 55; `check_json` prepare 29, run 50, put 32 (prepare runs before the cache lookup); `exchanged` request 71 (clones the fields every round), `read_answer` 147, `cache_put` 90; `lh:objects_named` 122 (object cache writes, blocked on packing); `gen:checks_start` residue 64. `buri lint` still walks twice (the `Sources` in `open_or_exit` is dropped before `Store::open`); the per-directory `is_root` stat is ~11 M a walk.
+
 
 - **Phase 9 probe** (M, other-only): `verdict_keys` 922, lint finish 896 (census walk 203, `Text::of` 276 of which idents loop 98, warning comments 64 and shapes 51 before this phase), `prepare_for` 1,212 (`build_tools` 498, `checks_start` 232, answers 466: `read_answer` 194 before this phase, `run_artifact` 137, `cache_put` 89, `ex:request` 62), `open` 200, `store_open` 126, `plan` 198, `graph_errors` ~70, lint `flush` 65.
 
