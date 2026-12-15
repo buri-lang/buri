@@ -164,7 +164,115 @@ pub fn optimize(
         .run_passes(pipeline, machine, options)
         .map_err(|e| format!("the `{pipeline}` pipeline failed: {e}"))?;
     hide_from_strength_reduction(module);
+    lane_multiplies_by_shifts(module, machine);
     Ok(())
+}
+
+/// On aarch64, a pair of `i64` lanes multiplied by a constant `2^a ± 2^b` is
+/// two shifts and an add or a subtract, after the pipeline.
+///
+/// NEON has no multiply of 64-bit lanes, so codegen moves each lane to a
+/// general register, multiplies it there and moves it back: six instructions
+/// for `x * 3` of two lanes, where `(x << 1) + x` is two. A vectorized
+/// `xs.map(fn(x) => x * 3 + k)` ([`super::deferred`]) paid that on every
+/// element. It runs after the pipeline because instcombine folds the shifts
+/// back into the multiply. Both answer alike, wrapping, in every lane.
+fn lane_multiplies_by_shifts(module: &Module<'_>, machine: &TargetMachine) {
+    use inkwell::llvm_sys::core::{
+        LLVMBuildAdd, LLVMBuildShl, LLVMBuildSub, LLVMConstInt, LLVMConstIntGetSExtValue,
+        LLVMConstVector, LLVMCreateBuilderInContext, LLVMDisposeBuilder, LLVMGetAggregateElement,
+        LLVMGetModuleContext, LLVMGetOperand, LLVMInstructionEraseFromParent,
+        LLVMInt64TypeInContext, LLVMIsAConstant, LLVMIsAConstantInt, LLVMPositionBuilderBefore,
+        LLVMReplaceAllUsesWith, LLVMTypeOf, LLVMVectorType,
+    };
+    use inkwell::values::{AsValueRef, InstructionOpcode};
+    if !machine
+        .get_triple()
+        .as_str()
+        .to_bytes()
+        .starts_with(b"aarch64")
+    {
+        return;
+    }
+    // SAFETY: the module's context outlives this call.
+    let pair_of_i64 = unsafe {
+        let ctx = LLVMGetModuleContext(module.as_mut_ptr());
+        LLVMVectorType(LLVMInt64TypeInContext(ctx), 2)
+    };
+    let mut products = Vec::new();
+    for f in module.get_functions() {
+        for block in f.get_basic_blocks() {
+            for inst in block.get_instructions() {
+                let v = inst.as_value_ref();
+                // SAFETY: `v` is a live instruction of this module, and a
+                // `mul` has two operands of its own type. A constant
+                // `<2 x i64>` answers an element, or null, at lanes 0 and 1;
+                // all are LLVM's for the module's lifetime.
+                let pair = unsafe {
+                    if inst.get_opcode() != InstructionOpcode::Mul
+                        || LLVMTypeOf(v) != pair_of_i64
+                        || LLVMIsAConstant(LLVMGetOperand(v, 1)).is_null()
+                    {
+                        continue;
+                    }
+                    let c = LLVMGetOperand(v, 1);
+                    let lane = LLVMGetAggregateElement(c, 0);
+                    let splat = !LLVMIsAConstantInt(lane).is_null()
+                        & (LLVMGetAggregateElement(c, 1) == lane);
+                    splat
+                        .then(|| shift_pair(LLVMConstIntGetSExtValue(lane)))
+                        .flatten()
+                };
+                if let Some(pair) = pair {
+                    products.push((v, pair));
+                }
+            }
+        }
+    }
+    // SAFETY: each `v` is a `mul` of this module whose operand 0 is a
+    // `<2 x i64>`. The builder is disposed of before returning.
+    unsafe {
+        let ctx = LLVMGetModuleContext(module.as_mut_ptr());
+        let builder = LLVMCreateBuilderInContext(ctx);
+        for (v, (high, low, add)) in products {
+            LLVMPositionBuilderBefore(builder, v);
+            let x = LLVMGetOperand(v, 0);
+            let shifted = |by: u32| {
+                if by == 0 {
+                    return x;
+                }
+                let lane = LLVMConstInt(LLVMInt64TypeInContext(ctx), u64::from(by), 0);
+                let by = LLVMConstVector([lane, lane].as_mut_ptr(), 2);
+                LLVMBuildShl(builder, x, by, c"".as_ptr())
+            };
+            let (high, low) = (shifted(high), shifted(low));
+            let product = if add {
+                LLVMBuildAdd(builder, high, low, c"".as_ptr())
+            } else {
+                LLVMBuildSub(builder, high, low, c"".as_ptr())
+            };
+            LLVMReplaceAllUsesWith(v, product);
+            LLVMInstructionEraseFromParent(v);
+        }
+        LLVMDisposeBuilder(builder);
+    }
+}
+
+/// `c` above 2 as `2^a + 2^b` (`add`) or `2^a - 2^b`, `a > b`: `(a, b, add)`,
+/// or `None` for any other `c`.
+fn shift_pair(c: i64) -> Option<(u32, u32, bool)> {
+    let c = u64::try_from(c).ok().filter(|c| *c > 2)?;
+    // `c` is at most `i64::MAX`, so adding its lowest bit can't wrap.
+    let bit = c & c.wrapping_neg();
+    let low = bit.trailing_zeros();
+    let rest = c ^ bit;
+    if rest.is_power_of_two() {
+        return Some((rest.trailing_zeros(), low, true));
+    }
+    let whole = c.wrapping_add(bit);
+    whole
+        .is_power_of_two()
+        .then(|| (whole.trailing_zeros(), low, false))
 }
 
 /// On aarch64, a checked square `x * x` asks whether `|x|` is above the

@@ -27,6 +27,14 @@ fn divided(xs: [Int], k: Int): Int { xs.fold(fn(a, x) => a + x / k, 0) }
 
 fn times(xs: [Int], k: Int): Int { xs.fold(fn(a, x) => a + x * k, 0) }
 
+fn sixes(xs: [Int], k: Int): Int { xs.fold(fn(a, x) => a + (x * 6 - k), 0) }
+
+fn sevens(xs: [Int]): Int { xs.fold(fn(a, x) => a - x * 7, 0) }
+
+fn elevens(xs: [Int]): Int { xs.fold(fn(a, x) => a + x * 11, 0) }
+
+fn thirds(xs: [Int]): Int { xs.fold(fn(a, x) => a + x * -3, 0) }
+
 fn nested(xs: [Int]): Int { xs.fold(fn(a, x) => a + xs.fold(fn(b, y) => b + x * y, 0), 0) }
 
 fn counted(xs: [Int], i: Int, acc: Int): Int {
@@ -54,6 +62,10 @@ fn answer<C: Allocator>(ctx: C, name: Str, xs: [Int], k: Int): Str {
         "negated" => str.format(ctx, "${negated(xs)}"),
         "divided" => str.format(ctx, "${divided(xs, k)}"),
         "times" => str.format(ctx, "${times(xs, k)}"),
+        "sixes" => str.format(ctx, "${sixes(xs, k)}"),
+        "sevens" => str.format(ctx, "${sevens(xs)}"),
+        "elevens" => str.format(ctx, "${elevens(xs)}"),
+        "thirds" => str.format(ctx, "${thirds(xs)}"),
         "nested" => str.format(ctx, "${nested(xs)}"),
         _ => str.format(ctx, "${counted(xs, 0, k)}"),
     }
@@ -61,9 +73,9 @@ fn answer<C: Allocator>(ctx: C, name: Str, xs: [Int], k: Int): Str {
 "#;
 
 /// The loops [`ANSWER`] names.
-const NAMES: [&str; 10] = [
-    "scaled", "total", "below", "steps", "added", "negated", "divided", "times", "nested",
-    "counted",
+const NAMES: [&str; 14] = [
+    "scaled", "total", "below", "steps", "added", "negated", "divided", "times", "sixes", "sevens",
+    "elevens", "thirds", "nested", "counted",
 ];
 
 /// What the loop `name` answers over `xs` with `k`, or `None` where one of
@@ -99,6 +111,10 @@ fn expected(name: &str, xs: &[i64], k: i64) -> Option<String> {
         "negated" => fold(0, &|a, x| a.checked_add(x.checked_neg()?.checked_mul(2)?))?.to_string(),
         "divided" => fold(0, &|a, x| a.checked_add(x / k))?.to_string(),
         "times" => fold(0, &|a, x| a.checked_add(x.checked_mul(k)?))?.to_string(),
+        "sixes" => fold(0, &|a, x| a.checked_add(x.checked_mul(6)?.checked_sub(k)?))?.to_string(),
+        "sevens" => fold(0, &|a, x| a.checked_sub(x.checked_mul(7)?))?.to_string(),
+        "elevens" => fold(0, &|a, x| a.checked_add(x.checked_mul(11)?))?.to_string(),
+        "thirds" => fold(0, &|a, x| a.checked_add(x.checked_mul(-3)?))?.to_string(),
         "nested" => fold(0, &|a, x| {
             a.checked_add(
                 xs.iter()
@@ -300,4 +316,74 @@ fn loops_that_only_compute_answer_the_same_under_buri_test() {
         want.join(", ")
     );
     crate::match_moves::passes_with("deferred-overflow-cli", PRELUDE, &test, 1);
+}
+
+/// The kernel the cost of an element is measured on: `k` rounds of
+/// [`ELEMENTS`] elements through `scaled`. `main` takes `k` and prints the
+/// sum of every round's answer.
+const SCALED_ROUNDS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn scaled<C: Allocator>(ctx: C, xs: [Int], k: Int): Int {
+    xs.map(ctx, fn(x) => x * 3 + k)
+        .filter(ctx, fn(x) => x % 2 == 0)
+        .map(ctx, fn(x) => x / 2 + 1)
+        .fold(fn(a, x) => a + x, 0)
+}
+
+fn rounds<C: Allocator>(ctx: C, xs: [Int], k: Int, acc: Int): Int {
+    if (k == 0) { acc } else { rounds(ctx, xs, k - 1, (acc + scaled(ctx, xs, k)) % 1000000007) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+    let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+    io.println(ctx, "${rounds(host.alloc, list.range(host.alloc, 0, 10000), k, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The list [`SCALED_ROUNDS`] runs over has `0..ELEMENTS`.
+const ELEMENTS: i64 = 10_000;
+
+/// What [`SCALED_ROUNDS`] prints for `k` rounds.
+fn scaled_rounds(k: u64) -> String {
+    let xs: Vec<i64> = (0..ELEMENTS).collect();
+    let acc = (1..=k as i64).rev().fold(0, |acc, k| {
+        let s = expected("scaled", &xs, k).and_then(|s| s.parse::<i64>().ok());
+        (acc + s.unwrap_or_default()) % 1_000_000_007
+    });
+    format!("{acc}\n")
+}
+
+/// What an element of [`SCALED_ROUNDS`] may cost on LLVM on arm64, in
+/// instructions. It measured 9.52 while each pair of lanes moved out of its
+/// vector register for `* 3` and back, and 7.52 once it was two shifts and an
+/// add. Only arm64 rewrites the multiply, so only arm64 is bounded.
+const ELEMENT_BOUND: f64 = 8.0;
+
+/// **A fold over a `map` by `* 3` and a `filter` costs few instructions an
+/// element**, counted rather than timed, and answers as Rust's checked
+/// arithmetic does on every backend.
+#[test]
+fn a_scaled_fold_costs_few_instructions_an_element() {
+    let rounds = (20, 120);
+    let elements = (rounds.1 - rounds.0) * ELEMENTS as u64;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("deferred-overflow-cost", SCALED_ROUNDS);
+        let n = crate::collection_costs::steps_cost(backend, &binary, rounds, scaled_rounds);
+        let each = n.map(|n| n as f64 / elements as f64);
+        eprintln!("{backend}: {each:?} instructions an element");
+        let bounded = backend == "llvm" && cfg!(target_arch = "aarch64");
+        if bounded && each.is_some_and(|e| e > ELEMENT_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions an element, over {ELEMENT_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
