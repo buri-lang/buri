@@ -461,7 +461,7 @@ impl [Str] {
 export fn empty<T>(): [T];
 
 /// `[from, from+1, ..., to-1]`. Counting without a loop and without a `Range`
-/// type — design/non-goals.md records why neither exists.
+/// type — .notes/non-goals.md records why neither exists.
 export fn range<C: Allocator>(ctx: C, start: Int, end: Int): [Int];
 
 export fn repeat<T, C: Allocator>(ctx: C, item: T, times: Int): [T];

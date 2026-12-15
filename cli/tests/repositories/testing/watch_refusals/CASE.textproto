@@ -1,6 +1,6 @@
-# BUILD-AND-WATCH.md §4.3. `--watch` refuses two combinations, and both are
-# refused at argument parsing with exit 2 — the thing you asked *with* is wrong,
-# and no repository had to be opened to know it.
+# `--watch` refuses two combinations, and both are refused at argument parsing
+# with exit 2 — the thing you asked *with* is wrong, and no repository had to be
+# opened to know it.
 #
 # This is also where the non-terminal refusal is *provable*: every harness in
 # this repository pipes stdout, so a case here is a watch loop asked for in

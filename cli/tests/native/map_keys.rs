@@ -101,8 +101,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#;
 
 /// The fewest instructions of [`counted::RUNS`] runs, since a process's count
-/// only gains noise (`design/PERFORMANCE.md` §8), each the program's own
-/// ([`crate::counted`]). `None` where the kernel counts nothing.
+/// only gains noise, each the program's own ([`crate::counted`]). `None` where
+/// the kernel counts nothing.
 fn measured(backend: &str, binary: &Path, args: &[&str], expected: &str) -> Option<u64> {
     let (ran, fewest) = counted::fewest(|| {
         let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));

@@ -1052,7 +1052,7 @@ struct Entry {
 
 /// `--check-reproducible` for a native artifact.
 ///
-/// ARCHITECTURE.md §7: **the objects are compared first, then the executable.**
+/// **The objects are compared first, then the executable.**
 /// A byte offset into a four-megabyte executable names nothing a person can act
 /// on; per unit, the report is "`core_list.o` differs, first at byte 4192",
 /// which names a module, and a module names a pass. The executable is compared

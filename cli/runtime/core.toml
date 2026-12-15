@@ -2,11 +2,11 @@
 #
 # `manifest.toml` is the archive, `libburi_rt.a`, and this is the crate under
 # it. `cli/build.rs` assembles this file as `core/Cargo.toml` beside the
-# archive's `Cargo.toml`, for the packaging reason that file gives. The split
-# is for the linker: it loads an archive member only for a symbol it needs, and
+# archive's `Cargo.toml`, for the packaging reason that file gives. The split is
+# for the linker: it loads an archive member only for a symbol it needs, and
 # while the network code shared one object with the rest, every program loaded
 # TLS, HTTP/2 and WebSockets to reach its allocator. This crate never names the
-# network's modules (`design/PERFORMANCE.md` §6.142).
+# network's modules.
 #
 # The crates below are `manifest.toml`'s, under the same bar, and that file
 # argues each one: `tokio` for `rt.rs`, and `getrandom` for `entropy.rs`. The

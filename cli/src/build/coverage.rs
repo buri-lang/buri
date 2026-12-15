@@ -1,5 +1,5 @@
 //! `buri test --coverage`, on this side of the processes it runs
-//! (`design/COVERAGE.md`): the directory they write their counts to, the lines
+//! (`.notes/COVERAGE.md`): the directory they write their counts to, the lines
 //! each suite's user code holds, and the report that puts the two together.
 //!
 //! One run at a time per process, which is all `buri test` is: the state is
@@ -37,7 +37,7 @@ const RAW: &str = ".buri/coverage/raw";
 /// counts go where `cli/runtime/coverage.rs` puts them, in the same shape.
 /// `var` and function declarations, so the probes reach them from above.
 pub const JS: &str = r#"
-// `buri test --coverage`: the probes' counts (`design/COVERAGE.md`).
+// `buri test --coverage`: the probes' counts (`.notes/COVERAGE.md`).
 var $coverage_counts = null;
 function $coverage_hit(key) {
   if ($coverage_counts === null) {

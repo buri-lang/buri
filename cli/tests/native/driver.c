@@ -265,7 +265,7 @@ extern int64_t buri_rt_host_testing_rendered_count(int64_t handle, uint8_t *base
 
 /* --- Helpers ------------------------------------------------------------ */
 
-/* VALUE-MODEL.md §3.1's ASCII flag for a C literal: set when every byte is
+/* The `Str` ASCII flag for a C literal: set when every byte is
  * below 0x80, which is what generated code stamps on a literal it built. */
 static uint64_t ascii_flag(const char *cstr) {
   for (const char *c = cstr; *c; c++) {
@@ -477,7 +477,7 @@ static int mode_memory(void) {
 
 static int mode_values(void) {
   /* "héllo": six bytes, five scalars, which is what `str.length()` scans for
-   * where the ASCII flag is clear (VALUE-MODEL.md §3.1). */
+   * where the ASCII flag is clear. */
   uint64_t ascii = buri_rt_str_scalar_len((const uint8_t *)"hello", 5);
   uint64_t utf8 = buri_rt_str_scalar_len((const uint8_t *)"h\xc3\xa9llo", 6);
 
@@ -892,9 +892,9 @@ static int mode_net_features(void) {
 
 /* --- Entry -------------------------------------------------------------- */
 
-/* Rendering and hashing: the two places VALUE-MODEL.md §12 asks for the *same
- * bytes* as JavaScript rather than for a defensible answer. The float corpus
- * lives in `cli/tests/native/float_parity.rs`, which checks four million values
+/* Rendering and hashing: the two places a native backend must produce the
+ * *same bytes* as JavaScript rather than a defensible answer. The float
+ * corpus lives in `cli/tests/native/float_parity.rs`, which checks four million values
  * against a JavaScript engine; this checks that the symbols exist, have the
  * arity the contract states, and answer the handful of cases a reader would
  * look up. */

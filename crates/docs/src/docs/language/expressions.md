@@ -23,8 +23,7 @@ Lowest to highest:
 `a < b < c` is a parse error. Bitwise operators bind tighter than comparison, as
 in Rust: `a & MASK == 0` means `(a & MASK) == 0`.
 
-There is no `<<` or `>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`
-(`design/grammar-rationale.md` 12.6).
+There is no `<<` or `>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
 
 ### 6.2 Arithmetic
 
@@ -124,7 +123,7 @@ it rounds toward zero and keeps the low bits, so `3e9.wrapToI32()` is
 `-1294967296`, and `NaN` and the infinities wrap to `0`.
 
 These methods live in `core/number`. There is no `as` cast; `as` appears only in
-imports (`design/grammar-rationale.md` 12.5).
+imports.
 
 #### 6.2.2 Checked and wrapping arithmetic
 
@@ -217,8 +216,7 @@ let label = if (n < 0) {
 ```
 
 - The condition is parenthesized and has type `Bool`. There is no truthiness.
-- Both branches are blocks of the same type, and `else` is **mandatory**
-  (`design/grammar-rationale.md` 12.10).
+- Both branches are blocks of the same type, and `else` is **mandatory**.
 
 ### 6.5 `match`
 
@@ -242,7 +240,7 @@ let label = if (n < 0) {
 
 - The scrutinee is parenthesized.
 - Arms are **comma-separated**, even after a brace-terminated body, with an
-  optional trailing comma (`design/grammar-rationale.md` 12.12).
+  optional trailing comma.
 - The first matching arm wins.
 - A guard (`if expr`) may follow a pattern. Guards don't count toward
   exhaustiveness.
@@ -269,7 +267,7 @@ parameter and return types may be omitted where inferable, but are still checked
 `let f: fn(Int) => Str = fn(_x) => 5` is a `type-mismatch` at the `5`.
 
 A lambda body extends as far right as possible, so `2 * fn(x) => x` is a parse
-error; write `2 * (fn(x) => x)` (`design/grammar-rationale.md` 12.11).
+error; write `2 * (fn(x) => x)`.
 
 There is no partial application; write a lambda.
 

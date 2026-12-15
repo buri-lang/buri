@@ -927,7 +927,7 @@ impl Jit<'_> {
     /// `fn(*mut u8)` over every element of a `[T]` block.
     ///
     /// The count is `cap / stride`, and `cap` is the second header word
-    /// (VALUE-MODEL.md §2) — which is what makes a drop glue taking only a
+    /// — which is what makes a drop glue taking only a
     /// pointer enough for a whole list. `llvm/emit.rs::elems_glue`
     /// reads the same word and divides by the same stride; here the end is
     /// found without a divide (below). Headroom past the

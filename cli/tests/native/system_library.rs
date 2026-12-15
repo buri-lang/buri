@@ -1,5 +1,5 @@
 //! A macOS link is handed a `libSystem.tbd` of only the symbols its program
-//! needs (`design/PERFORMANCE.md` §6.151).
+//! needs.
 //!
 //! lld parsed the SDK's whole `libSystem.tbd`, every symbol of libSystem and
 //! the libraries it re-exports, on every link. Each program here is built on

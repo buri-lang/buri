@@ -7189,11 +7189,10 @@ fn blur_passes(radius: f32) -> Option<[(usize, usize); 3]> {
 /// mask of the box's shape, met with the caller's clip, so the box's background
 /// and content then land on a softened page.
 ///
-/// **The approximation, recorded in `design/native/DECISIONS.md`:** the passes
-/// read off the canvas as transparent, so a blur whose radius reaches the
-/// canvas edge fades there, where CSS clamps the edge sample. A scrim inset
-/// from the page's edge never meets it; a full-bleed one fades by a few pixels
-/// at the very rim.
+/// **The approximation:** the passes read off the canvas as transparent, so a
+/// blur whose radius reaches the canvas edge fades there, where CSS clamps the
+/// edge sample. A scrim inset from the page's edge never meets it; a full-bleed
+/// one fades by a few pixels at the very rim.
 fn backdrop_blur(
     canvas: &mut Pixmap,
     backdrop: Option<&Pixmap>,

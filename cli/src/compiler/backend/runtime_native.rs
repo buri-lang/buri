@@ -1,9 +1,8 @@
 //! The native runtime archive, and where it enters a build.
 //!
-//! `cli/runtime` is a Rust static library with a C ABI (VALUE-MODEL.md §10),
-//! built for the host by `cli/build.rs` (BUILD-AND-WATCH.md §2.2) and embedded
-//! here. `cli/runtime/lib.rs`'s module comment is the `buri_rt_*` ABI contract;
-//! this file is only the delivery.
+//! `cli/runtime` is a Rust static library with a C ABI, built for the host by
+//! `cli/build.rs` and embedded here. `cli/runtime/lib.rs`'s module comment is
+//! the `buri_rt_*` ABI contract; this file is only the delivery.
 //!
 //! The link step writes [`ARCHIVE`] beside the objects and passes it to `cc`:
 //!
@@ -189,10 +188,10 @@ pub fn crypto() -> bool {
 /// The archive's SHA-256, **taken by `cli/build.rs` when the bytes were
 /// written**.
 ///
-/// BUILD-AND-WATCH.md §2.2: editing the runtime relinks every artifact and
-/// recompiles none, which is right, because the runtime is linked against and
-/// not compiled against. This is what makes that true — without it, a changed
-/// runtime would be invisible to a cache that only hashes source.
+/// Editing the runtime relinks every artifact and recompiles none, which is
+/// right, because the runtime is linked against and not compiled against. This
+/// is what makes that true — without it, a changed runtime would be invisible
+/// to a cache that only hashes source.
 ///
 /// The digest is the same string it always was; what moved is *when*. [`ARCHIVE`]
 /// is a constant of this binary, so its hash is fixed the moment the binary is

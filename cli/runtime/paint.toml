@@ -1,10 +1,9 @@
 # The runtime's painter: `paint.rs` and `snapshot.rs`, as a crate of its own.
 #
-# `cli/build.rs` assembles this file as `paint/Cargo.toml` beside the
-# archive's `Cargo.toml`, as it does `core.toml`. Only a program that takes a
-# snapshot names the painter, so only that program's link loads it and the
-# three crates below (`design/PERFORMANCE.md` §6.143). `manifest.toml`
-# argues each crate.
+# `cli/build.rs` assembles this file as `paint/Cargo.toml` beside the archive's
+# `Cargo.toml`, as it does `core.toml`. Only a program that takes a snapshot
+# names the painter, so only that program's link loads it and the three crates
+# below. `manifest.toml` argues each crate.
 [package]
 name = "buri-rt-paint"
 version = "0.3.0"

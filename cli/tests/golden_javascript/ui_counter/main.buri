@@ -1,4 +1,4 @@
-// design/ui-reactivity.md, "Example", compiled. The whole of the tree
+// The counter example, compiled. The whole of the tree
 // vocabulary is ordinary Buri building an enum, so what the backend emits for a
 // component is array literals and closures — and the one call into the runtime
 // is `mount`, which is where a value meets a document.

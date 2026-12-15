@@ -4,8 +4,8 @@
 //! `Out { ..out, pieces: out.pieces.push(ctx, t) }` is how `core/buri/ast`
 //! writes every piece it prints and every token it lexes. When `out` dies in
 //! that update, the push must find the list's count at one and grow it in
-//! place (MEMORY.md §5.3). When anything else still holds the record or the
-//! list, the push must copy, and the old value must read as it did.
+//! place. When anything else still holds the record or the list, the push must
+//! copy, and the old value must read as it did.
 //!
 //! The work is counted rather than timed, through the allocation probe: a push
 //! that copies allocates a block per push, and one that grows in place

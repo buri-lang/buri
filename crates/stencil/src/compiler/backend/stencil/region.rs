@@ -4,10 +4,9 @@
 //! The prototype this backend grew out of wrote into an `mmap`ed,
 //! `PROT_EXEC`able region and patched absolute addresses into it, because it
 //! executed what it emitted in its own process. A backend does not: it hands
-//! object files to the system linker like the other two do
-//! (`design/native/ARCHITECTURE.md` §3), so the same emitter writes into a plain
-//! `Vec<u8>` whose addresses are **section offsets** and records what it could
-//! not resolve as a relocation.
+//! object files to the system linker like the other two do, so the same emitter
+//! writes into a plain `Vec<u8>` whose addresses are **section offsets** and
+//! records what it could not resolve as a relocation.
 //!
 //! Nothing about the copy-and-patch emitter had to change for that, and the
 //! reason is worth stating because it is the property that made this backend

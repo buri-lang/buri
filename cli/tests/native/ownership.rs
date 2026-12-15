@@ -3,11 +3,11 @@
 //!
 //! A tuple or record taken apart by a pattern, or a list a fold's step hands to
 //! the function that grows it: when nothing reads the whole again, the push
-//! must find the list's count at one and grow it in place (MEMORY.md §5.3). A
-//! match arm whose guard reads a heap value it bound and then fails must leave
-//! that value for the arm the match falls through to.
-//! A match that rebuilds a value nothing reads again allocates nothing new,
-//! and gives back the old value's hold on the payloads it moved.
+//! must find the list's count at one and grow it in place. A match arm whose
+//! guard reads a heap value it bound and then fails must leave that value for
+//! the arm the match falls through to. A match that rebuilds a value nothing
+//! reads again allocates nothing new, and gives back the old value's hold on
+//! the payloads it moved.
 //!
 //! The work is counted rather than timed, through the allocation probe: a push
 //! that copies allocates a block per push, and one that grows in place

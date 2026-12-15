@@ -172,7 +172,7 @@
         # nextest 0.9.145 or later, which `nixos-25.11` doesn't have yet (it
         # ships 0.9.114). Older ones make each test's capture pipe in two calls
         # on macOS, so a test started between them inherits a sibling's pipe and
-        # nextest reports the sibling as leaky (design/PERFORMANCE.md §6.35).
+        # nextest reports the sibling as leaky.
         # `.config/nextest.toml` refuses an older one.
         #
         # nextest's own release binary, not a build from source: built here it
@@ -222,7 +222,7 @@
         cargoToml = builtins.fromTOML (builtins.readFile ./cli/Cargo.toml);
 
         # LLVM 21.1, pinned deliberately rather than taken from the default
-        # `llvmPackages` (design/native/CODEGEN-LLVM.md §8). The flake's
+        # `llvmPackages`. The flake's
         # `nixos-25.11` provides 12 through 21 (21.1.7 is the default) and no
         # 22 -- so pinning 22, which is the newest inkwell supports, would mean
         # bumping this flake's nixpkgs in service of a codegen decision.
@@ -509,7 +509,7 @@
           # `llvm-sys`'s build script wants the headers and `bin/llvm-config`
           # that live in `llvm.dev`, and it refuses to guess -- hence the pin
           # made available here and named by `LLVM_SYS_211_PREFIX` below. The
-          # pin is LLVM 21.1 (`llvmPackages_21`, CODEGEN-LLVM.md §8), the same
+          # pin is LLVM 21.1 (`llvmPackages_21`), the same
           # one the devShell uses; a version mismatch is a build failure rather
           # than a silent substitution.
           nativeBuildInputs = [ llvm.dev ];
@@ -568,8 +568,7 @@
           #
           # On a Linux host `cli/build.rs` builds the runtime archive for
           # `<arch>-unknown-linux-musl`, so that every artifact `buri build`
-          # links is a static-PIE musl executable that runs on any Linux
-          # (design/native/ARCHITECTURE.md §9, CODEGEN-STENCIL.md §12.3). It
+          # links is a static-PIE musl executable that runs on any Linux. It
           # finds the bytes for that by asking `rustc --print target-libdir
           # --target <musl>` for a `self-contained/` directory, and that
           # directory exists only where the musl `rust-std` is installed beside
@@ -759,10 +758,9 @@
               # `buri`, `clang` and `ld64.lld` each test starts. With it set,
               # dyld skips its prebuilt launch closures, so each start costs
               # more: `buri version` 2 → 33 ms of CPU, `clang --version` 39 →
-              # 167 ms, `rustc --version` 13 → 44 ms (design/PERFORMANCE.md
-              # §6.35). A shell isn't a sandbox, so this cargo uses the
-              # system's curl, as rustup's does. `nix build` still uses the
-              # wrapped one.
+              # 167 ms, `rustc --version` 13 → 44 ms. A shell isn't a sandbox,
+              # so this cargo uses the system's curl, as rustup's does.
+              # `nix build` still uses the wrapped one.
               (pkgs.runCommand "cargo-without-dyld-library-path" { } ''
                 mkdir -p $out/bin
                 ln -s ${rustToolchain.availableComponents.cargo}/bin/cargo $out/bin/cargo
@@ -819,7 +817,7 @@
           ]
           # mold is ELF-only -- it fails with "mold does not support macOS",
           # and the Mach-O fork was archived in November 2024 with its author
-          # recommending Apple's linker (BUILD-AND-WATCH.md §3).
+          # recommending Apple's linker.
           ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
             pkgs.mold
             muslGcc
@@ -891,7 +889,7 @@
           }
         );
         }
-        # The instruction-count gate's shell (design/PERFORMANCE.md §9).
+        # The instruction-count gate's shell.
         # Linux only, because cachegrind is. Everything that moves a count is
         # pinned by `flake.lock` here: rustc, LLVM, clang, glibc and valgrind.
         // lib.optionalAttrs pkgs.stdenv.isLinux {

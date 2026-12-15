@@ -354,7 +354,7 @@ fn an_if_becomes_a_branch_and_a_join_with_a_parameter() {
 
 /// The property the whole design rests on: a value that differs per
 /// predecessor arrives as a block parameter, which is a phi in the other
-/// notation (CODEGEN-LLVM.md §2.1).
+/// notation.
 #[test]
 fn every_join_takes_its_value_as_a_parameter() {
     let p = lower_plain(&program(
@@ -403,7 +403,7 @@ export fn code(c: Colour): Int {
         text.contains("switch v2, [0 -> b1(), 1 -> b2(), 2 -> b3()]"),
         "{text}"
     );
-    // Total, so no default: an enum's table always is (VALUE-MODEL.md §6).
+    // Total, so no default: an enum's table always is.
     assert!(!text.contains("default"), "{text}");
 }
 

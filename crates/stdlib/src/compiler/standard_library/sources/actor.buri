@@ -248,7 +248,7 @@ enum Unclosed {
 /// One value on its way through the runtime.
 ///
 /// Everything this module hands the runtime is a one-element `[Carried<T>]`. A
-/// `[T]` is two words whatever `T` is (VALUE-MODEL.md §4), so nothing about the
+/// `[T]` is two words whatever `T` is, so nothing about the
 /// element crosses and the runtime needs no stride, no glue and no descriptor
 /// to hold a message, queue it and give it back.
 ///
@@ -605,9 +605,9 @@ fn filling<C: Allocator + Tasks, R>(ctx: C, reply: Reply<R>, value: R): Option<I
 // Ten operations, and every one of them moves a **whole block** rather than a
 // value: a message crosses as a one-element `[Posted<M>]`, the state as a `[S]`,
 // an answer as an `[R]`. That is what makes them implementable against a runtime
-// compiled once that knows no Buri type — a `[T]` is two words whatever `T` is
-// (VALUE-MODEL.md §4), so nothing about the element crosses and no stride, glue
-// or descriptor is needed.
+// compiled once that knows no Buri type — a `[T]` is two words whatever `T` is,
+// so nothing about the element crosses and no stride, glue or descriptor is
+// needed.
 //
 // Each one is bound by `Tasks` but is a module function rather than an effect
 // method, for `core/list`'s reason: an actor is scheduling and memory, not the

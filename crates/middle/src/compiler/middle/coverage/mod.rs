@@ -1,5 +1,5 @@
 //! Line and branch coverage probes, for `buri test --coverage`
-//! (`design/COVERAGE.md`).
+//! (`.notes/COVERAGE.md`).
 //!
 //! Not a pass the pipeline in `mod.rs` runs: the test runner calls
 //! [`instrument`] and then [`branches`] between monomorphization and

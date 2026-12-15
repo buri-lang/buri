@@ -2,8 +2,7 @@ name: Memcheck
 
 # Compiled Buri programs and the native runtime under Valgrind's memcheck, and
 # the concurrent ones under helgrind, on every commit to main and every pull
-# request, the way ci.yml runs (design/native/MEMORY.md §8, cli/tests/README.md
-# "Valgrind"). An error, a data race or a lock-order inversion fails the shard
+# request, the way ci.yml runs (cli/tests/README.md "Valgrind"). An error, a data race or a lock-order inversion fails the shard
 # that met it, and each distinct one is printed in the job's log and its
 # summary.
 #

@@ -1,5 +1,5 @@
-// SPEC 10.5 and `design/native/MEMORY.md` §7 — `core/alloc`'s three
-// implementations of `Allocator`, and the charges they count.
+// SPEC 10.5 — `core/alloc`'s three implementations of `Allocator`, and the
+// charges they count.
 //
 // Every number here is *defined* rather than measured: the cost model beside
 // `Allocator` in `platform/effect` computes a charge from the types, so the same program

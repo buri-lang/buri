@@ -1,12 +1,11 @@
 //! The **thread entry ABI**: the one C signature by which something outside a
 //! Buri artifact enters Buri code.
 //!
-//! `design/native/CODEGEN-*.md` describe how a Buri function is *called by
-//! another Buri function*: frame-threaded on the stencil backend, `fastcc` on
-//! the LLVM one. Neither is a convention a caller outside the artifact can
-//! spell. Until this slice nothing needed one — the only thing that entered
-//! Buri code was `main`, and `main` is emitted by the same backend that emits
-//! the body it calls.
+//! The codegen backends define how a Buri function is *called by another Buri
+//! function*: frame-threaded on the stencil backend, `fastcc` on the LLVM one.
+//! Neither is a convention a caller outside the artifact can spell. Until this
+//! slice nothing needed one — the only thing that entered Buri code was `main`,
+//! and `main` is emitted by the same backend that emits the body it calls.
 //!
 //! A **task thread** is not. `cli/runtime/rt.rs` runs Buri code on OS
 //! threads from a pool, and what a pool hands a thread is a C function
@@ -123,7 +122,7 @@ mod tests {
         assert_ne!(test_entry(0), test_entry(1));
         assert_ne!(MAIN_ENTRY, test_entry(0));
         // The two runtime entries are `buri_rt_`, the one prefix every runtime
-        // symbol has (`DECISIONS.md`).
+        // symbol has.
         assert!(STACK_ACQUIRE.starts_with("buri_rt_"));
         assert!(STACK_RELEASE.starts_with("buri_rt_"));
     }

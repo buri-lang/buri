@@ -2,14 +2,13 @@
 //! native backend this toolchain has built in.
 //!
 //! A program that can fan out marks every block once its first fan-out begins,
-//! the ones allocated before included, and counts the marked ones atomically
-//! (MEMORY.md §5.1). Issue #222: a marked list was never treated as unique, so
-//! every `push` in such a program copied the whole list, even one no other
-//! task could reach. Building a list was quadratic again, for `[Int]` as well
-//! as `[Str]`, because the program started one actor somewhere. Issue #243:
-//! marking from the first block made single-threaded code 1.5× the
-//! instructions in any program that linked `actor.start`, whether or not it
-//! ever started a second thread.
+//! the ones allocated before included, and counts the marked ones atomically.
+//! Issue #222: a marked list was never treated as unique, so every `push` in
+//! such a program copied the whole list, even one no other task could reach.
+//! Building a list was quadratic again, for `[Int]` as well as `[Str]`, because
+//! the program started one actor somewhere. Issue #243: marking from the first
+//! block made single-threaded code 1.5× the instructions in any program that
+//! linked `actor.start`, whether or not it ever started a second thread.
 //!
 //! The work is counted rather than timed, through the allocation probe: a push
 //! that copies allocates a block per push, and one that grows in place
@@ -445,12 +444,11 @@ struct Measured {
     instructions: Option<u64>,
 }
 
-/// Runs `binary` with `args`, without the heap check: this measures the
-/// program the product ships. The instructions are the fewest of
-/// [`counted::RUNS`] runs, because a process's count only ever gains noise
-/// (`design/PERFORMANCE.md` §8). On a loaded machine the fewer of two still
-/// read 3.1% over its twin. The count is the program's own
-/// ([`crate::counted`]).
+/// Runs `binary` with `args`, without the heap check: this measures the program
+/// the product ships. The instructions are the fewest of [`counted::RUNS`]
+/// runs, because a process's count only ever gains noise. On a loaded machine
+/// the fewer of two still read 3.1% over its twin. The count is the program's
+/// own ([`crate::counted`]).
 fn measured(binary: &std::path::Path, args: &[&str]) -> Measured {
     let (ran, counted) = counted::fewest(|| {
         let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
@@ -474,12 +472,12 @@ fn measured(binary: &std::path::Path, args: &[&str]) -> Measured {
 /// no actor anywhere, and in one that links `actor.start` and starts the actor
 /// only when asked, on both of its paths.
 ///
-/// No path here starts a second thread, so every count can stay plain and
-/// every in-place write can fire. A program that marked its blocks from the
-/// start made 1.5× the instructions and copied on its in-place writes. The
-/// allocations are compared everywhere, to within the actor's own few. The instructions are compared
-/// where the kernel counts them, within 3%, which is several times their noise
-/// (`design/PERFORMANCE.md` §8).
+/// No path here starts a second thread, so every count can stay plain and every
+/// in-place write can fire. A program that marked its blocks from the start
+/// made 1.5× the instructions and copied on its in-place writes. The
+/// allocations are compared everywhere, to within the actor's own few. The
+/// instructions are compared where the kernel counts them, within 3%, which is
+/// several times their noise.
 #[test]
 fn single_threaded_work_costs_the_same_in_a_program_that_can_start_an_actor() {
     let imports = r#"

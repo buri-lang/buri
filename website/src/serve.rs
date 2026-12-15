@@ -8,9 +8,8 @@
 //! `--watch` polls the modification times of the files the site was generated
 //! from, every half second, and rebuilds when one of them moves. Polling
 //! rather than watching the filesystem for the reason the build system gives
-//! for the same choice (`design/native/BUILD-AND-WATCH.md` §1.2): the declared
-//! source set is known, it is a few hundred files, and a watcher is a
-//! dependency.
+//! for the same choice: the declared source set is known, it is a few hundred
+//! files, and a watcher is a dependency.
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,

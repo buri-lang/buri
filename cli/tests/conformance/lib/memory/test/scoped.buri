@@ -1,5 +1,5 @@
-// SPEC 10.8 and `design/native/MEMORY.md` §7.2 — `core/alloc`'s `scoped`, and
-// the attenuating wrapper it hands the body.
+// SPEC 10.8 — `core/alloc`'s `scoped`, and the attenuating wrapper it hands
+// the body.
 //
 // `Scoped<C>` makes one claim and its negation, and this file is both halves:
 //

@@ -28,13 +28,13 @@
 # placeholder, so blessing on either machine records the same file.
 #
 # The two hosts do *not* answer a cross selector the same way, and that is the
-# shape design/native/ARCHITECTURE.md §9 fixes: a Linux artifact is a
-# self-contained static-PIE musl executable, so any host can build one; a macOS
-# artifact links against Apple's libSystem stubs, which do not ship, so only a
-# macOS host can. `build/link.rs::can_link` is that rule. So the cross selector
-# is a **refusal** on a Linux host (its cross is macOS) and a **success** on a
-# macOS host (its cross is Linux, cross-built and cached in `~/.buri`). Each run
-# below names the host it is about with `host:`, and the harness runs it there.
+# shape of the link rule: a Linux artifact is a self-contained static-PIE musl
+# executable, so any host can build one; a macOS artifact links against Apple's
+# libSystem stubs, which do not ship, so only a macOS host can.
+# `build/link.rs::can_link` is that rule. So the cross selector is a **refusal**
+# on a Linux host (its cross is macOS) and a **success** on a macOS host (its
+# cross is Linux, cross-built and cached in `~/.buri`). Each run below names the
+# host it is about with `host:`, and the harness runs it there.
 # The refusal that stays honest on every machine is the one direction the rule
 # forbids — Linux → macOS.
 #
@@ -73,9 +73,9 @@ run {
 }
 
 # Selecting the other one. `{{CROSS_VARIANT}}` is the variant that is not the
-# host's, and a Linux artifact builds on any host while a macOS one builds only on
-# a macOS host (design/native/ARCHITECTURE.md §9) — so the two hosts answer this
-# differently and each run names the host it is about.
+# host's, and a Linux artifact builds on any host while a macOS one builds only
+# on a macOS host — so the two hosts answer this differently and each run names
+# the host it is about.
 #
 # On a **Linux** host the cross platform is macOS, which no Linux host can
 # build, so the backend refusal is what this selects. Exit 1: the selector was a

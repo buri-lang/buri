@@ -192,7 +192,7 @@
 //! **The parsed arguments are not a struct of your fields.** `Arguments` hands
 //! back `Option<Str>` and the caller reaches for `str.toInt`. A typed handler
 //! would want reflection or macros, and this language has neither
-//! (`design/non-goals.md`). Read `Arguments` into your own struct at the top of
+//! (`.notes/non-goals.md`). Read `Arguments` into your own struct at the top of
 //! a handler.
 //!
 //! **This module does not merge the environment for you.** A tool whose `--dir`

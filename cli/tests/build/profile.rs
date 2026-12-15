@@ -45,7 +45,7 @@ fn a_profiled_test_run_names_every_phase_it_went_through() {
 
 /// **A one-test run reads a few hundred of the stencil library's twenty-five
 /// thousand stencils.** The library is read in place, so a run pays for the
-/// stencils it emits and nothing for the rest (design/PERFORMANCE.md §6.124).
+/// stencils it emits and nothing for the rest.
 #[test]
 fn a_one_test_run_reads_only_the_stencils_it_emits() {
     let run = repo().run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
@@ -249,7 +249,7 @@ fn each_grows_linearly(
 /// **Only an object's cache entry is tagged with a hash of its bytes.** The
 /// test image, a hundred megabytes in a real repository, is read back only
 /// for its length, so a test run hashes no more than its objects to store
-/// them (design/PERFORMANCE.md §6.215).
+/// them.
 #[test]
 fn a_test_run_hashes_only_its_objects_into_their_cache_tags() {
     let run = repo().run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
@@ -1287,7 +1287,7 @@ fn long_matches(n: usize, pairs: bool) -> (String, String) {
 /// comparison before it, how often the compared value is used, and answered by
 /// reading the whole function: a function of `n` instructions took `n²`. A
 /// tuple of 400 elements built and taken apart took 1.24 B instructions to
-/// emit, 3.5 times what 200 took. PERFORMANCE.md §6.32.
+/// emit, 3.5 times what 200 took.
 ///
 /// Counted in operand lists read and dominator steps, which no load can move.
 #[test]
@@ -1539,7 +1539,6 @@ fn long_branching(n: usize) -> (String, String) {
 /// The `rc` pass copied its live set at every node and at every branch, so an
 /// `else if` chain over `n` live fields copied `n` sets of up to `n` names:
 /// 0.16 B instructions at 800 fields, 3.5 times what 400 took.
-/// PERFORMANCE.md §6.32.
 ///
 /// Counted in the live set's entries written, walked and copied.
 #[test]
@@ -1606,7 +1605,6 @@ fn reference_counting_walks_a_deep_type_once() {
 /// call asked every `list.get` in the program, one for each element type read,
 /// whether it was one: the lowering's pass took four times the instructions per
 /// body on a large test build as on a build. A table answers each call at once.
-/// PERFORMANCE.md §6.207.
 #[test]
 fn reading_a_list_by_index_is_linear_in_its_element_types() {
     if let Some(why) = ci::native_host_gap() {
@@ -1716,7 +1714,7 @@ fn wide_hashed_struct(n: usize) -> (String, String) {
 /// **Deriving `Hash` is linear in a struct's fields.** The hash threads one
 /// accumulator through every field, and inlining a field's hash copied the
 /// accumulator built so far: 0.55 B instructions in `middle` at 800 fields,
-/// 3.8 times what 400 took. PERFORMANCE.md §6.36.
+/// 3.8 times what 400 took.
 ///
 /// Counted in the expression nodes deriving built, copies included.
 #[test]
@@ -1831,9 +1829,8 @@ fn wide_variant(n: usize) -> (String, String) {
 
 /// **A debug build's emission is linear in a variant's fields.** Reading one
 /// payload field typed every field in the variant, and building one scanned
-/// back from each field for writes to its slot, so both were `n²`. §6.32's wide
+/// back from each field for writes to its slot, so both were `n²`. Wide
 /// variants took 2.7 B instructions at 1,600 fields, 2.9 times what 800 took.
-/// PERFORMANCE.md §6.37.
 #[test]
 fn a_debug_builds_emission_is_linear_in_a_variants_fields() {
     if let Some(why) = ci::native_host_gap() {
@@ -1864,7 +1861,7 @@ fn many_lets(n: usize) -> (String, String) {
 
 /// **Checking a body is linear in its `let`s.** Looking a name up walked
 /// every local in scope, and a name that is not a local, such as a function's,
-/// walked all of them every time. PERFORMANCE.md §6.41.
+/// walked all of them every time.
 #[test]
 fn checking_is_linear_in_a_bodys_lets() {
     grows_linearly(
@@ -1989,7 +1986,7 @@ fn commented_file(n: usize) -> String {
 
 /// **Formatting is linear in a file's comments.** Every lookup of the comments
 /// above a token scanned the file's whole list, so a file of a few thousand
-/// lines spent most of its formatting there. PERFORMANCE.md §6.41.
+/// lines spent most of its formatting there.
 #[test]
 fn formatting_is_linear_in_a_files_comments() {
     grows_linearly(
@@ -2029,7 +2026,7 @@ fn field_lets(n: usize) -> (String, String) {
 /// **Forwarding field reads is linear in a body's `let`s.** Each forwarded
 /// path was substituted by a walk of every later statement, and every nested
 /// block walked its whole subtree again: 12 B instructions in `middle` at
-/// 8,000 `let`s, 3.96 times what 4,000 took. PERFORMANCE.md §6.42.
+/// 8,000 `let`s, 3.96 times what 4,000 took.
 #[test]
 fn forwarding_field_reads_is_linear_in_a_bodys_lets() {
     if let Some(why) = ci::native_host_gap() {
@@ -2066,7 +2063,7 @@ fn many_lambdas(n: usize) -> (String, String) {
 /// **Closure conversion is linear in a function's lambdas.** Every lifted
 /// lambda took a copy of its parent's whole table of locals, and every later
 /// pass sized itself by it: 2.3 B instructions in `middle` at 4,000 lambdas,
-/// 3 times what 2,000 took. PERFORMANCE.md §6.42.
+/// 3 times what 2,000 took.
 #[test]
 fn closure_conversion_is_linear_in_a_functions_lambdas() {
     if let Some(why) = ci::native_host_gap() {
@@ -2085,7 +2082,7 @@ fn closure_conversion_is_linear_in_a_functions_lambdas() {
 
 /// **Lowering works out each type's machine shape once a function.** A body
 /// of `n` `let`s asks for its few types at every node; twice the `let`s is the
-/// same count. PERFORMANCE.md §6.217.
+/// same count.
 #[test]
 fn lowering_shapes_each_type_once_a_function() {
     if let Some(why) = ci::native_host_gap() {
@@ -2105,7 +2102,7 @@ fn lowering_shapes_each_type_once_a_function() {
 
 /// **Making calls of known functions direct walks only bodies that call a
 /// function value.** A program of `n` functions that call none is walked no
-/// more at twice the functions. PERFORMANCE.md §6.218.
+/// more at twice the functions.
 #[test]
 fn known_calls_walk_only_bodies_that_call_a_function_value() {
     if let Some(why) = ci::native_host_gap() {
@@ -2125,8 +2122,8 @@ fn known_calls_walk_only_bodies_that_call_a_function_value() {
 
 /// **The rc plan reuses its buffers from one function to the next.** A
 /// program of `n` functions of one size grows them no more often at twice
-/// the functions: the scan's per-node buffers (PERFORMANCE.md §6.223), and
-/// the locals a `let` binds and a body consumes (§6.224).
+/// the functions: the scan's per-node buffers, and the locals a `let` binds
+/// and a body consumes.
 #[test]
 fn the_rc_plan_reuses_its_buffers_across_functions() {
     if let Some(why) = ci::native_host_gap() {
@@ -2146,7 +2143,7 @@ fn the_rc_plan_reuses_its_buffers_across_functions() {
 
 /// **Taking locals apart keeps the paths of their reads in one buffer.** A
 /// program of `n` functions of one size, each reading two fields of a record,
-/// grows it no more often at twice the functions. PERFORMANCE.md §6.224.
+/// grows it no more often at twice the functions.
 #[test]
 fn taking_locals_apart_reuses_one_buffer_for_paths() {
     if let Some(why) = ci::native_host_gap() {
@@ -2186,7 +2183,7 @@ fn field_reading_chain(n: usize) -> (String, String) {
 
 /// **Finding what a function consumes walks its body once.** A parameter
 /// handed down a chain of `n` `let`s and returned costs no more walks at
-/// twice the chain. PERFORMANCE.md §6.224.
+/// twice the chain.
 #[test]
 fn finding_what_a_function_consumes_walks_its_body_once() {
     if let Some(why) = ci::native_host_gap() {
@@ -2240,7 +2237,7 @@ fn recursive_chain(n: usize) -> (String, String) {
 
 /// **Moving a map insert ahead of a match searches only bodies that call
 /// one.** A program of `n` functions that insert into no map is searched no
-/// more at twice the functions. PERFORMANCE.md §6.218.
+/// more at twice the functions.
 #[test]
 fn moving_inserts_searches_only_bodies_that_call_one() {
     if let Some(why) = ci::native_host_gap() {
@@ -2260,7 +2257,7 @@ fn moving_inserts_searches_only_bodies_that_call_one() {
 
 /// **Finding what a `Continue` hands on walks only bodies that jump.** A
 /// program of `n` recursive functions, none ending in a tail call, walks no
-/// more bodies for it at twice the functions. PERFORMANCE.md §6.225.
+/// more bodies for it at twice the functions.
 #[test]
 fn loop_variables_walk_only_bodies_that_jump() {
     if let Some(why) = ci::native_host_gap() {
@@ -2296,7 +2293,6 @@ fn many_field_copies(n: usize) -> (String, String) {
 /// **Cancelling count pairs judges only what lies between a pair.** An
 /// `incref` with no `decref` of the same counts after it is never a pair, so
 /// nothing after it is judged, however many there are.
-/// PERFORMANCE.md §6.218.
 #[test]
 fn cancelling_pairs_judges_only_between_a_pair() {
     if let Some(why) = ci::native_host_gap() {
@@ -3056,7 +3052,7 @@ fn a_runtime_key_is_spelled_once_per_function() {
 /// **Linting checks each library once.** `buri lint` analysed every target on
 /// its own, so a library was checked again for every target that depends on
 /// it: a chain of 200 libraries took 24.8 B instructions to lint, against 2.4 B
-/// to build. PERFORMANCE.md §6.47.
+/// to build.
 #[test]
 fn linting_checks_each_library_once() {
     grows_linearly(
@@ -3100,7 +3096,7 @@ fn graph_work(name: &str, n: usize, args: &[&str]) -> Option<f64> {
 /// from scratch, each library's check key folded every library below it, and
 /// `buri lint` re-read dependency edges per target, so a chain of 800
 /// libraries spent 11.7 B instructions outside the compiler to lint, against
-/// 1.8 B at 200. PERFORMANCE.md §6.43.
+/// 1.8 B at 200.
 #[test]
 fn linting_a_chain_of_libraries_walks_the_graph_once() {
     grows_linearly(
@@ -3123,7 +3119,7 @@ fn building_a_chain_of_libraries_walks_the_graph_once() {
 /// **A cold build loads and checks each library once.** `buri build //...`
 /// checked every library over its whole closure, so a chain loaded and checked
 /// its first library once per library after it: 3.6 times the work per
-/// doubling at 100 libraries. PERFORMANCE.md §6.47.
+/// doubling at 100 libraries.
 ///
 /// Counted in modules loaded and in bodies checked, which no load can move.
 #[test]
@@ -3157,7 +3153,7 @@ fn a_cold_build_of_a_chain_of_libraries_checks_each_once() {
 /// **A build that lints loads each module once.** Under `check_during_build`,
 /// the catalogue loaded and checked every library the build had just checked a
 /// second time. A cold build of libraries with test suites loads each of their
-/// modules, and each test source, exactly once. PERFORMANCE.md §6.92.
+/// modules, and each test source, exactly once.
 #[test]
 fn a_build_that_lints_loads_each_module_once() {
     let scratch = Scratch::repo("profile-build-lints-once");
@@ -3215,7 +3211,6 @@ fn many_declarations(scratch: &Scratch, n: usize) {
 /// **The lint rules are linear in the length of a file.** The type census
 /// asked every type a module declares about every identifier in it: a file of
 /// 1,000 types took 1.5 B instructions to lint, three times what 500 took.
-/// PERFORMANCE.md §6.47.
 #[test]
 fn the_lint_rules_are_linear_in_a_files_length() {
     grows_linearly(
@@ -3233,7 +3228,7 @@ fn the_lint_rules_are_linear_in_a_files_length() {
 
 /// **`unused-context` is linear in its findings.** Each finding's fix walked
 /// every body in the package for call sites: a file of 4,000 functions that
-/// never read their `ctx` took 6.5 B instructions to lint. PERFORMANCE.md §6.71.
+/// never read their `ctx` took 6.5 B instructions to lint.
 #[test]
 fn unused_context_is_linear_in_its_findings() {
     let linted = |n: usize| {
@@ -3290,7 +3285,7 @@ fn unused_bounds(scratch: &Scratch, n: usize) {
 /// **The language server publishes a file's findings in time linear in how
 /// many it has.** Each finding's range was counted from the top of the file and
 /// compared with every finding before it: a file with 4,000 took 26 B
-/// instructions a keystroke. PERFORMANCE.md §6.70.
+/// instructions a keystroke.
 #[test]
 fn publishing_a_files_findings_is_linear_in_how_many_it_has() {
     let published = |n: usize| {
@@ -3333,7 +3328,7 @@ fn publishing_a_files_findings_is_linear_in_how_many_it_has() {
 
 /// **A `format --check` of an unchanged tree formats nothing.** It formatted
 /// every file on one core every run: 1.3–1.5 s for #259's 8 MB. Each file's
-/// answer is kept under its bytes. PERFORMANCE.md §6.55.
+/// answer is kept under its bytes.
 #[test]
 fn a_second_format_check_formats_no_file() {
     let scratch = Scratch::repo("profile-format-check");
@@ -3370,7 +3365,7 @@ fn modules_loaded(all: &str) -> Option<u64> {
 /// **A native build with nothing to do loads nothing.** It used to check,
 /// monomorphize, lower and emit the whole program before finding every unit
 /// and the link cached: 0.42 s for #253's 160 libraries, against 0.03 s for
-/// the same program on node. PERFORMANCE.md §6.43.
+/// the same program on node.
 #[test]
 fn a_warm_native_build_loads_no_module() {
     let scratch = Scratch::repo("profile-warm-native");
@@ -3424,8 +3419,7 @@ fn build_files_worked_out(all: &str) -> Option<u64> {
 
 /// **A `gen --check` of an unchanged tree works out no build file.** It
 /// checked every package again, on one core, every run: 7–9 s for #260's
-/// 8 MB. Each package's answer is kept under what it read. PERFORMANCE.md
-/// §6.59.
+/// 8 MB. Each package's answer is kept under what it read.
 #[test]
 fn a_second_gen_check_works_out_no_build_file() {
     let scratch = Scratch::repo("profile-gen-check");
@@ -3580,7 +3574,7 @@ fn a_second_gen_check_runs_no_generator() {
 
 /// **A cold `gen --check` loads each library once.** It analysed every
 /// package over its whole closure, so a chain loaded its first library once
-/// per library after it. PERFORMANCE.md §6.59.
+/// per library after it.
 #[test]
 fn a_cold_gen_check_of_a_chain_of_libraries_loads_each_once() {
     let loaded = |n: usize| {
@@ -3611,8 +3605,8 @@ fn style_graphs_drawn(all: &str) -> Option<u64> {
 /// A test that takes an allocator from `platform/effect/testing` loads
 /// `ui/style` through it, and style extraction drew its graph over every
 /// declaration the build reads, the standard library's included: 12 M of
-/// `test/one-edit`'s instructions (design/PERFORMANCE.md §6.87). No style such
-/// a program holds can reach a node.
+/// `test/one-edit`'s instructions. No style such a program holds can reach a
+/// node.
 #[test]
 fn a_test_build_that_imports_nothing_from_ui_draws_no_style_graph() {
     let scratch = repo();
@@ -4286,7 +4280,7 @@ fn wide_record_passed(n: usize, steps: usize) -> (String, String, usize) {
 /// **A wide record passed between functions runs right, and a copy of it is a
 /// few holes however wide it is.** Each copy was a stencil per thirty-two
 /// bytes, so a record of a few hundred words passed to a call was hundreds of
-/// stencils laid out and patched one by one. PERFORMANCE.md §6.152.
+/// stencils laid out and patched one by one.
 #[test]
 fn a_wide_record_passed_between_functions_runs_and_copies_in_a_few_holes() {
     if let Some(why) = ci::native_host_gap() {
@@ -4322,7 +4316,7 @@ fn a_wide_record_passed_between_functions_runs_and_copies_in_a_few_holes() {
 /// **A record too narrow for the copy loop is copied a hundred and
 /// twenty-eight bytes to a stencil.** Copies under the loop went thirty-two
 /// bytes to a stencil, so a record of thirty-one words was eight stencils on
-/// every call it was passed to; it is three now. PERFORMANCE.md §6.154.
+/// every call it was passed to; it is three now.
 #[test]
 fn a_mid_sized_record_passed_between_functions_copies_in_few_holes() {
     if let Some(why) = ci::native_host_gap() {
@@ -4685,7 +4679,7 @@ fn random_from_contexts(shapes: bool) -> Scratch {
 /// Each shape of context a test held made a copy of the function and of all
 /// it called with that context: tests holding eight shapes made eight copies
 /// of a library function. A count of the functions instantiated, which no
-/// load can move. PERFORMANCE.md §6.153.
+/// load can move.
 #[test]
 fn a_function_generic_over_its_context_has_one_body_for_many_context_shapes() {
     if let Some(why) = ci::native_host_gap() {
@@ -5164,7 +5158,7 @@ fn nested_whole_and_pieces(n: usize) -> (String, String) {
 /// A local read whole and in pieces is taken apart only where it is read in
 /// pieces. The search for that place counted the local's reads again at
 /// every level it went down, so reads at the bottom of `n` nested `if`s were
-/// counted `n` times. PERFORMANCE.md §6.221.
+/// counted `n` times.
 #[test]
 fn finding_where_to_take_a_local_apart_is_linear_in_how_deep_it_is_read() {
     if let Some(why) = ci::native_host_gap() {

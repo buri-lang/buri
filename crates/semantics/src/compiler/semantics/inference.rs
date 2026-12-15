@@ -194,12 +194,12 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     for (name, ty, span, role) in params {
         let local = inf.bind_new(name, ty, span);
         inf.params.push(local);
-        // The capture rule is scoped to *effect-carrying* values (SPEC 10.6,
-        // design/static-rules.md rule 8). `ctx` is one by construction — the
-        // `ctx` rule admits nothing else there — but `self` is whatever the
-        // receiver type is, and an ordinary struct's methods must still be
-        // able to write `fn(x) => x > self.n`. So `self` is gated on its type,
-        // exactly as a normal parameter is in `check_ctx_rule`.
+        // The capture rule is scoped to *effect-carrying* values (SPEC 10.6).
+        // `ctx` is one by construction — the `ctx` rule admits nothing else
+        // there — but `self` is whatever the receiver type is, and an ordinary
+        // struct's methods must still be able to write `fn(x) => x > self.n`.
+        // So `self` is gated on its type, exactly as a normal parameter is in
+        // `check_ctx_rule`.
         if role == ParamRole::Ctx {
             inf.effect_locals.insert(local);
         } else {
@@ -589,7 +589,7 @@ pub struct Infer<'a, 'b> {
     /// The or-pattern being checked, if any.
     pub(crate) or_scope: Option<OrScope>,
     /// Names bound by the pattern currently being checked, so a duplicate
-    /// within one pattern is caught (design/static-rules.md rule 6).
+    /// within one pattern is caught.
     pub(crate) pattern_names: Vec<&'b str>,
     /// The regions covered by blocks in this body whose closing `}` was never
     /// written.
@@ -1014,7 +1014,7 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     /// The local `name` is bound to here, if any. Always inlined: out of line,
-    /// the call alone cost 1% of checking (`design/PERFORMANCE.md` §6.82).
+    /// the call alone cost 1% of checking.
     #[inline(always)]
     pub(crate) fn lookup_local(&self, name: &str) -> Option<LocalId> {
         if crate::profile::counts_work() {

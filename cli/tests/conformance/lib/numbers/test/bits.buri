@@ -1,8 +1,7 @@
 // Bit manipulation — `core/bits`.
 //
 // `shiftLeft` and `shiftRight` are functions rather than operators because there is no `<<`
-// or `>>` token (design/grammar-rationale.md 12.6), so the whole of this file
-// is ordinary calls. The wide operations work on `Int`, which is `I64`; the
+// or `>>` token, so the whole of this file is ordinary calls. The wide operations work on `Int`, which is `I64`; the
 // `U8`, `U32` and `U64` forms are named separately because a method's receiver,
 // not an argument, picks the width.
 //

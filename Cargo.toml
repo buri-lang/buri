@@ -62,7 +62,7 @@ resolver = "2"
 # second entry until the stencil backend replaced it, and it needs no crate, so
 # the *default* toolchain still has no dependency at all. `notify` is not
 # admitted and is not needed: the watch loop polls the declared source set
-# rather than watching the filesystem (design/native/BUILD-AND-WATCH.md §1.2).
+# rather than watching the filesystem.
 # `inkwell` is in the lockfile and it is optional, so `cargo build -p buri`
 # resolves nothing and the gates are still compiled both ways.
 #
@@ -256,10 +256,10 @@ panic = "abort"
 #
 # **The timed rows must not be taken under this profile**, which is why it is a
 # separate profile rather than a change to `[profile.bench]`: a number from an
-# unoptimized build is not comparable with one from an optimized build, and
-# `design/PERFORMANCE.md`'s figures are all from the latter. `benches/compiler.rs`
-# prints which build it is in its header, so a row taken here announces itself —
-# but the rule is that measurement uses `cargo bench` and validation uses this.
+# unoptimized build is not comparable with one from an optimized build.
+# `benches/compiler.rs` prints which build it is in its header, so a row taken
+# here announces itself — but the rule is that measurement uses `cargo bench`
+# and validation uses this.
 #
 # `opt-level` stays at 3: the corpora include a million lines, and validating
 # them through an unoptimized compiler would give the seventy seconds straight

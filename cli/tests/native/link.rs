@@ -231,8 +231,7 @@ fn two_objects_link_into_a_program_that_runs() {
 }
 
 /// The manifest is the answer to "which objects changed", and it is the only
-/// thing that makes the claim observable from outside (CODEGEN-STENCIL.md
-/// §12.4).
+/// thing that makes the claim observable from outside.
 #[test]
 fn the_manifest_records_where_every_object_came_from() {
     let Some(target) = linkable() else {
@@ -926,7 +925,7 @@ fn every_unit_cached_never_reaches_the_backend() {
 
 /// Editing one module re-emits one unit. The sibling's object comes out of the
 /// cache and says so, which is the observable form of "a codegen unit whose IR
-/// hash is unchanged is not recompiled" (CODEGEN-STENCIL.md §12.2).
+/// hash is unchanged is not recompiled".
 #[test]
 fn editing_one_unit_re_emits_exactly_that_unit() {
     let _rounds = rounds();
@@ -1128,10 +1127,10 @@ fn the_link_key_moves_with_the_libc() {
 
 /// Everything above is inert from the outside until a native backend is
 /// compiled in, and readiness is the conjunction of that, a runtime archive,
-/// and a linkable target. The linkable set is now the cross rule
-/// (ARCHITECTURE.md §9): any host links a Linux target, and only a macOS host
-/// links a macOS one — so this is asserted on the answer this build gives
-/// rather than on the old "host only" one.
+/// and a linkable target. The linkable set is now the cross rule: any host
+/// links a Linux target, and only a macOS host links a macOS one — so this is
+/// asserted on the answer this build gives rather than on the old "host only"
+/// one.
 #[test]
 fn a_native_output_is_refused_until_a_backend_and_a_runtime_are_both_present() {
     let js = Target {
@@ -1164,7 +1163,7 @@ fn a_native_output_is_refused_until_a_backend_and_a_runtime_are_both_present() {
     // A Linux target is linkable from every host, so with a backend and an
     // archive it is *ready* — the capability lift this increment is. A macOS
     // target links only on a macOS host, so it is the one still refused when the
-    // host is not one (ARCHITECTURE.md §9).
+    // host is not one.
     let backend_and_archive = |t: Target| {
         buri::compiler::backend::select(t, Profile::Debug).is_ok()
             && buri::compiler::backend::runtime_native::AVAILABLE

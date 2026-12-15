@@ -51,7 +51,7 @@ Not counted yet:
 
 ## After `str.concat` took its left side (2026-12-07)
 
-`str.concat` now takes its receiver's count, and a template's first join takes its first hole's (design/native/MEMORY.md §5.3).
+`str.concat` now takes its receiver's count, and a template's first join takes its first hole's.
 
 | kernel | release | ×C | dev | dev ×C | retains | releases |
 |---|---|---|---|---|---|---|

@@ -1,4 +1,4 @@
-// design/ui-reactivity.md, "Styling" — a style handed to a node, compiled.
+// A style handed to a node, compiled.
 //
 // `badge` is given its style rather than writing it. The style stays a value
 // until the node reads it, so `ui/style`'s `classify` names it there: it is

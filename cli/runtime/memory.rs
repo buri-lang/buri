@@ -1,9 +1,9 @@
 //! Allocation, the 16-byte header, and the reference-count slow paths.
 //!
-//! MEMORY.md §5. The fast paths — `incref`, `decref`, and one day the size-class
-//! `alloc` — are open-coded by both backends and never reach this file; what is
-//! here is the block itself, the free path, drop-glue dispatch, and the
-//! non-inlined forms the runtime uses on its own values.
+//! The fast paths — `incref`, `decref`, and one day the size-class `alloc` —
+//! are open-coded by both backends and never reach this file; what is here is
+//! the block itself, the free path, drop-glue dispatch, and the non-inlined
+//! forms the runtime uses on its own values.
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "the arithmetic here is the allocator's: a payload plus a fixed header, block and \
@@ -82,17 +82,17 @@ unsafe fn realloc(p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
 /// A reference count that is never decremented and never freed.
 ///
 /// Every string literal, every interned constant aggregate, and every
-/// zero-sized value has it (VALUE-MODEL.md §2). `incref` is a *saturating* add
-/// so that `IMMORTAL` stays `IMMORTAL` without a branch on the increment side,
-/// where the traffic is.
+/// zero-sized value has it. `incref` is a *saturating* add so that `IMMORTAL`
+/// stays `IMMORTAL` without a branch on the increment side, where the traffic
+/// is.
 pub const BURI_RT_IMMORTAL: u64 = u64::MAX;
 
 /// Bytes of header in front of every payload. Sixteen, not eight: the payload
 /// stays 16-byte aligned for `core/simd`, and `cap` is what both the free path
-/// and MEMORY.md §5.3's in-place reuse test read.
+/// and the in-place reuse test read.
 pub const BURI_RT_HEADER: usize = 16;
 
-/// The alignment every payload is guaranteed. VALUE-MODEL.md §2.
+/// The alignment every payload is guaranteed.
 pub const BURI_RT_ALIGN: usize = 16;
 
 /// How many variants [`FIELDLESS`] holds a block for: tags `0` to `15`.
@@ -157,13 +157,12 @@ const fn fieldless_blocks() -> [AtomicU64; BURI_RT_FIELDLESS_TAGS * FIELDLESS_ST
 /// **Why `cap` and not `rc`.** A tag bit in the count breaks the two things the
 /// count does. [`BURI_RT_IMMORTAL`] is `u64::MAX` and `incref` is a saturating
 /// add exactly so the sentinel is a fixed point with no branch on the hot side;
-/// a tag bit makes that add wrong. And MEMORY.md §5.3's licence for in-place
-/// reuse is the literal `rc == 1` of [`buri_rt_unique_cap`], which a tagged
-/// count fails for a block that is genuinely unique. `cap` has neither problem,
-/// and a capacity runs out of address space long before bit 63. It follows the
-/// `Str::len` ASCII flag, which spends the same bit position in the word next
-/// door (VALUE-MODEL.md §3.1); `middle::layout::CAP_SHARED_FLAG` is the
-/// compiler's copy of this number.
+/// a tag bit makes that add wrong. And the licence for in-place reuse is the
+/// literal `rc == 1` of [`buri_rt_unique_cap`], which a tagged count fails for
+/// a block that is genuinely unique. `cap` has neither problem, and a capacity
+/// runs out of address space long before bit 63. It follows the `Str::len`
+/// ASCII flag, which spends the same bit position in the word next door;
+/// `middle::layout::CAP_SHARED_FLAG` is the compiler's copy of this number.
 pub const BURI_RT_CAP_SHARED: u64 = 1 << 63;
 
 /// Bit 62 of `cap`: the block lives in a **scoped arena** and is not the
@@ -220,14 +219,14 @@ pub const BURI_RT_CAP_FLAGS: u64 = BURI_RT_CAP_SHARED | BURI_RT_CAP_ARENA;
 // marked, the ones allocated before that moment included. Before it, none
 // does.
 //
-// **Why the whole program and not the value.** MEMORY.md §5.5 states the
-// direction to be wrong in — *an over-set bit costs one copy; an under-counted
-// reference is a silent aliasing bug* — and a per-value mark is the direction
-// that can be under-set. Marking has to be **transitive**: a `[Str]` handed to
-// a step is a block whose *elements* the step increfs, and a `Str` inside a
-// closure's environment is a block two threads count. So a per-value mark is
-// a type-directed recursive walk, and a *shallow* one is exactly the
-// under-count the design forbids.
+// **Why the whole program and not the value.** There is a right direction to be
+// wrong in — *an over-set bit costs one copy; an under-counted reference is a
+// silent aliasing bug* — and a per-value mark is the direction that can be
+// under-set. Marking has to be **transitive**: a `[Str]` handed to a step is a
+// block whose *elements* the step increfs, and a `Str` inside a closure's
+// environment is a block two threads count. So a per-value mark is a
+// type-directed recursive walk, and a *shallow* one is exactly the under-count
+// the design forbids.
 //
 // **Why from the first fan-out and not from the first block.** Until a second
 // thread runs Buri code, one thread does every count, and a plain count is
@@ -492,7 +491,7 @@ unsafe fn rc_atomic<'a>(h: *mut Header) -> &'a AtomicU64 {
 /// How much an atomic reference operation adds or subtracts: `0` for an
 /// `IMMORTAL` block, `1` for a counted one.
 ///
-/// This is MEMORY.md §5.1's *saturation* carried onto the atomic path. A plain
+/// This is the increment's *saturation* carried onto the atomic path. A plain
 /// `fetch_add(1)` would take `u64::MAX` to zero and free every string literal
 /// in the program; a plain `fetch_sub(1)` would take it to `u64::MAX - 1` and
 /// free it on the next 2^64 decrements. Both backends open-code the same
@@ -508,8 +507,7 @@ fn atomic_delta(rc: &AtomicU64) -> u64 {
 }
 
 // The heap counters, so that `cli/tests/native/memory.rs` can assert "every
-// allocation is freed at exit" — the test MEMORY.md §2 asks for to defend the
-// acyclicity lemma.
+// allocation is freed at exit", which defends the acyclicity lemma.
 //
 // **Each thread counts into its own [`Tally`], and a reader sums them.** They
 // were four process-wide atomics, and a relaxed add is cheap only while one
@@ -975,31 +973,30 @@ fn finish_uncounted(raw: *mut u8, payload: u64, flags: u64) -> *mut u8 {
 // === G2 begin: the per-thread block caches =================================
 // ---------------------------------------------------------------------------
 //
-// MEMORY.md §5.4 states the cost of threads in two clauses: "reference
-// operations become atomic, and the allocator grows per-thread caches". The
-// first is the fork above. This is the second, and it is the smallest form of
-// it that is correct against the allocator this runtime actually has.
+// Threads cost two things: reference operations become atomic, and the
+// allocator grows per-thread caches. The first is the fork above. This is the
+// second, and it is the smallest form of it that is correct against the
+// allocator this runtime actually has.
 //
 // **Why exact sizes and not size classes.** A class allocator rounds a request
-// up, so `cap` comes back larger than the payload asked for — which MEMORY.md
-// §5.4 anticipates *and* §5.3 forbids for one case: the release glue of a
-// `[T]` walks `cap / stride` elements, so spare capacity in a block of counted
-// elements is a walk over slots nothing wrote. `buri_rt_grown_capacity` is
-// allowed to overshoot only because the fast paths that use it zero that
-// headroom for element types holding references, and the walk skips an
-// all-zero slot (`list.rs`'s `append_dest`). A cache hands out blocks nobody
-// zeroed — every block in the program passes through it — so it must not
-// change `cap` at all. Keying on the *exact* payload size gives a cache with
-// no semantic footprint whatever: `cap` is what it always was, `layout_for`
-// recovers the layout the block was made with, and the drop walk counts what
-// it always counted.
+// up, so `cap` comes back larger than the payload asked for — which in-place
+// reuse forbids for one case: the release glue of a `[T]` walks `cap / stride`
+// elements, so spare capacity in a block of counted elements is a walk over
+// slots nothing wrote. `buri_rt_grown_capacity` is allowed to overshoot only
+// because the fast paths that use it zero that headroom for element types
+// holding references, and the walk skips an all-zero slot (`list.rs`'s
+// `append_dest`). A cache hands out blocks nobody zeroed — every block in the
+// program passes through it — so it must not change `cap` at all. Keying on the
+// *exact* payload size gives a cache with no semantic footprint whatever: `cap`
+// is what it always was, `layout_for` recovers the layout the block was made
+// with, and the drop walk counts what it always counted.
 //
 // **What it costs, and where it is spent.** A hit is a load, a store and a
-// subtraction instead of a `malloc`; MEMORY.md §5.4 prices those at about five
-// cycles against about twenty. The slots reach 256 bytes because that is where
-// this language's allocation histogram is — a `Str`'s bytes, a fixed-size
-// aggregate, a list below the growth floor's first few doublings — and a block
-// above it is rare enough that a `malloc` per block is the right answer.
+// subtraction instead of a `malloc`: about five cycles against about twenty.
+// The slots reach 256 bytes because that is where this language's allocation
+// histogram is — a `Str`'s bytes, a fixed-size aggregate, a list below the
+// growth floor's first few doublings — and a block above it is rare enough that
+// a `malloc` per block is the right answer.
 //
 // **What it does not change.** `buri_rt_heap_stats` counts *blocks the program
 // asked for*, not calls this file made to `malloc`, so every number a test can
@@ -1046,12 +1043,12 @@ const CACHE_BYTES_FLOOR: u64 = 64 << 10;
 
 /// One thread's share of [`CACHE_BYTES`].
 ///
-/// **This is the "sized for thread count" of MEMORY.md §5.4.** The budget is
-/// stated for the process and divided, so that the cache's total footprint is
-/// a property of the program rather than of how wide the thread pool happens
-/// to be: sixteen threads get a sixteenth each rather than sixteen times the
-/// memory. `available_parallelism` is the thread count the pool is built for
-/// (design/native, track B, the `rt.rs` pool) and is asked once.
+/// **The cache is sized for thread count.** The budget is stated for the
+/// process and divided, so that the cache's total footprint is a property of
+/// the program rather than of how wide the thread pool happens to be: sixteen
+/// threads get a sixteenth each rather than sixteen times the memory.
+/// `available_parallelism` is the thread count the `rt.rs` pool is built for,
+/// and is asked once.
 fn cache_budget() -> u64 {
     static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
@@ -2264,8 +2261,7 @@ unsafe fn walks_resume_freed(t: &ThreadHeap) {
 //
 // **After the tally in `ThreadHeap`**, not in `Cache` or a thread-local of its
 // own: either of those moved the cache or the tally that every allocation
-// reads, and the string programs' cycles moved by up to 9%
-// (`design/PERFORMANCE.md` §6.67's layout effect).
+// reads, and the string programs' cycles moved by up to 9%.
 
 /// How many blocks past [`CACHE_MAX_PAYLOAD`] a thread keeps.
 const BIG_SLOTS: usize = 8;
@@ -2469,10 +2465,10 @@ fn big_close() {
 
 /// Grow or shrink a block in place where the allocator can, preserving `rc`.
 ///
-/// This is the fallback half of MEMORY.md §5.3's in-place reuse: the *uniquely
-/// owned, spare capacity* case never gets here, because the backend's `rc == 1`
-/// test writes the element and returns the same pointer. This is what runs when
-/// the capacity ran out and the value is still unique.
+/// This is the fallback half of in-place reuse: the *uniquely owned, spare
+/// capacity* case never gets here, because the backend's `rc == 1` test writes
+/// the element and returns the same pointer. This is what runs when the
+/// capacity ran out and the value is still unique.
 ///
 /// # Safety
 /// `p` must be a live payload pointer from [`buri_rt_alloc`], and the caller
@@ -2585,9 +2581,9 @@ pub unsafe extern "C" fn buri_rt_realloc(p: *mut u8, payload: u64) -> *mut u8 {
 /// Return a block to the allocator. Drop glue has already run.
 ///
 /// This is the tail of `decref`, split out because the backend open-codes
-/// everything up to it (MEMORY.md §5.1) and calls only the cold path. Freeing
-/// an `IMMORTAL` block is a no-op rather than an error: a generic path can
-/// reach one, and that is the whole reason the sentinel exists.
+/// everything up to it and calls only the cold path. Freeing an `IMMORTAL`
+/// block is a no-op rather than an error: a generic path can reach one, and
+/// that is the whole reason the sentinel exists.
 ///
 /// # Safety
 /// `p` must be a live payload pointer from [`buri_rt_alloc`] with no remaining
@@ -3367,10 +3363,10 @@ pub unsafe extern "C" fn buri_rt_incref(p: *mut u8) {
 
 /// The non-inlined `decref`, with drop-glue dispatch.
 ///
-/// `drop_glue` is the generated per-type `drop_T` (MEMORY.md §5.1) and is null
-/// for a type whose payload holds no references — a `Str`'s bytes, an `[Int]`,
-/// a struct of scalars — which is most of them. It is called with the payload
-/// pointer, before the block goes back, and must not free the block itself.
+/// `drop_glue` is the generated per-type `drop_T` and is null for a type whose
+/// payload holds no references — a `Str`'s bytes, an `[Int]`, a struct of
+/// scalars — which is most of them. It is called with the payload pointer,
+/// before the block goes back, and must not free the block itself.
 ///
 /// # Safety
 /// `p` is null or a live payload pointer, and `drop_glue`, where non-null, is
@@ -3449,9 +3445,8 @@ pub(crate) unsafe fn decref_dies(p: *mut u8) -> bool {
 /// Mark a block as never counted and never freed.
 ///
 /// The compiler knows about `IMMORTAL` statically for literals and interned
-/// aggregates and emits no reference operations for them at all (MEMORY.md
-/// §5.2). This is for a value that reached a generic path — and for the
-/// runtime's own statics.
+/// aggregates and emits no reference operations for them at all. This is for a
+/// value that reached a generic path — and for the runtime's own statics.
 ///
 /// # Safety
 /// `p` is null or a live payload pointer.
@@ -3492,7 +3487,7 @@ pub unsafe extern "C" fn buri_rt_rc(p: *mut u8) -> u64 {
     unsafe { (*header(p)).rc }
 }
 
-/// The usable payload bytes of a block — MEMORY.md §5.3's reuse test reads it.
+/// The usable payload bytes of a block — the in-place reuse test reads it.
 ///
 /// # Safety
 /// `p` must be a live payload pointer.
@@ -3524,8 +3519,7 @@ pub unsafe extern "C" fn buri_rt_heap_stats(out: *mut BuriHeapStats) {
     }
 }
 
-/// Blocks allocated and not yet freed. Zero at exit is the property
-/// MEMORY.md §2 asks a test to assert.
+/// Blocks allocated and not yet freed. A test asserts it is zero at exit.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_live_blocks() -> u64 {
     tallied()[0]
@@ -3535,16 +3529,15 @@ pub extern "C" fn buri_rt_live_blocks() -> u64 {
 // The test-mode heap check: an exit audit, and a quarantine for freed blocks
 // ---------------------------------------------------------------------------
 //
-// **What this section is for.** MEMORY.md §2 asks for a test that says "every
-// block this program allocated was freed by the time it exited", and the four
-// counters above make that question answerable — but only one program at a
-// time, through a C probe linked beside it, in the handful of suites that
-// remembered to ask. The reference-counting pass in `middle/rc.rs` is a
-// whole-program analysis whose failures are *silent*: a missing decrement
-// leaks, an extra one frees a block something is still reading, and neither
-// shows up in what the program printed until the recycled memory happens to
-// hold something that changes an answer. A net made of hand-picked cases
-// catches the bug somebody thought of.
+// **What this section is for.** A test should be able to say "every block this
+// program allocated was freed by the time it exited", and the four counters
+// above make that question answerable — but only one program at a time, through
+// a C probe linked beside it, in the handful of suites that remembered to ask.
+// The reference-counting pass in `middle/rc.rs` is a whole-program analysis
+// whose failures are *silent*: a missing decrement leaks, an extra one frees a
+// block something is still reading, and neither shows up in what the program
+// printed until the recycled memory happens to hold something that changes an
+// answer. A net made of hand-picked cases catches the bug somebody thought of.
 //
 // So the invariant moves into the runtime, where **every** program that runs
 // under a harness gets it for free:
@@ -3635,11 +3628,11 @@ impl HeapCheck {
 ///
 /// Three properties, and all three are load-bearing. It is not
 /// [`BURI_RT_IMMORTAL`], so a reference operation does not skip it. It is not
-/// 1, so the uniqueness test in MEMORY.md §5.3 answers "no" and nothing writes
-/// through a stale pointer in place. And it is roughly 6e16 away from zero in
-/// both directions, so no amount of open-coded decrementing reaches the cold
-/// path: a program that could do 1e16 reference operations on one dead block
-/// has been running for a year.
+/// 1, so the uniqueness test answers "no" and nothing writes through a stale
+/// pointer in place. And it is roughly 6e16 away from zero in both directions,
+/// so no amount of open-coded decrementing reaches the cold path: a program
+/// that could do 1e16 reference operations on one dead block has been running
+/// for a year.
 const QUARANTINE_RC: u64 = 0x00DE_AD00_0000_0000;
 
 /// The byte a quarantined payload is filled with.
@@ -4218,7 +4211,7 @@ extern "C" fn heap_audit() {
 }
 
 // ---------------------------------------------------------------------------
-// Uniqueness, and the growth policy over it (MEMORY.md §5.3)
+// Uniqueness, and the growth policy over it
 // ---------------------------------------------------------------------------
 
 /// The smallest capacity a growing block is given, in bytes.
@@ -4226,8 +4219,8 @@ extern "C" fn heap_audit() {
 /// One 16-byte header's worth of payload for eight `i64`s: the point is that a
 /// list built one element at a time does not reallocate for the first handful,
 /// and a floor smaller than a cache line buys nothing. Named here rather than
-/// spelled at each call site because MEMORY.md §5.3 documents the policy and a
-/// policy in three places is three policies.
+/// spelled at each call site because a policy in three places is three
+/// policies.
 pub const BURI_RT_GROWTH_FLOOR: u64 = 64;
 
 /// The capacity to give a block that needs `needed` bytes and had `old_cap`.
@@ -4257,7 +4250,7 @@ pub fn buri_rt_grown_capacity(needed: u64, old_cap: u64) -> u64 {
 /// The capacity comes back masked ([`BURI_RT_CAP_MASK`]): callers spend it as a
 /// byte count, and the reserved bit is not part of one.
 ///
-/// This is MEMORY.md §5.3's test, and it is the whole licence for the in-place
+/// This is the uniqueness test, and it is the whole licence for the in-place
 /// writes in `list.rs` and `text.rs`. The reasoning it rests on, stated once
 /// here because every caller depends on it:
 ///
@@ -4290,11 +4283,11 @@ pub fn buri_rt_grown_capacity(needed: u64, old_cap: u64) -> u64 {
 /// take the licence and write through the same block.
 ///
 /// So [`BURI_RT_CAP_SHARED`] is the second half of the test, and it is a
-/// **conservative** half in the direction MEMORY.md §5.5 names: a marked block
-/// answers `None`, the caller allocates and copies, and what an over-set mark
-/// costs is that copy. `IMMORTAL` and the mark are the two ways to fail it and
-/// neither can be un-failed, which is what makes the answer stable in a way a
-/// count read on another thread is not.
+/// **conservative** half in the safe direction: a marked block answers `None`,
+/// the caller allocates and copies, and what an over-set mark costs is that
+/// copy. `IMMORTAL` and the mark are the two ways to fail it and neither can be
+/// un-failed, which is what makes the answer stable in a way a count read on
+/// another thread is not.
 ///
 /// It is one load and one test more than G2's version — of the `cap` word this
 /// function was already going to read for its answer.
@@ -4342,8 +4335,7 @@ pub unsafe fn buri_rt_unique_cap(p: *const u8) -> Option<u64> {
 /// marked block is a compare-and-swap from `1` to `2` instead, so at most one
 /// of them wins and the rest copy. The winner's new reference is the one its
 /// result holds. `Acquire`, so the winner sees any slot a longer, now-dead
-/// descriptor wrote on another thread. MEMORY.md §5.1, "Claiming a marked
-/// block", has the whole argument.
+/// descriptor wrote on another thread.
 ///
 /// A settled block fails before either test, whatever its count: a claim is a
 /// licence to append in place, and [`buri_rt_unique_cap`]'s "A settled block is
@@ -4413,11 +4405,11 @@ pub unsafe fn buri_rt_unclaim(p: *const u8) {
 
 /// `host.alloc.allocate(bytes) -> Region(bytes)`.
 ///
-/// MEMORY.md §7: the charge is a function of the *types*, computed by
-/// `middle::layout`, so it is the same number on both backends and both
-/// platforms. `allocate` is the one row that charges its own argument, and
-/// `HostAllocator` is zero-sized and unbounded, so this returns what it was asked
-/// for and the accounting is the caller's.
+/// The charge is a function of the *types*, computed by `middle::layout`, so it
+/// is the same number on both backends and both platforms. `allocate` is the
+/// one row that charges its own argument, and `HostAllocator` is zero-sized and
+/// unbounded, so this returns what it was asked for and the accounting is the
+/// caller's.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_host_allocator_allocate(bytes: i64) -> i64 {
     bytes
@@ -4428,16 +4420,16 @@ pub extern "C" fn buri_rt_host_allocator_allocate(bytes: i64) -> i64 {
 // ---------------------------------------------------------------------------
 //
 // `GeneralPurpose`, `Arena` and `FixedBuffer` are one counter with three
-// policies over it (MEMORY.md §7.2), and each carries a handle into this table
-// rather than its own totals: Buri has no mutation, so a running total cannot
-// live in the struct that reports it.
+// policies over it, and each carries a handle into this table rather than its
+// own totals: Buri has no mutation, so a running total cannot live in the
+// struct that reports it.
 //
 // What is counted is what `core/alloc` says is counted — every `allocate`, at
-// the bytes it asked for, which is the cost model's last row. This table is
-// not the heap accounting above it and does not want to be: the live byte count is a
-// measurement of `malloc`, and a charge is a *definition* evaluated from the
-// types (MEMORY.md §7.1), so the two disagree by construction and only one of
-// them is the same number on the JavaScript backend.
+// the bytes it asked for, which is the cost model's last row. This table is not
+// the heap accounting above it and does not want to be: the live byte count is
+// a measurement of `malloc`, and a charge is a *definition* evaluated from the
+// types, so the two disagree by construction and only one of them is the same
+// number on the JavaScript backend.
 //
 // A `Mutex` rather than a bare `static mut` for the same reason `rng.rs` uses
 // one: the language has no threads, so it is never contended, and an
@@ -4948,13 +4940,13 @@ pub extern "C" fn buri_rt_alloc_arena_total(handle: i64) -> i64 {
 // entry, including the ones this runtime makes for itself.
 //
 // That is an *over*-approximation of "charged to the `Scoped`", and it is the
-// safe end of the asymmetry MEMORY.md §5.5 states: a block that should have
-// been on the heap and is in the arena is copied out with the answer or dies
-// with the scope, which is correct and occasionally costs a copy; a block that
-// should have been in the arena and is on the heap is also correct, and merely
-// misses the optimisation. Neither direction dangles, because a value's
-// lifetime never exceeds the extent it was made in except by being the answer,
-// and the answer is deep-copied ([`buri_rt_copy_block`]).
+// safe end of the asymmetry: a block that should have been on the heap and is
+// in the arena is copied out with the answer or dies with the scope, which is
+// correct and occasionally costs a copy; a block that should have been in the
+// arena and is on the heap is also correct, and merely misses the optimisation.
+// Neither direction dangles, because a value's lifetime never exceeds the
+// extent it was made in except by being the answer, and the answer is
+// deep-copied ([`buri_rt_copy_block`]).
 //
 // ## Per thread, and what a task inside a scope gets
 //
@@ -5320,7 +5312,7 @@ impl Drop for Uncrossed {
 }
 
 /// The same for a `Str`, whose value is `{ base, ptr, len }` and whose `ptr`
-/// points **into** `base` rather than at it (VALUE-MODEL.md §3).
+/// points **into** `base` rather than at it.
 ///
 /// One function rather than three instructions in each backend because the
 /// rebase is the whole of the difference: a copied `Str` has to keep pointing
@@ -5356,7 +5348,7 @@ pub unsafe extern "C" fn buri_rt_copy_str(s: *mut u8) {
 // === G5 end ===============================================================
 
 // ---------------------------------------------------------------------------
-// The per-thread Buri data stack (design/native track B, slice B7)
+// The per-thread Buri data stack
 // ---------------------------------------------------------------------------
 //
 // A stencil artifact runs on **two** stacks. The machine stack is the OS's and
@@ -5480,9 +5472,9 @@ const STACK_DECOMMIT_EVERY: u32 = 1024;
 // `mprotect` and to `abort` by name into every artifact, so both symbols are
 // already part of what a Buri program links against.
 //
-// Unix only, which is what this runtime is: `ARCHITECTURE.md` §9 admits
-// `Linux` and `Macos` and refuses cross-linking, and `cli/build.rs` builds
-// the archive for the host triple alone.
+// Unix only, which is what this runtime is: the toolchain targets Linux and
+// macOS and refuses cross-linking, and `cli/build.rs` builds the archive for
+// the host triple alone.
 unsafe extern "C" {
     fn mmap(
         addr: *mut core::ffi::c_void,
@@ -5927,11 +5919,11 @@ thread_local! {
 /// **Gives an idle thread stack's pages back to the kernel** and the block
 /// back to this thread's free list.
 ///
-/// A released block is *fully empty* by construction — no entry thunk is
-/// inside it, and nothing above the base is live — so this is the moment
-/// MEMORY.md's chunk lifecycle has to answer for. Everything above
-/// [`BURI_RT_STACK_WARM`] is decommitted; the retained prefix, the mapping and
-/// its `PROT_NONE` guard all survive.
+/// A released block is *fully empty* by construction — no entry thunk is inside
+/// it, and nothing above the base is live — so this is the moment the chunk
+/// lifecycle has to answer for. Everything above [`BURI_RT_STACK_WARM`] is
+/// decommitted; the retained prefix, the mapping and its `PROT_NONE` guard all
+/// survive.
 ///
 /// **Three clauses decide whether this release is one that decommits**, and
 /// between them they are the hysteresis the row asks for:
@@ -6046,7 +6038,7 @@ fn decommit_stack(base: *mut u8) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// The per-task machine stack (design/native track B, slice B9)
+// The per-task machine stack
 // ---------------------------------------------------------------------------
 //
 // The *other* stack. Everything above this line is the Buri data stack — the
@@ -7016,7 +7008,7 @@ mod tests {
     /// `Tasks.parallel` reading `rc == 1` off its closure's list is one of
     /// several threads reading the same `1`. G2's own handover note said this
     /// function would need a second look on the day the bit was live; this is
-    /// that look, taken in the over-set direction MEMORY.md §5.5 names.
+    /// that look, taken in the over-set direction.
     ///
     /// The count is still the *other* half of the test, and the case asserts
     /// both: a marked block fails at one and at two, and an unmarked one still
@@ -7134,8 +7126,7 @@ mod tests {
     }
 
     /// A thread's share of the cache is the process budget divided by the
-    /// threads, with a floor — the "sized for thread count" of MEMORY.md
-    /// §5.4.
+    /// threads, with a floor.
     #[test]
     fn the_cache_budget_is_a_share_of_one_process_wide_number() {
         let b = cache_budget();
@@ -8235,7 +8226,7 @@ mod tests {
     /// `buri_rt_incref` in the copy path would be the obvious wrong
     /// implementation, and it would leave the source at three — and the copy's
     /// count is one, which is what makes it uniquely owned and therefore
-    /// eligible for MEMORY.md §5.3's in-place write.
+    /// eligible for an in-place write.
     #[test]
     fn a_copy_is_not_a_share() {
         let p = buri_rt_alloc(64);
@@ -8320,11 +8311,10 @@ mod tests {
 
     /// **A `Str`'s `ptr` is rebased onto the copy.**
     ///
-    /// `Str` is `{ base, ptr, len }` and `ptr` points *into* `base`
-    /// (VALUE-MODEL.md §3), so a copy that replaced only the block would leave
-    /// the value addressing the block the scope is about to unmap — a
-    /// use-after-free that reads correctly until the pages go back, which is
-    /// the worst kind.
+    /// `Str` is `{ base, ptr, len }` and `ptr` points *into* `base`, so a copy
+    /// that replaced only the block would leave the value addressing the block
+    /// the scope is about to unmap — a use-after-free that reads correctly
+    /// until the pages go back, which is the worst kind.
     #[test]
     fn copying_a_str_rebases_the_pointer_into_the_copy() {
         let base = buri_rt_alloc(16);

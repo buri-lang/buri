@@ -1,9 +1,8 @@
 //! Checked-in and digest-pinned benchmark corpora: the manifest, the digest,
 //! discovery, `--record` and `--pin`.
 //!
-//! `design/PERFORMANCE.md` §3.1 states the three-kind scheme this half
-//! implements. The short version: a generated corpus buys scale and coverage
-//! and cannot silently fall out of the language; a saved one buys
+//! This half implements the three-kind scheme. A generated corpus buys scale
+//! and coverage and cannot silently fall out of the language; a saved one buys
 //! **byte-stability over time**, and that is the only thing it buys; a pinned
 //! one buys the same byte-stability at a scale no git history should carry,
 //! by checking in the digest instead of the bytes. Two runs a year apart
@@ -90,8 +89,8 @@ pub struct Manifest {
     ///
     /// Absent means `true`, so a manifest written before the key existed means
     /// today what it meant then, and [`Manifest::render`] writes the key only
-    /// when it is false. A native row costs about thirty times a JS one, and
-    /// `design/PERFORMANCE.md` §4 states which pinned corpora are worth it.
+    /// when it is false. A native row costs about thirty times a JS one, so
+    /// only a few pinned corpora are worth it.
     pub native: bool,
 }
 
@@ -101,12 +100,11 @@ impl Manifest {
     ///
     /// The profile's, when the corpus *is* the profile. A corpus whose `params`
     /// move anything the profile does not is a parameter point rather than the
-    /// profile, and a parameter point is a stress shape by
-    /// `design/PERFORMANCE.md` §3's own definition — one dial pushed until it is
-    /// most of the corpus. Quoting one against a goal stated over representative
-    /// source is the thing §3 forbids, and deriving the family here is what makes
-    /// it unrepresentable rather than a naming convention somebody has to
-    /// remember.
+    /// profile, and a parameter point is a stress shape: one dial pushed until
+    /// it is most of the corpus. Quoting one against a goal stated over
+    /// representative source is forbidden, and deriving the family here is
+    /// what makes it unrepresentable rather than a naming convention somebody
+    /// has to remember.
     pub fn family(&self) -> Family {
         let Some((family, profile)) = generate::profile(&self.profile) else {
             return Family::Stress;
@@ -119,8 +117,7 @@ impl Manifest {
 
     fn render(&self) -> String {
         format!(
-            "# Provenance for a benchmark corpus. See design/PERFORMANCE.md §3.1\n\
-             # and the README beside this file.\n\
+            "# Provenance for a benchmark corpus. See the README beside this file.\n\
              name = {}\n\
              profile = {}\n\
              generator_revision = {}\n\
@@ -238,7 +235,7 @@ pub fn manifest(dir: &Path) -> Result<Manifest, String> {
 ///
 /// Files are read here, at work-list construction — exactly where the harness
 /// calls `generate::program` for the generated half — so that no file is read
-/// inside a timer, which is what `design/PERFORMANCE.md` §2 requires.
+/// inside a timer.
 pub fn load(dir: &Path) -> Result<(Manifest, Program), String> {
     let manifest = manifest(dir)?;
 
@@ -341,8 +338,7 @@ pub fn record(
     let size = program.bytes() as u64;
     if size > MAX_CORPUS_BYTES {
         return Err(format!(
-            "{name} is {} KiB, over the {} KiB per-corpus cap; generate it instead \
-             (design/PERFORMANCE.md §3.1)",
+            "{name} is {} KiB, over the {} KiB per-corpus cap; generate it instead",
             size / 1024,
             MAX_CORPUS_BYTES / 1024
         ));
@@ -403,7 +399,7 @@ pub fn record(
 // the source regenerated on every run and the digest checked *before* any timer
 // starts. It buys the byte-certainty a saved corpus buys, at a scale a saved
 // corpus cannot have — 1,000,000 lines is 35 MB, and the per-corpus cap is
-// 512 KiB for a reason. `design/PERFORMANCE.md` §3.1 states the scheme.
+// 512 KiB for a reason.
 
 /// Where the pinned manifests live.
 ///

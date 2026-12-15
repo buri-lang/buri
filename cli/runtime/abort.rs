@@ -2,15 +2,14 @@
 //!
 //! SPEC 6.9 — an abort is a write to standard error and an exit, never an
 //! unwind. There is nothing to unwind: the language has no exceptions, which is
-//! also why the native backends emit no `.eh_frame` (CODEGEN-STENCIL.md §11).
+//! also why the native backends emit no `.eh_frame`.
 //!
 //! ## Parity with JavaScript
 //!
-//! VALUE-MODEL.md §12 row 14 says the abort message and the exit status must
-//! agree between backends, and `cli/tests/crash/` is where that is pinned: each
-//! file's `// CRASH:` line is a substring the process's standard error must
-//! contain. Four messages are pinned today and all four are byte-identical
-//! here to `runtime.js`:
+//! The abort message and the exit status must agree between backends, and
+//! `cli/tests/crash/` is where that is pinned: each file's `// CRASH:` line is
+//! a substring the process's standard error must contain. Four messages are
+//! pinned today and all four are byte-identical here to `runtime.js`:
 //!
 //! | Message | JavaScript | Corpus |
 //! |---|---|---|
@@ -52,13 +51,12 @@
 //!
 //! ## What is missing
 //!
-//! CODEGEN-STENCIL.md §11 wants an abort to print a stack trace by walking the
-//! frame-pointer chain and resolving each return address against a
-//! `.buri_symbols` section. No native backend emits that section yet — §9 of
-//! that document lists it as a gap — so the walk cannot be written before the
-//! thing it reads exists. It is
-//! additive when it arrives: it hangs off [`buri_rt_abort`] without changing
-//! the message or the status, so nothing pinned above moves.
+//! An abort should print a stack trace by walking the frame-pointer chain and
+//! resolving each return address against a `.buri_symbols` section. No native
+//! backend emits that section yet, so the walk cannot be written before the
+//! thing it reads exists. It is additive when it arrives: it hangs off
+//! [`buri_rt_abort`] without changing the message or the status, so nothing
+//! pinned above moves.
 
 use crate::host::buri_rt_flush;
 use std::io::Write;

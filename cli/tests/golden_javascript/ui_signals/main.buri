@@ -1,9 +1,8 @@
 // Signals, memos and watchers reach the runtime as three intrinsic calls and
-// two ordinary arrow functions (design/ui-reactivity.md, "Runtime"). There is
-// no compiler work behind reactivity beyond the platform module and its
-// intrinsics: a Buri lambda is a JavaScript arrow function, so a memo's body
-// is handed to `$host_HostUi_memo` unchanged and the graph in the runtime
-// calls it back with the `Scope` it minted.
+// two ordinary arrow functions. There is no compiler work behind reactivity
+// beyond the platform module and its intrinsics: a Buri lambda is a JavaScript
+// arrow function, so a memo's body is handed to `$host_HostUi_memo` unchanged
+// and the graph in the runtime calls it back with the `Scope` it minted.
 //
 // What a watcher does is invisible here on purpose. A reactive closure
 // receives a `Scope`, which grants reading the graph and nothing else, so it

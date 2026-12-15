@@ -3720,10 +3720,9 @@ fn breakable(t: &Tree, e: ExprId) -> bool {
     }
 }
 
-/// A block-like expression may not head a postfix chain (design/grammar-rationale.md 12.13), so it
-/// gets parentheses — a bare `{ … }` as much as an `if` or a `match`:
-/// `{ 1 }.abs()` does not parse. So does anything that binds looser than a
-/// postfix operator.
+/// A block-like expression may not head a postfix chain, so it gets parentheses
+/// — a bare `{ … }` as much as an `if` or a `match`: `{ 1 }.abs()` does not
+/// parse. So does anything that binds looser than a postfix operator.
 fn needs_parens(t: &Tree, e: ExprId) -> bool {
     expr_prec(t, e) < 10 || t.kind(e).is_block_like()
 }
@@ -3836,8 +3835,8 @@ fn left_bp(p: u8) -> u8 {
 
 fn expr_prec(t: &Tree, e: ExprId) -> u8 {
     match t.expr(e) {
-        // A lambda's body extends maximally to the right, so it is never a
-        // bare operand (design/grammar-rationale.md 12.11).
+        // A lambda's body extends maximally to the right, so it is never a bare
+        // operand.
         ExprView::Lambda { .. } => 0,
         ExprView::Binary { op, .. } => binop_prec(op),
         ExprView::Unary { .. } => 9,

@@ -205,7 +205,7 @@ enum Chosen {
 /// done and what the recorded cases hold it to. Under `--watch` the same text
 /// is held instead, because the loop cannot know whether a pass is worth a run
 /// separator until the pass has finished: a pass served entirely from the cache
-/// prints nothing at all (BUILD-AND-WATCH.md §4.4).
+/// prints nothing at all.
 enum Out {
     Direct,
     Held(String),
@@ -361,7 +361,7 @@ fn one_pass(
     // set is collected before the refusal rather than after it — under `--watch`
     // an unparseable `BUILD.buri` shows its diagnostics and the loop carries on
     // watching, with the file that broke it in the set. An error state is a
-    // state, not an exit (BUILD-AND-WATCH.md §4.3).
+    // state, not an exit.
     let broken = session.report();
     if broken && !watching {
         return watch::Pass {
@@ -2535,9 +2535,9 @@ fn native_ready(platform: Platform, flags: &arguments::Flags) -> bool {
     let output = crate::build::buildfile::Output::for_platform(platform, Span::NONE);
     let target = actions::target_of(&output);
     // A test must *run*, so its artifact has to be one this host can execute —
-    // its own. `buri build` cross-links a Linux artifact from a mac
-    // (ARCHITECTURE.md §9), but a suite only ever names the host's own native
-    // platform ([`runs_of`]), so that is held rather than asked.
+    // its own. `buri build` cross-links a Linux artifact from a mac, but a suite
+    // only ever names the host's own native platform ([`runs_of`]), so that is
+    // held rather than asked.
     actions::native_ready(target, actions::profile_of(flags))
         && crate::build::spawn::resolve(&linker_name()).is_some()
 }
@@ -6693,10 +6693,9 @@ mod tests {
     /// The seed a suite schedules with is a function of its key and of nothing
     /// else.
     ///
-    /// The point of the row in `DECISIONS.md` stated as a test: two calls agree,
-    /// two different keys disagree, and nothing here reads a clock. A generator
-    /// in this position would make `Cache::put` store a record the next run
-    /// could not have produced.
+    /// Two calls agree, two different keys disagree, and nothing here reads a
+    /// clock. A generator in this position would make `Cache::put` store a
+    /// record the next run could not have produced.
     #[test]
     fn a_suites_seed_is_its_own_key_and_nothing_else() {
         let one = crate::build::cache::ActionKey::of(b"a suite");

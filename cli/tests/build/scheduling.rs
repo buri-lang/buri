@@ -536,12 +536,12 @@ fn test_statuses(run: &Run) -> std::collections::BTreeMap<(String, String), Stri
         .collect()
 }
 
-/// **Each of many suites is reused or re-run on its own key** (PERFORMANCE.md
-/// §6.76). `buri test` keys every suite on all cores before it looks any up.
-/// Thirty-six suites, a third native, a third on JavaScript and a third on
-/// both, run, then run again with nothing changed, then with three of them
-/// broken, then fixed. A key handed to the wrong suite would serve one suite
-/// another's verdict, or re-run one nobody touched.
+/// **Each of many suites is reused or re-run on its own key**. `buri test` keys
+/// every suite on all cores before it looks any up. Thirty-six suites, a third
+/// native, a third on JavaScript and a third on both, run, then run again with
+/// nothing changed, then with three of them broken, then fixed. A key handed to
+/// the wrong suite would serve one suite another's verdict, or re-run one
+/// nobody touched.
 #[test]
 fn many_suites_are_each_reused_or_re_run_on_their_own_key() {
     let scratch = Scratch::repo("many-suites-keyed");

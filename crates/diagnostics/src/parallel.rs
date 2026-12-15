@@ -62,7 +62,7 @@ pub fn width(len: usize) -> usize {
 
 /// The cores whole-program work spreads over: all of them, or `BURI_THREADS`
 /// where it's set. `BURI_THREADS=1` keeps that work on one thread, so a
-/// profile's instruction counts hold still under load (design/PERFORMANCE.md §8).
+/// profile's instruction counts hold still under load.
 pub fn cores() -> usize {
     static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CORES.get_or_init(|| {
@@ -83,7 +83,7 @@ fn threads() -> Option<usize> {
 
 /// Whether `BURI_THREADS=1` asked for one thread. Threads running at once
 /// interleave by the clock, even under callgrind, which moves a counted build's
-/// cache misses from run to run (`design/PERFORMANCE.md` §6.82).
+/// cache misses from run to run.
 pub fn one_thread() -> bool {
     threads() == Some(1)
 }

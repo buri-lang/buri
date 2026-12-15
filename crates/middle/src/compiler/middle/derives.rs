@@ -11,8 +11,6 @@
 //! So the native branch generates a function per type per operation, and the
 //! descriptor tables do not exist in a native artifact at all.
 //!
-//! Design: `design/native/VALUE-MODEL.md` §9, `ARCHITECTURE.md` §2.1.
-//!
 //! # What a derive *is*, after monomorphization
 //!
 //! There is no `derive` node in the tree. `monomorphize::structural_call`
@@ -99,20 +97,17 @@
 //! program that prints `x.hash()` prints the same number on both backends, and
 //! the conformance suite is what would notice if it stopped doing so. Where
 //! JavaScript's own representation leaks into its answer — `Some(None)` is a
-//! sentinel object there and a niche-encoded pointer natively
-//! (VALUE-MODEL.md §6) — the native side follows the *value*, and that
-//! divergence is named in `design/native/DECISIONS.md`'s terms rather than
-//! silently reproduced.
+//! sentinel object there and a niche-encoded pointer natively — the native side
+//! follows the *value* rather than silently reproducing the divergence.
 //!
 //! # Sharing
 //!
 //! One function per **shape**, not per type: `struct Meters(I64)` and
 //! `struct Seconds(I64)` share `equal`, `cmp` and `hash`, because a derived
-//! comparison reads offsets and the two layouts are identical — VALUE-MODEL.md
-//! §5 fixes layout as declaration order with natural alignment and no
-//! reordering, so "same field types in the same order" *is* "same layout".
-//! `show` and `toJson` print names, so their shape key carries the names and
-//! the two do not share.
+//! comparison reads offsets and the two layouts are identical — layout is
+//! declaration order with natural alignment and no reordering, so "same field
+//! types in the same order" *is* "same layout". `show` and `toJson` print
+//! names, so their shape key carries the names and the two do not share.
 //!
 //! The parameter type recorded on a shared function names whichever of the
 //! sharing types was reached first. That is deliberate and is safe for exactly
@@ -1920,7 +1915,7 @@ impl Generator {
     }
 
     /// `match cmp(a.0, b.0) { .Equal => <the rest>, c => c }`, which is the
-    /// lexicographic order VALUE-MODEL.md and `$cmp` both give.
+    /// lexicographic order native layout and `$cmp` both give.
     fn compare_fields(
         &mut self,
         fields: &[(FieldId, usize)],
@@ -1998,7 +1993,7 @@ impl Generator {
     /// Up to [`RANKED_COMPARE_MIN`] variants, each arm for `a` matches `b`
     /// against every variant, which is a direct jump per pair. Past it the
     /// variants are ranked once each and the ranks compared, because `n²` arms
-    /// for `n` variants was 90,000 arms at 300 (PERFORMANCE.md §6.32).
+    /// for `n` variants was 90,000 arms at 300.
     fn compare_enum(
         &mut self,
         desc: usize,
@@ -2205,8 +2200,7 @@ impl Generator {
     /// The arm patterns for variant `vi` on each of `sides`. Up to
     /// [`EAGER_FIELDS_MAX`] fields they bind the whole payload. Past it they
     /// bind nothing, because every field bound at the arm's entry is a load
-    /// there, and 401 of them in one region made `llc` quadratic
-    /// (PERFORMANCE.md §6.34).
+    /// there, and 401 of them in one region made `llc` quadratic.
     fn payload(
         &mut self,
         ty: &Ty,
@@ -2352,8 +2346,8 @@ impl Generator {
     /// `acc`: it appends its text to the string it is handed and hands that
     /// string to the worker of each field that can be deep, so each byte is
     /// written once. `str.concat` takes the string, which is unique, and grows
-    /// it in place, doubling when it is full (MEMORY.md §5.3). A field that
-    /// can't be deep is rendered by its own `show` and appended.
+    /// it in place, doubling when it is full. A field that can't be deep is
+    /// rendered by its own `show` and appended.
     ///
     /// Text after a deep field is owed rather than written, so that the field
     /// is the worker's last act: a call in tail position, which
@@ -5339,8 +5333,8 @@ impl Generator {
         // A leaf expansion may write an operand twice (`a < b`, then `a > b`)
         // or not at all (`()` is equal to `()`). A primitive's writes each
         // exactly once and can't fail, so it takes the operands themselves.
-        // Copying them copied a hash's accumulator at every field, which made
-        // a wide struct's hash `n²` (PERFORMANCE.md §6.36).
+        // Copying them copied a hash's accumulator at every field, which made a
+        // wide struct's hash `n²`.
         if prim && op != Op::Compare {
             return self.leaf(op, desc, args);
         }
@@ -5527,10 +5521,10 @@ fn decoder_body(f: &mut Func, decoder: FuncIdx, [root, suffix]: [Expr; 2]) {
 /// values, where there is a generated `Show` at the type to render them with.
 ///
 /// This is the substitution the module docs name: a descriptor reaches no
-/// native artifact (VALUE-MODEL.md §9), so the descriptor `report` was handed
-/// becomes a *call* at the type, and what reaches the runtime is two `Str`s
-/// rather than a value and a walk. The bytes are then the program's own —
-/// `$show`'s, by way of the `Show` this pass generates — which is what lets one
+/// native artifact, so the descriptor `report` was handed becomes a *call* at
+/// the type, and what reaches the runtime is two `Str`s rather than a value and
+/// a walk. The bytes are then the program's own — `$show`'s, by way of the
+/// `Show` this pass generates — which is what lets one
 /// `commands/test.rs::report_failure` state the failure format for both
 /// backends instead of each runtime having its own.
 ///

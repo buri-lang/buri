@@ -391,8 +391,8 @@ pub struct Program {
     /// It is recorded here because `middle::derives` runs with a `Program` and
     /// no `Tables`, and a derived function has to be told which codegen unit it
     /// belongs in — the unit of the type it was derived for. Without it every
-    /// derived function in the program lands in `root` (ARCHITECTURE.md §5.1),
-    /// which is then invalidated by any new derive anywhere.
+    /// derived function in the program lands in `root`, which is then
+    /// invalidated by any new derive anywhere.
     pub desc_modules: Vec<Option<String>>,
     /// Which descriptor describes a type, so the backend can compile a
     /// structural operation *at* a type instead of calling a runtime walker
@@ -3917,12 +3917,12 @@ const GENERIC_INTRINSICS: &[&str] = &[
     // rather than a use of the four above: *the block itself*.
     //
     // Every value these move is a one-element `[T]` — a message, a state, an
-    // answer — and a `[T]` is `{ ptr, len }` whatever `T` is (VALUE-MODEL.md
-    // §4). So nothing about the element crosses and nothing needs to: the
-    // runtime takes a reference on the block, puts it in a queue or a slot,
-    // and hands that same reference back. It never indexes one, never copies
-    // an element out of one, and never frees one — `cli/runtime/rt.rs`'s
-    // `Held` is the whole of what it does with it.
+    // answer — and a `[T]` is `{ ptr, len }` whatever `T` is. So nothing about
+    // the element crosses and nothing needs to: the runtime takes a reference
+    // on the block, puts it in a queue or a slot, and hands that same reference
+    // back. It never indexes one, never copies an element out of one, and never
+    // frees one — `cli/runtime/rt.rs`'s `Held` is the whole of what it does
+    // with it.
     //
     // That is what makes the erasure *complete* rather than merely tolerated.
     // A stride would be the wrong carrier here rather than a missing one: the

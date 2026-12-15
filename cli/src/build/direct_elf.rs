@@ -1,6 +1,6 @@
 //! The direct linker for Linux: a debug program written whole by `buri` as a
 //! static PIE, from its objects and the parts of the runtime, musl and the
-//! unwinder it reaches, with no linker process (`design/CUSTOM_LINKER.md`).
+//! unwinder it reaches, with no linker process.
 //!
 //! It does what `ld.lld -static -pie --gc-sections --strip-debug` does with the
 //! same inputs, in the same order:

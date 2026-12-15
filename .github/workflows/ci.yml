@@ -631,7 +631,7 @@ jobs:
         with:
           step: keep
 
-  # The compile goals, counted (design/PERFORMANCE.md §6.82): a cold dev
+  # The compile goals, counted: a cold dev
   # `buri build //...` of each generated workspace at its `ci` size, and what
   # `buri test //...` builds of the monorepo one, under
   # callgrind's cache simulation with pinned cache sizes. Each goal phase's
@@ -661,7 +661,7 @@ jobs:
         with:
           step: restore
       - run: nix develop .#perf -c cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci
-      # The instruction-count gate's aarch64 half (design/PERFORMANCE.md §9):
+      # The instruction-count gate's aarch64 half:
       # the runtime benchmark's stencil build and the runtime kernels' release
       # and dev builds, counted twice.
       - if: always()
@@ -787,7 +787,7 @@ jobs:
         with:
           step: keep
 
-  # The instruction-count gate (design/PERFORMANCE.md §9): fixed workloads,
+  # The instruction-count gate: fixed workloads,
   # counted by cachegrind, against `cli/benches/instructions/baseline.txt`.
   # Counts are exact where a timer is noise, so this blocks. It runs in the
   # flake's `perf` shell, which pins rustc, LLVM, clang, glibc and valgrind to
@@ -833,7 +833,7 @@ jobs:
   # The compiler's branches no end-to-end test takes, whose count must never
   # rise, in total or in any area (coverage/compiler/src/main.rs). Measured on
   # three platforms and merged, since some branches only run on one: a branch
-  # counts when any platform's tests took it (design/COVERAGE.md). A release
+  # counts when any platform's tests took it (.notes/COVERAGE.md). A release
   # `buri` on x86_64 Linux is one more platform, so a branch on
   # `cfg!(debug_assertions)` counts both ways. `coverage` merges every
   # platform's measure and gates.

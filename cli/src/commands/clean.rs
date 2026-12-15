@@ -44,9 +44,9 @@ pub fn command_clean(args: &arguments::Args) -> i32 {
         }
         // The link directories hold the objects a native link was run over,
         // copied out of the cache under stable filenames. They go with the
-        // cache rather than with the outputs, because that is what they are
-        // (ARCHITECTURE.md §6.3), and they are named only when there are some:
-        // a JavaScript-only repository has never had one.
+        // cache rather than with the outputs, because that is what they are,
+        // and they are named only when there are some: a JavaScript-only
+        // repository has never had one.
         let links = root.join(".buri/link");
         if links.exists() {
             let _ = std::fs::remove_dir_all(&links);

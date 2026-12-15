@@ -46,7 +46,7 @@ its units.
 
 The memo keeps today's pipeline and per-program `Program`. It can only skip work, never change what's built.
 
-## The objections in COMPILER_PIPELINE.md
+## The objections to one program
 
 "Compile every program in one program" was rejected because `shares-counts`, task crossing and single-use inlining
 become build-wide, and each link reads every program's code. Under the memo:

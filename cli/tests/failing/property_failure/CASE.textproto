@@ -10,7 +10,7 @@
 # The report comes out of `assert.none`, because that is how `check` reports:
 # it hands the runner an `Option<Counterexample<T>>` and the runner renders it
 # structurally, the way it renders both sides of every other assertion. There is
-# no second reporting intrinsic — see design/native/DECISIONS.md.
+# no second reporting intrinsic.
 #
 # Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
 # but not a Buri file: only repo/ below is a Buri repository.

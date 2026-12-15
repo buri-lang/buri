@@ -1,7 +1,7 @@
 //! Where a link in a documentation page points once the page is a web page.
 //!
 //! A doc link is written relative to the file it is in — `./tags.md#lint`,
-//! `../language/effects.md`, `./design/` — because that is what resolves on
+//! `../language/effects.md`, `./formal/` — because that is what resolves on
 //! GitHub, and `cli/tests/docs` holds the corpus to it. The site keeps every
 //! one of them working: a destination that names a page becomes a link to that
 //! page, and everything else becomes a link to the file or directory on GitHub.
@@ -303,8 +303,8 @@ mod tests {
     #[test]
     fn a_repository_path_is_browsed_or_read_by_what_it_is() {
         assert_eq!(
-            repository_url("design/", true),
-            "https://github.com/buri-lang/buri/tree/main/design"
+            repository_url("formal/", true),
+            "https://github.com/buri-lang/buri/tree/main/formal"
         );
         assert_eq!(
             repository_url("README.md", false),

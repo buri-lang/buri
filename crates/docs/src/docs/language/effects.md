@@ -491,7 +491,7 @@ The cost is that a closure-builder over an unconstrained type parameter has to
 take the value as a parameter rather than close over it. The standard library
 provides `*Ctx` variants (`list.mapCtx`, `list.filterCtx`, `result.andThenCtx`),
 and explicit recursion is always available when the combinator does not fit.
-`design/non-goals.md` lists this as the first open question.
+`.notes/non-goals.md` lists this as the first open question.
 
 **A callback an effect declares gets a context only if the declaration names one,
 and `Self` never names one.** This is the capture rule read from the other end.

@@ -1,13 +1,13 @@
 //! One codegen unit, as an LLVM module.
 //!
-//! CODEGEN-LLVM.md §2: direct SSA, and no `alloca` for a value that fits in
+//! Direct SSA, and no `alloca` for a value that fits in
 //! registers. Block parameters become phis mechanically ([`Function::phis`]);
 //! an aggregate is built with `insertvalue` and taken apart with
 //! `extractvalue`, both register operations; and nothing here emits a slot for
 //! a local, a parameter, a temporary, a match binding or a loop variable of
 //! that size.
 //!
-//! The `alloca`s in the backend are §2.3's case — a genuine aggregate in
+//! The `alloca`s in the backend are each a genuine aggregate in
 //! memory whose fields are accessed by `getelementptr`:
 //!
 //!  * the two out-parameter buffers `buri_rt_i128_divmod` writes through
@@ -25,16 +25,15 @@
 //!    address, a call passes it and returns through `sret`, a move is one
 //!    `memcpy`, and a block parameter has a buffer of its own that each edge
 //!    copies into ([`Unit::edge_copies`]). Moved a slot at a time, such a value
-//!    is a run of loads and stores `llc`'s schedulers are quadratic in
-//!    (PERFORMANCE.md §6.31);
-//!  * nothing else. The escape-analysed stack aggregate §2.3 is really about
-//!    (MEMORY.md §5.2) is not emitted, because `middle::rc` does not compute
-//!    the escape analysis yet — every aggregate that needs memory is a heap
-//!    block from `buri_rt_alloc`, which is the conservative direction.
+//!    is a run of loads and stores `llc`'s schedulers are quadratic in;
+//!  * nothing else. An escape-analysed stack aggregate is not emitted,
+//!    because `middle::rc` does not compute the escape analysis yet — every
+//!    aggregate that needs memory is a heap block from `buri_rt_alloc`, which
+//!    is the conservative direction.
 //!
 //! # Closures, and the environment block
 //!
-//! VALUE-MODEL.md §7 is `{ code, env }`, and this keeps that with the two
+//! A closure is `{ code, env }`, and this keeps that with the two
 //! additions the flattened calling convention forces, which every native
 //! backend here shares so that one artifact's closures have one shape whichever
 //! built them:
@@ -42,7 +41,7 @@
 //!  * **`code` is always a thunk.** A closure's callee cannot be the lifted
 //!    lambda itself, because `middle::closures` gives the lambda its captures
 //!    as an aggregate *first parameter* and an aggregate parameter is its
-//!    **leaves** (§5.1) — which a call site holding only a pointer cannot
+//!    **leaves** — which a call site holding only a pointer cannot
 //!    produce. So `code` points at a generated function that takes the
 //!    environment as a pointer, loads those leaves out of it, and forwards. The
 //!    same shape covers a capture-free lambda, which `middle::closures` has
@@ -105,7 +104,7 @@ use crate::compiler::backend::counts::{Counted, Field, Glue, Op, Site};
 use crate::compiler::backend::runtime_table as runtime;
 
 /// A heap payload is 16-byte aligned, because the header is 16 bytes and sits
-/// immediately before it (VALUE-MODEL.md §2). This is the number `align` on a
+/// immediately before it. This is the number `align` on a
 /// pointer parameter and on a pointer return reports.
 const HEAP_ALIGN: u32 = 16;
 
@@ -146,8 +145,7 @@ pub struct Unit<'ctx, 'a> {
     ///
     /// Borrowed rather than owned, because "once for the whole program" is what
     /// it has to be: it is a fixpoint over every body, and computing it inside
-    /// each unit made the emission quadratic (`design/PERFORMANCE.md` §6.4's
-    /// first finding).
+    /// each unit made the emission quadratic.
     observed: &'a Dense<FuncIdx, Observed>,
     /// Whether this program can run Buri code on two threads at once
     /// (`runtime::shares_counts`), so every count's fork reads
@@ -323,7 +321,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         }
         let func = self.func(idx);
         // An intrinsic is not a Buri function at all: the backend declares the
-        // runtime import and defines nothing (VALUE-MODEL.md §10), so a call
+        // runtime import and defines nothing, so a call
         // to one is rewritten at the call site. A function value has no call
         // site, so a closure over one calls a body made of that rewrite.
         if func.runtime().is_some() {
@@ -546,7 +544,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A `Str` literal's register value: `{ base, ptr, len }` with a **null
     /// base**, which is what makes it `IMMORTAL` and touches no allocator
-    /// (VALUE-MODEL.md §3, `ir::Const::Str`).
+    /// (`ir::Const::Str`).
     fn str_literal(&mut self, b: At<'ctx>, text: &str) -> BasicValueEnum<'ctx> {
         let bytes = text.as_bytes();
         let data = self.literal(bytes);
@@ -593,7 +591,7 @@ struct Function<'ctx> {
     edges: Map<(usize, usize), BasicBlock<'ctx>>,
     /// Where a result held in memory is written, for a function with one.
     sret: Option<PointerValue<'ctx>>,
-    /// The entry block, for the two `alloca`s §2.3 allows.
+    /// The entry block, for the in-memory aggregates' `alloca`s.
     entry: BasicBlock<'ctx>,
     divmod: Option<(PointerValue<'ctx>, PointerValue<'ctx>)>,
     observed: Observed,
@@ -862,7 +860,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         state.blocks = blocks;
 
         // The entry `alloca`s go before the jump into b0, which is what makes
-        // them eligible for SROA at all (§2.3).
+        // them eligible for SROA at all.
         b.to_end(entry);
         b.br(state.block(ir::BlockId::ENTRY).start);
 
@@ -1000,7 +998,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     // -----------------------------------------------------------------------
-    // Terminators — CODEGEN-LLVM.md §2.1's table
+    // Terminators
     // -----------------------------------------------------------------------
 
     fn terminator(
@@ -1365,7 +1363,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// The IR carries a magnitude and a sign rather than a two's-complement
     /// pattern (`ir::Const::Int`), because choosing the width is the layout
     /// table's job — so the negation happens here, at the width, and wraps,
-    /// which is the native answer for overflow (VALUE-MODEL.md §11).
+    /// which is the native answer for overflow.
     fn int_constant(
         &self,
         llvm: BasicTypeEnum<'ctx>,
@@ -1518,17 +1516,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///
     /// The zero test is a branch into a **cold** block that calls
     /// `buri_rt_abort_div_zero` and is `unreachable` after it, which is what
-    /// puts it out of the hot path in block placement (CODEGEN-LLVM.md §6).
+    /// puts it out of the hot path in block placement.
     /// The message lives in the runtime rather than at the call site so both
     /// backends print one string.
     ///
     /// 128-bit division is a call to `buri_rt_i128_divmod` rather than an
     /// `sdiv i128`: it is a hundred instructions on both backends and neither
-    /// should inline it (CODEGEN-STENCIL.md §5). Its operands are pairs of
+    /// should inline it. Its operands are pairs of
     /// `u64` and its results come back through out-pointers, which is the one
-    /// place in this backend an `alloca` appears for a reason that is not
-    /// §2.3's aggregate — and it is still §2.3's case, because the buffer is a
-    /// genuine object in memory that a C ABI writes through.
+    /// place in this backend an `alloca` appears for a C ABI rather than a
+    /// Buri aggregate — and it is still a genuine object in memory that the
+    /// ABI writes through.
     fn divide(
         &mut self,
         state: &mut Function<'ctx>,
@@ -1593,7 +1591,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let b = state.b;
         let here = b.block();
         // In the entry block, before the branch into b0, which is what makes
-        // them eligible for SROA (§2.3).
+        // them eligible for SROA.
         b.top_of(state.entry);
         let word = self.ctx.i64_type();
         let two = word.const_int(2, false);
@@ -2165,7 +2163,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// block holds nothing but the compare and the branch. A `zext` or an
     /// `extractvalue` of its own in every block left the chain to InstCombine,
     /// which asks every dominating branch about every compare: `n²` in the
-    /// arms (PERFORMANCE.md §6.33). `read` must be pure: it may move earlier.
+    /// arms. `read` must be pure: it may move earlier.
     fn read_once(
         &mut self,
         state: &mut Function<'ctx>,
@@ -2277,7 +2275,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             // The niche: `.None` is the pointer at `null_at` set to null, so
             // the tag is a null test and a `select` between the two variant
-            // indices (VALUE-MODEL.md §6).
+            // indices.
             //
             // Only `Option` has the niche: `.None` is the pointer set to null
             // and `.Some` is everything else. The pointer is read at its
@@ -2743,13 +2741,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// The empty `[T]`: `{ null, 0 }`, and **not a block**.
     ///
     /// The null descriptor `cli/runtime/list.rs`'s `block` answers, which the
-    /// stencil backend already writes as two immediates and which
-    /// VALUE-MODEL.md §4 states — "an empty `[T]` allocates nothing, which is
-    /// what makes `list.empty` free". `repr.rs` marks a list's `ptr`
-    /// `Counted::Nullable` for exactly this reason and says so at length: a
-    /// runtime entry that can answer an empty list already hands one back —
-    /// `xs.slice(ctx, 2, 2)` — so the null test is in every `incref` and
-    /// `decref` of a list whether or not this arm ever produces one.
+    /// stencil backend already writes as two immediates: an empty `[T]`
+    /// allocates nothing, which is what makes `list.empty` free. `repr.rs`
+    /// marks a list's `ptr` `Counted::Nullable` for exactly this reason and
+    /// says so at length: a runtime entry that can answer an empty list already
+    /// hands one back — `xs.slice(ctx, 2, 2)` — so the null test is in every
+    /// `incref` and `decref` of a list whether or not this arm ever produces
+    /// one.
     ///
     /// This used to call `buri_rt_alloc(0)`, on the reasoning that `ptr` had to
     /// be a real payload start because `repr.rs` claimed `NonNull`. It does
@@ -2767,8 +2765,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.assemble(b, &slots, &values)
     }
 
-    /// `[T]` of exactly these elements: **one allocation** (VALUE-MODEL.md
-    /// §4), `16 + n * stride(T)` charged, elements stored contiguously.
+    /// `[T]` of exactly these elements: **one allocation**, `16 + n *
+    /// stride(T)` charged, elements stored contiguously.
     ///
     /// **No elements is no allocation** — [`Unit::empty_list`].
     fn make_array(
@@ -3002,7 +3000,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A block of `len` elements for a loop to fill, whose `cap` header is
     /// exactly that — which is what makes `cap / stride` the element count the
-    /// drop glue walks (VALUE-MODEL.md §4).
+    /// drop glue walks.
     fn array_alloc(
         &mut self,
         state: &mut Function<'ctx>,
@@ -3135,12 +3133,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         (element_slots, taken)
     }
 
-    /// `{ code, env }` (VALUE-MODEL.md §7), with the two additions the
+    /// `{ code, env }`, with the two additions the
     /// flattened calling convention forces — see this file's header.
     ///
     /// `code` is **always** a thunk, never the lifted lambda: the lambda takes
-    /// its environment as an aggregate parameter, which under VALUE-MODEL.md
-    /// §5.1 is that aggregate's *leaves*, and a call site holding a closure has
+    /// its environment as an aggregate parameter, which is that aggregate's
+    /// *leaves*, and a call site holding a closure has
     /// only a pointer. The same shape covers a capture-free lambda, which
     /// `middle::closures` has already turned into a plain `FuncRef` — it still
     /// gets a thunk, because the call site cannot know which of the two it is
@@ -3255,7 +3253,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         args: &[ir::ValueId],
     ) {
         // A direct call to a function whose body is a runtime key is a call
-        // into `cli/runtime` (VALUE-MODEL.md §10), not a call to a Buri
+        // into `cli/runtime`, not a call to a Buri
         // function — the backend declares the import and defines nothing.
         let f = self.func(func);
         if let Some(r) = f.runtime() {
@@ -4391,9 +4389,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.pieces(state.b, &slots, value)
             };
             match mode {
-                // **Dropped whatever it weighs.** The obvious reading of
-                // VALUE-MODEL.md §8 — "a context of zero-sized implementations
-                // is dropped" — makes zero-sizedness the reason, and it is not:
+                // **Dropped whatever it weighs.** The obvious reading — "a
+                // context of zero-sized implementations is dropped" — makes
+                // zero-sizedness the reason, and it is not:
                 // a context is dropped here because the *runtime* has no use for
                 // one, allocating through `buri_rt_alloc` and reading no
                 // capability. Every context built from a host happens to be
@@ -4644,7 +4642,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// terminator it does not have.
     ///
     /// The stored length is masked: bit 63 is the ASCII flag and not part of
-    /// the byte count (VALUE-MODEL.md §3).
+    /// the byte count.
     fn abort_str(&mut self, state: &mut Function<'ctx>, message: ir::ValueId, symbol: &str) {
         self.abort_strs(state, &[message], symbol);
     }
@@ -4709,7 +4707,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     // -----------------------------------------------------------------------
-    // Reference counting — MEMORY.md §5.1, open-coded
+    // Reference counting, open-coded
     // -----------------------------------------------------------------------
 
     /// `incref` and `decref` of an SSA value, over every count it owns.
@@ -4949,7 +4947,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///
     /// `base` is a byte offset into `place`, added to every site's own. A
     /// nested field is *not* rebased to a new address, because an SSA value has
-    /// no address to rebase (CODEGEN-LLVM.md §2.2), so the offset travels
+    /// no address to rebase, so the offset travels
     /// instead of the pointer.
     ///
     /// [`Walk::Copy`] writes its answers back where it found the pointers, so it
@@ -5025,10 +5023,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     }
                     b.to_end(done);
                 }
-                // The niche: `.None` is the payload's own pointer set to null
-                // (VALUE-MODEL.md §6), so the payload is walked only where it
-                // is not — and the *test* is the discriminant, so there is no
-                // tag to read.
+                // The niche: `.None` is the payload's own pointer set to null,
+                // so the payload is walked only where it is not — and the
+                // *test* is the discriminant, so there is no tag to read.
                 Site::Guarded { null_at, ty } => {
                     let at = base.saturating_add(null_at.bytes());
                     let b = state.b;
@@ -5129,7 +5126,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// `incref`: a **saturating** increment of the header count.
     ///
-    /// MEMORY.md §5.1's sequence exactly — a load, a saturating add, a store,
+    /// A load, a saturating add, a store,
     /// branchless after the null test. `IMMORTAL` is `u64::MAX` and saturation
     /// keeps it there without a branch, which is what makes a literal `Str` and
     /// an interned constant free.
@@ -5138,7 +5135,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let join = match kind {
             // Null checks are eliminated wherever the layout says the pointer
             // is non-null, which is only the indirection a recursive type's
-            // field is behind (MEMORY.md §5.1).
+            // field is behind.
             Counted::NonNull => None,
             Counted::Nullable => {
                 let is_null = b.is_null(p, "isnull");
@@ -5154,7 +5151,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let word = self.ctx.i64_type();
         let header = b.byte_offset(p, i64::from(HEADER_RC_OFFSET), "rc.p");
 
-        // === G2 begin: the shared fork (MEMORY.md §5.1, VALUE-MODEL.md §2.1) =
+        // === G2 begin: the shared fork ======================================
         // `cap`'s bit 63 says the block may be reached from more than one
         // thread, and it chooses which of the two counts below runs. It is
         // never set today, so the whole of what the fork costs a shipping
@@ -5186,7 +5183,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // `atomicrmw` here instead puts it in front of `opt` at every
         // reference operation in the program, and that was measured: the
         // open-coded form cost a median **+46 %** of native release lowering
-        // where this one costs **+21 %** (design/PERFORMANCE.md §6.6). The
+        // where this one costs **+21 %**. The
         // machine code on the arm every program actually takes is the same two
         // instructions either way.
         b.to_end(shared);
@@ -5213,7 +5210,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///
     /// The load is of `cap` at `p - 8`, which shares a cache line with the
     /// count at `p - 16` by construction (the header is 16 bytes and the
-    /// payload is 16-byte aligned, VALUE-MODEL.md §2), so on a block whose
+    /// payload is 16-byte aligned), so on a block whose
     /// count is about to be touched anyway the fork's memory cost is nothing.
     /// The test is a sign test on a 64-bit word: `tbz`/`tbnz` on aarch64, a
     /// `js`/`jns` on x86-64.
@@ -5528,8 +5525,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// `decref`: the decrement, with the free on the cold path.
     ///
-    /// MEMORY.md §5.1:
-    ///
     /// ```text
     ///   if p == null: return
     ///   rc = load p[-16]
@@ -5544,8 +5539,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// common answer — a `Str`'s bytes, an `[Int]`, a struct of scalars hold
     /// nothing — and it costs no call.
     ///
-    /// The free path gets `cold` on the call, which is the highest-value item
-    /// on CODEGEN-LLVM.md §6's list: reference counting puts a rarely-taken
+    /// The free path gets `cold` on the call, its highest-value use:
+    /// reference counting puts a rarely-taken
     /// branch next to *every* value that dies.
     fn decref_pointer(
         &mut self,
@@ -6812,7 +6807,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.in_glue = false;
             }
             // The count is `cap / stride`, and `cap` is the second header word
-            // (VALUE-MODEL.md §2) — which is what makes a glue taking only a
+            // — which is what makes a glue taking only a
             // pointer enough for a list. Bit 63 of the word is the reserved
             // multi-threaded mark (`layout::CAP_SHARED_FLAG`), so it is masked
             // off before the divide: a set bit would make this walk 2^60
@@ -6990,7 +6985,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// `cap / stride` — a `[T]` block's element count, out of the second
-    /// header word (VALUE-MODEL.md §2).
+    /// header word.
     ///
     /// Bit 63 of that word is the multi-threaded mark
     /// (`layout::CAP_SHARED_FLAG`), so the load is masked with [`CAP_MASK`]
@@ -7180,12 +7175,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// One entry-block buffer for a runtime entry that writes through an
     /// out-pointer.
     ///
-    /// This is the third `alloca` shape in the backend and it is
-    /// CODEGEN-LLVM.md §2.3's case for the same reason the divmod pair is: a C
-    /// ABI writes through a pointer, and a pointer needs something to point at.
-    /// It is not memory standing in for an SSA value — every load out of it is
-    /// in the same basic block as the call that filled it, so SROA turns the
-    /// pair back into registers wherever the callee did not escape it.
+    /// This is the third `alloca` shape in the backend, for the same reason
+    /// the divmod pair is: a C ABI writes through a pointer, and a pointer
+    /// needs something to point at. It is not memory standing in for an SSA
+    /// value — every load out of it is in the same basic block as the call that
+    /// filled it, so SROA turns the pair back into registers wherever the
+    /// callee did not escape it.
     ///
     /// In the entry block, before the branch into `b0`: `alloca` in LLVM is not
     /// scoped to a block, so a buffer emitted inside a loop body would grow the
@@ -7352,17 +7347,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// The machine signature of a Buri signature.
     ///
-    /// VALUE-MODEL.md §5.1: an aggregate parameter is its scalar leaves, in
+    /// An aggregate parameter is its scalar leaves, in
     /// declaration order, and a zero-sized one is dropped entirely
-    /// (VALUE-MODEL.md §8) — which is what makes `ctx` free on the platform
+    /// — which is what makes `ctx` free on the platform
     /// context, whose every implementation is an empty struct.
     ///
-    /// §5.1 also says "up to eight; beyond eight leaves the aggregate is passed
-    /// by pointer". The cap applied is a size and not a count:
+    /// Too many leaves and the aggregate crosses by pointer. The cap applied is
+    /// a size and not a count:
     /// [`repr::WIDEST_IN_REGISTERS`], past which a value is held in memory
     /// end to end and crosses as its address. Below it LLVM spills what does
     /// not fit in registers; above it the spill was the slot-by-slot copy
-    /// `llc` is quadratic in (PERFORMANCE.md §6.31).
+    /// `llc` is quadratic in.
     fn machine_of(&mut self, sig: &ir::Signature) -> repr::Machine {
         let params: Vec<Vec<Slot>> = sig
             .params
@@ -8716,21 +8711,20 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.set(state, dest, value);
                 true
             }
-            // `list.length()` is the element count, exactly, and always O(1)
-            // (VALUE-MODEL.md §4).
+            // `list.length()` is the element count, exactly, and always O(1).
             ("list.length", &[a, ..]) => {
                 let value = self.get(state, a);
                 let [_, len] = repr::disassemble_n(b, value);
                 self.set(state, dest, len);
                 true
             }
-            // `str.length()` is the number of Unicode *scalars* (§3.1). Bit 63 of
+            // `str.length()` is the number of Unicode *scalars*. Bit 63 of
             // the stored length answers what that costs: set means every byte
             // is below 0x80, so the count is the byte count and this is a
             // mask; clear means the runtime counts continuation bytes.
             ("str.length", &[a, ..]) => self.str_len(state, dest, a),
             // `str.format(ctx, template)` is the identity: a `Template` *is* a
-            // `Str` (§3.3), and `middle::lower` has already turned the holes
+            // `Str`, and `middle::lower` has already turned the holes
             // into a `str.concat` chain. The context is zero-sized and has
             // already been dropped from the argument list.
             //
@@ -8770,7 +8764,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 true
             }
             // The identity on the byte count, which is exactly what
-            // `buri_rt_host_allocator_allocate` is: MEMORY.md §7 makes the charge a
+            // `buri_rt_host_allocator_allocate` is: the charge is a
             // function of the *types*, computed by `middle::layout`, so
             // `allocate` returns what it was asked for and the accounting is the
             // caller's.
@@ -8908,8 +8902,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///
     /// The range check aborts (`runtime.js:925`) rather than masking. Masking is
     /// what the hardware does and it is *not* what the language says, and a
-    /// shift by 64 that silently answered `x` would be the kind of divergence
-    /// VALUE-MODEL.md §12 exists to rule out.
+    /// shift by 64 that silently answered `x` would make the two backends
+    /// disagree.
     fn bits(
         &mut self,
         state: &mut Function<'ctx>,
@@ -9022,7 +9016,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.intrinsic(&self.module, id, overloads, args, "int")
     }
 
-    /// `str.concat`, with MEMORY.md §5.3's in-place growth.
+    /// `str.concat`, growing a uniquely held left operand in place.
     ///
     /// Generated rather than called: the sequence is short enough that a `ccc`
     /// call would cost more than it saves.
@@ -9231,8 +9225,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         attrs::set_call_convention(call, attrs::C);
         let block = b.pointer(call);
         // One byte of claimed alignment on both sides: a `Str`'s `ptr` may be a
-        // view into the middle of somebody else's allocation (VALUE-MODEL.md
-        // §3), so nothing here knows more than that.
+        // view into the middle of somebody else's allocation, so nothing here
+        // knows more than that.
         b.memcpy(block, Align::of(1), a_ptr, Align::of(1), a_len);
         // `a_len` is inside a block of at least `a_len + b_len` bytes this
         // call just allocated.
@@ -9297,7 +9291,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A fresh block of `bytes` payload bytes, whose `cap` header is exactly
     /// what was asked for — which is what makes `cap / stride` the element
-    /// count the drop glue walks (VALUE-MODEL.md §4).
+    /// count the drop glue walks.
     fn heap(
         &mut self,
         state: &mut Function<'ctx>,
@@ -9455,8 +9449,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             // every arm is reachable. `hash` is the fourth and is not here:
             // `$hash` starts from the FNV-1a seed, which is a Rust `const` in
             // `cli/runtime/hash.rs` rather than an exported symbol, and
-            // copying `0x811c9dc5` into a backend is the one thing
-            // VALUE-MODEL.md §12 most wants stated once.
+            // copying `0x811c9dc5` into a backend would state it twice.
             ("equal", Some(x), Some(y), _, _) => {
                 let operand = args
                     .first()
@@ -9540,9 +9533,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// it is and `.None` is the only honest answer it has. `Checked` is bounded
     /// by the numbers the *platform* has, and `.Some(v)` promises that `v` is
     /// the true result as this backend represents numbers — a promise both
-    /// backends keep, at different widths (SPEC 6.2.2,
-    /// `design/native/VALUE-MODEL.md` §12 row 2). The band between `2^53` and
-    /// the type's own maximum is a documented divergence and
+    /// backends keep, at different widths (SPEC 6.2.2). The band between `2^53`
+    /// and the type's own maximum is a documented divergence and
     /// `cli/tests/native/agreement.rs`'s row 2 pins both answers.
     ///
     /// The arithmetic is done in 128 bits rather than with
@@ -11039,7 +11031,7 @@ fn reaches_a_cycle(program: &ir::Program) -> Vec<bool> {
 /// transitively. Two things follow that are not obvious from the source:
 ///
 ///  * **A register projection keeps it.** A `Str` parameter is three LLVM
-///    parameters (VALUE-MODEL.md §5.1); `bind_entry_params` binds them, and
+///    parameters; `bind_entry_params` binds them, and
 ///    `GetField`/`GetPayload` disassemble and reassemble the same SSA values
 ///    without touching memory. So a field of a parameter *is* a parameter, and
 ///    a pointer shifted out of a tagged enum's payload blob comes back through
@@ -11144,7 +11136,7 @@ fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
 }
 
 /// Which IR instructions go through a box: the members `middle::layout` keeps
-/// behind an indirection (VALUE-MODEL.md §5.2). Building one allocates the box
+/// behind an indirection. Building one allocates the box
 /// and reading one loads out of it, and neither is visible in the IR — it is
 /// [`Reprs::boxes`]'s answer, asked here without the slots so that [`observe`]
 /// and the emitter answer it alike.
@@ -11283,7 +11275,7 @@ fn local(code: &ir::Code, boxes: &Boxes<'_>) -> Observed {
         for inst in &block.insts {
             match inst {
                 // One allocation, from `buri_rt_alloc` — which is inaccessible
-                // memory (CODEGEN-LLVM.md §3.1's `Allocator`-bounded row).
+                // memory.
                 ir::Inst::MakeArray { .. } | ir::Inst::ArrayAlloc { .. } => o.allocates = true,
                 // A store into a block this function allocated, and a copy out
                 // of one: the default location, as an `incref` of a value it

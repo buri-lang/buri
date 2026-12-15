@@ -28,7 +28,7 @@
 //! compiled program installs it too.
 //!
 //! Most of these live in crates of their own under `crates/` and are
-//! re-exported here at their old paths. `design/CRATES.md` has the graph.
+//! re-exported here at their old paths.
 
 #[path = "../runtime/allocator.rs"]
 pub mod allocator;
@@ -41,7 +41,7 @@ pub mod hold;
 pub mod language_server;
 
 // The lower crates, at the paths their modules had when they were part of this
-// one. `design/CRATES.md` draws the graph.
+// one.
 pub use buri_diagnostics::{diagnostics, ice, json, parallel, profile, progress};
 pub use buri_hash::hash;
 pub use buri_project::languages;

@@ -2,9 +2,9 @@
 
 Landed:
 
-- §6.134: the intern fast path, a single path resolution in `elaborate`, and `Prim::named`.
-- §6.135: the style pass walks each declaration once to read it.
-- §6.136: the icon and decorative-stack checks ride on `Flow::edges` (an `Also` callback, struct literals and updates only), so their own walk runs only where extraction draws no graph. Check instructions fell 1.6–1.9%, cost 1.3–2.7%.
+- The intern fast path, a single path resolution in `elaborate`, and `Prim::named`.
+- The style pass walks each declaration once to read it.
+- The icon and decorative-stack checks ride on `Flow::edges` (an `Also` callback, struct literals and updates only), so their own walk runs only where extraction draws no graph. Check instructions fell 1.6–1.9%, cost 1.3–2.7%.
 
 The check rows hold the VM's figures. CI's check figures matched the VM's within 0.05%. CI's dev-codegen rows read higher than the VM's, so leave those to CI's figures.
 

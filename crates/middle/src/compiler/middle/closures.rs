@@ -17,10 +17,10 @@
 //!
 //! # What comes out
 //!
-//! A lambda that captures nothing becomes an `FuncRef`. VALUE-MODEL.md §7 says a
-//! function value is `{ code, env }` with a null `env` in that case, and
-//! `FuncRef` is already exactly it — so the empty environment is not built, not
-//! passed, and not a special case anywhere downstream.
+//! A lambda that captures nothing becomes an `FuncRef`. A function value is
+//! `{ code, env }` with a null `env` in that case, and `FuncRef` is already
+//! exactly it — so the empty environment is not built, not passed, and not a
+//! special case anywhere downstream.
 //!
 //! Everything else becomes `ExprKind::Closure { func, env }`, where `env` is
 //! the captured locals in capture order and the lifted function reads them back
@@ -40,8 +40,6 @@
 //! Handing it the parent's whole table instead made a function with `n`
 //! lambdas cost `n²`: every lifted function's table, and every per-function
 //! pass sized by it, held all of the parent's locals.
-//!
-//! Design: `design/native/ARCHITECTURE.md` §2.2, §2.3, `VALUE-MODEL.md` §7.
 
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
 use crate::compiler::middle::Minting;
@@ -111,7 +109,7 @@ struct Parent {
     /// program, so its symbol is the same in every program that reaches the
     /// parent. Numbered program-wide, one closure added anywhere renamed every
     /// later closure, and no codegen unit holding one matched another
-    /// program's (`design/COMPILER_PIPELINE.md`, sharing codegen).
+    /// program's.
     first: usize,
     /// Whether the parent's body, its lambdas' included, calls through a
     /// function value.
@@ -409,7 +407,7 @@ mod tests {
     }
 
     /// A lambda over nothing is a top-level function, and a null environment is
-    /// what `FuncRef` already means (VALUE-MODEL.md §7).
+    /// what `FuncRef` already means.
     #[test]
     fn a_lambda_that_captures_nothing_is_a_reference() {
         let lambda = e(ExprKind::Lambda {

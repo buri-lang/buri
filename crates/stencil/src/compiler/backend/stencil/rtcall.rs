@@ -109,7 +109,7 @@ pub(crate) enum Src {
     Sym(Sym),
 }
 
-/// `Str` is `{ base, ptr, len }` (VALUE-MODEL.md §3), and bit 63 of `len` is
+/// `Str` is `{ base, ptr, len }`, and bit 63 of `len` is
 /// the ASCII flag rather than part of the count.
 pub(super) const STR_PTR: u32 = 8;
 pub(super) const STR_LEN: u32 = 16;
@@ -1583,7 +1583,7 @@ impl Jit<'_> {
 
     /// A `Str` literal into a frame slot: `{ base: null, ptr, len }` with the
     /// ASCII flag set, and IMMORTAL by construction because a null `base` owns
-    /// nothing (VALUE-MODEL.md §3).
+    /// nothing.
     pub(crate) fn str_literal(&mut self, dest: u32, bytes: &[u8]) {
         let at = self.region.pool_bytes(bytes);
         let ascii = bytes.iter().all(|b| *b < 0x80);
@@ -1638,12 +1638,12 @@ impl Jit<'_> {
     /// [`Jit::concat_strs`] names.
     ///
     /// **A call, where the other backend open-codes.** `llvm/emit.rs::concat`
-    /// emits MEMORY.md §5.3's three paths as instructions;
-    /// this backend emitted the *exact* path only and always allocated, which
+    /// emits the three in-place-growth paths as instructions; this backend
+    /// emitted the *exact* path only and always allocated, which
     /// showed up as `core/alloc`'s `count` and `total` — observable numbers —
     /// disagreeing with the release build's. The three paths are now
     /// `cli/runtime/text.rs`'s `buri_rt_str_concat` and this is the call to
-    /// them, which is the shape MEMORY.md §5.3 already gives `[T]` append: a
+    /// them, which is the shape `[T]` append already has: a
     /// header load, two compares, three arms and a `memmove` are a dozen
     /// stencils and a block layout here, against one `crt` stencil for a call.
     ///

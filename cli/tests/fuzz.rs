@@ -2848,8 +2848,8 @@ fn two_processes_print_the_same_diagnostics() {
 /// engineering achievement is emitting C with no undefined and no unspecified
 /// behaviour, because a differential test over a program whose answer is not
 /// pinned by the language proves nothing. Buri's list of things two backends
-/// may legally answer differently is written down — `design/native/VALUE-MODEL.md`
-/// §12 — so the generator is built to reach none of it:
+/// may legally answer differently is known, so the generator is built to reach
+/// none of it:
 ///
 ///   * **No overflow.** SPEC 6.2 makes integer overflow undefined. Every value
 ///     here is kept in `0..1000` by construction: the leaves are literals under
@@ -2864,10 +2864,10 @@ fn two_processes_print_the_same_diagnostics() {
 ///     hardest, and it is the one thing here already proved exhaustively:
 ///     `native/float_parity.rs` sweeps 3.8 million doubles through both
 ///     renderers. Generating floats would re-ask a settled question and would
-///     report the §12 rows about precision as findings.
-///   * **No `Checked`, `Saturating` or `wrapping*`.** §12 rows 2 and 3 are
-///     documented divergences above 2^53 and above 32 bits. A generator that
-///     could reach them would report the documentation as a bug.
+///     report the known precision differences as findings.
+///   * **No `Checked`, `Saturating` or `wrapping*`.** They are known
+///     divergences above 2^53 and above 32 bits. A generator that could reach
+///     them would report a known difference as a bug.
 ///
 /// What is left — bounded integer arithmetic, comparisons, `if`, `let` chains,
 /// calls, a struct, an enum and a `match` — is where a miscompile would
@@ -3708,7 +3708,7 @@ fn the_properties_can_fail() {
     assert!(
         fires("generated", "", None).is_none(),
         "`generated` refused the default parameter point, which is the corpus \
-         `design/PERFORMANCE.md` quotes its numbers over"
+         the benchmark's numbers are quoted over"
     );
     assert!(
         fires("output", "from \"node\" import { NodeHost };\n\nexport fn main(host: NodeHost): Result<(), Str> {\n  .Ok(())\n}\n", Some("nope"))

@@ -1,14 +1,12 @@
 //! The attribute discipline.
 //!
-//! `design/native/CODEGEN-LLVM.md` §0's third instruction, answered in its §3.
-//! The effect system supplies
-//! most of it for free: a language where "does this function touch the world?" is a
-//! syntactic property of its signature can answer LLVM's memory-effect
-//! questions without an analysis.
+//! The effect system supplies most of it for free: a language where "does this
+//! function touch the world?" is a syntactic property of its signature can
+//! answer LLVM's memory-effect questions without an analysis.
 //!
-//! # What the middle end actually delivers, which is not quite what §3.1 says
+//! # What the middle end actually delivers, which is not what purity suggests
 //!
-//! CODEGEN-LLVM.md §3.1 reads as though `ir::Purity::Pure` already means
+//! It is tempting to read `ir::Purity::Pure` as already meaning
 //! "`memory(none)` plus `willreturn`", with the theorem's two qualifiers folded
 //! in. **It does not, and this is the load-bearing correction of this file.**
 //!
@@ -23,10 +21,10 @@
 //!
 //! A backend that mapped `Purity::Pure -> memory(none)` on its own would
 //! therefore miscompile every function that can divide. [`memory_effects`] ANDs
-//! the two columns, which is what the doc's table row *"Same, and can abort |
-//! add `inaccessiblemem: write`"* (CODEGEN-LLVM.md:143) says to do, and the
-//! `ir::Purity::Pure` doc comment (`ir.rs:565`, "cannot abort") is the sentence
-//! that is wrong about the code rather than the code being wrong about itself.
+//! the two columns: a pure function that can abort gets `inaccessiblemem:
+//! write`, and the `ir::Purity::Pure` doc comment (`ir.rs:565`, "cannot
+//! abort") is the sentence that is wrong about the code rather than the code
+//! being wrong about itself.
 //!
 //! Two further gaps in the landed fixpoint are compensated *here* rather than
 //! reported as attributes we know to be lies:
@@ -49,12 +47,12 @@
 //! # The reference count is memory, and LLVM was told it was not
 //!
 //! The third gap, and the one that was a miscompile rather than a missing
-//! optimization. `incref` and `decref` store the count at `p - 16`
-//! (MEMORY.md §5.1), and `p` is routinely a parameter. LangRef's
-//! *Pointer Aliasing Rules* say a `getelementptr` result **is** *based on* its
-//! pointer operand, and `argmem` is "accesses that are based on pointer
-//! arguments to the function" — so that store is a write to argument memory,
-//! full stop. Two attributes this file used to emit said it was not:
+//! optimization. `incref` and `decref` store the count at `p - 16`, and `p` is
+//! routinely a parameter. LangRef's *Pointer Aliasing Rules* say a
+//! `getelementptr` result **is** *based on* its pointer operand, and `argmem`
+//! is "accesses that are based on pointer arguments to the function" — so that
+//! store is a write to argument memory, full stop. Two attributes this file
+//! used to emit said it was not:
 //!
 //!  * `readonly` on the parameter — "the function does not write through this
 //!    pointer argument. If a function writes to a readonly pointer argument,
@@ -66,7 +64,7 @@
 //!
 //! That last sentence is the one that decides it. The older comment in
 //! [`decorate_param`] argued that the write is *unobservable* — the count is
-//! not part of the value, and MEMORY.md §5.3's in-place append writes only
+//! not part of the value, and the in-place append writes only
 //! past the end of a block whose count it has just seen to be 1. Both
 //! statements are true about Buri and neither is what LLVM's `read` means:
 //! `read` is a promise about the *bytes*, and a store of the identical value
@@ -115,14 +113,13 @@
 //!
 //! # `willreturn` is a promise about *returning*, and purity is not one
 //!
-//! The fourth gap, and the second one that was a miscompile. CODEGEN-LLVM.md
-//! §3.1's table has a row reading *"a function `middle` proved terminates |
-//! `willreturn`, and `mustprogress`"*, and this file used to read that row as
-//! `Purity::Pure` with no abort. **`middle` proves no such thing.** It has no
-//! termination analysis at all: `rc::infer_effects`'s three columns are
-//! purity, abortability and parkability, and none of them is about coming
-//! back. Purity is a statement about *effects* — SPEC 10.4's theorem is
-//! explicit that it holds of evaluations "that **terminate** without
+//! The fourth gap, and the second one that was a miscompile. `willreturn` and
+//! `mustprogress` belong on a function `middle` proved terminates, and this
+//! file used to read that as `Purity::Pure` with no abort. **`middle` proves no
+//! such thing.** It has no termination analysis at all: `rc::infer_effects`'s
+//! three columns are purity, abortability and parkability, and none of them is
+//! about coming back. Purity is a statement about *effects* — SPEC 10.4's
+//! theorem is explicit that it holds of evaluations "that **terminate** without
 //! aborting", so termination is the theorem's hypothesis rather than its
 //! conclusion.
 //!
@@ -171,7 +168,7 @@ use super::repr::{Machine, Slot, SlotTy};
 use crate::compiler::middle::layout::Scalar;
 
 // ---------------------------------------------------------------------------
-// The `memory(...)` encoding hazard — CODEGEN-LLVM.md §3.5
+// The `memory(...)` encoding hazard
 // ---------------------------------------------------------------------------
 
 /// One location in LLVM's `MemoryEffects` bitmask.
@@ -258,17 +255,17 @@ impl MemoryEffects {
 
     /// Adds `inaccessiblemem: write`: the function may write somewhere the
     /// caller cannot observe except by not returning. That is what an abort
-    /// is (CODEGEN-LLVM.md §3.1).
+    /// is.
     fn and_may_abort(self) -> MemoryEffects {
         self.with(Location::InaccessibleMem, ModRef::Mod)
     }
 
     /// The allocator's own effects, which are three locations and not one.
     ///
-    /// CODEGEN-LLVM.md §3.1's `Allocator`-bounded row said `inaccessiblemem:
-    /// readwrite` and stopped there. Two things are missing from that, and both
-    /// are checkable against LLVM's own inference — `opt -passes=function-attrs`
-    /// on `%p = call noalias ptr @alloc(...)` / `store ..., ptr %p` answers
+    /// `inaccessiblemem: readwrite` alone is not enough. Two things are
+    /// missing from that, and both are checkable against LLVM's own inference
+    /// — `opt -passes=function-attrs` on `%p = call noalias ptr @alloc(...)` /
+    /// `store ..., ptr %p` answers
     /// `memory(write, argmem: none, inaccessiblemem: readwrite)`:
     ///
     ///  * **The default location, at `Mod`.** Every allocation this backend
@@ -330,11 +327,11 @@ impl MemoryEffects {
 // The calling conventions
 // ---------------------------------------------------------------------------
 
-/// `fastcc`, for Buri-to-Buri calls (CODEGEN-LLVM.md §5).
+/// `fastcc`, for Buri-to-Buri calls.
 ///
 /// Costs nothing — both sides of every Buri call are generated here, there is
 /// no ABI to be compatible with, and the aggregates were already flattened
-/// (VALUE-MODEL.md §5.1) so no convention has to classify one.
+/// so no convention has to classify one.
 ///
 /// inkwell has no `CallConv` enum; the convention is a raw `u32` set on both
 /// the function and every call site, and a mismatch between the two is a
@@ -414,7 +411,7 @@ pub struct Observed {
     /// The backend emitted a store to memory **based on** a pointer parameter,
     /// in LangRef's *Pointer Aliasing Rules* sense: an `incref`/`decref` of a
     /// value that is one of this function's parameters — the count lives at a
-    /// `getelementptr` from it — or MEMORY.md §5.3's in-place append into a
+    /// `getelementptr` from it — or the in-place append into a
     /// block a parameter points into.
     ///
     /// Takes `readonly` off every pointer parameter and raises `argmem` from
@@ -513,7 +510,7 @@ impl Observed {
 
 /// The `memory(...)` bits for one function.
 ///
-/// The whole of CODEGEN-LLVM.md §3.1's table, in one expression, with the
+/// The whole effect-to-attribute table, in one expression, with the
 /// module header's correction applied: `Purity::Pure` is only `memory(none)`
 /// when nothing can abort.
 fn memory_effects(facts: &ir::Facts, observed: Observed) -> MemoryEffects {
@@ -580,7 +577,8 @@ fn narrow_for_params(effects: MemoryEffects, params: &[Slot]) -> MemoryEffects {
         effects
     } else {
         // Clear the `ArgMem` field and keep the rest — through the same
-        // location table, so §3.5's hazard has no second spelling here either.
+        // location table, so the encoding hazard has no second spelling here
+        // either.
         effects.without(Location::ArgMem)
     }
 }
@@ -648,7 +646,7 @@ pub fn decorate(
         enum_attr(ctx, f, known().mustprogress, 0);
         if effects == MemoryEffects::none() {
             // `memory(none)` + `willreturn` + `nounwind`: a call may be
-            // hoisted above a branch (CODEGEN-LLVM.md §3.1).
+            // hoisted above a branch.
             enum_attr(ctx, f, known().speculatable, 0);
         }
     }
@@ -673,10 +671,9 @@ pub fn decorate(
     }
     // A pointer return is a freshly allocated block on every path that
     // produces one — every allocating runtime entry returns a block nothing
-    // else has a reference to (CODEGEN-LLVM.md §3.3, the first and most
-    // valuable case) — so `noalias` on the return is unconditional, and it is
-    // what lets LLVM keep a just-built aggregate's fields in registers across
-    // a call.
+    // else has a reference to — so `noalias` on the return is unconditional,
+    // and it is what lets LLVM keep a just-built aggregate's fields in
+    // registers across a call.
     if let [one] = sig.rets.as_slice() {
         if one.ty.is_pointer() {
             enum_attr_at(ctx, f, AttributeLoc::Return, known().noalias, 0);
@@ -690,7 +687,7 @@ pub fn decorate(
         }
     }
 
-    // `noalias` on a *parameter*, case 2 of §3.3: a function with exactly one
+    // `noalias` on a *parameter*, case 2: a function with exactly one
     // pointer parameter cannot alias any other, which is vacuous and free.
     // Case 1 is the return, above. Case 3 — a parameter `middle::rc` proved
     // uniquely owned — has no representation in the landed `ir::Facts`, so it
@@ -731,7 +728,7 @@ fn sret_attribute(ctx: &Context, bytes: u32) -> Attribute {
     ctx.create_type_attribute(known().sret, ty)
 }
 
-/// The value model's half of the table (CODEGEN-LLVM.md §3.2).
+/// The value model's half of the attributes.
 fn decorate_param(
     ctx: &Context,
     f: FunctionValue<'_>,
@@ -750,9 +747,9 @@ fn decorate_param(
             // three writes this language does perform through a parameter all
             // count:
             //
-            //  * `incref`'s store of the count at `p - 16` (MEMORY.md §5.1),
+            //  * `incref`'s store of the count at `p - 16`,
             //  * `decref`'s store of the count, and its `free` of the block,
-            //  * MEMORY.md §5.3's in-place growth — `emit::concat`'s `memmove`
+            //  * the in-place growth — `emit::concat`'s `memmove`
             //    past the end of the left operand's block, and
             //    `cli/runtime/list.rs`'s `append_dest`.
             //
@@ -768,12 +765,12 @@ fn decorate_param(
                 enum_attr_at(ctx, f, loc, known().readonly, 0);
             }
             // Every heap pointer is 16-byte aligned, because the header is
-            // 16 bytes and sits immediately before the payload (VALUE-MODEL.md
-            // §2). `nonnull` is *not* set: a `Str`'s `base`, a closure's `env`
-            // and a niche-encoded `Option` are all legitimately null, and the
-            // slot table does not carry which is which across a signature
-            // boundary. Setting it where null is a value is a miscompile;
-            // omitting it costs a null test LLVM would have removed.
+            // 16 bytes and sits immediately before the payload. `nonnull` is
+            // *not* set: a `Str`'s `base`, a closure's `env` and a
+            // niche-encoded `Option` are all legitimately null, and the slot
+            // table does not carry which is which across a signature boundary.
+            // Setting it where null is a value is a miscompile; omitting it
+            // costs a null test LLVM would have removed.
             enum_attr_at(ctx, f, loc, known().align, u64::from(heap_align));
         }
         // A `Bool` is one byte with values 0 and 1 only, and a `Char` is a
@@ -804,10 +801,9 @@ pub fn non_negative(ctx: &Context, f: FunctionValue<'_>, index: u32) {
     f.add_attribute(AttributeLoc::Param(index), attr);
 }
 
-/// `cold` on a call, for CODEGEN-LLVM.md §6: every abort path, every free
-/// path, every `.None` arm of a `?`. This is the highest-value item on that
-/// list, because reference counting puts a rarely-taken branch next to *every*
-/// value that dies.
+/// `cold` on a call: every abort path, every free path, every `.None` arm of a
+/// `?`. This is the highest-value use of `cold`, because reference counting
+/// puts a rarely-taken branch next to *every* value that dies.
 pub fn cold_call(ctx: &Context, call: CallSiteValue<'_>) {
     call_attr(ctx, call, AttributeLoc::Function, known().cold, 0);
     call_attr(ctx, call, AttributeLoc::Function, known().nounwind, 0);
@@ -839,8 +835,8 @@ pub fn mark_noreturn(ctx: &Context, f: FunctionValue<'_>) {
     enum_attr(ctx, f, known().cold, 0);
 }
 
-/// The `memory(...)` attribute itself. One call site in the whole backend, per
-/// §3.5.
+/// The `memory(...)` attribute itself. One call site in the whole backend, so
+/// the encoding hazard has one place to go wrong.
 fn memory(ctx: &Context, f: FunctionValue<'_>, effects: MemoryEffects) {
     if effects.is_everything() {
         // The default. Writing it out would be noise in every dump.
@@ -874,7 +870,7 @@ mod tests {
     }
 
     /// The bits, against `llvm/Support/ModRef.h` of the pinned LLVM. These are
-    /// the numbers §3.5 says must never be written as literals at a call site,
+    /// the numbers that must never be written as literals at a call site,
     /// so they are written as literals *here*, once, where a version bump is
     /// supposed to break them.
     #[test]

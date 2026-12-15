@@ -3,8 +3,8 @@
 //! `middle::ir` hands a backend a struct, list, `Str`, closure, context or enum
 //! as **one SSA value** of [`ir::Type::Agg`] naming the source type whose
 //! layout it has (`ir.rs`'s module header, "Aggregates are values"). LLVM
-//! cannot hold that: it needs a type. So this file is the flattening
-//! VALUE-MODEL.md §5.1 describes, computed from [`middle::layout`] and from
+//! cannot hold that: it needs a type. So this file flattens aggregates into
+//! scalar slots, computed from [`middle::layout`] and from
 //! nothing else, so that the one place the value model is decided stays the one
 //! place.
 //!
@@ -23,8 +23,8 @@
 //! second spelling of the layout table — and two spellings of a layout are how
 //! two backends come to disagree about a byte.
 //!
-//! The pair is what lets CODEGEN-LLVM.md §2.2 hold for every value up to
-//! [`WIDEST_IN_REGISTERS`]: an aggregate is built with `insertvalue` and taken
+//! The pair is what keeps every value up to [`WIDEST_IN_REGISTERS`] in
+//! registers: an aggregate is built with `insertvalue` and taken
 //! apart with `extractvalue`, both of which are register operations.
 //!
 //! **A wider value is held in memory.** Its SSA value is a pointer to its
@@ -45,7 +45,7 @@
 //! What that costs is alias information *inside* a tagged enum: a `Str` in a
 //! `Result`'s payload round-trips through `ptrtoint`/`inttoptr`, so LLVM will
 //! not reason about it as a pointer while it is in there. What it buys is that
-//! `Option<Str>` — the case that matters, and the case VALUE-MODEL.md §6 gave a
+//! `Option<Str>` — the case that matters, and the case that got a
 //! niche precisely because it matters — is *not* a tagged enum, so it keeps
 //! typed pointer slots. The growth path, if a profile ever asks for it, is a
 //! per-offset slot union with a canonical type and `bitcast`s at the
@@ -133,8 +133,7 @@ pub struct Reprs<'a> {
     layouts: Layouts<'a>,
     /// Keyed on the id rather than indexed by it: a row per type the *program*
     /// interned, built fresh per unit, is a large allocation and a large memset
-    /// for the twenty entries a unit fills (`design/PERFORMANCE.md` §6.4's
-    /// first finding).
+    /// for the twenty entries a unit fills.
     memo: Map<usize, Repr>,
     by_ty: Map<Ty, usize>,
     side: Vec<Repr>,
@@ -148,8 +147,7 @@ pub struct Reprs<'a> {
 
 impl<'a> Reprs<'a> {
     /// Whether `owner` keeps `member` behind an indirection — the box
-    /// `middle::layout` puts where a recursive field would be
-    /// (VALUE-MODEL.md §5.2).
+    /// `middle::layout` puts where a recursive field would be.
     ///
     /// [`Reprs::place`] already asks it while flattening, and a backend has to
     /// ask it again for a different reason: a boxed field's *slots* are one
@@ -237,7 +235,7 @@ impl<'a> Reprs<'a> {
                 counted.push(None);
             }
             // `{ base, ptr, len }`. `base` is the count — `ptr` is a view into
-            // it and is not a payload start (VALUE-MODEL.md §3) — and `base` is
+            // it and is not a payload start — and `base` is
             // null for a literal, which is why it is `Nullable`.
             LayoutRepr::Str => {
                 slots.extend(STR);
@@ -245,18 +243,17 @@ impl<'a> Reprs<'a> {
                 fields = [(0, 1), (1, 2), (2, 3)].into_iter().collect();
             }
             // `{ ptr, len }`. A list is never a view, so `ptr` is a payload
-            // start and the header is at `ptr - 16` (§4).
+            // start and the header is at `ptr - 16`.
             //
-            // **`Nullable`, not `NonNull`.** VALUE-MODEL.md §4 says a list is
-            // one block, so `NonNull` describes every *non-empty* list. It
-            // does not describe every list that reaches this backend:
-            // `cli/runtime/list.rs`'s `block` answers a null `ptr` for a list
-            // of no elements — "an empty `[T]` allocates nothing, which is what
-            // makes `list.empty` free" — so `xs.slice(ctx, 2, 2)` comes back
-            // with one, and so does `emit.rs`'s own `empty_list`.
-            // A `NonNull` claim on that value is a `load` at `null - 16` in the
-            // first `incref` or `decref` that touches it, which is a segfault
-            // rather than a wrong answer.
+            // **`Nullable`, not `NonNull`.** A list is one block, so `NonNull`
+            // describes every *non-empty* list. It does not describe every list
+            // that reaches this backend: `cli/runtime/list.rs`'s `block`
+            // answers a null `ptr` for a list of no elements — "an empty `[T]`
+            // allocates nothing, which is what makes `list.empty` free" — so
+            // `xs.slice(ctx, 2, 2)` comes back with one, and so does
+            // `emit.rs`'s own `empty_list`. A `NonNull` claim on that value is
+            // a `load` at `null - 16` in the first `incref` or `decref` that
+            // touches it, which is a segfault rather than a wrong answer.
             //
             // The alternative, rejected: keep `NonNull` and have every
             // list-producing entry in `runtime::ENTRIES` normalize a null `ptr`
@@ -271,7 +268,7 @@ impl<'a> Reprs<'a> {
                 fields = [(0, 1), (1, 2)].into_iter().collect();
             }
             // `{ code, env }`. `code` is a function pointer and never counted;
-            // `env` is null when nothing was captured (§7).
+            // `env` is null when nothing was captured.
             LayoutRepr::Closure => {
                 slots.extend(CLOSURE);
                 counted.extend([None, Some(Counted::Nullable)]);
@@ -288,7 +285,7 @@ impl<'a> Reprs<'a> {
             }
             LayoutRepr::Enum { repr, .. } => match repr {
                 // The value *is* the tag, so there is nothing to flatten and
-                // nothing to count (§6, first niche).
+                // nothing to count (the first niche).
                 EnumRepr::Bare { tag } => {
                     slots.push(Slot {
                         offset: 0,
@@ -296,7 +293,7 @@ impl<'a> Reprs<'a> {
                     });
                     counted.push(None);
                 }
-                // The value *is* the payload, with null for `.None` (§6,
+                // The value *is* the payload, with null for `.None` (the
                 // second niche), so its slots are the payload's — and every
                 // count in them becomes nullable, because `.None` is the null
                 // this niche spends.
@@ -331,7 +328,7 @@ impl<'a> Reprs<'a> {
     /// Places one member's slots inside its owner, at `at`.
     ///
     /// A member the layout table boxes — the indirection a recursive type gets
-    /// (VALUE-MODEL.md §5.2) — is one non-null pointer slot and the recursion
+    /// — is one non-null pointer slot and the recursion
     /// stops there, which is the same place it stops in `layout::record` and is
     /// what makes this terminate for `enum Tree { Node(Tree, Tree) }`.
     fn place(
@@ -414,7 +411,7 @@ const fn word(offset: u32, scalar: Scalar) -> Slot {
     }
 }
 
-/// A `Str`'s slots, `{ base, ptr, len }` (VALUE-MODEL.md §3), one per word and
+/// A `Str`'s slots, `{ base, ptr, len }`, one per word and
 /// in `middle::layout`'s field order (`layout::STR_BASE` and the rest).
 pub const STR: [Slot; 3] = [
     word(0, Scalar::Ptr),
@@ -422,10 +419,10 @@ pub const STR: [Slot; 3] = [
     word(16, Scalar::I64),
 ];
 
-/// A `[T]`'s slots, `{ ptr, len }` (§4), in `layout::LIST_PTR` order.
+/// A `[T]`'s slots, `{ ptr, len }`, in `layout::LIST_PTR` order.
 pub const LIST: [Slot; 2] = [word(0, Scalar::Ptr), word(8, Scalar::I64)];
 
-/// A closure's slots, `{ code, env }` (§7), in `layout::CLOSURE_CODE` order.
+/// A closure's slots, `{ code, env }`, in `layout::CLOSURE_CODE` order.
 pub const CLOSURE: [Slot; 2] = [word(0, Scalar::Ptr), word(8, Scalar::Ptr)];
 
 /// A tagged enum's slots: the tag at 0, and the payload area from `payload`
@@ -480,7 +477,7 @@ pub fn slot_type<'ctx>(ctx: &'ctx Context, ty: SlotTy) -> BasicTypeEnum<'ctx> {
 /// InstCombine's cost on an `iN` grows with `N` *and* with the number of
 /// fields shifted into it, so a struct of 200 strings in a `Result` — 600
 /// `shl`/`or`s into an `i38400`, then 600 `lshr`/`trunc`s out of it — took
-/// a minute to optimize (PERFORMANCE.md §6.29). 64 bytes keeps every payload
+/// a minute to optimize. 64 bytes keeps every payload
 /// up to eight words in the integer form a small `Result` or `Option` already
 /// had.
 pub const WIDEST_INT_BLOB: u32 = 64;
@@ -603,7 +600,7 @@ pub fn ir_slots(reprs: &mut Reprs<'_>, program: &ir::Program, ty: ir::Type) -> V
 ///
 /// Moved slot by slot, a value is a run of loads and stores between two calls,
 /// and `llc`'s two schedulers are quadratic in such a run: a 200-field struct
-/// cost `llc` 174 B instructions in one unit (PERFORMANCE.md §6.31). The
+/// cost `llc` 174 B instructions in one unit. The
 /// measured crossover was between 8 and 16 three-word fields.
 pub const WIDEST_IN_REGISTERS: u32 = 256;
 

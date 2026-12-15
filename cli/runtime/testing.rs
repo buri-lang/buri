@@ -2112,8 +2112,8 @@ struct SentLog {
 /// `Sent` — `struct { socket: Int, frame: Frame, text: Str, data: [U8] }`.
 ///
 /// `#[repr(C)]` for [`BuriFsCall`]'s reason, and `frame` is an `i8` for
-/// [`BuriNetCall`]'s: a payload-free enum of at most 256 variants *is* its tag
-/// (VALUE-MODEL.md §6), so the discriminant is the value.
+/// [`BuriNetCall`]'s: a payload-free enum of at most 256 variants *is* its tag,
+/// so the discriminant is the value.
 #[repr(C)]
 struct BuriSent {
     socket: i64,
@@ -2353,7 +2353,7 @@ struct BuriServeError {
 /// `Message` — `enum { Text(Str), Binary([U8]) }`, which is how the script
 /// arrives.
 ///
-/// VALUE-MODEL.md §6 lays an enum out as `tag ++ payload`, the payload area
+/// The value model lays an enum out as `tag ++ payload`, the payload area
 /// starting at the first offset with its own alignment. A `Str` is three words
 /// and eight-aligned, so the tag is one byte, the payload starts at 8, and the
 /// whole is 32 — `net.rs`'s `BuriServe` is the same shape for the same reason.
@@ -2656,7 +2656,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_web_socket_client_connect_rec
 // enough: a refusal returns early and is recorded exactly as an answer is.
 //
 // The three `Buri*Call` records below are the Buri types' layouts, and they are
-// `#[repr(C)]` for `value.rs`'s reason: VALUE-MODEL.md §5 lays a struct out in
+// `#[repr(C)]` for `value.rs`'s reason: the value model lays a struct out in
 // declaration order at natural alignment under C rules, so a `#[repr(C)]`
 // record of the same fields *is* the layout rather than a description of it.
 
@@ -2672,11 +2672,11 @@ struct BuriFsCall {
 /// `NetCall(Request)` — a newtype *is* its field, and `Request` is
 /// `{ method: Method, url: Str, headers: [Header], body: [U8] }`.
 ///
-/// `Method` is seven payload-free variants, which VALUE-MODEL.md §6's first
-/// niche makes the tag itself — an `i8`, since `middle::layout` gives every
-/// enum of at most 256 variants one. It is the only discriminant this file
-/// writes, and `cli/tests/conformance/lib/semantics/test/host_testing.buri`
-/// asserts a round trip through all seven on every backend.
+/// `Method` is seven payload-free variants, which the first niche makes the tag
+/// itself — an `i8`, since `middle::layout` gives every enum of at most 256
+/// variants one. It is the only discriminant this file writes, and
+/// `cli/tests/conformance/lib/semantics/test/host_testing.buri` asserts a round
+/// trip through all seven on every backend.
 #[repr(C)]
 struct BuriNetCall {
     method: i8,
@@ -4224,7 +4224,7 @@ fn unconsumed_since(from: usize) -> Vec<String> {
 ///
 /// The rendering is the *program*'s: `middle::derives` generates the `Show`
 /// this backend calls, so the bytes here are the bytes `$show` produces for the
-/// same value (VALUE-MODEL.md §12). Nothing in this file walks a type.
+/// same value. Nothing in this file walks a type.
 ///
 /// # Safety
 /// Each pointer must address its byte length, or be null with a zero length.
@@ -5870,10 +5870,10 @@ mod tests {
     /// The log's shape, at the row `platform/effect/testing`'s `sent` reads it
     /// through: a `[Sent]` whose stride is `Sent`'s own layout.
     ///
-    /// `Sent` is `{ socket: Int, frame: Frame, text: Str, data: [U8] }` and
-    /// VALUE-MODEL.md §5 lays a struct out in declaration order at natural
-    /// alignment under C rules — 8, then a tag padded to 8, then 24, then 16 —
-    /// so this number is the layout rather than a description of it, exactly as
+    /// `Sent` is `{ socket: Int, frame: Frame, text: Str, data: [U8] }` and the
+    /// value model lays a struct out in declaration order at natural alignment
+    /// under C rules — 8, then a tag padded to 8, then 24, then 16 — so this
+    /// number is the layout rather than a description of it, exactly as
     /// `net.rs` asserts for `BuriReceived`.
     #[test]
     fn the_log_crosses_as_a_list_of_flat_records() {

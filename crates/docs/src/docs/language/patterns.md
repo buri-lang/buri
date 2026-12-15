@@ -29,8 +29,7 @@ A bare identifier pattern is **always** a binding. `None` binds a variable named
 `None`; write `.None` or `Option.None` to match the variant.
 
 That keeps name resolution out of the parser: the token after `Foo` decides
-between `Foo`, `Foo(x)` and `Foo { .. }`, never what `Foo` means
-(`design/grammar-rationale.md` 12.7).
+between `Foo`, `Foo(x)` and `Foo { .. }`, never what `Foo` means.
 
 ### 7.3 Exhaustiveness
 

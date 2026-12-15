@@ -1,19 +1,15 @@
 //! The thread runtime — the tokio handle, the scheduler and the task table,
 //! behind feature `net`.
 //!
-//! Design: `design/native` track B, §0.1 ("threads with a run baton,
-//! then stack switching") and §4 ("Runtime choices, concretely").
-//!
 //! ## 0. What a green task is, and what it is not
 //!
 //! A Buri task is **a pair of stacks**, not a state machine. Buri machine code
-//! stays exactly what it is — ordinary frame-threaded synchronous code, no
-//! CPS, no coroutine, no `musttail` — and a suspending host call is one
-//! [`park_on`] in an otherwise unremarkable `extern "C"` body. That is the
-//! whole of the integration, and it is deliberate: a native CPS transform is
-//! larger than both backends' relooper-shaped alternatives put together, and
-//! `middle/mod.rs` and `design/native/CODEGEN-LLVM.md` have each already
-//! rejected the shape once.
+//! stays exactly what it is — ordinary frame-threaded synchronous code, no CPS,
+//! no coroutine, no `musttail` — and a suspending host call is one [`park_on`]
+//! in an otherwise unremarkable `extern "C"` body. That is the whole of the
+//! integration, and it is deliberate: a native CPS transform is larger than
+//! both backends' relooper-shaped alternatives put together, and
+//! `middle/mod.rs` has already rejected the shape once.
 //!
 //! **Phase 2 landed in B9 and this is it.** A task was an OS thread from a
 //! pool until then, and the row said what would replace it: *"a hand-written
@@ -46,9 +42,9 @@
 //! thread to Buri code at a time. It was a staging device, and it said so —
 //! non-atomic reference counts, the `rc == 1` in-place licence and a
 //! single-threaded allocator were all correct only because the thing they are
-//! not safe against did not happen. `design/native/MEMORY.md` prices atomic
-//! refcounting at 2–3×, and the baton let that cost land as its own slice
-//! rather than as a prerequisite for every other one.
+//! not safe against did not happen. Atomic refcounting costs 2–3×, and the
+//! baton let that cost land as its own slice rather than as a prerequisite for
+//! every other one.
 //!
 //! **That slice landed, and this is it.** What replaces the baton is not
 //! another lock; it is that the *values* two threads can both reach are
@@ -364,14 +360,14 @@ fn poll_in_reactor<F: Future>(future: Pin<&mut F>, cx: &mut Context<'_>) -> Poll
 
 /// A thread's machine stack, in bytes.
 ///
-/// 512 KiB, from `design/native` track B §4, and **what it bounds changed in
-/// B9**. It used to be the stack a job's Buri code ran on, which made it the
-/// LLVM backend's recursion limit and left the two backends with two different
-/// depths (`reports/wave6-b7b8.md` §5.2). A thread now runs
-/// [`thread_loop`] and nothing else: it takes a task off the queue, switches
-/// to *the task's* stack, and is back here the moment the task parks. So this
-/// number bounds a scheduler loop, and every Buri frame — on either backend —
-/// is on the [`memory::BURI_RT_STACK_BYTES`] mapping the task owns.
+/// 512 KiB, and **what it bounds changed in B9**. It used to be the stack a
+/// job's Buri code ran on, which made it the LLVM backend's recursion limit and
+/// left the two backends with two different depths (`reports/wave6-b7b8.md`
+/// §5.2). A thread now runs [`thread_loop`] and nothing else: it takes a task
+/// off the queue, switches to *the task's* stack, and is back here the moment
+/// the task parks. So this number bounds a scheduler loop, and every Buri frame
+/// — on either backend — is on the [`memory::BURI_RT_STACK_BYTES`] mapping the
+/// task owns.
 pub const THREAD_STACK_BYTES: usize = 512 * 1024;
 
 /// How many threads this process will start.
@@ -431,10 +427,10 @@ const WHY_DONE: u8 = 1;
 
 /// One task: two stacks, one saved stack pointer, and a state word.
 ///
-/// The design's `Task` (track B §4) named a `StackBlock` and a mailbox
-/// `Sender`. The first is here twice over — `stack` is the machine one and
-/// `blocks` is B7's Buri data list, moved off the thread because a parked task
-/// outlives the thread it started on — and the second is still track F's.
+/// The design's `Task` named a `StackBlock` and a mailbox `Sender`. The first
+/// is here twice over — `stack` is the machine one and `blocks` is B7's Buri
+/// data list, moved off the thread because a parked task outlives the thread it
+/// started on — and the second is still track F's.
 pub(crate) struct Task {
     /// The state machine above.
     state: AtomicU8,
@@ -1846,16 +1842,16 @@ pub unsafe extern "C" fn buri_rt_host_tasks_parallel(
 //
 // What makes that expressible against a runtime compiled once and against no
 // Buri type is the shape `core/actor` crosses in: **a one-element `[T]`**. A
-// `[T]` is `{ ptr, len }` whatever `T` is (VALUE-MODEL.md §4), so a message is
-// two words here and nothing about its element ever crosses — no stride, no
-// retain glue, no descriptor. The runtime takes a reference on the block
-// ([`Held::keep`]) and gives that same reference back ([`Held::give`]); every
-// block it takes is handed to somebody, so the count balances without this file
-// ever knowing how to walk one. The exception is the state of an actor nobody
-// stopped: nobody takes it, so `mailboxOpen` carries its stride and release
-// glue and the exit hook lets it go. `core/actor`'s own `Carried<T>` wrapper
-// is what keeps such a block from being *empty*, which is the one case a null
-// `ptr` would make unreadable.
+// `[T]` is `{ ptr, len }` whatever `T` is, so a message is two words here and
+// nothing about its element ever crosses — no stride, no retain glue, no
+// descriptor. The runtime takes a reference on the block ([`Held::keep`]) and
+// gives that same reference back ([`Held::give`]); every block it takes is
+// handed to somebody, so the count balances without this file ever knowing how
+// to walk one. The exception is the state of an actor nobody stopped: nobody
+// takes it, so `mailboxOpen` carries its stride and release glue and the exit
+// hook lets it go. `core/actor`'s own `Carried<T>` wrapper is what keeps such a
+// block from being *empty*, which is the one case a null `ptr` would make
+// unreadable.
 //
 // The scheduling is `core/actor`'s, in Buri: this file holds the queue, the
 // state, the reply slots and the two waits, and never calls a Buri closure. A
@@ -2625,9 +2621,8 @@ pub unsafe extern "C" fn buri_rt_actor_reply_take(handle: i64, out: *mut BuriLis
 // the drain that runs it, so `lib.rs` §3's third bullet is amended for these as
 // well. Everything that made the actor entries expressible makes these
 // expressible — a task crosses as a one-element `[T]`, which is `{ ptr, len }`
-// whatever `T` is (VALUE-MODEL.md §4), so nothing about the closure reaches
-// this file: no stride, no glue, no descriptor, and above all no way to call
-// it.
+// whatever `T` is, so nothing about the closure reaches this file: no stride,
+// no glue, no descriptor, and above all no way to call it.
 //
 // **That last part is the point.** This file never enters a spawned task.
 // `core/tasks::running` does, in Buri, at the type the task was spawned at, and
@@ -3993,9 +3988,9 @@ mod tests {
     }
 
     /// A scheduler thread runs with `PSTATE.DIT` set, which keeps an M3's
-    /// pointer prefetcher off (PERFORMANCE.md §6.68). A plain thread starts
-    /// with it clear, so the bit has to be set on each one. A CPU without
-    /// FEAT_DIT can't read the bit, and its scheduler threads must still run.
+    /// pointer prefetcher off. A plain thread starts with it clear, so the bit
+    /// has to be set on each one. A CPU without FEAT_DIT can't read the bit,
+    /// and its scheduler threads must still run.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn a_scheduler_thread_runs_with_dit_set() {
@@ -5046,8 +5041,8 @@ mod tests {
     ///    reference and every step merely borrows it — which is the shape a
     ///    closure's captured value has.
     ///  * Every step concatenates **its own index** onto it. Unmarked, the
-    ///    first step to look reads `rc == 1`, takes MEMORY.md §5.3's in-place
-    ///    path, and writes its suffix into the borrowed block — and answers a
+    ///    first step to look reads `rc == 1`, takes the in-place path, and
+    ///    writes its suffix into the borrowed block — and answers a
     ///    *view over it*. There is no window to hit: a step that reaches the
     ///    concat while the count says one does this, and on the pre-fix tree
     ///    one always does.
@@ -5197,8 +5192,8 @@ mod tests {
     /// The two are separate rows rather than one because they are separate
     /// facts (§2), and because the "frames yes, marking no" row is the one a
     /// bug would land in: it is a backend that can fan out over blocks nobody
-    /// marked, which is the silent aliasing MEMORY.md §5.5 names. Asserting it
-    /// stays sequential is asserting that the gate is a gate.
+    /// marked, which is a silent aliasing bug. Asserting it stays sequential is
+    /// asserting that the gate is a gate.
     #[test]
     fn the_artifact_says_whether_the_steps_may_fan_out() {
         static WHERE: Mutex<Vec<(ThreadId, bool)>> = Mutex::new(Vec::new());
@@ -5959,11 +5954,10 @@ mod tests {
         // SAFETY: overwriting the prepared frame's return word.
         unsafe { switch::plant_return(start, pong as *const ()) };
 
-        // **Best of five**, which is `design/PERFORMANCE.md` §2's protocol and
-        // not an optimism: what is being measured is a few tens of nanoseconds
-        // on a machine that is running other work, so the minimum is the run
-        // that was least interrupted and the mean is a measurement of the
-        // interruptions.
+        // **Best of five**, which is not an optimism: what is being measured is
+        // a few tens of nanoseconds on a machine that is running other work, so
+        // the minimum is the run that was least interrupted and the mean is a
+        // measurement of the interruptions.
         fn best_of(reps: usize, mut round: impl FnMut()) -> Duration {
             (0..reps)
                 .map(|_| {

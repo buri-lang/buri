@@ -15,7 +15,7 @@
 #  * **A faulted task carries the order too.** That failure has a message and no
 #    rendered pair, which is the case that decided where the sentence goes: it
 #    rides the record beside `error` rather than inside it, because it is a fact
-#    about the run and not about the throw (`design/native/DECISIONS.md`).
+#    about the run and not about the throw.
 #
 # No block here says `anyOrder()`, and that is deliberate. Its order is derived
 # from the suite's action key — a hash of these very bytes — so a golden that

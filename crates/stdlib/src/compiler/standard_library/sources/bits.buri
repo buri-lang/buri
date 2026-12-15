@@ -3,7 +3,7 @@
 //! `shiftLeft` and `shiftRight` are functions, not operators. Buri has no `<<` or `>>`
 //! token: longest-match lexing would read the `>>` that closes nested type
 //! arguments as a shift. Dropping the operators removes the problem instead of
-//! papering over it with a position-dependent lexer (design/grammar-rationale.md 12.6).
+//! papering over it with a position-dependent lexer.
 
 /// Shifting by a count at or beyond the width of the type aborts: a bad shift
 /// count has no defensible answer.

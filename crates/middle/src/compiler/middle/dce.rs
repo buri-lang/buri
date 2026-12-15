@@ -7,9 +7,8 @@
 //! `javascript::eliminate_dead` to drop by name.
 //!
 //! Dropping by name is a JavaScript minifier's job. A native backend needs them
-//! dropped by index, before layout and codegen spend time on them, which is
-//! `design/native/CODEGEN-LLVM.md` §0's first instruction ("do dead code
-//! elimination before it reaches LLVM IR"). So it happens here, over the tree, for every backend.
+//! dropped by index, before layout and codegen spend time on them. So it
+//! happens here, over the tree, for every backend.
 //!
 //! The minifier's own pass stays, because it drops things this one cannot see:
 //! a hand-written runtime declaration (`Stmt::RawDecl`) is not a function in
@@ -31,8 +30,6 @@
 //! backend compiles nothing at all. A benchmark build drops 39% of the
 //! functions it monomorphizes, and each used to cost an abort body, a place in
 //! a unit and a symbol to link.
-//!
-//! Design: `design/native/ARCHITECTURE.md` §2.2.
 
 use crate::compiler::middle::monomorphize::{Desc, FuncKind, Program, ProgramRoots};
 use crate::compiler::semantics::layered::Dense;

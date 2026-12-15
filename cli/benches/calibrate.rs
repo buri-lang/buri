@@ -1,8 +1,7 @@
 //! Speed of light: what the machine costs before a compiler is written.
 //!
-//! `design/PERFORMANCE.md` §3.2 lists this as a deliberate omission and says
-//! the row "should get one before anybody works on the lexer — at the current
-//! gap the ceiling is not the binding constraint, but it will be." At the
+//! The row should exist before anybody works on the lexer: at the current gap
+//! the ceiling is not the binding constraint, but it will be. At the
 //! 10 M lines/s goal the front end's budget is 100 ns/line and ~14 ns/token,
 //! which is around fifty cycles, and no design argument about how to spend
 //! fifty cycles means anything until somebody has measured what a bare pass
@@ -27,8 +26,7 @@
 //! > **The interpretation rule, written down before the numbers arrive:** if
 //! > `byte-scan + token-write + node-write` already consumes more than
 //! > ~60 ns/line on this machine, 10 M lines/s is not reachable by any
-//! > front-end design and `design/PERFORMANCE.md` §6's number should move
-//! > rather than the code. If it is under ~30 ns/line, the goal is sound and
+//! > front-end design and the goal should move rather than the code. If it is under ~30 ns/line, the goal is sound and
 //! > the remaining gap is engineering.
 //!
 //! The binary prints that verdict itself, from the constants below, so the
@@ -308,7 +306,7 @@ pub fn verdict(rows: &[Ceiling], lines: usize) -> (f64, String) {
         format!(
             "{sum:.1} ns/line is over the {CEILING_HOPELESS_NS_PER_LINE:.0} ns/line the rule \
              calls hopeless: 10 M lines/s is not reachable by any front-end design on this \
-             machine, and design/PERFORMANCE.md §6's number should move rather than the code"
+             machine, and the goal should move rather than the code"
         )
     } else if sum < CEILING_SOUND_NS_PER_LINE {
         format!(

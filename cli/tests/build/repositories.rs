@@ -575,9 +575,8 @@ fn serving_a_page() {
 /// and a rounded scrim that clips the blur to its corners; the third is the
 /// blur on every primitive that holds children, all painting it the same. Its
 /// last step widens one radius so only the radii picture moves. The edge of a
-/// scrim that meets the canvas fades where CSS clamps, which
-/// `design/native/DECISIONS.md` records; the pictures keep the field off the
-/// edge so the boundary is the read.
+/// scrim that meets the canvas fades where CSS clamps; the pictures keep the
+/// field off the edge so the boundary is the read.
 ///
 /// `sweep_animation` is `Animation` in a snapshot: a spinner, a placeholder,
 /// and a placeholder that pulses only under the pointer, each beside its still
@@ -1861,10 +1860,8 @@ fn budget_scale() -> f64 {
 ///
 /// The fastest attempt rather than the middle one because the distribution is
 /// one-sided — a machine can only make a run slower — so the shortest reading
-/// is the least noisy reading of the same quantity, which is the view
-/// `design/PERFORMANCE.md` §2's protocol takes of the benchmark suite's
-/// samples, where the fastest of them is reported beside the median for
-/// exactly that reason.
+/// is the least noisy reading of the same quantity. The benchmark suite reports
+/// its fastest sample beside the median for exactly that reason.
 fn best_of(
     budget: impl Fn(&str) -> std::time::Duration,
     mut session: impl FnMut() -> Vec<(String, std::time::Duration)>,

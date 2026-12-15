@@ -1,7 +1,6 @@
-//! The runtime kernels, `cli/benches/instructions/kernels`
-//! (`design/PERFORMANCE.md` §9). `--kernels` counts each Buri program beside
-//! a C and a Rust version of the same algorithm, so all three must keep
-//! answering the same number.
+//! The runtime kernels, `cli/benches/instructions/kernels`. `--kernels` counts
+//! each Buri program beside a C and a Rust version of the same algorithm, so
+//! all three must keep answering the same number.
 use crate::harness::*;
 use std::collections::BTreeMap;
 use std::process::Command;

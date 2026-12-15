@@ -4,10 +4,10 @@
 //! *representative* input. So most of the input is generated, from a seed, at
 //! whatever scale the caller asks for — and `compiler.rs` runs the real front
 //! end over it before any timer starts, so a generator bug shows up as a failed
-//! validation rather than as a benchmark that measures the error paths (see
-//! `design/PERFORMANCE.md` §3, §4). A little of it is checked in instead, with a
-//! manifest naming the profile and the seed it came from; `corpus.rs` is that
-//! half, and it produces the same [`Program`] this file does.
+//! validation rather than as a benchmark that measures the error paths. A
+//! little of it is checked in instead, with a manifest naming the profile and
+//! the seed it came from; `corpus.rs` is that half, and it produces the same
+//! [`Program`] this file does.
 //!
 //! **What it emits is laid out.** The last thing every emitter here does is
 //! hand its module to [`laid_out`], which is `formatting::source` — the printer
@@ -39,9 +39,8 @@
 //! names, they are five *axes*, and axes compose. So the generator's input is
 //! [`Params`], a record of about twenty dimensions, and a *profile* is that
 //! record with two or three fields moved. [`Params::default()`] is the
-//! realistic mix the goals are stated against, and it is byte-for-byte the
-//! corpus `design/PERFORMANCE.md` §6 quotes its numbers over — which is a
-//! promise, not a nicety, and §5.1 of the design says how it is held.
+//! realistic mix the goals are stated against, and it stays byte-for-byte the
+//! corpus past numbers were quoted over — a promise, not a nicety.
 //!
 //! **The most important implementation constraint in this file**: any new
 //! dimension that needs a random draw takes it from [`Rng`] *aux*, seeded
@@ -69,9 +68,8 @@
 /// is therefore part of what this file writes. A formatter change that moves a
 /// column moves every corpus, and the ceremony is the same one a change here
 /// takes: bump this, re-record the eight saved corpora, re-pin the forty
-/// digests, note it in `design/PERFORMANCE.md` §6. The gate that catches it
-/// first is `cli/tests/language/corpus.rs`, which holds the checked-in corpora
-/// to what `buri format` writes.
+/// digests. The gate that catches it first is `cli/tests/language/corpus.rs`,
+/// which holds the checked-in corpora to what `buri format` writes.
 ///
 /// A saved corpus records the revision it was written at. A manifest naming an
 /// *older* revision is legal and expected — byte-stability across a generator
@@ -81,13 +79,13 @@
 /// | Revision | What moved |
 /// |---:|---|
 /// | 1 | The first one. |
-/// | 2 | `core/cap` was renamed `platform/effect`, so every module's import block is three bytes longer. No construct, count or shape moved — `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it; `design/PERFORMANCE.md` §6 says so. |
+/// | 2 | `core/cap` was renamed `platform/effect`, so every module's import block is three bytes longer. No construct, count or shape moved — `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it. |
 /// | 3 | `self` stopped writing its type, so every method signature is shorter by the receiver's name and a colon. Again no construct, count or shape moved: `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. |
 /// | 4 | An enum variant stopped carrying `export`, so every variant line is shorter by the keyword and a space. Again no construct, count or shape moved: `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. |
-/// | 5 | Every import names a file, so `core/list` is now `core/list/lib.buri` and `//bench/m0007` is `//bench/m0007.buri`. Every import line is longer by a suffix. As with revision 2, which this is the twin of, no construct, count or shape moved: `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it; `design/PERFORMANCE.md` §6 says so. |
-/// | 6 | An import that names a surface names the module again, so `core/list/lib.buri` is back to `core/list`. Every generated module imports four or five standard library modules and nothing else across a boundary, so every import block is shorter by nine bytes a line; the `//bench/mNNNN.buri` imports name files inside `//bench` and did not move. Revision 5 undone in one direction, and as there, no construct, count or shape moved: `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it; `design/PERFORMANCE.md` §6 says so. |
-/// | 7 | Every module is handed to `formatting::source` before it leaves this file, so a generated corpus is what `buri format` writes — four spaces, a sorted import run, a `derive` above the declaration it is about, and a line broken where the printer breaks it. **The first revision that moves a shape and not only its bytes**: a body the emitter wrote on one line is now several, so `lines` and `modules` both move at every scale where they did not before, and the construct count behind a given line target falls. That is the point rather than a cost — a line rate quoted over source nobody would check in is a rate over the wrong denominator. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it; `design/PERFORMANCE.md` §6 says so. |
-/// | 8 | Effects moved to `platform/effect`, and `main` takes its platform's host: `main.buri` imports `NodeHost` from `"node"` and declares `main(host: NodeHost)` where it imported `core/host`, and every module's `core/effect` import is `platform/effect`. No construct moved, but the formatter sorts `platform/effect` after the `core/*` imports, so `bytes` and the digest move at every scale and `lines` moves wherever `main` gained an import line. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it; `design/PERFORMANCE.md` §6 says so. |
+/// | 5 | Every import names a file, so `core/list` is now `core/list/lib.buri` and `//bench/m0007` is `//bench/m0007.buri`. Every import line is longer by a suffix. As with revision 2, which this is the twin of, no construct, count or shape moved: `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it. |
+/// | 6 | An import that names a surface names the module again, so `core/list/lib.buri` is back to `core/list`. Every generated module imports four or five standard library modules and nothing else across a boundary, so every import block is shorter by nine bytes a line; the `//bench/mNNNN.buri` imports name files inside `//bench` and did not move. Revision 5 undone in one direction, and as there, no construct, count or shape moved: `lines` and `modules` are identical at every scale and only `bytes` and the digest differ. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it. |
+/// | 7 | Every module is handed to `formatting::source` before it leaves this file, so a generated corpus is what `buri format` writes — four spaces, a sorted import run, a `derive` above the declaration it is about, and a line broken where the printer breaks it. **The first revision that moves a shape and not only its bytes**: a body the emitter wrote on one line is now several, so `lines` and `modules` both move at every scale where they did not before, and the construct count behind a given line target falls. That is the point rather than a cost — a line rate quoted over source nobody would check in is a rate over the wrong denominator. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it. |
+/// | 8 | Effects moved to `platform/effect`, and `main` takes its platform's host: `main.buri` imports `NodeHost` from `"node"` and declares `main(host: NodeHost)` where it imported `core/host`, and every module's `core/effect` import is `platform/effect`. No construct moved, but the formatter sorts `platform/effect` after the `core/*` imports, so `bytes` and the digest move at every scale and `lines` moves wherever `main` gained an import line. Every saved corpus was re-recorded and all forty pinned manifests re-pinned at it. |
 pub const GENERATOR_REVISION: u32 = 8;
 
 /// A generated program: its modules, in an order where every module's imports
@@ -108,8 +106,8 @@ pub struct Module {
 }
 
 impl Program {
-    /// Non-blank lines of generated source, which is what the targets in
-    /// `design/PERFORMANCE.md` are stated in.
+    /// Non-blank lines of generated source, which is what the goals are
+    /// stated in.
     pub fn lines(&self) -> usize {
         self.modules.iter().map(|m| nonblank_lines(&m.text)).sum()
     }
@@ -164,10 +162,10 @@ pub enum Shape {
 /// Whether a profile is a program somebody might have written, or a shape built
 /// to break one pass.
 ///
-/// A type rather than a convention, because `design/PERFORMANCE.md` §3's rule
-/// that stress shapes are never blended into a realistic mix and never quoted
-/// against a goal is worth making unrepresentable-to-violate: the report groups
-/// by family and prints the goal column only for [`Family::Realistic`].
+/// A type rather than a convention, because the rule that stress shapes are
+/// never blended into a realistic mix and never quoted against a goal is worth
+/// making unrepresentable-to-violate: the report groups by family and prints
+/// the goal column only for [`Family::Realistic`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Realistic,
@@ -255,16 +253,15 @@ pub struct Params {
 
     // -- surface ---------------------------------------------------------
     /// Percentage of doc-comment groups kept. Comments count toward the
-    /// denominator (`design/PERFORMANCE.md` §2), so this is a real dial on
-    /// every reported rate, and the reason a `comment-heavy`/`comment-free`
-    /// pair is worth having.
+    /// denominator, so this is a real dial on every reported rate, and the
+    /// reason a `comment-heavy`/`comment-free` pair is worth having.
     pub doc_comment_pct: u32,
     /// Extra `//` lines prepended to every top-level declaration. The other
     /// half of the comment pair: `doc_comment_pct` removes, this adds.
     pub comment_block_lines: u32,
     /// Blank lines as a percentage of emitted lines. Generated *and* excluded
-    /// from the denominator — the conservative combination §2 already argues
-    /// for; today they are only incidental.
+    /// from the denominator — the conservative combination; today they are
+    /// only incidental.
     ///
     /// It is applied before [`laid_out`], so what survives is what the printer
     /// keeps: a blank between two declarations, and never a run of them or one
@@ -547,8 +544,8 @@ pub fn profile(name: &str) -> Option<(Family, Params)> {
     let family = match name {
         // -- realistic ------------------------------------------------------
         //
-        // The headline. Byte-identical to the corpus `design/PERFORMANCE.md`
-        // §6 quotes, which is why nothing here moves.
+        // The headline. Byte-identical to the corpus past numbers were quoted
+        // over, which is why nothing here moves.
         "mixed" => Family::Realistic,
         // Many small files: per-module overhead, loader and symbol-table
         // setup, and — natively — per-codegen-unit cost.
@@ -651,7 +648,7 @@ pub fn profile(name: &str) -> Option<(Family, Params)> {
             p.match_arms = (8, 20);
             Family::Stress
         }
-        // The lexer's comment path, and the honesty of §2's "comments count".
+        // The lexer's comment path, and the honesty of "comments count".
         "comment-heavy" => {
             p.comment_block_lines = 6;
             Family::Stress
@@ -1439,7 +1436,7 @@ fn chunk_list_fn(out: &mut String, index: usize, name: &str, rng: &mut Rng) {
 ///
 /// 512 rather than 1024 so that the gate has margin, and so that **no profile
 /// at any scale the suite measures below the scale tier reaches it**: `mixed` at
-/// 100,000 lines is 389 modules. Every corpus `design/PERFORMANCE.md` §6 quotes
+/// 100,000 lines is 389 modules. Every corpus past numbers were quoted over
 /// and every corpus under `cli/benches/corpora/` is therefore byte-identical
 /// across this change, which is why `GENERATOR_REVISION` does not move for it.
 const MODULES_PER_PART: usize = 512;
@@ -1541,7 +1538,7 @@ fn main_module_parts(mut s: String, count: usize, p: &Params) -> String {
 /// Deliberately a post-pass rather than a set of conditionals threaded through
 /// every `format!` above: at the defaults it is the identity function, which is
 /// checkable by inspection, and the alternative is thirty edits to the strings
-/// that `design/PERFORMANCE.md` §6's numbers were taken over.
+/// that past numbers were taken over.
 ///
 /// Blank lines are generated *and* excluded from the denominator, which is the
 /// conservative combination: they cost the lexer real work and they never

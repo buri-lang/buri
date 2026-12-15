@@ -13,7 +13,7 @@ use crate::shared::{heap_checked, probed, ran_command, Ran};
 use std::path::Path;
 
 /// One run, with the fewest instructions of [`counted::RUNS`], because a
-/// process's count only ever gains noise (`design/PERFORMANCE.md` §8). The
+/// process's count only ever gains noise. The
 /// count is the program's own, without starting and ending the process, which
 /// a loaded machine moved most ([`crate::counted`]). `None` where the kernel
 /// counts nothing, such as CI's virtual machines.

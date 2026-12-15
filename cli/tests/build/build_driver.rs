@@ -432,7 +432,7 @@ fn a_failing_link_reports_the_linker_s_output() {
 }
 
 /// A failed link's command to rerun starts lld or mold on four threads, not
-/// one per core: past four, the threads mostly contend (PERFORMANCE.md §6.138).
+/// one per core: past four, the threads mostly contend.
 #[test]
 fn a_failed_links_command_runs_the_linker_on_four_threads() {
     let scratch = repository("        { platform: \"native\" },\n", NATIVE_MAIN);

@@ -33,7 +33,7 @@ macro_rules! rows_or_skip {
     };
 }
 
-/// **Fan-outs of every width answer in order** (PERFORMANCE.md §6.73–§6.75).
+/// **Fan-outs of every width answer in order.**
 ///
 /// Thousands of rounds of 64 one-multiply steps, the shape whose wake-ups
 /// were a broadcast and whose joiner now runs steps itself. Then widths either
@@ -116,10 +116,10 @@ export fn main(host: NativeHost): Result<(), Str> {{
 }
 
 /// **Maps keyed by wide `Int`s, fractional floats and timestamps keep every
-/// entry** (PERFORMANCE.md §6.64, §6.65). These keys all hashed alike once, so
-/// a map of them was one collision list. Each shape builds a map of 4,000 keys
-/// from one list, reads every key back, asks 4,000 keys it never held, removes
-/// the half with an even value, and walks what's left.
+/// entry.** These keys all hashed alike once, so a map of them was one
+/// collision list. Each shape builds a map of 4,000 keys from one list, reads
+/// every key back, asks 4,000 keys it never held, removes the half with an even
+/// value, and walks what's left.
 #[test]
 fn maps_keyed_by_wide_ints_fractions_and_timestamps_keep_every_entry_on_every_backend() {
     rows_or_skip!();
@@ -209,12 +209,11 @@ export fn main(host: NativeHost): Result<(), Str> {{
 }
 
 /// **An ordered map of wide values, and `filterMap` and `values` over records
-/// that own strings, answer the same at every size** (PERFORMANCE.md §6.60,
-/// §6.61). A lookup reads keys alone and copies only the value it answers, a
-/// node splice writes in place where nothing else holds the node, `values`
-/// flattens the leaves, and `filterMap` moves each payload into one block. A
-/// count lost on any of those paths is a leak, a use after free or a wrong
-/// digest.
+/// that own strings, answer the same at every size.** A lookup reads keys alone
+/// and copies only the value it answers, a node splice writes in place where
+/// nothing else holds the node, `values` flattens the leaves, and `filterMap`
+/// moves each payload into one block. A count lost on any of those paths is a
+/// leak, a use after free or a wrong digest.
 #[test]
 fn ordered_maps_of_wide_values_and_filter_map_answer_on_every_backend() {
     rows_or_skip!();
@@ -412,10 +411,10 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// **Deep trees built, freed and built again, on one thread and across
-/// threads, keep every node** (PERFORMANCE.md §6.67). Blocks come from the
-/// runtime's pages, a drained program gives pages past 8 MB back, and the
-/// next tree takes them again. A 2¹⁷-leaf tree is about 12 MB of blocks.
+/// **Deep trees built, freed and built again, on one thread and across threads,
+/// keep every node.** Blocks come from the runtime's pages, a drained program
+/// gives pages past 8 MB back, and the next tree takes them again. A 2¹⁷-leaf
+/// tree is about 12 MB of blocks.
 ///
 /// The heap check takes freed blocks into its quarantine rather than the
 /// cache, so the release that gives pages back happens only without it. The
@@ -468,10 +467,10 @@ fn long_sort_key(shape: i64, n: i64, i: i64) -> i64 {
 }
 
 /// **Sorting 20,000 elements already in order, reversed or shuffled is stable
-/// and gives back every element** (PERFORMANCE.md §6.66). A run in order is
-/// copied, a run in reverse is copied from the end, and two runs in order
-/// across a merge are copied or swapped rather than merged. Every element
-/// holds a `Str`, so a lost or doubled count is a leak or a use after free.
+/// and gives back every element.** A run in order is copied, a run in reverse
+/// is copied from the end, and two runs in order across a merge are copied or
+/// swapped rather than merged. Every element holds a `Str`, so a lost or
+/// doubled count is a leak or a use after free.
 #[test]
 fn sorting_long_lists_agrees_on_every_backend() {
     rows_or_skip!();
@@ -547,9 +546,9 @@ export fn main(host: NativeHost): Result<(), Str> {{
 }
 
 /// **Lengths, indices and ranges either side of 1,024 answer the same
-/// everywhere** (PERFORMANCE.md §6.53). JavaScript reads a count below 1,024
-/// from a table and makes one at or past it, and `range` counts in a `number`
-/// while it answers `Int`s, however large.
+/// everywhere.** JavaScript reads a count below 1,024 from a table and makes
+/// one at or past it, and `range` counts in a `number` while it answers `Int`s,
+/// however large.
 #[test]
 fn counts_either_side_of_1024_agree_on_every_backend() {
     rows_or_skip!();

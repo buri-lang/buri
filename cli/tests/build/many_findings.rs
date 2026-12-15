@@ -204,11 +204,11 @@ fn same(what: &str, found: &[(String, u32, u32, u32)], want: &[(String, u32, u32
 }
 
 /// **A file with two thousand findings publishes each once, where it is, and
-/// after every edit** (PERFORMANCE.md §6.70). Each finding's position is read
-/// off the line starts, and a file's findings are deduplicated through a set.
-/// The library has a suite of its own, so each finding is filed by two targets
-/// and published once. Between requests the server is idle, which is when it
-/// gives back the pages the last burst freed.
+/// after every edit**. Each finding's position is read off the line starts, and
+/// a file's findings are deduplicated through a set. The library has a suite of
+/// its own, so each finding is filed by two targets and published once. Between
+/// requests the server is idle, which is when it gives back the pages the last
+/// burst freed.
 #[test]
 fn two_thousand_findings_in_one_file_are_each_published_once_where_they_are() {
     let scratch = Scratch::repo("many-findings-published");
@@ -288,10 +288,9 @@ fn unused_contexts(n: usize) -> String {
 }
 
 /// **`lint --fix` removes a thousand unused contexts, and the program prints
-/// what it printed** (PERFORMANCE.md §6.71). The rule collects its findings
-/// first and finds every call site to rewrite in one walk of the package. A
-/// function something takes as a value keeps its parameter, and is still
-/// reported.
+/// what it printed**. The rule collects its findings first and finds every call
+/// site to rewrite in one walk of the package. A function something takes as a
+/// value keeps its parameter, and is still reported.
 #[test]
 fn lint_fix_removes_a_thousand_unused_contexts_and_the_program_still_runs() {
     let scratch = Scratch::repo("many-findings-fixed");

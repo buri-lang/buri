@@ -1,5 +1,4 @@
-//! The realistic workspace the throughput goals are measured on
-//! (`design/PERFORMANCE.md` §6.82).
+//! The realistic workspace the throughput goals are measured on.
 //!
 //! A repository of libraries, native programs and pages, written from a fixed
 //! seed, so two runs build the same bytes. Each library:

@@ -26,8 +26,8 @@ pub struct Baseline {
 const HEADER: &str = "\
 # Instructions each workload executes under cachegrind, per architecture.
 # The gate fails when one grows by more than 2%, or when an exact count (a row
-# named `<workload>:<count>`) changes at all. design/PERFORMANCE.md §9 says how
-# to run it and re-bless; never edit a count by hand.
+# named `<workload>:<count>`) changes at all. Re-bless with `--bless`; never
+# edit a count by hand.
 ";
 
 impl Baseline {

@@ -255,7 +255,7 @@ impl std::hash::Hash for F64 {
 pub enum Expr {
     Num(F64),
     /// Emitted with an `n` suffix. `Int` is `I64` on every target, so ordinary
-    /// integer code lands here (design/resolved-questions.md).
+    /// integer code lands here (.notes/resolved-questions.md).
     BigInt(String),
     Str(String),
     Bool(bool),
@@ -5135,7 +5135,7 @@ const $c = 1;
 
     /// The bit counts take a fixed number of steps. `core/map` counts bits twice
     /// a level, and a loop over a `BigInt` bit by bit was 70% of a map program
-    /// (#252, PERFORMANCE.md §6.53).
+    /// (#252).
     #[test]
     fn the_runtime_counts_bits_without_a_loop() {
         let cut = split_declarations(crate::compiler::backend::js::runtime_source());

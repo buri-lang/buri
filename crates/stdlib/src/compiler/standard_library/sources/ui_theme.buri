@@ -4,8 +4,7 @@
 //! enum and styles itself against that. The app closes the loop at mount with
 //! one theme per library, mapping that library's tokens to its own or to raw
 //! values. Exhaustiveness is the whole contract: when a library adds a token,
-//! every consumer fails to compile until its theme maps it
-//! (`design/ui-reactivity.md` §Design tokens).
+//! every consumer fails to compile until its theme maps it.
 //!
 //! **The package that owns a vocabulary writes a `themed`.** That is one small
 //! function taking a mapping, `fn(Token) => Color`, and answering the `themed`

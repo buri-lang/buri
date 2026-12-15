@@ -3999,8 +3999,8 @@ fn heap_checked_run(binary: &Path) -> (Vec<String>, String) {
 /// A functional update that **replaces** a field holding a counted value.
 ///
 /// Every payload is built at run time. A literal lives in the artifact's
-/// constant pool and is `IMMORTAL` (VALUE-MODEL.md §5.2), so a leaked one would
-/// still balance and this row would assert nothing.
+/// constant pool and is `IMMORTAL`, so a leaked one would still balance and
+/// this row would assert nothing.
 ///
 /// Three updates, because the leak is per replaced field rather than per
 /// update, and because the third is the shape a decoder is written in — the
@@ -4256,7 +4256,7 @@ fn a_large_struct_three_options_deep_is_built_and_dropped() {
 ///
 /// `depth` matches three levels in with one pattern, and `wrapped` is a
 /// `Result<Option<Big>, Str>`. Each took the LLVM backend a minute or more to
-/// optimize while a payload this wide was one integer (PERFORMANCE.md §6.29).
+/// optimize while a payload this wide was one integer.
 fn deep_big() -> String {
     format!(
         r#"
@@ -4750,8 +4750,8 @@ fn an_early_return_releases_what_the_function_still_owns() {
 /// Three things are load-bearing.
 ///
 /// * **The payloads are built rather than written.** A literal lives in the
-///   artifact's constant pool and is `IMMORTAL` (VALUE-MODEL.md 5.2), so a
-///   payload nobody released would still balance. `repeat` allocates.
+///   artifact's constant pool and is `IMMORTAL`, so a payload nobody released
+///   would still balance. `repeat` allocates.
 /// * **Every crossing is here.** The state `start` moves in, the message
 ///   `sendMessage` posts, the state the step puts back, and the answer that
 ///   comes out through a reply slot — four blocks per send, all of them the
@@ -5979,9 +5979,9 @@ fn an_actor_keeps_what_fanned_out_steps_posted_inside_a_scope() {
 /// step further along is the only thing that ever looks at it.
 ///
 /// Both payloads are built rather than written. A literal lives in the
-/// artifact's constant pool and is `IMMORTAL` (VALUE-MODEL.md 5.2), so a
-/// string nobody released would still balance; `repeat` and `map` allocate, and
-/// three strings behind one list is a block per element plus the list.
+/// artifact's constant pool and is `IMMORTAL`, so a string nobody released
+/// would still balance; `repeat` and `map` allocate, and three strings behind
+/// one list is a block per element plus the list.
 fn chained_projection() -> String {
     String::from(
         r#"

@@ -35,8 +35,7 @@
 //! derived from a call site has to be a deep, type-directed walk of everything
 //! reachable from the arguments — `Helper::Walk`'s shape, which G5
 //! generalised to take a copy operation — and a *shallow* one is precisely the
-//! under-count
-//! MEMORY.md §5.5 forbids:
+//! under-count to avoid:
 //!
 //! > **An over-set bit costs one copy.** … **An under-counted reference is a
 //! > silent aliasing bug** — two names for a list, one of them written
@@ -47,16 +46,16 @@
 //! route this compiler cannot see — the runtime's own blocks, a `Str` built
 //! inside `host.rs`, whatever an FFI hands in one day — and it is marked
 //! anyway, because the *allocator* is what marks. What it costs is atomic
-//! reference counting throughout a program that uses `core/tasks`, which is
-//! the price MEMORY.md §5.4 puts on threads rather than a price this shape
-//! adds. **Narrowing it is now possible and has not been done**: G5's
-//! `Helper::Walk { op: Op::Copy }` is the deep type-directed walk a per-value mark needs, and
-//! spending it that way is an optimisation over an answer that is already
-//! correct rather than a fix for one that is wrong.
+//! reference counting throughout a program that uses `core/tasks`, which is the
+//! price of threads rather than a price this shape adds. **Narrowing it is now
+//! possible and has not been done**: G5's `Helper::Walk { op: Op::Copy }` is
+//! the deep type-directed walk a per-value mark needs, and spending it that way
+//! is an optimisation over an answer that is already correct rather than a fix
+//! for one that is wrong.
 //!
 //! Two properties of the count survive the fork, and both were the reason the
-//! bit is in `cap` rather than in the count itself (MEMORY.md §5.1,
-//! `layout::CAP_SHARED_FLAG`'s own doc):
+//! bit is in `cap` rather than in the count itself (see
+//! `layout::CAP_SHARED_FLAG`'s doc):
 //!
 //!  * **`IMMORTAL` saturation.** The atomic arms add and subtract a *delta* of
 //!    `0` for an `IMMORTAL` block and `1` otherwise, which is the branchless
@@ -84,18 +83,15 @@
 //! **Native branch only** (`middle::native`): JavaScript is garbage collected
 //! and has no use for any of it.
 //!
-//! Design: `design/native/MEMORY.md` §5.2–5.3.
-//!
 //! # Where the operations go, and why this pass does not emit them
 //!
 //! `incref` and `decref` are **IR instructions**, not tree nodes:
 //! [`ir::Inst::IncRef`] and [`ir::Inst::DecRef`] are in `middle::ir`'s
 //! instruction set, marked as placed from this pass's plan, and both backends
-//! open-code them (MEMORY.md §5.1). The layer-A tree has nowhere to put one —
-//! there is no statement form for "run this for effect on a value that has
-//! already been computed" that is not also a value — so materialising them
-//! here would mean inventing a second representation of something the IR
-//! already spells.
+//! open-code them. The layer-A tree has nowhere to put one — there is no
+//! statement form for "run this for effect on a value that has already been
+//! computed" that is not also a value — so materialising them here would mean
+//! inventing a second representation of something the IR already spells.
 //!
 //! But the *analysis* has to happen on the tree. Ownership is a fixpoint over
 //! the call graph, and the call graph is exact only in layer A
@@ -164,15 +160,15 @@
 //! to write into. What allocates is a `Str`'s bytes and a `[T]`'s elements, and
 //! both grow in place where each operation lives: `cli/runtime/list.rs`'s
 //! `append_dest` for `push` and `concat`, and each backend's open-coded
-//! `str.concat`. MEMORY.md §5.3 has the list and the growth policy.
-//! `cli/tests/native/ownership.rs` counts the blocks a rebuilt value takes.
+//! `str.concat`. `cli/tests/native/ownership.rs` counts the blocks a rebuilt
+//! value takes.
 //!
 //! **Assumed, and written down because it is a contract with the runtime.**
 //! A runtime intrinsic **borrows** its arguments and returns a fresh count;
 //! a call through a function *value* **owns** its arguments, because a code
-//! pointer cannot carry a per-callee convention. Both are the conventions
-//! `VALUE-MODEL.md` §10's runtime already follows, and a runtime function that
-//! wanted a count would be the thing that changed.
+//! pointer cannot carry a per-callee convention. Both are the conventions the
+//! runtime already follows, and a runtime function that wanted a count would be
+//! the thing that changed.
 //!
 //! The second of those is about a call's **arguments** and never about the
 //! closure it is made *through*. [`ir::Inst::CallIndirect`] loads `code`,
@@ -401,14 +397,14 @@ pub struct FuncPlan {
     /// Projections whose duplicating use may be answered by asking the parent
     /// rather than unconditionally: the node is a field or element read, and
     /// the local is a parent this expression is the last use of. Empty unless
-    /// [`Options::sharing`] is on. See MEMORY.md §5.5.
+    /// [`Options::sharing`] is on.
     pub inherits: Vec<(NodeId, LocalId)>,
     /// The fields a native functional update **moves** out of its dying base:
     /// the update's node, and the index of a field it replaces whose one read
     /// took the base's count rather than a new one. `lower` releases the old
     /// value of every replaced field after the struct is built, except these,
     /// which whoever read them now releases. Sorted. Empty under
-    /// [`Options::sharing`]. See [`Scan::update_dying`] and MEMORY.md §5.3.
+    /// [`Options::sharing`]. See [`Scan::update_dying`].
     pub moved: Vec<(NodeId, FieldId)>,
     /// The `match` arms, by their bodies' nodes, that take apart a scrutinee
     /// the function is done with: each name the arm binds out of it holds the
@@ -560,7 +556,7 @@ pub struct Options {
     /// Whether to answer JavaScript's question instead of the native one:
     /// *where does a second reference to a value come into existence*, with no
     /// releases anywhere. Off by default, and [`sharing`] is the only caller
-    /// that turns it on. MEMORY.md §5.5 is what it is for.
+    /// that turns it on.
     ///
     /// Three things change under it, and each is a place where the native
     /// convention says something a garbage collector makes false:
@@ -610,13 +606,12 @@ pub trait Counted {
 
 /// The answer from what a program carries about its own types.
 ///
-/// A `Str` and a `[T]` are counted by construction (VALUE-MODEL.md §3, §4); a
-/// function value carries a closure environment (§7); a numeric or boolean
-/// primitive is not counted at all. Everything else is decided by its fields,
-/// and [`monomorphize::Shapes`] is where the fields come from — the declared
-/// ones, recorded by the pass that still had a `Tables`, so a nominal or
-/// context type is answered whether or not any body in this program happens to
-/// construct one.
+/// A `Str` and a `[T]` are counted by construction; a function value carries a
+/// closure environment; a numeric or boolean primitive is not counted at all.
+/// Everything else is decided by its fields, and [`monomorphize::Shapes`] is
+/// where the fields come from — the declared ones, recorded by the pass that
+/// still had a `Tables`, so a nominal or context type is answered whether or
+/// not any body in this program happens to construct one.
 ///
 /// **Both native backends build one of these from the same `Program`** and ask
 /// it rather than their own layout table wherever they emit one half of a pair
@@ -704,9 +699,8 @@ impl Syntactic {
     /// question needs it.
     ///
     /// **Counted** says `Yes` for a type that reaches itself: it is behind a
-    /// pointer (VALUE-MODEL.md §4), so it carries a count whatever else it
-    /// holds. A depth bound also says `Yes`, for type arguments that grow
-    /// without repeating.
+    /// pointer, so it carries a count whatever else it holds. A depth bound
+    /// also says `Yes`, for type arguments that grow without repeating.
     ///
     /// **Lists** cannot borrow that shortcut. "Reaches a list" is a least
     /// fixed point, and an expression tree that reaches only itself and an
@@ -1014,8 +1008,8 @@ fn name_one(locals: &mut typed::Locals, p: &mut Pattern) {
 /// reference to a value come into existence?
 ///
 /// The plan that comes back is read for its [`RcOp::IncRef`] sites and its
-/// [`FuncPlan::inherits`] and for nothing else — a garbage collector has no
-/// use for a release, and the JavaScript backend emits none. MEMORY.md §5.5.
+/// [`FuncPlan::inherits`] and for nothing else — a garbage collector has no use
+/// for a release, and the JavaScript backend emits none.
 pub fn sharing(program: &Program) -> Plan {
     let mut counted = Syntactic::for_lists(program);
     analyze(program, &mut counted, &Options { sharing: true })
@@ -1452,10 +1446,10 @@ pub fn release_then_retain<V: Copy + PartialEq>(ops: &[(RcOp, V)]) -> Option<V> 
 
 /// Which parameters a callee takes a count for.
 ///
-/// MEMORY.md §5.2: a parameter is **borrowed** if the callee neither stores it
-/// in a constructed value, nor returns it, nor passes it to a function that
-/// owns it. Everything starts borrowed and is promoted, which is the direction
-/// that terminates: promotion only ever adds, so the iteration is monotone.
+/// A parameter is **borrowed** if the callee neither stores it in a constructed
+/// value, nor returns it, nor passes it to a function that owns it. Everything
+/// starts borrowed and is promoted, which is the direction that terminates:
+/// promotion only ever adds, so the iteration is monotone.
 ///
 /// The call graph is exact, so the answer is a fact rather than an
 /// approximation — the whole reason this is worth doing here rather than in a
@@ -1829,8 +1823,7 @@ fn call_graph<'p>(
                 fx.purity = ir::Purity::Effectful;
             }
             // Division by zero aborts (SPEC 6.9), and so does an exhausted
-            // allocation budget (MEMORY.md §7.2), and integer overflow
-            // (SPEC 6.2).
+            // allocation budget, and integer overflow (SPEC 6.2).
             ExprKind::Prim { op, prim, .. } => {
                 fx.aborts |= match op {
                     typed::PrimOp::Div | typed::PrimOp::Rem => true,
@@ -2189,7 +2182,7 @@ fn collect_consuming<'e>(
         }
         // Taking a value apart and keeping a piece takes the whole: the piece
         // is a reference into it, and it outlives the match. This is where a
-        // uniquely-owned value becomes a dying one (MEMORY.md §5.3).
+        // uniquely-owned value becomes a dying one.
         ExprKind::Match { scrutinee, arms } => waiting.push(Waiting::Match(arms, scrutinee)),
         // Natively, a value grown twice in a row — `items.push(ctx, a).push(ctx,
         // b)`, or the same through a `let` — is taken by the first growth. Lent,
@@ -2260,7 +2253,7 @@ fn collect_consuming<'e>(
         // Counted, because a piece with no count is not a piece anybody holds:
         // `size(p: P): Int` answering `p.n` reads a number out and keeps
         // nothing, and taking `P` for it would cost every caller a count for a
-        // field that is not one (MEMORY.md §5.2).
+        // field that is not one.
         let kept = match field_root(t) {
             Some(root) if counted.counted(&t.ty) == Answer::Yes => Some(root),
             _ => None,
@@ -2344,13 +2337,12 @@ pub fn reaches_a_crossing(program: &Program) -> bool {
 /// released by a thread that is not this one.
 ///
 /// This is the seed of `Plan::crosses_tasks`, and it is the escape-analysis
-/// question the multi-threaded mark asks (`middle::layout::CAP_SHARED_FLAG`,
-/// MEMORY.md §5.1). Like
-/// `backend::js::park::suspends` it is a list of **keys** rather than of
+/// question the multi-threaded mark asks (`middle::layout::CAP_SHARED_FLAG`).
+/// Like `backend::js::park::suspends` it is a list of **keys** rather than of
 /// effects, and for the sharper form of the same reason: `Tasks` is an effect
-/// and `host_testing.TestTasks` is an implementation of it that runs every
-/// step on the calling thread, so the answer is a property of the
-/// implementation the program actually bound.
+/// and `host_testing.TestTasks` is an implementation of it that runs every step
+/// on the calling thread, so the answer is a property of the implementation the
+/// program actually bound.
 ///
 /// **By prefix, not method by method**, which is the direction an omission has
 /// to cost performance rather than correctness. Every `host.HostTasks` row is
@@ -3408,10 +3400,10 @@ impl Scan<'_> {
     /// `Out { ..out, pieces: out.pieces.push(ctx, t) }` saw `out` still live
     /// past the base, took a second count for `..out` — a retain of every
     /// counted field, `pieces` included — and dropped `out` after the update.
-    /// The push then ran with the list's count at two, failed MEMORY.md §5.3's
-    /// `rc == 1` test, and copied the whole list: a loop over this shape was
-    /// quadratic, and it is how `core/buri/ast` writes every piece it prints and
-    /// every token it lexes.
+    /// The push then ran with the list's count at two, failed the `rc == 1`
+    /// test, and copied the whole list: a loop over this shape was quadratic,
+    /// and it is how `core/buri/ast` writes every piece it prints and every
+    /// token it lexes.
     ///
     /// Here the replacements are scanned as though `root` outlived them, so no
     /// read inside them is its last use and none raises a drop; then the base
@@ -4352,7 +4344,7 @@ impl Scan<'_> {
     ///
     /// If the scrutinee is a local whose last use this is, the match consumes
     /// it: the payloads it binds are increfed out of the value and the value
-    /// itself is dropped, which is MEMORY.md §5.3's dying value.
+    /// itself is dropped, which makes it a dying value.
     fn match_(
         &mut self,
         scrutinee: &Expr,
@@ -5381,7 +5373,7 @@ impl Scan<'_> {
                 continue;
             };
             // JavaScript keeps the first case alone, for a plain `let`: its
-            // marks are a different question (MEMORY.md §5.5).
+            // marks are a different question.
             let lent = if self.opts.sharing {
                 matches!(pattern.kind, PatKind::Bind { sub: None, .. }) && live.contains(&x)
             } else {

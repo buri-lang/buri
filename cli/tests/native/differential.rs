@@ -1,7 +1,7 @@
 //! **The whole conformance corpus, run on both backends, verdict by verdict.**
 //!
-//! `agreement.rs` compares one hand-written program per row of VALUE-MODEL.md
-//! §12. `conformance.rs` runs the corpus natively and asks whether it exits
+//! `agreement.rs` compares one hand-written program per way the backends could
+//! differ. `conformance.rs` runs the corpus natively and asks whether it exits
 //! zero. `language/conformance.rs` runs the same corpus on JavaScript through
 //! `buri test` and asks whether it passes. Nothing put the last two side by
 //! side, so the claim "the two backends agree about the corpus" was assembled

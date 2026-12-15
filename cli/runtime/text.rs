@@ -1,20 +1,19 @@
 //! `core/str`, natively: the whole of the surface `str.buri` declares without a
 //! body, minus the ones the backends open-code — which is now `str.length` and
 //! `str.format` alone, because [`buri_rt_str_concat`] is here for the
-//! copy-and-patch backend to call (MEMORY.md §5.3).
+//! copy-and-patch backend to call.
 //!
 //! The arbiter of every answer here is `backend/js/runtime.js`'s `$str_*`
 //! (lines 666-849) and the conformance suite that pins it, not this file's own
 //! idea of what a string operation should do. Three consequences worth stating
 //! before the code, because each one would otherwise look like a mistake:
 //!
-//! * **Indices are Unicode scalars, offsets are bytes.** `str.length`, `charAt`,
-//!   `slice`, `indexOf` and the two `pad`s all speak in scalar counts
+//! * **Indices are Unicode scalars, offsets are bytes.** `str.length`,
+//!   `charAt`, `slice`, `indexOf` and the two `pad`s all speak in scalar counts
 //!   (`str.buri:18`), while a `BuriStr` is a byte range. Every entry below that
-//!   takes an index converts, and the ASCII flag (VALUE-MODEL.md §3.1) is what
-//!   makes that free on the input that matters: set, and a scalar index *is* a
-//!   byte offset. Clear, and `scalars.rs` answers a long view from a kept index
-//!   and walks a short one.
+//!   takes an index converts, and the ASCII flag is what makes that free on the
+//!   input that matters: set, and a scalar index *is* a byte offset. Clear, and
+//!   `scalars.rs` answers a long view from a kept index and walks a short one.
 //! * **A pure operation returns a view.** `slice`, `trim`, `trimStart`,
 //!   `trimEnd` and `splitOnce` are declared without an `Allocator` bound, which is
 //!   `core/str`'s way of saying they do not copy. So they answer a `BuriStr`
@@ -25,13 +24,13 @@
 //! * **Comparison is by scalar value; hashing is in UTF-16.** The two are not
 //!   the same choice and do not have to be. An *order* is something a caller
 //!   reads and reasons about, so it is the one the type indexes in — scalar
-//!   value, which for valid UTF-8 is byte order, so `buri_rt_str_compare` compares
-//!   bytes and `$str_compare` spells the same order out rather than using
-//!   JavaScript's UTF-16 `<`. A *hash* is only ever compared with another hash
-//!   of the same run, so its unit is free, and `$hashInto` mixes
+//!   value, which for valid UTF-8 is byte order, so `buri_rt_str_compare`
+//!   compares bytes and `$str_compare` spells the same order out rather than
+//!   using JavaScript's UTF-16 `<`. A *hash* is only ever compared with another
+//!   hash of the same run, so its unit is free, and `$hashInto` mixes
 //!   `charCodeAt(i)` because that is what JavaScript can do cheaply;
-//!   `buri_rt_hash_str` transcodes to match it. VALUE-MODEL.md §12 asks for
-//!   identical answers, and both of these give them.
+//!   `buri_rt_hash_str` transcodes to match it. Both backends must give
+//!   identical answers, and both of these do.
 //!
 //! # The ABI, in one paragraph
 //!
@@ -46,10 +45,10 @@
 //! signature is `Arg::Str` three times over and can be checked against the IR
 //! mechanically rather than per entry.
 //!
-//! A `len` parameter is the stored word, with VALUE-MODEL.md §3.1's ASCII flag
-//! still in bit 63: [`view`] masks it off to get the byte count, and the entries
-//! that convert scalar indices read it first, because it is what makes their
-//! conversion free. [`buri_rt_str_concat`] reads it too and says why at its own
+//! A `len` parameter is the stored word, with the ASCII flag still in bit 63:
+//! [`view`] masks it off to get the byte count, and the entries that convert
+//! scalar indices read it first, because it is what makes their conversion
+//! free. [`buri_rt_str_concat`] reads it too and says why at its own
 //! definition.
 #![expect(
     clippy::arithmetic_side_effects,
@@ -111,7 +110,7 @@ fn as_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 ///
 /// The ASCII flag survives a slice of an ASCII string and is *not* recomputed
 /// for a slice of a non-ASCII one: rescanning on every slice would cost exactly
-/// what slicing exists to avoid (VALUE-MODEL.md §3.1).
+/// what slicing exists to avoid.
 ///
 /// # Safety
 /// `base` is null or a live payload pointer; `ptr + from .. ptr + to` is inside
@@ -300,7 +299,7 @@ impl Pieces {
 /// `White_Space` and is not JavaScript whitespace. Using Rust's
 /// `char::is_whitespace` would therefore trim a different string in two places,
 /// and "a different string in two places" is exactly the class of divergence
-/// VALUE-MODEL.md §12 exists to rule out.
+/// between the backends that must not exist.
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -1208,11 +1207,10 @@ fn is_js_float_literal(t: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// `Allocator`-bounded, and MEMORY.md §5.3's reuse
+// `Allocator`-bounded, and in-place reuse
 // ---------------------------------------------------------------------------
 
-/// `str.concat(self, ctx, other) -> Str`, with MEMORY.md §5.3's in-place
-/// growth.
+/// `str.concat(self, ctx, other) -> Str`, with in-place growth.
 ///
 /// The one entry in this file whose result is sometimes **not** a fresh block,
 /// and the counterpart of [`crate::list::buri_rt_list_concat`]'s `append_dest`
@@ -1228,7 +1226,7 @@ fn is_js_float_literal(t: &str) -> bool {
 /// call — and a backend that always allocated where the other appends is a
 /// divergence in `core/alloc`'s observable `count` and `total`, not merely a
 /// missing optimisation. So the paths live here once and that backend calls
-/// them, which is the shape MEMORY.md §5.3 already gives `[T]` append.
+/// them, which is the shape `[T]` append already has.
 ///
 /// # The three paths
 ///
@@ -1258,12 +1256,12 @@ fn is_js_float_literal(t: &str) -> bool {
 /// same block the two ranges can touch, and the weaker instruction removes the
 /// case from the argument instead of adding a test to it.
 ///
-/// The lengths arrive **raw** — with VALUE-MODEL.md §3.1's ASCII flag still in
-/// bit 63 — rather than masked the way every other entry here takes one. The
-/// flag is an input to this operation and not a tag to be stripped: a
-/// concatenation is all-ASCII exactly when both halves are, so the answer's
-/// flag is the `and` of the two. `stencil/rtcall.rs`'s `str_concat` is the one
-/// caller and passes the words unmasked for that reason.
+/// The lengths arrive **raw** — with the ASCII flag still in bit 63 — rather
+/// than masked the way every other entry here takes one. The flag is an input
+/// to this operation and not a tag to be stripped: a concatenation is all-ASCII
+/// exactly when both halves are, so the answer's flag is the `and` of the two.
+/// `stencil/rtcall.rs`'s `str_concat` is the one caller and passes the words
+/// unmasked for that reason.
 ///
 /// # Safety
 /// Each `(ptr, len)` pair is readable for its masked byte length; `a_base` is
@@ -1441,7 +1439,7 @@ unsafe fn concat_slow(
     }
 }
 
-/// Path 2's size: doubling with MEMORY.md §5.3's floor.
+/// Path 2's size: doubling with the growth floor.
 ///
 /// `buri_rt_grown_capacity`'s `max(needed, old_cap * 2, floor)` is the `[T]`
 /// policy and this is not it — `llvm/emit.rs`'s `concat` doubles the *result*,
@@ -1785,11 +1783,11 @@ pub unsafe extern "C" fn buri_rt_str_from_int(n: i64, out: *mut BuriStr) {
     unsafe { write_int(n, len, base, out) }
 }
 
-/// A number below 10000 as a view of its digits in [`crate::fmt::QUADS`], as
-/// a literal is a view of static bytes (VALUE-MODEL.md §3): a null `base`,
-/// which takes no count, is never freed, and is never unique, so no append
-/// writes into the table. A negative `n` is past the table's end as a
-/// `usize`, so one compare sends every other number on.
+/// A number below 10000 as a view of its digits in [`crate::fmt::QUADS`], as a
+/// literal is a view of static bytes: a null `base`, which takes no count, is
+/// never freed, and is never unique, so no append writes into the table. A
+/// negative `n` is past the table's end as a `usize`, so one compare sends
+/// every other number on.
 #[inline(always)]
 fn quad(n: i64) -> Option<BuriStr> {
     let digits = crate::fmt::QUADS.get(n as usize)?;
@@ -2325,8 +2323,8 @@ mod tests {
     /// One concatenation per step onto a uniquely-owned string reallocates
     /// O(log n) times, and the bytes are right across every seam.
     ///
-    /// MEMORY.md §5.3's growth policy, asserted where the policy lives. The
-    /// backend-side half — that the *call* is emitted at all — is
+    /// The growth policy, asserted where the policy lives. The backend-side
+    /// half — that the *call* is emitted at all — is
     /// `cli/tests/native/stencil.rs`.
     #[test]
     fn a_unique_concat_appends_in_place() {

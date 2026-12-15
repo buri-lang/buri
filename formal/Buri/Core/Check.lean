@@ -36,8 +36,7 @@ scope**, and so is everything from source bytes to HIR.
 Three places, and all three are where the exhaustiveness development is
 consumed:
 
-* `letE` runs the usefulness algorithm on a one-row matrix -- irrefutability,
-  design/static-rules.md rule 2;
+* `letE` runs the usefulness algorithm on a one-row matrix -- irrefutability;
 * `matchE` runs it on the compiled arms -- exhaustiveness, SPEC 7.3;
 * both check `Pattern.wellFormedB` on the *compiled* arms as well as the source
   ones, because `exhaustive_correct_unbounded` needs well-formedness of what

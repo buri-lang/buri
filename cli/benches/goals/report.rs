@@ -1,6 +1,5 @@
 //! What `--goals` reads and prints: the `BURI_PROFILE` report of one build,
-//! callgrind's totals, the goals table, and the never-lower baseline
-//! (`design/PERFORMANCE.md` §6.82).
+//! callgrind's totals, the goals table, and the never-lower baseline.
 //!
 //! No file system and no processes, so the suite can feed it a run of its own
 //! (`cli/tests/build/goals.rs`).
@@ -398,7 +397,7 @@ const HEADER: &str = "\
 # Per line of code, what each goal phase of a cold dev build costs under
 # callgrind: instructions, and instructions + 10 x L1 misses + 100 x last-level
 # misses. The gate fails when one grows by more than 1%, and `--bless` only
-# lowers a figure. design/PERFORMANCE.md §6.82; never raise one by hand.
+# lowers a figure; never raise one by hand.
 ";
 
 /// What [`Baseline::check`] found.

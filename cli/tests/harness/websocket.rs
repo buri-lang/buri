@@ -73,8 +73,7 @@ pub enum Step {
     ///
     /// The other direction of [`Step::Close`], and it is a step of its own
     /// because a JavaScript engine tells a program far more about a close it
-    /// started than about one it was sent — `design/native/DECISIONS.md` has
-    /// the row.
+    /// started than about one it was sent.
     Bye(u16),
     /// Drop the connection with no close frame: RFC 6455's 1006.
     Drop,

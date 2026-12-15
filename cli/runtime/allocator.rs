@@ -5,8 +5,7 @@
 //! The compiler is millions of small allocations, and so is a program that
 //! builds a tree. Here a thread allocates and frees its own blocks with no
 //! atomic operation at all, and successive allocations of a size sit next to
-//! each other in one page. `design/PERFORMANCE.md` §6.54 and §6.67 have the
-//! measurements.
+//! each other in one page.
 //!
 //! - **Size classes** are 16-byte steps to 128 bytes, then four to each
 //!   doubling. Rust's `dealloc` passes the layout, so a block needs no header:
@@ -200,7 +199,7 @@ thread_local! {
 }
 
 /// [`HEAP`] again, where a thread-local read is a call: in a pthread key read
-/// inline (§6.96). Null until the thread's first small allocation.
+/// inline. Null until the thread's first small allocation.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 static HEAP_SLOT: slot::Slot = slot::Slot::new();
 

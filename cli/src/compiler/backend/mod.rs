@@ -16,9 +16,7 @@
 //! [`select`] answers `stencil` for every native debug build it can, and
 //! refuses by triple where the stencil backend has no library or no entry
 //! point. There is no third native backend and no crate behind the default
-//! toolchain: `design/native/CODEGEN-STENCIL.md` is the whole of it.
-//!
-//! Design: `design/native/ARCHITECTURE.md` §3.
+//! toolchain.
 
 pub use buri_js::compiler::backend::js;
 

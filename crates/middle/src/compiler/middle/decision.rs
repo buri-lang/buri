@@ -62,8 +62,6 @@
 //! measurements this comes from put a decision tree at 1.75× and name the
 //! correctness risk as the reason not to land one casually;
 //! being conservative in the shapes above is what makes it landable at all.
-//!
-//! Design: `design/native/ARCHITECTURE.md` §1, §2.2.
 
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
 use crate::compiler::semantics::layered::Dense;

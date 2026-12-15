@@ -929,7 +929,7 @@ fn moves(o: &mut Out) {
             .into(),
     );
     // The one allocation a list loop needs (`ir::Inst::ArrayAlloc`): `n * stride`
-    // bytes with VALUE-MODEL.md §2's header, or a null block for an empty
+    // bytes with the 16-byte header, or a null block for an empty
     // list, which is what `buri_rt_list_new` answers. Once per list operation,
     // not once per element — so it stays a call.
     // Zeroed where the loop may store fewer elements than the block holds
@@ -1155,8 +1155,8 @@ fn moves(o: &mut Out) {
             ),
         );
     }
-    // The discriminant of a niche-encoded enum: VALUE-MODEL.md §6's second
-    // niche, where `.None` is a null pointer and the tag is a comparison.
+    // The discriminant of a niche-encoded enum: the second niche, where `.None`
+    // is a null pointer and the tag is a comparison.
     o.push(
         "niche_tag",
         "void $NAME(ARGS) { AT(uint64_t, _JIT_D) = AT(uint64_t, _JIT_A) == 0 \
@@ -2165,14 +2165,14 @@ fn memory(o: &mut Out) {
     // The one stencil every runtime-supplied operation goes through. See
     // `rtcall.rs`'s header for why it is one family and not one per signature.
 
-    // Reference counting, open-coded against VALUE-MODEL.md §2's one header:
+    // Reference counting, open-coded against the one header:
     // `rc` at `ptr - 16`, `IMMORTAL` is `u64::MAX`, and the increment saturates
     // so that it is branchless.
     //
     // === G2 begin: the shared fork ==========================================
     //
     // `cap` at `ptr - 8` carries the multi-threaded mark in bit 63
-    // (`middle::layout::CAP_SHARED_FLAG`, VALUE-MODEL.md §2.1), and it chooses
+    // (`middle::layout::CAP_SHARED_FLAG`), and it chooses
     // between the two counts below. **Nothing sets it** in a program that
     // can't fan out, so there the shared arm is dead code and the fork
     // is what it costs: one load — of the word next to the count, in the same
@@ -2196,10 +2196,11 @@ fn memory(o: &mut Out) {
     // `ldur`+`tbnz`, unshared arm falling through, atomic arm after the tail.
     //
     // The atomic arm's `delta` is `0` for an `IMMORTAL` block and `1`
-    // otherwise, which is MEMORY.md §5.1's saturation carried onto the atomic
-    // path: a plain `fetch_add(1)` would wrap `u64::MAX` to zero and free
-    // every string literal in the program. Relaxed is right for an increment,
-    // which publishes nothing; the decrement below is the side that orders.
+    // otherwise, which is the plain increment's saturation carried onto the
+    // atomic path: a plain `fetch_add(1)` would wrap `u64::MAX` to zero and
+    // free every string literal in the program. Relaxed is right for an
+    // increment, which publishes nothing; the decrement below is the side that
+    // orders.
     //
     // Each count stencil has a `/shared` twin for a program that can fan out.
     // It ORs `buri_rt_shared_mask`, whose address is the `R` hole, into the
@@ -2356,10 +2357,10 @@ fn memory_counts(o: &mut Out, suffix: &str, marked: &str) {
         // `decref_pointer` has all along, rather than in `buri_rt_decref`,
         // which would re-load the header and decide again. Two backends
         // deciding separately when a block dies is the one divergence
-        // MEMORY.md §5 cannot tolerate. A dying block goes to `buri_rt_free`,
-        // or to `buri_rt_drop` with its glue's address in the `M` hole, and
-        // `buri_rt_free` stays the sole owner of the free and of the
-        // live-block counters.
+        // reference counting cannot tolerate. A dying block goes to
+        // `buri_rt_free`, or to `buri_rt_drop` with its glue's address in the
+        // `M` hole, and `buri_rt_free` stays the sole owner of the free and of
+        // the live-block counters.
         //
         // A surviving block returns before anything is called, so clang saves
         // callee-saved registers on the dying path only, provided the atomic

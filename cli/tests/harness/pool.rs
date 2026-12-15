@@ -45,8 +45,7 @@ fn width() -> usize {
 /// A worker that finishes a case asks again at once, and a waiting thread asks
 /// every 10 ms, so on asking alone whoever holds the seats keeps them. So a
 /// waiting thread also puts itself down in `queue` at its process's seat count,
-/// and nobody takes a seat while a process holding fewer waits
-/// (`design/PERFORMANCE.md` §6.38).
+/// and nobody takes a seat while a process holding fewer waits.
 struct Pool {
     seats: Vec<PathBuf>,
     /// A waiting thread holds a read lock on byte `held << 32 | slot`. `fcntl`

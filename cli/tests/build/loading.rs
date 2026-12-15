@@ -293,13 +293,12 @@ fn names_from_a_file_and_from_the_library_are_read_by_their_text() {
 /// may retire on it in this test build. The load is of the program's text, as
 /// the benchmark's is: it resolves each import and parses, and reads no file.
 ///
-/// Counted rather than timed (`design/PERFORMANCE.md` §8), at 30,000 lines a
-/// shape, on this thread only, one module at a time: each module's fewest of
-/// five rounds after one that warms up ([`buri::profile::fewest`]). A load
-/// from disk isn't counted: opening files and reading ahead on other threads
-/// is kernel work, and under load it moved a whole-process count by a quarter.
-/// Each bound is a tenth over what was measured. §6.83 has the release build's
-/// figures.
+/// Counted rather than timed, at 30,000 lines a shape, on this thread only, one
+/// module at a time: each module's fewest of five rounds after one that warms
+/// up ([`buri::profile::fewest`]). A load from disk isn't counted: opening
+/// files and reading ahead on other threads is kernel work, and under load it
+/// moved a whole-process count by a quarter. Each bound is a tenth over what
+/// was measured.
 const BOUNDS: [(&str, u64, u64); 20] = [
     ("comment-free", 2210, 2540),
     ("comment-heavy", 1320, 1580),
@@ -350,8 +349,7 @@ fn pinned_shape(name: &str) -> crate::generate::Program {
 /// What `parser::parse` over every module, and a load of the whole program,
 /// retire a line on each shape in [`BOUNDS`], in its order. A round takes
 /// every shape in turn, so one shape's rounds are 0.35 s apart, longer than a
-/// burst of the kernel's work (`design/PERFORMANCE.md` §8). `None` where the
-/// kernel won't say.
+/// burst of the kernel's work. `None` where the kernel won't say.
 fn costs() -> Option<Vec<(u64, u64)>> {
     use buri::compiler::modules::{Loader, Role};
     use buri::compiler::snapshot::{self, Opening};
@@ -497,12 +495,11 @@ fn a_long_chain_of_libraries_builds_and_runs() {
 /// library walks every target's dependencies, and doing that for each library
 /// each target reaches grows with the cube of the chain: done every time, it
 /// cost 2.7 M a module here, and done only for a library that is missing its
-/// root, 0.23 M (`design/PERFORMANCE.md` §6.99). Asking each unit whether
-/// every library it reaches has its root grew with the square: 0.23 M here and
-/// 0.18 M at half the chain. Asked once a library, it is 0.11 M at both
-/// (§6.101). The bound is twice that: a load still asks the disk whether each
-/// file is there, and that kernel work moved the count by an eighth while the
-/// whole suite ran.
+/// root, 0.23 M. Asking each unit whether every library it reaches has its root
+/// grew with the square: 0.23 M here and 0.18 M at half the chain. Asked once a
+/// library, it is 0.11 M at both. The bound is twice that: a load still asks
+/// the disk whether each file is there, and that kernel work moved the count by
+/// an eighth while the whole suite ran.
 const BOOKKEEPING_BOUND: u64 = 225_000;
 
 /// **A workspace's bookkeeping stays within its bound a module**, however
@@ -666,7 +663,7 @@ fn lines_lexed(all: &str) -> Option<u64> {
 /// **A test that renders nothing doesn't load the renderer.** Every test that
 /// takes an allocator imports `platform/effect/testing`, and its renderer
 /// brought `ui/node`, `ui/style` and `ui/theme` into every one: a quarter of
-/// `test/one-edit`'s instructions (design/PERFORMANCE.md §6.122). The
+/// `test/one-edit`'s instructions. The
 /// renderer and `ui/` are well over 3,000 lines between them.
 #[test]
 fn a_test_that_renders_nothing_lexes_none_of_the_renderer() {
@@ -697,7 +694,7 @@ fn a_test_that_renders_nothing_lexes_none_of_the_renderer() {
 /// headless graph answer effects declared in `core/fs`, `core/path`,
 /// `core/process`, `core/net/server` and `core/alloc`, which brought those
 /// modules into every test that imports `platform/effect/testing`: two fifths
-/// of `test/one-edit`'s instructions (design/PERFORMANCE.md §6.132). Those
+/// of `test/one-edit`'s instructions. Those
 /// modules and the doubles are well over 3,000 lines between them.
 #[test]
 fn a_test_that_takes_an_allocator_lexes_none_of_the_filesystem() {

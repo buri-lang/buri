@@ -352,12 +352,12 @@ pub enum ExprKind {
     /// out of. Produced by `middle::closures` in place of a [`ExprKind::Lambda`],
     /// on the native branch only.
     ///
-    /// The type is still the `Ty::Fn` the lambda had — VALUE-MODEL.md §7 makes
-    /// `{ code, env }` the representation of *every* function value, so a
-    /// closure is not a different type from a function, only a different way of
-    /// filling one in. A lambda that captures nothing does not become one of
-    /// these at all: it becomes an [`ExprKind::FnRef`], which is already the
-    /// null-environment case.
+    /// The type is still the `Ty::Fn` the lambda had — `{ code, env }` is the
+    /// representation of *every* function value, so a closure is not a
+    /// different type from a function, only a different way of filling one in.
+    /// A lambda that captures nothing does not become one of these at all: it
+    /// becomes an [`ExprKind::FnRef`], which is already the null-environment
+    /// case.
     Closure {
         func: FuncIdx,
         env: Vec<Expr>,
@@ -540,7 +540,7 @@ impl Pattern {
     /// Only `..rest` is one. Every other binding names a piece of the value
     /// being matched and borrows the scrutinee's allocation; a rest binding
     /// names a tail that both native backends build with a fresh block and a
-    /// copy (VALUE-MODEL.md §4.4), so its owner is the arm, not the scrutinee.
+    /// copy, so its owner is the arm, not the scrutinee.
     pub fn fresh_binds(&self, out: &mut Vec<LocalId>) {
         match &self.kind {
             PatKind::Bind { sub: Some(s), .. } => s.fresh_binds(out),

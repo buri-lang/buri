@@ -1,6 +1,6 @@
 # Check sharing in test builds
 
-`buri test` checks every suite the cache left to build, and the lint's targets, as one `driver::shared` compilation (`check_once` in `cli/src/commands/test.rs`, `design/PERFORMANCE.md` §6.104).
+`buri test` checks every suite the cache left to build, and the lint's targets, as one `driver::shared` compilation (`check_once` in `cli/src/commands/test.rs`).
 
 - `Checks::front` hands a clean share to `solo` and `queue_batch` as `Check::Shared`. A share with an error falls back to `Check::Own`, the old path.
 - JavaScript suites restyle in parallel inside `check_once` (`Checks::fronts`). Native solo suites and batches restyle on the coordinator.

@@ -25,8 +25,7 @@
 //! What is left is a real difference and it is recorded rather than papered
 //! over: on this target a stencil's body is exactly the bytes clang emitted,
 //! and the *last* of those four — picking whichever arm falls through — is
-//! therefore not available. `design/native/CODEGEN-STENCIL.md` §"the x86-64
-//! checklist" says what measuring it would take.
+//! therefore not available.
 //!
 //! The deeper reason to stop here, stated plainly because it is a judgement and
 //! not a fact: every AArch64 fold was measured on a machine that could *run*

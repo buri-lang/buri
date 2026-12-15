@@ -11,7 +11,7 @@
 //! waited for adds its own instructions and CPU time (macOS only), since a
 //! linker's or a test binary's work is none of this process's threads'. Instructions don't move
 //! with the machine's load, which is the point: one run gives a figure that
-//! two toolchains can be compared by (`design/PERFORMANCE.md` §8).
+//! two toolchains can be compared on.
 //!
 //! Off, a phase change is one load of a flag that was read once.
 #![allow(
@@ -710,7 +710,7 @@ pub fn thread_cpu_ns() -> u64 {
 /// The count includes the kernel's work on this thread, such as interrupts and
 /// switching threads, and that work only ever adds. The first round takes lazy
 /// setup and first touches, and a short step usually has one round the kernel
-/// left alone (`design/PERFORMANCE.md` §8).
+/// left alone.
 pub fn fewest(rounds: usize, mut round: impl FnMut(&mut Steps)) -> Vec<u64> {
     let mut steps = Steps::default();
     for counting in std::iter::once(false).chain(std::iter::repeat_n(true, rounds)) {
@@ -940,13 +940,12 @@ fn seconds(ns: u64) -> String {
 }
 
 /// `BURI_PROFILE_COLLECT=<group>`: callgrind counts only while a thread is in
-/// one of the group's phases, for `cargo bench --bench compiler -- --goals`
-/// (`design/PERFORMANCE.md` §6.82). Run under
-/// `valgrind --tool=callgrind --collect-atstart=no`, which starts every thread
-/// not counting. The groups are `parse`, `check` and `other`, which takes in
-/// `run`: the test runner's own work around the tests a `buri test` starts.
-/// Any other group, such as the goals' `whole`, toggles nothing. Under every
-/// group, [`work`] counts nothing.
+/// one of the group's phases, for `cargo bench --bench compiler -- --goals`.
+/// Run under `valgrind --tool=callgrind --collect-atstart=no`, which starts
+/// every thread not counting. The groups are `parse`, `check` and `other`,
+/// which takes in `run`: the test runner's own work around the tests a `buri
+/// test` starts. Any other group, such as the goals' `whole`, toggles nothing.
+/// Under every group, [`work`] counts nothing.
 mod collect {
     use super::Phase;
     use std::sync::OnceLock;

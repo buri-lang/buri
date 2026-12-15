@@ -29,10 +29,9 @@ export struct Region(export I64);
 /// | a heap-promoted struct, tuple or enum payload | `0` |
 /// | `allocate(ctx, n)` | `n` |
 ///
-/// The charge comes from the *types*, computed from the layout in
-/// `design/native/VALUE-MODEL.md` §5, so the same program charges the same
-/// number on every backend and every platform. It never measures what an
-/// allocator did.
+/// The charge comes from the *types*, computed from their layout, so the same
+/// program charges the same number on every backend and every platform. It
+/// never measures what an allocator did.
 ///
 /// A **view charges nothing** because `slice`, `trim` and `splitOnce` are
 /// declared without an `Allocator` bound. A **fixed-size construction charges

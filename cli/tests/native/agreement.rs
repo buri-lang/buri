@@ -1,43 +1,33 @@
-//! The rows of `design/native/VALUE-MODEL.md` §12, as tests.
+//! Every way the JavaScript backend and a native backend could differ, as one
+//! test per row.
 //!
-//! §12 is a table of every way the JavaScript backend and a native backend
-//! could differ, and every row is either **must agree** or is a **documented
-//! divergence**. Until this file existed the table was a claim: nothing
-//! compiled one program through both pipelines and compared the bytes, so a
-//! row that quietly stopped being true stayed in the document as a sentence.
-//! the design notes's native section said so in as many words — "that test does not
-//! exist yet, and until it does the table is a claim rather than a check".
+//! Each row is either **must agree** or a **documented divergence**. A row test
+//! compiles one program through both pipelines and compares the bytes, so a
+//! row that quietly stops being true fails here.
 //!
-//! It was not a check, and four of the rows were wrong. Each is a test below
-//! rather than a paragraph:
+//! When these tests first ran, four of the rows were wrong:
 //!
-//!  * **Row 3 was false.** `wrappingMultiply` was not exact on JavaScript at any
-//!    width where the product leaves 2^53 — the `BigInt` in `$wrapTo` wraps a
-//!    double that has *already* been rounded, so `U32.wrappingMultiply(0xffffffff,
-//!    0xffffffff)` answered 0 where the answer is 1. Not a precision ceiling: a
-//!    wrong answer, at 32 bits, with exact operands and an exact answer, from
-//!    the operation a checksum is written with. `$wrapOp` fixes it wherever the
-//!    type's whole range is exact, which is every width up to 32 bits; above
-//!    that the *operands* may already be rounded and there is nothing to
-//!    recover, so the row's true statement is narrower than it was written and
-//!    §12 now says which half is which. Pinned by
+//!  * **Wrapping multiplication was wrong on JavaScript.** `wrappingMultiply`
+//!    was not exact at any width where the product leaves 2^53 — the `BigInt`
+//!    in `$wrapTo` wraps a double that has *already* been rounded, so
+//!    `U32.wrappingMultiply(0xffffffff, 0xffffffff)` answered 0 where the
+//!    answer is 1. `$wrapOp` fixes it wherever the type's whole range is exact,
+//!    which is every width up to 32 bits; above that the *operands* may already
+//!    be rounded and there is nothing to recover. Pinned by
 //!    [`row_03_wrapping_arithmetic_agrees`],
 //!    [`row_03_wrapping_at_narrow_widths_agrees`] and
 //!    [`row_03_wrapping_at_the_type_boundaries_agrees`].
-//!  * **Row 5 was stale.** Both backends keep `.Some(.None)` distinct from
-//!    `.None`; the row described a divergence the shipped toolchain does not
-//!    have. §12 says so now and [`row_05_nested_option_is_distinct`] holds the
-//!    agreement.
-//!  * **Row 2 went the other way and came back.** Both native backends briefly
-//!    narrowed `Checked` to `exact_int_range` so that `.None` above 2^53 was a
-//!    property of the *language*; the ruling in
-//!    `design/native/DECISIONS.md` is that `Checked` is bounded by the
-//!    numbers the **backend** has, so a native `checkedAdd` reports
-//!    two's-complement overflow and nothing else. The row is a listed
-//!    divergence again, [`row_02_checked_above_the_exact_range`] pins both
-//!    answers, and the band it covers came out of the shared conformance corpus
-//!    to get here. `Saturating` was never bounded that way and
-//!    [`row_02_saturating_is_bounded_by_the_type_on_both_backends`] says so.
+//!  * **A nested `Option` was listed as a divergence it isn't.** Both backends
+//!    keep `.Some(.None)` distinct from `.None`, and
+//!    [`row_05_nested_option_is_distinct`] holds the agreement.
+//!  * **`Checked` above 2^53 went the other way and came back.** Both native
+//!    backends briefly narrowed `Checked` to `exact_int_range` so that `.None`
+//!    above 2^53 was a property of the *language*; the ruling is that `Checked`
+//!    is bounded by the numbers the **backend** has, so a native `checkedAdd`
+//!    reports two's-complement overflow and nothing else.
+//!    [`row_02_checked_above_the_exact_range`] pins both answers, and
+//!    [`row_02_saturating_is_bounded_by_the_type_on_both_backends`] pins
+//!    `Saturating`, which was never bounded that way.
 //!  * **Two miscompiles**, both found by a row test refusing to build.
 //!    `middle/lower.rs` interned `Str` and `Template` as two types, so a
 //!    `match` whose arms are a literal and an interpolation did not verify;
@@ -319,12 +309,12 @@ impl Ran {
     /// The first line of standard error.
     ///
     /// The abort rows compare this rather than the whole stream, and the
-    /// reason is a difference that is real and is *not* a §12 divergence:
+    /// reason is a difference that is real and is *not* a listed divergence:
     /// the JavaScript entry point catches the thrown abort and writes
     /// `e.stack` after the message (`generate.rs:302-308`), because on
     /// JavaScript there is a stack to write. Natively there is not —
-    /// `cli/runtime/abort.rs` writes the message, a newline, and exits. §12
-    /// rows 11 and 14 are about the message and the status, and both of
+    /// `cli/runtime/abort.rs` writes the message, a newline, and exits. Rows
+    /// 11 and 14 are about the message and the status, and both of
     /// those are on this line.
     fn first_error_line(&self) -> &str {
         self.stderr.lines().next().unwrap_or_default()
@@ -990,7 +980,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 // Row 2 — `Checked` above the exact range
 // -------------------------------------------------------------------
 
-/// §12 row 2 and SPEC §6.2.2. `Checked` is bounded by the numbers the
+/// SPEC §6.2.2. `Checked` is bounded by the numbers the
 /// **backend** has, and both backends now have the same ones: `.Some(v)`
 /// means `v` is the exact true result, over the type's own range, on either.
 ///
@@ -1287,7 +1277,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 // Row 5 — `Option<Option<T>>`
 // -------------------------------------------------------------------
 
-/// §12 row 5 says `.Some(.None)` and `.None` are the same value on
+/// `.Some(.None)` and `.None` were once listed as the same value on
 /// JavaScript. **They are not**, and have not been since `$some`/`$val`
 /// grew the `$n` depth counter (`runtime.js`): "the generated code knows
 /// its types and wraps only there".
@@ -1518,7 +1508,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// `Str` and a `Char`, all of it byte for byte.
 ///
 /// One backend walks a descriptor at run time and the other generated the
-/// function at compile time (§9), which is what makes this the row that
+/// function at compile time, which is what makes this the row that
 /// would cost the most to lose: a `Show` that differed between backends
 /// would make every golden test in every repository backend-specific.
 #[test]
@@ -1713,7 +1703,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// the native pipeline rejected its own IR — "b3 passes v8 to b1, whose
 /// parameter is a different type" — on a program the JavaScript backend
 /// compiles and runs. `lower.rs`'s interner now maps `Template` to `Str`,
-/// which VALUE-MODEL.md §3.3 says they are.
+/// which is what they are natively.
 ///
 /// Its own row because the shape is ordinary — a `match` producing a
 /// message — and because a regression here is a *refusal to compile*
@@ -3223,14 +3213,14 @@ export fn main(host: NativeHost): Result<(), Str> {
 // `buri_rt_host_allocator_allocate`, which is the same archive body the release
 // backend has always called.
 
-/// MEMORY.md §7's model, on both backends, at the one row that charges its
-/// own argument.
+/// The allocator cost model, on both backends, at the one row that charges
+/// its own argument.
 ///
-/// `HostAllocator` is zero-sized and unbounded (§7.2), so `allocate(64)` is
+/// `HostAllocator` is zero-sized and unbounded, so `allocate(64)` is
 /// `Region(64)` and nothing accumulates *in the allocator* — the accounting a
 /// program can read is `core/alloc`'s counters, which are a different four
-/// keys and a different question. So the agreement this pins is the one §7.1
-/// asks for: the charge is a function of the argument, defined rather than
+/// keys and a different question. So the agreement this pins is the model's
+/// own: the charge is a function of the argument, defined rather than
 /// measured, and therefore the same number on both pipelines.
 #[test]
 fn row_12_alloc_accounting() {
@@ -3306,7 +3296,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// projections — the shape `middle::rc` dropped the base of one
 /// instruction too early.
 ///
-/// Not a §12 row: nothing in the table is about *when* a count goes down,
+/// Not a table row: nothing in the table is about *when* a count goes down,
 /// because JavaScript is garbage collected and the question does not arise
 /// there. That is exactly why it belongs here anyway. The reference answer
 /// is the one backend that cannot get a reference count wrong, so a native
@@ -3415,7 +3405,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// leaked, all of them one and two-byte tokens the `.proto` reader stepped
 /// over, and `rc::name_discards` is the fix.
 ///
-/// Not a §12 row, for [`an_aggregate_of_two_counted_values_agrees_through_its_projections`]'s
+/// Not a table row, for [`an_aggregate_of_two_counted_values_agrees_through_its_projections`]'s
 /// reason: nothing in the table is about when a count goes down, because
 /// JavaScript is garbage collected and the question does not arise there. It
 /// belongs here anyway, and here rather than only in the conformance corpus,
@@ -3424,11 +3414,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// row that says the LLVM one obeys it: [`agree`] runs each native under the
 /// heap check and reports a leak as a leak.
 ///
-/// Every skipped position holds a heap string. A literal's block is immortal
-/// (VALUE-MODEL.md §5.2), so the same program over literals leaked nothing
-/// before the fix and would prove nothing after it. The last two lines are
-/// the other direction: `held` is read again after being destructured, so a
-/// second release of its element would be a use-after-free rather than a leak.
+/// Every skipped position holds a heap string. A literal's block is immortal,
+/// so the same program over literals leaked nothing before the fix and would
+/// prove nothing after it. The last two lines are the other direction: `held`
+/// is read again after being destructured, so a second release of its element
+/// would be a use-after-free rather than a leak.
 #[test]
 fn a_let_gives_back_the_positions_its_pattern_skips() {
     rows_or_skip!();
@@ -3468,13 +3458,13 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// as it was built to, and the expected text is the single answer both sides
 /// now print.
 ///
-/// Not a §12 row, and the absence is still the claim: there is nothing left
+/// Not a table row, and the absence is still the claim: there is nothing left
 /// to list, because `==` at a float is one rule with one answer everywhere.
 /// What made the old divergence possible is unchanged and worth keeping
 /// written down — derived equality has **two** implementations,
 /// `middle/derives.rs` natively and `js/generate.rs`'s `eq_decl` on
-/// JavaScript, so §12 row 9's "because they are the same generator" is false
-/// and this test is how the two are actually compared.
+/// JavaScript, so "they are the same generator" is false and this test is
+/// how the two are actually compared.
 ///
 /// The referential fast path in `eq_decl` and in `runtime.js`'s `$eq` stays,
 /// and is now sound rather than merely convenient: an equivalence relation is
@@ -3757,10 +3747,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 ///    capacity — `buri_rt_grown_capacity`'s floor is 64 bytes and this one is
 ///    four.
 ///  * Each step evaluates `seed.concat(c, ...)`. On an *unmarked* block that
-///    reads `rc == 1`, takes MEMORY.md §5.3's in-place path, and writes the
-///    suffix into the shared block's spare capacity — so all sixteen steps
-///    write **the same bytes at the same offset**, and every step's answer is
-///    a view over whichever suffix landed last. The failure is not a timing
+///    reads `rc == 1`, takes the in-place path, and writes the suffix into
+///    the shared block's spare capacity — so all sixteen steps write **the
+///    same bytes at the same offset**, and every step's answer is a view over whichever suffix landed last. The failure is not a timing
 ///    accident: it is sixteen answers that are all the same string, where
 ///    sixteen different ones were asked for.
 ///  * On a **marked** block `buri_rt_unique_cap` answers `None`, the concat
@@ -5734,16 +5723,6 @@ export fn main(host: NativeHost): Result<(), Str> {{
     );
 }
 
-// -------------------------------------------------------------------
-// The table itself
-// -------------------------------------------------------------------
-
-/// Every row of §12 names a test in this file, and that test exists.
-///
-/// The table is the document this file holds up, so a row added next door
-/// with no test — or a test renamed out from under a row — is a failure
-/// here rather than a "pinned by" column that has quietly stopped being
-/// true. The same relationship `native/conformance.rs`'s
 /// **The note's counter, on every backend** — `core/actor`'s acceptance case.
 ///
 /// It is here rather than only in the conformance corpus because the corpus's
@@ -6957,7 +6936,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 //
 // Five reports against the stencil backend, every one of them a program that
 // runs on JavaScript and aborts or answers wrongly natively, and every one of
-// them about a value that holds or reaches heap contents. None is a §12 row:
+// them about a value that holds or reaches heap contents. None is a table row:
 // the table is about what the *language* says at a type, and nothing in it is
 // about when a reference count goes down or which frame word a loop keeps its
 // destination in. They are here for the reason the aggregate-projection test
@@ -7555,8 +7534,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// optimizing one answers.
 ///
 /// Every list is grown by the program: a literal lives in the artifact's
-/// constant pool (VALUE-MODEL.md §5.2) and can never be the unique owner an
-/// in-place write is looking for.
+/// constant pool and can never be the unique owner an in-place write is
+/// looking for.
 #[test]
 fn a_closure_does_not_spend_what_it_captures_on_every_backend() {
     rows_or_skip!();
@@ -7719,8 +7698,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// boxed variant payload, built, read back and released.
 ///
 /// `middle::layout` puts a *pointer* where a field that would make its owner
-/// recursive would be (VALUE-MODEL.md §5.2), so the field's slots are one
-/// pointer and the value stored into it has its own. The optimizing backend
+/// recursive would be, so the field's slots are one pointer and the value
+/// stored into it has its own. The optimizing backend
 /// used to assemble a two-slot register out of that one pointer, which its own
 /// IR verifier caught the first time a program built one —
 /// `native::llvm::a_boxed_field_round_trips` is the smallest case, and this is
@@ -8287,51 +8266,5 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#,
         "<empty:1|> <accent:x|caf\u{e9}> <quote:Pair(2.5, \"t\\tab\")|a\"b> <other:Pair(true, \"\")|zz> -+\n",
-    );
-}
-
-/// `every_conformance_file_is_accounted_for` has to its own list, and it
-/// needs no backend, so it runs on every host.
-#[test]
-fn every_row_of_the_table_names_a_test_that_exists() {
-    let doc = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the repository root is above `cli/`")
-            .join("design/native/VALUE-MODEL.md"),
-    )
-    .expect("design/native/VALUE-MODEL.md");
-    let me = include_str!("agreement.rs");
-
-    let mut rows = 0usize;
-    for line in doc.lines() {
-        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
-        let [number, .., pinned] = cells.as_slice() else {
-            continue;
-        };
-        if number.trim().parse::<u32>().is_err() {
-            continue;
-        }
-        rows += 1;
-        let names: Vec<&str> = pinned
-            .split(',')
-            .map(|n| n.trim().trim_matches('`'))
-            .filter(|n| !n.is_empty())
-            .collect();
-        assert!(!names.is_empty(), "§12 row {} names no test", number.trim());
-        for name in names {
-            assert!(
-                me.contains(&format!("fn {name}(")),
-                "§12 row {} is pinned by `{name}`, and there is no such test in \
-                     `cli/tests/native/agreement.rs`",
-                number.trim()
-            );
-        }
-    }
-    // A table this failed to find would "pass" having checked nothing,
-    // which is the failure a self-checking document has.
-    assert_eq!(
-        rows, 17,
-        "§12 has {rows} numbered rows rather than seventeen"
     );
 }

@@ -5,17 +5,15 @@
 //! `monomorphize::Func`, at the same index, in block-argument SSA.
 //!
 //! No byte is chosen here. An aggregate stays one SSA value naming the source
-//! type whose layout it has, and the flattening of VALUE-MODEL.md §5.1 happens
-//! in a backend against [`super::layout`] — the module header of [`super::ir`]
+//! type whose layout it has, and flattening into scalar leaves happens in a
+//! backend against [`super::layout`] — the module header of [`super::ir`]
 //! argues why that boundary is where it is.
 //!
 //! It also assigns `Func::unit`, the codegen unit — the set of monomorphized
 //! functions whose declaration came from one source module. That partition
-//! already exists in the data, because `Func::debug_name` is `module:owner.name`;
-//! this is where it becomes an explicit number the action graph can key on
-//! (`design/native/ARCHITECTURE.md` §5).
-//!
-//! Design: `design/native/ARCHITECTURE.md` §2.1.
+//! already exists in the data, because `Func::debug_name` is
+//! `module:owner.name`; this is where it becomes an explicit number the action
+//! graph can key on.
 //!
 //! # How a tree becomes a graph
 //!
@@ -40,13 +38,12 @@
 //! call is already an `ExprKind::Loop` with one entry and an
 //! `ExprKind::Continue` inside it, and a mutually recursive group is already
 //! one merged function with an entry per member. Lowering has no tail-position
-//! rule of its own — which was the point of moving the rewrite
-//! (`ARCHITECTURE.md` §2.2).
+//! rule of its own — which was the point of moving the rewrite.
 //!
 //! A `Loop` becomes a header block whose parameters are the loop's variables,
-//! and a `Continue` becomes a jump back to it with the new values. That is the
-//! "rebind and continue" of CODEGEN-LLVM.md §2.4, and it is why no mutable
-//! slot and no `alloca` appears anywhere in this file.
+//! and a `Continue` becomes a jump back to it with the new values. That is
+//! "rebind and continue", and it is why no mutable slot and no `alloca` appears
+//! anywhere in this file.
 //!
 //! **The dispatch parameter.** A merged group's function is entered at a
 //! chosen entry, and `ExprKind::Continue` spells that entry as a number rather
@@ -59,10 +56,10 @@
 //! # What is not lowered here, and why
 //!
 //! * **A `Lambda`.** `middle::closures` lifts one to a top-level function over
-//!   an explicit environment (`ARCHITECTURE.md` §2.2). Until it lands, a
-//!   lambda that survives to here is an abort naming the pass, because the
-//!   alternative — lifting it in the lowering — would be closure conversion
-//!   written a second time in the file that must not own it.
+//!   an explicit environment. Until it lands, a lambda that survives to here is
+//!   an abort naming the pass, because the alternative — lifting it in the
+//!   lowering — would be closure conversion written a second time in the file
+//!   that must not own it.
 //! * **Where a reference count goes.** `middle::rc` decides that, over the
 //!   tree, and this pass *places* what it decided ([`run_with`]). The division
 //!   is the pass's own (`rc.rs`, "where the operations go"): ownership is a
@@ -74,9 +71,9 @@
 //!   from its own layout table (`stencil/glue.rs`'s `Helper::Walk`).
 //! * **`monomorphize::Func::desc`.** The descriptor a `testing_assert.report`
 //!   or a `json.decode` is handed. No descriptor reaches a native artifact at
-//!   all (VALUE-MODEL.md §9), so it is dropped here and `middle::derives`
-//!   supplies a generated `show`/`decode` at the type instead, as it does for
-//!   every structural operation.
+//!   all, so it is dropped here and `middle::derives` supplies a generated
+//!   `show`/`decode` at the type instead, as it does for every structural
+//!   operation.
 
 use crate::compiler::backend::runtime_table::{self, Ret};
 pub use crate::compiler::middle::ir::packed::{self, Packed, Restorable};
@@ -133,9 +130,8 @@ pub fn lowers(key: &str) -> bool {
 ///
 /// Takes the program by reference and builds a new one rather than consuming
 /// it: the JavaScript backend reads the same tree, `--backend` can ask for two
-/// backends over one program (`ARCHITECTURE.md` §4), and a lowering that ate
-/// its input would make an agreement test over two backends impossible to
-/// write.
+/// backends over one program, and a lowering that ate its input would make an
+/// agreement test over two backends impossible to write.
 pub fn run(program: &Program, tables: &Tables) -> ir::Program {
     let mut counted = rc::Syntactic::new(program);
     let plan = rc::analyze(program, &mut counted, &rc::Options::default());
@@ -518,7 +514,7 @@ pub fn units(program: &Program) -> Vec<ir::Unit> {
     Units::assign(program).units
 }
 
-/// The codegen-unit partition: one unit per source module (ARCHITECTURE.md §5).
+/// The codegen-unit partition: one unit per source module.
 #[derive(Default)]
 struct Units<'p> {
     /// Each unit, numbered by first appearance, with its functions.
@@ -824,9 +820,9 @@ impl Types {
         local.remap(self, tables)
     }
 
-    /// `Template` is `Str` — VALUE-MODEL.md §3.3, "there is no `Template`
-    /// value at run time on either backend" — so the two intern to one
-    /// `TypeId` and a value of either can meet a value of the other.
+    /// `Template` is `Str` — there is no `Template` value at run time on either
+    /// backend — so the two intern to one `TypeId` and a value of either can
+    /// meet a value of the other.
     ///
     /// This is not a tidiness: the language's one implicit conversion widens a
     /// `Str` to a `Template` in argument position (`expressions.rs`'s
@@ -1029,9 +1025,9 @@ struct FnLower<'a> {
     /// Whether the function names an enum that may box a field, the only
     /// kind [`unboxes`] has work in.
     boxing: bool,
-    /// The constant aggregates, in order. A literal `Str` is immortal
-    /// (VALUE-MODEL.md §3) and the rest own nothing, so [`FnLower::push`]
-    /// drops a reference operation on one.
+    /// The constant aggregates, in order. A literal `Str` is immortal and the
+    /// rest own nothing, so [`FnLower::push`] drops a reference operation on
+    /// one.
     literals: Vec<ValueId>,
     /// The closure lowered last and the environment record it holds, for a
     /// `core/list` loop that calls a closure's function directly
@@ -1572,7 +1568,7 @@ impl FnLower<'_> {
     /// The message names the function, the node, the position, the value and
     /// the whole plan for the key: a *named failing test*, three frames and one
     /// allocation earlier than the segfault this class produced when nobody
-    /// knew to look for it (`reports/llvm-parallel-listen-fix.md` §2).
+    /// knew to look for it.
     #[cfg(debug_assertions)]
     fn check_plan_order(
         &self,
@@ -1915,9 +1911,9 @@ impl FnLower<'_> {
             // What `middle::closures` leaves in a lambda's place: a code
             // pointer and the captured values. The environment is a record of
             // exactly those values, and its layout is a tuple's — fields in
-            // capture order, at natural alignment (VALUE-MODEL.md §5) — so the
-            // type it is built at is the tuple of their types rather than a
-            // synthesized declaration the type tables would have to carry.
+            // capture order, at natural alignment — so the type it is built at
+            // is the tuple of their types rather than a synthesized declaration
+            // the type tables would have to carry.
             ExprKind::Closure { func, env } => {
                 let env_ty = Ty::tuple(env.iter().map(|e| e.ty));
                 let fields = self.exprs(env);
@@ -2053,8 +2049,8 @@ impl FnLower<'_> {
             else_: Target::to(fail_b),
         });
 
-        // The cold arm: `.None` and `.Err(e)` both leave the function
-        // (CODEGEN-LLVM.md §6 marks this block cold).
+        // The cold arm: `.None` and `.Err(e)` both leave the function (the
+        // backend marks this block cold).
         self.cur = fail_b;
         let ret = self.ret;
         let ret_ty = self.type_of(&ret);
@@ -2185,15 +2181,14 @@ impl FnLower<'_> {
     }
 
     /// An interpolation: render every hole from its static type and join the
-    /// parts (VALUE-MODEL.md §3.3).
+    /// parts.
     ///
     /// The join is `str.concat` with no context argument, because a context of
-    /// zero-sized implementations is dropped from every signature
-    /// (VALUE-MODEL.md §8) and `platform/host`'s are all zero-sized. A program
-    /// whose allocator carries state would want the context threaded here, and
-    /// the place to do that is the middle-end rewrite VALUE-MODEL.md §3.3
-    /// describes — one that turns a `Template` into a `str.concat` chain in
-    /// the *tree*, where the context is still in scope.
+    /// zero-sized implementations is dropped from every signature and
+    /// `platform/host`'s are all zero-sized. A program whose allocator carries
+    /// state would want the context threaded here, and the place to do that is
+    /// a middle-end rewrite that turns a `Template` into a `str.concat` chain
+    /// in the *tree*, where the context is still in scope.
     /// # Who drops the chain
     ///
     /// `middle::rc` plans over the **tree**, and every value the join below
@@ -2249,10 +2244,9 @@ impl FnLower<'_> {
                 self.call_intrinsic(ty, &str_ty, "str.concat", Box::new([acc, next]))
             };
             // *After* the join, not before: the bytes have been copied out.
-            // `acc` needs no drop, as the join took its count: on MEMORY.md
-            // §5.3's in-place path the result keeps it, and the allocating
-            // paths release it. So a `str.concat` chain of *k* parts ends
-            // holding exactly one block.
+            // `acc` needs no drop, as the join took its count: on the in-place
+            // path the result keeps it, and the allocating paths release it. So
+            // a `str.concat` chain of *k* parts ends holding exactly one block.
             if next_is_mine {
                 self.push(Inst::DecRef { value: next });
             }
@@ -2341,7 +2335,7 @@ impl FnLower<'_> {
     /// a piece of [`JOIN_PIECE`] at a time, then the pieces
     /// ([`FnLower::template_joined`]). Rendering every part before the first
     /// join kept every converted string live at once, and `llc`'s register
-    /// allocator grows with that (PERFORMANCE.md §6.33).
+    /// allocator grows with that.
     fn template_pieces(&mut self, ty: Type, parts: &[TemplatePart]) -> ValueId {
         let mut pieces: Vec<(ValueId, bool)> = Vec::new();
         for piece in parts.chunks(JOIN_PIECE) {
@@ -2375,8 +2369,8 @@ impl FnLower<'_> {
     /// More than [`JOIN_PIECE`] parts are joined a piece at a time, and then the
     /// pieces. One list of every part is three stores a part in one straight
     /// line, and `llc`'s schedulers are quadratic in a line with no call in it:
-    /// a template of 801 parts took 34.5 B instructions to emit
-    /// (PERFORMANCE.md §6.32). A piece ends at its `list.join` call.
+    /// a template of 801 parts took 34.5 B instructions to emit. A piece ends
+    /// at its `list.join` call.
     fn template_joined(
         &mut self,
         ty: Type,
@@ -2449,9 +2443,8 @@ impl FnLower<'_> {
                 self.dead(ty)
             }
             // Into another function's loop. It is a tail call and stays one:
-            // `return_call` is deliberately not used on either backend
-            // (CODEGEN-LLVM.md §5), because after
-            // SCC merging the tail-call graph is a DAG and the stack is
+            // `return_call` is deliberately not used on either backend, because
+            // after SCC merging the tail-call graph is a DAG and the stack is
             // bounded by its longest path.
             Some(f) => {
                 // Only a merged group is continued into, and it dispatches on

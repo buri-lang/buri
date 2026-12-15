@@ -1508,8 +1508,8 @@ fn an_incremental_rebuild_after_a_dependency_struct_changes_shape_is_not_miscomp
 /// cannot produce a binary for this host — no backend compiled in, no runtime
 /// archive, no linker — the refusal is what is true, and it is the refusal
 /// `repositories/testing/suite_platforms` pins. The platform is the *host's*,
-/// because there is no cross-compilation (`ARCHITECTURE.md` §9) and a suite
-/// naming the other one is refused whichever machine this is.
+/// because there is no cross-compilation and a suite naming the other one is
+/// refused whichever machine this is.
 #[test]
 fn a_suite_naming_the_host_platform_runs_natively() {
     let scratch = Scratch::repo("native-suite");
@@ -3878,7 +3878,7 @@ fn binary_package(scratch: &Scratch, path: &str, extra: &str) {
 
 /// Two binaries linted in one run each build their context in their own
 /// `main`, which is where a context belongs, and a context built anywhere else
-/// is still refused. PERFORMANCE.md §6.47.
+/// is still refused.
 #[test]
 fn each_binary_in_one_lint_builds_its_context_in_its_own_main() {
     let scratch = Scratch::repo("lint-two-binaries");

@@ -31,10 +31,10 @@
 //!
 //! What is *not* here is HTTP/2. `hyper` is in the runtime's manifest and this
 //! client does not use it: a synchronous exchange over one connection is the
-//! whole of what `Network.fetch` is until the thread runtime exists (design/native
-//! track B), and until then a `hyper` client would mean standing up a `tokio`
-//! reactor per request in order to reach a framing layer this file already has.
-//! The day `fetch` can suspend, that decision is worth taking again.
+//! whole of what `Network.fetch` is until the thread runtime exists, and until
+//! then a `hyper` client would mean standing up a `tokio` reactor per request
+//! in order to reach a framing layer this file already has. The day `fetch` can
+//! suspend, that decision is worth taking again.
 //!
 //! `tls.rs` owns the other half of the story — which certificates are trusted,
 //! where they come from, and what every refusal says.

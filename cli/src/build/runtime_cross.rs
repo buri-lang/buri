@@ -1,14 +1,14 @@
 //! The runtime archive and musl sysroot for a **cross** target, built at
 //! `buri build` time and cached in `~/.buri`.
 //!
-//! `cli/build.rs` builds `libburi_rt.a` for the *host* and bakes the host's musl
-//! sysroot. A cross link — `buri build --output=linux/x86_64` on a mac
-//! (ARCHITECTURE.md §9) — needs the *target's* archive and the *target's*
-//! sysroot, and neither is in the binary. This module produces both: it
-//! re-assembles the runtime package from the sources `runtime_src` embeds,
-//! compiles it for the target's musl triple with `rustc`, and copies the
-//! target's `self-contained/` sysroot out of the installed `rust-std` — then
-//! caches the lot under `~/.buri/cross/<key>/` and hands the linker the paths.
+//! `cli/build.rs` builds `libburi_rt.a` for the *host* and bakes the host's
+//! musl sysroot. A cross link — `buri build --output=linux/x86_64` on a mac —
+//! needs the *target's* archive and the *target's* sysroot, and neither is in
+//! the binary. This module produces both: it re-assembles the runtime package
+//! from the sources `runtime_src` embeds, compiles it for the target's musl
+//! triple with `rustc`, and copies the target's `self-contained/` sysroot out
+//! of the installed `rust-std` — then caches the lot under
+//! `~/.buri/cross/<key>/` and hands the linker the paths.
 //!
 //! **Amortized like a toolchain component, not baked into the binary.** Several
 //! megabytes per triple in every `buri` binary would be a cost paid by every

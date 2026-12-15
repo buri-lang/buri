@@ -58,8 +58,6 @@
 //!
 //! [`Plan`] stays: it is the analysis, [`rewrite`] is its one consumer, and a
 //! backend that reads it is a backend that has grown a second opinion.
-//!
-//! Design: `design/native/ARCHITECTURE.md` §2.2.
 
 use crate::compiler::middle::inline::shift_expr;
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};

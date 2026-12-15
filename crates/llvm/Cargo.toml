@@ -19,26 +19,25 @@ buri-semantics = { path = "../semantics", version = "0.3.19" }
 # workspace manifest). `buri` depends on this crate only under `backend-llvm`.
 # It carries its version into `Backend::identity()`'s cache keys, so a bump
 # invalidates every cached release object in every repository — an event to
-# schedule rather than to inherit (design/native/BUILD-AND-WATCH.md §2, §7).
+# schedule rather than to inherit.
 #
-# LLVM 21.1, inkwell 0.10, `llvm-sys` 211.x, `LLVM_SYS_211_PREFIX`
-# (CODEGEN-LLVM.md §8). 21 rather than the newest inkwell supports because the
-# flake's pinned `nixos-25.05` has no LLVM 22, and pinning one would mean
-# bumping the whole toolchain's nixpkgs in service of a codegen decision.
+# LLVM 21.1, inkwell 0.10, `llvm-sys` 211.x, `LLVM_SYS_211_PREFIX`. 21 rather
+# than the newest inkwell supports because the flake's pinned `nixos-25.05` has
+# no LLVM 22, and pinning one would mean bumping the whole toolchain's nixpkgs
+# in service of a codegen decision.
 #
 # LLVM is linked statically on every target, `llvm-sys`'s default
 # (`prefer-static`). A dynamic link on macOS made the released `buri` load
 # Homebrew's `libLLVM.dylib`, so it failed to start on a Mac without `llvm@21`.
 #
-# CODEGEN-LLVM.md §8 also asks for `llvm-sys`'s `strict-versioning`, and it is
-# not here: inkwell's `llvm21-1` expands to `llvm-sys-211` and nothing else, so
+# `llvm-sys`'s `strict-versioning` would pin the LLVM version, and it is not
+# here: inkwell's `llvm21-1` expands to `llvm-sys-211` and nothing else, so
 # reaching that flag would mean a *second* direct dependency on `llvm-sys` —
 # which is another entry against the bar above, for a flag. What it would buy is
 # a build failure instead of a silent substitution on a machine carrying LLVM
 # 22; what already stands in for it is `Backend::identity()`, which puts the
 # LLVM version in every release `codegen` key, so two toolchains built against
-# different LLVMs do not share cached objects. BUILD-AND-WATCH.md §3.4 says so
-# where a contributor will read it.
+# different LLVMs do not share cached objects.
 inkwell = { version = "0.10", features = ["llvm21-1"] }
 
 [features]

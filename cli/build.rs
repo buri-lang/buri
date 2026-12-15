@@ -6,7 +6,7 @@
 //! `cli/runtime` for the host, so that `backend::runtime_native` can
 //! `include_bytes!` it.
 //!
-//! BUILD-AND-WATCH.md §2.2 settles the shape and this file is it:
+//! The shape, which this file implements:
 //!
 //! ```text
 //! <assemble $OUT_DIR/rt-pkg from cli/runtime/>
@@ -24,7 +24,7 @@
 //!   alternative — the `cc` crate and a runtime written in C — costs a build
 //!   dependency *and* makes a C compiler a build-time requirement rather than a
 //!   link-time one, which is heavier than the Rust dependency the toolchain
-//!   already has (VALUE-MODEL.md §10).
+//!   already has.
 //!
 //!   The *runtime* is a different set and a different bar, and since the `net`
 //!   feature it is no longer empty: `tokio`, `hyper`, `rustls`,
@@ -41,8 +41,7 @@
 //!   them to `$OUT_DIR/rt-pkg/` as `Cargo.toml`, `Cargo.lock` and the same
 //!   `.rs` files, and builds there. `core.toml`, `paint.toml` and
 //!   `crypto.toml` become `core/Cargo.toml`, `paint/Cargo.toml` and
-//!   `crypto/Cargo.toml`, the crates under the archive
-//!   (`design/PERFORMANCE.md` §6.142 to §6.144).
+//!   `crypto/Cargo.toml`, the crates under the archive.
 //!
 //!   The reason is packaging, and it is the regression this repairs. `cargo
 //!   package` **skips any subdirectory containing a `Cargo.toml`**,
@@ -103,12 +102,12 @@
 //!
 //! * **The product triple, which is the host triple on every host but one.**
 //!   `--target <product>` names the one triple this build supports, which is
-//!   why cross-compilation is refused rather than half-working
-//!   (ARCHITECTURE.md §9). The host it differs on is **Linux/glibc**, and the
-//!   difference is the whole of what makes a Buri Linux executable run on a
-//!   Linux that is not this one: the archive is built for
-//!   `<arch>-unknown-linux-musl`, and `<arch>-unknown-linux-gnu` names only the
-//!   machine that happened to build it.
+//!   why cross-compilation is refused rather than half-working. The host it
+//!   differs on is **Linux/glibc**, and the difference is the whole of what
+//!   makes a Buri Linux executable run on a Linux that is not this one: the
+//!   archive is built for `<arch>-unknown-linux-musl`, and
+//!   `<arch>-unknown-linux-gnu` names only the machine that happened to build
+//!   it.
 //!
 //!   The reason it is musl and not the host's own libc is that glibc is not a
 //!   libc you can finish linking. A statically linked glibc still reaches for a
@@ -663,7 +662,7 @@ fn musl_cc_env(command: &mut Command, target: &str, cc: &str) {
 ///
 /// They are all for one property: two builds of the same tree must produce the
 /// same archive, because `--check-reproducible` compares linked artifacts byte
-/// for byte (ARCHITECTURE.md §7) and the archive is an input to every link.
+/// for byte and the archive is an input to every link.
 ///
 /// * `--remap-path-prefix` keeps the checkout's absolute path out of the
 ///   panic locations the runtime's own `#[track_caller]` sites bake in. The
@@ -789,7 +788,7 @@ fn assemble(runtime: &Path, out_dir: &Path) -> PathBuf {
 
 /// Packs the runtime's sources into one deterministic blob for the toolchain to
 /// embed, so `build::runtime_cross` can write them back out and cross-build the
-/// archive for a foreign Linux triple (ARCHITECTURE.md §9).
+/// archive for a foreign Linux triple.
 ///
 /// The set is exactly what [`assemble`] copies — the manifest and lockfile under
 /// Cargo's names, every `.rs` and `.s`, and `fonts/` — because the package the
@@ -1371,13 +1370,13 @@ fn runtime_archive(manifest: &Path) {
 
     // The runtime *sources*, packed into one blob the toolchain embeds, so that
     // `build::runtime_cross` can re-assemble the package and cross-build the
-    // archive for a foreign Linux triple at `buri build` time
-    // (ARCHITECTURE.md §9). Written on **every** path — before the host check
-    // below — because `build::runtime_src::PACK` `include_bytes!`es it
-    // unconditionally, exactly as the sysroot and the archive are written empty
-    // on hosts that have neither. It is the same set of sources `assemble`
-    // copies, in one file rather than a directory, and it is deterministic so it
-    // does not move the toolchain binary's bytes between two builds of it.
+    // archive for a foreign Linux triple at `buri build` time. Written on
+    // **every** path — before the host check below — because
+    // `build::runtime_src::PACK` `include_bytes!`es it unconditionally, exactly
+    // as the sysroot and the archive are written empty on hosts that have
+    // neither. It is the same set of sources `assemble` copies, in one file
+    // rather than a directory, and it is deterministic so it does not move the
+    // toolchain binary's bytes between two builds of it.
     pack_runtime_src(&runtime, &out_dir);
 
     // Cargo reruns this script when anything under `runtime/` changes, and
@@ -1557,7 +1556,7 @@ fn runtime_archive(manifest: &Path) {
     // `platform/effect/testing`'s `snapshot` works on every toolchain this script can build.
     features.push("paint");
     // `buri`'s own `valgrind` feature, passed down: a toolchain built for
-    // Valgrind builds programs its tools can see into (MEMORY.md §8).
+    // Valgrind builds programs its tools can see into.
     if std::env::var_os("CARGO_FEATURE_VALGRIND").is_some() {
         features.push("valgrind");
     }

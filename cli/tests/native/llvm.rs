@@ -14,8 +14,8 @@
 //!    LLVM IR text and asserts on it, FileCheck-style. An attribute that is
 //!    emitted and then dropped by `default<O2>` is an attribute the object does
 //!    not have, so the assertion is made *after* the pipeline.
-//!  * [`a_hot_function_has_no_allocas`] is CODEGEN-LLVM.md §2.2's claim as a
-//!    test rather than as a sentence.
+//!  * [`a_hot_function_has_no_allocas`] checks that the lowering emits SSA
+//!    form directly rather than leaning on `mem2reg`.
 //!  * [`an_unimplemented_intrinsic_is_reported_before_llvm_runs`] is the
 //!    `missing_intrinsics` hook, which exists to answer before a second is
 //!    spent in LLVM.
@@ -192,8 +192,7 @@ fn workspace() -> PathBuf {
 /// Whether this host can link and run what the backend emits.
 ///
 /// `cc` is not a new requirement: the link step already drives the platform C
-/// compiler (CODEGEN-STENCIL.md §12), so a machine that can build a Buri
-/// artifact can run these.
+/// compiler, so a machine that can build a Buri artifact can run these.
 pub fn can_execute() -> Option<&'static str> {
     if !AVAILABLE {
         return Some("no runtime archive was built for this host");
@@ -440,7 +439,7 @@ fn build_tests_at(
 
 /// The prelude every program below shares: the two capabilities a program that
 /// prints needs, and nothing else — so the context is a record of two empty
-/// implementations and is therefore zero-sized (VALUE-MODEL.md §8).
+/// implementations and is therefore zero-sized.
 const PRELUDE: &str = r#"
 from "platform/effect" import { Allocator, Stdout };
 from "core/io" import * as io;
@@ -851,9 +850,9 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert_eq!(code, Some(0));
 }
 
-/// `Option<Str>` takes VALUE-MODEL.md §6's second niche: there is no tag, the
-/// value *is* the `Str`, and `.None` is its `ptr` set to null. So this exercises
-/// the one enum shape whose pointer slots stay pointer-typed.
+/// `Option<Str>` takes the `Str` niche: there is no tag, the value *is* the
+/// `Str`, and `.None` is its `ptr` set to null. So this exercises the one enum
+/// shape whose pointer slots stay pointer-typed.
 #[test]
 fn the_option_niche_runs() {
     skip_unless_executable!();
@@ -880,9 +879,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 /// A self-recursive tail call, which `middle::tail_calls` has already turned
 /// into a loop — so what reaches LLVM is a CFG loop with phis and no mutable
-/// slot anywhere (CODEGEN-LLVM.md §2.4). Ten thousand iterations, so a
-/// backend that had emitted a real recursion would overflow the stack rather
-/// than answer.
+/// slot anywhere. Ten thousand iterations, so a backend that had emitted a real
+/// recursion would overflow the stack rather than answer.
 #[test]
 fn a_tail_recursive_loop_runs_without_growing_the_stack() {
     skip_unless_executable!();
@@ -1380,7 +1378,8 @@ fn function_body<'a>(ir: &'a str, name: &str) -> &'a str {
     &rest[..end]
 }
 
-/// CODEGEN-LLVM.md §3, on the IR that becomes the object.
+/// The function attributes the effect system proves, on the IR that becomes
+/// the object.
 ///
 /// An attribute that is emitted and then dropped by `default<O2>` is an
 /// attribute the object does not have, so every assertion here is made *after*
@@ -1447,8 +1446,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// `cli/runtime/lib.rs` §6's second optional call. Two directions, because
 /// only the pair says anything: a backend that always made it would put every
 /// program on atomic reference counting, and one that never made it would let
-/// `Tasks.parallel` fan out over blocks nobody marked — the silent aliasing
-/// `design/native/MEMORY.md` §5.5 names and the reason the whole slice exists.
+/// `Tasks.parallel` fan out over blocks nobody marked — silent aliasing, and
+/// the reason the whole slice exists.
 ///
 /// The negative half is the one worth having. `middle::rc::crosses_tasks` asks
 /// the whole post-monomorphization program, and "the whole program" is exactly
@@ -1528,9 +1527,8 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// `memory(none)` on a function the effect system proved pure, and the
-/// correction this backend makes to CODEGEN-LLVM.md §3.1: a *pure* function
-/// that can abort does not get it.
+/// `memory(none)` on a function the effect system proved pure, and the one
+/// exception: a *pure* function that can abort does not get it.
 #[test]
 fn purity_becomes_a_memory_attribute_and_an_abort_takes_it_away() {
     skip_unless_executable!();
@@ -1587,10 +1585,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// `willreturn` is a promise that the function **returns**, and the backend
 /// has to be able to point at the proof.
 ///
-/// CODEGEN-LLVM.md §3.1's row used to read "a function `middle` proved
-/// terminates". `middle` proves no such thing — it has no termination analysis
-/// at all — so what this backend proves, and what §3.6 now states, is the
-/// weaker fact it can check on the IR it is holding: **no cycle**. A function with no loop in its control-flow graph
+/// `middle` proves no termination — it has no termination analysis at all — so
+/// what this backend proves is the weaker fact it can check on the IR it is
+/// holding: **no cycle**. A function with no loop in its control-flow graph
 /// that can reach no cycle in the call graph runs a bounded number of
 /// instructions and returns. Anything else is not proven, and an unproven
 /// `willreturn` is the licence LLVM used to speculate a recursive call
@@ -1632,12 +1629,11 @@ fn down(i: Int): Int { if (i <= 0) { 0 } else { 1 + down(i - 1) } }
 fn pingA(i: Int): Int { if (i <= 0) { 0 } else { 1 + pingB(i - 1) } }
 fn pingB(i: Int): Int { if (i <= 0) { 0 } else { 1 + pingA(i - 1) } }
 
-// Tail-recursive, so `middle::tail_calls` has already made it a CFG loop
-// (CODEGEN-LLVM.md §2.4). A loop whose trip count nothing bounded is not a
-// proof of termination either — and `mustprogress`, which is the other half
-// of what this rule emits, would let LLVM *delete* a loop that diverges.
-// SPEC 10.4: an implementation may drop a pure call only where it can also
-// show the call returns.
+// Tail-recursive, so `middle::tail_calls` has already made it a CFG loop. A
+// loop whose trip count nothing bounded is not a proof of termination either —
+// and `mustprogress`, which is the other half of what this rule emits, would
+// let LLVM *delete* a loop that diverges. SPEC 10.4: an implementation may drop
+// a pure call only where it can also show the call returns.
 fn total(n: Int, acc: Int): Int { if (n <= 0) { acc } else { total(n - 1, acc + n) } }
 
 // A caller of an unproven function is unproven: the promise covers the
@@ -1711,8 +1707,9 @@ export fn main(host: NativeHost): Result<(), Str> {
     }
 }
 
-/// `nsw`/`nuw` are never set by this backend — VALUE-MODEL.md §11.1's
-/// debuggability argument, which CODEGEN-LLVM.md §3.4 turns into a rule.
+/// `nsw`/`nuw` are never set by this backend: two's-complement wrap is
+/// something a program can be debugged against, and "whatever the optimizer
+/// inferred" changes between LLVM releases.
 ///
 /// Asserted on the IR this backend *emits*, because `default<O2>` infers its
 /// own no-wrap flags from range facts and an assertion after it would be an
@@ -1745,14 +1742,13 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// `readonly` on a pointer parameter, and the condition CODEGEN-LLVM.md §3.2
-/// now attaches to it: the function must not adjust a reference count in that
-/// parameter's block.
+/// `readonly` on a pointer parameter, and the condition attached to it: the
+/// function must not adjust a reference count in that parameter's block.
 ///
 /// `firstOrElse` is the shape that keeps it. It reads two `Str`s and returns
 /// one of them, and `middle::rc` gives it no plan at all — the caller owns
-/// both — so nothing in it writes through a parameter and the whole of the
-/// §3.2 row still applies.
+/// both — so nothing in it writes through a parameter and `readonly` still
+/// applies.
 #[test]
 fn a_borrowing_function_keeps_readonly_and_argmem_read() {
     skip_unless_executable!();
@@ -1794,7 +1790,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 
 // ---------------------------------------------------------------------------
-// The reference count is memory — CODEGEN-LLVM.md §3.2, the condition
+// The reference count is memory — the `readonly` condition
 // ---------------------------------------------------------------------------
 
 /// One `define` line and the body under it.
@@ -2138,9 +2134,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 ///    atomic sequence — open-coding it here instead cost a median +46 % of
 ///    native release lowering against this form's +21 %, because it is a
 ///    saturating `atomicrmw` in front of `opt` at every reference operation in
-///    the program (`design/PERFORMANCE.md` §6.6);
+///    the program;
 ///  * the **unshared arm is unchanged** — the same load, saturating `select`
-///    and store MEMORY.md §5.1 specifies, not an atomic in disguise;
+///    and store as before, not an atomic in disguise;
 ///  * the branch says which arm is hot, so the unshared one stays the
 ///    fallthrough.
 #[test]
@@ -2183,9 +2179,9 @@ export fn main(host: NativeHost): Result<(), Str> {
         "the two shared arms are not declared in:\n{ir}"
     );
 
-    // The unshared arm, unchanged: MEMORY.md §5.1's load, saturating select
-    // and store. A `%rc.sat` that stopped being stored would mean the fork
-    // replaced the fast path rather than standing beside it.
+    // The unshared arm, unchanged: the load, saturating select and store. A
+    // `%rc.sat` that stopped being stored would mean the fork replaced the fast
+    // path rather than standing beside it.
     assert!(
         ir.contains("%rc.sat"),
         "the saturating select is gone from:\n{ir}"
@@ -2206,17 +2202,17 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// CODEGEN-LLVM.md §2.2, as a test: nothing in the lowering emits an `alloca`
-/// for a local, a parameter, a temporary, a match binding or a loop variable,
-/// so a function built out of exactly those has none.
+/// Nothing in the lowering emits an `alloca` for a local, a parameter, a
+/// temporary, a match binding or a loop variable, so a function built out of
+/// exactly those has none.
 ///
 /// `walk` is that function and the claim is read out of **its** body, not out
 /// of the module. `main` is not built out of exactly those: a print answers a
-/// `Result` now, and §2.3's out-pointer boundary gives every runtime entry that
+/// `Result` now, and the out-pointer boundary gives every runtime entry that
 /// does one entry-block buffer (`emit.rs`'s `scratch`, reached from
-/// `call_result`) — an `alloca` the section allows and this test is not about.
-/// The buffer never escapes, so `default<O2>` promotes it, which is why the
-/// *whole-module* claim is still the one made after the pipeline.
+/// `call_result`) — an `alloca` that is allowed and that this test is not
+/// about. The buffer never escapes, so `default<O2>` promotes it, which is why
+/// the *whole-module* claim is still the one made after the pipeline.
 #[test]
 fn a_hot_function_has_no_allocas() {
     skip_unless_executable!();
@@ -2250,10 +2246,10 @@ export fn main(host: NativeHost): Result<(), Str> {
         "a function of locals, a struct, an enum and a loop must reach no memory:\n{optimized}"
     );
     // The loop is a CFG loop with phis, because `middle::tail_calls` already
-    // rewrote the self-recursive tail call into one (§2.4) and nothing here
-    // emulates a mutable slot. Asserted on the emitted IR: at O2 LLVM solves
-    // this particular loop into a closed form, which is the optimization doing
-    // its job and would leave nothing to look at.
+    // rewrote the self-recursive tail call into one and nothing here emulates a
+    // mutable slot. Asserted on the emitted IR: at O2 LLVM solves this
+    // particular loop into a closed form, which is the optimization doing its
+    // job and would leave nothing to look at.
     let emitted = emitted_ir(&source);
     let walk = definitions(&emitted)
         .into_iter()
@@ -3009,7 +3005,8 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 use crate::shared::{probed, ALLOC_PROBE};
 
-/// MEMORY.md §5.3, pinned by allocation count on this backend too.
+/// In-place reuse of a uniquely held block, pinned by allocation count on this
+/// backend too.
 ///
 /// `str.concat` is open-coded here rather than called, so this backend's
 /// `concat` carries its own copy of the three paths and needs its own
@@ -3160,7 +3157,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert_eq!(code, Some(0));
 }
 
-/// The list half of MEMORY.md §5.3, which lives in `cli/runtime/list.rs` and
+/// The list half of in-place reuse, which lives in `cli/runtime/list.rs` and
 /// is therefore the same code on both backends — but the *call* is this
 /// backend's, so the count is asserted here as well.
 #[test]
@@ -3897,11 +3894,10 @@ export fn main(host: NativeHost): Result<(), Str> {
 ///
 /// This is the shape this backend used to refuse. `middle::closures` lifts the
 /// lambda to a top-level function whose *first* parameter is a tuple of the
-/// captures, and under VALUE-MODEL.md §5.1 an aggregate parameter is its
-/// **leaves** — which a call site holding `{ code, env }` cannot produce. So
-/// `code` is a generated thunk that takes the environment as a pointer and
-/// loads those leaves out of it, which is the convention every native backend
-/// here follows.
+/// captures, and natively an aggregate parameter is its **leaves** — which a
+/// call site holding `{ code, env }` cannot produce. So `code` is a generated
+/// thunk that takes the environment as a pointer and loads those leaves out of
+/// it, which is the convention every native backend here follows.
 ///
 /// Both shapes are here: a capture-free lambda is an `FuncRef` by the time it
 /// reaches the backend and still gets a thunk, because the call site cannot
@@ -4090,16 +4086,15 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// A **stateful** context, which is what breaks a boundary that drops a
 /// context by weighing it rather than by knowing what it is.
 ///
-/// VALUE-MODEL.md §8's "a context of zero-sized implementations is dropped"
-/// invites the reading that zero-sizedness is the reason. It is not: a context
-/// is dropped at the `buri_rt_*` boundary because the runtime has no use for
-/// one — it allocates through `buri_rt_alloc` and reads no capability. The two
-/// readings agree for every context built from `core/host`, whose
-/// implementations are all empty structs, and they part company at
-/// `platform/effect/testing`, whose `TestAllocator` is `struct TestAllocator(I64)` and
-/// carries a handle. Spreading that word into a C signature with no parameter
-/// for it shifts every argument after it by one register, which links and runs
-/// and answers garbage.
+/// "A context of zero-sized implementations is dropped" invites the reading
+/// that zero-sizedness is the reason. It is not: a context is dropped at the
+/// `buri_rt_*` boundary because the runtime has no use for one — it allocates
+/// through `buri_rt_alloc` and reads no capability. The two readings agree for
+/// every context built from `core/host`, whose implementations are all empty
+/// structs, and they part company at `platform/effect/testing`, whose
+/// `TestAllocator` is `struct TestAllocator(I64)` and carries a handle.
+/// Spreading that word into a C signature with no parameter for it shifts every
+/// argument after it by one register, which links and runs and answers garbage.
 ///
 /// `padStart` is the entry that catches it: its context sits between `self` and
 /// two arguments the answer depends on, so a one-word shift is visible in the
@@ -5599,12 +5594,11 @@ test "the label ahead of a map survives its own paint" {
 /// and released.
 ///
 /// `middle::layout` puts a pointer where a field that would make its owner
-/// recursive would be (VALUE-MODEL.md §5.2), so the field's *slots* are one
-/// pointer and the value stored into it has its own. Building one is therefore
-/// an allocation and reading one is a load, and this backend used to do
-/// neither: it assembled a two-slot register out of one pointer, which the IR
-/// verifier caught as `Invalid InsertValueInst operands` the first time a
-/// program built one.
+/// recursive would be, so the field's *slots* are one pointer and the value
+/// stored into it has its own. Building one is therefore an allocation and
+/// reading one is a load, and this backend used to do neither: it assembled a
+/// two-slot register out of one pointer, which the IR verifier caught as
+/// `Invalid InsertValueInst operands` the first time a program built one.
 ///
 /// `ui/node`'s `Node<C>` is that program — `struct Node<C>(NodeKind<C>)`, whose
 /// one field mentions `Node` — and it is the whole of why a snapshot could not
@@ -6051,7 +6045,6 @@ fn verbose_under_release_times_every_test() {
 }
 
 /// **A wide payload reaches LLVM as words, never as one wide integer.**
-/// PERFORMANCE.md §6.29.
 ///
 /// `Big` is 200 strings, 4800 bytes. A `Result` of an `Option` of one, built and
 /// then matched, put every one of its 600 words into a single `i38400` with a
@@ -6196,7 +6189,7 @@ export fn main(host: NativeHost): Result<(), Str> {{
 }
 
 /// **A value over 256 bytes stays in memory from the call that makes it to the
-/// copy that consumes it.** PERFORMANCE.md §6.31.
+/// copy that consumes it.**
 ///
 /// `Big` is 200 strings, 600 slots and 4800 bytes. Passed and returned as its
 /// slots, every call took 600 parameters or answered a 600-member struct, and
@@ -6280,8 +6273,8 @@ export fn main(host: NativeHost): Result<(), Str> {{
 /// The longest run of `store`s in `ir` with no call between them.
 ///
 /// Both of `llc`'s instruction schedulers are quadratic in a scheduling
-/// region's size, and a call ends a region (PERFORMANCE.md §6.31), so this is
-/// the size of the largest region a straight line of stores makes.
+/// region's size, and a call ends a region, so this is the size of the largest
+/// region a straight line of stores makes.
 fn longest_store_run(ir: &str) -> usize {
     let (mut longest, mut run) = (0, 0);
     for line in ir.lines() {
@@ -6301,7 +6294,7 @@ fn longest_store_run(ir: &str) -> usize {
 /// `llc`'s schedulers are quadratic in a line that long: a template of 400
 /// holes took 34.5 B instructions to emit under `--release`, 2.6 times as
 /// much for each doubling. A derived `Show` on a wide struct is such a
-/// template. PERFORMANCE.md §6.32.
+/// template.
 #[test]
 fn a_long_template_is_joined_in_pieces_of_bounded_size() {
     skip_unless_executable!();
@@ -6338,7 +6331,7 @@ export fn main(host: NativeHost): Result<(), Str> {{
 /// **A long template converts each piece's holes next to that piece's join.**
 /// It converted every hole before the first join, so every converted string
 /// was live at once, and `llc`'s register allocator grows with values times
-/// the blocks they span. PERFORMANCE.md §6.33.
+/// the blocks they span.
 #[test]
 fn a_long_templates_holes_are_converted_beside_their_join() {
     skip_unless_executable!();
@@ -6398,7 +6391,7 @@ fn definition<'a>(ir: &'a str, suffix: &str) -> &'a str {
 /// chain into a `switch` where each block is a compare and a branch, so the
 /// chain reached InstCombine, which asks every dominating branch about every
 /// compare: a match of 400 arms took 5.5 B instructions to emit under
-/// `--release`, 2.4 times as much for each doubling. PERFORMANCE.md §6.33.
+/// `--release`, 2.4 times as much for each doubling.
 #[test]
 fn a_matchs_tests_of_one_value_read_its_tag_once() {
     skip_unless_executable!();
@@ -6469,7 +6462,6 @@ export fn main(host: NativeHost): Result<(), Str> {{
 /// the next arm's tag test, so every failed guard of `.Vi if ...` re-entered
 /// the chain LLVM folds into a `switch` and tested tags already known.
 /// `SimplifyCFG` threads each of those edges back through the `switch`.
-/// PERFORMANCE.md §6.33.
 #[test]
 fn a_failed_guard_skips_the_arms_it_cannot_match() {
     skip_unless_executable!();
@@ -6607,8 +6599,7 @@ export fn main(host: NativeHost): Result<(), Str> {{
 /// **A derived function reads each payload field where it uses it.**
 /// `compare`, `==` and `hash` bound every field of a variant on entering its
 /// arm, so a 200-field variant was 401 loads before the first call, and
-/// `llc`'s schedulers are quadratic in a region that long. PERFORMANCE.md
-/// §6.34.
+/// `llc`'s schedulers are quadratic in a region that long.
 #[test]
 fn a_wide_variants_derived_functions_read_each_field_where_they_use_it() {
     skip_unless_executable!();

@@ -222,7 +222,7 @@ must-use.
 
 The `;` is not decoration, and a `{`-initial expression carries it like any
 other. Without it, a `match` in the middle of a test body reads as the block's
-result, and what follows has nowhere to go (`design/grammar-rationale.md` 12.2).
+result, and what follows has nowhere to go.
 
 ### 11.3 Contexts
 

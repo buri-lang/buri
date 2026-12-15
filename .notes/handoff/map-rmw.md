@@ -1,9 +1,9 @@
 # Map read-change-write without `update`/`take`
 
-Phase 8, 2026-11-12, finished. See PERFORMANCE.md §6.127. `monomorphize/upsert.rs`
-now also rewrites a read inside the stored value, a change reading two or more
-names (packed into a tuple), and a `let` worked out from `m.get(k)` some other
-way into the map's private `remade`.
+Phase 8, 2026-11-12, finished. `monomorphize/upsert.rs` now also rewrites a read
+inside the stored value, a change reading two or more names (packed into a
+tuple), and a `let` worked out from `m.get(k)` some other way into the map's
+private `remade`.
 
 - `run-dev/kvstore` went from 1,163.2 M to 1,130.0 M instructions (arm64 VM).
   Allocations stay at 583,491. The soak output is unchanged.
@@ -11,7 +11,7 @@ way into the map's private `remade`.
   `test/inline.buri` and `test/remade.buri`. The conformance map tests cover
   every branch of each `remade` instance.
 
-Phase 7 added `upserted` (§6.125); phase 6 `exchangeAt` (§6.123).
+Phase 7 added `upserted`; phase 6 `exchangeAt`.
 
 ## What's left
 

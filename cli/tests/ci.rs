@@ -2729,10 +2729,10 @@ fn archive_symbols() -> String {
 ///
 /// * **The libc.** On Linux the archive is built for `<arch>-unknown-linux-musl`
 ///   so that every artifact `buri build` links is a static-PIE musl executable
-///   that runs on any Linux (ARCHITECTURE.md §9). When the musl `rust-std` is
-///   missing `cli/build.rs` falls back to the host's gnu triple, and the
-///   resulting compiler produces artifacts that run on the build machine and on
-///   nothing older — a break that fails for users and for nobody in CI.
+///   that runs on any Linux. When the musl `rust-std` is missing `cli/build.rs`
+///   falls back to the host's gnu triple, and the resulting compiler produces
+///   artifacts that run on the build machine and on nothing older — a break
+///   that fails for users and for nobody in CI.
 /// * **The size.** Every `buri` binary carries these bytes, and the `net-h3`
 ///   archive is held to the same number for the reason the budget states.
 /// * **The networking crates.** `net` is what links the reactor and the TLS
@@ -2827,7 +2827,7 @@ fn the_runtime_archive_is_real() {
     // networking off: 9 562 484 bytes without `paint` against 13 944 290 with
     // it, so **+4 381 806** — 1.43x the Darwin delta, which is ELF's price for
     // the same code. On the 13 688 588 the last Linux measurement left
-    // (BUILD-AND-WATCH.md §3.3.1's container, plus F7's WebSockets) that is
+    // (in the container, plus F7's WebSockets) that is
     // about 18.1 MB, and 19 MiB was the re-statement. The next slice to touch
     // this owes the container a real total.
     // **The filesystem's four new operations, the environment's three and a

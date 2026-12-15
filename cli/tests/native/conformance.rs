@@ -26,36 +26,33 @@
 //!
 //! # Which packages are in the native set, and which are not
 //!
-//! [`PACKAGES`] is the list, with the reason beside each exclusion.
-//! **A hundred and twenty-one of the hundred and twenty-seven files are in it** — the
-//! number the harness prints, re-derived from it rather than incremented by hand,
-//! and one the prose has drifted from more than once. Seventeen that joined together are
-//! `core/buri/ast` and everything downstream of it — the five `buri_ast/`
-//! files, the two `generators/` and the five `proto_gen/` — plus the five the
-//! inexact conversions were holding: `numbers/conversions.buri`,
-//! `text/json.buri`, `proto/json.buri`, `calendar/fractions.buri` and
-//! `vectors/convert.buri`. Two refusals went to let them in, and both are in
-//! design/native/DECISIONS.md: a frame is measured for the element its own
-//! `[T]` loops stage rather than reserving a fixed 320 bytes for one
-//! (buri-lang/buri#48), and `emit.rs`'s `convert_checked` has the other three
-//! shapes SPEC 6.2.1 gives an inexact conversion — a float source, `U32 ->
-//! Char`, and `F64 -> F32` (buri-lang/buri#43).
-//! The ordinals in the paragraphs below
-//! record *when* a file joined the set and are not a running total of it;
-//! `crypto/sha512.buri`, `calendar/timestamps.buri` and `uuid/uuid.buri` are
-//! the latest of the older ones, and their own entries say why they are in.
-//! `semantics/http.buri` is the
-//! thirty-first — `Request` and `Response`, which are two structs over a
+//! [`PACKAGES`] is the list, with the reason beside each exclusion. **A hundred
+//! and twenty-one of the hundred and twenty-seven files are in it** — the
+//! number the harness prints, re-derived from it rather than incremented by
+//! hand, and one the prose has drifted from more than once. Seventeen that
+//! joined together are `core/buri/ast` and everything downstream of it — the
+//! five `buri_ast/` files, the two `generators/` and the five `proto_gen/` —
+//! plus the five the inexact conversions were holding:
+//! `numbers/conversions.buri`, `text/json.buri`, `proto/json.buri`,
+//! `calendar/fractions.buri` and `vectors/convert.buri`. Two refusals went to
+//! let them in: a frame is measured for the element its own `[T]` loops stage
+//! rather than reserving a fixed 320 bytes for one (buri-lang/buri#48), and
+//! `emit.rs`'s `convert_checked` has the other three shapes SPEC 6.2.1 gives an
+//! inexact conversion — a float source, `U32 -> Char`, and `F64 -> F32`
+//! (buri-lang/buri#43). The ordinals in the paragraphs below record *when* a
+//! file joined the set and are not a running total of it; `crypto/sha512.buri`,
+//! `calendar/timestamps.buri` and `uuid/uuid.buri` are the latest of the older
+//! ones, and their own entries say why they are in. `semantics/http.buri` is
+//! the thirty-first — `Request` and `Response`, which are two structs over a
 //! `[Header]` and a `[U8]` and reach nothing past `core/bytes`'s UTF-8 pair.
-//! `semantics/host_testing.buri` is the
-//! thirtieth — `platform/effect/testing`'s seven doubles, which are handles over the
-//! table `cli/runtime/testing.rs` already carried, so it needed nothing the
-//! archive did not have. `semantics/anonymous.buri` is the
-//! twenty-ninth and `semantics/elision.buri` the twenty-eighth, with
-//! `collections/orderedmap.buri` the twenty-seventh; none of them needed anything
-//! the backend did not already have.
-//! `proto/binary.buri` was the twenty-sixth: it compiled and passed all along and
-//! was held out for a *middle-end* cost, `middle/rc.rs`'s exponential
+//! `semantics/host_testing.buri` is the thirtieth — `platform/effect/testing`'s
+//! seven doubles, which are handles over the table `cli/runtime/testing.rs`
+//! already carried, so it needed nothing the archive did not have.
+//! `semantics/anonymous.buri` is the twenty-ninth and `semantics/elision.buri`
+//! the twenty-eighth, with `collections/orderedmap.buri` the twenty-seventh;
+//! none of them needed anything the backend did not already have.
+//! `proto/binary.buri` was the twenty-sixth: it compiled and passed all along
+//! and was held out for a *middle-end* cost, `middle/rc.rs`'s exponential
 //! `Scan::short_circuit`, which is linear now. `bignum/hashing.buri` and
 //! `uuid/hashing.buri` came in when `middle::lower` built `deriveArrayHash`'s
 //! loop. `numbers/floats.buri` and `random/gaussian.buri` came in with
@@ -570,7 +567,7 @@ const PACKAGES: &[Case] = &[
     // The seventh: a literal that leaves its type name out is the same
     // `StructLit` node by the time either backend sees it — the head is read
     // by the checker and never reaches a backend — so this file is here to say
-    // that out loud on the native one too (design/grammar-rationale.md 12.3).
+    // that out loud on the native one too.
     included("semantics/anonymous.buri"),
     // The eighth: `platform/effect/testing`'s ten doubles. Seven of them are handles
     // over `cli/runtime/testing.rs`'s table; `TestAllocator` is the two
@@ -1609,7 +1606,7 @@ fn native_set_shard(at: usize, count: usize) {
         "no conformance file in shard {at} of {count} ran natively"
     );
     // Loaded into the test host, the shard's files are no new executables for
-    // macOS to check (`design/PERFORMANCE.md` §6.85).
+    // macOS to check.
     if crate::shared::LOADED && matches!(Build::chosen(), Build::Stencil) {
         assert_eq!(
             crate::shared::new_executables(),

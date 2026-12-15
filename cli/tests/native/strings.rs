@@ -168,9 +168,9 @@ export fn main(host: NativeHost): Result<(), Str> {
     );
 }
 
-/// MEMORY.md §5.3's in-place concatenation can write a short string's tail
-/// over bytes a longer, dead view of the same block was indexed over. The
-/// answers about the grown string must be about its own bytes.
+/// In-place concatenation can write a short string's tail over bytes a longer,
+/// dead view of the same block was indexed over. The answers about the grown
+/// string must be about its own bytes.
 ///
 /// `long` is indexed by the `charAt`, `prefix` is a view of its first ten
 /// scalars, and `long` dies with `longPrefix`'s frame, which leaves `prefix`

@@ -16,7 +16,7 @@
 //!
 //! Only `buri` processes count. `buri` is built with coverage on and the test
 //! binaries without, so a test that calls the compiler in-process adds nothing,
-//! and every `buri` a test starts adds its profile. `design/COVERAGE.md` says
+//! and every `buri` a test starts adds its profile. `.notes/COVERAGE.md` says
 //! how platforms merge.
 //!
 //! `--release` measures a `buri` built in the release profile, without debug

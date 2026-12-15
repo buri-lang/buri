@@ -3,8 +3,8 @@
 **Status:** phases 1 and 2 are on main. Phases 3a and 3b were built and measured, and neither landed. 3b replays
 instances from traces other programs recorded. It cut monomorphize plus `middle` by 2.1% on `full` and 6.9% on the
 monorepo. It also raised the private workspace by 0.5% and `full`'s peak by 3.7%, over the budget of no rise and +3%.
-The design's Plan item 3 has the table and why. The patches are `~/.buri-agent/middle-once/3b-steps/` (three steps
-on `21b074f17`, with logs) and `3a.patch`. This line is closed: start new work from the design doc, not from here.
+The patches are `~/.buri-agent/middle-once/3b-steps/` (three steps
+on `21b074f17`, with logs) and `3a.patch`. This line is closed.
 
 What a next attempt would have to fix, from 3b:
 - A program that takes nothing must pay nothing. 3b still spent ~4 M per program on keys, prints and kept traces,

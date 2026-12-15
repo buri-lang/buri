@@ -74,8 +74,7 @@ let bools = [true, false];
 let template = "n = ${n}";
 ```
 
-A float literal must begin with a digit. `.5` is not a literal; write `0.5`
-(`design/grammar-rationale.md` 12.14).
+A float literal must begin with a digit. `.5` is not a literal; write `0.5`.
 
 Leading zeros are allowed, and `buri format` drops them: `007` becomes `7`. A
 prefixed literal such as `0x0F` keeps its digits.

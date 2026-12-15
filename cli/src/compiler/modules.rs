@@ -1066,9 +1066,9 @@ impl<'a> Loader<'a> {
         // A third of the cores. On twelve, four lanes take the CPU one did and
         // six take half again as much, for a sixth less wall time: opening
         // files and faulting in fresh memory meet in the kernel's locks, and
-        // the extra lanes land on efficiency cores (design/PERFORMANCE.md
-        // §6.83). Each lane takes every `lanes`-th file, so one large file
-        // doesn't leave one lane running long after the rest.
+        // the extra lanes land on efficiency cores. Each lane takes every
+        // `lanes`-th file, so one large file doesn't leave one lane running
+        // long after the rest.
         let lanes = (crate::parallel::cores() / 3).clamp(1, wanted.len());
         let done = crate::parallel::map(lanes, |lane| {
             (lane..wanted.len())

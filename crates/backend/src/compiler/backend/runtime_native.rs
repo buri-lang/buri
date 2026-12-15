@@ -25,7 +25,7 @@ use crate::diagnostics::invariant;
 ///
 /// * every variant carries either nothing or **one field at the payload
 ///   area's start**, and at least one carries that field;
-/// * the payload area is 24 bytes, which is a `Str` (VALUE-MODEL.md §3).
+/// * the payload area is 24 bytes, which is a `Str`.
 ///
 /// So every payload-carrying variant keeps its message at the same offset,
 /// and the address does not depend on which variant the discriminant names.
@@ -58,8 +58,8 @@ pub fn error_message_offset(err: &Layout) -> Option<u32> {
     Some(*payload)
 }
 
-/// `{ base, ptr, len }` — VALUE-MODEL.md §3, restated here because
-/// [`error_message_offset`] recognises a `Str` by the bytes it occupies.
+/// `{ base, ptr, len }`, restated here because [`error_message_offset`]
+/// recognises a `Str` by the bytes it occupies.
 const STR_BYTES: u32 = 24;
 
 /// Whether an intrinsic key is one only a `net` runtime answers.

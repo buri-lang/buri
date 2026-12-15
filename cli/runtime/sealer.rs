@@ -4,7 +4,7 @@
 //! Only a program that seals, opens or checks a signature links this crate and
 //! `ring`. The linker loads an archive member only for a symbol it needs, so
 //! the checks sit in a crate of their own, and `lib.rs`'s crate never names
-//! anything here (`design/PERFORMANCE.md` §6.144).
+//! anything here.
 //!
 //! Runtime tests build `lib.rs` as one crate with this module in it, so the
 //! module reaches the rest as `crate::...`, and the `use` below gives those

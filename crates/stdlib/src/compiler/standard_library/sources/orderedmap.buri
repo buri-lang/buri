@@ -1128,7 +1128,7 @@ fn ceilingIn<K: Ordered, V>(
 //
 // Every entry is in a leaf, so a walk visits the leaves in order. The answers
 // are threaded through as accumulators rather than concatenated sublists: a
-// `push` onto a list nothing else holds grows it in place (MEMORY.md §5.3), so
+// `push` onto a list nothing else holds grows it in place, so
 // the whole walk is linear. `keys` and `values` gather the leaves' own lists
 // and `flatten` them, which sizes the answer once.
 // -----------------------------------------------------------------------------

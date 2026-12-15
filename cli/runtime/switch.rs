@@ -1,9 +1,8 @@
 //! The machine-stack switch: `buri_rt_task_switch`, and the frame a task
 //! starts life with.
 //!
-//! Design: `design/native` track B, slice B9 — *"replace the thread
-//! with a stack switch"*. This file is the three hand-written blocks the row
-//! asks for and nothing else; who switches, and when, is `rt.rs`'s.
+//! This file is the three hand-written blocks that replace the thread with a
+//! stack switch, and nothing else; who switches, and when, is `rt.rs`'s.
 //!
 //! ## 1. Two stacks, and only one of them is switched here
 //!

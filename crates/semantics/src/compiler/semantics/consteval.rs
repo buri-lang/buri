@@ -4,8 +4,7 @@
 //! answer does not depend on anything that happens at run time* — and it is
 //! allowed to give up. `None` is not an error anywhere in this file: the one
 //! caller, [`crate::compiler::semantics::styles`], treats "cannot be folded" as
-//! "belongs to the runtime tier", which is the degradation
-//! `design/ui-reactivity.md` §Styling makes the documented default.
+//! "belongs to the runtime tier", which is the documented default.
 //!
 //! ## Why an interpreter rather than a table of literals
 //!

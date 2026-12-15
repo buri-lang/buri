@@ -71,9 +71,8 @@
 //!
 //! **Linux is a bigger machine and its budget did move.** Every Linux figure
 //! that script carried was a projection, and the first real measurement — taken
-//! in the Linux container BUILD-AND-WATCH.md §3.3.1
-//! describes, on
-//! aarch64-unknown-linux-gnu — showed the projection had been wrong by 1.9 MB:
+//! in the Linux container, on aarch64-unknown-linux-gnu — showed the projection
+//! had been wrong by 1.9 MB:
 //!
 //! ```text
 //! libburi_rt.a, aarch64-unknown-linux-gnu, net on
@@ -129,10 +128,10 @@
 //!
 //! ## What the three doors are for
 //!
-//! They are not scaffolding in the sense of a stub to be filled in — the
-//! thread runtime is `rt.rs` (design/native, track B) and the HTTP client is
-//! `http.rs`. They are the *question* "was this toolchain built with the
-//! networking stack" made answerable **from a generated program**.
+//! They are not scaffolding in the sense of a stub to be filled in — the thread
+//! runtime is `rt.rs` and the HTTP client is `http.rs`. They are the *question*
+//! "was this toolchain built with the networking stack" made answerable **from
+//! a generated program**.
 //!
 //! The toolchain asks the same question and does **not** ask it here. Reading
 //! this constant back out of the archive's symbol table was one of the three
@@ -2386,8 +2385,8 @@ mod shutdown {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
-    /// `SIGINT` — a person at a terminal. Two on both platforms this runtime
-    /// is built for; `ARCHITECTURE.md` §9 admits Linux and macOS and no third.
+    /// `SIGINT` — a person at a terminal. Two on both platforms this runtime is
+    /// built for, Linux and macOS, and there is no third.
     pub(super) const SIGINT: i32 = 2;
     /// `SIGTERM` — a supervisor, a container runtime, an `init`. Fifteen on
     /// both.
@@ -4556,7 +4555,7 @@ mod client {
 // a reader can check against the Buri declaration.**
 
 //
-// What makes that legal is VALUE-MODEL.md §5, which lays a struct out as its
+// What makes that legal is the value model, which lays a struct out as its
 // fields back to back at their own alignments and never reorders them —
 // `middle/layout.rs::record` is the function, and `#[repr(C)]` is the same
 // rule. `the_transcribed_shapes_match_the_value_model` below asserts every size
@@ -4574,8 +4573,8 @@ pub struct BuriListener {
 /// `Serve` — `enum { Speak(Protocol), Certificate(Str), PrivateKey(Str) }`,
 /// and **the first payload-carrying enum this runtime reads.**
 ///
-/// VALUE-MODEL.md §6 lays an enum out as `tag ++ payload`: the tag at offset
-/// zero holding the variant's index in declaration order, and the payload area
+/// The value model lays an enum out as `tag ++ payload`: the tag at offset zero
+/// holding the variant's index in declaration order, and the payload area
 /// starting at the first offset with the payload's own alignment
 /// (`middle/layout.rs::record`'s sibling, the `Tagged` arm). The widest payload
 /// here is a `Str`, which is three words and eight-aligned, so the tag is one
@@ -4596,7 +4595,7 @@ pub struct BuriServe {
 /// `Serve`'s payload area: a `Protocol`'s tag, an `Int`, or a `Str`.
 #[repr(C)]
 union BuriServePayload {
-    /// `.Speak` — a payload-free enum is a bare integer (§6's first niche), so
+    /// `.Speak` — a payload-free enum is a bare integer (the first niche), so
     /// `Protocol`'s payload *is* its variant index in one byte.
     protocol: i8,
     /// `.DrainMilliseconds` — an `Int`, which is eight bytes at the payload area's
@@ -5462,17 +5461,17 @@ mod tests {
     /// hand-written transcriptions of four Buri declarations, and the C ABI has
     /// no way to notice a disagreement — a runtime writing a `Str` eight bytes
     /// early is a program reading a pointer out of a tag. So the numbers are
-    /// asserted here, on this side, against what VALUE-MODEL.md §5's layout
-    /// gives those declarations: fields back to back at their own alignments,
-    /// in declaration order, with a payload-free enum occupying its `i8` tag.
-    /// The compiler states the same numbers from the other side by *being* the
+    /// asserted here, on this side, against what the value model's layout gives
+    /// those declarations: fields back to back at their own alignments, in
+    /// declaration order, with a payload-free enum occupying its `i8` tag. The
+    /// compiler states the same numbers from the other side by *being* the
     /// layout, and `cli/tests/native/` runs a request through both.
     #[test]
     fn the_transcribed_shapes_match_the_value_model() {
         let str_bytes = std::mem::size_of::<BuriStr>();
         let list_bytes = std::mem::size_of::<BuriList>();
-        assert_eq!(str_bytes, 24, "a `Str` is `{{ base, ptr, len }}` (§3)");
-        assert_eq!(list_bytes, 16, "a `[T]` is `{{ ptr, len }}` (§4)");
+        assert_eq!(str_bytes, 24, "a `Str` is `{{ base, ptr, len }}`");
+        assert_eq!(list_bytes, 16, "a `[T]` is `{{ ptr, len }}`");
 
         // `Request { method: Method, url: Str, headers: [Header], body: [U8],
         // timeoutMillis: Int }`. `Method` has seven payload-free variants, so
@@ -5517,8 +5516,8 @@ mod tests {
 
         // `Connected { socket: Int, status: Int, headers: [Header],
         // body: [U8] }` — four fields with no tag among them, so this one is
-        // just §5's "fields back to back at their own alignments" with nothing
-        // to pad.
+        // just "fields back to back at their own alignments" with nothing to
+        // pad.
         assert_eq!(std::mem::size_of::<BuriConnected>(), 48);
         assert_eq!(std::mem::align_of::<BuriConnected>(), 8);
         assert_eq!(std::mem::offset_of!(BuriConnected, socket), 0);
@@ -5527,11 +5526,10 @@ mod tests {
         assert_eq!(std::mem::offset_of!(BuriConnected, body), 32);
 
         // `Serve { Speak(Protocol), Certificate(Str), PrivateKey(Str),
-        // DrainMilliseconds(Int), SocketBuffer(Int) }` — §6's `tag ++ payload`, and
-        // the first
-        // payload-carrying enum this runtime reads. The tag is one byte because
-        // four variants fit in one; the payload area starts at 8 because a
-        // `Str` is eight-aligned; the whole is 32 because that is
+        // DrainMilliseconds(Int), SocketBuffer(Int) }` — `tag ++ payload`, and
+        // the first payload-carrying enum this runtime reads. The tag is one
+        // byte because four variants fit in one; the payload area starts at 8
+        // because a `Str` is eight-aligned; the whole is 32 because that is
         // `align_up(8 + 24, 8)`. A `[Serve]`'s stride is that size, so getting
         // it wrong reads every element after the first from the wrong address.
         //
@@ -8355,9 +8353,8 @@ mod tests {
     ///   `ServeError` because `WebSocketClient` answers one of those.
     ///
     /// Both are `.Transport`: a fact about this attempt, and not about what
-    /// this platform can speak. That distinction is the one
-    /// `design/native/DECISIONS.md` keeps `.Unsupported` for, and a row that
-    /// only checked "it failed" would not see it move.
+    /// this platform can speak. That distinction is the one `.Unsupported` is
+    /// kept for, and a row that only checked "it failed" would not see it move.
     #[cfg(feature = "net")]
     #[test]
     fn a_scheme_that_does_not_match_the_port_is_refused_either_way() {

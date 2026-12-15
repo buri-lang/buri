@@ -1,12 +1,12 @@
 //! Does a native `show(x)` of a `Float` print what a JavaScript one prints?
 //!
-//! VALUE-MODEL.md §12 asks that the two backends agree byte for byte, and this
-//! is the row where agreement is hardest to get and easiest to lose. On
-//! JavaScript, `show` of a `Float` is `$f64` (`runtime.js:84-90`), whose default
-//! arm is `String(n)` — which is ECMA-262 §6.1.6.1.20, `Number::toString`, and
-//! that is a *property* ("`k` as small as possible; among those, the closest to
-//! `x`; ties to even") rather than an algorithm. `cli/runtime/fmt.rs` implements
-//! the property, and this file is the evidence that it did.
+//! The two backends must agree byte for byte, and this is the row where
+//! agreement is hardest to get and easiest to lose. On JavaScript, `show` of a
+//! `Float` is `$f64` (`runtime.js:84-90`), whose default arm is `String(n)` —
+//! which is ECMA-262 §6.1.6.1.20, `Number::toString`, and that is a *property*
+//! ("`k` as small as possible; among those, the closest to `x`; ties to even")
+//! rather than an algorithm. `cli/runtime/fmt.rs` implements the property, and
+//! this file is the evidence that it did.
 //!
 //! # What it does
 //!

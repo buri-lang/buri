@@ -8,7 +8,7 @@
 //! There is no `backend-js` cargo feature. This backend is always compiled in:
 //! it needs nothing, it is what `driver::host_platform` still returns, and a
 //! feature whose only possible value is "on" is a flag nobody should have to
-//! read (`design/native/BUILD-AND-WATCH.md` §2).
+//! read.
 
 pub mod crossing;
 pub mod generate;

@@ -1,7 +1,5 @@
-// design/ui-reactivity.md, "Design tokens", compiled — the document's own
-// `cardTheme` example, with the counter's badge styled against a library's
-// token vocabulary instead of against colours.
-//
+// Design tokens, compiled — a `cardTheme` example, with the counter's badge
+// styled against a library's token vocabulary instead of against colours.
 // Three things to read in `expected.css`:
 //
 //   - **A token is a namespaced custom property.** `.bg-t_cardlib_surface`

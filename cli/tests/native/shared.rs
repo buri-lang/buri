@@ -277,8 +277,8 @@ pub fn leaked_blocks(status: i32, stderr: &str) -> Option<u64> {
 /// "which libc" with the *program*: a harness that kept spawning `$CC` there
 /// would link glibc while the product linked musl. The directory, because the
 /// arguments name `musl/lib` relatively — that is the product's own
-/// reproducibility discipline (ARCHITECTURE.md §7), and a link run somewhere
-/// else would not find the staged sysroot at all.
+/// reproducibility discipline, and a link run somewhere else would not find the
+/// staged sysroot at all.
 ///
 /// Every other path a harness passes — the objects, the archive, `-o` — is
 /// absolute, which is what lets one staging directory serve every link in the
@@ -351,7 +351,7 @@ pub fn link_program(objects: &[PathBuf], binary: &Path) -> std::process::Output 
 }
 
 /// Whether a debug stencil program loads into the test host rather than
-/// linking an executable of its own (`design/PERFORMANCE.md` §6.85).
+/// linking an executable of its own.
 pub const LOADED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 thread_local! {

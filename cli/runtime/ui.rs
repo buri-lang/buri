@@ -762,9 +762,8 @@ pub unsafe extern "C" fn buri_rt_ui_memo(
 /// that handed it over.
 ///
 /// Leaked on purpose: a memo and a watcher live for the life of the program
-/// (`design/native/DECISIONS.md`, "a scope stays open for the life of the
-/// program"), so the block that holds one's body has exactly that lifetime and
-/// the process reclaims it.
+/// because a scope stays open that long, so the block that holds one's body has
+/// exactly that lifetime and the process reclaims it.
 ///
 /// # Safety
 /// `state` points at `bytes` readable bytes, or is null with a zero count.
@@ -2111,9 +2110,8 @@ pub unsafe extern "C" fn buri_rt_host_testing_recorder_record(
     ptr: *const u8,
     len: u64,
 ) {
-    // The stored length carries VALUE-MODEL.md §3.1's ASCII flag in bit 63,
-    // and every entry that takes a `Str` masks it off itself
-    // (`cli/runtime/text.rs`'s header).
+    // The stored length carries the ASCII flag in bit 63, and every entry that
+    // takes a `Str` masks it off itself (`cli/runtime/text.rs`'s header).
     let n = (len & crate::value::BURI_RT_STR_LEN_MASK) as usize;
     let tag = if ptr.is_null() || n == 0 {
         String::new()

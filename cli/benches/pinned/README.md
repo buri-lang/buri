@@ -3,8 +3,7 @@
 Manifests, and no source. Each file names a profile, a parameter set and a seed,
 then records the SHA-256 of the bytes that combination produced. The harness
 regenerates the corpus on every run and checks the digest **before it measures
-anything**. `design/PERFORMANCE.md` §3.1 states the rule they exist under; this
-file is the operational half of it.
+anything**.
 
 | Kind | Where | Buys | Costs |
 |---|---|---|---|
@@ -22,8 +21,7 @@ the source by hand.
 last thing `generate.rs` does to a module is hand it to `formatting::source`, so
 these forty digests cover what `buri format` writes. A printer that starts
 breaking a line somewhere else moves all forty, and the ceremony is the one
-below: bump `GENERATOR_REVISION`, re-pin, and say so in `design/PERFORMANCE.md`
-§6.
+below: bump `GENERATOR_REVISION` and re-pin.
 
 ## Layout, and what a name means
 
@@ -56,10 +54,8 @@ native = false
 ```
 
 Absent means `true`. A native lowering row costs about thirty times a JavaScript
-one, so we spend it where the backend is the question. §4 of
-`design/PERFORMANCE.md` lists which seven points carry it and why. `--pin` reads
-the field off `--targets`, so a pin taken with `--targets=js` records
-`native = false`.
+one, so we spend it where the backend is the question. `--pin` reads the field
+off `--targets`, so a pin taken with `--targets=js` records `native = false`.
 
 ## The twenty points
 

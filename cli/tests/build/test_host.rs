@@ -1,7 +1,7 @@
 //! Debug suites on macOS arm64 load into the test host rather than linking a
-//! runner (`design/PERFORMANCE.md` §6.85). Where the host can't be had, they
-//! link runners as before and pass the same, and `--verbose` and `--explain`
-//! say why. An image the host can't load is a runner that didn't start.
+//! runner. Where the host can't be had, they link runners as before and pass
+//! the same, and `--verbose` and `--explain` say why. An image the host can't
+//! load is a runner that didn't start.
 //!
 //! The host is linked by the C driver `CC` names, so a driver that spoils it
 //! after linking stands for each way a host can be unusable.

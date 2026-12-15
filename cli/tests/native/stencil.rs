@@ -932,11 +932,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 /// Two emissions of one program are byte-identical.
 ///
-/// `--check-reproducible` compares linked artifacts byte for byte
-/// (ARCHITECTURE.md §7) and the object cache is keyed on the unit's IR, so a
-/// backend whose output moved between runs would serve a stale object and
-/// produce a different artifact from the same source. Nothing in this emitter
-/// may iterate a hash map into its output, and this is what says so.
+/// `--check-reproducible` compares linked artifacts byte for byte and the
+/// object cache is keyed on the unit's IR, so a backend whose output moved
+/// between runs would serve a stale object and produce a different artifact
+/// from the same source. Nothing in this emitter may iterate a hash map into
+/// its output, and this is what says so.
 #[test]
 fn emission_is_deterministic() {
     if !supported() {
@@ -1532,13 +1532,12 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// `Checked`, `Saturating` and `Wrapping` answer the **type's own range**, at
 /// every width including 128.
 ///
-/// SPEC 6.2.2 and VALUE-MODEL.md §12 row 2: `Checked` is bounded by the numbers
-/// the *platform* has, not by the ones a double can name, so `.Some(v)` here
-/// promises `v` is the true result. The 128-bit column is the one with no wider
-/// type to do the arithmetic in, which is why it is in the same test as the
-/// eight-bit one rather than left to the corpus. `.withDefault(7)` stands for
-/// `.None`,
-/// which none of these operations can otherwise produce.
+/// SPEC 6.2.2: `Checked` is bounded by the numbers the *platform* has, not by
+/// the ones a double can name, so `.Some(v)` here promises `v` is the true
+/// result. The 128-bit column is the one with no wider type to do the
+/// arithmetic in, which is why it is in the same test as the eight-bit one
+/// rather than left to the corpus. `.withDefault(7)` stands for `.None`, which
+/// none of these operations can otherwise produce.
 #[test]
 fn the_numeric_surface_answers_at_its_own_width() {
     if !supported() {
@@ -1779,11 +1778,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 
 // -----------------------------------------------------------------------
-// MEMORY.md §5.3: uniqueness, in-place growth, and what must not move
+// Uniqueness, in-place growth, and what must not move
 // -----------------------------------------------------------------------
 
-/// MEMORY.md §5.3, pinned by allocation count rather than by reading the
-/// emitted code.
+/// In-place reuse of a uniquely held block, pinned by allocation count rather
+/// than by reading the emitted code.
 ///
 /// This backend reaches the three paths through
 /// `cli/runtime/text.rs`'s `buri_rt_str_concat` rather than open-coding them
@@ -1895,8 +1894,8 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert_eq!(r.status, 0);
 }
 
-/// MEMORY.md §5.3's list half for an element type that **holds a reference**:
-/// a `[Str]` and a `[(Str, Int)]` grown one `push` at a time allocate O(log n)
+/// In-place list growth for an element type that **holds a reference**: a
+/// `[Str]` and a `[(Str, Int)]` grown one `push` at a time allocate O(log n)
 /// blocks, exactly as an `[Int]` does. Issue #211: they allocated once per
 /// push, copying the whole list each time, so building one was quadratic.
 ///
@@ -3274,8 +3273,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// express — `export fn main(host: NativeHost): Result<(), Str> { .Ok(()) }` — already names
 /// three runtime symbols, and hello world names six. What decides the
 /// artifact's size is still `-dead_strip` on macOS and `--gc-sections` on
-/// Linux, exactly as BUILD-AND-WATCH.md §2.2 says, and this slice does not
-/// improve on it.
+/// Linux, and this slice does not improve on it.
 ///
 /// **The linked file's size is not the measurement, and the first version of
 /// this test believed it was.** It asserted one machine's ratio — artifact
@@ -3688,8 +3686,7 @@ export fn main(host: NativeHost): Result<(), Str> {{
     )
 }
 
-/// **A runaway recursion faults rather than writing past the stack** — design
-/// §8.
+/// **A runaway recursion faults rather than writing past the stack.**
 ///
 /// The Buri stack is a `__bss` block and nothing about `__bss` stops a program
 /// walking off the end of it: before `asm::install_guard` the same program ran
@@ -4203,8 +4200,8 @@ fn build_tests_with(name: &str, source: &str, probe: Option<&str>) -> PathBuf {
 //
 // — and none of them is answered by the macOS suite above, because none of them
 // is about the emitter. What is left unanswered is whether the *program* is
-// right, and no test on this machine can say so; `design/native/CODEGEN-STENCIL.md`
-// under "the Linux checklist" is the list a Linux CI run must confirm.
+// right, and no test on this machine can say so; a Linux CI run must confirm
+// it.
 
 /// Whether a cross emission can be attempted at all.
 ///
@@ -4450,10 +4447,10 @@ fn objects_link_and_every_relocation_resolves(
 
 /// **Two emissions of one program are the same bytes, for every target.**
 ///
-/// `--check-reproducible` compares linked artifacts byte for byte
-/// (ARCHITECTURE.md §7), and it can only do that if the objects underneath are
-/// stable. `elf.rs` builds two string tables and sorts a symbol table, which
-/// are exactly the places a `HashMap` iteration would leak in.
+/// `--check-reproducible` compares linked artifacts byte for byte, and it can
+/// only do that if the objects underneath are stable. `elf.rs` builds two
+/// string tables and sorts a symbol table, which are exactly the places a
+/// `HashMap` iteration would leak in.
 #[test]
 fn a_cross_emission_is_reproducible() {
     for arch in [Arch::Arm64, Arch::X86_64] {
@@ -5226,7 +5223,7 @@ fn a_socket_counts_the_messages_it_was_sent() {
 
 // -----------------------------------------------------------------------
 // Large shapes: what the middle end hands both native backends grows
-// linearly in the shape's size (PERFORMANCE.md §6.32)
+// linearly in the shape's size
 // -----------------------------------------------------------------------
 
 /// Blocks plus instructions in the lowered IR of every function whose symbol
@@ -5550,10 +5547,10 @@ export fn main(host: NativeHost): Result<(), Str> {
 ];
 
 /// **A program loaded into the test host runs as the executable it would link
-/// to**: the same output, exit status and signal, under the heap check, for
-/// one that prints its arguments, one that returns an error, and one that
-/// overflows its stack (`design/PERFORMANCE.md` §6.85). Each is built at the
-/// same path both ways, so a message that names the program reads the same.
+/// to**: the same output, exit status and signal, under the heap check, for one
+/// that prints its arguments, one that returns an error, and one that overflows
+/// its stack. Each is built at the same path both ways, so a message that names
+/// the program reads the same.
 #[test]
 fn a_loaded_program_runs_as_its_linked_executable() {
     use std::os::unix::process::ExitStatusExt as _;

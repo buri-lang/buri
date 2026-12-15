@@ -1,5 +1,4 @@
-//! A `libSystem.tbd` of only the symbols a macOS link needs
-//! (`design/PERFORMANCE.md` §6.151).
+//! A `libSystem.tbd` of only the symbols a macOS link needs.
 //!
 //! The SDK's `libSystem.tbd` is about 290 KB of YAML naming every symbol of
 //! libSystem and the libraries it re-exports, and lld parses all of it on every

@@ -235,7 +235,7 @@ impl<'a> Jit<'a> {
         // across it, and the widest of these is four `ldp`/`stp` pairs.
         let (mut d, mut s, mut left) = (dst, src, bytes);
         // A wide aggregate is one looping stencil and its tail, so a copy is a
-        // few stencils however wide it is (PERFORMANCE.md §6.152, §6.154).
+        // few stencils however wide it is.
         if left >= MOV_LOOP_BYTES {
             let runs = left / 128;
             self.emit(
@@ -401,9 +401,9 @@ impl<'a> Jit<'a> {
                         self.imm_to(off, bits);
                     }
                     Const::Str(s) => {
-                        // VALUE-MODEL.md §3: a literal is `{ base: null, ptr,
-                        // len }` and IMMORTAL, so it touches no allocator; bit
-                        // 63 of `len` is the ASCII flag (§3.1).
+                        // A literal is `{ base: null, ptr, len }` and
+                        // IMMORTAL, so it touches no allocator; bit 63 of `len`
+                        // is the ASCII flag.
                         let bytes = s.as_bytes();
                         let ptr = self.region.pool_bytes(bytes);
                         let ascii = bytes.iter().all(|b| *b < 0x80);
@@ -628,11 +628,11 @@ impl<'a> Jit<'a> {
                 self.emit("abort", &[Word::M.ptr(p), Lit::N.of(b.len() as u64)]);
             }
             Inst::MakeArray { dest, ty, elems } => {
-                // One allocation and `n` stores (VALUE-MODEL.md §4).
+                // One allocation and `n` stores.
                 let d0 = st.at(*dest);
                 let stride = u64::from(self.list_elem(prog, *ty).0);
-                // One block of `n * stride` bytes with VALUE-MODEL.md §2's
-                // header, and the count beside it; the elements are stored
+                // One block of `n * stride` bytes with the 16-byte header,
+                // and the count beside it; the elements are stored
                 // below. `elemalloc/raw` is `buri_rt_alloc` behind the
                 // null-for-empty rule, which is the same block
                 // `buri_rt_list_new` would have answered. Every element is
@@ -712,7 +712,7 @@ impl<'a> Jit<'a> {
                 self.elem_load(st.at(*dest), st.at(*array), st.at(*index), li.reg(), w);
             }
             Inst::ArrayLen { dest, array } => {
-                // `[T]` is `{ ptr, len }`, and the length is O(1) by §4.
+                // `[T]` is `{ ptr, len }`, so the length is O(1).
                 self.mv(st.at(*dest), st.at(*array) + 8, 8)
             }
             // The count goes through scratch first, because the destination's
@@ -775,11 +775,11 @@ impl<'a> Jit<'a> {
                 self.mv(d + 8, n, 8);
             }
             // `xs[from..]`, for the `..rest` of an array pattern. A **copy**,
-            // not a view: VALUE-MODEL.md §4 is explicit that a `[T]` is never
-            // one — its header is at `ptr - 16` — so handing back an interior
-            // pointer would make the next `decref` read a header that is not
-            // one. Every element is retained on the way out, so the counts
-            // balance against the copy's own eventual release.
+            // not a view: a `[T]` is never one — its header is at `ptr - 16` —
+            // so handing back an interior pointer would make the next `decref`
+            // read a header that is not one. Every element is retained on the
+            // way out, so the counts balance against the copy's own eventual
+            // release.
             Inst::ArraySlice {
                 dest,
                 array,
@@ -820,10 +820,9 @@ impl<'a> Jit<'a> {
                 let dst = st.at(*dest);
                 // `buri_rt_list_slice(ptr, len, start, end, stride, retain,
                 // out)`: **seven** parameters, and `end` is the length because
-                // `ArraySlice` is `xs[from..]`. A `[T]` is two words
-                // (VALUE-MODEL.md §4), not the three a `Str` is, so reading a
-                // third slid every argument along and handed the entry a null
-                // out-pointer.
+                // `ArraySlice` is `xs[from..]`. A `[T]` is two words, not the
+                // three a `Str` is, so reading a third slid every argument
+                // along and handed the entry a null out-pointer.
                 let args = [
                     Src::Word(src),
                     Src::Word(src + 8),
@@ -1089,7 +1088,7 @@ impl<'a> Jit<'a> {
             }
             EnumRepr::Niche { null_at, .. } => {
                 if offs.is_empty() {
-                    // The null variant: VALUE-MODEL.md §6's second niche.
+                    // The null variant of a niche-encoded enum.
                     self.imm_to(d + null_at.bytes(), 0);
                 } else {
                     payload(self, st, offs, owner, &ftys);
@@ -1276,7 +1275,7 @@ impl<'a> Jit<'a> {
         }
     }
 
-    /// `Inst::IncRef` and `Inst::DecRef`: MEMORY.md §5.1's saturating increment
+    /// `Inst::IncRef` and `Inst::DecRef`: the saturating increment
     /// and its decrement, over **every** counted block the value owns.
     ///
     /// A missing release is a leak, and a leak that compiles is a wrong program
@@ -1302,7 +1301,7 @@ impl<'a> Jit<'a> {
         let at = st.at(value);
         // A heavy walk goes through the type's glue, so that a function
         // holding `n` reference operations on an enum of `n` counted variants
-        // is not `n²` tests (PERFORMANCE.md §6.32).
+        // is not `n²` tests.
         if self.rc_weight(ty) > RC_OUT_OF_LINE {
             self.walk_out_of_line(st, *ty, at, op);
         } else {
@@ -2887,9 +2886,9 @@ impl<'a> Jit<'a> {
                 self.number_body(prog, fi, st, num.scalar(), (op, answer))
             }
             route::Body::Row(entry) => self.runtime_intrinsic(prog, fi, (entry, answer), fs, st),
-            // `str.length` is the number of Unicode scalar values
-            // (VALUE-MODEL.md §3.1): the `strlen` stencil, as `call` emits it
-            // in place. This body is reached only through a function value.
+            // `str.length` is the number of Unicode scalar values: the `strlen`
+            // stencil, as `call` emits it in place. This body is reached only
+            // through a function value.
             route::Body::StrLength => self.emit(
                 "strlen",
                 &[
@@ -3026,8 +3025,7 @@ impl<'a> Jit<'a> {
             // `Checked`, `Saturating`, `Wrapping`, `abs` and `signum`, which
             // `core/number` declares without a body and every backend
             // open-codes. `llvm/emit.rs::numeric` is the twin, and the bound
-            // each one checks is the **type's own range** — SPEC 6.2.2 and
-            // VALUE-MODEL.md §12 row 2.
+            // each one checks is the **type's own range** — SPEC 6.2.2.
             // `middle::lower` answers a key with no row with its destination's
             // enum, which for a checked operation is `Option<T>`; there is
             // nothing to write into any other destination.

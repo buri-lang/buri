@@ -129,13 +129,12 @@
 //! itself, in order, so every spawned task still runs, on every backend.
 //!
 //! On either, a spawned task that never ends starves the ones behind it,
-//! because they wait for a round that never finishes
-//! (`design/native/DECISIONS.md`).
+//! because they wait for a round that never finishes.
 //!
 //! A task spawned **after** its scope's body has returned — which on a page is
 //! what a handler does — runs on the task that spawned it, because the scope's
 //! own drain has already ended. A page is the outer scope and it closes when
-//! the page does (`design/native/DECISIONS.md`).
+//! the page does.
 //!
 //! ## `after` and `cancel`
 //!
@@ -432,7 +431,7 @@ fn taking<C: Tasks>(ctx: C, scope: Scope, at: Int): [Carried<fn(C) => ()>] {
 
 /// One task on its way through the runtime.
 ///
-/// A `[T]` is two words whatever `T` is (VALUE-MODEL.md §4), so nothing about
+/// A `[T]` is two words whatever `T` is, so nothing about
 /// the element crosses and the runtime needs no stride, no glue and no
 /// descriptor to hold a task, queue it and give it back. The `Int` is there to
 /// be *some* bytes: a `[T]` whose element occupies none has no block at all,

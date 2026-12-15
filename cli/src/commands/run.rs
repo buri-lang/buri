@@ -422,9 +422,8 @@ fn build_page(
 ///
 /// The host's own platform first, where this toolchain can build and link for
 /// it, and JavaScript otherwise, for the one command whose answer a user
-/// watches (`design/native/ARCHITECTURE.md` §4): a repository that declares a native
-/// output for this machine gets a native process, and one that declares only
-/// `JS` gets what it always got.
+/// watches: a repository that declares a native output for this machine gets a
+/// native process, and one that declares only `JS` gets what it always got.
 ///
 /// It is a *preference among declared outputs* rather than a default, so
 /// nothing here invents an output a rule did not ask for — `selected_outputs`
@@ -496,9 +495,9 @@ fn starts_itself(output: &crate::build::buildfile::Output) -> bool {
 /// to every process in its foreground group, which is where a child that
 /// inherited this process's group already is — and a second one is the
 /// operating system's, because `cli/runtime/net.rs` restores the default
-/// disposition before it drains (design/native/DECISIONS.md). Forwarding
-/// blindly would kill, on the second delivery, the server the first was meant
-/// to drain. So the group the child runs in decides what is forwarded:
+/// disposition before it drains. Forwarding blindly would kill, on the second
+/// delivery, the server the first was meant to drain. So the group the child
+/// runs in decides what is forwarded:
 ///
 ///   * with a terminal in front of the command the program keeps this process's
 ///     group, which is what lets it read that terminal, and only `SIGTERM` —

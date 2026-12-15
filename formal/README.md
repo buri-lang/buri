@@ -45,7 +45,7 @@ artefact rather than part of the build.
 **No Mathlib, and no dependencies at all** — the same policy as
 `cli/Cargo.toml`'s empty `[dependencies]`. Everything here is core Lean: `List`,
 `Nat`, `omega`. Mathlib would buy `Finset`, but modelling a context's bindings
-as a *set* would paper over the duplicate-binding rule (SPEC §14 rule 33), and
+as a *set* would paper over the duplicate-binding rule, and
 `List` + `Nodup` is what the Rust `Vec<(TraitId, Ty)>` actually is.
 
 ## What is proved
@@ -215,7 +215,7 @@ compiler reports a non-exhaustive match only when a value really is uncovered.
   a pattern that matches nothing only ever *loses* coverage.)
 * **Inhabitation.** Even with pattern typing, the incomplete-constructor-set
   branch needs a *witness*: a value built at a constructor the matrix does not
-  mention. That is where SPEC §14 rule 14 (recursive types must be productive)
+  mention. That is where the rule that recursive types must be productive
   stops being stylistic. At a non-enumerable type it also needs a literal
   outside a finite set.
 

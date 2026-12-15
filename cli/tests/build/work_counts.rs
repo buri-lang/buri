@@ -1,11 +1,11 @@
 //! What `buri test` does to answer, counted and pinned.
 //!
 //! An edit-and-rerun spends most of its time in macOS's check of each newly
-//! written runner, then in the link (`design/PERFORMANCE.md` §6.79). A change
-//! that links two runners where one did, or writes an unchanged runner as a new
-//! file, is a slowdown no instruction count sees. So these pin the operations
-//! themselves, which no load or thread schedule can move: the counts
-//! `BURI_PROFILE=1` prints, and the files a run wrote, read off the disk.
+//! written runner, then in the link. A change that links two runners where one
+//! did, or writes an unchanged runner as a new file, is a slowdown no
+//! instruction count sees. So these pin the operations themselves, which no
+//! load or thread schedule can move: the counts `BURI_PROFILE=1` prints, and
+//! the files a run wrote, read off the disk.
 //!
 //! Each suite holds one test, so each runs in exactly one process.
 use crate::harness::*;
@@ -259,8 +259,8 @@ fn scenarios(scratch: &Scratch, extra: &[&str], env: &[(&str, &str)], want: [Str
 const KEPT_BY_BYTES: bool = cfg!(target_os = "macos");
 
 /// Whether a debug native suite loads into the test host rather than linking a
-/// runner (`design/PERFORMANCE.md` §6.85). The host is linked once per home,
-/// and each test here has a home of its own, so a cold run links it.
+/// runner. The host is linked once per home, and each test here has a home of
+/// its own, so a cold run links it.
 const LOADED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 /// A loaded run links every suite it builds into one image, and starts no new
@@ -319,7 +319,7 @@ fn native(release: bool, linked: bool) -> [String; 8] {
 }
 
 /// A release link also compiles and writes its program's glue unit, since
-/// that unit follows every other unit's key (`design/PERFORMANCE.md` §6.88).
+/// that unit follows every other unit's key.
 fn glued(line: &str) -> String {
     let count = |name: &str| -> Option<u64> {
         let at = line.find(name)? + name.len() + 1;
@@ -587,7 +587,7 @@ fn failing_groups(scratch: &Scratch, extra: &[&str], env: &[(&str, &str)], want:
 /// A failing suite's runner starts again on every run, and only a link is a new
 /// executable: an edit launches one, a rerun or a whole run after a filtered
 /// one none. The first edit's runner holds one suite where the cold run's held
-/// three, which changes `core_testing_assert`'s object (PERFORMANCE.md §6.80).
+/// three, which changes `core_testing_assert`'s object.
 const NATIVE_FAILING: [&str; 11] = [
     // The two runners share three units, which a run emits once.
     "suites built 5, objects compiled 8, objects restored 3, links 2, new executables launched 2, \

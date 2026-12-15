@@ -1,5 +1,5 @@
-//! The application monorepo the throughput goals are measured on
-//! (`design/PERFORMANCE.md` §6.82), beside `workspace.rs`'s library-heavy one.
+//! The application monorepo the throughput goals are measured on, beside
+//! `workspace.rs`'s library-heavy one.
 //!
 //! What a large application repository has that the library workspace lacks,
 //! from a fixed seed:

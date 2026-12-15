@@ -813,7 +813,7 @@ The deletion of monomorphize's context canonical pass is sound. Nothing needs re
 
 - The pass merged only contexts whose bindings in the tables were closed. `Tables::intern_ctx_type` already merges exactly those when it mints a context type, and the tables never rewrite a binding after that. So the pass mapped every context to itself.
 - A build with the pass restored and a print on every merge printed nothing on the conformance tests (4760, debug and release), `tests/example` (51) and the tutorial (6). It also printed nothing on a probe of generic implementors, closures taking a context, trait methods and derives, on debug, release and JS.
-- The DECISIONS.md row was out of date. It now says the checker gives contexts with equal settled bindings one type, and a context with an unsettled binding keeps its own type.
+- The decisions row was out of date. It now says the checker gives contexts with equal settled bindings one type, and a context with an unsettled binding keeps its own type.
 
 ## Typed ids from lowering
 

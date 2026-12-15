@@ -241,7 +241,7 @@ impl Kind {
     }
 
     /// Brace-terminated and self-delimiting: an operand of a binary operator,
-    /// but never the head of a postfix chain (design/grammar-rationale.md 12.11, 12.13).
+    /// but never the head of a postfix chain.
     pub fn is_block_like(self) -> bool {
         matches!(
             self,
@@ -683,9 +683,9 @@ impl Tree {
     /// typical file still writes to — struct literal fields, lambda
     /// parameters, template parts, declared fields, variants, methods and
     /// specs, one entry per 40 to 250 tokens — since growing one from empty
-    /// costs a handful of copies per file (§6.101). Arenas that only some
-    /// files touch, such as `context` bindings, start empty, and the literal
-    /// tables are the lexer's own, taken by [`Tree::adopt_literals`].
+    /// costs a handful of copies per file. Arenas that only some files touch,
+    /// such as `context` bindings, start empty, and the literal tables are the
+    /// lexer's own, taken by [`Tree::adopt_literals`].
     pub fn new(file: FileId, src: SourceText, tokens: usize) -> Tree {
         let per = |n: usize, d: usize| tokens.saturating_mul(n).checked_div(d).unwrap_or(0);
         Tree {
@@ -965,8 +965,8 @@ impl Tree {
         }
     }
 
-    /// Whether an expression is a type path: a name, the dot form, or either
-    /// of those under type arguments or a qualifier (design/static-rules.md rule 1).
+    /// Whether an expression is a type path: a name, the dot form, or either of
+    /// those under type arguments or a qualifier.
     ///
     /// Iterative rather than recursive because `Generic` and `Field` chain, and
     /// the flat tree makes walking a chain a loop rather than a call.

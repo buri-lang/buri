@@ -66,7 +66,7 @@ const GROWTH: usize = 96;
 /// Only a lambda that captures: one that captures nothing, or a function
 /// reference, allocates nothing, so pasting saves only an indirect call. Those
 /// are common, and taking them too cost dev codegen 17% more on the goals'
-/// monorepo (PERFORMANCE.md §6.229).
+/// monorepo.
 const HANDED: usize = 64;
 
 /// A single-use body handed a lambda is inlined at its one call up to this

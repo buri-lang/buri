@@ -1,4 +1,4 @@
-// `design/native/MEMORY.md` §7.2.1 — the copy out of a scope.
+// The copy out of a scope.
 //
 // A `core/alloc::scoped` body allocates out of the scope's own mappings, and
 // those mappings are `munmap`ed when it returns. Exactly one value leaves, and
@@ -8,7 +8,7 @@
 // **What these cases are is a use-after-free detector.** Every one of them
 // builds a value inside a scope out of blocks the *program* allocated — never
 // a literal, which is immortal and lives in the artifact's constant pool
-// (VALUE-MODEL.md §5.2) and would be copied correctly whatever the glue did —
+// and would be copied correctly whatever the glue did —
 // and then reads it after the scope has ended. On the native backends a
 // pointer that still named the arena would be a read of unmapped memory; on
 // JavaScript there is no arena and the copy is the identity, and the cases
@@ -48,7 +48,7 @@ enum Answer {
 
 derive Equal, Show for Chain;
 /// A type that reaches itself, so `middle::layout` puts the recursive field
-/// behind a pointer (VALUE-MODEL.md §5.2) — which is the one arm of the walk
+/// behind a pointer — which is the one arm of the walk
 /// that copies a block without descending into it in the same breath.
 enum Chain {
     End,
@@ -199,7 +199,7 @@ test "a scope answers a `.Some` through the niche" {
     assert.equal(out, .Some("sss"));
 }
 
-// `.None` is a null pointer where a `Str`'s block would be (VALUE-MODEL.md §6),
+// `.None` is a null pointer where a `Str`'s block would be,
 // and every other byte of the payload is whatever the frame last held — so a
 // copy that walked it unguarded would copy a block from an address that was
 // never a pointer.

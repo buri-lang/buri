@@ -1,12 +1,12 @@
 //! `buri test --watch`: the declared input set, the poller, and the loop.
 //!
-//! There is no file watcher here, and that is the design rather than a gap
-//! (`design/native/BUILD-AND-WATCH.md` §1.2). The build already enumerates
-//! every file a key is computed from — it has to, in order to hash them — so
-//! the set of files worth watching is a declared, enumerated, usually
-//! few-hundred-file list rather than a directory tree that has to be crawled
-//! and filtered. Polling that list with `stat` costs a syscall per file per
-//! sweep and buys two properties a real watcher has to work for:
+//! There is no file watcher here, and that is the design rather than a gap.
+//! The build already enumerates every file a key is computed from — it has to,
+//! in order to hash them — so the set of files worth watching is a declared,
+//! enumerated, usually few-hundred-file list rather than a directory tree that
+//! has to be crawled and filtered. Polling that list with `stat` costs a
+//! syscall per file per sweep and buys two properties a real watcher has to
+//! work for:
 //!
 //!   * **Self-trigger immunity.** A build writes into `.buri/`, which is not a
 //!     declared input of anything, so nothing the toolchain writes can wake
@@ -52,7 +52,7 @@ use std::time::{Duration, SystemTime};
 /// of writes — a formatter rewriting twelve files, a `git checkout` — is
 /// coalesced into one pass. It is not configurable: this is a sweep interval
 /// rather than a debounce, and a flag here is a flag nobody could choose a
-/// value for (BUILD-AND-WATCH.md §4.3).
+/// value for.
 const SWEEP: Duration = Duration::from_millis(150);
 
 /// Where a test holds the loop before each sweep ([`crate::hold`]).
@@ -362,7 +362,7 @@ impl Snapshot {
 /// The output is a string rather than something already printed because of one
 /// rule: **a pass with nothing to do prints nothing at all**. Whether there was
 /// anything to say is only known once the pass has run, and a watch mode that
-/// prints on every sweep trains you not to read it (BUILD-AND-WATCH.md §4.4).
+/// prints on every sweep trains you not to read it.
 pub struct Pass {
     pub code: i32,
     /// The declared set this pass computed, for the next sweep. Empty when the
@@ -540,7 +540,7 @@ impl Watch {
     ///
     /// The screen is not cleared. Scrollback is where the failure you are
     /// fixing is, and the previous run's output is the thing you are comparing
-    /// against (BUILD-AND-WATCH.md §4.4).
+    /// against.
     fn separator(&self, t: &Trigger) -> String {
         const WIDTH: usize = 64;
         let mut line = format!("── {}  run {}", clock(), t.pass);

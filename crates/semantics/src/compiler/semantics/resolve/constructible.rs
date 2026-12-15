@@ -1,4 +1,4 @@
-//! Every type can be built (design/static-rules.md rule 14).
+//! Every type can be built.
 //!
 //! A type can't be when building one needs one already: `struct S { s: S }`,
 //! `enum A { A(B) } enum B { B(A) }`. `enum Wrap { W(Option<Wrap>) }` has one,

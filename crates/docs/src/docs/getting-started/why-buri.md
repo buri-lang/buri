@@ -174,10 +174,8 @@ the rule that decides which tier an operation is in, and
 Parsing never consults name resolution or the type checker, so a file's syntax
 tree depends on nothing outside it, and a reader can be certain how a snippet
 reads without the rest of the repository. It cost real ergonomics:
-[`design/grammar-rationale.md`](../../../../../design/grammar-rationale.md) lists
-all eighteen decisions with what each one gave up — parenthesized `if`
-conditions, no expression statements, non-associative comparison, a mandatory
-`else`, and the rest.
+parenthesized `if` conditions, no expression statements, non-associative
+comparison, a mandatory `else`, and more.
 
 ## The name
 

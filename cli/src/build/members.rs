@@ -1,5 +1,4 @@
-//! The archive members a link needs, worked out from their symbols
-//! (`design/PERFORMANCE.md` §6.146, §6.149).
+//! The archive members a link needs, worked out from their symbols.
 //!
 //! mold reads every member of every archive it is given, whether the link
 //! needs it or not. A Linux link is handed the runtime archive, musl's

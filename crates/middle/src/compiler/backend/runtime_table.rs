@@ -97,7 +97,7 @@ pub enum Arg {
     /// One `double`: a `Float`.
     Float,
     /// Zero: a zero-sized `self`, or the operation's **context**, dropped from
-    /// the signature (VALUE-MODEL.md §8).
+    /// the signature.
     ///
     /// A context is dropped *whatever it weighs*. `cli/runtime` allocates
     /// through `buri_rt_alloc` and reads no capability (`sources/alloc.buri`'s
@@ -581,8 +581,8 @@ pub fn handoff(row: Handoff) -> &'static Entry {
 ///    immediates. `str.concat` is the one whose symbol the archive does export
 ///    — the frame-threaded backend calls it from the one site that knows its
 ///    two lengths go **unmasked** (`stencil/rtcall.rs`'s `str_concat`), because
-///    VALUE-MODEL.md §3.1's ASCII flag is an input to a concatenation rather
-///    than a tag, and the flattening this table drives masks every length.
+///    the ASCII flag is an input to a concatenation rather than a tag, and the
+///    flattening this table drives masks every length.
 ///  * **`json.decode`, `json.encode`, and every `list.*` entry taking a
 ///    closure.**
 ///    `cli/runtime/list.rs`'s header states why they are not in the archive: a
@@ -1116,12 +1116,12 @@ pub const ENTRIES: &[Entry] = &[
     // signature, and `buri_rt_host_allocator_allocate` returns an `i64` rather
     // than a struct.
     //
-    // MEMORY.md §7 is the body: `HostAllocator` is zero-sized and unbounded, so
-    // the charge is the request and the accounting is the caller's. The row is
-    // here rather than open-coded next to `TestAllocator.allocate` because the
-    // archive already has the body and the LLVM backend already calls it — two
-    // backends reaching one definition of a *defined* cost model, which is what
-    // §7.1 means by "the same number on both backends".
+    // `HostAllocator` is zero-sized and unbounded, so the charge is the request
+    // and the accounting is the caller's. The row is here rather than
+    // open-coded next to `TestAllocator.allocate` because the archive already
+    // has the body and the LLVM backend already calls it — two backends
+    // reaching one definition of a *defined* cost model, so both backends
+    // charge the same number.
     e(
         "host.HostAllocator.allocate",
         &[Dropped, Scalar],
@@ -1292,12 +1292,12 @@ pub const ENTRIES: &[Entry] = &[
     // Nine rows, and not one of them carries a stride, a glue or a descriptor
     // — which is the whole reason `core/actor` is shaped the way it is. Every
     // value that crosses is a **one-element `[T]`**, and a `[T]` is `ptr` and
-    // `len` whatever `T` is (VALUE-MODEL.md §4), so the message, the state and
-    // the answer are two words each and the runtime holds them without ever
-    // learning what is inside. That is a *fifth* way an erased type can be
-    // carried, beside `Extra::Element`'s stride, `Entry::by_ref`'s address,
-    // `Func::desc`'s descriptor and `Arg::Step`'s thunk, and
-    // `middle/monomorphize.rs`'s `GENERIC_INTRINSICS` is where it is argued.
+    // `len` whatever `T` is, so the message, the state and the answer are two
+    // words each and the runtime holds them without ever learning what is
+    // inside. That is a *fifth* way an erased type can be carried, beside
+    // `Extra::Element`'s stride, `Entry::by_ref`'s address, `Func::desc`'s
+    // descriptor and `Arg::Step`'s thunk, and `middle/monomorphize.rs`'s
+    // `GENERIC_INTRINSICS` is where it is argued.
     //
     // The context is argument `0` on every row: `core/actor` declares these as
     // `fn <name><C: Tasks, …>(ctx: C, …)` — a module function with the
@@ -2237,15 +2237,14 @@ pub const ALLOC: &str = "buri_rt_alloc";
 pub const FREE: &str = "buri_rt_free";
 /// `buri_rt_drop(p, glue)` — `glue(p)`, then [`FREE`].
 pub const DROP: &str = "buri_rt_drop";
-/// `buri_rt_incref(p)` — the **shared** arm of `incref` (MEMORY.md §5.1).
+/// `buri_rt_incref(p)` — the **shared** arm of `incref`.
 ///
 /// The unshared arm is open-coded and always will be; this is reached only from
 /// the fork on `cap`'s bit 63, which nothing sets, and it is a call because the
 /// atomic sequence behind it is cold, is written once in the runtime, and is
 /// twelve instructions this backend would otherwise put in front of the
-/// optimizer at every reference operation in the program — measured at a
-/// median +46 % of native release lowering, against +21 % for the call
-/// (`design/PERFORMANCE.md` §6.6).
+/// optimizer at every reference operation in the program — measured at a median
+/// +46 % of native release lowering, against +21 % for the call.
 pub const INCREF: &str = "buri_rt_incref";
 /// `buri_rt_decref(p, drop_glue)` — the **shared** arm of `decref`, and the
 /// free that follows it. `drop_glue` is null for a type holding no references.
@@ -2379,8 +2378,7 @@ pub fn fans_out(program: &crate::compiler::middle::monomorphize::Program) -> boo
 pub const COPY_BLOCK: &str = "buri_rt_copy_block";
 
 /// `void buri_rt_copy_str(void *value)` — [`COPY_BLOCK`] for a `Str`, whose
-/// `ptr` points *into* its block and has to be rebased onto the copy
-/// (VALUE-MODEL.md §3).
+/// `ptr` points *into* its block and has to be rebased onto the copy.
 pub const COPY_STR: &str = "buri_rt_copy_str";
 /// `buri_rt_i128_divmod(a_lo, a_hi, b_lo, b_hi, signed, quot, rem)`.
 pub const I128_DIVMOD: &str = "buri_rt_i128_divmod";
@@ -2435,7 +2433,7 @@ pub const SHOW_INT_IN: &str = "buri_rt_str_from_int_in";
 pub const SHOW_INT_AT: &str = "buri_rt_str_from_int_at";
 /// `buri_rt_show_f32(f64, out)` / `buri_rt_show_f64(f64, out)` — the
 /// shortest-round-trip formatter, which has to be one body because it has to
-/// produce the same bytes as JavaScript (VALUE-MODEL.md §12).
+/// produce the same bytes as JavaScript.
 pub const SHOW_F32: &str = "buri_rt_show_f32";
 pub const SHOW_F64: &str = "buri_rt_show_f64";
 /// `buri_rt_show_i128(lo, hi, out)` / `buri_rt_show_u128(lo, hi, out)` — a pair
@@ -2498,8 +2496,8 @@ mod tests {
     use super::*;
     use crate::compiler::backend::runtime_symbol::symbol_for;
 
-    /// The examples `cli/runtime/lib.rs` §1 and VALUE-MODEL.md §10 spell out,
-    /// checked directly against the rule [`Entry::symbol`] applies.
+    /// The examples `cli/runtime/lib.rs` §1 spells out, checked directly
+    /// against the rule [`Entry::symbol`] applies.
     #[test]
     fn the_symbol_is_the_rule_applied_to_the_key() {
         assert_eq!(

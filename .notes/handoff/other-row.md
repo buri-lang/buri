@@ -7,7 +7,7 @@ The goal is 1M `other` lines per CPU second on every bench. `other` is the BURI_
 - `unlisted()` maps each rule's files to the rules that list them (`RulePaths`), so each read path is hashed once. Guard: `profile::a_suites_read_is_looked_up_once` (`read paths looked up`).
 - `encode_reads` and `reads_hold` take digests from the run's read memo (`recorded_digests`). Guard: `profile::a_test_run_digests_a_recorded_read_once` (`recorded reads digested`).
 - `worked_out_from` is memoized per rule in `generators::Store`. Any recorded outcome empties the memo. Guard: `profile::a_test_run_walks_a_generating_rule_once` (`generated code's files walked`).
-- `Cache::put` tags an entry with its length only, and `put_checked` (objects) adds the hash (§6.215). Guard: `profile::a_test_run_hashes_only_its_objects_into_their_cache_tags` (`cache entries hashed`).
+- `Cache::put` tags an entry with its length only, and `put_checked` (objects) adds the hash. Guard: `profile::a_test_run_hashes_only_its_objects_into_their_cache_tags` (`cache entries hashed`).
 
 ## Remaining gaps, by CPU saved
 

@@ -1042,7 +1042,7 @@ impl<'a> Jit<'a> {
     /// every constructor in the program followed by a strongly-connected-
     /// components pass — per unit. `layout.rs`'s own header says what that
     /// costs ("building one per unit made a native build quadratic in the
-    /// number of units", `design/PERFORMANCE.md` §6.4) and names
+    /// number of units") and names
     /// `Layouts::with_cycles` as the answer; the LLVM backend took it and this
     /// one had not.
     pub(crate) fn new(
@@ -3212,7 +3212,7 @@ impl<'a> Jit<'a> {
             // Per aggregate built here, the last instruction before it that
             // touches its class, filled the first time a field is too far
             // back to scan. Scanning back from each field instead is `n²` in
-            // a variant's fields (PERFORMANCE.md §6.37).
+            // a variant's fields.
             touched_before.clear();
             for (j, i) in b.insts.iter().enumerate() {
                 if let ir::Inst::ArrayLen { dest, array } = i {

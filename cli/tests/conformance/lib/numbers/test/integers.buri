@@ -730,7 +730,7 @@ test "checkedAdd just below the largest I64 and U64" {
 }
 
 // The sums that used to be `.None` here and `.Some` natively: the band above
-// 2^53 and inside the type, which was `VALUE-MODEL.md` §12 row 2.
+// 2^53 and inside the type.
 test "checkedAdd answers Some anywhere inside the type" {
     let a: I64 = 9223372036854775806;
     assert.equal(assert.some(a.checkedAdd(1)), 9223372036854775807);

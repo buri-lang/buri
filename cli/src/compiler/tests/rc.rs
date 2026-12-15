@@ -194,9 +194,9 @@ struct Balance<'a> {
     /// — is entered: one count per owned counted parameter.
     header: State,
     /// Arm bodies whose pattern allocated before they were entered, and
-    /// what it bound. `..rest` is the only such binding (VALUE-MODEL.md
-    /// §4.2): the count exists because the pattern called the allocator,
-    /// so there is no site to read it from and the replay has to know.
+    /// what it bound. `..rest` is the only such binding: the count exists
+    /// because the pattern called the allocator, so there is no site to read it
+    /// from and the replay has to know.
     fresh_at: HashMap<NodeId, Vec<LocalId>>,
     /// Arm bodies that take their scrutinee apart (`FuncPlan::taken_apart`),
     /// with the scrutinee and the counted names the pattern binds: the
@@ -683,9 +683,9 @@ fn check_balance(program: &Program) -> Vec<String> {
     errors
 }
 
-/// The shape MEMORY.md §5.2 is about: an owned scrutinee, a payload kept
-/// past the match, a borrow across a call, and two branches that use
-/// different values.
+/// The shape count elision is about: an owned scrutinee, a payload kept past
+/// the match, a borrow across a call, and two branches that use different
+/// values.
 const TREE: &str = r#"
 from "platform/effect" import { Allocator, Stdout };
 from "node" import { NodeHost };
@@ -934,9 +934,9 @@ fn a_loop_drops_what_it_does_not_carry_before_the_back_edge() {
     assert_eq!(check_balance(&program), Vec::<String>::new());
 }
 
-/// VALUE-MODEL.md §4.2: `..rest` binds a block the arm allocated, so the
-/// arm drops it and takes no count out of the scrutinee — whether the
-/// scrutinee is borrowed (`tell`) or consumed (`take`).
+/// `..rest` binds a block the arm allocated, so the arm drops it and takes no
+/// count out of the scrutinee — whether the scrutinee is borrowed (`tell`) or
+/// consumed (`take`).
 #[test]
 fn a_rest_binding_is_dropped_and_never_increfed() {
     let src = r#"
@@ -1323,7 +1323,7 @@ fn preorder_matches_typed_walk() {
     }
 }
 
-/// MEMORY.md §5.2's rule, on the three shapes it names.
+/// A parameter is borrowed unless the body takes it.
 #[test]
 fn a_parameter_is_borrowed_unless_the_body_takes_it() {
     let program = compile(PROGRAM);

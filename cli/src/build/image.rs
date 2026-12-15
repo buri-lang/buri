@@ -1,5 +1,5 @@
 //! A debug test suite's objects, linked by `buri` into an image the test host
-//! maps (`design/PERFORMANCE.md` §6.85).
+//! maps.
 //!
 //! The image is the link `ld64` would do for a runner, less what the runtime
 //! is: the host already holds all of `libburi_rt.a`. Objects are laid out in

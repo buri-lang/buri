@@ -137,7 +137,7 @@ fn a_list_releases_each_element_once_at_any_size_and_headroom() {
 /// The two counts of steps [`STEP_BOUND`] is measured between: four million
 /// steps, so the difference runs past a billion instructions, and the few
 /// hundred thousand a loaded machine adds to one run move it by under 0.1 a
-/// step (`design/PERFORMANCE.md` §8).
+/// step.
 const STEPS: (u64, u64) = (2_000, 4_002_000);
 
 /// What building and releasing a two-element `[Str]` costs on the

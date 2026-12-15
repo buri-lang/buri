@@ -1,5 +1,5 @@
-//! The compile goals' benchmark (`design/PERFORMANCE.md` §6.82): its generated
-//! workspace, a real build of it, and the report and baseline `--goals` prints.
+//! The compile goals' benchmark: its generated workspace, a real build of it,
+//! and the report and baseline `--goals` prints.
 use crate::harness::*;
 use crate::workspace::{self, MONOREPO_TINY, TINY};
 

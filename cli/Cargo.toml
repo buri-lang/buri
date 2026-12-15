@@ -34,7 +34,7 @@ autobenches = false
 # optional here, so the *default* build has no third-party dependency at all and
 # `cargo build -p buri --no-default-features` resolves none either.
 [dependencies]
-# The toolchain's own crates, under `crates/` (design/CRATES.md). They are
+# The toolchain's own crates, under `crates/`. They are
 # this repository's code, not dependencies in the bar's sense: the `version`
 # beside each `path` is what lets a registry release publish them in order.
 buri-backend = { path = "../crates/backend", version = "0.3.19" }
@@ -80,7 +80,7 @@ alloc-counter = []
 
 # Off by default. Builds this toolchain, and the runtime of every program it
 # compiles, to show Valgrind's memcheck and helgrind each block and lock when
-# they run it (design/native/MEMORY.md §8). Off, the runtime holds no trace of it.
+# they run it. Off, the runtime holds no trace of it.
 valgrind = []
 
 # Off by default, and only `benches/instructions.rs --kernels` asks for it.
@@ -113,8 +113,7 @@ path = "src/main.rs"
 # `main.rs` holds no tests, so no test binary is built and linked for it.
 test = false
 
-# The compiler throughput benchmark. `design/PERFORMANCE.md` states the three
-# goals it measures against and the methodology it implements.
+# The compiler throughput benchmark, measured against the three compile goals.
 #
 # `harness = false` because there is no benchmark harness to link: `criterion`
 # is not admissible under the dependency bar in the workspace manifest — it is
@@ -134,10 +133,10 @@ name = "compiler"
 path = "benches/compiler.rs"
 harness = false
 
-# The instruction-count gate (design/PERFORMANCE.md §9). On x86_64 it builds
-# its runtime workloads with `--release`, so it needs the release backend there
-# and refuses to run without it. On aarch64 it counts only the stencil build of
-# the runtime benchmark, which needs no LLVM.
+# The instruction-count gate. On x86_64 it builds its runtime workloads with
+# `--release`, so it needs the release backend there and refuses to run without
+# it. On aarch64 it counts only the stencil build of the runtime benchmark,
+# which needs no LLVM.
 [[bench]]
 name = "instructions"
 path = "benches/instructions.rs"

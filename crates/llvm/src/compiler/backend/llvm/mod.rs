@@ -22,10 +22,10 @@
 //! ```text
 //! llvm/
 //!   mod.rs        this file: the `Backend` impl, the unit loop
-//!   repr.rs       the value model in LLVM types (VALUE-MODEL.md §5.1)
-//!   attrs.rs      the attribute discipline (CODEGEN-LLVM.md §3)
-//!   emit.rs       one module: blocks, phis, instructions (§2)
-//!   target.rs     the triple, the machine, `default<O2>` (§4)
+//!   repr.rs       the value model in LLVM types
+//!   attrs.rs      the attribute discipline
+//!   emit.rs       one module: blocks, phis, instructions
+//!   target.rs     the triple, the machine, `default<O2>`
 //! ```
 //!
 //! # Where this backend sits in the pipeline, and the one seam it cannot close
@@ -43,18 +43,14 @@
 //!
 //! # Two things this backend deliberately does not emit
 //!
-//!  * **`.buri_symbols`.** CODEGEN-STENCIL.md §11 wants a sorted
-//!    `(address, name)` array so `buri_rt_abort` can walk the
-//!    frame-pointer chain and name the frames. It is a *debug* feature — the
-//!    same section says the escape hatch for release is DWARF, which
-//!    CODEGEN-LLVM.md §7 specifies for this backend — and this backend is
-//!    only ever selected for `--release`. There is also nothing to be in parity
-//!    with: the debug backend lists the section as a gap of its own and does not
-//!    write one either.
-//!  * **Debug info.** CODEGEN-LLVM.md §7 specifies it and none is emitted yet,
-//!    which is the same gap `stencil/mod.rs` records for itself.
-//!
-//! Design: `design/native/CODEGEN-LLVM.md`, `BUILD-AND-WATCH.md` §2, §2.1.
+//!  * **`.buri_symbols`.** A sorted `(address, name)` array would let
+//!    `buri_rt_abort` walk the frame-pointer chain and name the frames. It is
+//!    a *debug* feature — release's escape hatch is DWARF — and this backend
+//!    is only ever selected for `--release`. There is also nothing to be in
+//!    parity with: the debug backend lists the section as a gap of its own and
+//!    does not write one either.
+//!  * **Debug info.** None is emitted yet, which is the same gap
+//!    `stencil/mod.rs` records for itself.
 
 pub mod attrs;
 mod build;
@@ -449,13 +445,12 @@ struct Shared<'p> {
 /// already-lowered program.
 ///
 /// The partition is the middle end's: a codegen unit is the set of
-/// monomorphized functions whose declaration came from one source module
-/// (ARCHITECTURE.md §5.1), so functions that call each other land in one
-/// `.text` section next to each other. Emission order within a unit is the
-/// middle end's function order, which is the monomorphization worklist's —
-/// deterministic, and derived from the reachability walk out of the entry point
-/// rather than from a hash order, which is a free first approximation of a
-/// call-order layout (CODEGEN-LLVM.md §6).
+/// monomorphized functions whose declaration came from one source module, so
+/// functions that call each other land in one `.text` section next to each
+/// other. Emission order within a unit is the middle end's function order,
+/// which is the monomorphization worklist's — deterministic, and derived from
+/// the reachability walk out of the entry point rather than from a hash order,
+/// which is a free first approximation of a call-order layout.
 ///
 /// The objects it returns are the ones asked for, in unit order, and each is
 /// byte-identical to the one a whole-program emission would have produced for
@@ -500,8 +495,7 @@ fn emit_selected(
     machine_for(&triple, opts)?;
 
     // These are functions of the whole program and of nothing a unit varies,
-    // so they are taken once. Computing them per unit is what
-    // `design/PERFORMANCE.md` §6.4's first finding measured on the native side:
+    // so they are taken once. Computing them per unit was measured to cost
     // work proportional to units × program, in a program that grows by adding
     // units.
     let cycles = std::sync::Arc::new(layout::Cycles::new(tables));

@@ -1,4 +1,4 @@
-// `design/native/MEMORY.md` §5.5 — a closure does not consume what it captures.
+// A closure does not consume what it captures.
 //
 // The in-place half of the value model lets an operation write through a list
 // nobody else holds: `push` appends instead of copying, `slice` moves the
@@ -16,9 +16,9 @@
 // So every case here calls one closure **more than once** and asserts the
 // answers, and the six operations below are the whole in-place half of
 // `core/list`. The lists are built by `grown` rather than written as literals:
-// a literal is immortal and lives in the artifact's constant pool
-// (VALUE-MODEL.md §5.2), so it can never be the unique owner these operations
-// are looking for and would prove nothing.
+// a literal is immortal and lives in the artifact's constant pool, so it can
+// never be the unique owner these operations are looking for and would prove
+// nothing.
 
 from "core/list" import * as list;
 from "core/testing/assert" import * as assert;

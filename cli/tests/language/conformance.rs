@@ -1510,9 +1510,8 @@ fn one_answer(answer: &'static str) -> (u16, Option<std::thread::JoinHandle<()>>
 /// **The third native refusal is deliberately not here.** A `101` signing
 /// another handshake's key is refused by `node` and opened by `bun`, because the
 /// check belongs to the engine's own `WebSocket` and not to anything this
-/// runtime writes: a page never sees the key it sent. `design/native/
-/// DECISIONS.md` carries that as a row rather than this file carrying it as an
-/// assertion two engines disagree about.
+/// runtime writes: a page never sees the key it sent, so this file doesn't
+/// carry it as an assertion two engines disagree about.
 #[test]
 fn a_javascript_client_is_refused_when_a_dial_cannot_open() {
     let scratch = Scratch::repo("js-dial-refused");
@@ -1652,8 +1651,8 @@ fn silent<C: Allocator + Sockets + Stdout + WebSocketClient>(url: Str): Client<C
 /// reports 1000 with `wasClean: false` — which this runtime reads as 1006 and a
 /// program reads as `.Abnormal`. That is the engine's own `WebSocket` and
 /// nothing this toolchain writes, it is the same shape as the accept-key
-/// disagreement already recorded, and it lives in `design/native/DECISIONS.md`
-/// as a row rather than here as an assertion two engines answer differently.
+/// disagreement, and it stays out of here as an assertion two engines answer
+/// differently.
 /// The two endings this row *does* assert are the two they agree on.
 #[test]
 fn a_javascript_client_carries_every_shape_over_a_real_socket() {
@@ -1865,7 +1864,7 @@ export fn main(host: NodeHost): Result<(), Str> {
     // close — and the program is handed `.Normal` back, because 1000 is what
     // the engine then reports. A native program's far side reads 1001, which
     // `native::e2e::a_client_carries_every_size_and_is_told_nothing_of_a_ping`
-    // asserts; `design/native/DECISIONS.md` carries the row.
+    // asserts.
     third_heard.push(Heard::Closed(Some(1000)));
     assert_eq!(
         heard,
@@ -2736,8 +2735,7 @@ console.log(`pressed ${showing()}`);
 ///  * the worker's scope waits for the task it spawned, and answers after it;
 ///  * the page mounts and `main` returns, with nothing spawned yet;
 ///  * a click spawns into the `Scope` the handler captured, and the task runs —
-///    which is the shape `design/native/DECISIONS.md`'s "a scope stays open for
-///    the life of the program" row is about;
+///    which is the shape of "a scope stays open for the life of the program";
 ///  * and the timer inside that task **waited**: the wall clock moved by at
 ///    least the sleep, so `clock.sleepMilliseconds` is a wait on a page rather than a
 ///    number the runtime pretends to have honoured.

@@ -123,7 +123,7 @@ fn a_programs_artifacts_do_not_depend_on_what_else_is_built() {
 /// program's styles come from its own callers alone, so each draws its own
 /// graph; the check of the library draws one over everything. When each
 /// output loaded and styled its whole program again, this was 9 modules and 4
-/// graphs. PERFORMANCE.md §6.97.
+/// graphs.
 #[test]
 fn a_cold_build_of_programs_sharing_a_library_loads_each_module_once() {
     let scratch = repository("shared-check-once");

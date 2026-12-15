@@ -1011,7 +1011,7 @@ test "foldResultCtx does not run the step after a failure" {
 // receiver where nothing else holds it. These are the cases where something
 // does, and every one of them has to answer what a copy would — which is what
 // makes "where nothing else holds it" a decision about speed and not about
-// meaning. design/native/MEMORY.md 5.5.
+// meaning.
 
 struct Basket {
     label: Str,
@@ -1799,7 +1799,7 @@ test "maxBy and minBy take a later element that beats the best so far" {
 // the four shapes that *look* like a second name and are not, and they are
 // here because each of them is a rule `middle::rc` applies to make a push write
 // in place — so each of them is a way to get a wrong answer if the rule reaches
-// one step too far. `design/native/MEMORY.md` §5.5, and
+// one step too far.
 // `language::sharing::{growing_a_list_beside_another_field_is_linear,
 // printing_a_module_is_linear_in_its_size}` are the same four rules asserted as
 // a cost rather than as an answer.
@@ -2103,7 +2103,7 @@ test "a list a match arm takes out of a kept record inside a new pair is not wri
 //
 // Natively, an update that is the last use of its record takes the record's own
 // reference rather than a second one, and a field it replaces and reads once is
-// moved out of the record rather than shared. `design/native/MEMORY.md` §5.3.
+// moved out of the record rather than shared.
 // These are the shapes where that could reach too far: a field read twice, a
 // closure that captures the record, a nested update, a field handed to a
 // function that owns it, and a `?` that leaves part-way through.

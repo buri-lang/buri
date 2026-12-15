@@ -2,11 +2,11 @@
 //!
 //! `core/str` indexes in Unicode scalars and a `Str` is UTF-8 bytes, so
 //! `slice`, `charAt` and `indexOf` each turn a scalar index into a byte offset
-//! (`text.rs`'s header). VALUE-MODEL.md §3.1's ASCII flag makes that free on an
-//! ASCII string. Without this file it was a walk from the start of the view on
-//! any other, so a program that sliced one long string once per token, which is
-//! what `core/buri/ast`'s lexer does to its source, was quadratic in the source
-//! the moment the source held one `é`.
+//! (`text.rs`'s header). The ASCII flag makes that free on an ASCII string.
+//! Without this file it was a walk from the start of the view on any other, so
+//! a program that sliced one long string once per token, which is what
+//! `core/buri/ast`'s lexer does to its source, was quadratic in the source the
+//! moment the source held one `é`.
 //!
 //! # The index
 //!
@@ -35,11 +35,11 @@
 //!   only after its index is gone.
 //! * **It grows in place.** `buri_rt_realloc`, which is only ever called on a
 //!   unique block.
-//! * **A concatenation writes into it.** MEMORY.md §5.3's in-place arm writes
-//!   past the end of the one live view into the block's headroom, and that
-//!   headroom can hold bytes a longer, now-dead view was indexed over.
-//!   `text.rs`'s `buri_rt_str_concat` calls [`forget`] on that arm, and the
-//!   LLVM backend's open-coded concatenation calls [`buri_rt_str_written`].
+//! * **A concatenation writes into it.** The in-place arm writes past the end
+//!   of the one live view into the block's headroom, and that headroom can hold
+//!   bytes a longer, now-dead view was indexed over. `text.rs`'s
+//!   `buri_rt_str_concat` calls [`forget`] on that arm, and the LLVM backend's
+//!   open-coded concatenation calls [`buri_rt_str_written`].
 //!
 //! A null `base` is a literal or a static, or a `Str` the runtime lent out of
 //! its own memory for one call, and is never indexed: the last kind's bytes
@@ -56,12 +56,12 @@
 //!
 //! That read is enough because the indexing thread held a reference to the
 //! block when it stored the key, and the freeing thread holds the last one. On
-//! a block with an atomic count (MEMORY.md §5.1's shared fork) the decrements
-//! are `AcqRel` and the last one synchronises with all the others, so the
-//! store happens before the free and the free reads that key or a later one.
-//! A later one means another thread replaced the slot under the lock, which
-//! removed this block's index with it. On a block without an atomic count the
-//! program is on one thread. A key read as stale only ever costs a lock.
+//! a block with an atomic count the decrements are `AcqRel` and the last one
+//! synchronises with all the others, so the store happens before the free and
+//! the free reads that key or a later one. A later one means another thread
+//! replaced the slot under the lock, which removed this block's index with it.
+//! On a block without an atomic count the program is on one thread. A key read
+//! as stale only ever costs a lock.
 //!
 //! The concatenation and growth hooks run only on a unique, unmarked block,
 //! and a marked block is the only kind two threads can reach, so those hooks
@@ -401,8 +401,8 @@ fn forget_slow(key: usize) {
 }
 
 /// A backend wrote into `base`'s block in place, past the end of its one live
-/// view: MEMORY.md §5.3's concatenation arm. The LLVM backend open-codes that
-/// arm and calls this from it; the copy-and-patch backend calls
+/// view: the in-place concatenation arm. The LLVM backend open-codes that arm
+/// and calls this from it; the copy-and-patch backend calls
 /// `buri_rt_str_concat`, which calls [`forget`] itself.
 ///
 /// # Safety

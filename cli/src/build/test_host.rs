@@ -1,5 +1,5 @@
 //! The test host: the one executable every debug native test process on macOS
-//! arm64 starts as (`design/PERFORMANCE.md` §6.85).
+//! arm64 starts as.
 //!
 //! macOS checks each new executable before its first start, so a runner linked
 //! per edit paid that check on every edit. The host is linked once per

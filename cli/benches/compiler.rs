@@ -1,10 +1,8 @@
 //! The compiler throughput benchmark.
 //!
-//! `design/PERFORMANCE.md` states three normative goals — 10,000,000 lines per
-//! second through lexing and parsing, 1,000,000 through semantic analysis,
-//! 100,000 through lowering and emission — and this is the thing that says
-//! whether they hold. Every methodological choice here is written down there;
-//! what follows is the implementation of it.
+//! Buri has three normative goals — 10,000,000 lines per second through lexing
+//! and parsing, 1,000,000 through semantic analysis, 100,000 through lowering
+//! and emission — and this is the thing that says whether they hold.
 //!
 //! Run it:
 //!
@@ -60,8 +58,7 @@
 //! a little of it is checked in with a manifest (`corpus.rs`,
 //! `benches/corpora/`). Both are compiled before either is measured, both are
 //! read into memory before any timer starts, and both produce the same
-//! `Program`, so there is exactly one measurement path. `design/PERFORMANCE.md`
-//! §3.1 says what each buys.
+//! `Program`, so there is exactly one measurement path.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -105,9 +102,8 @@ use buri::parsing::parser;
 
 use generate::{Family, Params, Program};
 
-/// The goals, in lines per second. One constant per row of the table in
-/// `design/PERFORMANCE.md`, so that a change to a goal is a change to one line
-/// in each of two files rather than a number nobody can find.
+/// The goals, in lines per second. One constant per goal, so that a change to
+/// a goal is a change to one line rather than a number nobody can find.
 const TARGET_PARSE: f64 = 10_000_000.0;
 const TARGET_SEMA: f64 = 1_000_000.0;
 const TARGET_LOWER: f64 = 100_000.0;
@@ -123,7 +119,7 @@ const SEED: u64 = generate::SEED;
 /// else. Semantic analysis of *any* program pays for the standard library
 /// modules it pulls in, and at a thousand lines that fixed cost is most of the
 /// measurement — so it is measured on its own and subtracted, and both figures
-/// are reported. See `design/PERFORMANCE.md` §3, "The prelude floor".
+/// are reported.
 const FLOOR: &str = "\
 from \"node\" import { NodeHost };
 from \"core/str\" import * as str;
@@ -163,7 +159,7 @@ usage: compiler [flags]
   --pin[=<name>]         write a digest-pinned manifest into cli/benches/pinned/
   --goals=time           the goals on a cold `buri build //...` of a generated
                          workspace, and on what `buri test //...` builds of a
-                         monorepo: lines a CPU second per phase (PERFORMANCE.md §6.82)
+                         monorepo: lines a CPU second per phase
   --goals=count          the same under callgrind (Linux): instructions and cache
                          cost a line, held to cli/benches/goals/baseline.txt
   --size=<names>         the workspaces --goals builds, comma-separated: monorepo,
@@ -384,7 +380,7 @@ fn fail(message: &str) -> ! {
     std::process::exit(2);
 }
 
-/// The two triples `design/PERFORMANCE.md` §4 names, plus JavaScript.
+/// The two native triples the suite measures, plus JavaScript.
 ///
 /// Both native triples are asked for on whichever machine the suite runs on:
 /// the development backend bakes a stencil library per target into the
@@ -639,9 +635,8 @@ fn build_work(set: Set, scales: &[usize], stress_scale: usize, seed: u64) -> Vec
                 let native = matches!(name, "many-small-fns" | "enum-heavy");
                 work.push(generated(name, stress_scale, seed, native));
             }
-            // The pairing rule of `design/PERFORMANCE.md` §3.1: §6 records both
-            // the generated and the saved reading of `mixed`, and the two
-            // deltas are compared. When the compiler changes both move; when
+            // The pairing rule: record both the generated and the saved reading
+            // of `mixed`, and compare the two deltas. When the compiler changes both move; when
             // the *generator* changes only the generated one does.
             work.extend(saved_plans(false).into_iter().filter(|p| {
                 p.label.starts_with("saved:mixed-1k") || p.label.starts_with("saved:mixed-10k")
@@ -1360,7 +1355,7 @@ fn print_alloc(row: &AllocRow) {
 ///
 /// macOS's `time -l` also prints the child's instructions retired, which come
 /// back beside the peak. They are cumulative the same way, and they barely move
-/// with the machine's load (`design/PERFORMANCE.md` §8).
+/// with the machine's load.
 fn peak_rss_of_child(label: &str, phase: &str) -> Option<(u64, Option<u64>)> {
     let exe = std::env::current_exe().ok()?;
     let mut argv: Vec<String> = vec![exe.to_string_lossy().into_owned()];
@@ -1688,7 +1683,7 @@ fn do_record(args: &Args, name: &str, seed: u64, pinned: bool) {
 }
 
 fn print_profiles() {
-    println!("profiles (design/PERFORMANCE.md §4)");
+    println!("profiles");
     println!();
     println!(
         "  {:<18} {:<10} parameters moved from the default",
@@ -1808,8 +1803,8 @@ struct Config {
 
 /// Above this many lines a row is taken under the reduced protocol.
 ///
-/// `design/PERFORMANCE.md` §2 asks for at least ten repetitions and at least
-/// three quarters of a second of sampling. The second half of that is never the
+/// The full protocol asks for at least ten repetitions and at least three
+/// quarters of a second of sampling. The second half of that is never the
 /// binding one at this scale — one repetition of anything at a million lines is
 /// already past 750 ms — and the first half would put native lowering at
 /// roughly twenty seconds a repetition, which is four minutes of one row. So
@@ -1847,8 +1842,8 @@ fn protocol_for(base: &Config, lines: usize) -> Config {
 struct Row {
     label: String,
     phase: String,
-    /// Realistic or stress. The goal column is printed only for the former,
-    /// which is `design/PERFORMANCE.md` §3's rule made structural.
+    /// Realistic or stress. The goal column is printed only for the former, so
+    /// a stress shape can never be quoted against a goal.
     family: Family,
     /// `generated` or `saved`.
     source: &'static str,
@@ -2604,7 +2599,7 @@ fn print_row(row: &Row) {
         Family::Realistic if row.rate() >= row.target => "  MET  ".to_string(),
         Family::Realistic => format!("{:>6.0}x", row.gap()),
     };
-    // The deviation rides on the row it applies to, not in a footnote: §2's
+    // The deviation rides on the row it applies to, not in a footnote: the
     // ten-repetition rule is what the dispersion column is trustworthy under,
     // and a row taken over three has to carry that with it.
     let protocol = if row.reduced {
@@ -2628,7 +2623,7 @@ fn print_row(row: &Row) {
 fn footer(rows: &[Row], skipped: &[Skipped]) {
     println!("  {}", "-".repeat(104));
     println!();
-    println!("goals (design/PERFORMANCE.md), quoted against the realistic family only:");
+    println!("goals, quoted against the realistic family only:");
     println!("  lex+parse   {:>12}  lines/s", commas(TARGET_PARSE));
     println!("  sema        {:>12}  lines/s", commas(TARGET_SEMA));
     println!("  lower       {:>12}  lines/s", commas(TARGET_LOWER));
@@ -2666,7 +2661,7 @@ fn footer(rows: &[Row], skipped: &[Skipped]) {
         println!();
     }
 
-    println!("net of the prelude floor (semantic analysis only; see PERFORMANCE.md §3):");
+    println!("net of the prelude floor (semantic analysis only):");
     for row in rows.iter().filter(|r| r.phase == "sema") {
         println!("  {:<22} {}", row.label, rate(row.net_rate()));
     }

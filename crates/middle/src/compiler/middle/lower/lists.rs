@@ -56,7 +56,7 @@
 //! element, which moves the element's counts in. `filter` ends with
 //! [`Inst::ArrayPrefix`], because it fills only the elements it keeps. A loop
 //! stores only into a block it allocated, which nothing else holds yet, so no
-//! other list can see the writes (MEMORY.md §5.3).
+//! other list can see the writes.
 
 use std::sync::{Mutex, OnceLock};
 

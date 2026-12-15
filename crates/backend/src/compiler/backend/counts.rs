@@ -1,5 +1,4 @@
-//! Where the reference counts live inside a value (MEMORY.md §5.1), for both
-//! native backends.
+//! Where the reference counts live inside a value, for both native backends.
 //!
 //! Each backend walks [`Counts::sites`] once per operation ([`Op`]): retain,
 //! release or copy. The table is memoised per type, so a unit asks each type's
@@ -48,8 +47,8 @@ pub enum Glue {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Field {
     pub offset: Words,
-    /// Behind a pointer (VALUE-MODEL.md §5.2): one operation on the pointer
-    /// and no descent, since the pointee is released by its type's own glue.
+    /// Behind a pointer: one operation on the pointer and no descent, since the
+    /// pointee is released by its type's own glue.
     pub boxed: bool,
     pub ty: Ty,
 }

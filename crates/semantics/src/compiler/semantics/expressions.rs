@@ -2480,8 +2480,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.check_dot_variant_call(name, args, span, span, expected)
     }
 
-    /// The dot form requires that the expected type is known from context
-    /// (design/static-rules.md rule 12).
+    /// The dot form requires that the expected type is known from context.
     fn check_dot_variant_call(
         &mut self,
         name: &str,
@@ -2683,8 +2682,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         expected: Option<&Ty>,
     ) -> typed::Expr {
         // `{ hi: "hi" }` with no head at all. The type is whatever the literal
-        // is checked against, read top-down and never solved for
-        // (design/grammar-rationale.md 12.3).
+        // is checked against, read top-down and never solved for.
         let Some(head) = head else {
             let Some((con, targs)) = self.anonymous_struct_type(span, expected) else {
                 return self.error_expr(span);
@@ -2693,7 +2691,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         };
         let head_span = self.tree().span(head);
         // The head must be a type path, optionally with type arguments, or the
-        // dot form (design/static-rules.md rule 1).
+        // dot form.
         if !self.tree().is_type_path(head) {
             self.templated("struct-literal-head", head_span);
             return self.error_expr(span);

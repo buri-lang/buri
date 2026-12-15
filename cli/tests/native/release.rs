@@ -77,8 +77,7 @@ fn a_program_fans_out_wide_values_on_the_host() {
 
 /// **A release program prints the same at each LLVM level `BURI_LLVM_OPT`
 /// picks**, built one after another in one repository, so no level is served
-/// another's objects. The instruction-count gate measures these levels
-/// (design/PERFORMANCE.md §9).
+/// another's objects. The instruction-count gate measures these levels.
 #[test]
 fn a_release_program_runs_the_same_at_every_llvm_level() {
     skip_unless_executable!();

@@ -1,6 +1,5 @@
-//! The program half of a direct link (`build/direct.rs`,
-//! `design/CUSTOM_LINKER.md`): the program added after the runtime host
-//! direct writes, before its `__LINKEDIT`:
+//! The program half of a direct link (`build/direct.rs`): the program added
+//! after the runtime host direct writes, before its `__LINKEDIT`:
 //!
 //! ```text
 //! __TEXT                  __DATA  | __BURI_CONST     __BURI_DATA | __LINKEDIT

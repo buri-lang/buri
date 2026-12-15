@@ -1,7 +1,7 @@
 # Instructions each workload executes under cachegrind, per architecture.
 # The gate fails when one grows by more than 2%, or when an exact count (a row
-# named `<workload>:<count>`) changes at all. design/PERFORMANCE.md §9 says how
-# to run it and re-bless; never edit a count by hand.
+# named `<workload>:<count>`) changes at all. Re-bless with `--bless`; never
+# edit a count by hand.
 
 toolchain aarch64 rustc 1.99.0 (b940084d7 2026-09-28); LLVM 21.1.7; clang version 21.1.7; valgrind-3.26.0; glibc 2.40
 aarch64 kernel-dev/concat                      301447019

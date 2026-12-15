@@ -4,7 +4,7 @@
 //! Nothing here runs coverage. Each shape below is a function with a fixed
 //! layout and random parameters, and its model counts what a run of the test's
 //! calls does: lines reached, branches taken, condition values seen. The
-//! report's format (`design/COVERAGE.md`) turns the counts into text.
+//! report's format (`.notes/COVERAGE.md`) turns the counts into text.
 //!
 //! The shapes:
 //!
@@ -594,7 +594,7 @@ impl Node {
 }
 
 /// Whether two paths that ran show condition `c` deciding the outcome alone:
-/// unique-cause MC/DC with masking, as `design/COVERAGE.md` defines it.
+/// unique-cause MC/DC with masking, as `.notes/COVERAGE.md` defines it.
 fn shown(paths: &[(Vec<Option<bool>>, bool)], c: usize) -> bool {
     paths.iter().any(|(a, ao)| {
         paths.iter().any(|(b, bo)| {

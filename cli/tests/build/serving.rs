@@ -1409,10 +1409,9 @@ fn a_signalled_run_stops_the_server_it_started() {
 /// This is Ctrl-C. A terminal sends the signal to every process in the
 /// foreground group, so a wrapper that also forwarded it would deliver a second
 /// one — and the second is the operating system's, because the runtime restores
-/// the default disposition before it drains (`design/native/DECISIONS.md`). A
-/// server would then be killed by the keystroke that was meant to start its
-/// drain, which is the thing this row exists to catch: `.Ok(())` and exit 0 can
-/// only come from a drain that ran.
+/// the default disposition before it drains. A server would then be killed by
+/// the keystroke that was meant to start its drain, which is the thing this row
+/// exists to catch: `.Ok(())` and exit 0 can only come from a drain that ran.
 #[test]
 fn a_signal_to_the_whole_group_reaches_the_program_once() {
     let Some(scratch) = native_repo("run-signal-group", SERVER) else {

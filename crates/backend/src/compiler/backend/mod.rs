@@ -20,8 +20,6 @@
 //!
 //! Each backend is its own crate: `buri-js`, `buri-stencil` and `buri-llvm`.
 //! `buri`'s `compiler::backend::select` picks one.
-//!
-//! Design: `design/native/ARCHITECTURE.md` §3.
 
 /// How an intrinsic key is classified, where every backend classifies it the
 /// same way. `buri-middle`'s, because the middle end classifies keys too.
@@ -165,12 +163,12 @@ fn arch_text(arch: Option<Arch>) -> &'static str {
 
 /// Which codegen units an emission is for.
 ///
-/// The build system keys one cache entry per unit (ARCHITECTURE.md §6.2) and
-/// serves every hit from the cache, so the units it still needs after a
-/// one-line edit are usually one of several hundred. Without this the whole
-/// program is re-emitted whenever any single key misses, which is the same
-/// work `--force` does: at 118k lines that was 1680 ms of a 2622 ms rebuild,
-/// spent producing objects that were then thrown away.
+/// The build system keys one cache entry per unit and serves every hit from the
+/// cache, so the units it still needs after a one-line edit are usually one of
+/// several hundred. Without this the whole program is re-emitted whenever any
+/// single key misses, which is the same work `--force` does: at 118k lines that
+/// was 1680 ms of a 2622 ms rebuild, spent producing objects that were then
+/// thrown away.
 ///
 /// [`Native::emit_units`] answers exactly these units, one object each, in
 /// unit order. So the caller pairs each unit it asked for with its object by
@@ -209,7 +207,7 @@ pub struct Emitted {
 
 /// What every backend can be asked.
 ///
-/// The signature `design/native/ARCHITECTURE.md` §3 proposed was
+/// The first proposed signature was
 /// `emit(&Program, &Tables, &Options) -> Result<Vec<u8>, Diagnostics>`, and it
 /// is amended in one place: `Vec<u8>` is one artifact, and the whole of the
 /// incremental-link plan is that a build emits *many* object files and relinks
@@ -320,9 +318,9 @@ pub trait Native: Backend {
     /// own plan — and the routes [`Native::resolve`] answered for it.
     ///
     /// Restricted to `units` because `Func::unit` already partitions the
-    /// program (ARCHITECTURE.md §5.1) and the build system already knows which
-    /// units' keys missed, so invalidating one unit costs one unit's codegen
-    /// rather than the whole program's.
+    /// program and the build system already knows which units' keys missed, so
+    /// invalidating one unit costs one unit's codegen rather than the whole
+    /// program's.
     ///
     /// Answers one object for each unit `units` names and for no other, in
     /// unit order.

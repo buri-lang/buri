@@ -1,6 +1,6 @@
 //! The target machine and the pass pipeline.
 //!
-//! CODEGEN-LLVM.md §4. Four targets: `x86_64` and `aarch64`, Darwin and Linux,
+//! Four targets: `x86_64` and `aarch64`, Darwin and Linux,
 //! selected by `Target::from_triple` from the `Options::target` the build
 //! system already carries as a `(Platform, Option<Arch>)` pair.
 
@@ -92,7 +92,7 @@ pub const LEVEL_VARIABLE: &str = "BURI_LLVM_OPT";
 /// says so.
 ///
 /// It's for measurement only: the instruction-count gate builds its programs
-/// at `-O0` to hold the stencil backend to them (design/PERFORMANCE.md §9).
+/// at `-O0` to hold the stencil backend to them.
 /// The level is part of [`Llvm`](super::Llvm)'s identity, so an object built
 /// at one level is never served to a build at another.
 pub fn release_level() -> u8 {
@@ -131,7 +131,7 @@ pub fn rc_counts() -> bool {
 /// hypothetical IR-only run.
 ///
 /// `FunctionValue::run_passes` exists on LLVM 20+ and is not used: the unit is
-/// the module (ARCHITECTURE.md §5), and a per-function pipeline would lose the
+/// the module, and a per-function pipeline would lose the
 /// module-scoped passes the unit boundary is already narrow enough to cost.
 pub fn optimize(
     module: &Module<'_>,

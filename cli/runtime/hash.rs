@@ -3,9 +3,9 @@
 //! `Hash` returns a `U64` and every value this produces fits in 32 bits, with
 //! the top half always zero. That is not a native decision — it is
 //! `runtime.js:143-147`, where the accumulator is a double and 32 bits is what
-//! one holds exactly through `Math.imul`. VALUE-MODEL.md §12 asks for the same
-//! number on both backends, and `x.hash()` is a number a program can print, so
-//! the width has to be JavaScript's rather than the machine's.
+//! one holds exactly through `Math.imul`. Both backends must give the same
+//! number, and `x.hash()` is a number a program can print, so the width has to
+//! be JavaScript's rather than the machine's.
 //!
 //! One arm per shape `$hashInto` has for a primitive:
 //!
@@ -193,7 +193,7 @@ pub extern "C" fn buri_rt_hash_char(h: u64, c: u32) -> u64 {
 /// `Ordered` on a `Char`, as the `Order` tag `0 | 1 | 2`.
 ///
 /// **Scalar value order**, which is what `Char` *is*: the comparison is on the
-/// code points, and VALUE-MODEL.md §1 already said so.
+/// code points.
 ///
 /// It transcoded to UTF-16 first and compared the units, to match a JavaScript
 /// backend where a `Char` is a one-character string and `<` on one is UTF-16.

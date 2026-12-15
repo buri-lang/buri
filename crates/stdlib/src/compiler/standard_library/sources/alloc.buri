@@ -5,7 +5,7 @@
 //! ever refused. The three below count, and one of them refuses.
 //!
 //! They are budgets and accounting policies over the one real allocator, not
-//! three allocators (`design/native/MEMORY.md` §7.2). None of the three
+//! three allocators. None of the three
 //! reserves memory, and swapping one for another changes what a program is
 //! *told*, never where a value lives.
 //!
@@ -118,7 +118,7 @@ export fn allocate<C: Allocator>(ctx: C, bytes: Int): Region {
 // `platform/effect`'s table states the model; these evaluate it. Ordinary pure
 // functions, so both backends compute them from one body.
 
-/// The block header every heap value carries, in bytes (MEMORY.md §5.1).
+/// The block header every heap value carries, in bytes.
 export let HEADER_BYTES: Int = 16;
 
 /// A `Str` view — `slice`, `trim`, `splitOnce` — charges nothing, and so does
@@ -136,7 +136,7 @@ export fn strBytes(count: Int): Int {
 /// The charge for a `[T]` of `count` elements: `16 + n * stride`.
 ///
 /// The stride is a parameter because the language has no `sizeOf<T>()`. The
-/// model's `stride(T)` is VALUE-MODEL.md §5's layout, which the compiler knows
+/// model's `stride(T)` comes from the type's layout, which the compiler knows
 /// and a program cannot ask for.
 export fn listBytes(count: Int, stride: Int): Int {
     HEADER_BYTES + count * stride
@@ -211,7 +211,7 @@ impl GeneralPurpose {
 /// An arena in the usual sense frees in bulk at the end of a scope. This one
 /// does not, because it has no scope to end at. Every allocator here hands its
 /// blocks to the same reference-counted heap, which frees each one when the last
-/// reference to it goes (MEMORY.md §5), so an `Arena` reclaims nothing a
+/// reference to it goes, so an `Arena` reclaims nothing a
 /// `GeneralPurpose` would not have.
 ///
 /// What it is for is *attribution*: an arena per phase answers "how much did
@@ -219,7 +219,7 @@ impl GeneralPurpose {
 ///
 /// **`scoped` at the end of this file is the other half.** It serves the body's
 /// blocks out of its own mappings and deep-copies the answer on the way out,
-/// which is what lets it free in bulk (MEMORY.md §7.2.1). Reach for this one to
+/// which is what lets it free in bulk. Reach for this one to
 /// attribute charges, and for `scoped` to put a bound on a request.
 export struct Arena {
     handle: I64,

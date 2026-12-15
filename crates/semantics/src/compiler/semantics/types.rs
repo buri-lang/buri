@@ -297,7 +297,7 @@ impl Prim {
     /// 32 bits is a `number` and loses nothing. The four wider ones are
     /// `BigInt`s, which are exact at the type's own width — `Int` is `I64` and
     /// a nanosecond timestamp is past 2^53 today, and `I128` was never
-    /// representable at all (design/resolved-questions.md).
+    /// representable at all (.notes/resolved-questions.md).
     pub fn is_bigint(self) -> bool {
         self.is_integer() && self.bits() >= 64
     }

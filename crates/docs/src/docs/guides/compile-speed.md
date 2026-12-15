@@ -14,7 +14,6 @@ knowledge of any other file, so every file parses in one pass, in parallel.
 
 That is why `if` and `match` subjects are parenthesized, why there are no
 expression statements, and why there is no cast operator.
-`design/grammar-rationale.md` lists each such decision and its cost.
 
 Anything that needs only a parse tree needs no build graph. `buri format` and
 `buri lint` never check types, and the language server can answer about a file
@@ -86,7 +85,7 @@ inference, because there is no subtyping. No effect inference, because effects
 are declared. No cross-module exhaustiveness.
 
 Those trait features are deferred *together*: each looks reasonable alone, but
-together they turn a lookup into a search (`design/non-goals.md` keeps the
+together they turn a lookup into a search (`.notes/non-goals.md` keeps the
 list).
 
 ## What this does not promise
@@ -96,5 +95,4 @@ code the program reaches, and a cold build still builds the standard library.
 The promise is that work is *proportional and parallel*: nothing in the front
 end is superlinear in program size, and no file waits on another beyond the
 dependency edges you declared.
-[`build/hermeticity.md`](../reference/build/hermeticity.md) covers the cache,
-and `design/PERFORMANCE.md` has the measurements.
+[`build/hermeticity.md`](../reference/build/hermeticity.md) covers the cache.

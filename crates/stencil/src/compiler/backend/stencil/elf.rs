@@ -139,7 +139,7 @@ struct Strtab<'a> {
     bytes: Vec<u8>,
     /// Where each name already in `bytes` starts, keyed by the caller's own
     /// name. A list of copies searched end to end was a `String` per symbol
-    /// and quadratic in a unit's symbols (PERFORMANCE.md §6.145).
+    /// and quadratic in a unit's symbols.
     seen: crate::hash::Map<Cow<'a, str>, u32>,
 }
 
@@ -389,7 +389,7 @@ pub fn write(
             ]);
             // The site is spelled only for the message: formatting it for
             // every relocation was most of the allocations a unit's object
-            // took (PERFORMANCE.md §6.145).
+            // took.
             let ty = r_type(target, r.kind, w)
                 .map_err(|e| format!("{}+{:#x}: {e}", sec.name, r.offset))?;
             let sym = slot.get(r.symbol).copied().unwrap_or(0) as u64;

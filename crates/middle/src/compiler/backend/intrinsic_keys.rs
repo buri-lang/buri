@@ -229,8 +229,8 @@ pub enum Leaf {
 /// one; and everything else is a JSON number, whose text is the number's
 /// `Show` text, so `middle::derives` builds it and no backend leaf does.
 ///
-/// VALUE-MODEL.md §12 row 10 is byte-for-byte agreement on that encoding, so
-/// the mapping is one function here rather than one `match` per backend.
+/// Both backends must agree byte for byte on that encoding, so the mapping is
+/// one function here rather than one `match` per backend.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JsonArm {
     Bool,

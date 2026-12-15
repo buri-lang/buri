@@ -3,7 +3,7 @@
 # cli/tests/ci.rs forbids killing, retrying or filtering one here.
 
 # 0.9.145 stopped tests inheriting a sibling's capture pipe on macOS, which
-# made nextest report the sibling as leaky (design/PERFORMANCE.md §6.35).
+# made nextest report the sibling as leaky.
 nextest-version = { required = "0.9.145" }
 
 [profile.default]
@@ -14,7 +14,7 @@ retries = 0
 final-status-level = "skip"
 # Three times a 12-core mac's cores. Most tests spend most of their time waiting
 # for macOS to check each new executable, one file at a time machine-wide, so
-# more of them waiting at once keeps the cores busy (design/PERFORMANCE.md §6.51).
+# more of them waiting at once keeps the cores busy.
 test-threads = 36
 
 # First, tests that are short alone and long when started late:

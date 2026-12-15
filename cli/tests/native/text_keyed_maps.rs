@@ -70,8 +70,7 @@ fn a_text_keyed_map_finds_what_was_put_in() {
 
 /// The two counts of steps [`STEP_BOUND`] is measured between: 400,000 steps
 /// of about 2,000 instructions, so the difference runs to 800 million, and the
-/// few hundred thousand a loaded machine adds to one run move it under 0.2%
-/// (`design/PERFORMANCE.md` §8).
+/// few hundred thousand a loaded machine adds to one run move it under 0.2%.
 const STEPS: (u64, u64) = (1_000, 401_000);
 
 /// What a step costs on the copy-and-patch backend, in instructions. It

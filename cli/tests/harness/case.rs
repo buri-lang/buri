@@ -142,13 +142,14 @@ pub enum Step {
         /// (`"macos"`, `"linux"`), or `None` for every host.
         ///
         /// The seam a cross-compilation case needs. A Linux artifact builds on
-        /// any host and a macOS one only on a macOS host (ARCHITECTURE.md §9),
-        /// so `{{CROSS_PLATFORM}}` — the platform that is *not* the host — is a
-        /// **refusal** on a Linux host (its cross is macOS) and a **success** on
-        /// a macOS host (its cross is Linux). One run cannot assert both, so a
-        /// run names the host it is about and the harness skips it elsewhere.
-        /// The golden files stay checked in either way — [`no_golden_has_collapsed`]
-        /// reads them off disk — so a run skipped here does not orphan one.
+        /// any host and a macOS one only on a macOS host, so
+        /// `{{CROSS_PLATFORM}}` — the platform that is *not* the host — is a
+        /// **refusal** on a Linux host (its cross is macOS) and a **success**
+        /// on a macOS host (its cross is Linux). One run cannot assert both, so
+        /// a run names the host it is about and the harness skips it elsewhere.
+        /// The golden files stay checked in either way —
+        /// [`no_golden_has_collapsed`] reads them off disk — so a run skipped
+        /// here does not orphan one.
         host: Option<String>,
         /// Whether this run is about a host whose debug suites load into the
         /// test host (`LOADED`) or link runners (`LINKED`), or `None` for

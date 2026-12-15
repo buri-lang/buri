@@ -1982,8 +1982,8 @@ export fn computed<C>(build: fn(Scope) => Node<C>): Node<C> {
 /// reordered.
 ///
 /// `T` carries an ordinary bound because the closures below capture a
-/// `Prop<[T]>`, and an unbounded type parameter could be a context
-/// (`design/ui-reactivity.md` rule 5). `derive Equal` supplies it.
+/// `Prop<[T]>`, and an unbounded type parameter could be a context. `derive
+/// Equal` supplies it.
 export fn each<C, T: Equal>(
     items: Prop<[T]>,
     key: fn(T) => Str,
@@ -2239,7 +2239,7 @@ export struct Builder(I64);
 /// Walks `node` into the document `builder` holds, the way `describe` walks one
 /// into `[Str]`.
 ///
-/// The split `design/native` calls for: the *destructuring* of a `Node` stays
+/// The split the native backends need: the *destructuring* of a `Node` stays
 /// here, in Buri, where `describe` already does it and where it is legal, and
 /// the mutable document stays in the runtime. `render` reaches this through the
 /// walk trampoline, and the runtime hands every walk the context the document

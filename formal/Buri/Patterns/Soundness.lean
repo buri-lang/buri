@@ -42,8 +42,8 @@ coverage.
 
 Even with pattern typing, the `wildcard`-with-incomplete-constructor-set branch
 needs a *witness*: a value built at a constructor the matrix does not mention.
-That is inhabitation, and it is where design/static-rules.md rule 14 (recursive types must be
-productive) stops being stylistic. At a non-enumerable type it additionally
+That is inhabitation, and it is where the rule that recursive types must be
+productive stops being stylistic. At a non-enumerable type it additionally
 needs a literal outside a finite set -- true, but a separate argument.
 
 Both are honest work, and neither is done. `formal/README.md` lists them under

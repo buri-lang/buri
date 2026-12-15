@@ -19,14 +19,14 @@ and effects.
   open a socket is a *value* of an unforgeable type. A function nobody handed one
   can't perform that effect, so you read purity off a signature.
 - **The grammar is context-free and unambiguous.** Parsing never consults name
-  resolution or types. `design/grammar-rationale.md` records what that cost.
+  resolution or types.
 
 Version 0.3 has primitives, arrays, tuples, structs, enums, functions, methods,
 and traits. Data and behaviour are declared separately. A method is an ordinary
 function whose first parameter is `self`; a trait is an interface a type
 satisfies nominally. There's no inheritance, no dynamic dispatch, and no loops:
 you iterate with tail-call-eliminated recursion or a fold
-(`design/non-goals.md`).
+(`.notes/non-goals.md`).
 
 ### 1.1 A taste
 
@@ -85,7 +85,7 @@ total area: 9.14159
 The normative grammar lives in [`grammar.ebnf`](./crates/docs/src/docs/grammar.ebnf). Where this
 document and that file disagree about syntax, the grammar file wins. Where this
 document states a rule the grammar cannot express, that rule is normative and the
-compiler checks it after parsing; `design/static-rules.md` indexes every one.
+compiler checks it after parsing.
 
 Terminology: *must* is a requirement on conforming programs and implementations;
 *should* is a recommendation; *may* grants latitude.
@@ -168,8 +168,7 @@ let bools = [true, false];
 let template = "n = ${n}";
 ```
 
-A float literal must begin with a digit. `.5` is not a literal; write `0.5`
-(`design/grammar-rationale.md` 12.14).
+A float literal must begin with a digit. `.5` is not a literal; write `0.5`.
 
 Leading zeros are allowed, and `buri format` drops them: `007` becomes `7`. A
 prefixed literal such as `0x0F` keeps its digits.
@@ -657,8 +656,8 @@ or when the expected type is an enum, a primitive, or a generic struct with an
 unsettled type argument, the literal is `untyped-struct-literal`.
 
 Braces are a literal when `{` is followed by `..` or `name :`, and a block
-otherwise (`design/grammar-rationale.md` 12.3). So `World { hi }` and `{}` need
-their type name, while `{ hi: hi, hello }` doesn't.
+otherwise. So `World { hi }` and `{}` need their type name, while
+`{ hi: hi, hello }` doesn't.
 
 Outside the declaring module you can't read, write or match a private field, so
 you can't build such a struct from scratch. Functional update still works:
@@ -730,8 +729,7 @@ enum Order {
 #### 5.7.1 `Result` is must-use
 
 **A `Result` may not be discarded**, whether by a `_` anywhere in a `let`
-pattern or as an expression statement (legal only in test sources,
-`design/grammar-rationale.md` 12.2):
+pattern or as an expression statement (legal only in test sources):
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -773,7 +771,7 @@ Consume it instead:
 The rule follows the type, so a pure function's `Result` is must-use too. So is
 `io.println`'s `Result<(), IoError>`: pipes close and disks fill.
 
-`Option` is **not** must-use (`design/non-goals.md`).
+`Option` is **not** must-use (`.notes/non-goals.md`).
 
 ### 5.8 Function types
 
@@ -1143,8 +1141,7 @@ Lowest to highest:
 `a < b < c` is a parse error. Bitwise operators bind tighter than comparison, as
 in Rust: `a & MASK == 0` means `(a & MASK) == 0`.
 
-There is no `<<` or `>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`
-(`design/grammar-rationale.md` 12.6).
+There is no `<<` or `>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
 
 ### 6.2 Arithmetic
 
@@ -1244,7 +1241,7 @@ it rounds toward zero and keeps the low bits, so `3e9.wrapToI32()` is
 `-1294967296`, and `NaN` and the infinities wrap to `0`.
 
 These methods live in `core/number`. There is no `as` cast; `as` appears only in
-imports (`design/grammar-rationale.md` 12.5).
+imports.
 
 #### 6.2.2 Checked and wrapping arithmetic
 
@@ -1337,8 +1334,7 @@ let label = if (n < 0) {
 ```
 
 - The condition is parenthesized and has type `Bool`. There is no truthiness.
-- Both branches are blocks of the same type, and `else` is **mandatory**
-  (`design/grammar-rationale.md` 12.10).
+- Both branches are blocks of the same type, and `else` is **mandatory**.
 
 ### 6.5 `match`
 
@@ -1362,7 +1358,7 @@ let label = if (n < 0) {
 
 - The scrutinee is parenthesized.
 - Arms are **comma-separated**, even after a brace-terminated body, with an
-  optional trailing comma (`design/grammar-rationale.md` 12.12).
+  optional trailing comma.
 - The first matching arm wins.
 - A guard (`if expr`) may follow a pattern. Guards don't count toward
   exhaustiveness.
@@ -1389,7 +1385,7 @@ parameter and return types may be omitted where inferable, but are still checked
 `let f: fn(Int) => Str = fn(_x) => 5` is a `type-mismatch` at the `5`.
 
 A lambda body extends as far right as possible, so `2 * fn(x) => x` is a parse
-error; write `2 * (fn(x) => x)` (`design/grammar-rationale.md` 12.11).
+error; write `2 * (fn(x) => x)`.
 
 There is no partial application; write a lambda.
 
@@ -1647,8 +1643,7 @@ A bare identifier pattern is **always** a binding. `None` binds a variable named
 `None`; write `.None` or `Option.None` to match the variant.
 
 That keeps name resolution out of the parser: the token after `Foo` decides
-between `Foo`, `Foo(x)` and `Foo { .. }`, never what `Foo` means
-(`design/grammar-rationale.md` 12.7).
+between `Foo`, `Foo(x)` and `Foo { .. }`, never what `Foo` means.
 
 ### 7.3 Exhaustiveness
 
@@ -2274,7 +2269,7 @@ The cost is that a closure-builder over an unconstrained type parameter has to
 take the value as a parameter rather than close over it. The standard library
 provides `*Ctx` variants (`list.mapCtx`, `list.filterCtx`, `result.andThenCtx`),
 and explicit recursion is always available when the combinator does not fit.
-`design/non-goals.md` lists this as the first open question.
+`.notes/non-goals.md` lists this as the first open question.
 
 **A callback an effect declares gets a context only if the declaration names one,
 and `Self` never names one.** This is the capture rule read from the other end.
@@ -2729,7 +2724,7 @@ must-use.
 
 The `;` is not decoration, and a `{`-initial expression carries it like any
 other. Without it, a `match` in the middle of a test body reads as the block's
-result, and what follows has nowhere to go (`design/grammar-rationale.md` 12.2).
+result, and what follows has nowhere to go.
 
 ### 11.3 Contexts
 

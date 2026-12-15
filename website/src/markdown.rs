@@ -810,10 +810,10 @@ mod tests {
 
     #[test]
     fn a_doc_link_to_something_the_site_does_not_publish_goes_to_github() {
-        let out = rendered("See [the design notes](../../../../../../design/).\n");
+        let out = rendered("See [the proofs](../../../../../../formal/).\n");
         assert!(
             out.html
-                .contains("https://github.com/buri-lang/buri/tree/main/design"),
+                .contains("https://github.com/buri-lang/buri/tree/main/formal"),
             "{}",
             out.html
         );

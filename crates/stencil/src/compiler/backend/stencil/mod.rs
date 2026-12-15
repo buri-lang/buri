@@ -12,25 +12,23 @@
 //! on every one.
 //!
 //! What the benchmark says, so that nothing here reads as a claim it does not
-//! make. Against the removed backend at `opt_level=none` on macOS/arm64
-//! (`design/native/CODEGEN-STENCIL.md` §13, `design/PERFORMANCE.md` §6):
+//! make. Against the removed backend at `opt_level=none` on macOS/arm64:
 //!
 //!  * **the compile side is this backend's** — emission of a 121k-line program
 //!    in 367 units is about 0.43× the incumbent's, re-taken at 0.47×, and a
 //!    cold `buri build` about 0.65×;
 //!  * **the run side is still the incumbent's, and by much less than it was** —
 //!    the four kernels were 1.38×, from 1.86× before the slots-only `crt`
-//!    family (`design/native/CODEGEN-STENCIL.md` §5.1), and a fresh six-kernel
-//!    series after the removal reads 1.26× (`design/PERFORMANCE.md` §6.2). What
-//!    is left is one kernel — `core/list`'s closure surface — rather than the
-//!    runtime boundary;
+//!    family, and a fresh six-kernel series after the removal reads 1.26×.
+//!    What is left is one kernel — `core/list`'s closure surface — rather than
+//!    the runtime boundary;
 //!  * **it is three targets and the one it replaced was four** — `macos-arm64`,
 //!    `linux-arm64` and `linux-x86_64` all emit, link and run; the fourth,
 //!    `macos-x86_64`, is a combination this repository builds no library for
 //!    and does not intend to.
 //!
-//! Design: `design/native/CODEGEN-STENCIL.md`. The technique is Xu and
-//! Kjolstad's *Copy-and-Patch Compilation* (OOPSLA 2021).
+//! The technique is Xu and Kjolstad's *Copy-and-Patch Compilation* (OOPSLA
+//! 2021).
 //!
 //! ```text
 //! stencil/
@@ -74,10 +72,8 @@
 //! `macos-arm64`, `linux-arm64` and `linux-x86_64` — [`abi::StencilTarget`]. A
 //! stencil is the bytes clang emitted for a C function, so it belongs to an
 //! instruction set *and* a container, and a toolchain bakes one library per
-//! pair. The two Linux
-//! libraries are cross-compiled by the same `cc`, which works because the
-//! generated C includes `<stdint.h>` and nothing else; `CODEGEN-STENCIL.md` §3.2
-//! is the whole of it.
+//! pair. The two Linux libraries are cross-compiled by the same `cc`, which
+//! works because the generated C includes `<stdint.h>` and nothing else.
 //!
 //! The split of labour is the ISA on one axis and the container on the other,
 //! and every file below is on exactly one of them: `extract.rs` and `x86.rs`
@@ -108,7 +104,6 @@
 //!
 //! # What is not here, named rather than left to be discovered
 //!
-//! `design/native/CODEGEN-STENCIL.md` §9 is the list and separates the two kinds.
 //! What is **this backend's**:
 //!
 //!  * **macOS on x86-64.** No stencil library is built for it and none is
@@ -118,9 +113,8 @@
 //!  * **Linux execution, from a macOS host.** Both Linux targets emit objects a
 //!    real linker accepts and fully resolves, and nothing on a macOS machine
 //!    can run one: `link::can_link` refuses a cross target and
-//!    `runtime_native::ARCHIVE` is the host's alone.
-//!    `design/native/CODEGEN-STENCIL.md` §10 is what was checked, what was not,
-//!    and what the Linux CI legs confirm.
+//!    `runtime_native::ARCHIVE` is the host's alone. The Linux CI legs run
+//!    them.
 //!  * **Debug information.** Neither DWARF nor `.buri_symbols`, which is the
 //!    same gap `llvm/mod.rs` records for itself.
 //!
@@ -454,12 +448,12 @@ impl Native for Stencil {
         // be one unit per core, and that put the whole of it behind the largest
         // single unit: on a real repository `core/orderedmap` instantiated at one
         // program's key types is 11,267 functions and was 1.10s of a 1.10s
-        // ten-thread emission (`design/PERFORMANCE.md` §6.9). Splitting the
-        // unit is not available — a unit is a cache key and an object file
-        // (ARCHITECTURE.md §5) — so what is divided is the *inside* of one: the
-        // members are cut into contiguous parts of [`PART_MEMBERS`], each part
-        // is emitted into a region of its own, and the regions are concatenated
-        // in part order ([`region::Emitted::append`]).
+        // ten-thread emission. Splitting the unit is not available — a unit is
+        // a cache key and an object file — so what is divided is the *inside*
+        // of one: the members are cut into contiguous parts of
+        // [`PART_MEMBERS`], each part is emitted into a region of its own, and
+        // the regions are concatenated in part order
+        // ([`region::Emitted::append`]).
         //
         // The parts of every unit are **one flat work list** rather than a pool
         // per unit, for the reason `parallel::map_with` deals its items one at
@@ -572,7 +566,7 @@ pub fn supported(target: Target) -> Result<abi::StencilTarget, String> {
         (Platform::Linux, Arch::X86_64) => abi::StencilTarget::LinuxX86_64,
         // x86-64 macOS is the one combination no library is built for: the
         // stencils would be x86-64 in a Mach-O, and nothing this repository
-        // runs on or ships to is that. `design/native/CODEGEN-STENCIL.md` §9.
+        // runs on or ships to is that.
         (p, a) => {
             return Err(format!(
                 "the stencil backend has no stencil library for {}-{}",
@@ -643,11 +637,11 @@ struct Whole<'a> {
 /// it — its constant pool is deduplicated within itself only, and glue it needs
 /// is generated again under a namespace of its own ([`glue::symbol`]) — and
 /// above it a unit of two thousand functions stops dividing usefully at all. It
-/// was measured on a synthetic of the §6.9 shape: from 256 to 2048 the emission
-/// wall is the same to within the noise, and the object bytes grow about 0.2%
-/// per halving, so this is the smallest part that costs about one per cent. A
-/// unit smaller than one part is exactly what it was before: one region, one
-/// pool, one helper namespace.
+/// was measured on a synthetic of that one-giant-unit shape: from 256 to 2048
+/// the emission wall is the same to within the noise, and the object bytes grow
+/// about 0.2% per halving, so this is the smallest part that costs about one
+/// per cent. A unit smaller than one part is exactly what it was before: one
+/// region, one pool, one helper namespace.
 ///
 /// Public because `cli/tests/native/stencil.rs` builds a program *around* it —
 /// a test that a unit spans several parts is not a test at all if the constant
@@ -678,7 +672,7 @@ struct PartPlan {
 /// Contiguous and in member order, which is what makes the concatenation of the
 /// parts the emission the single-threaded one was: `funcs_by_unit` yields a
 /// unit's functions in ascending index, the object's symbol order is that
-/// order, and §4.1's reproducibility rests on it.
+/// order, and reproducible output rests on it.
 ///
 /// Divided evenly rather than into full parts and a remainder, because a last
 /// part holding one function is a worker's turn spent on setup. A unit with no

@@ -2,9 +2,8 @@
 //!
 //! macOS holds a new executable file at its first `exec` until `syspolicyd` has
 //! checked it: 0.2 s on a quiet machine, seconds under load, one file at a time
-//! for the whole machine (`design/PERFORMANCE.md` §6.39). The check is per
-//! file, so a runner relinked to the same bytes in a fresh repository, or after
-//! `buri clean`, pays it again.
+//! for the whole machine. The check is per file, so a runner relinked to the
+//! same bytes in a fresh repository, or after `buri clean`, pays it again.
 //!
 //! So [`settle`] keeps the first file that held a runner's bytes in
 //! `~/.buri/programs/<sha256>/program`, and turns the runner into a symbolic

@@ -1,4 +1,4 @@
-// design/ui-reactivity.md, "Design tokens". Every package declares its own
+// Design tokens. Every package declares its own
 // closed vocabulary as an ordinary enum with a constructor producing an opaque
 // reference; library styles name only the library's own enum; the app closes
 // the loop at mount with one theme per library it uses. What that buys is

@@ -439,10 +439,10 @@ fn two_concurrent_builds_leave_the_cache_intact() {
 }
 
 /// **Native builds racing from cold each link from the shared cache, and each
-/// executable runs** (PERFORMANCE.md §6.79). The linker reads every object
-/// where the cache keeps it rather than from a copy, so another build writing
-/// the same entry is reading the same file. Then an edit to one module relinks
-/// with the other's object from the cache, and the program says the new answer.
+/// executable runs**. The linker reads every object where the cache keeps it
+/// rather than from a copy, so another build writing the same entry is reading
+/// the same file. Then an edit to one module relinks with the other's object
+/// from the cache, and the program says the new answer.
 #[test]
 fn concurrent_native_builds_each_link_from_the_cache_and_run() {
     let host = if cfg!(target_os = "macos") {
@@ -518,8 +518,8 @@ fn concurrent_native_builds_each_link_from_the_cache_and_run() {
 }
 
 /// **Two checkouts link a native program of many libraries into the same
-/// bytes, and it runs** (PERFORMANCE.md §6.138). The linker splits a link this
-/// size across its threads, and how it splits must not reach the binary.
+/// bytes, and it runs**. The linker splits a link this size across its threads,
+/// and how it splits must not reach the binary.
 #[test]
 fn two_checkouts_link_a_program_of_many_libraries_into_identical_bytes() {
     if let Some(why) = ci::native_host_gap() {

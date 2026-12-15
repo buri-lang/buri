@@ -12,7 +12,7 @@ Release archives ship lld: `bin/buri` plus `libexec/buri/` with a static `ld64.l
 - Homebrew's LLVM config asks CMake for zstd's static library, so linker.sh passes `CMAKE_PREFIX_PATH=$(brew --prefix
   zstd)`.
 - `.github/system-libraries.sh` (from release-libllvm) guards buri and the shipped lld in release-tarball.
-- Measured in design/PERFORMANCE.md §6.203: instructions a link -25% to -35%, dev codegen a line -6% to -10%, peak RSS
+- Measured: instructions a link -25% to -35%, dev codegen a line -6% to -10%, peak RSS
   unchanged (medians within 0.3%).
 - Not done: lld's size. `linker.sh` links every LLVM component `llvm-config --libs` names; naming only what lld needs
   might shrink it.

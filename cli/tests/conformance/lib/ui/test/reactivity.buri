@@ -1,5 +1,4 @@
-// design/ui-reactivity.md, "Runtime". Every claim that section makes about
-// auto-tracking is one assertion here:
+// The reactive runtime. Every claim about auto-tracking is one assertion here:
 //
 //   - a signal reads back what was written, and `update` is read-then-write;
 //   - a memo is lazy, caches, and recomputes only after a source it actually
@@ -774,14 +773,14 @@ test "growing a list inside a value held by a signal leaves the signal alone" {
     assert.equal(sig.get(ctx), .Some(["a", "b"]));
 }
 
-// --- the design's example ------------------------------------------------------------
+// --- the counter example -------------------------------------------------------------
 
-// design/ui-reactivity.md, "Example". Everything reactive about the counter is
-// here: an effectful component takes `ctx: C` bounded by `Ui` and creates a
-// signal; a pure one derives from it without a context at all; the handler
-// captures the signal and takes its context as a parameter. What is missing is
-// the tree — `ui.column`, `ui.button`, `ui.text`, `ui.mount` — which is the
-// next wave, so the component answers its signal instead of a `Node<C>`.
+// Everything reactive about the counter is here: an effectful component takes
+// `ctx: C` bounded by `Ui` and creates a signal; a pure one derives from it
+// without a context at all; the handler captures the signal and takes its
+// context as a parameter. What is missing is the tree — `ui.column`,
+// `ui.button`, `ui.text`, `ui.mount` — which is the next wave, so the component
+// answers its signal instead of a `Node<C>`.
 
 fn counter<C: Ui>(ctx: C, label: Str): Signal<Int> {
     signal(ctx, 0)

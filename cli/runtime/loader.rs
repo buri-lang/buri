@@ -2,13 +2,12 @@
 //!
 //! On macOS arm64, `buri test` starts every native test process from one fixed
 //! executable, the test host, rather than from a runner linked per edit that
-//! macOS would check before its first start (`design/PERFORMANCE.md` §6.85).
-//! The host is this archive force-loaded behind a `main` that branches to
-//! [`buri_rt_test_host`]. `BURI_TEST_IMAGE` names the suite's image, which
-//! `buri` linked from the objects a runner is linked from. Without it, the
-//! host started by a symbolic link maps `<link>.image`, which is how
-//! `cli/tests/native` runs its debug programs. The format is
-//! `cli/src/build/image.rs`'s.
+//! macOS would check before its first start. The host is this archive
+//! force-loaded behind a `main` that branches to [`buri_rt_test_host`].
+//! `BURI_TEST_IMAGE` names the suite's image, which `buri` linked from the
+//! objects a runner is linked from. Without it, the host started by a symbolic
+//! link maps `<link>.image`, which is how `cli/tests/native` runs its debug
+//! programs. The format is `cli/src/build/image.rs`'s.
 //!
 //! The image's code goes into `MAP_JIT` memory, written while this thread has
 //! it writable and therefore not executable, so no page is ever both. `mprotect`

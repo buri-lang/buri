@@ -17,8 +17,8 @@
 //!
 //! `runtime.js`'s `$bytes_toUtf8` is a fourteen-line encoder because a
 //! JavaScript string is UTF-16 and has to be encoded. A native `Str` **is**
-//! UTF-8 (VALUE-MODEL.md §3), so the encoder here would be a decode followed by
-//! the encode that undid it. The bytes are already the answer.
+//! UTF-8, so the encoder here would be a decode followed by the encode that
+//! undid it. The bytes are already the answer.
 //!
 //! The two are the same function on every input, and the reason is worth stating
 //! rather than assuming: `$bytes_toUtf8` iterates `for (const ch of s)`, which
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn buri_rt_bytes_from_utf8_trusted(
 ///
 /// Without it the backends disagree on a pure byte-level round trip.
 /// JavaScript's decoders canonicalize too (`$canonicalNan`), because whether a
-/// `number` keeps a payload depends on the engine. VALUE-MODEL.md §12 row 16.
+/// `number` keeps a payload depends on the engine.
 fn canonical(x: f64) -> f64 {
     if x.is_nan() { f64::NAN } else { x }
 }
@@ -185,7 +185,7 @@ pub unsafe extern "C" fn buri_rt_bytes_f32_to_bytes(x: f64, out: *mut BuriList) 
 /// abort: a short input is a value this function has an answer for.
 ///
 /// A NaN comes back **canonical**, payload and sign discarded, which is what
-/// [`canonical`] is for. VALUE-MODEL.md §12 row 16.
+/// [`canonical`] is for.
 ///
 /// # Safety
 /// `ptr`/`len` describe a readable range; `out` is writable and aligned for an

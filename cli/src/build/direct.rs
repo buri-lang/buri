@@ -1,6 +1,6 @@
 //! The direct linker: a debug program on macOS arm64, written whole by `buri`
 //! from its objects and only the parts of the runtime it reaches, with no
-//! linker process and no prebuilt host (`design/CUSTOM_LINKER.md`).
+//! linker process and no prebuilt host.
 //!
 //! The runtime archive's members are read once per process and cut into
 //! atoms, one per symbol, as `ld64` cuts objects built with

@@ -223,7 +223,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 ///
 /// Both at parsing rather than in `command_test`, because neither is a question
 /// about a repository: each is a way of asking for a loop that would not be the
-/// mode it is named after (BUILD-AND-WATCH.md §4.3).
+/// mode it is named after.
 ///
 /// The order is deliberate. A flag combination is a mistake in the command
 /// line, and it is the one a person can fix by reading; the terminal check is

@@ -1,5 +1,4 @@
-//! The throughput goals, measured on what a user's build does
-//! (`design/PERFORMANCE.md` §6.82).
+//! The throughput goals, measured on what a user's build does.
 //!
 //! ```text
 //! cargo bench -p buri --bench compiler -- --goals=time                    # lines a CPU second, here
@@ -248,7 +247,7 @@ const UNCOUNTED: &str = "*/out/tools/*,*/.buri/tools/*,*/bun,*/test-runner,*/tes
 
 fn counted(builds: &[Build], bless: bool) {
     if !cfg!(target_os = "linux") {
-        fail("--goals=count runs on Linux only: callgrind counts there (design/PERFORMANCE.md §6.82)");
+        fail("--goals=count runs on Linux only: callgrind counts there");
     }
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let runs: Vec<(Build, &str)> = builds
@@ -359,7 +358,7 @@ fn counted(builds: &[Build], bless: bool) {
     if verdict.failed {
         println!(
             "\nIf the change is deliberate and lowers a figure, re-bless with `--bless`, or commit\n\
-             {} from this run as cli/benches/goals/baseline.txt (design/PERFORMANCE.md §6.82).",
+             {} from this run as cli/benches/goals/baseline.txt.",
             written.display()
         );
         std::process::exit(1);

@@ -1,6 +1,6 @@
-//! The runtime benchmark's repository, `cli/benches/kvstore`
-//! (`design/PERFORMANCE.md` §9). The gate counts its soak run, so it has to
-//! stay a program that builds, passes its own tests and settles every seed.
+//! The runtime benchmark's repository, `cli/benches/kvstore`. The gate counts
+//! its soak run, so it has to stay a program that builds, passes its own tests
+//! and settles every seed.
 use crate::harness::*;
 
 fn benchmark(name: &str) -> Scratch {

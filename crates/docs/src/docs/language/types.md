@@ -228,8 +228,8 @@ or when the expected type is an enum, a primitive, or a generic struct with an
 unsettled type argument, the literal is `untyped-struct-literal`.
 
 Braces are a literal when `{` is followed by `..` or `name :`, and a block
-otherwise (`design/grammar-rationale.md` 12.3). So `World { hi }` and `{}` need
-their type name, while `{ hi: hi, hello }` doesn't.
+otherwise. So `World { hi }` and `{}` need their type name, while
+`{ hi: hi, hello }` doesn't.
 
 Outside the declaring module you can't read, write or match a private field, so
 you can't build such a struct from scratch. Functional update still works:
@@ -301,8 +301,7 @@ enum Order {
 #### 5.7.1 `Result` is must-use
 
 **A `Result` may not be discarded**, whether by a `_` anywhere in a `let`
-pattern or as an expression statement (legal only in test sources,
-`design/grammar-rationale.md` 12.2):
+pattern or as an expression statement (legal only in test sources):
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -344,7 +343,7 @@ Consume it instead:
 The rule follows the type, so a pure function's `Result` is must-use too. So is
 `io.println`'s `Result<(), IoError>`: pipes close and disks fill.
 
-`Option` is **not** must-use (`design/non-goals.md`).
+`Option` is **not** must-use (`.notes/non-goals.md`).
 
 ### 5.8 Function types
 

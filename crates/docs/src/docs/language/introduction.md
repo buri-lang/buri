@@ -10,14 +10,14 @@ and effects.
   open a socket is a *value* of an unforgeable type. A function nobody handed one
   can't perform that effect, so you read purity off a signature.
 - **The grammar is context-free and unambiguous.** Parsing never consults name
-  resolution or types. `design/grammar-rationale.md` records what that cost.
+  resolution or types.
 
 Version 0.3 has primitives, arrays, tuples, structs, enums, functions, methods,
 and traits. Data and behaviour are declared separately. A method is an ordinary
 function whose first parameter is `self`; a trait is an interface a type
 satisfies nominally. There's no inheritance, no dynamic dispatch, and no loops:
 you iterate with tail-call-eliminated recursion or a fold
-(`design/non-goals.md`).
+(`.notes/non-goals.md`).
 
 ### 1.1 A taste
 

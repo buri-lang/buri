@@ -1,4 +1,4 @@
-// design/ui-reactivity.md, "The tree". What `ui/node` builds and what the
+// The tree. What `ui/node` builds and what the
 // runtime makes of it, asserted against a rendered document rather than
 // against a picture of one:
 //
@@ -335,12 +335,12 @@ test "a heading takes styles of its own, and they land on the heading" {
 
 // --- styling -------------------------------------------------------------------------
 //
-// design/ui-reactivity.md, "Styling". Two tiers: everything except `Computed`
-// is extracted at compile time into one atomic class per distinct property
-// value, deduped across the whole build, and `Computed` is applied inline and
-// is deliberately absent from the stylesheet. So a styling assertion has two
-// halves — which classes an element carries, and what those classes mean —
-// and `stylesheet()` is the second half.
+// Styling has two tiers: everything except `Computed` is extracted at compile
+// time into one atomic class per distinct property value, deduped across the
+// whole build, and `Computed` is applied inline and is deliberately absent from
+// the stylesheet. So a styling assertion has two halves — which classes an
+// element carries, and what those classes mean — and `stylesheet()` is the
+// second half.
 
 /// A component with styles of its own that a caller may override.
 ///
@@ -8792,14 +8792,13 @@ fn writeBoth<C: Ui>(ctx: C, first: Signal<Int>, second: Signal<Int>): () {
     ()
 }
 
-// --- the design's example ------------------------------------------------------------
+// --- the counter example -------------------------------------------------------------
 
-// design/ui-reactivity.md, "Example", as written there: a pure component that
-// cannot tell whether either of its props varies, an effectful one that owns
-// the signal, and a handler that captures the signal and takes its context as a
-// parameter. The badge's style is written out rather than reaching for a design
-// token, because a token is resolved against a theme and `ui/theme` has no way
-// to build one yet.
+// A pure component that cannot tell whether either of its props varies, an
+// effectful one that owns the signal, and a handler that captures the signal
+// and takes its context as a parameter. The badge's style is written out rather
+// than reaching for a design token, because a token is resolved against a theme
+// and `ui/theme` has no way to build one yet.
 
 let badgeStyle: Style = .Group([
     .PaddingX(.Rem(0.5)),

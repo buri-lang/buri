@@ -1,11 +1,10 @@
 //! Static style extraction: `ui/style` literals in, atomic classes out.
 //!
-//! `design/ui-reactivity.md` §Styling commits to two things that decide the
-//! shape of this file. **Nothing is generated at run time, ever** — so every
-//! class name and every rule in the stylesheet is written here, at compile
-//! time. And **one atomic class per distinct property value, deduped across the
-//! whole build** — so two modules that ask for the same padding must arrive at
-//! the same class without having seen each other.
+//! Two commitments decide the shape of this file. **Nothing is generated at run
+//! time, ever** — so every class name and every rule in the stylesheet is
+//! written here, at compile time. And **one atomic class per distinct property
+//! value, deduped across the whole build** — so two modules that ask for the
+//! same padding must arrive at the same class without having seen each other.
 //!
 //! ## Why a class name is derived rather than allocated
 //!

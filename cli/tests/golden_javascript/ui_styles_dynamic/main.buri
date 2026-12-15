@@ -1,4 +1,4 @@
-// design/ui-reactivity.md, "Styling" — the other tier, compiled.
+// Styling's dynamic tier, compiled.
 //
 // Three shapes, and the point of the case is that they compile to three
 // different things:

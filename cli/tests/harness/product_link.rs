@@ -36,7 +36,7 @@ fn host_driver() -> Option<(Target, CDriver)> {
 ///
 /// The paths in them are relative, exactly as in the product, so the command
 /// must run with `current_dir(dir)`. That is `CDriver::link`'s reproducibility
-/// discipline (ARCHITECTURE.md §7), not a quirk of this helper.
+/// discipline, not a quirk of this helper.
 ///
 /// Empty on a host that cannot link at all. That isn't permissiveness: the
 /// product can't link there either, and the harness's own driver invocation is

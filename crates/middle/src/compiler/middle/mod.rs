@@ -4,8 +4,7 @@
 //! `transform` module is a place passes go; a middle end is the half of a
 //! compiler between type checking and code generation, and it holds things
 //! that are not transformations of anything — the value model (`layout`) is a
-//! table, and `ir` is a representation. `design/native/ARCHITECTURE.md` §2 is
-//! where that is argued.
+//! table, and `ir` is a representation.
 //!
 //! # Two layers
 //!
@@ -47,14 +46,13 @@
 //! backend calls `rc::sharing` for itself, out of `backend::js::generate`,
 //! and reads only where a *second reference* comes into existence: a garbage
 //! collector needs no releases, and what it cannot supply is the `rc == 1` test
-//! an in-place update asks. MEMORY.md §5.5.
+//! an in-place update asks.
 //!
 //! # The module list is deliberately complete
 //!
 //! Every module of the middle end is declared here, in one list, so the
 //! pipeline above can be read against it: a pass no arrow mentions, or an arrow
-//! with no module behind it, is visible from this file alone. See
-//! `design/native/BUILD-AND-WATCH.md` §5.
+//! with no module behind it, is visible from this file alone.
 
 pub mod chunks;
 pub mod closures;

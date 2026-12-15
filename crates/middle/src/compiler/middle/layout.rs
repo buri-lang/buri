@@ -14,7 +14,7 @@
 //! `middle::lower` depends on this module's *interface* and not its content —
 //! the lowering asks for sizes and offsets and does not care how they were
 //! computed. So the signature is stated here, and everything that reads a
-//! layout is written against it (`design/native/BUILD-AND-WATCH.md` §5):
+//! layout is written against it:
 //!
 //! ```text
 //! pub struct Layout {
@@ -34,7 +34,7 @@
 //!
 //! `of` takes `&mut self` because it memoises, and it is infallible because
 //! every type reaching it has been checked: a type the front end admitted has a
-//! layout, and a recursive one is behind a pointer by VALUE-MODEL.md §4.
+//! layout, and a recursive one is behind a pointer.
 //!
 //! [`Layout`] carries one field beyond the four agreed — [`Layout::repr`],
 //! which says *what shape* the four numbers describe. `middle::lower` ignores
@@ -42,31 +42,27 @@
 //! which of the three words is the pointer a `decref` takes, and neither
 //! backend should be rediscovering that from the `Ty`.
 //!
-//! # What is decided here, and where each rule comes from
+//! # What is decided here
 //!
-//! * **Scalars** (VALUE-MODEL.md §1). `Int` is `i64`, `Char` is `i32`, `Bool`
-//!   is one byte in memory, `()` is nothing.
-//! * **`Str`** (§3) is `{ base, ptr, len }`, 24 bytes, with the ASCII flag in
-//!   bit 63 of `len` ([`STR_ASCII_FLAG`]). `Template` is `Str`.
-//! * **`[T]`** (§4) is `{ ptr, len }`, 16 bytes, elements at `stride(T)`.
-//! * **Tuples and structs** (§5) are declaration order, natural alignment, C
-//!   rules, nothing reordered.
-//! * **Enums** (§6) are `tag ++ payload`, with the two day-one niches: an enum
-//!   whose payload area is empty is a bare integer, and `Option<T>` over a
-//!   `T` carrying a known-non-null pointer is that `T` with null for `.None`.
-//! * **Closures** (§7) are `{ code, env }`, 16 bytes.
-//! * **Contexts** (§8) are a record of exactly the implementations that carry
-//!   state, which for `platform/host` is none of them — so the context is
-//!   zero-sized and [`Layouts::zero_sized`] is what drops it from a signature.
-//! * **The heap header** (MEMORY.md §2) is [`HEADER_BYTES`] immediately before
-//!   every payload, which is why `[T]`'s `ptr` is a payload start and `Str`'s
-//!   is not.
-//! * **The `Allocator` cost model** (MEMORY.md §7.1) is [`Layouts::charge_list`]
-//!   and friends: a *defined* charge computed from this table, so both
-//!   backends charge the same number for the same program.
-//!
-//! Design: `design/native/VALUE-MODEL.md`, and the `Allocator` cost model in
-//! `MEMORY.md` §7.1.
+//! * **Scalars**. `Int` is `i64`, `Char` is `i32`, `Bool` is one byte in
+//!   memory, `()` is nothing.
+//! * **`Str`** is `{ base, ptr, len }`, 24 bytes, with the ASCII flag in bit 63
+//!   of `len` ([`STR_ASCII_FLAG`]). `Template` is `Str`.
+//! * **`[T]`** is `{ ptr, len }`, 16 bytes, elements at `stride(T)`.
+//! * **Tuples and structs** are declaration order, natural alignment, C rules,
+//!   nothing reordered.
+//! * **Enums** are `tag ++ payload`, with the two day-one niches: an enum whose
+//!   payload area is empty is a bare integer, and `Option<T>` over a `T`
+//!   carrying a known-non-null pointer is that `T` with null for `.None`.
+//! * **Closures** are `{ code, env }`, 16 bytes.
+//! * **Contexts** are a record of exactly the implementations that carry state,
+//!   which for `platform/host` is none of them — so the context is zero-sized
+//!   and [`Layouts::zero_sized`] is what drops it from a signature.
+//! * **The heap header** is [`HEADER_BYTES`] immediately before every payload,
+//!   which is why `[T]`'s `ptr` is a payload start and `Str`'s is not.
+//! * **The `Allocator` cost model** is [`Layouts::charge_list`] and friends: a
+//!   *defined* charge computed from this table, so both backends charge the
+//!   same number for the same program.
 
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::{
@@ -81,11 +77,11 @@ use std::sync::Arc;
 // The constants the model pins
 // ---------------------------------------------------------------------------
 
-/// The reference-count header, immediately before every heap payload
-/// (MEMORY.md §2): `{ rc: u64, cap: u64 }`.
+/// The reference-count header, immediately before every heap payload:
+/// `{ rc: u64, cap: u64 }`.
 ///
 /// Sixteen and not eight so the payload stays 16-byte aligned and so `cap` is
-/// there for the free path and for MEMORY.md §5.3's in-place reuse.
+/// there for the free path and for in-place reuse.
 pub const HEADER_BYTES: u32 = 16;
 
 /// Byte offset of `rc` from a payload pointer. Negative: the header is behind
@@ -110,16 +106,15 @@ pub const HEADER_CAP_OFFSET: i32 = -8;
 /// properties the count has. `IMMORTAL` is `u64::MAX` and `incref` is a
 /// *saturating* add precisely so the sentinel is a fixed point with no branch
 /// on the hot side ([`IMMORTAL`]); a tag bit in the same word makes the
-/// saturating add wrong. And MEMORY.md §5.3's whole licence for in-place reuse
-/// is the literal test `rc == 1` (`memory.rs::buri_rt_unique_cap`), which a
-/// tagged count fails for a block that is unique. `cap` has neither problem:
-/// it is a byte count nobody does arithmetic on without knowing it is one, it
-/// is read on cold paths (the free path, a growth decision, a drop glue's
-/// element count), and a capacity is bounded by the address space long before
-/// bit 63.
+/// saturating add wrong. And the whole licence for in-place reuse is the
+/// literal test `rc == 1` (`memory.rs::buri_rt_unique_cap`), which a tagged
+/// count fails for a block that is unique. `cap` has neither problem: it is a
+/// byte count nobody does arithmetic on without knowing it is one, it is read
+/// on cold paths (the free path, a growth decision, a drop glue's element
+/// count), and a capacity is bounded by the address space long before bit 63.
 ///
 /// This follows [`STR_ASCII_FLAG`], which spends bit 63 of `Str::len` the same
-/// way (VALUE-MODEL.md §3.1). `design/native/VALUE-MODEL.md` §2 records both.
+/// way.
 pub const CAP_SHARED_FLAG: u64 = 1 << 63;
 
 /// Bit 62 of `cap`: the block was served out of a `core/alloc::scoped` arena
@@ -153,8 +148,8 @@ pub const IMMORTAL: u64 = u64::MAX;
 
 /// The smallest capacity a block a backend grows is given, in bytes.
 ///
-/// MEMORY.md §5.3's growth policy is **doubling with a floor**, and this is the
-/// floor: a block that is about to be appended to is allocated
+/// The growth policy is **doubling with a floor**, and this is the floor: a
+/// block that is about to be appended to is allocated
 /// `max(needed * 2, GROWTH_FLOOR)` bytes, so that a chain of concatenations
 /// reallocates O(log n) times instead of once per step and the first few steps
 /// do not reallocate at all.
@@ -168,8 +163,7 @@ pub const IMMORTAL: u64 = u64::MAX;
 pub const GROWTH_FLOOR: u64 = 64;
 
 /// Bit 63 of `Str::len`: set means every byte of the view is below `0x80`, so
-/// the scalar count is the byte count and `str.length()` is a mask
-/// (VALUE-MODEL.md §3.1).
+/// the scalar count is the byte count and `str.length()` is a mask.
 pub const STR_ASCII_FLAG: u64 = 1 << 63;
 
 /// The byte length of a `Str`, once the ASCII flag is off it.
@@ -190,7 +184,7 @@ pub const LIST_LEN: usize = 1;
 
 /// Field indices into a closure's [`Layout::fields`].
 pub const CLOSURE_CODE: usize = 0;
-/// Null when the lambda captured nothing (VALUE-MODEL.md §7).
+/// Null when the lambda captured nothing.
 pub const CLOSURE_ENV: usize = 1;
 
 /// A pointer, on every target this compiles for.
@@ -338,10 +332,10 @@ impl Scalar {
     }
 
     /// Natural alignment, which for every scalar here is its size. `i128` is
-    /// 16-aligned rather than 8-aligned: VALUE-MODEL.md §1 does not say, and
-    /// this is what LLVM, clang and the SysV ABI all mean by `i128`, so
-    /// choosing anything else would make `cli/runtime`'s `#[repr(C)]` types
-    /// disagree with generated code at the one boundary that must not drift.
+    /// 16-aligned rather than 8-aligned: this is what LLVM, clang and the SysV
+    /// ABI all mean by `i128`, so choosing anything else would make
+    /// `cli/runtime`'s `#[repr(C)]` types disagree with generated code at the
+    /// one boundary that must not drift.
     pub fn align(self) -> u32 {
         self.size()
     }
@@ -364,12 +358,12 @@ impl Scalar {
 /// How an enum carries its discriminant.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum EnumRepr {
-    /// The value *is* the tag: every variant's payload area is empty
-    /// (VALUE-MODEL.md §6, first niche). Equality is an integer compare.
+    /// The value *is* the tag: every variant's payload area is empty (the first
+    /// niche). Equality is an integer compare.
     Bare { tag: Scalar },
-    /// `Option<T>` where `T` carries a pointer that is never null: the value
-    /// is a `T`, and `.None` is that pointer set to null (§6, second niche).
-    /// `null_at` is its offset, and `payload` is `T`.
+    /// `Option<T>` where `T` carries a pointer that is never null: the value is
+    /// a `T`, and `.None` is that pointer set to null. `null_at` is its offset,
+    /// and `payload` is `T`.
     Niche { null_at: Words, payload: Ty },
     /// `tag ++ payload`. The tag is at offset 0 and holds the variant's index
     /// in declaration order; the payload area starts at `payload`.
@@ -428,12 +422,12 @@ pub enum Repr {
     /// context of zero-sized implementations.
     Zero,
     Scalar(Scalar),
-    /// `{ base, ptr, len }` (VALUE-MODEL.md §3). `base` is null for a literal.
+    /// `{ base, ptr, len }`. `base` is null for a literal.
     Str,
-    /// `{ ptr, len }` (§4). `ptr` is a payload start, so the header is at
+    /// `{ ptr, len }`. `ptr` is a payload start, so the header is at
     /// `ptr - 16`.
     List,
-    /// `{ code, env }` (§7). `env` is null when nothing was captured.
+    /// `{ code, env }`. `env` is null when nothing was captured.
     Closure,
     /// Fields at [`Layout::fields`], in declaration order.
     Aggregate,
@@ -465,7 +459,7 @@ pub struct Layout {
 
 impl Layout {
     /// Never passed, never stored, never loaded — and dropped from every
-    /// signature it appears in (VALUE-MODEL.md §8).
+    /// signature it appears in.
     pub fn is_zero_sized(&self) -> bool {
         self.size == 0
     }
@@ -511,10 +505,8 @@ impl Layout {
 /// table is per compilation *unit* — it holds `Rc<Layout>` handles a unit's
 /// emission owns — but this is a walk of every constructor in the program
 /// followed by a strongly-connected-components pass, and building one per unit
-/// made a native build quadratic in the number of units
-/// (`design/PERFORMANCE.md` §6.4's first finding). Build one and hand it to
-/// every
-/// [`Layouts::with_cycles`].
+/// made a native build quadratic in the number of units. Build one and hand it
+/// to every [`Layouts::with_cycles`].
 pub struct Cycles {
     /// Recursion group per type constructor: the strongly connected components
     /// of "mentions, in a position that would be stored inline". Two
@@ -744,13 +736,12 @@ impl<'a> Layouts<'a> {
     /// Whether a value of this type occupies nothing, and so is dropped from
     /// every signature it appears in.
     ///
-    /// The rule VALUE-MODEL.md §8 is about: every implementation `platform/host`
-    /// exports is an empty struct, a context is a record of its
-    /// implementations, and a record of nothing is nothing. So on the platform
-    /// context `ctx` is not a parameter at all, and `list.map(ctx, f)` is
-    /// `map(xs, f)`. A `FixedBuffer` holding a budget is not zero-sized, and a
-    /// context binding one is passed — the cost is exactly the state a
-    /// capability holds.
+    /// The rule: every implementation `platform/host` exports is an empty
+    /// struct, a context is a record of its implementations, and a record of
+    /// nothing is nothing. So on the platform context `ctx` is not a parameter
+    /// at all, and `list.map(ctx, f)` is `map(xs, f)`. A `FixedBuffer` holding
+    /// a budget is not zero-sized, and a context binding one is passed — the
+    /// cost is exactly the state a capability holds.
     pub fn zero_sized(&mut self, ty: &Ty) -> bool {
         self.compute(ty).is_zero_sized()
     }
@@ -856,7 +847,7 @@ impl<'a> Layouts<'a> {
             TyKind::Con(id, args) => match &tables.tycon(*id).def {
                 TyDef::Prim(p) => match scalar_of(*p) {
                     Some(s) => Layout::scalar(s),
-                    // `Str`, and `Template`, which is `Str` (§3.3).
+                    // `Str`, and `Template`, which is `Str`.
                     None => Layout::words(3, Repr::Str),
                 },
                 // `derive Flags`: one word, a bit per field (`middle::flags`).
@@ -910,7 +901,7 @@ impl<'a> Layouts<'a> {
                 "`Self` reached middle::layout: a signature left an `impl` with its receiver \
                  type unresolved",
             ),
-            // `()` is nothing (§1). `Var`, `Param` and `Error` are not types a
+            // `()` is nothing. `Var`, `Param` and `Error` are not types a
             // monomorphized program contains either — a body reaching the
             // native branch has been checked and instantiated, and a build that
             // produced an `Error` stopped before it — but a defined empty
@@ -920,8 +911,8 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    /// Fields in declaration order, at natural alignment, C rules, size
-    /// rounded up to the alignment. Nothing is reordered (VALUE-MODEL.md §5).
+    /// Fields in declaration order, at natural alignment, C rules, size rounded
+    /// up to the alignment. Nothing is reordered.
     ///
     /// `owner` is `None` for a tuple and for a context, neither of which is a
     /// nominal type and so neither of which can be the head of a recursion
@@ -980,8 +971,8 @@ impl<'a> Layouts<'a> {
         // as a bare tag no value has anyway.
         let variants = tables.tycon(con).variants();
 
-        // Each variant is laid out independently, from the start of the
-        // payload area (§6). `record` answers one offset per field, in order.
+        // Each variant is laid out independently, from the start of the payload
+        // area. `record` answers one offset per field, in order.
         let mut payload_size = 0u32;
         let mut payload_align = 1u32;
         let relative: Dense<VariantId, Dense<FieldId, At>> = variants.map(|variant| {
@@ -997,9 +988,9 @@ impl<'a> Layouts<'a> {
         });
 
         // A payload area of no bytes is the first niche: the value is the tag,
-        // and equality on it is `a == b`. VALUE-MODEL.md §6 says it in fields —
-        // "a payload-free enum" — and this says it in bytes, which is the same
-        // set plus `Option<()>`, whose one field occupies nothing.
+        // and equality on it is `a == b`. In fields that is "a payload-free
+        // enum"; in bytes it is the same set plus `Option<()>`, whose one field
+        // occupies nothing.
         //
         // The variant offsets are kept rather than emptied: a zero-sized field
         // is still a field, and a `derive Show` folding over them needs the
@@ -1054,7 +1045,7 @@ impl<'a> Layouts<'a> {
     ///
     /// An enum is not searched. Which of its pointers exist depends on the
     /// tag, so none of them is unconditionally there; general niche discovery
-    /// is deferred (§6).
+    /// is deferred.
     fn niche(&mut self, ty: &Ty) -> Option<Words> {
         let tables = self.tables;
         match ty.kind() {
@@ -1101,7 +1092,7 @@ impl<'a> Layouts<'a> {
     }
 
     // -----------------------------------------------------------------------
-    // The `Allocator` cost model (MEMORY.md §7.1)
+    // The `Allocator` cost model
     // -----------------------------------------------------------------------
     //
     // A *defined* charge, computed from the types, so that both backends and
@@ -1110,14 +1101,14 @@ impl<'a> Layouts<'a> {
     // language says so: a `Str` view has no `Allocator` bound (`str.buri:26-45`),
     // and SPEC 10.5 says fixed-size construction never requires `Allocator`.
     //
-    // **Nothing in the compiler calls these, and that is not a reason to
-    // delete them.** MEMORY.md §7.1 names the table three times over — here,
-    // in `platform/effect`'s source above the `Allocator` declaration, and in
-    // `core/alloc`'s `strBytes`, `listBytes` and `closureBytes` — and calls a
-    // change to any row a breaking change to observable behaviour. The
-    // charge a running program accounts for is `core/alloc`'s spelling; this
-    // one is the model as the layout table computes it, and the tests below
-    // are what would notice the two spellings parting company.
+    // **Nothing in the compiler calls these, and that is not a reason to delete
+    // them.** The table is named three times over — here, in
+    // `platform/effect`'s source above the `Allocator` declaration, and in
+    // `core/alloc`'s `strBytes`, `listBytes` and `closureBytes` — and a change
+    // to any row is a breaking change to observable behaviour. The charge a
+    // running program accounts for is `core/alloc`'s spelling; this one is the
+    // model as the layout table computes it, and the tests below are what would
+    // notice the two spellings parting company.
 
     /// `16 + n * stride(T)` for a `[T]` of `n` elements.
     pub fn charge_list(&mut self, element: &Ty, n: u64) -> u64 {
@@ -1125,9 +1116,9 @@ impl<'a> Layouts<'a> {
         u64::from(HEADER_BYTES).saturating_add(n.saturating_mul(stride))
     }
 
-    /// `16 + size(record(F))` for a closure environment of captures `F`.
-    /// The environment is an ordinary record of the captured locals (§7), so
-    /// it is laid out by §5 like any other.
+    /// `16 + size(record(F))` for a closure environment of captures `F`. The
+    /// environment is an ordinary record of the captured locals, so it is laid
+    /// out like any other.
     pub fn charge_closure_env(&mut self, captures: &[Ty]) -> u64 {
         let (size, _, _) = self.record(None, captures);
         u64::from(HEADER_BYTES).saturating_add(u64::from(size))
@@ -1257,7 +1248,7 @@ impl<'a> Layouts<'a> {
 // The small arithmetic
 // ---------------------------------------------------------------------------
 
-/// `16 + n` for a `Str` of `n` UTF-8 bytes (MEMORY.md §7.1).
+/// `16 + n` for a `Str` of `n` UTF-8 bytes.
 pub fn charge_str(bytes: u64) -> u64 {
     u64::from(HEADER_BYTES).saturating_add(bytes)
 }
@@ -1281,8 +1272,7 @@ fn align_up(offset: u32, align: u32) -> u32 {
 }
 
 /// The smallest of `i8`/`i16`/`i32` that holds a discriminant for `count`
-/// variants (VALUE-MODEL.md §6). Tags are `0..count`, so 256 variants fit in a
-/// byte.
+/// variants. Tags are `0..count`, so 256 variants fit in a byte.
 fn tag_scalar(count: usize) -> Scalar {
     match count {
         0..=256 => Scalar::I8,
@@ -1296,7 +1286,7 @@ fn scalar_of(p: Prim) -> Option<Scalar> {
         Prim::Bool => Scalar::Bool,
         Prim::I8 | Prim::U8 => Scalar::I8,
         Prim::I16 | Prim::U16 => Scalar::I16,
-        // `Char` is a Unicode scalar value, not a code unit (§1).
+        // `Char` is a Unicode scalar value, not a code unit.
         Prim::I32 | Prim::U32 | Prim::Char => Scalar::I32,
         Prim::I64 | Prim::U64 => Scalar::I64,
         Prim::I128 | Prim::U128 => Scalar::I128,
@@ -1786,7 +1776,7 @@ mod tests {
     }
 
     /// `Template` is `Str`; there is no `Template` value at run time on either
-    /// backend (§3.3).
+    /// backend.
     #[test]
     fn a_template_is_a_string() {
         let t = tables();
@@ -2234,8 +2224,8 @@ mod tests {
         assert!(offsets_of(&layout, 1).is_empty());
     }
 
-    /// Row 5 of VALUE-MODEL.md §12: `Some(None)` and `None` collide on
-    /// JavaScript and do not collide natively.
+    /// `Some(None)` and `None` collide on JavaScript and do not collide
+    /// natively.
     #[test]
     fn option_of_option_gets_a_real_tag() {
         let mut t = tables();
@@ -2318,7 +2308,7 @@ mod tests {
     }
 
     /// The environment is an ordinary record of the captured locals, so it is
-    /// laid out by §5 and charged by MEMORY.md §7.1.
+    /// laid out and charged like any other record.
     #[test]
     fn a_closure_environment_is_an_ordinary_record() {
         let t = tables();

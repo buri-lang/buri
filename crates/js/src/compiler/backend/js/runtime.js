@@ -1023,7 +1023,7 @@ function $json_decode(j, d) {
 // ours**, and therefore shared: an array that arrived from the host carries no
 // `$u`, so it is copied and never written to. The fast path tests for `true`
 // rather than for the absence of a mark, because absence is the answer for
-// everything this backend did not make. design/native/MEMORY.md §5.5.
+// everything this backend did not make.
 //
 // An aggregate — a struct, a tuple, an enum, all of them arrays here — carries
 // no bit, because nothing writes into one: a functional update spells its
@@ -3750,10 +3750,9 @@ function $fsOrNull() {
 // A `Path` is a one-field struct, and generated code represents a struct as an
 // array of its fields — so what arrives here is `[text]` and what node wants is
 // the text. Unwrapping is the whole of the conversion, because `core/path`
-// normalized the spelling before the value became a `Path` (VALUE-MODEL.md §5
-// on the native side flattens the same one field to the same three C
-// parameters a `Str` was, which is why `cli/runtime/host.rs` needed no edit at
-// all for this).
+// normalized the spelling before the value became a `Path` (the native side
+// flattens the same one field to the same three C parameters a `Str` was, which
+// is why `cli/runtime/host.rs` needed no edit at all for this).
 function $osPath(p) {
   return p[0];
 }
@@ -5735,11 +5734,10 @@ function $actor_scopesLive() {
 
 // --- The reactive graph -----------------------------------------------------
 //
-// Auto-tracking, in the shape design/ui-reactivity.md commits to: the runtime
-// holds a pointer to the computation that is running, `read` records a
-// source -> computation edge, `write` marks dependents out of date and
-// schedules them, and dependencies are collected afresh on every run, so a
-// read behind an `if` is tracked exactly.
+// Auto-tracking: the runtime holds a pointer to the computation that is
+// running, `read` records a source -> computation edge, `write` marks
+// dependents out of date and schedules them, and dependencies are collected
+// afresh on every run, so a read behind an `if` is tracked exactly.
 //
 // One array of nodes, indexed by the `Int` a Buri `Signal<T>` carries. Four
 // kinds, told apart by `kind`:
@@ -6657,8 +6655,8 @@ function $dom_markup(node) {
 // rows that are not.
 
 // Meaning, lowered. Each entry is an element name followed by attribute
-// name-and-value pairs — the `role=` fallback of design/ui-reactivity.md, used
-// wherever HTML has no element that carries the meaning by itself.
+// name-and-value pairs — the `role=` fallback, used wherever HTML has no
+// element that carries the meaning by itself.
 const $TREE_ROLES = [
   ["nav"],
   ["main"],

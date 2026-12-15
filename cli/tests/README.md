@@ -44,7 +44,7 @@ cli/tests/
     llvm.rs               gated on `backend-llvm`
     stencil.rs            gated on `backend-stencil`: the copy-and-patch
                           backend, its leak parity, and its cross emission
-    agreement.rs          gated on either: VALUE-MODEL.md §12, both backends
+    agreement.rs          gated on either: JavaScript vs native, both backends
     matches.rs            gated on either: the generated matches, on every
                           backend, and the generator that writes them
     e2e.rs                gated on either: WHOLE PROGRAMS, real processes, real
@@ -130,7 +130,7 @@ sets of assertions disagreeing.
 | Unit tests (`cli/src/**`, `#[cfg(test)]`) | The lexer, parser, textproto reader, type unifier, JS printer, minifier, SHA-256, and SCC finder do what they claim in isolation. |
 | `language` | That a program means what SPEC says. The conformance repository through the real `buri test`, the reject corpus with its diagnostics recorded exactly, `core/*` typechecking against itself, every source in the repository parsing and formatting to a fixed point, and what the JavaScript backend compiles each construct to. |
 | `build` | What the build system does. One repository per rule with a manifest of what the CLI does in it, the worked monorepo, what the cache may and may not do read off `--explain`, that an action's spawn is deterministic and a perturbed environment changes neither bytes nor verdicts, what `buri watch` declares and re-runs, and the page `buri run` serves — read back over a socket from a real process. |
-| `native` | That the native backends agree with the reference one, and that the runtime under them holds. Bytes in and an executable out, the `buri_rt_*` C ABI driven from C, 3.8 million doubles of float rendering, whole programs through the copy-and-patch backend and LLVM, and VALUE-MODEL.md §12 row by row under both. `e2e` sits at the top of the trust ordering below. |
+| `native` | That the native backends agree with the reference one, and that the runtime under them holds. Bytes in and an executable out, the `buri_rt_*` C ABI driven from C, 3.8 million doubles of float rendering, whole programs through the copy-and-patch backend and LLVM, and each JavaScript-vs-native difference under both. `e2e` sits at the top of the trust ordering below. |
 | `docs` | That every fence is scannable and tagged, every link resolves, the assembled `SPEC.md` is not stale, and every example in every topic — and in the root `README.md` — compiles. |
 | `vectors` | That the Lean formalisation and protobuf's own conformance runner still agree with this toolchain. It replays checked-in vectors, so the suite needs neither tool installed. |
 | `formatting` | A directory per decision the formatter makes. Plus: every output is a fixed point, keeps its comments and tokens, and fits the margin. |
@@ -300,12 +300,12 @@ cargo test -p buri --features backend-llvm --test native
 BURI_RECOVERY_CAP=0 cargo test -p buri --test recovery   # every case, not a stride
 ```
 
-The toolchain is `buri` and the crates under `crates/` (`design/CRATES.md`), so
-the first line asks for the whole workspace. It leaves out `website`, which CI
-tests on its own, and `buri-llvm`, which needs LLVM installed: `cargo test -p
-buri-llvm --lib` is its unit tests. A unit test that compiles a snippet needs
-`driver`, which is `buri`'s, so those live in `cli/src/compiler/tests/` rather
-than beside the pass they test.
+The toolchain is `buri` and the crates under `crates/`, so the first line asks
+for the whole workspace. It leaves out `website`, which CI tests on its own, and
+`buri-llvm`, which needs LLVM installed: `cargo test -p buri-llvm --lib` is its
+unit tests. A unit test that compiles a snippet needs `driver`, which is
+`buri`'s, so those live in `cli/src/compiler/tests/` rather than beside the pass
+they test.
 
 A module is a name prefix, so `--test language conformance::` selects exactly
 what `--test conformance` used to.
@@ -325,11 +325,11 @@ echo '::1 localhost' | sudo tee -a /etc/hosts
 
 The first line is the whole suite. `cargo test -p buri` runs the same set, but
 one binary after another, which is over ten minutes on a ten-core mac. nextest
-runs every test in a process of its own and keeps the machine busy instead.
-It doesn't run doctests, hence the second command. `.config/nextest.toml` only
+runs every test in a process of its own and keeps the machine busy instead. It
+doesn't run doctests, hence the second command. `.config/nextest.toml` only
 schedules: it starts the longest tests first, runs 36 at once because most of
-them are waiting on macOS's check of a new executable (`design/PERFORMANCE.md`
-§6.51), and never kills, retries or filters one
+them are waiting on macOS's check of a new executable, and never kills, retries
+or filters one
 (`ci.rs::the_runner_config_never_kills_retries_or_filters_a_test`).
 
 Bless with `cargo test`, not nextest. A blessing corpus is written once per
@@ -360,7 +360,7 @@ run. A file with more untested branches only warns, since code moves between
 files.
 
 The baseline merges x86_64 Linux, arm64 Linux and arm64 macOS: a branch counts
-when any of them took it (`design/COVERAGE.md`). A local run measures one host,
+when any of them took it (`.notes/COVERAGE.md`). A local run measures one host,
 so it prints its numbers and compares nothing. CI's `coverage-baseline`
 artifact has lcov for each platform and for all of them merged, so the branches
 no test reaches can be read off main without running the suite:
@@ -472,15 +472,14 @@ order the case directories sort in, so a failing run prints exactly what a
 one-case-at-a-time run printed, and the earliest case to panic is the one
 re-raised. **The width is the run's**: tests run side by side, so every case
 takes a permit from one gate shared by the run (lock files, so it spans
-nextest's processes) and the number in flight is `available_parallelism`
-however many corpora are going. A waiting thread asks for a seat every 10 ms
-through handles it opened once, because a full run spends hours of thread time
-waiting, and opening each seat per ask was about 150 CPU-seconds of it. No
-process takes a seat while another holding fewer waits, so a corpus that gets
-the seats first can't keep them (`design/PERFORMANCE.md` §6.38).
-Nothing else is shared — a scratch tree is
-named for the process and a counter, goldens live one directory per case, and
-no case in a corpus that comes through `run_corpus` opens a socket.
+nextest's processes) and the number in flight is `available_parallelism` however
+many corpora are going. A waiting thread asks for a seat every 10 ms through
+handles it opened once, because a full run spends hours of thread time waiting,
+and opening each seat per ask was about 150 CPU-seconds of it. No process takes
+a seat while another holding fewer waits, so a corpus that gets the seats first
+can't keep them. Nothing else is shared — a scratch tree is named for the
+process and a counter, goldens live one directory per case, and no case in a
+corpus that comes through `run_corpus` opens a socket.
 
 Cases still build their stdlib cache each from cold, and a warm `.buri` copied
 in would not be free: a recorded report carries its own cache counts
@@ -607,8 +606,8 @@ nix develop .#perf -c cargo run -p buri --features backend-llvm,valgrind --examp
 ```
 
 - The `valgrind` feature builds a runtime that shows the tools each block and
-  lock (design/native/MEMORY.md §8). Without it memcheck sees a few big pages
-  and helgrind sees no lock at all.
+  lock. Without it memcheck sees a few big pages and helgrind sees no lock at
+  all.
 - `BURI_MEMCHECK` or `BURI_HELGRIND` makes `native/shared.rs` run every
   program the suite built under that tool (`native/valgrind.rs`), with its
   report in `runs/`. `buri` and cargo aren't, but each test process a
@@ -684,15 +683,13 @@ a `cli/src` edit, which is the column that matters because it is the loop.
 compiler cache, at load 11–25, the build took 52–71 s and the nextest half
 157 s. The build takes about 30 s more when `cli/build.rs` can't reuse a runtime
 archive from `~/.buri`. With the tests and the kept stores warm, the nextest
-half takes 96–122 s and about 560 CPU-seconds. Before `design/PERFORMANCE.md`
-§6.35, a quiet machine measured 116 s and 224 s. **Run cargo from `nix
-develop`.** Its cargo doesn't set `DYLD_LIBRARY_PATH`, which slows every
-process start under cargo by 30–130 ms.
+half takes 96–122 s and about 560 CPU-seconds. **Run cargo from `nix develop`.**
+Its cargo doesn't set `DYLD_LIBRARY_PATH`, which slows every process start under
+cargo by 30–130 ms.
 
-Most of the remaining CPU is the `buri` processes the tests start and the
-linker tools they call (§6.21). On a busy machine, check a change by its
-instructions retired rather than its wall time: one run per side reads to
-within about 1% (`design/PERFORMANCE.md` §8).
+Most of the remaining CPU is the `buri` processes the tests start and the linker
+tools they call. On a busy machine, check a change by its instructions retired
+rather than its wall time: one run per side reads to within about 1%.
 
 **Why the feature leg is three lines rather than one.** A plain
 `cargo test -p buri --features backend-llvm` runs 917 tests, and 843 of them are
@@ -1112,25 +1109,24 @@ counts every node the page asks it for, so "the page built nothing" is a number.
 `a_resumed_page_takes_the_markup_a_browser_would_have_handed_it` perturbs that
 markup one way per scenario, which is how one build asks fourteen questions.
 
-A real browser is not here, for `design/native/DECISIONS.md`'s reason — nothing
-in this repository can pin a Chromium build. The double is checked against one
-by hand instead: serve the worker's document with the page's module beside it and
-run `chrome-headless-shell --dump-dom` over it. That is what found the empty
-`class` and `style` attributes a resume used to write.
+A real browser is not here because nothing in this repository can pin a Chromium
+build. The double is checked against one by hand instead: serve the worker's
+document with the page's module beside it and run `chrome-headless-shell
+--dump-dom` over it. That is what found the empty `class` and `style` attributes
+a resume used to write.
 
 `native/agreement.rs` is the one such check outside `language/conformance.rs`,
 and it is about the *pair* of backends. It compiles a single `.buri` source
-through `actions::prepare_for_js` or `prepare_for_native` and `backend::select` twice — JavaScript under `bun`,
-native through the copy-and-patch backend or LLVM and `cc` — then compares the
-two outputs byte for byte. Every row of `design/native/VALUE-MODEL.md` §12 is a
-`#[test]`, so a failure names the row, and
-`every_row_of_the_table_names_a_test_that_exists` fails on a row whose test is
-missing. A row the native surface cannot reach yet gets a gap test naming the
+through `actions::prepare_for_js` or `prepare_for_native` and `backend::select`
+twice — JavaScript under `bun`, native through the copy-and-patch backend or
+LLVM and `cc` — then compares the two outputs byte for byte. Each
+JavaScript-vs-native difference is a `#[test]`, so a failure names it. A
+difference the native surface cannot reach yet gets a gap test naming the
 missing intrinsic *and* an `#[ignore]`d agreement test beside it, so neither can
 rot alone. It skips with a printed reason where `native_ready` is false or no
 JavaScript engine is on the path. A backend with no seat on this *host* is left
-out of the row by name and by reason, from `stencil_host::unavailable_reason`, so the
-rows light up the day the seat lands.
+out of the test by name and by reason, from `stencil_host::unavailable_reason`,
+so the tests light up the day the seat lands.
 
 Every `.js` and `.mjs` file `buri` writes to a scratch repository's
 `.buri/out` must parse. `Scratch` checks this when it drops

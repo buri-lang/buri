@@ -2031,7 +2031,7 @@ fn suite_key(
     let mut k = KeyBuilder::new(action, flags.mode);
     k.dependency(&base);
     // An instrumented build and its verdicts are never a plain run's, or the
-    // reverse (`design/COVERAGE.md`). Absent from a plain key, which keeps it.
+    // reverse (`.notes/COVERAGE.md`). Absent from a plain key, which keeps it.
     if flags.coverage {
         k.input("coverage", if flags.mcdc { b"mcdc" } else { b"1" });
     }
@@ -2380,7 +2380,7 @@ pub fn target_of(output: &Output) -> Target {
 /// first program to emit a unit files it and every other program of the build
 /// restores it, through the cache and `Flights`. On the `full` goals workspace
 /// that's 2,481 of 3,231 units, 18% of a cold dev build's CPU and 72% of a
-/// release build's (`design/COMPILER_PIPELINE.md`, sharing codegen).
+/// release build's.
 ///
 /// It holds because nothing a backend reads names the program. `Options` is
 /// the profile and the target, both in the key. The LLVM backend names each
@@ -2421,8 +2421,8 @@ pub fn codegen_key(
 ///
 /// Ordered, because link order determines symbol resolution order and therefore
 /// determines the bytes. The runtime archive is in it because editing the
-/// runtime relinks every artifact and recompiles none (BUILD-AND-WATCH.md
-/// §2.2), and nothing else in this key would notice.
+/// runtime relinks every artifact and recompiles none, and nothing else in
+/// this key would notice.
 ///
 /// This is a *different function* from `action_key(.., Action::Link)`, which
 /// stays exactly what it was and is what a JavaScript artifact is keyed on. The
@@ -6163,11 +6163,10 @@ mod tests {
 
     /// A target this toolchain refuses on this host, whatever the host.
     ///
-    /// **Not a Linux target**, which now links from every host
-    /// (ARCHITECTURE.md §9). The refused direction is macOS: a Linux host cannot
-    /// build a macOS artifact at all, and a macOS host has no cross-arch macOS
-    /// runtime — so a macOS target of the non-host architecture is refused on
-    /// every machine the suite runs on.
+    /// **Not a Linux target**, which now links from every host. The refused
+    /// direction is macOS: a Linux host cannot build a macOS artifact at all,
+    /// and a macOS host has no cross-arch macOS runtime — so a macOS target of
+    /// the non-host architecture is refused on every machine the suite runs on.
     fn cross_target() -> Target {
         let arch = match link::host_arch() {
             Some(Arch::X86_64) => Arch::Arm64,
@@ -6209,9 +6208,9 @@ mod tests {
 
     /// The capability lift: a Linux target is *ready* from any host with the
     /// native backend and archive compiled in, where it used to be refused as a
-    /// cross output. The runtime and sysroot are cross-built at link time
-    /// (ARCHITECTURE.md §9), so readiness is not a claim that the cross build has
-    /// happened — only that nothing structural forbids it.
+    /// cross output. The runtime and sysroot are cross-built at link time, so
+    /// readiness is not a claim that the cross build has happened — only that
+    /// nothing structural forbids it.
     #[test]
     fn a_linux_output_is_ready_from_any_host() {
         // The same precondition the host's own output has: a native backend

@@ -10,8 +10,8 @@
 //!
 //! So the suite compiles a C driver against the embedded archive with `cc` and
 //! runs it. `cc` is not a new requirement: the link step already drives the
-//! platform C compiler (CODEGEN-STENCIL.md §12), so a machine that can build
-//! a Buri artifact can build this driver.
+//! platform C compiler, so a machine that can build a Buri artifact can build
+//! this driver.
 //!
 //! The four things it proves:
 //!
@@ -19,10 +19,10 @@
 //!    the wrong arity, is a link error here rather than a miscompile later.
 //! 2. **The header is the header.** `rc`, `cap`, 16-byte alignment, the
 //!    `IMMORTAL` sentinel, drop-glue dispatch, and a heap that returns to its
-//!    starting size (MEMORY.md §2's leak property, on a corpus of one).
+//!    starting size (no leaks, on a corpus of one).
 //! 3. **The abort messages match JavaScript byte for byte**, which
 //!    `cli/tests/crash/` pins for the JavaScript backend and nothing pinned for
-//!    the native one until now (VALUE-MODEL.md §12 row 14).
+//!    the native one until now.
 //! 4. **The host capabilities work**, including the byte forms, the write
 //!    ordering between the buffered text stream and `writeBytes`, and the
 //!    append/rename/sync sequence a write-ahead log commits through.
@@ -519,7 +519,7 @@ fn a_walk_closure_builds_the_document() {
     assert!(out.status.success());
 }
 
-/// The scalar count `Str`'s ASCII flag stands in for (VALUE-MODEL.md §3.1),
+/// The scalar count `Str`'s ASCII flag stands in for,
 /// `[T]` construction, and 128-bit division.
 #[test]
 fn the_value_contract_holds() {
@@ -543,10 +543,10 @@ fn the_value_contract_holds() {
 /// The rendering surface — `cli/runtime/fmt.rs` and `hash.rs`.
 ///
 /// Every string and every number here is what the JavaScript runtime produces
-/// for the same input, which VALUE-MODEL.md §12 asks for and which this test is
-/// what pins natively. The float corpus lives next door in
-/// `native/float_parity.rs`, where four million values are checked against a
-/// JavaScript engine; these are the ones a reader would look up.
+/// for the same input, which the backends must agree on and which this test
+/// pins natively. The float corpus lives next door in `native/float_parity.rs`,
+/// where four million values are checked against a JavaScript engine; these are
+/// the ones a reader would look up.
 #[test]
 fn the_rendering_contract_matches_javascript() {
     if skip() {
@@ -695,8 +695,8 @@ fn the_list_surface_copies_and_retains() {
 /// abort apart from `main` answering `.Err` (status 1).
 ///
 /// A change to any of these on either backend breaks the other's corpus, which
-/// is the point: VALUE-MODEL.md §12 row 14 says the message and the status must
-/// agree, and this is the native half of the agreement.
+/// is the point: the message and the status must agree, and this is the native
+/// half of the agreement.
 #[test]
 fn abort_messages_match_the_javascript_backend() {
     if skip() {
@@ -1439,10 +1439,9 @@ fn no_frame_that_can_switch_threads_reads_a_thread_local() {
 /// loaded needs. Every program loads the runtime's core, `lib.rs`'s crate, so
 /// what that member needs, and what those members need in turn, is what every
 /// link reads. That closure must hold neither the network's own crate,
-/// `archive.rs`'s, nor TLS, HTTP/2, WebSockets or QUIC
-/// (`design/PERFORMANCE.md` §6.142). Nor may it hold the painter,
-/// `painter.rs`'s crate, or layout, shaping and rasterizing (§6.143), nor the
-/// sealing and signature checks, `sealer.rs`'s crate, or `ring` (§6.144).
+/// `archive.rs`'s, nor TLS, HTTP/2, WebSockets or QUIC. Nor may it hold the
+/// painter, `painter.rs`'s crate, or layout, shaping and rasterizing, nor the
+/// sealing and signature checks, `sealer.rs`'s crate, or `ring`.
 ///
 /// The closure is worked out from the archive's symbol table, so it is a count
 /// of what the linker is handed and not a timing.

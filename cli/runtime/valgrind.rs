@@ -1,6 +1,5 @@
 //! Valgrind client requests, so its tools see each block, each lock and each
-//! hand-off between threads rather than a few big pages, a futex and an atomic
-//! (`design/native/MEMORY.md` §8).
+//! hand-off between threads rather than a few big pages, a futex and an atomic.
 //!
 //! Only with the `valgrind` feature. Without it [`memcheck`] and [`helgrind`]
 //! are constant `false` and none of this is in the binary. With it, a program

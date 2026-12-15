@@ -1,10 +1,10 @@
 //! What one run spent its build on, counted rather than timed.
 //!
-//! An edit-and-rerun of `buri test` spends most of its time in the first
-//! launch of each newly written runner, then in the link (`design/PERFORMANCE.md`
-//! §6.79). Neither shows up in an instruction count, so these count the
-//! operations themselves. Each is the same on every run of one tree, whatever
-//! the load, so a test can pin it exactly. `BURI_PROFILE` prints them.
+//! An edit-and-rerun of `buri test` spends most of its time in the first launch
+//! of each newly written runner, then in the link. Neither shows up in an
+//! instruction count, so these count the operations themselves. Each is the
+//! same on every run of one tree, whatever the load, so a test can pin it
+//! exactly. `BURI_PROFILE` prints them.
 //!
 //! Off, each count is one load of a flag that was read once.
 

@@ -400,7 +400,7 @@ impl<'ctx> At<'ctx> {
 
     /// `base + bytes`, a `getelementptr inbounds i8`.
     ///
-    /// `inbounds` without exception, per CODEGEN-LLVM.md §3.4: every
+    /// `inbounds` without exception: every
     /// projection in this language is a field of a known layout or an index a
     /// bounds check has already turned into an `Option`, so the premise is
     /// enforced by the type system rather than assumed away.

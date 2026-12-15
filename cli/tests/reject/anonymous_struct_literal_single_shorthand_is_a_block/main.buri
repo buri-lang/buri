@@ -1,11 +1,10 @@
 // EXPECT: expected `World`, found `Str`
 //
-// The seam the grammar's scope leaves behind, pinned so that it shows as a
-// diff if it ever moves. `{ hi }` is one of the two strings both readings
-// accept, and the block wins it (design/grammar-rationale.md 12.3) — so this
-// is a block whose result is the parameter, and the diagnostic is an ordinary
-// mismatch rather than anything about literals. `{ hi, }`, `{ hi: hi }` and
-// `World { hi }` all build the struct.
+// The seam the grammar's scope leaves behind, pinned so that it shows as a diff
+// if it ever moves. `{ hi }` is one of the two strings both readings accept,
+// and the block wins it — so this is a block whose result is the parameter, and
+// the diagnostic is an ordinary mismatch rather than anything about literals.
+// `{ hi, }`, `{ hi: hi }` and `World { hi }` all build the struct.
 from "platform/effect" import { Allocator, Stdout };
 from "node" import { NodeHost };
 from "core/io" import * as io;

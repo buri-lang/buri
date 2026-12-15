@@ -898,8 +898,7 @@ const X10: u32 = 10;
 /// that a runaway recursion **faults** where it would otherwise have kept
 /// writing.
 ///
-/// Nine instructions, once per process, and the whole of the answer to
-/// `design/native/CODEGEN-STENCIL.md` §8. What it does is what the kernel does
+/// Nine instructions, once per process. What it does is what the kernel does
 /// for a thread stack — a `PROT_NONE` page on the side the stack grows towards
 /// — done by the program because this stack is a `__bss` block the program
 /// owns rather than a mapping the kernel made.

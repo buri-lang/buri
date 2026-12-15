@@ -185,7 +185,7 @@ pub fn start(color: bool, testing: bool) -> Reporter {
         t.color = color;
     }
     // Piped output notes work once a minute, so it ticks once a second: fewer
-    // clock-timed wakeups keep a counted build's cost still (§6.82).
+    // clock-timed wakeups keep a counted build's cost still.
     let every = Duration::from_millis(if term().live { 100 } else { 1000 });
     DRAWN.store(0, Relaxed);
     interrupt::listen();

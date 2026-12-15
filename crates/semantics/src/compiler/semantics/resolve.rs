@@ -1317,9 +1317,8 @@ impl<'a> Checker<'a> {
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
                 // Refused here, before any signature names it, so that every
-                // one that does gets the error type (design/static-rules.md
-                // rule 14). One left empty by a variant that did not read
-                // already has its syntax error.
+                // one that does gets the error type. One left empty by a
+                // variant that did not read already has its syntax error.
                 if t.list(d.variants).is_empty() {
                     self.valueless.insert(id);
                     if !d.recovered {
@@ -3079,7 +3078,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Struct field names and enum variant names must be unique within their
-    /// scope (design/static-rules.md rule 6).
+    /// scope.
     fn check_unique_field_names(&mut self, con: TyConId) {
         // Found under the borrow and reported after it, so that the check
         // reads the declaration in place rather than copying every field of
@@ -3100,8 +3099,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Enum variant names must be unique within their scope
-    /// (design/static-rules.md rule 6).
+    /// Enum variant names must be unique within their scope.
     fn check_unique_variant_names(&mut self, con: TyConId) {
         // A set rather than a `Vec` searched with `contains`: one arm per
         // variant is already the shape a wide enum has, and this was N²/2

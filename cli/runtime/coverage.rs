@@ -1,4 +1,4 @@
-//! `buri test --coverage`'s counts (`design/COVERAGE.md`).
+//! `buri test --coverage`'s counts (`.notes/COVERAGE.md`).
 //!
 //! `middle::coverage` puts a [`buri_rt_coverage_hit`] in front of every line it
 //! counts, and only in a coverage build, so a plain binary never calls this.

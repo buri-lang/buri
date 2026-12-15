@@ -15,7 +15,7 @@
 //! | [`conformance`] | `backend-stencil` | The `conformance/` corpus again, compiled natively rather than to JavaScript — the other half of `language::conformance`. Every program in it runs under the runtime's heap check, so "no block was leaked" is an invariant of the corpus rather than of a handful of leak tests. |
 //! | [`differential`] | `backend-stencil` | The same corpus through *both* pipelines, compared **per `test` block**: the same verdict on JavaScript and natively, for every block in every package the two can run. |
 //! | [`llvm`] | `backend-llvm` | The same for the LLVM backend, plus the attribute discipline read off the optimized IR. |
-//! | [`agreement`] | either native backend | VALUE-MODEL.md §12's rows, run under each native backend and compared against JavaScript. |
+//! | [`agreement`] | either native backend | Every way the backends could differ, run under each native backend and compared against JavaScript. |
 //! | [`reproducible`] | either native backend | Do two cold builds of one program, in two repositories, write the same executable on each backend? |
 //!
 //! # The net around `middle::rc`, and the bugs it was shown to catch

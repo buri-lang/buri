@@ -13,8 +13,8 @@
 // says the values are right; `native::conformance` runs the same blocks under
 // `BURI_RT_HEAP_CHECK` and that is where a skipped position that nobody freed
 // fails. Which is why every value below is *grown* rather than written as a
-// literal — a literal lives in the constant pool (VALUE-MODEL.md §5.2) and is
-// never a block anybody has to give back.
+// literal — a literal lives in the constant pool and is never a block anybody
+// has to give back.
 //
 // A field a `..` stands for is a skipped position too, and it is the one the
 // walk could not see: `..` left those fields out of the tree entirely, so

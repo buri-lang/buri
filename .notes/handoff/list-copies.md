@@ -1,9 +1,9 @@
 # List copies: where kvstore's runtime copies come from
 
-Done (design/PERFORMANCE.md §6.107): `[x, ..rest]` handed on where its list dies
-is `slice.owned` (`middle/slices.rs`, `buri_rt_list_slice_owned`).
+Done: `[x, ..rest]` handed on where its list dies is `slice.owned`
+(`middle/slices.rs`, `buri_rt_list_slice_owned`).
 
-Elements retained by runtime copies in a kvstore release run, before §6.107:
+Elements retained by runtime copies in a kvstore release run, before that change:
 
 - `map_replace_at` 999 K, `map_insert_at` 255 K, `map_remove_at` 133 K:
   orderedmap path copies of a shared map.

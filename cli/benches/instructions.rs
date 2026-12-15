@@ -1,5 +1,5 @@
 //! The instruction-count gate: fixed workloads, counted by cachegrind and held
-//! to `instructions/baseline.txt` (design/PERFORMANCE.md §9).
+//! to `instructions/baseline.txt`.
 //!
 //! ```text
 //! cargo bench -p buri --features backend-llvm --bench instructions               # check
@@ -64,10 +64,9 @@ const PROGRAMS: [&str; 7] = [
 /// builds. `--levels` counts it beside [`PROGRAMS`].
 const BENCHMARK: (&str, &str) = ("kvstore", "apps/soak/soak");
 
-/// The runtime kernels of design/PERFORMANCE.md §6.2, each a package under
-/// `instructions/kernels` with a C and a Rust version beside it. The gate
-/// counts each one's release and dev builds, and holds each build's
-/// [`EXACT`] counts as they are.
+/// The runtime kernels, each a package under `instructions/kernels` with a C
+/// and a Rust version beside it. The gate counts each one's release and dev
+/// builds, and holds each build's [`EXACT`] counts as they are.
 const KERNELS: [&str; 6] = [
     "primes",
     "queens",
@@ -114,13 +113,13 @@ fn main() {
         return;
     }
     if !cfg!(target_os = "linux") {
-        eprintln!("the instruction-count gate runs on Linux only: cachegrind does (design/PERFORMANCE.md §9)");
+        eprintln!("the instruction-count gate runs on Linux only: cachegrind does");
         std::process::exit(2);
     }
     let arch = std::env::consts::ARCH;
     let levels_asked = args.iter().any(|a| a == "--levels");
     if !cfg!(feature = "backend-llvm") {
-        eprintln!("this needs `--features backend-llvm`: it builds with `--release` (design/PERFORMANCE.md §9)");
+        eprintln!("this needs `--features backend-llvm`: it builds with `--release`");
         std::process::exit(2);
     }
     let gate = Gate::new();
@@ -159,7 +158,7 @@ fn main() {
     println!("{}", verdict.report.trim_end());
     if verdict.failed {
         println!(
-            "\nIf the change is deliberate, re-bless: run the gate with `-- --bless` (design/PERFORMANCE.md §9),\n\
+            "\nIf the change is deliberate, re-bless: run the gate with `-- --bless`,\n\
              or commit {} from this run as cli/benches/instructions/baseline.txt.",
             written.display()
         );

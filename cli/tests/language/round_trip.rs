@@ -3,9 +3,9 @@
 //!
 //! `core/buri/ast` is a second implementation of the grammar. The compiler's
 //! own parser cannot reach a program that runs on the JavaScript backend, which
-//! is where a generator runs, so the module reads Buri in Buri (see
-//! design/native/DECISIONS.md). A second implementation is worth having only if
-//! something holds it to the first, and this is that something.
+//! is where a generator runs, so the module reads Buri in Buri. A second
+//! implementation is worth having only if something holds it to the first, and
+//! this is that something.
 //!
 //! The question is not "does the text come back the same". It does not, and it
 //! should not: `print` has no page width, it drops line comments, it sorts the

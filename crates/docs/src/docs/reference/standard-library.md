@@ -2085,7 +2085,5 @@ There has to be a body to move.
 
 Why each of those stands where it does, and what would have to change, is
 written where the machinery is.
-[`design/native/MEMORY.md`](../../../../../design/native/MEMORY.md) §7 covers the
-cost model and the allocators.
-[`design/non-goals.md`](../../../../../design/non-goals.md) covers struct-of-arrays
+[`.notes/non-goals.md`](../../../../../.notes/non-goals.md) covers struct-of-arrays
 and the type-generating `derive` it would need.

@@ -700,7 +700,7 @@ pub(crate) fn twin_symbol(symbol: &str) -> String {
 const TWIN: &str = "$sync";
 
 /// The ownership half of `middle::rc`, which this branch of the pipeline runs
-/// for its increments alone (MEMORY.md §5.5), and the `async` column.
+/// for its increments alone, and the `async` column.
 ///
 /// Neither reads the other, so the column is worked out on a thread of its own
 /// beside the plan.

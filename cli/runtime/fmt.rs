@@ -1,12 +1,12 @@
 //! Rendering: floats, 128-bit integers, characters, and quoted strings.
 //!
-//! VALUE-MODEL.md §12 row 9 asks that `show` produce the same bytes on both
-//! backends. On JavaScript `show` of a `Float` is `$f64` (`runtime.js:84-90`),
-//! which is `String(n)` with a `.0` stuck on the integral cases — and
-//! `String(n)` is `Number::toString(n, 10)`, ECMA-262 §6.1.6.1.20. So the
-//! headline obligation of this file is that obligation: **a native `show(0.1)`
-//! and a JavaScript one are byte-identical**, and so are `show(1e21)`,
-//! `show(5e-324)`, `show(f64::MAX)` and every value in between.
+//! `show` must produce the same bytes on both backends. On JavaScript `show` of
+//! a `Float` is `$f64` (`runtime.js:84-90`), which is `String(n)` with a `.0`
+//! stuck on the integral cases — and `String(n)` is `Number::toString(n, 10)`,
+//! ECMA-262 §6.1.6.1.20. So the headline obligation of this file is that
+//! obligation: **a native `show(0.1)` and a JavaScript one are
+//! byte-identical**, and so are `show(1e21)`, `show(5e-324)`, `show(f64::MAX)`
+//! and every value in between.
 //!
 //! # How the shortest representation is found
 //!
@@ -499,9 +499,9 @@ fn escape_into(c: char, out: &mut String) {
 /// [`buri_rt_show_str`] is here: `$show`'s array arm is
 /// `"[" + $showEach(v, d[1]) + "]"` (`runtime.js:273`) with `$showEach` joining
 /// by `", "`, and a `show` that is not byte-identical across backends is a
-/// failure report that depends on which backend built it (VALUE-MODEL.md §12
-/// row 9). Two code generators spelling the brackets and the separator for
-/// themselves would be two places for that to drift.
+/// failure report that depends on which backend built it. Two code generators
+/// spelling the brackets and the separator for themselves would be two places
+/// for that to drift.
 ///
 /// The elements arrive **already rendered** — `middle/derives.rs`'s
 /// `deriveArrayShow` is `([T], fn(T) -> Str) -> Str`, and a backend calls that
@@ -548,12 +548,12 @@ pub unsafe extern "C" fn buri_rt_show_list(xs: *const u8, count: u64, out: *mut 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_show_str(ptr: *const u8, len: u64, out: *mut BuriStr) {
     // The **stored** length, flag and all: bit 63 of a `Str`'s length is the
-    // ASCII flag (VALUE-MODEL.md §3.1), and every entry in `text.rs` masks it
-    // off before using the value as a byte count. This one did not, and a
-    // backend that passed the word unmasked asked for a slice of `2^63 + n`
-    // bytes. Masking here rather than at two call sites is what makes the rule
-    // "a runtime entry taking a `Str` length takes the stored word", which is
-    // the rule the rest of the runtime already follows.
+    // ASCII flag, and every entry in `text.rs` masks it off before using the
+    // value as a byte count. This one did not, and a backend that passed the
+    // word unmasked asked for a slice of `2^63 + n` bytes. Masking here rather
+    // than at two call sites is what makes the rule "a runtime entry taking a
+    // `Str` length takes the stored word", which is the rule the rest of the
+    // runtime already follows.
     let n = (len & BURI_RT_STR_LEN_MASK) as usize;
     let src = if ptr.is_null() || n == 0 {
         &[][..]
@@ -849,7 +849,7 @@ mod tests {
     }
 
     /// A null block with no elements is the empty `[T]` every backend answers
-    /// for `list.empty` (VALUE-MODEL.md §4), and it renders as `[]`.
+    /// for `list.empty`, and it renders as `[]`.
     #[test]
     fn a_null_block_renders_as_the_empty_list() {
         let mut out = BuriStr::empty();

@@ -6,11 +6,6 @@
 //! comment is a miscompile that only shows up as a wrong answer at run time, so
 //! the rules are stated here once and cited from both.
 //!
-//! Design: `design/native/VALUE-MODEL.md` §10 (why a Rust staticlib),
-//! `design/native/MEMORY.md` §5 (the counts and the allocator),
-//! `design/native/BUILD-AND-WATCH.md` §2.2 (how it is built and embedded),
-//! `design/native/CODEGEN-STENCIL.md` §5, §5.1 (who calls what).
-//!
 //! ## 0. What this crate is, and what it is not
 //!
 //! It is not the whole of the 203 `runtime.js` functions. It is what a
@@ -24,8 +19,8 @@
 //!   * **rendering and hashing** ([`fmt`], [`hash`]) — the shortest-round-trip
 //!     float formatter, 128-bit decimal, quoted `Show`, and FNV-1a over UTF-16
 //!     code units. Every one of them has to produce *the same bytes as
-//!     JavaScript* (VALUE-MODEL.md §12), which makes them a shared body rather
-//!     than something each backend open-codes and gets subtly differently;
+//!     JavaScript*, which makes them a shared body rather than something each
+//!     backend open-codes and gets subtly differently;
 //!   * **`core/str` and the block-copying half of `core/list`** ([`text`],
 //!     [`list`]) — UTF-8 slicing with the ASCII fast path, and the `[T]`
 //!     producers that are a copy plus a retain;
@@ -91,19 +86,19 @@
 //!
 //! ## 2. The calling convention
 //!
-//! `extern "C"` — the *platform* ABI, not the flattened Buri-to-Buri one
-//! (VALUE-MODEL.md §5.1). This is the single place in a Buri artifact where a
-//! platform ABI appears, and it is why the runtime is Rust with `#[repr(C)]`
-//! types rather than anything cleverer.
+//! `extern "C"` — the *platform* ABI, not the flattened Buri-to-Buri one the
+//! backends use between Buri functions. This is the single place in a Buri
+//! artifact where a platform ABI appears, and it is why the runtime is Rust
+//! with `#[repr(C)]` types rather than anything cleverer.
 //!
 //! Five rules make every signature below mechanical from the Buri one:
 //!
-//! 1. **Every parameter is a scalar leaf.** An aggregate parameter is
-//!    flattened into its leaves, in declaration order, exactly as VALUE-MODEL
-//!    §5.1 flattens a Buri call. So a `Str` argument is *three* parameters —
-//!    `base`, `ptr`, `len` — and a `[T]` argument is two. Nothing is ever
-//!    passed as a by-value aggregate, so no SysV classification rule and no
-//!    aggregate-parameter support in a backend is ever needed.
+//! 1. **Every parameter is a scalar leaf.** An aggregate parameter is flattened
+//!    into its leaves, in declaration order, exactly as a Buri call flattens
+//!    one. So a `Str` argument is *three* parameters — `base`, `ptr`, `len` —
+//!    and a `[T]` argument is two. Nothing is ever passed as a by-value
+//!    aggregate, so no SysV classification rule and no aggregate-parameter
+//!    support in a backend is ever needed.
 //!
 //! 2. **A scalar result is returned; an aggregate result is written through an
 //!    out-pointer.** A function producing a `Str` takes `out: *mut BuriStr` and
@@ -114,10 +109,10 @@
 //! 3. **A sum-typed result returns its discriminant as an `i32`, and its
 //!    payload through out-pointers.** The runtime does *not* know how
 //!    `middle::layout` encoded `Option<Str>` or `Result<Str, IoError>` — that
-//!    is the backend's business, and a niche (VALUE-MODEL.md §6) can change
-//!    without touching this file. So the boundary is explicit:
-//!    [`BURI_OK`] (`-1`) means the success arm, and `0 ..= n` is the error
-//!    variant's index in *declaration order* in `platform/effect`.
+//!    is the backend's business, and a niche can change without touching this
+//!    file. So the boundary is explicit: [`BURI_OK`] (`-1`) means the success
+//!    arm, and `0 ..= n` is the error variant's index in *declaration order* in
+//!    `platform/effect`.
 //!
 //!    An `Option<T>` is the case with exactly one non-success arm, so it uses
 //!    the same convention with nothing added: [`BURI_OK`] and the payload
@@ -242,7 +237,7 @@
 //!   * a **tagged** enum, since a bare one has no payload area;
 //!   * whose variants each carry nothing or **one field at the payload area's
 //!     start**, with at least one carrying it;
-//!   * whose payload area is 24 bytes, which is a `Str` (VALUE-MODEL.md §3).
+//!   * whose payload area is 24 bytes, which is a `Str`.
 //!
 //! Every payload-carrying variant then keeps its message at the same offset,
 //! so one address serves whichever variant `n` names. `IoError`'s `Other(Str)`
@@ -335,8 +330,8 @@
 //!
 //! * A **parameter is borrowed.** No runtime function increments or decrements
 //!   a count on anything it was passed. The caller's own reference keeps the
-//!   value alive for the duration of the call, which is MEMORY.md §5.2's
-//!   borrowed-parameter rule applied to the FFI edge.
+//!   value alive for the duration of the call, which is the borrowed-parameter
+//!   rule applied to the FFI edge.
 //! * A **result is owned**, with `rc == 1`, transferred to the caller. The
 //!   caller is what eventually decrefs it.
 //! * A runtime function never stores a pointer it was passed — **except
@@ -346,17 +341,15 @@
 //!   third rule cannot hold for them and the second is extended instead: an
 //!   actor entry that keeps a block takes a reference on it
 //!   ([`buri_rt_incref`]) and gives that reference away again when it hands the
-//!   block back, and every block it takes is handed back — to a step, to
-//!   `stop` in the list `mailboxRest` answers, or to the `mailboxClose` that answers the final
-//!   state. What crosses is always a one-element `[T]`, which is `{ ptr, len }`
-//!   whatever `T` is (VALUE-MODEL.md §4), so nothing about the element ever
-//!   reaches this crate: it never indexes one, never copies an element out of
-//!   one, and never frees one. `rt.rs`'s `Held` is the type that carries the
-//!   rule, and `core/actor`'s own header states it from the other side.
+//!   block back, and every block it takes is handed back — to a step, to `stop`
+//!   in the list `mailboxRest` answers, or to the `mailboxClose` that answers
+//!   the final state. What crosses is always a one-element `[T]`, which is `{
+//!   ptr, len }` whatever `T` is, so nothing about the element ever reaches
+//!   this crate: it never indexes one, never copies an element out of one, and
+//!   never frees one. `rt.rs`'s `Held` is the type that carries the rule, and
+//!   `core/actor`'s own header states it from the other side.
 //!
 //! ## 4. The heap layout
-//!
-//! Per VALUE-MODEL.md §2 and MEMORY.md §5.1:
 //!
 //! ```text
 //!   p - 16   u64  rc     reference count, or IMMORTAL (u64::MAX)
@@ -368,34 +361,33 @@
 //! Every pointer that crosses this boundary — every `buri_rt_alloc` result,
 //! every `BuriStr::base`, every `BuriList::ptr` — is a **payload** pointer, so
 //! the header is always at `p - 16` and `incref`/`decref` are one sequence in
-//! the whole program. VALUE-MODEL.md §3 writes `Str::base` as `*Header`; it is
-//! the payload pointer of the allocation the header belongs to, which is the
-//! same pointer shape as everything else, and the distinction is load-bearing
-//! enough to say twice.
+//! the whole program. `Str::base` is the payload pointer of the allocation the
+//! header belongs to, which is the same pointer shape as everything else, and
+//! the distinction is load-bearing enough to say twice.
 //!
-//! `incref` and `decref` are **open-coded by both backends** and are not calls
-//! (MEMORY.md §5.1). [`buri_rt_incref`] and [`buri_rt_decref`] exist for the
-//! runtime's own use and for a defensive build, not for the hot path.
+//! `incref` and `decref` are **open-coded by both backends** and are not calls.
+//! [`buri_rt_incref`] and [`buri_rt_decref`] exist for the runtime's own use
+//! and for a defensive build, not for the hot path.
 //!
 //! ## 5. The allocator, in v1
 //!
-//! **`malloc`-backed, one block per allocation, no size classes.** MEMORY.md
-//! §5.4 describes segregated free lists over `mmap` chunks and says both
-//! backends open-code the fast path; that is the growth path and it is not v1.
-//! v1 is a call to [`buri_rt_alloc`], which is `std::alloc::alloc` with a
-//! 16-byte alignment and the header written. The reason to ship this first is
-//! that the size-class allocator is an optimization with no observable
-//! behaviour of its own — the header, the counts, `cap`, the reuse test and the
-//! `Allocator` cost model (MEMORY.md §7, which is *defined* and not measured) are
-//! all identical either way — so it can be replaced under a green test suite
-//! rather than co-developed with the backends.
+//! **`malloc`-backed, one block per allocation, no size classes.** Segregated
+//! free lists over `mmap` chunks, with both backends open-coding the fast path,
+//! are the growth path and not v1. v1 is a call to [`buri_rt_alloc`], which is
+//! `std::alloc::alloc` with a 16-byte alignment and the header written. The
+//! reason to ship this first is that the size-class allocator is an
+//! optimization with no observable behaviour of its own — the header, the
+//! counts, `cap`, the reuse test and the `Allocator` cost model (which is
+//! *defined* and not measured) are all identical either way — so it can be
+//! replaced under a green test suite rather than co-developed with the
+//! backends.
 //!
 //! ## 5.1 `Allocator`, which is accounting and not allocation
 //!
-//! Five symbols, and none of them reaches the heap or ends the process. MEMORY.md §7 makes the
-//! `Allocator` cost model a **definition** computed from the types rather than a
-//! measurement, so the accounting is a set of counters beside the allocator
-//! and not inside it:
+//! Five symbols, and none of them reaches the heap or ends the process. The
+//! `Allocator` cost model is a **definition** computed from the types rather
+//! than a measurement, so the accounting is a set of counters beside the
+//! allocator and not inside it:
 //!
 //!   * [`buri_rt_host_allocator_allocate`] — the platform's `Allocator`, which counts
 //!     nothing and answers the bytes it was asked for.
@@ -513,7 +505,7 @@
 //!
 //! macOS and Linux, by `cfg(unix)` plus `std`. There is no Windows support and
 //! no cross-compilation: the archive is built for the host by `cli/build.rs`
-//! and for nothing else (ARCHITECTURE.md §9).
+//! and for nothing else.
 //!
 //! ## 8. Features, and the manifest that is not called `Cargo.toml`
 //!
@@ -606,8 +598,8 @@
 
 pub mod abort;
 /// Blocks up to 4 KiB from per-thread pages, the rest from the system: the
-/// compiler's own allocator (`design/PERFORMANCE.md` §6.54, §6.67, §6.179).
-/// Not under `cfg(test)`, where its tests count pages nothing else may take.
+/// compiler's own allocator. Not under `cfg(test)`, where its tests count pages
+/// nothing else may take.
 pub mod allocator;
 #[cfg(not(test))]
 #[global_allocator]
@@ -622,9 +614,8 @@ mod counts;
 /// `buri test --coverage`'s counts.
 mod coverage;
 /// `core/crypto`'s sealing and signature checks, through `ring`. Behind
-/// `crypto` beside `entropy`, and refused by name the same way without it.
-/// They live in `sealer.rs`'s crate (§6.144 of `design/PERFORMANCE.md`);
-/// runtime tests build them here, as one crate.
+/// `crypto` beside `entropy`, and refused by name the same way without it. They
+/// live in `sealer.rs`'s crate; runtime tests build them here, as one crate.
 #[cfg(all(test, feature = "crypto"))]
 mod crypto;
 /// `platform/effect/testing`'s element document and the readers a `Rendered` answers from
@@ -642,13 +633,13 @@ mod entropy;
 mod fmt;
 mod hash;
 pub mod host;
-/// The network half lives in `archive.rs`'s crate (§6.142 of
-/// `design/PERFORMANCE.md`); runtime tests build it here, as one crate.
+/// The network half lives in `archive.rs`'s crate; runtime tests build it here,
+/// as one crate.
 #[cfg(test)]
 mod http;
 mod list;
-/// The test host's loader: `buri test`'s debug suites, mapped into a host
-/// macOS has already checked (`design/PERFORMANCE.md` §6.85).
+/// The test host's loader: `buri test`'s debug suites, mapped into a host macOS
+/// has already checked.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod loader;
 mod math;
@@ -788,9 +779,9 @@ pub(crate) fn forget_frames_are_per_thread() {
 
 /// 128-bit division and remainder, in one call.
 ///
-/// CODEGEN-STENCIL.md §5: this is a hundred instructions on both backends and
-/// neither should inline it. Division by zero aborts here rather than at
-/// the call site, so the two backends share one message.
+/// This is a hundred instructions on both backends and neither should inline
+/// it. Division by zero aborts here rather than at the call site, so the two
+/// backends share one message.
 ///
 /// Every operand is a **pair of `u64`s, low half first**, rather than an
 /// `i128`: §2's first rule says a parameter is a scalar leaf, and a 128-bit
@@ -854,12 +845,11 @@ pub unsafe extern "C" fn buri_rt_i128_divmod(
 /// `exact_int_range` because past `2^53` a double cannot say *which* integer it
 /// is, so `.None` is the only honest answer it has. `Checked` is bounded by the
 /// numbers the *platform* has, and `.Some(v)` promises that `v` is the true
-/// result as this backend represents numbers (SPEC 6.2.2,
-/// `design/native/VALUE-MODEL.md` §12 row 2). Rust's `checked_*` is exactly that
-/// promise, including `i128::MIN.checked_div(-1)`, which is `None` because
-/// `2^127` has no two's-complement representation.
-/// `checked_rem` is the exception: `i128::MIN.checked_rem(-1)` is `None`, but the
-/// remainder is `0`. Only a zero divisor has no remainder.
+/// result as this backend represents numbers (SPEC 6.2.2). Rust's `checked_*`
+/// is exactly that promise, including `i128::MIN.checked_div(-1)`, which is
+/// `None` because `2^127` has no two's-complement representation. `checked_rem`
+/// is the exception: `i128::MIN.checked_rem(-1)` is `None`, but the remainder
+/// is `0`. Only a zero divisor has no remainder.
 ///
 /// `buri_rt_i128_saturating` clamps at the same bounds, as `$sat` does on the
 /// other backend: `Saturating` never had a second bound to lose.

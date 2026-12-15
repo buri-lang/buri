@@ -85,13 +85,12 @@
 //! # Which libc, on Linux
 //!
 //! **A Linux artifact is a static-PIE musl executable, or it is a refusal.**
-//! ARCHITECTURE.md §9 makes the output's portability a property of the
-//! toolchain rather than of the machine that ran it: the executable
-//! `buri build` produces has to run on a Linux that is not this one, and a
-//! glibc link cannot promise that. A statically linked glibc still dlopens a
-//! matching `libnss_*.so` from inside `getaddrinfo`, so the "static" binary
-//! resolves no hostnames on the older machine the staticness was for. musl was
-//! designed for this link.
+//! The output's portability is a property of the toolchain rather than of the
+//! machine that ran it: the executable `buri build` produces has to run on a
+//! Linux that is not this one, and a glibc link cannot promise that. A
+//! statically linked glibc still dlopens a matching `libnss_*.so` from inside
+//! `getaddrinfo`, so the "static" binary resolves no hostnames on the older
+//! machine the staticness was for. musl was designed for this link.
 //!
 //! Three tiers, in order, and `BURI_MUSL` (`baked` | `system` | `off`, and
 //! nothing else — `forced_libc` refuses a fourth spelling rather than ignoring
@@ -119,8 +118,7 @@
 //! `libc.a` and ships no `libpthread.a` stub, so `-lpthread` against the baked
 //! sysroot is `cannot find -lpthread` and the link ends there.
 //!
-//! **`-static-pie` and not `-static`**, matching the Linux link line
-//! CODEGEN-STENCIL.md states. The stencil and LLVM backends emit
+//! **`-static-pie` and not `-static`**. The stencil and LLVM backends emit
 //! position-independent code — the LLVM one through `RelocMode::PIC`, the
 //! stencil one through the `.data.rel.ro` constant pool `stencil/mod.rs`
 //! argues for — musl ships the `rcrt1.o` that self-relocates a static PIE
@@ -132,8 +130,8 @@
 //!
 //! # Reproducibility
 //!
-//! ARCHITECTURE.md §7 names three sources of nondeterminism, and the two that
-//! belong to the linker are closed here rather than compared for:
+//! A link has three sources of nondeterminism, and the two that belong to the
+//! linker are closed here rather than compared for:
 //!
 //! - **`LC_UUID`** stays: ld64's UUID is a content digest, so two identical
 //!   links carry one UUID. It used to be removed with `-no_uuid`, until macOS
@@ -145,8 +143,8 @@
 //!   in the linker's environment, the runtime archive is embedded bytes rather
 //!   than a freshly-`ar`'d one, and nothing here stamps a file.
 //!
-//! The third of §7's sources, absolute paths in debug info, doesn't arise: no
-//! backend writes a path into an object.
+//! The third source, absolute paths in debug info, doesn't arise: no backend
+//! writes a path into an object.
 //!
 //! # The directory
 //!
@@ -196,13 +194,13 @@ pub use crate::build::buildfile::{host_arch, host_platform};
 
 /// Whether this machine can link an artifact for `target`.
 ///
-/// The shape ARCHITECTURE.md §9 argues, and it is fixed rather than symmetric:
-/// **any host builds any Linux target, a macOS host builds macOS and Linux, and
-/// no Linux host builds a macOS artifact.** A Linux artifact is self-contained —
-/// static-PIE musl, no SDK — so the runtime archive and sysroot can be
-/// cross-built for it from anywhere ([`runtime_cross`]); a macOS artifact links
-/// against Apple's `libSystem` stubs, which do not ship, so it can only be built
-/// on a macOS host.
+/// The shape is fixed rather than symmetric: **any host builds any Linux
+/// target, a macOS host builds macOS and Linux, and no Linux host builds a
+/// macOS artifact.** A Linux artifact is self-contained — static-PIE musl, no
+/// SDK — so the runtime archive and sysroot can be cross-built for it from
+/// anywhere ([`runtime_cross`]); a macOS artifact links against Apple's
+/// `libSystem` stubs, which do not ship, so it can only be built on a macOS
+/// host.
 ///
 /// So the rule is: the target's own host ([`is_host_target`]) always links, and
 /// on top of that any host links a Linux target. The one direction left refused
@@ -292,11 +290,10 @@ pub fn dir(root: &Path, name: &str) -> PathBuf {
 ///
 /// A `String` was enough while the only two refusals were "wrong platform" and
 /// "no `cc`", both of which are one sentence with one remedy. The musl refusal
-/// is not: a reader who meets it needs to be told what the rule is
-/// (ARCHITECTURE.md §9), which half of the toolchain broke it, and that
-/// `BURI_MUSL=off` exists — and folding that into one `message` would put four
-/// sentences on the `error:` line, which is the shape this repository's
-/// diagnostics are built to avoid.
+/// is not: a reader who meets it needs to be told what the rule is, which half
+/// of the toolchain broke it, and that `BURI_MUSL=off` exists — and folding
+/// that into one `message` would put four sentences on the `error:` line, which
+/// is the shape this repository's diagnostics are built to avoid.
 ///
 /// One `fix` and not three, because [`Diagnostic::fix`] is one field and "every
 /// diagnostic has one": the alternatives are joined into it with "or", and the
@@ -411,7 +408,7 @@ impl Flavour {
     ///
     /// Both linkers start a thread per core by default. Past four, the extra
     /// threads mostly contend: four cut a link's CPU by half under mold and a
-    /// fifth under lld, and its wall time too (PERFORMANCE.md §6.138).
+    /// fifth under lld, and its wall time too.
     fn driver_flags(self) -> &'static [&'static str] {
         match self {
             Flavour::Mold => &["-fuse-ld=mold", "-Wl,--no-fork", "-Wl,--threads=4"],
@@ -902,9 +899,9 @@ fn select_cross(target: Target, driver: PathBuf) -> Result<CDriver, Refusal> {
     }
     let cross = runtime_cross::resolve(target)?;
     // `lld`, not the platform's usual mold-first probe: the cross recipe names
-    // the crt objects by hand and was proven with `-fuse-ld=lld`
-    // (ARCHITECTURE.md §9). A fixed flavour also keeps the link line the same on
-    // every host that cross-builds.
+    // the crt objects by hand and was proven with `-fuse-ld=lld`. A fixed
+    // flavour also keeps the link line the same on every host that
+    // cross-builds.
     let flavour = Flavour::Lld;
     // **Rustc's own `ld.lld`, not a system one.** Apple's `clang` ships no lld
     // and rejects the bare `-fuse-ld=lld` outright — `invalid linker name in
@@ -1102,7 +1099,7 @@ pub enum LibcMode {
     /// binary, and the link line is `rustc`'s own recipe for the triple
     /// (`-nodefaultlibs -nostartfiles`, the crt objects named by hand) because a
     /// cross host has no `libgcc` for the foreign architecture to leave to the
-    /// driver (ARCHITECTURE.md §9).
+    /// driver.
     MuslCross,
     /// The host's glibc, and therefore an artifact that runs where that glibc
     /// does. `BURI_MUSL=off` and nothing else reaches this.
@@ -1359,7 +1356,7 @@ fn refusal(triple: &str) -> Refusal {
     )
     .with_note(
         "Linux artifacts are statically linked against musl so that they run in any Linux \
-         environment (design/native/ARCHITECTURE.md §9)",
+         environment",
     );
     // A musl runtime can't link against glibc, so `off` is no way out there.
     match runtime_native::libc() {
@@ -1722,9 +1719,8 @@ fn read_toolchain_archive(file: &Path) -> Option<Vec<u8>> {
 /// the bytes its name says while it has the length it was written with. A
 /// member is written the first time a link needs it. Which members are there
 /// is kept in the directory's [`WRITTEN`] file, so a process checks only the
-/// members no earlier one did, rather than every member a link names
-/// (`design/PERFORMANCE.md` §6.148). A link the cut archives fail forgets
-/// that file ([`forget_member_files`]).
+/// members no earlier one did, rather than every member a link names. A link
+/// the cut archives fail forgets that file ([`forget_member_files`]).
 fn cut_archives(
     members: &Members,
     index: &members::Index<'_>,
@@ -1924,9 +1920,9 @@ impl CDriver {
     /// it.
     ///
     /// Not the driver's `-o` argument, deliberately: the driver is given the
-    /// relative name `artifact` because a name that varies is a name that
-    /// could vary the bytes, and ARCHITECTURE.md §7's byte-for-byte rebuild
-    /// check is a promise this file does not test its luck against.
+    /// relative name `artifact` because a name that varies is a name that could
+    /// vary the bytes, and the byte-for-byte rebuild check is a promise this
+    /// file does not test its luck against.
     fn claimed(&self) -> PathBuf {
         let mut name = self.dir.file_name().unwrap_or_default().to_os_string();
         name.push(".artifact");
@@ -2009,15 +2005,14 @@ impl CDriver {
                 // LC_UUID, and ld64's UUID is a content digest, so keeping it
                 // costs no reproducibility.
                 flags.push("-Wl,-dead_strip".into());
-                // Nothing loads an executable, so it needs no export trie
-                // (design/PERFORMANCE.md §6.150).
+                // Nothing loads an executable, so it needs no export trie.
                 flags.push("-Wl,-no_exported_symbols".into());
-                // ARCHITECTURE.md §7's third source of nondeterminism, on the
-                // linker's side of it. `ld64` records an `N_OSO` stab naming
-                // every input that carries debug information, as an absolute
-                // path — and the runtime archive carries debug information, so
-                // the artifact held `<repository>/.buri/link/<key>/libburi_rt.a`
-                // and therefore depended on where the repository was checked out
+                // The third source of nondeterminism, on the linker's side of
+                // it. `ld64` records an `N_OSO` stab naming every input that
+                // carries debug information, as an absolute path — and the
+                // runtime archive carries debug information, so the artifact
+                // held `<repository>/.buri/link/<key>/libburi_rt.a` and
+                // therefore depended on where the repository was checked out
                 // and on which cache key this link had. `-oso_prefix` strips a
                 // prefix from those names, and the link runs *in* the link
                 // directory (see `CDriver::link`), so `.` strips all of it: the
@@ -2031,15 +2026,15 @@ impl CDriver {
                 // archive was not built for.
             }
             _ if self.libc == LibcMode::MuslCross => {
-                // The **post-object** half of the cross recipe (ARCHITECTURE.md
-                // §9). Everything that precedes the objects — the mode flags and
-                // the crt-begin objects — is [`prelink_args`], because a link
-                // line resolves left to right and the crt objects are
-                // positional. Here go the library search path, the two
-                // libraries the archive did not carry, and the crt-end objects
-                // that close the sequence: `libburi_rt.a` precedes `-lc` so
-                // musl's own `__addtf3` references resolve against the archive's
-                // `compiler_builtins`, and `-lunwind` names the baked unwinder.
+                // The **post-object** half of the cross recipe. Everything that
+                // precedes the objects — the mode flags and the crt-begin
+                // objects — is [`prelink_args`], because a link line resolves
+                // left to right and the crt objects are positional. Here go the
+                // library search path, the two libraries the archive did not
+                // carry, and the crt-end objects that close the sequence:
+                // `libburi_rt.a` precedes `-lc` so musl's own `__addtf3`
+                // references resolve against the archive's `compiler_builtins`,
+                // and `-lunwind` names the baked unwinder.
                 flags.push("-L".into());
                 flags.push("musl/lib".into());
                 flags.push("-lc".into());
@@ -2076,9 +2071,9 @@ impl CDriver {
     /// the archive. The mode flags ride here too — `-nodefaultlibs
     /// -nostartfiles` because a cross host has no `libgcc` for the foreign
     /// architecture to leave to the driver, `--target=` to select the psABI, and
-    /// the reproducibility pair — so that the whole line matches the recipe
-    /// ARCHITECTURE.md §9 proves. Empty for a host link, which is what keeps that
-    /// path byte-identical.
+    /// the reproducibility pair — so that the whole line matches the recipe the
+    /// cross link was proven with. Empty for a host link, which is what keeps
+    /// that path byte-identical.
     fn prelink_args(&self) -> Vec<String> {
         if self.libc != LibcMode::MuslCross {
             return Vec::new();
@@ -2126,9 +2121,9 @@ impl CDriver {
                 // Every path is **relative**, and the driver is run with
                 // `current_dir` set to the link directory (`CDriver::link`).
                 // That is the same reproducibility discipline the object names
-                // are under (ARCHITECTURE.md §7): an absolute `-L` would put
-                // the checkout's path on the command line, and a command line
-                // is what `--check-reproducible` compares two of.
+                // are under: an absolute `-L` would put the checkout's path on
+                // the command line, and a command line is what
+                // `--check-reproducible` compares two of.
                 flags.push(format!(
                     "--target={}",
                     crate::compiler::backend::linux_triple(self.target.arch)
@@ -2532,17 +2527,16 @@ impl CDriver {
         // rather than by a second write of the same hundred megabytes.
         //
         // The driver is *run in* the link directory and every path it is given
-        // is relative to it, which is the other half of ARCHITECTURE.md §7's
-        // third source of nondeterminism. `ld64` records an input's path in an
-        // `N_OSO` stab for every input that carries debug information, and the
-        // runtime archive does: an artifact linked from
-        // `.buri/link/<key>/libburi_rt.a` carried that absolute path, so the
-        // same objects linked in two directories — which is exactly what
-        // `--check-reproducible` arranges — produced two different executables,
-        // and two checkouts at two paths produced two different executables for
-        // the same reason. Relative names make the recorded path
-        // `libburi_rt.a(...)`, which is a fact about the link and not about the
-        // machine.
+        // is relative to it, which is the other half of the third source of
+        // nondeterminism. `ld64` records an input's path in an `N_OSO` stab for
+        // every input that carries debug information, and the runtime archive
+        // does: an artifact linked from `.buri/link/<key>/libburi_rt.a` carried
+        // that absolute path, so the same objects linked in two directories —
+        // which is exactly what `--check-reproducible` arranges — produced two
+        // different executables, and two checkouts at two paths produced two
+        // different executables for the same reason. Relative names make the
+        // recorded path `libburi_rt.a(...)`, which is a fact about the link and
+        // not about the machine.
         //
         // An object read from the cache is named by its absolute path. No
         // backend writes debug information, so no `N_OSO` names it and the
@@ -2747,14 +2741,13 @@ impl CDriver {
     /// mold reads every member of every archive it is handed, needed or not,
     /// so its cost followed the archives' size rather than the program's. A
     /// small program needs about a fifth of the members, and a link handed
-    /// only those took 29% fewer instructions and wrote the same bytes
-    /// (`design/PERFORMANCE.md` §6.146).
+    /// only those took 29% fewer instructions and wrote the same bytes.
     ///
     /// The members are `build/members.rs`'s answer for the symbols the
-    /// program's objects need (`design/PERFORMANCE.md` §6.149). Each is a
-    /// file under `~/.buri/archive-members/`, written the first time a link
-    /// needs it, and the thin archives name them there, so a link writes a
-    /// few kilobytes rather than the members' megabytes.
+    /// program's objects need. Each is a file under `~/.buri/archive-members/`,
+    /// written the first time a link needs it, and the thin archives name them
+    /// there, so a link writes a few kilobytes rather than the members'
+    /// megabytes.
     ///
     /// `None` when something can't be read or written. The caller stages the
     /// whole archives again after the link either way.
@@ -4046,10 +4039,10 @@ mod tests {
         assert_ne!(choose(Platform::Macos).0, Flavour::Mold);
     }
 
-    /// The cross rule ARCHITECTURE.md §9 fixes: any host links any Linux
-    /// target, a macOS host links macOS and Linux, and no Linux host links a
-    /// macOS artifact. This is what keeps a declared macOS output on a Linux
-    /// host producing a diagnostic, while a Linux output on a mac now links.
+    /// The cross rule: any host links any Linux target, a macOS host links
+    /// macOS and Linux, and no Linux host links a macOS artifact. This is what
+    /// keeps a declared macOS output on a Linux host producing a diagnostic,
+    /// while a Linux output on a mac now links.
     #[test]
     fn any_host_links_linux_and_only_a_macos_host_links_macos() {
         // Neither JavaScript platform is a native link at all, and `Web` is the

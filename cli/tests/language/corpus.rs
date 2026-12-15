@@ -436,10 +436,10 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
 /// to fix it instead.
 ///
 /// `cli/benches/corpora` holds *output*: `benches/generate.rs` writes it and
-/// `manifest.txt` pins its bytes and their digest (`design/PERFORMANCE.md`
-/// §3.1). Since `GENERATOR_REVISION` 7 the last thing the generator does to a
-/// module is hand it to `formatting::source`, so a saved corpus **is** what
-/// `buri format` writes and belongs inside the walk rather than exempt from it.
+/// `manifest.txt` pins its bytes and their digest. Since `GENERATOR_REVISION` 7
+/// the last thing the generator does to a module is hand it to
+/// `formatting::source`, so a saved corpus **is** what `buri format` writes and
+/// belongs inside the walk rather than exempt from it.
 ///
 /// What it does not belong inside is `BURI_BLESS`. Laying the file out where it
 /// sits would write bytes no generator wrote, and the first thing anybody heard
@@ -453,7 +453,7 @@ const GENERATED_NOT_BLESSED: &[(&str, &str)] = &[
         "a saved benchmark corpus is output, so it is re-recorded rather than laid out: \
      `BURI_BLESS=1 cargo bench -p buri --bench compiler -- --record=<name>`. If \
      `benches/generate.rs` moved, `GENERATOR_REVISION` and the forty pinned manifests \
-     move with it (`design/PERFORMANCE.md` §6)",
+     move with it",
     ),
     (
         "cli/tests/matches",
@@ -555,9 +555,9 @@ fn canonical(rel: &str, name: &str, text: &str) -> Option<String> {
 ///
 /// This asks `git` for the list rather than reimplementing `.gitignore`, and it
 /// is the one place in the suite that shells out to it. The suite already reads
-/// `.github/`, `design/` and `formal/` off disk, so it already only runs inside
-/// this repository; needing the checkout those came from is that assumption
-/// said out loud.
+/// `.github/` and `formal/` off disk, so it already only runs inside this
+/// repository; needing the checkout those came from is that assumption said out
+/// loud.
 fn repository_files(root: &Path) -> Vec<PathBuf> {
     let mut names = git_names(root, &["ls-files", "-z"]);
     names.extend(git_names(
@@ -1147,7 +1147,7 @@ fn dependencies_stay_behind_the_bar() {
         found
     }
 
-    // The toolchain is `cli/` and the crates under `crates/` (design/CRATES.md).
+    // The toolchain is `cli/` and the crates under `crates/`.
     // A dependency on one of those is this repository's own code, declared by
     // `path`; everything else is held to the bar. A third-party dependency must
     // be optional itself, or sit in a crate `buri` itself depends on optionally,
@@ -1249,10 +1249,10 @@ fn dependencies_stay_behind_the_bar() {
     // on all three agreeing to the byte on two operating systems.
     // `manifest.toml`'s entries argue each one.
     //
-    // The set is four tables since the runtime became four crates (§6.142 to
-    // §6.144 of `design/PERFORMANCE.md`): `manifest.toml`'s, the archive's
-    // own, `core.toml`'s, the crate under it, `paint.toml`'s, the painter, and
-    // `crypto.toml`'s, the sealing and signature checks.
+    // The set is four tables since the runtime became four crates:
+    // `manifest.toml`'s, the archive's own, `core.toml`'s, the crate under it,
+    // `paint.toml`'s, the painter, and `crypto.toml`'s, the sealing and
+    // signature checks.
     const RUNTIME_ADMITTED: &[&str] = &[
         "cosmic-text",
         "getrandom",
@@ -1461,11 +1461,10 @@ fn dependencies_stay_behind_the_bar() {
     );
 
     // The default feature set is the one `cargo install buri` gets, and it must
-    // not be the one that needs LLVM installed (BUILD-AND-WATCH.md §2). The
-    // assertion is on the *property* rather than on the exact list: what has to
-    // hold is that a default install can compile a native debug binary with no
-    // crate behind it, which is `backend-stencil`, and that it does not need
-    // LLVM.
+    // not be the one that needs LLVM installed. The assertion is on the
+    // *property* rather than on the exact list: what has to hold is that a
+    // default install can compile a native debug binary with no crate behind
+    // it, which is `backend-stencil`, and that it does not need LLVM.
     let default = cli
         .lines()
         .find_map(|l| l.trim().strip_prefix("default = "))
@@ -1989,17 +1988,15 @@ fn text_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// No file under `cli/` names the backend that was removed on 2026-08-29,
 /// outside the allow-list below.
 ///
-/// Its directory under `cli/src/compiler/backend/` and its document under
-/// `design/native/` are both gone (`design/native/CODEGEN-STENCIL.md` §13).
-/// Ninety-nine comments went on pointing at files inside them — a reader who
-/// follows one opens nothing — and nothing held the count down, so it could
-/// only grow. This is what holds it at the allow-list.
+/// Its directory under `cli/src/compiler/backend/` and its design document are
+/// both gone. Ninety-nine comments went on pointing at files inside them — a
+/// reader who follows one opens nothing — and nothing held the count down, so
+/// it could only grow. This is what holds it at the allow-list.
 ///
 /// A comparison that has lost its subject is deleted; one that still has a
 /// surviving twin points at the twin, under `stencil/` or `llvm/`; a fact
-/// about the history is kept without the name. The history itself lives in
-/// `design/`, which is outside this walk, and so is `reference/`, which cites
-/// the upstream wasmtime tree rather than this one.
+/// about the history is kept without the name. `reference/`, which cites the
+/// upstream wasmtime tree rather than this one, is outside this walk.
 #[test]
 fn the_removed_backend_is_not_cross_referenced() {
     /// Every file allowed to name it, and why.
@@ -2041,8 +2038,7 @@ fn the_removed_backend_is_not_cross_referenced() {
                 "{rel}:{} names the removed backend, and that file is not on the \
                  allow-list {ALLOWED:?}. Say what is true now — the surviving \
                  counterpart under `stencil/` or `llvm/`, or the claim without the \
-                 pointer — rather than citing a file the tree no longer has. \
-                 `design/native/CODEGEN-STENCIL.md` §13 is where the history lives.",
+                 pointer — rather than citing a file the tree no longer has.",
                 n + 1
             );
         }

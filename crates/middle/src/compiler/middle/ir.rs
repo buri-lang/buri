@@ -8,21 +8,21 @@
 //! compromise between the two.
 //!
 //! The alternative — no shared CFG, and each native backend building its own
-//! SSA — is rejected on `design/native/CODEGEN-LLVM.md` §0's second
-//! instruction, "avoid `mem2reg`; generate optimized SSA form". A backend with
-//! an SSA-building frontend would build SSA for us and LLVM would not, so one
-//! backend's SSA would be real and the other's an artifact of `alloca`, which
-//! is exactly the divergence that makes two backends disagree.
+//! SSA — is rejected because LLVM should get optimized SSA, not `mem2reg`
+//! input. A backend with an SSA-building frontend would build SSA for us and
+//! LLVM would not, so one backend's SSA would be real and the other's an
+//! artifact of `alloca`, which is exactly the divergence that makes two
+//! backends disagree.
 //!
 //! The JavaScript backend does not consume this, deliberately: everything it
 //! needs from the shared work is in layer A, and going from a CFG back to
 //! structured JavaScript needs a relooper.
 //!
-//! The shape (`design/native/ARCHITECTURE.md` §2.1): `Func { sig,
-//! blocks, unit, facts }`, `Block { params, insts, term }`, and a `Term` of
-//! `Jump` / `Branch` / `Switch` / `Return` / `Unreachable`, where `Switch`'s
-//! `default` is `None` wherever the middle end proved the table total — which
-//! for an enum is always.
+//! The shape: `Func { sig, blocks, unit, facts }`,
+//! `Block { params, insts, term }`, and a `Term` of `Jump` / `Branch` /
+//! `Switch` / `Return` / `Unreachable`, where `Switch`'s `default` is `None`
+//! wherever the middle end proved the table total — which for an enum is
+//! always.
 //!
 //! # Where this differs from the sketch in the design, and why
 //!
@@ -42,15 +42,15 @@
 //!    means [`Term::targets`] exists, which is what a verifier, a predecessor
 //!    map and both backends' phi-filling passes each want.
 //!  * **Aggregates are values.** The sketch says a signature carries flattened
-//!    scalar leaves (VALUE-MODEL.md §5.1). Flattening an *enum* into leaves is
-//!    a statement about its bytes — the payload is a union — so it cannot be
-//!    done without the layout table, and the interface [`super::layout`]
-//!    presents answers sizes and field offsets rather than leaves. So
-//!    this IR keeps a struct, list, closure or context as one SSA value of
-//!    [`Type::Agg`], carrying the source `Ty` whose layout it has, and each
-//!    backend flattens at the ABI boundary from `Layouts`. A lowering that
-//!    flattened would be computing the value model a second time, in the one
-//!    place the design says there must be exactly one.
+//!    scalar leaves. Flattening an *enum* into leaves is a statement about its
+//!    bytes — the payload is a union — so it cannot be done without the layout
+//!    table, and the interface [`super::layout`] presents answers sizes and
+//!    field offsets rather than leaves. So this IR keeps a struct, list,
+//!    closure or context as one SSA value of [`Type::Agg`], carrying the source
+//!    `Ty` whose layout it has, and each backend flattens at the ABI boundary
+//!    from `Layouts`. A lowering that flattened would be computing the value
+//!    model a second time, in the one place the design says there must be
+//!    exactly one.
 //!
 //! Zero-sized values are kept, not dropped: `()` and a context of empty
 //! implementations are ordinary values of [`Type::Unit`] and [`Type::Agg`]
@@ -232,9 +232,9 @@ impl ResTy {
 
 /// What a value is, at the machine level.
 ///
-/// Scalars are the register shapes of VALUE-MODEL.md §1. Everything else is an
-/// [`Type::Agg`] naming the source type whose layout it has, which is what a
-/// backend hands to `Layouts::of`.
+/// Scalars are register shapes. Everything else is an [`Type::Agg`] naming the
+/// source type whose layout it has, which is what a backend hands to
+/// `Layouts::of`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
     /// `Bool` in a register. One byte in memory, values 0 and 1 only.
@@ -250,7 +250,7 @@ pub enum Type {
     /// the backends' own open-coding are what need it to exist.
     Ptr,
     /// `()`, and anything else with no bytes. Never loaded, never stored, and
-    /// dropped where a signature is built (VALUE-MODEL.md §8).
+    /// dropped where a signature is built.
     Unit,
     /// A struct, tuple, enum, list, `Str`, closure or context: one value whose
     /// layout is the source type's.
@@ -291,8 +291,8 @@ enum Kind {
 impl Type {
     /// The register shape of a primitive, where it has one.
     ///
-    /// `Str` and `Template` are aggregates (VALUE-MODEL.md §3) and answer
-    /// `None`, because naming their type needs the interner.
+    /// `Str` and `Template` are aggregates and answer `None`, because naming
+    /// their type needs the interner.
     pub fn of_prim(p: Prim) -> Option<Type> {
         Some(match p {
             Prim::Bool => Type::I1,
@@ -621,8 +621,8 @@ pub enum Const {
         negative: bool,
     },
     Float(f64),
-    /// UTF-8 bytes. A literal is `IMMORTAL` with a null `base`
-    /// (VALUE-MODEL.md §3), so it touches no allocator.
+    /// UTF-8 bytes. A literal is `IMMORTAL` with a null `base`, so it touches
+    /// no allocator.
     Str(Box<str>),
     Char(char),
     /// A null pointer: a closure with no environment, a literal `Str`'s base.
@@ -783,15 +783,15 @@ pub enum Inst {
         variant: VariantId,
         fields: Vec<ValueId>,
     },
-    /// A `[T]` of exactly these elements: one allocation (VALUE-MODEL.md §4).
+    /// A `[T]` of exactly these elements: one allocation.
     MakeArray {
         dest: ValueId,
         ty: ListTy,
         elems: Vec<ValueId>,
     },
-    /// `{ code, env }` (VALUE-MODEL.md §7). `env` is `None` for a lambda that
-    /// captures nothing, which is a null environment and a direct call at
-    /// every site the middle end can see.
+    /// `{ code, env }`. `env` is `None` for a lambda that captures nothing,
+    /// which is a null environment and a direct call at every site the middle
+    /// end can see.
     MakeClosure {
         dest: ValueId,
         func: FuncIdx,
@@ -816,10 +816,10 @@ pub enum Inst {
         variant: VariantId,
         field: FieldId,
     },
-    /// [`Inst::GetPayload`] of a **boxed** field (VALUE-MODEL.md §5.2) that
-    /// also takes the box's count: `dest` owns the counts inside the value,
-    /// and the box is gone. `middle::rc` has a match arm take its scrutinee
-    /// apart this way, so nothing releases the scrutinee after it.
+    /// [`Inst::GetPayload`] of a **boxed** field that also takes the box's
+    /// count: `dest` owns the counts inside the value, and the box is gone.
+    /// `middle::rc` has a match arm take its scrutinee apart this way, so
+    /// nothing releases the scrutinee after it.
     ///
     /// A backend frees a box nothing else holds without touching what is in
     /// it, or keeps it for the next box of its size; one that is shared gives
@@ -832,16 +832,15 @@ pub enum Inst {
         variant: VariantId,
         field: FieldId,
     },
-    /// The discriminant, as an `i32`. The width it is *stored* at is the
-    /// layout table's answer (VALUE-MODEL.md §6) and widening on load is the
-    /// backend's; the IR names the variant number, which is what a `Switch`
-    /// discriminates on.
+    /// The discriminant, as an `i32`. The width it is *stored* at is the layout
+    /// table's answer and widening on load is the backend's; the IR names the
+    /// variant number, which is what a `Switch` discriminates on.
     GetTag {
         dest: ValueId,
         agg: ValueId,
         ty: EnumTy,
     },
-    /// The element count of a `[T]`. Always O(1) (VALUE-MODEL.md §4).
+    /// The element count of a `[T]`. Always O(1).
     ArrayLen {
         dest: ValueId,
         array: ValueId,
@@ -926,7 +925,7 @@ pub enum Inst {
         args: Vec<ValueId>,
     },
     /// An operation the runtime supplies, by intrinsic key — `str.concat`,
-    /// `host.HostFileSystem.readFile`. One symbol each (VALUE-MODEL.md §10).
+    /// `host.HostFileSystem.readFile`. One symbol each.
     ///
     /// The key is an id into [`Program::intrinsics`], which is what lets a
     /// backend resolve every key once, before it emits, into a table this id
@@ -963,8 +962,8 @@ pub enum Inst {
     },
 
     // -- reference counting -------------------------------------------------
-    /// A saturating increment of the header count (MEMORY.md §5.1). Open-coded
-    /// by both backends, never called. **Placed from `middle::rc`'s plan.**
+    /// A saturating increment of the header count. Open-coded by both backends,
+    /// never called. **Placed from `middle::rc`'s plan.**
     IncRef {
         value: ValueId,
     },
@@ -1305,9 +1304,8 @@ fn renamer(old: ValueId, to: ValueId) -> impl Fn(&mut ValueId) + Copy {
 /// bound to on *this* edge.
 ///
 /// Per-edge arguments are why there is no critical-edge splitting anywhere in
-/// this design (CODEGEN-LLVM.md §2.1): the case that forces edge splitting in
-/// a mutable-slot IR — two predecessors wanting different values in one slot —
-/// is unrepresentable here.
+/// this design: the case that forces edge splitting in a mutable-slot IR — two
+/// predecessors wanting different values in one slot — is unrepresentable here.
 #[derive(Clone, Debug)]
 pub struct Target {
     pub block: BlockId,
@@ -1451,13 +1449,12 @@ pub struct Block {
 pub struct Signature {
     pub params: Vec<Type>,
     /// `()` included — a zero-sized result is dropped where the machine
-    /// signature is built, with the zero-sized parameters (VALUE-MODEL.md §8),
-    /// rather than here.
+    /// signature is built, with the zero-sized parameters, rather than here.
     pub ret: Type,
 }
 
 /// Whether the callee takes a reference count for a parameter or relies on the
-/// caller's (MEMORY.md §5.2), as `middle::rc` plans it.
+/// caller's, as `middle::rc` plans it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ownership {
     Own,
@@ -1472,8 +1469,8 @@ pub enum Passing {
     Borrow(Agg),
 }
 
-/// What SPEC 10.4's purity theorem says about a function, which is what
-/// CODEGEN-LLVM.md §3.1 turns into `memory(...)`.
+/// What SPEC 10.4's purity theorem says about a function, which is what the
+/// LLVM backend turns into `memory(...)`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Purity {
     /// No `ctx`, no effect-carrying `self`, cannot abort: `memory(none)`.
@@ -1516,7 +1513,7 @@ pub struct Facts {
 pub enum Body {
     Code(Code),
     /// An intrinsic key, by its id in [`Program::runtimes`]. The backend
-    /// declares an import and defines nothing (VALUE-MODEL.md §10).
+    /// declares an import and defines nothing.
     Runtime(Runtime),
 }
 
@@ -1967,7 +1964,7 @@ pub struct Func {
     /// `env` word holds: `closures` lifted this function out of a lambda.
     pub env: bool,
     /// The codegen unit this function belongs to: an index into
-    /// [`Program::units`] (ARCHITECTURE.md §5).
+    /// [`Program::units`].
     pub unit: u32,
     pub body: Body,
     pub span: Span,
@@ -2004,8 +2001,8 @@ pub struct Program {
     /// One per `monomorphize::Func`, under the same id, so a `FuncIdx` in an
     /// [`Inst::Call`] means the same thing on both sides of the lowering.
     pub funcs: Dense<FuncIdx, Func>,
-    /// Codegen units, in first-appearance order: `core_list`, `main`.
-    /// The object file for unit `u` is `units[u].o` (ARCHITECTURE.md §6.3).
+    /// Codegen units, in first-appearance order: `core_list`, `main`. The
+    /// object file for unit `u` is `units[u].o`.
     pub units: Vec<Unit>,
     /// Every source type the IR names, interned.
     pub types: TypeList,
@@ -2089,7 +2086,7 @@ impl Program {
     }
 }
 
-/// One codegen unit (ARCHITECTURE.md §5).
+/// One codegen unit.
 #[derive(Clone)]
 pub struct Unit {
     pub name: String,
@@ -2116,10 +2113,9 @@ pub struct Unit {
 /// convention worth a comment:
 ///
 ///  * **Every edge's arguments match the destination's parameters**, in count
-///    and in type. This is the whole of the block-parameter contract, and it
-///    is what LLVM's phi construction reads directly (CODEGEN-LLVM.md §2.1) —
-///    a mismatch there is an `add_incoming` with the wrong arity, which LLVM
-///    accepts and miscompiles.
+///    and in type. This is the whole of the block-parameter contract, and it is
+///    what LLVM's phi construction reads directly — a mismatch there is an
+///    `add_incoming` with the wrong arity, which LLVM accepts and miscompiles.
 ///  * **Every value is defined before it is used**, in the dominance sense.
 ///    An SSA form where that does not hold is one where a backend's own
 ///    verifier reports "instruction result used before definition" a wave
@@ -2130,8 +2126,7 @@ pub struct Unit {
 ///    to invent a rule for.
 ///
 /// Critical edges are *not* checked for, because the design does not forbid
-/// them: a per-edge argument list is what makes them harmless
-/// (CODEGEN-LLVM.md §2.1).
+/// them: a per-edge argument list is what makes them harmless.
 fn verify_func(program: &Program, func: &Func) {
     let Some(code) = func.code() else { return };
     let name = &func.debug_name;

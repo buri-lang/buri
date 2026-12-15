@@ -12,7 +12,7 @@
 // **These are `memory/test/copyout.buri`'s cases at a second boundary**, and
 // they are built the same way: every value that crosses is one the *program*
 // allocated rather than a literal, because a literal is `IMMORTAL` and lives in
-// the artifact's constant pool (VALUE-MODEL.md §5.2) and would survive whatever
+// the artifact's constant pool and would survive whatever
 // the copy did. Each case reads the value back **after** the scope has ended and
 // after `churn` has taken the same pages, so a pointer that still named the
 // first arena is a read of memory the kernel has taken away.

@@ -144,10 +144,10 @@ static PENDING: Mutex<Option<std::io::Error>> = Mutex::new(None);
 
 /// Lock, recovering from poisoning.
 ///
-/// The language has no threads (MEMORY.md §1), so a poisoned lock means a panic
-/// already happened inside this runtime. Recovering the buffer is strictly
-/// better than failing a second time on top of the first — in particular it is
-/// what lets an abort still flush what the program had printed.
+/// The language has no threads, so a poisoned lock means a panic already
+/// happened inside this runtime. Recovering the buffer is strictly better than
+/// failing a second time on top of the first — in particular it is what lets an
+/// abort still flush what the program had printed.
 fn lock<T>(m: &Mutex<T>) -> crate::sync::MutexGuard<'_, T> {
     match m.lock() {
         Ok(g) => g,
@@ -205,7 +205,7 @@ pub unsafe extern "C" fn buri_rt_argv_init(argc: i32, argv: *const *const u8) {
 
 /// Sets `PSTATE.DIT` on the calling thread. On an M3 or later Mac that also
 /// turns off the prefetcher that follows pointers it finds in loaded data,
-/// which cost the string programs up to 19% (PERFORMANCE.md §6.68).
+/// which cost the string programs up to 19%.
 ///
 /// A new thread starts with the bit clear, so every thread that runs Buri code
 /// calls this: the main thread here, and each scheduler thread in `rt.rs`.
@@ -1212,7 +1212,7 @@ pub unsafe extern "C" fn buri_rt_host_file_system_copy_file(
 
 /// One `[Header]` element, as it is laid out in the spine.
 ///
-/// `Header` is `struct { name: Str, value: Str }`, and VALUE-MODEL.md §5 lays a
+/// `Header` is `struct { name: Str, value: Str }`, and the value model lays a
 /// struct out as its fields back to back — so an element of a `[Header]` is two
 /// `BuriStr`s and the stride is 48. Declared here rather than inferred at the
 /// cast site so the shape has a name a reader can check against the Buri

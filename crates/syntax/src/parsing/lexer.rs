@@ -5,7 +5,7 @@
 //!
 //! * There is no `<<`, `>>`, or `?.` token. Their absence is what keeps
 //!   `Wrapper<Wrapper<Int>>` from mis-lexing and `x?.field` from needing a
-//!   token splitter (design/grammar-rationale.md 12.6).
+//!   token splitter.
 //! * Template interpolation is the only mode-dependent part. The lexer keeps
 //!   one stack of what is currently open — a brace or an interpolation hole —
 //!   so a `}` closing a block inside a hole is told apart from the `}` that
@@ -568,10 +568,10 @@ impl Drop for Tokens<'_> {
 impl<'a> Tokens<'a> {
     fn new(src: &'a str, file: FileId) -> Tokens<'a> {
         // Buri source runs about four bytes to the token, comments included,
-        // so this is the buffer the file needs rather than the first of a
-        // dozen doublings — each of which copied everything written so far.
-        // The side tables follow the goals workspace (§6.101): a token in 27
-        // is an integer, one in 64 a string, and a string cooks to 5 bytes.
+        // so this is the buffer the file needs rather than the first of a dozen
+        // doublings — each of which copied everything written so far. The side
+        // tables follow the goals workspace: a token in 27 is an integer, one
+        // in 64 a string, and a string cooks to 5 bytes.
         let n = src.len().wrapping_div(4).saturating_add(1);
         let Spare {
             mut records,
@@ -2234,7 +2234,7 @@ mod tests {
     #[test]
     fn tuple_access_is_three_tokens() {
         // `pair.0` must not lex as IDENT FLOAT — this is why a float literal
-        // has to begin with a digit (design/grammar-rationale.md 12.14).
+        // has to begin with a digit.
         assert_eq!(
             tokens("pair.0"),
             vec![

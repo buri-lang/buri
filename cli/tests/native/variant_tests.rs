@@ -129,7 +129,7 @@ fn each_variant_takes_its_own_arm() {
 /// to a slot and read back for each arm's test.
 const STEP_BOUND: u64 = 55;
 
-/// The match of `design/PERFORMANCE.md` §9's `match` program: a step builds
+/// The instruction-count gate's `match` program: a step builds
 /// one of five variants and a match tests it arm by arm, guards and all.
 const STEPS: &str = r#"
 from "core/env" import * as env;

@@ -2,9 +2,9 @@
 //!
 //! # Why the element type arrives as two extra parameters
 //!
-//! `[T]` is one block of `n` elements at their own stride (VALUE-MODEL.md §4),
-//! and the runtime does not know `T`. Two things follow, and both are passed in
-//! rather than looked up:
+//! `[T]` is one block of `n` elements at their own stride, and the runtime does
+//! not know `T`. Two things follow, and both are passed in rather than looked
+//! up:
 //!
 //! * **`stride`** — `middle::layout` computes it, so it is a compile-time
 //!   constant at every call site and costs an immediate operand.
@@ -35,10 +35,9 @@
 //! * **Everything taking a closure** — `map`, `filter`, `fold`, `any`, `all`,
 //!   `find`, `findIndex`, `count`, `sortBy` and the `Ctx` variants. A Buri
 //!   closure is `{ code, env }` where `code` is a thunk whose signature is the
-//!   *flattened* one of its own element type (VALUE-MODEL.md §5.1), so calling
-//!   one from C would mean synthesizing a call whose parameter list depends on
-//!   `T`. That is a backend's job by construction, and both backends emit the
-//!   loop directly.
+//!   *flattened* one of its own element type, so calling one from C would mean
+//!   synthesizing a call whose parameter list depends on `T`. That is a
+//!   backend's job by construction, and both backends emit the loop directly.
 //! * **`zip` and `flatten`.** `zip` builds a `[(A, B)]`, whose element layout —
 //!   the offset of the second field after alignment — is `middle::layout`'s
 //!   answer and not a function of the two strides. `flatten` reads a `[[T]]`,
@@ -289,7 +288,7 @@ pub(crate) fn block(count: usize, stride: usize) -> BuriList {
 }
 
 /// Where the `add` new elements of an append go, with the prefix already
-/// there — MEMORY.md §5.3's in-place growth, and the two fallbacks under it.
+/// there: in-place growth, and the two fallbacks under it.
 ///
 /// Three outcomes, in the order they are tried:
 ///
@@ -610,8 +609,8 @@ pub unsafe extern "C" fn buri_rt_list_concat(
 /// `list.push(self, ctx, item) -> [T]`.
 ///
 /// `[T]` is immutable *in the language*; the implementation writes past the end
-/// of a block nothing else can see, which is [`append_dest`]'s three paths and
-/// MEMORY.md §5.3. The result is a new value either way.
+/// of a block nothing else can see, which is [`append_dest`]'s three paths. The
+/// result is a new value either way.
 ///
 /// The item arrives through a pointer for the same reason a `Str` result does:
 /// `lib.rs` §2 rule 1 flattens an aggregate parameter into leaves, and a
@@ -634,12 +633,11 @@ pub unsafe extern "C" fn buri_rt_list_push(
     out: *mut BuriList,
 ) {
     let (n, s) = (len as usize, stride as usize);
-    // [`append_dest`]'s path 1, written out so that it ends in the item's
-    // copy: it calls nothing else, and a long item's `memcpy` is its tail
-    // call, so the push saves no registers. Paths 2 and 3 are out of line.
-    // Where the receiver is uniquely owned this allocates nothing —
-    // MEMORY.md §5.3, and the reason an accumulate-in-a-loop `push` is
-    // amortized O(1).
+    // [`append_dest`]'s path 1, written out so that it ends in the item's copy:
+    // it calls nothing else, and a long item's `memcpy` is its tail call, so
+    // the push saves no registers. Paths 2 and 3 are out of line. Where the
+    // receiver is uniquely owned this allocates nothing, which is why an
+    // accumulate-in-a-loop `push` is amortized O(1).
     if s != 0 && !ptr.is_null() {
         // SAFETY: the caller promises a live payload pointer.
         if let Some(cap) = unsafe { buri_rt_claim_unique(ptr) } {
@@ -996,7 +994,7 @@ mod tests {
     }
 
     /// One `push` per iteration over a uniquely-owned list allocates O(log n)
-    /// times, not O(n) — MEMORY.md §5.3's amortized O(1).
+    /// times, not O(n): amortized O(1).
     ///
     /// The loop is the shape a Buri `loop { .. continue(acc.push(c, i), ..) }`
     /// compiles to: the caller holds one reference, hands it to `push`

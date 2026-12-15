@@ -435,9 +435,8 @@ fn mint() -> i64 {
     id
 }
 
-/// The bytes a `Str` argument covers, its length masked of VALUE-MODEL.md
-/// §3.1's ASCII flag as every entry that takes a `Str` masks it
-/// (`cli/runtime/text.rs`'s header).
+/// The bytes a `Str` argument covers, its length masked of the ASCII flag as
+/// every entry that takes a `Str` masks it (`cli/runtime/text.rs`'s header).
 ///
 /// # Safety
 /// `ptr` and `len` are a readable range, or `ptr` is null with a zero length.

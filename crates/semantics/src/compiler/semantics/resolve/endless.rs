@@ -1,5 +1,4 @@
-//! Every type and every function has finitely many instantiations
-//! (design/static-rules.md rule 14).
+//! Every type and every function has finitely many instantiations.
 //!
 //! Each instantiation is compiled on its own, with a layout and glue of its
 //! own, so `enum Grow<T> { Deeper(Grow<Option<T>>), Here(T) }` would need

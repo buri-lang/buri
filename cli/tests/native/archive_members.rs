@@ -1,6 +1,5 @@
 //! A Linux link hands mold only the members of the baked archives and the
-//! host's `libgcc.a` a program can need (`design/PERFORMANCE.md` §6.146,
-//! §6.149).
+//! host's `libgcc.a` a program can need.
 //!
 //! mold reads every member of every archive it is handed, so a link handed the
 //! whole runtime archive, `libc.a`, `libunwind.a` and `libgcc.a` paid for all

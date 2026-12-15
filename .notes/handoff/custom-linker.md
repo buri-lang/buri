@@ -1,8 +1,7 @@
 # custom-linker handoff (2026-12-09, phase 4)
 
-Design and figures: `design/CUSTOM_LINKER.md`, "Prototype results" through "Linux". `buri` now writes macOS arm64 and
-Linux (musl, aarch64 and x86_64) dev builds itself. Any `BURI_LINKER` value (`lld`, `cc`, `system`, `mold`) links
-with a linker instead. Surgical is removed.
+`buri` now writes macOS arm64 and Linux (musl, aarch64 and x86_64) dev builds itself. Any `BURI_LINKER` value
+(`lld`, `cc`, `system`, `mold`) links with a linker instead. Surgical is removed.
 
 - Code: `cli/src/build/direct.rs` (runtime walk, host writer, the mapped output file), `splice.rs` (segments, fixups,
   symbols, signature, fall-back reason), `image.rs` (dead strip from `main`, layout, relocation),
@@ -14,7 +13,7 @@ with a linker instead. Surgical is removed.
   `direct::link` lays out the runtime, then the program with the host's `__DATA` as a gap between its code and
   constants (`image::Gap`, `Laid::hole`), then moves `__DATA` up past the code and writes the host.
 - Known gaps:
-  - No unwind tables in the runtime part. Nothing visible misses them: `design/CUSTOM_LINKER.md`, "No unwind tables".
+  - No unwind tables in the runtime part. Nothing visible misses them.
   - The test host is still linked by lld once per toolchain.
 - Linux: `cli/src/build/direct_elf.rs`, the default for baked and cross musl. In a Lima VM on `full`: link 0.21 s
   against mold's 0.74 s, build CPU 0.6 s lower, RSS, programs and `.buri` all smaller.

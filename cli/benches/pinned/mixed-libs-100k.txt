@@ -1,5 +1,4 @@
-# Provenance for a benchmark corpus. See design/PERFORMANCE.md §3.1
-# and the README beside this file.
+# Provenance for a benchmark corpus. See the README beside this file.
 name = mixed-libs-100k
 profile = mixed-libs
 generator_revision = 8

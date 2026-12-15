@@ -59,7 +59,6 @@ directions, porting nanosecond timestamps. So `I64`, `U64`, `I128` and `U128` ar
 The objection — it taxes every loop counter for a case most never reach — is
 real, and the design pays it rather than arguing it away. The narrow widths keep
 the `number` representation, and a loop counter that does not need the range can
-say `I32`. [`native/VALUE-MODEL.md`](./native/VALUE-MODEL.md) §12 has the size of
-the tax, measured on the conformance corpus rather than guessed. The alternative
+say `I32`. The alternative
 that stays refused is a target-dependent `Int` width, which trades a performance
 problem for a portability one.

@@ -1,8 +1,7 @@
 //! **The sticky shared bit**: the two claims that make writing into a list
 //! legal, and the one that makes it worth doing.
 //!
-//! `design/native/MEMORY.md` §5.5 is the design. What is asserted here is what
-//! the design has to be true for:
+//! What is asserted here is what the design has to be true for:
 //!
 //!  * **Provenance.** A JavaScript array this backend did not allocate carries
 //!    no bit, and absence reads as *shared*, so it is copied and never written

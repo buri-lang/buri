@@ -51,8 +51,8 @@ name = "buri_rt"
 # they predate the manifest and moving nineteen files to gain a level of nesting
 # would be churn in every doc link and every git blame. The root is
 # `archive.rs`, the network's modules; the rest is `lib.rs`, the crate
-# `core.toml` declares, so a program that never speaks the network links none
-# of it (`design/PERFORMANCE.md` §6.142).
+# `core.toml` declares, so a program that never speaks the network links none of
+# it.
 path = "archive.rs"
 # A static library and nothing else: `build/link.rs` hands the archive to the
 # platform C driver alongside the objects the backend emitted.
@@ -193,13 +193,12 @@ crate-type = ["staticlib"]
 # **The Linux budget did move, and it moved because it had never been
 # measured.** Every figure that script carried for Linux was the macOS delta
 # added to a number taken before any of these crates was linked. The first real
-# measurement (aarch64-unknown-linux-gnu, in the Linux container
-# BUILD-AND-WATCH.md §3.3.1 describes) put the archive at 12 407 786 bytes *before* HTTP/2 and 13 611 228
-# after — so Linux had been at 98.6 % of a 12 MiB budget for two slices, and
-# hyper's 1 203 442 bytes are what took it over. That delta is 1.56x the Darwin
-# one against an archive that is already 1.51x as large, which is ELF's price
-# for the same code rather than anything failing to be stripped. 14 MiB is the
-# re-measurement.
+# measurement (aarch64-unknown-linux-gnu, in the Linux container) put the
+# archive at 12 407 786 bytes *before* HTTP/2 and 13 611 228 after — so Linux
+# had been at 98.6 % of a 12 MiB budget for two slices, and hyper's 1 203 442
+# bytes are what took it over. That delta is 1.56x the Darwin one against an
+# archive that is already 1.51x as large, which is ELF's price for the same code
+# rather than anything failing to be stripped. 14 MiB is the re-measurement.
 #
 # **Since #225 the provider is `rustls-graviola`**, for post-quantum key
 # exchange: it offers X25519MLKEM768 first and falls back to X25519, as client
@@ -385,7 +384,7 @@ net-h3 = ["net", "dep:quinn"]
 crypto = ["buri-rt-core/crypto", "dep:buri-rt-crypto", "buri-rt-crypto/crypto"]
 paint = ["dep:buri-rt-paint", "buri-rt-paint/paint"]
 # Off: the client requests that show Valgrind's tools each block and lock, which
-# `buri`'s own `valgrind` feature turns on (design/native/MEMORY.md §8).
+# `buri`'s own `valgrind` feature turns on.
 valgrind = ["buri-rt-core/valgrind"]
 # Off: the retain and release counters, which `buri`'s own `rc-counts` turns on.
 rc-counts = ["buri-rt-core/rc-counts"]
