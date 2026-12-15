@@ -29,12 +29,13 @@
 //! element is `middle::vacate`'s placeholder: the element with every counted
 //! part replaced by an empty one.
 //!
-//! **When it runs.** The read is a `let` of an element with a count whose
-//! value reads the list once, with `get`, as `xs.getOr(i, d)` and
-//! `xs.get(i).withDefault(d)` do once inlined. The index is a name or a
-//! number, and the rest of the block reads `xs` once: as the receiver of a
-//! `replaceAt` at that index that runs whenever the block does. Anything else
-//! is left as it was.
+//! **When it runs.** The read is a `let` of an element with a count, typed as
+//! the list's elements, whose value reads the list once, with `get`, as
+//! `xs.getOr(i, d)` and `xs.get(i).withDefault(d)` do once inlined. A value
+//! made from the element, such as one of its fields, is no placeholder. The
+//! index is a name or a number, and the rest of the block reads `xs` once: as
+//! the receiver of a `replaceAt` at that index that runs whenever the block
+//! does. Anything else is left as it was.
 //!
 //! **The native branch only**, after `split`, which names the list a record
 //! held, and before `lower::lend_gets`, which would turn the read into an
@@ -47,7 +48,7 @@ use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{
     self, Expr, ExprKind, Local, Locals, PatKind, Pattern, Stmt,
 };
-use crate::compiler::semantics::types::{FuncIdx, LocalId};
+use crate::compiler::semantics::types::{FuncIdx, LocalId, TyKind};
 use crate::hash::Map;
 
 /// What a function call is, to this pass.
@@ -247,9 +248,14 @@ impl Elements<'_> {
         let [[list, index]] = gets.as_slice() else {
             return None;
         };
-        let ExprKind::Local(list) = list.kind else {
+        // The let binds an element, not a value made from one.
+        let (ExprKind::Local(list), TyKind::Array(elem)) = (&list.kind, list.ty.kind()) else {
             return None;
         };
+        if *elem != pattern.ty {
+            return None;
+        }
+        let list = *list;
         let index = match index.kind {
             ExprKind::Local(l) => bound.get(&l).copied().unwrap_or(index),
             _ => index,

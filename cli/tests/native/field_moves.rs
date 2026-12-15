@@ -665,3 +665,117 @@ fn a_heap_popped_through_its_record_is_changed_in_place() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A value made from a list's element, not the element itself, read before
+/// the element is written back at the same index: a payload of one of its
+/// fields, written back once and twice over. The values are the same on
+/// every backend, and every block is released once.
+#[test]
+fn a_value_made_from_an_element_answers_the_same_values() {
+    let test = r#"
+enum J { Num(Int), Arr([J]) }
+
+fn asArr(j: J): Option<[J]> {
+    match (j) {
+        .Arr(xs) => .Some(xs),
+        _ => .None,
+    }
+}
+
+fn sum(j: J): Int {
+    match (j) {
+        .Num(n) => n,
+        .Arr(xs) => xs.fold(fn(acc, x) => acc * 10 + sum(x), 0),
+    }
+}
+
+fn merge<C: Allocator>(ctx: C, members: [(Str, J)], i: Int, more: [J]): [(Str, J)] {
+    let before = match (members.get(i)) {
+        .Some(m) => asArr(m.1).withDefault([]),
+        .None => [],
+    };
+    members.replaceAt(ctx, i, (str.format(ctx, "m${i}"), J.Arr(before.concat(ctx, more))))
+}
+
+fn members<C: Allocator>(ctx: C): [(Str, J)] {
+    [(str.format(ctx, "a"), J.Arr([J.Num(1), J.Num(2)])), (str.format(ctx, "b"), J.Num(3))]
+}
+
+test "an element's payload written back" {
+    let ctx = context { Allocator: alloc() };
+    let once = merge(ctx, members(ctx), 0, [J.Num(4)]);
+    assert.equal(once[0].map(fn(m) => m.0), .Some("m0"));
+    assert.equal(once[0].map(fn(m) => sum(m.1)), .Some(124));
+}
+
+test "written back twice over" {
+    let ctx = context { Allocator: alloc() };
+    let twice = merge(ctx, merge(ctx, members(ctx), 0, [J.Num(4)]), 0, [J.Num(5)]);
+    assert.equal(twice[0].map(fn(m) => sum(m.1)), .Some(1245));
+    assert.equal(twice[1].map(fn(m) => m.0), .Some("b"));
+}
+
+test "a variant with no list" {
+    let ctx = context { Allocator: alloc() };
+    let other = merge(ctx, members(ctx), 1, [J.Num(6)]);
+    assert.equal(other[1].map(fn(m) => sum(m.1)), .Some(6));
+    assert.equal(merge(ctx, members(ctx), 5, [J.Num(7)]).length(), 2);
+}
+"#;
+    passes("value-from-element", test, 3);
+}
+
+/// The same as a program built natively on every backend, under the heap
+/// check: the element written back twice over is released once.
+#[test]
+fn a_value_made_from_an_element_is_released_once_natively() {
+    let source = r#"
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+enum J { Num(Int), Arr([J]) }
+
+fn asArr(j: J): Option<[J]> {
+    match (j) {
+        .Arr(xs) => .Some(xs),
+        _ => .None,
+    }
+}
+
+fn merge<C: Allocator>(ctx: C, members: [(Str, J)], i: Int, more: [J]): [(Str, J)] {
+    let before = match (members.get(i)) {
+        .Some(m) => asArr(m.1).withDefault([]),
+        .None => [],
+    };
+    members.replaceAt(ctx, i, (str.fromInt(ctx, i), J.Arr(before.concat(ctx, more))))
+}
+
+fn total(xs: [(Str, J)], at: Int, acc: Int): Int {
+    match (xs.get(at)) {
+        .None => acc,
+        .Some(m) => total(xs, at + 1, acc + asArr(m.1).withDefault([]).length()),
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let ms = [(str.fromInt(ctx, 1), J.Arr([J.Num(1), J.Num(2)])), (str.fromInt(ctx, 2), J.Num(3))];
+    let twice = merge(ctx, merge(ctx, ms, 0, [J.Num(4)]), 0, [J.Num(5)]);
+    io.println(host.stdout, str.fromInt(ctx, total(twice, 0, 0))).mapErr(fn(_e) => "stdout")
+}
+"#;
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("value-from-element", source);
+        let r = crate::shared::ran_command(crate::shared::heap_checked(
+            &mut std::process::Command::new(&binary),
+        ));
+        assert_eq!(
+            (r.status, r.stdout.as_str()),
+            (0, "4\n"),
+            "{backend}: {}",
+            r.stderr
+        );
+    }
+}
