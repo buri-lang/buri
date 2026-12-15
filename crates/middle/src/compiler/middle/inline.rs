@@ -271,7 +271,7 @@ struct Graph {
     /// it calls that returns the same type, when that type's values box some
     /// of their fields, as a tree's nodes do: what [`Graph::rebuilds`] asks
     /// for.
-    rebuilt: Dense<FuncIdx, Option<Ty>>,
+    rebuilt: HashMap<FuncIdx, Ty>,
 }
 
 impl Graph {
@@ -320,8 +320,8 @@ impl Graph {
         program: &Program,
         own: &Dense<FuncIdx, Own>,
         calls_itself: &Dense<FuncIdx, bool>,
-    ) -> Dense<FuncIdx, Option<Ty>> {
-        let mut rebuilt = own.map(|_| None);
+    ) -> HashMap<FuncIdx, Ty> {
+        let mut rebuilt = HashMap::new();
         let mut boxes: HashMap<TyConId, bool> = HashMap::new();
         let ret = |f: FuncIdx| program.funcs.get(f).ret;
         for (i, o) in own.entries().filter(|&(i, _)| *calls_itself.get(i)) {
@@ -335,8 +335,8 @@ impl Graph {
                         .entry(con)
                         .or_insert_with(|| Cycles::reaches_itself(&program.shapes, con))
                 {
-                    *rebuilt.get_mut(i) = Some(ty);
-                    *rebuilt.get_mut(j) = Some(ty);
+                    rebuilt.insert(i, ty);
+                    rebuilt.insert(j, ty);
                 }
             }
         }
@@ -395,8 +395,9 @@ impl Graph {
     /// way allocated about 9.6 blocks a step, and one once its balances were
     /// pasted.
     fn rebuilds(&self, caller: FuncIdx, callee: FuncIdx, args: Option<&[Expr]>) -> bool {
-        self.rebuilt.get(callee).is_some()
-            && self.rebuilt.get(callee) == self.rebuilt.get(caller)
+        self.rebuilt
+            .get(&callee)
+            .is_some_and(|ty| self.rebuilt.get(&caller) == Some(ty))
             && args.is_none_or(|args| {
                 args.iter()
                     .any(|a| matches!(&a.kind, ExprKind::CallFunc { func, .. } if *func == caller))
