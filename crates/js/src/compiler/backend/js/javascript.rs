@@ -2994,9 +2994,13 @@ impl<'a> Visit<'a> for Cleanup<'_> {
         if let Stmt::Var { name, init, .. } = s {
             let facts = self.facts;
             let n = facts.get(name);
-            // A name declared twice, or ever assigned, is not one binding
-            // and nothing here applies to it.
-            if n.declared != 1 || n.assigns > 0 {
+            crate::diagnostics::invariant(
+                n.declared == 1,
+                "the backend declares each name in a body once",
+            );
+            // A name ever assigned is not one binding and nothing here
+            // applies to it.
+            if n.assigns > 0 {
                 return;
             }
             // A value moved to its use is computed there, so a read out of an
@@ -3178,11 +3182,11 @@ fn resolve_one(
         return;
     }
     let raw = raw.clone();
-    // A binding cannot name itself — that would not have run — but a bound is
-    // cheaper than trusting it.
-    if !visiting.insert(name.to_string()) {
-        return;
-    }
+    // A binding cannot name itself — that would not have run.
+    crate::diagnostics::invariant(
+        visiting.insert(name.to_string()),
+        "a binding never reads itself",
+    );
 
     let mut reads = HashSet::default();
     reads_of(&raw, &mut reads);
@@ -3202,7 +3206,11 @@ fn resolve_one(
     // Everything else stays where it is and is copied, as a substitution
     // normally must.
     for (r, _) in &reads {
-        if movable.contains(*r) && done.contains_key(*r) {
+        if movable.contains(*r) {
+            crate::diagnostics::invariant(
+                done.contains_key(*r),
+                "a value read once is resolved where it is read",
+            );
             taken.insert((*r).clone());
         }
     }
@@ -3399,10 +3407,13 @@ fn coalesce_copies(body: &mut Vec<Stmt>, facts: &LocalFacts) -> bool {
         if region.uses(&to) > 0 || region.is_assigned(&to) {
             continue;
         }
-        // A copy that declares its destination must be the only declaration of
+        // A copy that declares its destination is the only declaration of
         // it, since the renamed `let` takes that role.
-        if declares && facts.declared(&to) != 1 {
-            continue;
+        if declares {
+            crate::diagnostics::invariant(
+                facts.declared(&to) == 1,
+                "the backend declares each name in a body once",
+            );
         }
         let from = from.clone();
 
@@ -3681,9 +3692,12 @@ fn collect_aggregates(body: &[Stmt], facts: &LocalFacts, out: &mut HashMap<Strin
             init: Some(Expr::Array(items)),
         } = s
         {
-            let single = facts.declared(name) == 1
-                && !facts.is_assigned(name)
-                && facts.read_where_bound(name);
+            // Declared once, and a `const` is never assigned.
+            crate::diagnostics::invariant(
+                facts.declared(name) == 1,
+                "the backend declares each name in a body once",
+            );
+            let single = facts.read_where_bound(name);
             // Everything the array holds has to be free to move to a use, and
             // everything *not* moved has to be free to drop.
             if single && items.iter().all(|e| e.is_pure()) && !items.is_empty() {
