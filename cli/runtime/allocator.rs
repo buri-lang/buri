@@ -108,7 +108,7 @@ static POOLED: AtomicUsize = AtomicUsize::new(0);
 const KEEP: usize = KEEP_BYTES / PAGE;
 const KEEP_BYTES: usize = 8 << 20;
 
-/// Ticks of [`decay`] since its window started.
+/// Ticks of [`decay`]: a window ends at each multiple of [`WINDOW`].
 static TICKS: AtomicUsize = AtomicUsize::new(0);
 /// How many ticks of [`decay`] one window lasts.
 const WINDOW: usize = 32;
@@ -704,8 +704,11 @@ unsafe fn retire(heap: *mut Heap, page: *mut Page) {
 /// compiled program about to wait. A build doesn't call it: its pages are
 /// about to be reused or the process is about to exit, and releasing them cost
 /// it 1–2%.
+///
+/// It reads the pool's size under the pool's lock, like every other reader: a
+/// wait costs far more than the lock.
 pub fn trim() {
-    if !os::RELEASES || POOLED.load(Relaxed) <= KEEP {
+    if !os::RELEASES {
         return;
     }
     let excess = {
@@ -729,13 +732,15 @@ pub fn trim() {
 /// live, since the pool is used before any new page. A program that frees a
 /// lot and then runs small gives it back within two windows, and one that
 /// waits gives it back then ([`trim`]).
+///
+/// Each thread's sweeps tick the one clock, so a tick is one atomic add: two
+/// threads ticking at once both count, and only the one whose tick ends the
+/// window looks at the pool.
 pub fn decay() {
-    let ticks = TICKS.load(Relaxed) + 1;
-    if ticks < WINDOW {
-        TICKS.store(ticks, Relaxed);
+    let ticks = TICKS.fetch_add(1, Relaxed).wrapping_add(1);
+    if !ticks.is_multiple_of(WINDOW) {
         return;
     }
-    TICKS.store(0, Relaxed);
     let excess = {
         let _held = lock(&POOL_LOCK);
         let pooled = POOLED.load(Relaxed);
