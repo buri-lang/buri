@@ -391,8 +391,8 @@ fn a_scaled_fold_costs_few_instructions_an_element() {
 /// **The loops answer the same in a program `buri build --release` made**,
 /// with their list and `k` read at run time, so nothing about them is known
 /// while the program compiles. Each loop's multiplier takes its own shape:
-/// `* 3` and `* 6` add shifts, `* 7` subtracts them, and `* 11`, `* -3` and
-/// `* k` stay multiplies.
+/// `* 3` and `* 6` become shifts and an add; `* 7`, `* 11`, `* -3` and `* k`
+/// stay multiplies.
 #[test]
 fn loops_that_only_compute_answer_the_same_when_built_by_the_cli() {
     if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {

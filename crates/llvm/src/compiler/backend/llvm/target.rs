@@ -168,8 +168,8 @@ pub fn optimize(
     Ok(())
 }
 
-/// A pair of `i64` lanes multiplied by a constant `2^a ± 2^b` is two shifts
-/// and an add or a subtract, after the pipeline.
+/// A pair of `i64` lanes multiplied by a constant `2^a + 2^b` is two shifts
+/// and an add, after the pipeline.
 ///
 /// Neither NEON nor SSE2 multiplies 64-bit lanes. On aarch64 codegen moves
 /// each lane to a general register, multiplies it there and moves it back:
@@ -180,8 +180,8 @@ pub fn optimize(
 /// back into the multiply. Both answer alike, wrapping, in every lane.
 fn lane_multiplies_by_shifts(module: &Module<'_>) {
     use inkwell::llvm_sys::core::{
-        LLVMBuildAdd, LLVMBuildShl, LLVMBuildSub, LLVMConstInt, LLVMConstIntGetSExtValue,
-        LLVMConstVector, LLVMCreateBuilderInContext, LLVMDisposeBuilder, LLVMGetAggregateElement,
+        LLVMBuildAdd, LLVMBuildShl, LLVMConstInt, LLVMConstIntGetSExtValue, LLVMConstVector,
+        LLVMCreateBuilderInContext, LLVMDisposeBuilder, LLVMGetAggregateElement,
         LLVMGetModuleContext, LLVMGetOperand, LLVMInstructionEraseFromParent,
         LLVMInt64TypeInContext, LLVMIsAConstant, LLVMIsAConstantInt, LLVMPositionBuilderBefore,
         LLVMReplaceAllUsesWith, LLVMTypeOf, LLVMVectorType,
@@ -197,28 +197,27 @@ fn lane_multiplies_by_shifts(module: &Module<'_>) {
         for block in f.get_basic_blocks() {
             for inst in block.get_instructions() {
                 let v = inst.as_value_ref();
+                if inst.get_opcode() != InstructionOpcode::Mul {
+                    continue;
+                }
                 // SAFETY: `v` is a live instruction of this module, and a
                 // `mul` has two operands of its own type. A constant
                 // `<2 x i64>` answers an element, or null, at lanes 0 and 1;
                 // all are LLVM's for the module's lifetime.
                 let pair = unsafe {
-                    if inst.get_opcode() != InstructionOpcode::Mul
-                        || LLVMTypeOf(v) != pair_of_i64
-                        || LLVMIsAConstant(LLVMGetOperand(v, 1)).is_null()
-                    {
-                        continue;
-                    }
                     let c = LLVMGetOperand(v, 1);
-                    let lane = LLVMGetAggregateElement(c, 0);
-                    let splat = !LLVMIsAConstantInt(lane).is_null()
-                        & (LLVMGetAggregateElement(c, 1) == lane);
-                    splat
-                        .then(|| shift_pair(LLVMConstIntGetSExtValue(lane)))
+                    let lanes = (LLVMTypeOf(v) == pair_of_i64) & !LLVMIsAConstant(c).is_null();
+                    lanes
+                        .then(|| {
+                            let lane = LLVMGetAggregateElement(c, 0);
+                            let splat = !LLVMIsAConstantInt(lane).is_null()
+                                & (LLVMGetAggregateElement(c, 1) == lane);
+                            splat.then(|| shift_pair(LLVMConstIntGetSExtValue(lane)))
+                        })
+                        .flatten()
                         .flatten()
                 };
-                if let Some(pair) = pair {
-                    products.push((v, pair));
-                }
+                products.extend(pair.map(|pair| (v, pair)));
             }
         }
     }
@@ -227,7 +226,7 @@ fn lane_multiplies_by_shifts(module: &Module<'_>) {
     unsafe {
         let ctx = LLVMGetModuleContext(module.as_mut_ptr());
         let builder = LLVMCreateBuilderInContext(ctx);
-        for (v, (high, low, add)) in products {
+        for (v, (high, low)) in products {
             LLVMPositionBuilderBefore(builder, v);
             let x = LLVMGetOperand(v, 0);
             let shifted = |by: u32| {
@@ -239,11 +238,7 @@ fn lane_multiplies_by_shifts(module: &Module<'_>) {
                 LLVMBuildShl(builder, x, by, c"".as_ptr())
             };
             let (high, low) = (shifted(high), shifted(low));
-            let product = if add {
-                LLVMBuildAdd(builder, high, low, c"".as_ptr())
-            } else {
-                LLVMBuildSub(builder, high, low, c"".as_ptr())
-            };
+            let product = LLVMBuildAdd(builder, high, low, c"".as_ptr());
             LLVMReplaceAllUsesWith(v, product);
             LLVMInstructionEraseFromParent(v);
         }
@@ -251,21 +246,13 @@ fn lane_multiplies_by_shifts(module: &Module<'_>) {
     }
 }
 
-/// `c` above 2 as `2^a + 2^b` (`add`) or `2^a - 2^b`, `a > b`: `(a, b, add)`,
-/// or `None` for any other `c`.
-fn shift_pair(c: i64) -> Option<(u32, u32, bool)> {
+/// `c` above 2 as `2^a + 2^b`, `a > b`: `(a, b)`, or `None` for any other `c`.
+fn shift_pair(c: i64) -> Option<(u32, u32)> {
     let c = u64::try_from(c).ok().filter(|c| *c > 2)?;
-    // `c` is at most `i64::MAX`, so adding its lowest bit can't wrap.
     let bit = c & c.wrapping_neg();
-    let low = bit.trailing_zeros();
     let rest = c ^ bit;
-    if rest.is_power_of_two() {
-        return Some((rest.trailing_zeros(), low, true));
-    }
-    let whole = c.wrapping_add(bit);
-    whole
-        .is_power_of_two()
-        .then(|| (whole.trailing_zeros(), low, false))
+    rest.is_power_of_two()
+        .then(|| (rest.trailing_zeros(), bit.trailing_zeros()))
 }
 
 /// On aarch64, a checked square `x * x` asks whether `|x|` is above the
@@ -554,4 +541,20 @@ pub fn object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>, S
         .write_to_memory_buffer(module, FileType::Object)
         .map(|buffer| buffer.as_slice().to_vec())
         .map_err(|e| format!("LLVM could not emit an object file: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shift_pair;
+
+    #[test]
+    fn a_constant_of_two_bits_above_two_is_a_shift_pair() {
+        assert_eq!(shift_pair(3), Some((1, 0)));
+        assert_eq!(shift_pair(6), Some((2, 1)));
+        assert_eq!(shift_pair(10), Some((3, 1)));
+        assert_eq!(shift_pair(i64::MIN + 1), None);
+        for c in [-3, 0, 1, 2, 4, 7, 11] {
+            assert_eq!(shift_pair(c), None, "{c}");
+        }
+    }
 }
