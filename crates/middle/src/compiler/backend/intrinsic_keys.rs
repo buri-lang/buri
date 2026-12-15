@@ -52,7 +52,8 @@ pub fn char_of(key: &str) -> bool {
 /// operation, a derive leaf, a `number.<T>.<op>` operation, a
 /// [`prim_trait_op`], a [`char_of`], or `json.decode`, whose body
 /// `middle::derives` writes. Each backend's `implemented` adds what it claims
-/// alone.
+/// alone. A [`prim_to_json`] is no longer an intrinsic by the time a backend
+/// asks: `middle::derives` gave it a body.
 pub fn native_body(key: &str) -> bool {
     crate::compiler::middle::lower::lowers(key)
         || bits_op(key)
@@ -61,7 +62,6 @@ pub fn native_body(key: &str) -> bool {
         || derive_key(key).is_some()
         || numeric_key(key)
         || key == crate::compiler::middle::derives::JSON_DECODE
-        || prim_to_json(key).is_some()
 }
 
 /// `ToJson::toJson` called on a primitive itself — `bool.toJson`,

@@ -3298,7 +3298,7 @@ impl Scan<'_> {
             // second reference only if the parent was one.
             if self.opts.sharing {
                 if let Some(root) = borrowed_root(base) {
-                    if self.owned.contains(&root) && (base_dead || self.hands_on(e, base, root)) {
+                    if self.owned.contains(&root) && (base_dead || self.hands_on(e, base)) {
                         self.inherits.push((id, root));
                     }
                 }
@@ -3310,21 +3310,19 @@ impl Scan<'_> {
         self.project(id, mode);
     }
 
-    /// Whether `e` reads a field out of `root` that the functional update
-    /// being scanned hands on whole ([`handed_on_fields`]), so that `root`
-    /// being live — read again by the update's *other* fields — is no second
-    /// reference to what this field holds.
-    fn hands_on(&self, e: &Expr, base: &Expr, root: LocalId) -> bool {
-        let (ExprKind::Field { index, .. }, ExprKind::Local(l)) = (&e.kind, &base.kind) else {
+    /// Whether `e` reads a field straight out of a local `root` that the
+    /// functional update being scanned hands on whole ([`handed_on_fields`]),
+    /// so that `root` being live — read again by the update's *other* fields —
+    /// is no second reference to what this field holds.
+    fn hands_on(&self, e: &Expr, base: &Expr) -> bool {
+        let (ExprKind::Field { index, .. }, ExprKind::Local(root)) = (&e.kind, &base.kind) else {
             return false;
         };
-        *l == root
-            && self
-                .handed_on
-                .iter()
-                .rev()
-                .find(|(r, _)| *r == root)
-                .is_some_and(|(_, fields)| fields.contains(index))
+        self.handed_on
+            .iter()
+            .rev()
+            .find(|(r, _)| r == root)
+            .is_some_and(|(_, fields)| fields.contains(index))
     }
 
     /// Whether `e` is the one read of a field the innermost native update over
@@ -3916,17 +3914,16 @@ impl Scan<'_> {
                         self.enliven(live, *c);
                     }
                 }
-                // Under `sharing` the body is scanned here, because nothing
+                // Only `sharing` meets a lambda, since native runs
+                // `middle::closures` first, so the body is scanned here: nothing
                 // lifts it into a function with a plan of its own. It is a
                 // scope that runs later and elsewhere, so it starts from an
                 // empty liveness and leaves this scan's own bookkeeping alone
                 // — including what it owns, which is [`Scan::enter_lambda`].
-                if self.opts.sharing {
-                    let bid = self.child(id, 0);
-                    let outer = self.enter_lambda(ps, body);
-                    self.nested(body, bid);
-                    self.owned = outer;
-                }
+                let bid = self.child(id, 0);
+                let outer = self.enter_lambda(ps, body);
+                self.nested(body, bid);
+                self.owned = outer;
             }
             ExprKind::Block { stmts, tail } => {
                 // Decided before the scan, because the scan runs backwards and
