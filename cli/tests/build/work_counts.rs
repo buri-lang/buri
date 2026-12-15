@@ -786,6 +786,45 @@ fn suites_that_share_code_share_a_binary_whatever_their_order() {
     );
 }
 
+/// Suites that paint into two packages' snapshot directories share one
+/// binary, so the code both reach is compiled once.
+#[test]
+fn suites_that_paint_into_two_packages_compile_their_code_once() {
+    let scratch = Scratch::repo("counted-painters-shared");
+    for name in ["one", "two"] {
+        scratch.write(
+            &format!("lib/{name}/BUILD.buri"),
+            &format!(
+                "library {{\n  sources: []\n  test {{ sources: [\"test/{name}.buri\"] }}\n}}\n"
+            ),
+        );
+        scratch.write(
+            &format!("lib/{name}/lib.buri"),
+            "// The package is its suite.\n",
+        );
+        scratch.write(
+            &format!("lib/{name}/test/{name}.buri"),
+            &format!(
+                "from \"platform/effect\" import {{ Allocator, Ui }};\n\
+                 from \"platform/effect/testing\" import {{ alloc, headless, snapshot }};\n\
+                 from \"ui/node\" import * as ui;\n\
+                 \ntest \"the panel\" {{\n  \
+                   let ctx = context {{ Allocator: alloc(), Ui: headless() }};\n  \
+                   snapshot(\n    ctx,\n    \"panel\",\n    \
+                     ui.text({{ content: .Const(\"{name}\"), headingLevel: .None, styles: .Some([]) }}),\n    \
+                     .Hover,\n    [],\n  );\n}}\n"
+            ),
+        );
+    }
+    holds(
+        &scratch,
+        "a recording run",
+        &["test", "//...", "--update"],
+        &[LINKED],
+        "suites built 2, objects compiled 16, links 1, new executables launched 1, test processes 2",
+    );
+}
+
 /// A batch's limit that divides [`sharing_two_of_three`]'s suites into two
 /// binaries.
 const DIVIDING: (&str, &str) = ("BURI_TEST_BATCH_BYTES", "1050000");

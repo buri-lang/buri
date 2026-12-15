@@ -280,12 +280,11 @@ out of a batch: a declared `test { backends }`, which is a request served on
 its own; a declared `timeout_seconds`, since one suite's limit would become
 everybody's in a shared process; and `--output=` on the invocation.
 
-A batch is type checked once, but it can still become several binaries:
-
-- Suites that take snapshots into different packages' `test/__snapshots__` get
-  different binaries, because one process gets one snapshot directory.
-- A binary holds about 128 MB of code at most, so the binaries build side by
-  side. Set `BURI_TEST_BATCH_BYTES` to change the limit.
+A batch is type checked once, but it can still become several binaries. A
+binary holds about 128 MB of code at most, so the binaries build side by side.
+Set `BURI_TEST_BATCH_BYTES` to change the limit. Suites that take snapshots
+share a binary like any others, and each still writes to its own package's
+`test/__snapshots__`.
 
 Each suite in a binary runs in processes of its own, a few tests to a process,
 so a batch's suites run side by side too.

@@ -2571,21 +2571,21 @@ fn painting_package(scratch: &Scratch, name: &str) {
     );
 }
 
-/// A suite that takes a snapshot shares a binary with the suites that do not.
+/// Suites share a binary wherever they paint.
 ///
-/// One process is handed one snapshot directory, so two suites that paint into
-/// two packages' directories cannot share a binary. Everything else can: a
-/// suite that paints nothing does not care which directory the process was
-/// handed. So four suites, two of them painting into two packages, are two
-/// binaries. They used to be four, because one painting suite in a batch sent
-/// every suite in it back to be compiled, linked and run on its own.
+/// Each suite runs in processes of its own, each handed that suite's snapshot
+/// directory, so four suites, two of them painting into two packages, are one
+/// binary and their shared code is compiled once. They used to be two, one
+/// per painting package, and before that four, because one painting suite in
+/// a batch sent every suite in it back to be compiled, linked and run on its
+/// own.
 ///
-/// The recording run is the one that links. The comparing run after it runs
-/// the same binaries, because a golden decides what a run does and not what it
-/// builds. Then an edit to one package's picture fails only that suite, so the
-/// two directories are still two.
+/// The recording run is the one that links, and each golden lands in its own
+/// package. The comparing run after it runs the same binary, because a golden
+/// decides what a run does and not what it builds. Then an edit to one
+/// package's picture fails only that suite.
 #[test]
-fn a_suite_that_paints_shares_a_binary_with_those_that_do_not() {
+fn suites_that_paint_into_two_packages_share_a_binary() {
     let scratch = Scratch::repo("batch-paints");
     suite_package(&scratch, "a", "");
     suite_package(&scratch, "b", "");
@@ -2611,16 +2611,9 @@ fn a_suite_that_paints_shares_a_binary_with_those_that_do_not() {
     let links = rows(&recorded, "link");
     assert_eq!(
         links.len(),
-        2,
-        "four suites, two of them painting into two packages, took {} links rather than two:\n{}",
+        1,
+        "four suites, two of them painting into two packages, took {} links rather than one:\n{}",
         links.len(),
-        indent(&recorded.all())
-    );
-    assert!(
-        !links
-            .iter()
-            .any(|l| l.contains("//lib/one") && l.contains("//lib/two")),
-        "two suites that paint into two directories shared a binary:\n{}",
         indent(&recorded.all())
     );
 

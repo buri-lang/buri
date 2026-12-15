@@ -4417,7 +4417,7 @@ fn recorded<'b>(
 // # One batch, several binaries
 //
 // A batch that cannot be one binary is divided after monomorphization
-// ([`groups_of`]): by snapshot directory, and by an estimate of its code size.
+// ([`groups_of`]) by an estimate of its code size.
 // Each group links on its own, and a group that fails to link sends only its
 // own members back to run alone.
 
@@ -4875,7 +4875,7 @@ fn batch_job(job: BatchJob, held: Held, queue: &Queue, tell: &Tell, shared: &Sha
         retain_tests(&mut program, |t| t.name.contains(f.as_str()));
         selected.retain(|t| t.name.contains(f.as_str()));
     }
-    let groups = groups_of(&info.dirs, &program, &selected, batch_limit());
+    let groups = groups_of(info.members.len(), &program, &selected, batch_limit());
     if let [group] = groups.as_slice() {
         unfinished.finish(&mut program, &diagnostics);
         let tables = front.into_tables();
@@ -5930,10 +5930,6 @@ struct Selected {
 struct Group {
     /// Positions in the batch's member list, in that list's order.
     members: Vec<usize>,
-    /// The snapshot directory of the members that take snapshots, where any
-    /// do. One process is handed one directory, so a group holds the suites
-    /// that paint into one package's directory at most.
-    paints_into: Option<String>,
     /// The members whose tests take a snapshot.
     painters: Vec<usize>,
     /// Whether the members' tests reach each function of the batch's program.
@@ -5973,11 +5969,12 @@ const BYTES_PER_NODE: u64 = 192;
 
 /// Divides a batch's members between binaries.
 ///
-/// Two things can stop two suites from sharing a binary once their tags allow
-/// it. One process is handed one snapshot directory, so two suites that paint
-/// into two packages' directories need two processes. And a binary's code has
-/// a size past which it cannot be loaded ([`batch_limit`]). Every other suite
-/// can go anywhere.
+/// Once their tags allow it, only size stops two suites from sharing a
+/// binary: a binary's code has a size past which it cannot be loaded
+/// ([`batch_limit`]). Where a suite paints doesn't matter. Each member runs in
+/// processes of its own, each handed that member's snapshot directory
+/// ([`snapshot_env`]), so suites that paint into different packages share a
+/// binary and its code is compiled once.
 ///
 /// First fit, largest suite first, so the division is a function of the
 /// repository rather than of anything this run happened to do. A group's size
@@ -5990,9 +5987,9 @@ const BYTES_PER_NODE: u64 = 192;
 /// ones arrived, and on a 106-suite repository the groups held 32% more code
 /// than the suites reach between them. Largest first, 21%.
 ///
-/// `dirs` is each member's snapshot directory, in the batch's order.
+/// `members` is the number of members in the batch.
 fn groups_of(
-    dirs: &[String],
+    members: usize,
     program: &monomorphize::Program,
     selected: &[Selected],
     limit: u64,
@@ -6035,27 +6032,24 @@ fn groups_of(
         out
     };
 
-    // Each member with its snapshot directory and what it reaches, largest
-    // first, and in the batch's order among equals.
-    let mut order: Vec<(u64, usize, &String, Vec<FuncIdx>)> = dirs
-        .iter()
-        .enumerate()
-        .map(|(member, dir)| {
+    // Each member with what it reaches, largest first, and in the batch's
+    // order among equals.
+    let mut order: Vec<(u64, usize, Vec<FuncIdx>)> = (0..members)
+        .map(|member| {
             let reached = reach(member);
             let size = reached
                 .iter()
                 .map(|&f| *bytes.get(f))
                 .fold(0u64, u64::saturating_add);
-            (size, member, dir, reached)
+            (size, member, reached)
         })
         .collect();
     order.sort_by_key(|&(size, member, ..)| (std::cmp::Reverse(size), member));
     let mut groups: Vec<(Group, u64)> = Vec::new();
-    for (_, member, dir, reached) in order {
+    for (_, member, reached) in order {
         let paints = reached
             .iter()
             .any(|&f| program.funcs.get(f).intrinsic_key() == Some(PAINT_KEY));
-        let dir = paints.then(|| dir.clone());
         let added = |held: &Dense<FuncIdx, bool>| -> u64 {
             reached
                 .iter()
@@ -6063,13 +6057,9 @@ fn groups_of(
                 .map(|&f| *bytes.get(f))
                 .fold(0u64, u64::saturating_add)
         };
-        let fits = groups.iter_mut().find(|(group, size)| {
-            let dir_ok = match (&dir, &group.paints_into) {
-                (Some(mine), Some(theirs)) => mine == theirs,
-                _ => true,
-            };
-            dir_ok && size.saturating_add(added(&group.reaches)) <= limit
-        });
+        let fits = groups
+            .iter_mut()
+            .find(|(group, size)| size.saturating_add(added(&group.reaches)) <= limit);
         let mut fresh: Option<(Group, u64)> = None;
         {
             let (group, size) = match fits {
@@ -6078,7 +6068,6 @@ fn groups_of(
                     let (group, size) = fresh.insert((
                         Group {
                             members: Vec::new(),
-                            paints_into: None,
                             painters: Vec::new(),
                             reaches: program.funcs.map(|_| false),
                         },
@@ -6094,9 +6083,6 @@ fn groups_of(
             group.members.push(member);
             if paints {
                 group.painters.push(member);
-            }
-            if dir.is_some() {
-                group.paints_into = dir;
             }
         }
         groups.extend(fresh);
