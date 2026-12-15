@@ -4961,22 +4961,12 @@ fn part(job: PartJob, held: Held, queue: &Queue, tell: &Tell, shared: &Shared) -
     let mut diagnostics = Diagnostics::new();
     let mut program = analysis.monomorphize(Some(&modules), &mut diagnostics, true, true);
     drop(analysis);
-    let abandoned = || {
-        tell.tell(Done::Shared {
-            ns: since(step.began),
-        });
-        Done::Abandoned {
-            slots: group
-                .members
-                .iter()
-                .filter_map(|&i| info.slot_of(i))
-                .collect(),
-            explain: String::new(),
-        }
-    };
-    if diagnostics.has_errors() {
-        return abandoned();
-    }
+    // The whole batch monomorphized without an error before it was divided,
+    // and a part is a subset of its roots.
+    crate::diagnostics::invariant(
+        !diagnostics.has_errors(),
+        "a part of a batch that monomorphized cleanly does too",
+    );
     if let Some(f) = &shared.flags.filter {
         retain_tests(&mut program, |t| t.name.contains(f.as_str()));
     }

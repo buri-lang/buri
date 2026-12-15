@@ -425,6 +425,33 @@ fn a_blockless_suite_split_from_the_rest_passes() {
         .says("1 passed, 0 failed, 0 skipped");
 }
 
+/// A suite only compiling refuses fails on its own, once, and the suite
+/// batched with it still runs.
+#[test]
+fn a_suite_only_compiling_refuses_fails_alone_in_its_batch() {
+    let scratch = Scratch::repo("corners-batch-compile-refusal");
+    library(
+        &scratch,
+        "a",
+        "        sources: [\"test/t.buri\"]\n",
+        &blocks("a", 1),
+    );
+    library(
+        &scratch,
+        "b",
+        "        sources: [\"test/t.buri\"]\n",
+        "derive Add for Coin;\nenum Coin {\n    Heads,\n    Tails,\n}\n\n\
+         test \"coins add\" {\n    let sum = Coin.Heads + Coin.Tails;\n    \
+         match (sum) {\n        .Heads => {},\n        .Tails => {},\n    }\n}\n",
+    );
+    scratch
+        .run(&["test", "//lib/a", "//lib/b"])
+        .exits(1)
+        .says_once("[derive-operator-not-newtype]")
+        .says("lib/b/test/t.buri:8:15")
+        .says("1 passed, 0 failed, 0 skipped, 1 failed to compile");
+}
+
 /// A link with nowhere to write its binary fails each suite, saying where.
 #[test]
 fn a_link_that_fails_fails_each_suite() {
