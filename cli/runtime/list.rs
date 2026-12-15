@@ -445,7 +445,7 @@ unsafe fn append_grown(
 /// `ptr` covers `n * stride` bytes and is null or a live payload pointer;
 /// `retain`, where non-null, is the element type's retain glue.
 #[inline(always)]
-unsafe fn roomy_copy(
+pub(crate) unsafe fn roomy_copy(
     ptr: *const u8,
     n: usize,
     total: usize,

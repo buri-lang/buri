@@ -76,6 +76,7 @@ use inkwell::values::{
 use inkwell::{FloatPredicate, IntPredicate};
 
 use super::owned;
+use super::reserve;
 use super::route::{self, Route};
 use super::versioned;
 use crate::compiler::backend::intrinsic_keys::{
@@ -620,6 +621,9 @@ struct Function<'ctx> {
     /// [`owned::Owned::entered`], held once now: by the edge's block, its
     /// position among the block's edges, and the parameter's position.
     owned_args: Map<(usize, usize, usize), BasicValueEnum<'ctx>>,
+    /// The count of pushes a loop makes onto the list its entry's jump passes
+    /// it ([`reserve::find`]): by the entry block and the list's position.
+    reserves: Map<(usize, usize), ir::ValueId>,
     /// The `unbox`es whose value only goes back into a box ([`Unit::moves`]),
     /// with the box each one read once it is emitted.
     moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
@@ -780,6 +784,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             owned: self.owned_lists(code),
             owned_args: Map::default(),
+            reserves: self.reserves(code),
             moves: self.moves(code),
             based: argument_based(
                 code,
@@ -1016,6 +1021,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ) {
         match term {
             ir::Term::Jump(t) => {
+                self.reserve_edge(state, code, from, t);
                 self.own_edge(state, code, (from, 0), t);
                 self.edge_copies(state, code, t);
                 state.b.br(state.block(t.block).start);
@@ -5346,6 +5352,61 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .flatten()
     }
 
+    /// [`reserve::find`] over `code`, by the entry block and the list's
+    /// position.
+    fn reserves(&self, code: &ir::Code) -> Map<(usize, usize), ir::ValueId> {
+        let pushed = |inst: &ir::Inst| {
+            let (Route::Row(entry), _, dest, args) = self.row_of(inst)? else {
+                return None;
+            };
+            let list = c_params(entry, args).find_map(|p| match p {
+                CParam::Arg(runtime::Arg::Elems, a) => Some(a),
+                _ => None,
+            })?;
+            (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
+        };
+        reserve::find(code, pushed)
+            .into_iter()
+            .map(|r| ((r.entry, r.at), r.count))
+            .collect()
+    }
+
+    /// Hands the runtime each list the jump from `from` passes into a counted
+    /// push loop ([`reserve::find`]), for room for the loop's pushes.
+    /// [`Unit::own_edge`] never takes such an edge's list over: every trip
+    /// passes the loop a push's answer, which is never held once by
+    /// [`owned::find`]'s reckoning, so the parameter is entered only where
+    /// this edge's list is held once already, and that edge is left be.
+    fn reserve_edge(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        from: usize,
+        target: &ir::Target,
+    ) {
+        for (at, a) in target.args.iter().enumerate() {
+            let Some(count) = state.reserves.get(&(from, at)).copied() else {
+                continue;
+            };
+            let elem = self
+                .list_element(code.ty_of(*a))
+                .or_ice("a list a loop pushes onto is a list");
+            let f = self.reserve_list(&elem);
+            let value = self.get(state, *a);
+            let count = self.get(state, count);
+            let b = state.b;
+            let [base, len] = repr::disassemble_n(b, value);
+            let reserved = b
+                .call(f, &[base.into(), len.into(), count.into()])
+                .try_as_basic_value()
+                .basic()
+                .or_ice("a reserved list answers its block");
+            let slots = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(*a));
+            let list = self.assemble(b, &slots, &[reserved, len]);
+            state.owned_args.insert((from, 0, at), list);
+        }
+    }
+
     /// Makes each list the edge `(from, k)` passes into a parameter of
     /// [`owned::Owned::entered`] held once, where it may not be already
     /// ([`Unit::own_list`]), for [`Unit::fill_phis`] to pass on.
@@ -5377,6 +5438,117 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let list = self.assemble(b, &slots, &[owned, len]);
             state.owned_args.insert((from, k, at), list);
         }
+    }
+
+    /// The function that answers a list of `elem`s held once with room for a
+    /// count of pushes: its own block where it already is and has the room,
+    /// and otherwise the runtime's (`buri_rt_list_reserve`). One per element
+    /// type in a unit, small enough for LLVM to inline the test.
+    fn reserve_list(&mut self, elem: &Ty) -> FunctionValue<'ctx> {
+        let key = ("buri_rt_list_reserve", *elem);
+        if let Some(f) = self.splices.get(&key) {
+            return *f;
+        }
+        let word = self.ctx.i64_type();
+        let ty = self
+            .ptr_ty()
+            .fn_type(&[self.ptr_ty().into(), word.into(), word.into()], false);
+        let name = format!("buri.reserve.{}", self.helpers);
+        self.helpers = self.helpers.saturating_add(1);
+        let f = self.module.add_function(&name, ty, Some(Linkage::Private));
+        self.splices.insert(key, f);
+        self.pending.push(Job::Reserve {
+            value: f,
+            elem: *elem,
+        });
+        f
+    }
+
+    /// The header of the list `base` names, where its count and capacity are
+    /// read: a constant one of count and capacity zero for a null block, an
+    /// empty list.
+    fn header_of(&mut self, b: At<'ctx>, base: PointerValue<'ctx>) -> PointerValue<'ctx> {
+        let word = self.ctx.i64_type();
+        let header = word.array_type(2);
+        let none = self
+            .module
+            .get_global("buri.owned.none")
+            .unwrap_or_else(|| {
+                let g = self.module.add_global(header, None, "buri.owned.none");
+                g.set_linkage(Linkage::Private);
+                g.set_constant(true);
+                g.set_initializer(&header.const_zero());
+                g.set_alignment(16);
+                g
+            });
+        let past = b.byte_offset(none.as_pointer_value(), i64::from(HEADER_BYTES), "own.none");
+        let some = b.icmp(
+            IntPredicate::NE,
+            b.ptr_to_int(base, word, "own.addr"),
+            word.const_zero(),
+            "own.some",
+        );
+        ptr(b.select(some, base, past, "own.at"))
+    }
+
+    /// [`Unit::reserve_list`]'s body: the room test, and the runtime's copy
+    /// where it fails. A count that isn't positive reads as more than any
+    /// room, unsigned, and the runtime hands the list back. A block that has
+    /// the room but is shared stays as it is: the first push copies it, as it
+    /// would without the reserve, and a loop entered with room to spare, as
+    /// one appending to a long list is, pays only this test.
+    fn build_reserve(&mut self, state: &mut Function<'ctx>, value: FunctionValue<'ctx>, elem: &Ty) {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let base = value
+            .get_nth_param(0)
+            .and_then(|p| p.try_into().ok())
+            .unwrap_or_else(|| self.ptr_ty().const_null());
+        let [len, count] = [1, 2].map(|i| {
+            value
+                .get_nth_param(i)
+                .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value)
+        });
+        let stride = self.reprs.of_ty(elem).layout.stride;
+        let at = self.header_of(b, base);
+        let cap_at = b.byte_offset(at, i64::from(HEADER_CAP_OFFSET), "reserve.capp");
+        let cap = b.load_int(word, cap_at, Align::of(8), "reserve.flagged");
+        // Elements the block holds room for past the list's end. A block of
+        // `len` elements has room for at least those, and the null block's
+        // capacity of zero goes with a length of zero.
+        let room = b.udiv(
+            b.and(cap, word.const_int(CAP_MASK, false), "reserve.cap"),
+            word.const_int(u64::from(stride.max(1)), false),
+            "reserve.room",
+        );
+        let spare = b.sub(room, len, "reserve.spare");
+        let fits = b.icmp(IntPredicate::ULE, count, spare, "reserve.fits");
+        let keep = self.ctx.append_basic_block(value, "reserve.keep");
+        let call = self.ctx.append_basic_block(value, "reserve.call");
+        b.cond_br(fits, keep, call);
+        b.to_end(keep);
+        b.ret(base.as_basic_value_enum());
+        b.to_end(call);
+        let carried = (stride, Some(*elem));
+        let argv = [
+            base.into(),
+            len.into(),
+            count.into(),
+            self.entry_extra(runtime::Arg::Stride, carried),
+            self.entry_extra(runtime::Arg::Retain, carried),
+            self.entry_extra(runtime::Arg::Release, carried),
+        ];
+        let types: Vec<BasicMetadataTypeEnum<'ctx>> = argv
+            .iter()
+            .map(|a| metadata_type_of(self.ctx, *a))
+            .collect();
+        let f = self.declare_rt("buri_rt_list_reserve", &types, Some(self.ptr_ty().into()));
+        let reserved = self
+            .call_c(b, f, &argv)
+            .try_as_basic_value()
+            .basic()
+            .or_ice("the runtime answers the reserved block");
+        b.ret(reserved);
     }
 
     /// The function that answers a list of `elem`s held once: its own block
@@ -5416,26 +5588,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let len = value
             .get_nth_param(1)
             .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value);
-        let header = word.array_type(2);
-        let none = self
-            .module
-            .get_global("buri.owned.none")
-            .unwrap_or_else(|| {
-                let g = self.module.add_global(header, None, "buri.owned.none");
-                g.set_linkage(Linkage::Private);
-                g.set_constant(true);
-                g.set_initializer(&header.const_zero());
-                g.set_alignment(16);
-                g
-            });
-        let past = b.byte_offset(none.as_pointer_value(), i64::from(HEADER_BYTES), "own.none");
-        let some = b.icmp(
-            IntPredicate::NE,
-            b.ptr_to_int(base, word, "own.addr"),
-            word.const_zero(),
-            "own.some",
-        );
-        let at = ptr(b.select(some, base, past, "own.at"));
+        let at = self.header_of(b, base);
         let rc_at = b.byte_offset(at, i64::from(HEADER_RC_OFFSET), "own.rcp");
         let cap_at = b.byte_offset(at, i64::from(HEADER_CAP_OFFSET), "own.capp");
         let rc = b.load_int(word, rc_at, Align::of(8), "own.rc");
@@ -5856,6 +6009,11 @@ enum Job<'ctx> {
     },
     /// [`Unit::own_list`]'s function, for lists of `elem`s.
     Own {
+        value: FunctionValue<'ctx>,
+        elem: Ty,
+    },
+    /// [`Unit::reserve_list`]'s function, for lists of `elem`s.
+    Reserve {
         value: FunctionValue<'ctx>,
         elem: Ty,
     },
@@ -6762,7 +6920,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             | Job::Env { value, .. }
             | Job::Kept { value, .. }
             | Job::Splice { value, .. }
-            | Job::Own { value, .. } => *value,
+            | Job::Own { value, .. }
+            | Job::Reserve { value, .. } => *value,
             Job::Entry { value, .. } | Job::Equal { value, .. } => value.value(),
         };
         let entry = self.ctx.append_basic_block(value, "entry");
@@ -6785,6 +6944,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             owned: owned::Owned::default(),
             owned_args: Map::default(),
+            reserves: Map::default(),
             moves: Map::default(),
         };
         let first: PointerValue<'ctx> = value
@@ -6821,6 +6981,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Job::Own { value, elem } => {
                 self.build_own(&mut state, value, &elem);
+                return;
+            }
+            Job::Reserve { value, elem } => {
+                self.build_reserve(&mut state, value, &elem);
                 return;
             }
             Job::Glue {

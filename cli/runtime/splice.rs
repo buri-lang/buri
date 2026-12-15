@@ -27,7 +27,7 @@
 
 use crate::list::{
     Release, Retain, copied_block, copy_retaining, copy_small, move_small, regrown_capacity,
-    shift_up, spare,
+    roomy_copy, shift_up, spare,
 };
 use crate::memory::{buri_rt_alloc, buri_rt_cap, buri_rt_free, buri_rt_unique_cap, decref_dies};
 use crate::value::BuriList;
@@ -540,6 +540,61 @@ pub unsafe extern "C" fn buri_rt_list_owned(
         let fresh = copied_block(n, s, n * s);
         copy_retaining(fresh.ptr, ptr, n, s, retain);
         give_back(ptr, s, release);
+        fresh.ptr
+    }
+}
+
+/// The most bytes [`buri_rt_list_reserve`] sets aside ahead of a loop. A loop
+/// may stop early by aborting, and a larger count would then ask for memory
+/// the program never needed. Past it the list grows by doubling as usual.
+const RESERVED_AT_MOST: u64 = 1 << 26;
+
+/// The list `ptr` of `len` elements, held once, with room for `count` more
+/// pushes: the block itself where it already has that room, and otherwise a
+/// copy, with the count the call owns given back. LLVM calls it on the way
+/// into a loop that pushes once a trip and runs `count` trips, so the loop's
+/// pushes don't grow the block step by step. A `count` that isn't positive
+/// asks for nothing.
+///
+/// The room is what pushes would grow the block to: at least the growth
+/// floor, so a line of 60 bytes with a newline pushed after its loop still
+/// fits one block; at least twice a block held once, so a list that loop after
+/// loop appends to, as a decompressor's output does, doesn't move to a new
+/// block on almost every loop; and a power of two past that, the sizes
+/// doubling makes, so that a big block freed later is one the next list
+/// growing by doubling takes again rather than one more kept beside it.
+///
+/// # Safety
+/// As [`buri_rt_list_owned`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_list_reserve(
+    ptr: *const u8,
+    len: u64,
+    count: i64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+) -> *mut u8 {
+    if count <= 0 || stride == 0 {
+        return ptr.cast_mut();
+    }
+    let more = (count as u64).min(RESERVED_AT_MOST / stride);
+    let needed = len.saturating_add(more).saturating_mul(stride);
+    // SAFETY: the caller promises a live block or null.
+    let unique = unsafe { buri_rt_unique_cap(ptr) };
+    if unique.is_some_and(|cap| cap >= needed) {
+        return ptr.cast_mut();
+    }
+    let n = len as usize;
+    // SAFETY: the block covers `n` elements, and the fresh one has room for
+    // them: the copy takes a count on each, and the count the call owns goes
+    // back.
+    unsafe {
+        let shared = !ptr.is_null() && unique.is_none();
+        let doubled = needed.checked_next_power_of_two().unwrap_or(needed);
+        let room = regrown_capacity(doubled, unique.unwrap_or(0));
+        let fresh = roomy_copy(ptr, n, n, stride as usize, room, retain, shared);
+        give_back(ptr, stride as usize, release);
         fresh.ptr
     }
 }
@@ -1112,7 +1167,7 @@ pub unsafe extern "C" fn buri_rt_list_drop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::{buri_rt_free, buri_rt_incref, buri_rt_rc};
+    use crate::memory::{BURI_RT_GROWTH_FLOOR, buri_rt_free, buri_rt_incref, buri_rt_rc};
     use std::cell::Cell;
 
     /// A block of `xs` as `i64`s, with room for `cap` of them.
@@ -1243,6 +1298,7 @@ mod tests {
 
     #[test]
     fn the_owning_replace_never_answers_a_shared_block() {
+        let _latch = crate::memory::latch();
         let xs = ints(&[1, 2, 3], 4);
         let nine: i64 = 9;
         let item = (&raw const nine).cast();
@@ -1274,6 +1330,7 @@ mod tests {
 
     #[test]
     fn an_owned_list_is_a_copy_only_where_it_is_shared() {
+        let _latch = crate::memory::latch();
         let xs = ints(&[1, 2, 3], 4);
         // SAFETY: a second count stands for a second holder; each call owns
         // one count.
@@ -1291,6 +1348,44 @@ mod tests {
             assert_eq!(read(&copied), [1, 2, 3]);
             buri_rt_free(copy);
             buri_rt_free(xs.ptr);
+        }
+    }
+
+    #[test]
+    fn a_reserved_list_has_room_for_its_pushes() {
+        let _latch = crate::memory::latch();
+        // SAFETY: each call owns the count it is handed; a second count
+        // stands for a second holder.
+        unsafe {
+            let none = buri_rt_list_reserve(std::ptr::null(), 0, 0, 8, None, None);
+            assert!(none.is_null());
+            let fresh = buri_rt_list_reserve(std::ptr::null(), 0, 5, 8, None, None);
+            assert_eq!(buri_rt_cap(fresh), BURI_RT_GROWTH_FLOOR);
+            buri_rt_free(fresh);
+            let fresh = buri_rt_list_reserve(std::ptr::null(), 0, 10, 8, None, None);
+            assert_eq!(buri_rt_cap(fresh), 128);
+            buri_rt_free(fresh);
+            let huge = buri_rt_list_reserve(std::ptr::null(), 0, i64::MAX, 8, None, None);
+            assert_eq!(buri_rt_cap(huge), RESERVED_AT_MOST);
+            buri_rt_free(huge);
+            let xs = ints(&[1, 2, 3], 4);
+            let roomy = buri_rt_list_reserve(xs.ptr, xs.len, 1, 8, None, None);
+            assert_eq!(roomy, xs.ptr);
+            let grown = buri_rt_list_reserve(xs.ptr, xs.len, 3, 8, None, None);
+            assert_ne!(grown, xs.ptr);
+            assert_eq!(buri_rt_cap(grown), 64);
+            let grown = BuriList {
+                ptr: grown,
+                len: xs.len,
+            };
+            assert_eq!(read(&grown), [1, 2, 3]);
+            buri_rt_incref(grown.ptr);
+            let copy = buri_rt_list_reserve(grown.ptr, grown.len, 1, 8, None, None);
+            assert_ne!(copy, grown.ptr);
+            assert_eq!(buri_rt_cap(copy), BURI_RT_GROWTH_FLOOR);
+            assert_eq!(buri_rt_rc(grown.ptr), 1);
+            buri_rt_free(copy);
+            buri_rt_free(grown.ptr);
         }
     }
 
@@ -1470,6 +1565,7 @@ mod tests {
 
     #[test]
     fn removing_the_last_element_keeps_the_block() {
+        let _latch = crate::memory::latch();
         let xs = ints(&[7], 1);
         let mut out = ints(&[], 1);
         let spare_block = out.ptr;

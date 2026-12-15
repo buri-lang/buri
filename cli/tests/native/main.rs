@@ -697,3 +697,7 @@ mod swap_loops;
 // before the loop in place of the checks inside it.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod versioned_loops;
+// Loops that count down and push once a trip: what they answer with the
+// list's room set aside on the way in, and how many blocks they take.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod counted_pushes;
