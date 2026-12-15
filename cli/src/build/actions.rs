@@ -1977,10 +1977,9 @@ pub fn test_build_key(
         k.input("filter", filter.as_bytes());
     }
     if target_of(output).platform.is_native() {
-        if let Some(identity) = linkers.identity(target_of(output), profile_of(flags)) {
-            k.linker(&identity.name, &identity.version);
-            k.input("libc", identity.link.as_bytes());
-        }
+        let identity = linkers.identity(target_of(output), profile_of(flags));
+        k.linker(&identity.name, &identity.version);
+        k.input("libc", identity.link.as_bytes());
     }
     k.finish()
 }
@@ -1990,24 +1989,26 @@ pub fn test_build_key(
 ///
 /// Choosing searches `PATH` and reads the libc's files, and every native suite
 /// of a run links with the same linker. A run is short enough that nothing is
-/// installed under it; a watch loop starts each pass with a new one.
+/// installed under it; a watch loop starts each pass with a new one. A target
+/// no linker can link is named by empty terms: its link reports the refusal.
 #[derive(Default)]
-pub struct Linkers(Vec<((Target, Profile), Option<link::LinkerIdentity>)>);
+pub struct Linkers(crate::hash::Map<String, link::LinkerIdentity>);
 
 impl Linkers {
-    fn identity(&mut self, target: Target, profile: Profile) -> Option<&link::LinkerIdentity> {
-        let asked = (target, profile);
-        if !self.0.iter().any(|(known, _)| *known == asked) {
-            crate::profile::work(crate::profile::Work::LinkersSelectedForKeys, 1);
-            let identity = link::select(target, profile)
-                .ok()
-                .map(|linker| linker.identity());
-            self.0.push((asked, identity));
-        }
+    fn identity(&mut self, target: Target, profile: Profile) -> &link::LinkerIdentity {
         self.0
-            .iter()
-            .find(|(known, _)| *known == asked)
-            .and_then(|(_, identity)| identity.as_ref())
+            .entry(format!("{target:?} {profile:?}"))
+            .or_insert_with(|| {
+                crate::profile::work(crate::profile::Work::LinkersSelectedForKeys, 1);
+                link::select(target, profile).map_or_else(
+                    |_| link::LinkerIdentity {
+                        name: String::new(),
+                        version: String::new(),
+                        link: String::new(),
+                    },
+                    |linker| linker.identity(),
+                )
+            })
     }
 }
 
