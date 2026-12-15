@@ -54,6 +54,7 @@
 
 pub mod attrs;
 mod build;
+mod deferred;
 pub mod emit;
 mod exits;
 mod owned;

@@ -697,6 +697,10 @@ mod swap_loops;
 // before the loop in place of the checks inside it.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod versioned_loops;
+// Loops over a list that only compute: what they answer, and that one whose
+// `Int` arithmetic overflows stops with an overflow wherever that happens.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod deferred_overflow;
 // Loops that count down and push once a trip: what they answer with the
 // list's room set aside on the way in, and how many blocks they take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

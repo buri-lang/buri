@@ -75,6 +75,7 @@ use inkwell::values::{
 };
 use inkwell::{FloatPredicate, IntPredicate};
 
+use super::deferred;
 use super::owned;
 use super::reserve;
 use super::route::{self, Route};
@@ -757,6 +758,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ) {
         let versioned = versioned::version(code, |inst| self.replaced(inst));
         let code = versioned.as_ref().unwrap_or(code);
+        let deferred = deferred::defer(code);
+        let code = deferred.as_ref().unwrap_or(code);
         let entry = self.ctx.append_basic_block(value, "entry");
         let starts =
             code.map_blocks(|(id, _)| self.ctx.append_basic_block(value, &format!("b{id}")));
