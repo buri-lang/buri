@@ -464,6 +464,45 @@ fn a_unit_is_joined_without_copying_its_first_part() {
     assert!(copied(600) > 0.0, "a unit of two parts joins them");
 }
 
+/// **A unit's relocations come out in address order, so writing its object
+/// sorts none.** Each call's relocation is recorded where the call is laid
+/// out, each pool word's where its slot is, and an entry's shims' between the
+/// code's and the pool's. A test run's units, and a program of two parts whose
+/// functions call each other, still run.
+#[test]
+fn an_object_is_written_without_sorting_its_relocations() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let run = repo().run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    assert_eq!(run.tests_passed(), 1, "{}", indent(&run.all()));
+    assert_eq!(
+        work_count(&run.all(), "relocations sorted"),
+        Some(0.0),
+        "{}",
+        indent(&run.all())
+    );
+    let n = 600;
+    let (items, body) = many_recursive(n);
+    let scratch = large_shape("native", &items, &body);
+    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{}\n", n * (n + 1) / 2)
+    );
+    assert_eq!(
+        work_count(&run.all(), "relocations sorted"),
+        Some(0.0),
+        "{}",
+        indent(&run.all())
+    );
+}
+
 /// `n` functions, the `i`th dropping an empty list nested `i` deep, whose drop
 /// glue is its own, and a `main` printing the sum of each at nought: `0`.
 fn nested_lists_dropped(n: usize) -> (String, String) {

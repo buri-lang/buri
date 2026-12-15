@@ -244,29 +244,6 @@ struct Placed {
     reloc_count: u32,
 }
 
-/// A relocation as it appears on disk, after the addend records have been
-/// interleaved and the symbol indices remapped.
-struct RawReloc {
-    address: u32,
-    symbolnum: u32,
-    pcrel: bool,
-    length: u32,
-    external: bool,
-    r_type: u32,
-}
-
-impl RawReloc {
-    fn write(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.address.to_le_bytes());
-        let info = (self.symbolnum & 0x00ff_ffff)
-            | (u32::from(self.pcrel) << 24)
-            | ((self.length & 3) << 25)
-            | (u32::from(self.external) << 27)
-            | ((self.r_type & 0xf) << 28);
-        out.extend_from_slice(&info.to_le_bytes());
-    }
-}
-
 /// The object's bytes.
 ///
 /// The sections are a unit's fixed three (`mod.rs`): names that fit the
@@ -279,10 +256,9 @@ pub fn write(
 ) -> Result<Vec<u8>, String> {
     // The addend of an `Abs64` is written into the bytes being relocated, so
     // the caller's data is copied before anything else touches it.
-    let mut bodies: Vec<Vec<u8>> = sections.iter().map(|s| s.data.clone()).collect();
+    let bodies: Vec<&[u8]> = sections.iter().map(|s| s.data.as_slice()).collect();
     let sorted = sort_symbols(symbols);
-    apply_abs64_addends(&mut bodies, sections, relocs)?;
-    let per_section = group_relocs(sections, relocs, &sorted)?;
+    let (records, per_section) = group_relocs(sections, relocs, &sorted)?;
 
     // Addresses are a single ascending run with each section's own alignment
     // honoured; file offsets are that run shifted by one aligned base, so a
@@ -297,7 +273,7 @@ pub fn write(
         let len = if s.zerofill > 0 {
             s.zerofill
         } else {
-            bodies.get(i).map_or(0, Vec::len) as u64
+            bodies.get(i).map_or(0, |b| b.len()) as u64
         };
         addr += len;
         max_align = max_align.max(s.align);
@@ -323,8 +299,8 @@ pub fn write(
     let reloc_start = reloc_cursor;
     let mut placed = Vec::with_capacity(sections.len());
     for (i, a) in addrs.iter().enumerate() {
-        let entries = per_section.get(i).map_or(0, Vec::len) as u64;
-        let empty = bodies.get(i).is_none_or(Vec::is_empty);
+        let entries = per_section.get(i).copied().unwrap_or(0);
+        let empty = bodies.get(i).is_none_or(|b| b.is_empty());
         placed.push(Placed {
             addr: *a,
             // A zero-length section has no bytes on disk, and `ld` reads a
@@ -383,7 +359,7 @@ pub fn write(
         let size = if s.zerofill > 0 {
             s.zerofill
         } else {
-            bodies.get(i).map_or(0, Vec::len) as u64
+            bodies.get(i).map_or(0, |b| b.len()) as u64
         };
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&(p.file_offset as u32).to_le_bytes());
@@ -428,7 +404,6 @@ pub fn write(
         out.extend_from_slice(&0u32.to_le_bytes());
     }
 
-    // -- section bodies -------------------------------------------------------
     pad_to(&mut out, data_start);
     for (i, body) in bodies.iter().enumerate() {
         if body.is_empty() {
@@ -440,16 +415,11 @@ pub fn write(
         pad_to(&mut out, p.file_offset);
         out.extend_from_slice(body);
     }
+    apply_abs64_addends(&mut out, &placed, sections, relocs)?;
 
-    // -- relocations ----------------------------------------------------------
     pad_to(&mut out, reloc_start);
-    for entries in &per_section {
-        for r in entries {
-            r.write(&mut out);
-        }
-    }
+    out.extend_from_slice(&records);
 
-    // -- symbol table ---------------------------------------------------------
     pad_to(&mut out, symtab_off);
     for ((_, sym), strx) in sorted.iter().zip(&str_indices) {
         out.extend_from_slice(&strx.to_le_bytes());
@@ -542,14 +512,16 @@ fn string_table(sorted: &[(usize, &Symbol)]) -> (Vec<u8>, Vec<u32>) {
     (strings, indices)
 }
 
-/// Folds every `Abs64` addend into the bytes it applies to.
+/// Folds every `Abs64` addend into the bytes it applies to, in `out`, where
+/// `write` has already copied each section's own bytes.
 ///
 /// `ARM64_RELOC_UNSIGNED` has the linker *add* the symbol's address to the
 /// field's existing contents, so an addend needs no record of its own — but it
-/// does need the caller's bytes to be modified, which is why `write` copies
-/// them first.
+/// does need the section's bytes to be modified, which the object's copy of
+/// them is, the caller's staying as they were.
 fn apply_abs64_addends(
-    bodies: &mut [Vec<u8>],
+    out: &mut [u8],
+    placed: &[Placed],
     sections: &[Section],
     relocs: &[Reloc],
 ) -> Result<(), String> {
@@ -557,14 +529,21 @@ fn apply_abs64_addends(
         if r.kind != RelKind::Abs64 || r.addend == 0 {
             continue;
         }
-        let name = sections.get(r.section).map_or("?", |s| s.name);
-        let body = bodies
-            .get_mut(r.section)
+        let (section, p) = sections
+            .get(r.section)
+            .zip(placed.get(r.section))
             .ok_or_else(|| format!("relocation names section {}", r.section))?;
         let start = r.offset as usize;
-        let field = body
-            .get_mut(start..start + 8)
-            .ok_or_else(|| format!("Abs64 at {:#x} runs past section {name}", r.offset))?;
+        if section.data.len() < start.saturating_add(8) {
+            return Err(format!(
+                "Abs64 at {:#x} runs past section {}",
+                r.offset, section.name
+            ));
+        }
+        let at = p.file_offset as usize + start;
+        let field = out
+            .get_mut(at..at + 8)
+            .ok_or_else(|| format!("Abs64 at {:#x} runs past the object", r.offset))?;
         let mut bytes = [0u8; 8];
         bytes.copy_from_slice(field);
         let sum = u64::from_le_bytes(bytes).wrapping_add(r.addend as u64);
@@ -573,7 +552,8 @@ fn apply_abs64_addends(
     Ok(())
 }
 
-/// The on-disk relocation entries, per section, in ascending address order.
+/// The on-disk relocation entries, by section and in ascending address order
+/// within each, and how many each section has.
 ///
 /// Sorting by address is what an assembler produces and what a reader of the
 /// stream expects; the `ARM64_RELOC_ADDEND` records are interleaved afterwards
@@ -582,34 +562,73 @@ fn group_relocs(
     sections: &[Section],
     relocs: &[Reloc],
     symbols: &[(usize, &Symbol)],
-) -> Result<Vec<Vec<RawReloc>>, String> {
+) -> Result<(Vec<u8>, Vec<u64>), String> {
     // Each caller index's slot in the sorted table: the inverse permutation.
-    let mut slots: Vec<(usize, u32)> = symbols
-        .iter()
-        .enumerate()
-        .map(|(new, (old, _))| (*old, new as u32))
-        .collect();
-    slots.sort_unstable();
-    let slot: Vec<u32> = slots.into_iter().map(|(_, new)| new).collect();
-
+    let mut slot = vec![0u32; symbols.len()];
+    for (new, (old, _)) in symbols.iter().enumerate() {
+        if let Some(s) = slot.get_mut(*old) {
+            *s = new as u32;
+        }
+    }
+    let mut out = Vec::new();
+    let mut counts = vec![0u64; sections.len()];
+    // The emitter writes them in order, so the first try takes them as they
+    // come and stops at the first one that is out of order. Equal addresses
+    // keep the caller's order either way.
+    if put_relocs(&mut out, &mut counts, sections, relocs.iter(), &slot, true)? {
+        return Ok((out, counts));
+    }
     // The key travels with the index, so the comparison reads no `relocs`.
-    // The stable sort is the one that finds the ascending runs the emitter
-    // already wrote them in.
-    let mut sorted: Vec<(usize, u64, usize)> = relocs
+    // The stable sort is the one that finds the ascending runs a caller
+    // wrote them in.
+    crate::profile::work(crate::profile::Work::RelocationsSorted, relocs.len());
+    let mut order: Vec<(usize, u64, usize)> = relocs
         .iter()
         .enumerate()
         .map(|(i, r)| (r.section, r.offset, i))
         .collect();
-    sorted.sort();
+    order.sort();
+    out.clear();
+    counts.fill(0);
+    let sorted = order.iter().filter_map(|(_, _, i)| relocs.get(*i));
+    put_relocs(&mut out, &mut counts, sections, sorted, &slot, false)?;
+    Ok((out, counts))
+}
 
-    let mut out: Vec<Vec<RawReloc>> = (0..sections.len()).map(|_| Vec::new()).collect();
-    for (_, _, i) in sorted {
-        let r = relocs
-            .get(i)
-            .ok_or_else(|| "relocation index is out of range".to_string())?;
-        let section = sections
-            .get(r.section)
-            .ok_or_else(|| format!("relocation names section {}", r.section))?;
+/// [`group_relocs`]' records for `relocs`, in the order they come, onto
+/// `out`, each counted in its section's `counts`, and whether they did: not
+/// when `in_order` asks that they ascend and one doesn't.
+fn put_relocs<'r>(
+    out: &mut Vec<u8>,
+    counts: &mut [u64],
+    sections: &[Section],
+    relocs: impl Iterator<Item = &'r Reloc>,
+    slot: &[u32],
+    in_order: bool,
+) -> Result<bool, String> {
+    // `None` is an `ARM64_RELOC_ADDEND`'s record.
+    let word = |address: u64, symbolnum: u32, r_type: u32, kind: Option<RelKind>| {
+        let (pcrel, length, external) =
+            kind.map_or((false, 2, false), |k| (k.pcrel(), k.length(), true));
+        let info = (symbolnum & 0x00ff_ffff)
+            | (u32::from(pcrel) << 24)
+            | ((length & 3) << 25)
+            | (u32::from(external) << 27)
+            | ((r_type & 0xf) << 28);
+        (u64::from(address as u32) | (u64::from(info) << 32)).to_le_bytes()
+    };
+    let mut last = (0, 0);
+    for r in relocs {
+        if in_order {
+            if (r.section, r.offset) < last {
+                return Ok(false);
+            }
+            last = (r.section, r.offset);
+        }
+        let (Some(section), Some(count)) = (sections.get(r.section), counts.get_mut(r.section))
+        else {
+            return Err(format!("relocation names section {}", r.section));
+        };
         let symbolnum = *slot
             .get(r.symbol)
             .ok_or_else(|| format!("relocation names symbol {}", r.symbol))?;
@@ -620,10 +639,6 @@ fn group_relocs(
                 section.name
             )
         })?;
-
-        let entries = out
-            .get_mut(r.section)
-            .ok_or_else(|| format!("relocation names section {}", r.section))?;
 
         // Every instruction kind takes its addend in a separate record — a
         // low-12 kind is not pc-relative but has no more room in its immediate
@@ -636,28 +651,15 @@ fn group_relocs(
                     section.name, r.addend
                 ));
             }
-            entries.push(RawReloc {
-                address: r.offset as u32,
-                symbolnum: r.addend as u32,
-                pcrel: false,
-                length: 2,
-                // The field holds a value, not a symbol index, so `r_extern`
-                // must be 0 or `ld` reads the addend as a symbol number.
-                external: false,
-                r_type: ARM64_RELOC_ADDEND,
-            });
+            // The field holds a value, not a symbol index, so `r_extern`
+            // must be 0 or `ld` reads the addend as a symbol number.
+            out.extend_from_slice(&word(r.offset, r.addend as u32, ARM64_RELOC_ADDEND, None));
+            *count += 1;
         }
-
-        entries.push(RawReloc {
-            address: r.offset as u32,
-            symbolnum,
-            pcrel: r.kind.pcrel(),
-            length: r.kind.length(),
-            external: true,
-            r_type,
-        });
+        out.extend_from_slice(&word(r.offset, symbolnum, r_type, Some(r.kind)));
+        *count += 1;
     }
-    Ok(out)
+    Ok(true)
 }
 
 fn align_up(value: u64, align_log2: u32) -> u64 {
@@ -666,9 +668,7 @@ fn align_up(value: u64, align_log2: u32) -> u64 {
 }
 
 fn pad_to(out: &mut Vec<u8>, offset: u64) {
-    while (out.len() as u64) < offset {
-        out.push(0);
-    }
+    out.resize(out.len().max(offset as usize), 0);
 }
 
 /// A name in a fixed 16-byte field, NUL-padded and not NUL-terminated when it

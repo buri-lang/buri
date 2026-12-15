@@ -109,8 +109,6 @@ pub struct Region {
     /// The constant pool, laid out after the code by [`Region::finish`].
     pool: Vec<u8>,
 
-    /// Pool slots holding an address, by pool offset.
-    pool_targets: Vec<(u64, Target)>,
     /// Deduplicates the pool: one slot per distinct 64-bit datum. A literal is
     /// pooled once per function in the prototype and once per *unit* here, and
     /// the constants a lowered program repeats are the small integers every
@@ -163,7 +161,6 @@ impl Region {
         Region {
             bytes: Vec::new(),
             pool: Vec::new(),
-            pool_targets: Vec::new(),
             pool_index: HashMap::default(),
             relocs: Vec::new(),
             pool_relocs: Vec::new(),
@@ -213,7 +210,23 @@ impl Region {
         };
         let at = self.align_pool();
         self.pool.extend_from_slice(&0u64.to_le_bytes());
-        self.pool_targets.push((at, t));
+        // A pool word naming a byte of the pool carries the byte's offset as
+        // the relocation's addend — the field, not the slot's bytes: ELF
+        // `RELA` resolves to `S + r_addend` and ignores the section's
+        // contents, while `object.rs` folds the field into the bytes where
+        // Mach-O's `UNSIGNED` reads it.
+        let (target, addend) = match t {
+            Target::Here(off) => (Target::Pool, off as i64),
+            other => (other, 0),
+        };
+        // Pushed as the slot is laid out, so the pool's relocations stay in
+        // ascending order, which is the order `object.rs` writes them in.
+        self.pool_relocs.push(Reloc {
+            at,
+            kind: RelKind::Abs64,
+            target,
+            addend,
+        });
         POOL_TAG | at
     }
 
@@ -360,24 +373,7 @@ impl Region {
     }
 
     /// The two sections and the relocations each still needs.
-    pub fn finish(mut self) -> Emitted {
-        for (at, target) in std::mem::take(&mut self.pool_targets) {
-            // A pool word naming a byte of the pool carries the byte's offset
-            // as the relocation's addend — the field, not the slot's bytes:
-            // ELF `RELA` resolves to `S + r_addend` and ignores the section's
-            // contents, while `object.rs` folds the field into the bytes where
-            // Mach-O's `UNSIGNED` reads it.
-            let (target, addend) = match target {
-                Target::Here(off) => (Target::Pool, off as i64),
-                other => (other, 0),
-            };
-            self.pool_relocs.push(Reloc {
-                at,
-                kind: RelKind::Abs64,
-                target,
-                addend,
-            });
-        }
+    pub fn finish(self) -> Emitted {
         Emitted {
             code: self.bytes,
             code_relocs: self.relocs,
@@ -433,7 +429,7 @@ impl Emitted {
     /// entry, a relocation's site, a pool slot named as an addend — is relative
     /// to that zero, and moving the part is adding one number to each of them.
     /// None of the *bytes* are rewritten, because no address is ever baked into
-    /// this backend's code: a call is a relocation (`Jit::resolve`), a pool
+    /// this backend's code: a call is a relocation (`Jit::call_reloc`), a pool
     /// reference is a relocation pair ([`Region::pool_ref`]), and a
     /// function-local branch was already resolved inside the part, where the
     /// distance is the same whatever the base is.

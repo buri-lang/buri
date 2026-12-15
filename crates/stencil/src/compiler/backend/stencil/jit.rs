@@ -429,8 +429,6 @@ enum Fix {
     /// The same, for a conditional branch whose `imm19` the cond fold made a
     /// hole. See `extract::fold_cond`.
     BlockCond { at: u64, blk: Label },
-    /// A `b`/`bl` whose target is a function entry.
-    Func { at: u64, f: FuncIdx },
 }
 
 /// One generated helper, as [`Jit::helper_symbols`] answers it.
@@ -473,7 +471,7 @@ pub struct Jit<'a> {
     /// Section offset of each function of *this unit*; zero for a function the
     /// unit does not own. It is what the object's symbol table is written from
     /// — not what a call site reads, because every call is a relocation
-    /// (see [`Jit::resolve`]).
+    /// (see [`Jit::call_reloc`]).
     entries: Dense<FuncIdx, u64>,
     /// The unit of the function being laid out. A callee's body is read only
     /// where it shares this unit ([`Jit::pin_call_values`]).
@@ -1989,7 +1987,6 @@ impl<'a> Jit<'a> {
             self.helper_at.push((at, self.region.code_addr()));
             i += 1;
         }
-        self.resolve();
     }
 
     /// One drop or copy glue body ([`super::glue::shared_symbol`]), laid out
@@ -2292,18 +2289,11 @@ impl<'a> Jit<'a> {
             let out = |at: u64, t: u64| !(-(1 << 20)..(1 << 20)).contains(&(t as i64 - at as i64));
             self.island(base, |at, b| out(at, blk.at(b)));
         }
-        let mut i = base;
-        while let Some(fix) = self.fixups.get(i).copied() {
-            match fix {
-                Fix::Block { at, blk: b } => {
-                    self.patch_branch(at, blk.at(b));
-                    self.fixups.swap_remove(i);
-                }
-                Fix::BlockCond { at, blk: b } => {
-                    self.patch_cond(at, blk.at(b));
-                    self.fixups.swap_remove(i);
-                }
-                Fix::Func { .. } => i += 1,
+        while self.fixups.len() > base {
+            match self.fixups.pop() {
+                Some(Fix::Block { at, blk: b }) => self.patch_branch(at, blk.at(b)),
+                Some(Fix::BlockCond { at, blk: b }) => self.patch_cond(at, blk.at(b)),
+                None => break,
             }
         }
     }
@@ -2542,10 +2532,7 @@ impl<'a> Jit<'a> {
                 }
                 V::Fn(f) => {
                     for off in &h.branches {
-                        self.fixups.push(Fix::Func {
-                            at: at + *off as u64,
-                            f,
-                        });
+                        self.call_reloc(at + *off as u64, f);
                     }
                 }
             },
@@ -2807,7 +2794,7 @@ impl<'a> Jit<'a> {
             .set_word(at, (w & !(0xfff << 10)) | (imm12 << 10));
     }
 
-    /// The cross-function sites, once the unit is laid out.
+    /// A call to a function, as the relocation it is.
     ///
     /// **Every** call to a function is a relocation against its symbol, whether
     /// or not this unit owns the callee. `ir::Func::symbol` is the name both
@@ -2825,16 +2812,12 @@ impl<'a> Jit<'a> {
     /// any object writer emits for the same edge; the linker resolves an
     /// intra-section `BRANCH26` to the same instruction the bake would have
     /// produced, so it costs nothing and it keeps the atom alive.
-    fn resolve(&mut self) {
-        let fixups = std::mem::take(&mut self.fixups);
-        for f in fixups {
-            let (at, callee) = match f {
-                Fix::Func { at, f } => (at, f),
-                // Block fixups are resolved per function, in `resolve_blocks`.
-                Fix::Block { .. } | Fix::BlockCond { .. } => continue,
-            };
-            self.branch_reloc(at, Target::Func(callee));
-        }
+    ///
+    /// Recorded as the call is laid out rather than once the part is, so a
+    /// part's relocations are in ascending order, which is the order
+    /// `object.rs` writes them in.
+    fn call_reloc(&mut self, at: u64, f: FuncIdx) {
+        self.branch_reloc(at, Target::Func(f));
     }
 
     /// `site`'s code, laid out from `at` up to here, when it names a place.

@@ -989,16 +989,17 @@ fn assemble_unit(
     // gets an anchor of its own, defined at the slot. Every reference into the pool, a pool word's
     // included, names the last anchor at or before the byte it reaches, so a
     // linker that splits the pool at its symbols keeps each piece whole.
-    // A pool no longer than that has the one anchor, and needs no sort to say
-    // so: most units' pools are far shorter.
+    // A pool no longer than that has the one anchor, since every slot is in
+    // it, and needs no scan to say so: most units' pools are far shorter.
     let pool_slot =
         |r: &region::Reloc| matches!(r.target, region::Target::Pool).then_some(r.addend);
     let mut anchors: Vec<i64> = vec![0];
-    if emitted
-        .code_relocs
-        .iter()
-        .filter_map(pool_slot)
-        .any(|slot| slot > object::MAX_ADDEND)
+    if emitted.pool.len() as u64 > object::MAX_ADDEND.unsigned_abs()
+        && emitted
+            .code_relocs
+            .iter()
+            .filter_map(pool_slot)
+            .any(|slot| slot > object::MAX_ADDEND)
     {
         let mut slots: Vec<i64> = emitted.code_relocs.iter().filter_map(pool_slot).collect();
         slots.sort_unstable();
@@ -1014,12 +1015,13 @@ fn assemble_unit(
     // two remember their symbol rather than hashing its name every time.
     let mut pool_sym: Vec<Option<usize>> = vec![None; anchors.len()];
     let mut func_sym: crate::hash::Map<FuncIdx, usize> = crate::hash::Map::default();
-    out.reserve(
-        emitted
-            .code_relocs
-            .len()
-            .saturating_add(emitted.pool_relocs.len()),
-    );
+    // A runtime symbol a stencil names is a borrowed literal, so where it lies
+    // stands for its name and a call need not hash the name again. Its length
+    // too: one literal may lie at the start of another.
+    let mut literal_sym: crate::hash::Map<(*const u8, usize), usize> = crate::hash::Map::default();
+    // Where the code's relocations end, which is where a shim's go.
+    let code_relocs = emitted.code_relocs.len();
+    out.reserve(code_relocs.saturating_add(emitted.pool_relocs.len()));
     for (section, r) in emitted
         .code_relocs
         .iter()
@@ -1044,6 +1046,12 @@ fn assemble_unit(
                 *func_sym.entry(f).or_insert_with(|| {
                     want(&mut symbols, &mut index, &name_of(program, &r.target))
                 }),
+                r.addend,
+            ),
+            region::Target::Symbol(std::borrow::Cow::Borrowed(s)) => (
+                *literal_sym
+                    .entry((s.as_ptr(), s.len()))
+                    .or_insert_with(|| want(&mut symbols, &mut index, s)),
                 r.addend,
             ),
             region::Target::Symbol(_) => (
@@ -1144,7 +1152,10 @@ fn assemble_unit(
 
     if !shims.is_empty() {
         // The shims go after the bodies rather than before them, so that the
-        // offsets `resolve` already patched stay where they are.
+        // offsets the bodies' relocations name stay where they are, and so do
+        // their relocations: after the code's and before the pool's, which
+        // keeps them in the order `object.rs` writes them in.
+        let mut relocs = Vec::new();
         for (name, shim) in shims {
             while !code.len().is_multiple_of(16) {
                 code.push(0);
@@ -1159,7 +1170,7 @@ fn assemble_unit(
             define(&mut symbols, ix, def, true, false);
             for (off, kind, target, addend) in shim.relocs {
                 let sym = want(&mut symbols, &mut index, &name_of(program, &target));
-                out.push(object::Reloc {
+                relocs.push(object::Reloc {
                     section: CODE,
                     offset: at.saturating_add(off),
                     kind,
@@ -1168,6 +1179,7 @@ fn assemble_unit(
                 });
             }
         }
+        out.splice(code_relocs..code_relocs, relocs);
         // The Buri stack, in its own zero-filled section so that it costs no
         // bytes in the object or in the artifact.
         sections.push(object::Section {
