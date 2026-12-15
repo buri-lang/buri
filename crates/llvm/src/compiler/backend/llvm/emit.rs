@@ -77,6 +77,7 @@ use inkwell::{FloatPredicate, IntPredicate};
 
 use super::owned;
 use super::route::{self, Route};
+use super::versioned;
 use crate::compiler::backend::intrinsic_keys::{
     char_of, checked_kind, conversion_target, json_arm, native_body, prim_trait_op, CheckedKind,
     JsonArm, Leaf, Num,
@@ -750,6 +751,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         code: &ir::Code,
         value: FunctionValue<'ctx>,
     ) {
+        let versioned = versioned::version(code, |inst| self.replaced(inst));
+        let code = versioned.as_ref().unwrap_or(code);
         let entry = self.ctx.append_basic_block(value, "entry");
         let starts =
             code.map_blocks(|(id, _)| self.ctx.append_basic_block(value, &format!("b{id}")));
@@ -900,6 +903,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mut observed = *self.observed.get(idx);
         observed.join(state.observed);
         attrs::decorate(self.ctx, value, &func.facts, observed, &sig, HEAP_ALIGN);
+        if versioned.is_some() {
+            attrs::hint_inline(self.ctx, value);
+        }
     }
 
     fn bind_entry_params(&mut self, state: &mut Function<'ctx>, func: &ir::Func, code: &ir::Code) {
@@ -5266,20 +5272,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             return owned::Owned::default();
         }
         let classify = |unit: &mut Self, inst: &ir::Inst| {
-            // A runtime row is called as an intrinsic, or as a function whose
-            // body is the row, as `Unit::call` routes it.
-            let (route, answer, dest, args) = match inst {
-                ir::Inst::CallIntrinsic {
-                    dest,
-                    key,
-                    answer,
-                    args,
-                } => (*unit.routes.calls.get(*key), *answer, dest, &args[..]),
-                ir::Inst::Call { dest, func, args } => match unit.func(*func).runtime() {
-                    Some(r) => (*unit.routes.bodies.get(r.key), r.answer, dest, &args[..]),
-                    None => return owned::ListUse::Other,
-                },
-                _ => return owned::ListUse::Other,
+            let Some((route, answer, dest, args)) = unit.row_of(inst) else {
+                return owned::ListUse::Other;
             };
             match route {
                 Route::OpenCoded("list.length") => match args.first() {
@@ -5300,13 +5294,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     // wherever its element has a size.
                     let fresh = splice == Splice::Replace
                         && unit
-                            .generic_element(code, *dest, entry, args)
+                            .generic_element(code, dest, entry, args)
                             .is_some_and(|elem| unit.reprs.of_ty(&elem).layout.stride != 0);
-                    owned::ListUse::Splice {
-                        list,
-                        dest: *dest,
-                        fresh,
-                    }
+                    owned::ListUse::Splice { list, dest, fresh }
                 }
                 _ => owned::ListUse::Other,
             }
@@ -5316,6 +5306,44 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             |inst| classify(self, inst),
             |v| matches!(code.ty_of(v), ir::Type::Agg(ir::Agg::List(_))),
         )
+    }
+
+    /// The runtime row `inst` calls, with its answer, its result and its
+    /// arguments. A row is called as an intrinsic, or as a function whose body
+    /// is the row, as `Unit::call` routes it.
+    fn row_of<'i>(
+        &self,
+        inst: &'i ir::Inst,
+    ) -> Option<(Route<'a>, ir::Answer, ir::ValueId, &'i [ir::ValueId])> {
+        match inst {
+            ir::Inst::CallIntrinsic {
+                dest,
+                key,
+                answer,
+                args,
+            } => Some((*self.routes.calls.get(*key), *answer, *dest, &args[..])),
+            ir::Inst::Call { dest, func, args } => self
+                .func(*func)
+                .runtime()
+                .map(|r| (*self.routes.bodies.get(r.key), r.answer, *dest, &args[..])),
+            _ => None,
+        }
+    }
+
+    /// The list a `replaceAt` reads, where `inst` is one: its result is as
+    /// long as that list, whatever the index ([`versioned`]).
+    fn replaced(&self, inst: &ir::Inst) -> Option<ir::ValueId> {
+        let (Route::Row(entry), _, _, args) = self.row_of(inst)? else {
+            return None;
+        };
+        (Splice::of(entry.runs) == Some(Splice::Replace))
+            .then(|| {
+                c_params(entry, args).find_map(|p| match p {
+                    CParam::Arg(runtime::Arg::Elems, a) => Some(a),
+                    _ => None,
+                })
+            })
+            .flatten()
     }
 
     /// Makes each list the edge `(from, k)` passes into a parameter of

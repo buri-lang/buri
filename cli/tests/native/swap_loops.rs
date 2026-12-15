@@ -123,15 +123,20 @@ export fn main(host: NativeHost): Result<(), Str> {
 ///
 /// In instructions a pass of 32 swaps, the release backend went from about
 /// 770 to 556. The copy-and-patch backend, which this doesn't touch, costs
-/// about 3,970. The bounds, 650 and 5,000, catch the test coming back into
-/// the loop. The list is allocated once, and no pass copies it.
+/// about 3,970. The list is allocated once, and no pass copies it.
+///
+/// **Nor are the swaps' indices checked against the list's length**, where
+/// one test before the loop shows both stay inside it (`versioned_loops`).
+/// The release backend's pass went from 556 to 176. The bounds, 250 and
+/// 5,000, catch the count test or the bounds checks coming back into the
+/// loop.
 #[test]
 fn a_swap_loop_tests_its_lists_count_once() {
     const PASSES: u64 = 20_001;
     let passes = PASSES.to_string();
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
-        let bound = if backend == "llvm" { 650 } else { 5_000 };
+        let bound = if backend == "llvm" { 250 } else { 5_000 };
         let binary = build("swap-loops-flips", FLIPS);
         let (n, blocks) = per_op(backend, &binary, "flips", &[&passes], PASSES, "63\n");
         eprintln!("{backend}, flips: {n:?} instructions a pass, {blocks} blocks");

@@ -830,6 +830,12 @@ pub fn mark_out_of_line(ctx: &Context, f: FunctionValue<'_>) {
     enum_attr(ctx, f, known().nounwind, 0);
 }
 
+/// `inlinehint` on a function holding a versioned loop: see
+/// [`versioned`](super::versioned).
+pub fn hint_inline(ctx: &Context, f: FunctionValue<'_>) {
+    enum_attr(ctx, f, known().inlinehint, 0);
+}
+
 pub fn mark_noreturn(ctx: &Context, f: FunctionValue<'_>) {
     enum_attr(ctx, f, known().noreturn, 0);
     enum_attr(ctx, f, known().cold, 0);

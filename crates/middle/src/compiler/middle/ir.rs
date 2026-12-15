@@ -101,7 +101,8 @@ macro_rules! ir_id {
                 self.0 as usize
             }
 
-            fn at(i: usize) -> $name {
+            /// The id at index `i` of its table.
+            pub fn at(i: usize) -> $name {
                 $name(i as u32)
             }
         }
@@ -2305,7 +2306,7 @@ pub fn verify(program: &Program) {
 ///
 /// Cooper, Harvey and Kennedy's iteration over reverse postorder. A bitset per
 /// block was `n²` in the blocks, and a long `match` is thousands of them.
-pub(crate) struct Dominance {
+pub struct Dominance {
     reachable: Vec<bool>,
     pre: Vec<usize>,
     post: Vec<usize>,
@@ -2314,7 +2315,7 @@ pub(crate) struct Dominance {
 impl Dominance {
     /// Whether `a` dominates `b`. An unreachable block dominates nothing and
     /// is dominated by nothing.
-    pub(crate) fn dominates(&self, a: usize, b: usize) -> bool {
+    pub fn dominates(&self, a: usize, b: usize) -> bool {
         let reached = |i: usize| self.reachable.get(i).copied().unwrap_or(false);
         let at = |v: &Vec<usize>, i: usize| v.get(i).copied().unwrap_or(0);
         // `&`, not `&&`: every operand is cheap, and IR that holds its
@@ -2332,7 +2333,7 @@ impl Dominance {
     clippy::indexing_slicing,
     reason = "every index is a block of this code: the entry, a branch target, a predecessor, or an immediate dominator"
 )]
-pub(crate) fn dominators(code: &Code) -> Dominance {
+pub fn dominators(code: &Code) -> Dominance {
     let n = code.blocks.len();
     let reachable = code.reachable().0;
     let preds = code.preds().0;

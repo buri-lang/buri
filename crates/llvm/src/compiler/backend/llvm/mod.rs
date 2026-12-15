@@ -60,6 +60,7 @@ mod owned;
 pub mod repr;
 pub mod route;
 pub mod target;
+mod versioned;
 
 use inkwell::context::Context;
 use std::cell::RefCell;

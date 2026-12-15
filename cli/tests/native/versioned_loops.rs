@@ -1,0 +1,145 @@
+//! Loops whose indices walk inside a list, natively: what they answer when
+//! one test before the loop shows no index can leave the list, and when it
+//! can't show that.
+
+use crate::shared::{heap_checked, ran_command};
+
+/// The loops, shared by the program and the `buri test` source. Each walks
+/// one index up, one down or both, under a guard written each way round.
+const LOOPS: &str = r#"
+fn atLeast<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+    if (i >= j) { xs } else {
+        let a = xs.get(i).withDefault(0);
+        let b = xs.get(j).withDefault(0);
+        atLeast(ctx, xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a), i + 1, j - 1)
+    }
+}
+
+fn below<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+    if (i < j) {
+        let a = xs.get(i).withDefault(0);
+        let b = xs.get(j).withDefault(0);
+        below(ctx, xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a), i + 1, j - 1)
+    } else { xs }
+}
+
+fn above<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+    if (j > i) {
+        let a = xs.get(i).withDefault(0);
+        let b = xs.get(j).withDefault(0);
+        above(ctx, xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a), i + 2, j - 1)
+    } else { xs }
+}
+
+fn atMost<C: Allocator>(ctx: C, xs: [Int], i: Int, j: Int): [Int] {
+    if (j <= i) { xs } else {
+        let a = xs.get(i).withDefault(0);
+        let b = xs.get(j).withDefault(0);
+        atMost(ctx, xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a), i, j - 1)
+    }
+}
+
+fn total(xs: [Int], i: Int, n: Int, acc: Int): Int {
+    if (i >= n) { acc } else { total(xs, i + 1, n, acc + xs.get(i).withDefault(100)) }
+}
+
+fn last(xs: [Int], i: Int, n: Int, acc: Int): Int {
+    if (i >= n) { acc } else { last(xs, i + 1, n, acc + xs.get(n).withDefault(100)) }
+}
+
+fn skipping(xs: [Int], i: Int, n: Int, step: Int, acc: Int): Int {
+    if (i >= n) { acc } else { skipping(xs, i + step, n, step, acc + xs.get(i).withDefault(100)) }
+}
+
+fn ahead(xs: [Int], i: Int, n: Int, acc: Int): Int {
+    if (i >= n) { acc } else { ahead(xs, i + 1, n, acc + xs.get(i + 1).withDefault(100)) }
+}
+
+fn growing<C: Allocator>(ctx: C, xs: [Int], i: Int, n: Int): [Int] {
+    if (i >= n) { xs } else { growing(ctx, xs.push(ctx, xs.get(i).withDefault(100)), i + 1, n) }
+}
+
+fn upTo(xs: [Int], i: Int, n: Int, acc: Int): Int {
+    if (i == n) { acc } else { upTo(xs, i + 1, n, acc + xs.get(i).withDefault(100)) }
+}
+
+fn reversedText<C: Allocator>(ctx: C, xs: [Str], i: Int, j: Int): [Str] {
+    if (i >= j) { xs } else {
+        let a = xs.get(i).withDefault("-");
+        let b = xs.get(j).withDefault("-");
+        reversedText(ctx, xs.replaceAt(ctx, i, b).replaceAt(ctx, j, a), i + 1, j - 1)
+    }
+}
+"#;
+
+/// The answers, one per line of [`WANT`]: each loop with its indices inside
+/// the list, then with one starting outside it at either end. Loops that
+/// can't be shown in bounds too: a step that isn't a constant, an index one
+/// past the counter, a list that grows, and a guard that isn't `<`.
+const ANSWERS: &str = r#"
+fn answers<C: Allocator>(ctx: C): [Str] {
+    let xs = [0, 1, 2, 3, 4, 5];
+    let words = [str.format(ctx, "w${xs.length()}"), str.format(ctx, "v${xs.length()}"), "u"];
+    [
+        str.format(ctx, "${atLeast(ctx, xs, 0, 5)} ${atLeast(ctx, xs, 1, 6)} ${atLeast(ctx, xs, -1, 3)}"),
+        str.format(ctx, "${below(ctx, xs, 0, 5)} ${below(ctx, xs, 2, 8)} ${below(ctx, xs, -2, 2)}"),
+        str.format(ctx, "${above(ctx, xs, 0, 5)} ${above(ctx, xs, 3, 6)} ${above(ctx, xs, -1, 1)}"),
+        str.format(ctx, "${atMost(ctx, xs, 1, 4)} ${atMost(ctx, xs, 4, 6)} ${atMost(ctx, xs, -3, 0)}"),
+        str.format(ctx, "${total(xs, 0, 6, 0)} ${total(xs, 3, 8, 0)} ${total(xs, -2, 2, 0)}"),
+        str.format(ctx, "${last(xs, 0, 5, 0)} ${last(xs, 0, 6, 0)} ${last(xs, -1, 2, 0)}"),
+        str.format(ctx, "${skipping(xs, 0, 6, 2, 0)} ${ahead(xs, 0, 6, 0)} ${upTo(xs, 1, 4, 0)}"),
+        str.format(ctx, "${growing(ctx, xs, 4, 8)} ${xs}"),
+        str.format(ctx, "${reversedText(ctx, words, 0, 2)} ${reversedText(ctx, words, 1, 3)} ${words}"),
+    ]
+}
+"#;
+
+/// What [`ANSWERS`] answers, line by line.
+const WANT: [&str; 9] = [
+    "[5, 4, 3, 2, 1, 0] [0, 0, 5, 4, 3, 2] [2, 1, 0, 0, 4, 5]",
+    "[5, 4, 3, 2, 1, 0] [0, 1, 0, 0, 0, 5] [0, 0, 0, 3, 4, 5]",
+    "[5, 1, 4, 3, 2, 0] [0, 1, 2, 0, 4, 5] [0, 0, 2, 3, 4, 5]",
+    "[0, 2, 3, 4, 1, 5] [0, 1, 2, 3, 5, 0] [0, 1, 2, 3, 4, 5]",
+    "15 212 201",
+    "25 600 6",
+    "6 115 6",
+    "[0, 1, 2, 3, 4, 5, 4, 5, 4, 5] [0, 1, 2, 3, 4, 5]",
+    "[\"u\", \"v6\", \"w6\"] [\"w6\", \"-\", \"u\"] [\"w6\", \"v6\", \"u\"]",
+];
+
+/// **A loop whose indices stay inside its list answers as it would with
+/// every bounds check**, natively, on every backend: in bounds, starting
+/// outside the list at either end, and the loops no test before them can
+/// show in bounds. Text elements are released once each. Under the heap
+/// check.
+#[test]
+fn a_loop_inside_its_list_answers_as_with_every_check() {
+    let program = format!(
+        "from \"core/io\" import * as io;\nfrom \"core/str\" import * as str;\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"platform/effect\" import {{ Allocator }};\n{LOOPS}{ANSWERS}\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n\
+         \x20   io.println(host.stdout, answers(host.alloc).join(host.alloc, \"\\n\")).mapErr(fn(_e) => \"stdout\")\n}}\n"
+    );
+    let want = format!("{}\n", WANT.join("\n"));
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("versioned-loops", &program);
+        let ran = ran_command(heap_checked(&mut std::process::Command::new(&binary)));
+        assert_eq!(ran.status, 0, "{backend}: {}", ran.stderr);
+        assert_eq!(ran.stdout, want, "{backend}");
+    }
+}
+
+/// **The same loops answer the same through `buri test`**, on every backend,
+/// in release and on JavaScript. Under the heap check.
+#[test]
+fn loops_inside_their_lists_answer_the_same_under_buri_test() {
+    let want: Vec<String> = WANT.iter().map(|w| format!("{w:?}")).collect();
+    let test = format!(
+        "{LOOPS}{ANSWERS}\ntest \"loops inside their lists\" {{\n\
+         \x20   let ctx = context {{ Allocator: alloc() }};\n\
+         \x20   assert.equal(answers(ctx), [{}]);\n}}\n",
+        want.join(", ")
+    );
+    crate::match_moves::passes("versioned-loops-cli", &test, 1);
+}

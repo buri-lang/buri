@@ -689,3 +689,7 @@ mod read_first;
 // held once or shared, and what a pass costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod swap_loops;
+// Loops whose indices walk inside a list: what they answer with one test
+// before the loop in place of the checks inside it.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod versioned_loops;
