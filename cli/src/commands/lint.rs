@@ -128,11 +128,11 @@ struct Fixes {
 
 /// Opens the repository and runs every check, in the order a reader would.
 fn collect_findings(args: &arguments::Args) -> Result<(Session, Diagnostics, Regenerable), i32> {
-    let (mut session, targets) =
-        session::open_and_resolve(&args.flags, &args.targets).map_err(i32::from)?;
+    let (mut session, targets, listing) =
+        session::open_and_resolve_listed(&args.flags, &args.targets).map_err(i32::from)?;
 
     let (diagnostics, regenerable) =
-        findings_and_regenerable(&mut session, &targets, &args.flags, Vec::new());
+        findings_and_regenerable(&mut session, &targets, &args.flags, Vec::new(), listing);
     Ok((session, diagnostics, regenerable))
 }
 
@@ -161,21 +161,20 @@ pub fn findings_reusing(
     flags: &arguments::Flags,
     analyses: Vec<(TargetId, crate::compiler::driver::Analysis)>,
 ) -> Diagnostics {
-    findings_and_regenerable(session, targets, flags, analyses).0
+    let listing = std::rc::Rc::new(crate::build::sources::Listing::of(&session.root));
+    findings_and_regenerable(session, targets, flags, analyses, listing).0
 }
 
 /// [`findings_reusing`], and the packages `--fix` regenerates a build file for.
+/// `listing` is a walk of the repository.
 fn findings_and_regenerable(
     session: &mut Session,
     targets: &[TargetId],
     flags: &arguments::Flags,
     analyses: Vec<(TargetId, crate::compiler::driver::Analysis)>,
+    listing: std::rc::Rc<crate::build::sources::Listing>,
 ) -> (Diagnostics, Regenerable) {
-    let store = super::lint_cache::Store::open(
-        &session.root,
-        flags,
-        std::rc::Rc::new(crate::build::sources::Listing::of(&session.root)),
-    );
+    let store = super::lint_cache::Store::open(&session.root, flags, listing);
     let linting = Linting::before_build(session, targets, store).unwrap_or_else(|| {
         crate::build::generators::prepare(session, flags, &crate::build::sources::Overlay::new());
         Linting::start(session, targets, flags)

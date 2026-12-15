@@ -1073,14 +1073,7 @@ fn exchanged(
     // Each round reads at least one file it had not, and a repository holds
     // finitely many; the bound is for a tool whose names never repeat.
     for _round in 0..64 {
-        let mut fields = vec![("entry", Value::str(ask.entry))];
-        fields.extend(ask.fields.iter().map(|(k, v)| (*k, v.clone())));
-        let present = files.iter().filter_map(|(p, t)| {
-            t.as_ref()
-                .map(|t| Value::Array(vec![Value::str(p), Value::str(t)]))
-        });
-        fields.push(("files", Value::Array(present.collect())));
-        let request = Value::object(fields).to_string();
+        let request = request(ask, &files);
         let action = match ask.entry {
             "generate" => Action::Generate,
             "format" => Action::Format,
@@ -1137,6 +1130,53 @@ fn exchanged(
         }
     }
     Err("the tool kept asking for more files".to_string().into())
+}
+
+/// One round's request line: `entry`, the ask's fields, and each file handed
+/// so far as a `[path, text]` pair, written as [`Value::object`] of them
+/// writes, in key order with a later field over an earlier one of its name.
+/// Written straight from the ask, so a round copies none of its inputs.
+fn request(ask: &Ask<'_>, files: &BTreeMap<String, Option<String>>) -> String {
+    use crate::diagnostics::json_str_into;
+    enum Field<'v> {
+        Entry,
+        Value(&'v Value),
+        Files,
+    }
+    let mut fields = BTreeMap::new();
+    fields.insert("entry", Field::Entry);
+    fields.extend(ask.fields.iter().map(|(k, v)| (*k, Field::Value(v))));
+    fields.insert("files", Field::Files);
+    let mut out = String::new();
+    out.push('{');
+    for (i, (key, field)) in fields.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_str_into(&mut out, key);
+        out.push(':');
+        match field {
+            Field::Entry => json_str_into(&mut out, ask.entry),
+            Field::Value(v) => v.write(&mut out),
+            Field::Files => {
+                out.push('[');
+                let present = files.iter().filter_map(|(p, t)| Some((p, t.as_ref()?)));
+                for (i, (path, text)) in present.enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push('[');
+                    json_str_into(&mut out, path);
+                    out.push(',');
+                    json_str_into(&mut out, text);
+                    out.push(']');
+                }
+                out.push(']');
+            }
+        }
+    }
+    out.push('}');
+    out
 }
 
 /// A repository path, or `None` for one that leaves the repository: a URL, an
@@ -1466,6 +1506,37 @@ fn doc(value: &Value) -> Option<crate::layout::Doc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_is_the_object_of_its_fields() {
+        let text = "{\"a\": \"\\u00e9\"}\n\t\u{1}";
+        let fields = vec![
+            ("inputs", Value::Array(vec![input("a.json", "json", text)])),
+            ("typesOf", Value::object(vec![("z", Value::number(1))])),
+            ("entry", Value::str("not this one")),
+        ];
+        let ask = Ask {
+            tool: Tool::Json,
+            entry: "check",
+            fields,
+            label: "a.json",
+        };
+        let files = BTreeMap::from([
+            ("b.json".to_string(), Some(text.to_string())),
+            ("c.json".to_string(), None),
+            ("d.json".to_string(), Some(String::new())),
+        ]);
+        for found in [BTreeMap::new(), files] {
+            let mut object = vec![("entry", Value::str(ask.entry))];
+            object.extend(ask.fields.iter().map(|(k, v)| (*k, v.clone())));
+            let present = found.iter().filter_map(|(p, t)| {
+                let t = t.as_ref()?;
+                Some(Value::Array(vec![Value::str(p), Value::str(t)]))
+            });
+            object.push(("files", Value::Array(present.collect())));
+            assert_eq!(request(&ask, &found), Value::object(object).to_string());
+        }
+    }
 
     #[test]
     fn a_needed_path_stays_in_the_repository() {

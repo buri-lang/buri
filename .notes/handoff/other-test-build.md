@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert`; its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text`; figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks; figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread; profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once; probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work; probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md. Phase 10 walked the repository once and chose the linker once; probe and figures in ~/.buri-perf/other-test-build-10-2026-12-14.md, notes in its commit message.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert`; its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text`; figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks; figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread; profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once; probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work; probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md. Phase 10 walked the repository once and chose the linker once; probe and figures in ~/.buri-perf/other-test-build-10-2026-12-14.md, notes in its commit message. Phase 11 cut the generator exchange's copies, tool starts and `buri lint`'s second walk; probe and figures in ~/.buri-perf/other-test-build-11-2026-12-14.md.
 
 ## Landed in phase 2
 
@@ -52,10 +52,21 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `graph_key` hashes the build files' text the session loaded. Guard: `profile::a_test_run_reads_no_build_file_again_to_key_its_graph` (count `files read for keys`).
 - `other` -2.5% (medians 7,111 to 6,930 M). Test results and lint output identical on the private copy.
 
+## Landed in phase 11
+
+- A tool process starts through `posix_spawn`, not a fork of the whole `buri` process (116.6 M over 7 starts). `start_alone` marks descriptors close-on-exec in the parent under the `FORKS` write lock and puts them back after the start. Unit test `a_tool_process_holds_its_three_streams_and_nothing_else` now also checks that the inherited descriptor comes back as it was. No work count drops.
+- `tools::request` writes a request's JSON straight from the ask, without building a `Value`. `json_str_into` finds the next byte to escape eight bytes at a time (`first_escaped`). The request writes cost 62 M on the probe, mostly that byte-at-a-time scan; the split after the change was not probed. `ask_kept` trims the answer in place instead of copying it. Unit tests `a_request_is_the_object_of_its_fields` and `first_escaped_finds_what_a_byte_at_a_time_scan_finds`.
+- `buri lint` and `buri generate` open the session from the listing they walked (`open_and_resolve_listed`), so lint walks the repository once and prepares generators once. Guard: `profile::a_run_that_lints_walks_the_repository_once` now covers `lint` (old: 8 listings, now 4). Cold lint on the private copy: `other` 3,634 to 3,018 M.
+- The repository walk asks the disk whether a directory is a root only when its listing names a `REPO.buri`. Guard: `profile::the_repository_walk_asks_only_a_directory_listing_a_repo_buri_for_a_root` (count `directories asked for roots`, old 4, now 1). E2E: `rare_paths::a_nested_repository_is_a_repo_buri_file_even_through_a_link`.
+- `check_json` prepare stays before the cache lookup: every lookup missed on a cold run (30 of 30), and the key depends on what prepare reads.
+- `other` -2.2% (medians of 4 pairs, 6,998 to 6,843 M). Test results and lint output identical on the private copy.
+
 ## Left, by CPU saved
 
-- **Phase 10 probe** (M): `ask_kept` start 77 and read 55; `check_json` prepare 29, run 50, put 32 (prepare runs before the cache lookup); `exchanged` request 71 (clones the fields every round), `read_answer` 147, `cache_put` 90; `lh:objects_named` 122 (object cache writes, blocked on packing); `gen:checks_start` residue 64. `buri lint` still walks twice (the `Sources` in `open_or_exit` is dropped before `Store::open`); the per-directory `is_root` stat is ~11 M a walk.
+Every lever below that isn't blocked is under 1% of `other` (~68 M).
 
+- **Blocked:** `tk:link` 222 M (object cache writes), `cache_put` 85 M (cache-file writes; needs packing).
+- **Phase 11 probe** (M): `rm:anchors` 75 and `rm:text` 65 over 52 generated modules (`plain_anchors` and `Parser::string`'s unescape); `gen:build_tools` 61; `cs:inputs` 58 over 24 rules (`Checks::start` clones each input's text into its ask); `ra:read` 57 (the answer's kernel read; a bigger buffer saves little); `cj:run` 50 (could reuse prepare's parse, ~parse cost); `ex:needs` 28 (file reads); `tk:base_key` 20; `tk:kept_get` 19. The cost of a `posix_spawn` start was not measured separately.
 
 - **Phase 9 probe** (M, other-only): `verdict_keys` 922, lint finish 896 (census walk 203, `Text::of` 276 of which idents loop 98, warning comments 64 and shapes 51 before this phase), `prepare_for` 1,212 (`build_tools` 498, `checks_start` 232, answers 466: `read_answer` 194 before this phase, `run_artifact` 137, `cache_put` 89, `ex:request` 62), `open` 200, `store_open` 126, `plan` 198, `graph_errors` ~70, lint `flush` 65.
 

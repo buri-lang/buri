@@ -234,7 +234,7 @@ const BUSY_RETRIES: u32 = 9;
 
 /// Starts `command` under [`FORKS`], retrying `ETXTBSY` [`BUSY_RETRIES`] times.
 pub fn start(command: &mut Command) -> std::io::Result<Child> {
-    start_holding(command, GUARDS_FORKS)
+    start_holding(command, GUARDS_FORKS, Command::spawn)
 }
 
 /// [`start`], with no other process starting at the same time on any
@@ -252,13 +252,18 @@ pub fn start(command: &mut Command) -> std::io::Result<Child> {
 /// them.
 ///
 /// The lock can't see descriptors `buri` itself was started with: a shell's,
-/// or a pipe its parent was making at the time. So the child marks every
-/// descriptor past its three streams close-on-exec before it execs.
+/// or a pipe its parent was making at the time. So every descriptor past the
+/// three streams is marked close-on-exec here, under the lock, for the start
+/// alone, and then put back as it was. Marking them in the child instead
+/// would make the standard library fork this whole process rather than
+/// spawn, which costs a copy of its page tables per start. `buri` never
+/// closes a descriptor it was started with, so each one put back is the one
+/// that was marked.
 pub fn start_alone(command: &mut Command) -> std::io::Result<Child> {
-    use std::os::unix::process::CommandExt as _;
     unsafe extern "C" {
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
+    const F_GETFD: i32 = 1;
     const F_SETFD: i32 = 2;
     const FD_CLOEXEC: i32 = 1;
     // Listed here, since listing allocates. A descriptor opened after this is
@@ -270,18 +275,24 @@ pub fn start_alone(command: &mut Command) -> std::io::Result<Child> {
         .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
         .max()
         .unwrap_or(2);
-    // SAFETY: `fcntl` is on POSIX's async-signal-safe list, the whole of what
-    // a `pre_exec` closure may call. Close-on-exec is a descriptor's only flag,
-    // and a closed descriptor answers -1 and stays closed.
-    unsafe {
-        command.pre_exec(move || {
-            for fd in 3..=highest {
-                fcntl(fd, F_SETFD, FD_CLOEXEC);
-            }
-            Ok(())
-        })
-    };
-    start_holding(command, true)
+    start_holding(command, true, |command| {
+        // SAFETY: `fcntl` only reads and sets descriptor flags, of which
+        // close-on-exec is the only one. A closed descriptor answers -1 to
+        // each call and stays closed.
+        let flags: Vec<i32> = (3..=highest)
+            .map(|fd| unsafe { fcntl(fd, F_GETFD) })
+            .collect();
+        for (fd, &flag) in (3..).zip(&flags) {
+            // SAFETY: as above.
+            unsafe { fcntl(fd, F_SETFD, flag | FD_CLOEXEC) };
+        }
+        let started = command.spawn();
+        for (fd, &flag) in (3..).zip(&flags) {
+            // SAFETY: as above.
+            unsafe { fcntl(fd, F_SETFD, flag) };
+        }
+        started
+    })
 }
 
 /// Runs `make` with no other process starting meanwhile: a process it
@@ -345,11 +356,15 @@ pub fn retrying_busy<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std:
     }
 }
 
-fn start_holding(command: &mut Command, alone: bool) -> std::io::Result<Child> {
+fn start_holding(
+    command: &mut Command,
+    alone: bool,
+    spawn: impl Fn(&mut Command) -> std::io::Result<Child>,
+) -> std::io::Result<Child> {
     let started = retrying_busy(|| {
         let _alone = alone.then(|| FORKS.write().unwrap_or_else(PoisonError::into_inner));
         let _beside = (!alone).then(|| FORKS.read().unwrap_or_else(PoisonError::into_inner));
-        command.spawn()
+        spawn(command)
     });
     if started.is_ok() {
         crate::build::counted::started(command.get_program());

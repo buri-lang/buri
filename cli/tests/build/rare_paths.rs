@@ -733,6 +733,27 @@ fn packages_are_found_through_links_and_unlistable_directories() {
     drop(hidden);
 }
 
+/// A `REPO.buri` linked to a file makes its directory a repository of its own,
+/// whose packages the repository around it doesn't reach, and a directory
+/// named `REPO.buri` makes nothing one.
+#[test]
+fn a_nested_repository_is_a_repo_buri_file_even_through_a_link() {
+    let scratch = Scratch::repo("rare-nested-roots");
+    scratch.write("lib/b/BUILD.buri", "library {}\n");
+    scratch.write("lib/b/lib.buri", ONE);
+    scratch.write("lib/b/REPO.buri/notes.txt", "Not a repository.\n");
+    scratch.write("shared/repo.txt", "");
+    scratch.write("inner/BUILD.buri", "library {}\n");
+    scratch.write("inner/lib.buri", ONE);
+    std::os::unix::fs::symlink("../shared/repo.txt", scratch.path("inner/REPO.buri")).unwrap();
+    scratch.run(&["build", "//..."]).exits(0);
+    scratch.run(&["build", "//lib/b"]).exits(0);
+    scratch
+        .run(&["build", "//inner"])
+        .exits(2)
+        .says("inner is a repository of its own");
+}
+
 /// `buri run` of a JavaScript output where no runtime can be started says it
 /// could not start the artifact and what it needs to.
 #[test]

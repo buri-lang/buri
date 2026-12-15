@@ -1637,10 +1637,7 @@ pub fn json_str_into(out: &mut String, s: &str) {
     out.reserve(s.len().saturating_add(2));
     out.push('"');
     let mut rest = s;
-    while let Some(at) = rest
-        .bytes()
-        .position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f))
-    {
+    while let Some(at) = first_escaped(rest.as_bytes()) {
         let (plain, tail) = rest.split_at_checked(at).unwrap_or((rest, ""));
         out.push_str(plain);
         let mut chars = tail.chars();
@@ -1659,6 +1656,33 @@ pub fn json_str_into(out: &mut String, s: &str) {
     }
     out.push_str(rest);
     out.push('"');
+}
+
+/// Where the first byte [`json_str_into`] escapes is in `bytes`: a `"`, a
+/// `\\` or a control character. Eight bytes at a time, since the runs between
+/// them are most of a whole source file.
+fn first_escaped(bytes: &[u8]) -> Option<usize> {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+    // A byte's flag is set where it is below `n`; the lowest flag set is
+    // always a true one, since a borrow only runs upward.
+    let below = |v: u64, n: u8| v.wrapping_sub(ONES.wrapping_mul(u64::from(n))) & !v & HIGHS;
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    let mut at: usize = 0;
+    for chunk in chunks {
+        let v = u64::from_le_bytes(*chunk);
+        let found = below(v ^ ONES.wrapping_mul(u64::from(b'"')), 1)
+            | below(v ^ ONES.wrapping_mul(u64::from(b'\\')), 1)
+            | below(v, 0x20);
+        if found != 0 {
+            return Some(at.wrapping_add((found.trailing_zeros() / 8) as usize));
+        }
+        at = at.wrapping_add(8);
+    }
+    let tail = tail
+        .iter()
+        .position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f))?;
+    Some(at.wrapping_add(tail))
 }
 
 /// Where a bare name can have come from, for the second half of a candidate
@@ -1833,6 +1857,32 @@ mod tests {
                 .chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1))
                 .collect();
             assert_eq!(line_starts(text.as_bytes()), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn first_escaped_finds_what_a_byte_at_a_time_scan_finds() {
+        let pieces: [&[u8]; 9] = [
+            b"plain text",
+            b"\"",
+            b"\\",
+            b"\n",
+            b"\x00\x1f",
+            b" \x7f~",
+            "\u{e9}\u{1022}\u{a25c}".as_bytes(),
+            b"\x21\x5d\x20",
+            b"0123456789abcdefg",
+        ];
+        for a in pieces {
+            for b in pieces {
+                for pad in 0..9 {
+                    let mut bytes = vec![b'x'; pad];
+                    bytes.extend_from_slice(a);
+                    bytes.extend_from_slice(b);
+                    let want = (bytes.iter()).position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f));
+                    assert_eq!(first_escaped(&bytes), want, "{bytes:?}");
+                }
+            }
         }
     }
 

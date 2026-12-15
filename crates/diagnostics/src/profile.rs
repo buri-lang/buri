@@ -397,9 +397,12 @@ pub enum Work {
     LinkersSelectedForKeys,
     /// Files read off the disk to key an action (`build/mod.rs`).
     FilesReadForKeys,
+    /// Directories the repository walk asked the disk whether a `REPO.buri`
+    /// makes them a root of their own (`commands/format.rs`).
+    DirectoriesAskedForRoots,
 }
 
-const WORKS: usize = Work::FilesReadForKeys as usize + 1;
+const WORKS: usize = Work::DirectoriesAskedForRoots as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -489,6 +492,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "repository directories listed",
     "linkers selected for keys",
     "files read for keys",
+    "directories asked for roots",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

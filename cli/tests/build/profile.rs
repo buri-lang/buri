@@ -878,24 +878,42 @@ fn a_build_that_lints_walks_a_package_directory_once() {
     }
 }
 
-/// **A build or a test run that lints walks the repository once**, for the
-/// packages its graph holds and the sources its lint pass reads. Each walked
-/// it. `buri lint` walks it once for the graph's key and once for its records.
+/// **A run that lints walks the repository once**, for the packages its graph
+/// holds and the sources its lint pass reads. A build and a test run each
+/// walked it twice, and `buri lint` walked it once for its session and again
+/// for its records.
 #[test]
 fn a_run_that_lints_walks_the_repository_once() {
     let scratch = repo();
     scratch.write("REPO.buri", "lint {\n    check_during_build: true\n}\n");
     // The root, `lib`, `lib/a` and `lib/a/test`.
     let directories = 4.0;
-    for (command, walks) in [("build", 1.0), ("test", 1.0), ("lint", 2.0)] {
+    for command in ["build", "test", "lint"] {
         let run = scratch.run_with_env(&[command, "//..."], &[("BURI_PROFILE", "1")]);
         assert_eq!(
             work_count(&run.all(), "repository directories listed"),
-            Some(walks * directories),
+            Some(directories),
             "{command}:\n{}",
             run.all()
         );
     }
+}
+
+/// **The repository walk asks the disk whether a directory is a root of its
+/// own only where its listing holds a `REPO.buri`**. It asked once a
+/// directory.
+#[test]
+fn the_repository_walk_asks_only_a_directory_listing_a_repo_buri_for_a_root() {
+    let scratch = repo();
+    scratch.write("inner/REPO.buri", "");
+    scratch.write("inner/lib/BUILD.buri", "library {}\n");
+    let run = scratch.run_with_env(&["build", "//..."], &[("BURI_PROFILE", "1")]);
+    assert_eq!(
+        work_count(&run.all(), "directories asked for roots"),
+        Some(1.0),
+        "{}",
+        run.all()
+    );
 }
 
 /// **A test run chooses the linker its suites' build keys name once**, not

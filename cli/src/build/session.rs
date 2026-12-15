@@ -305,7 +305,20 @@ pub fn resume_or_exit(sources: &mut crate::build::sources::Sources) -> Result<Se
 /// with the invocation. A build file that does not parse or does not hold
 /// together exits 1, as a source file with an error does.
 pub fn open_and_resolve(flags: &Flags, args: &[String]) -> Result<(Session, Vec<TargetId>), u8> {
-    resolve_in(open_or_exit(flags)?, args)
+    open_and_resolve_listed(flags, args).map(|(session, targets, _)| (session, targets))
+}
+
+/// [`open_and_resolve`], returning the walk of the repository the session was
+/// opened from, for the lint records to read rather than walking it again.
+/// The session is opened as [`open_or_exit`] opens one, every generator run.
+pub fn open_and_resolve_listed(
+    flags: &Flags,
+    args: &[String],
+) -> Result<(Session, Vec<TargetId>, Rc<Listing>), u8> {
+    let (mut session, listing) = open_listed_or_exit(flags)?;
+    crate::build::generators::prepare(&mut session, flags, &crate::build::sources::Overlay::new());
+    let (session, targets) = resolve_in(session, args)?;
+    Ok((session, targets, listing))
 }
 
 /// [`open_and_resolve`], running only the generators the targets read
@@ -322,27 +335,30 @@ pub fn open_and_resolve_to_build(
 /// [`open_and_resolve_to_build`], handing `resolved` the session and the
 /// targets before the generators run, and returning the walk of the
 /// repository the session was opened from.
-#[expect(
-    clippy::print_stderr,
-    reason = "the same argument as `open_or_exit` above"
-)]
 pub fn open_and_resolve_to_build_with(
     flags: &Flags,
     args: &[String],
     resolved: impl FnOnce(&Session, &[TargetId]),
 ) -> Result<(Session, Vec<TargetId>, Rc<Listing>), u8> {
-    let opened = root_of_cwd().and_then(|root| open_graph_listed(&root, flags));
-    let (session, listing) = match opened {
-        Ok(opened) => opened,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            return Err(2);
-        }
-    };
+    let (session, listing) = open_listed_or_exit(flags)?;
     let (mut session, targets) = resolve_in(session, args)?;
     resolved(&session, &targets);
     crate::build::generators::prepare_for(&mut session, flags, &targets);
     Ok((session, targets, listing))
+}
+
+/// [`open_graph_listed`] in the repository the process is standing in, with
+/// the message a command would otherwise repeat.
+#[expect(
+    clippy::print_stderr,
+    reason = "the same argument as `open_or_exit` above"
+)]
+fn open_listed_or_exit(flags: &Flags) -> Result<(Session, Rc<Listing>), u8> {
+    let opened = root_of_cwd().and_then(|root| open_graph_listed(&root, flags));
+    opened.map_err(|msg| {
+        eprintln!("error: {msg}");
+        2
+    })
 }
 
 /// The two steps above, over a session that is already open.

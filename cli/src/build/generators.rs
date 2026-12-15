@@ -917,12 +917,12 @@ fn ask_kept(artifact: &std::path::Path, request: &str) -> Option<String> {
     let mut line = String::new();
     let answered = asked.is_ok()
         && matches!(process.stdout.read_line(&mut line), Ok(n) if n > 0 && line.ends_with('\n'));
-    let line = line.trim_end_matches('\n').trim_end_matches('\r');
+    let answer = line.trim_end_matches('\n').trim_end_matches('\r').len();
+    line.truncate(answer);
     if !answered || line.trim().is_empty() {
         process.kill();
         return None;
     }
-    let line = line.to_string();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     match kept.holders {
         // The pass ended while this request was out.
@@ -2623,7 +2623,8 @@ mod tests {
     /// once, and each notes the descriptors it started with.
     ///
     /// Nor does a tool hold a descriptor `buri` was started with: a shell or
-    /// a supervisor can leave one open, not close-on-exec.
+    /// a supervisor can leave one open, not close-on-exec. Starting a tool
+    /// leaves that descriptor as it was, for the test runners that inherit it.
     ///
     /// In a process of its own, since another test making a pipe of its own
     /// at the same moment is just what this asks about.
@@ -2659,6 +2660,7 @@ mod tests {
             fn close(fd: i32) -> i32;
         }
         const F_DUPFD: i32 = 0;
+        const F_GETFD: i32 = 1;
         const STARTS: usize = 96;
         let log = std::env::temp_dir().join(format!("buri-tool-fds-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&log);
@@ -2683,6 +2685,12 @@ mod tests {
         let held = unsafe { fcntl(fds[0], F_DUPFD, 200) };
         assert!(held >= 200, "a descriptor at 200 or above");
         assert_eq!(run_artifact(&tool, REQUEST).as_deref(), Ok(ANSWER));
+        // SAFETY: reads the flags of a descriptor this test opened.
+        let kept = unsafe { fcntl(held, F_GETFD) };
+        assert_eq!(
+            kept, 0,
+            "descriptor {held} is close-on-exec after a tool started"
+        );
         for fd in [held, fds[0], fds[1]] {
             // SAFETY: closes descriptors this test opened.
             unsafe { close(fd) };

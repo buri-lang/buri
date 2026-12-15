@@ -619,27 +619,44 @@ fn walk(
         }
         return;
     }
-    walk_dir(dir, out, schemas, unreadable, skipped);
+    walk_dir(dir, out, schemas, unreadable, skipped, false);
 }
 
 /// [`walk`] under a directory. Whether an entry is a directory comes with the
 /// listing, so only a symbolic link is asked about what it points at.
+///
+/// A `nested` directory that is a root ([`is_root`]) is left out. Its own
+/// listing says whether it holds anything named `REPO.buri`, so only one that
+/// does is asked; the names are compared as a filesystem that ignores case
+/// compares them.
+///
+/// [`is_root`]: crate::build::workspace::is_root
 fn walk_dir(
     dir: &Path,
     out: &mut Vec<PathBuf>,
     schemas: bool,
     unreadable: &mut Vec<(PathBuf, std::io::Error)>,
     skipped: &mut Vec<PathBuf>,
+    nested: bool,
 ) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
+    let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.filter_map(Result::ok).collect(),
         Err(e) => {
             unreadable.push((dir.to_path_buf(), e));
             return;
         }
     };
+    let marked = |e: &std::fs::DirEntry| {
+        (e.file_name().as_encoded_bytes()).eq_ignore_ascii_case(b"REPO.buri")
+    };
+    if nested && entries.iter().any(marked) {
+        crate::profile::work(crate::profile::Work::DirectoriesAskedForRoots, 1);
+        if crate::build::workspace::is_root(dir) {
+            return;
+        }
+    }
     crate::profile::work(crate::profile::Work::RepositoryDirectoriesListed, 1);
-    for e in entries.filter_map(Result::ok) {
+    for e in entries {
         let p = e.path();
         let name = p
             .file_name()
@@ -660,9 +677,7 @@ fn walk_dir(
             }
         };
         if is_dir {
-            if !crate::build::workspace::is_root(&p) {
-                walk_dir(&p, out, schemas, unreadable, skipped);
-            }
+            walk_dir(&p, out, schemas, unreadable, skipped, true);
         } else if p
             .extension()
             .is_some_and(|x| x == "buri" || (schemas && x == "proto"))
