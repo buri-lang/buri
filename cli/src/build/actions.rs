@@ -1163,16 +1163,14 @@ fn unlisted(
     rule_paths: &mut RulePaths,
 ) -> Vec<PathBuf> {
     let workspace = &session.workspace;
+    let keyed_by = |listers: &[TargetId], package: Option<PackageId>| {
+        (listers.iter()).any(|m| members.contains(m) && package.is_none_or(|p| m.package == p))
+    };
     // A path is hashed once, for the rules that list it, rather than once for
     // each rule that might.
     let listed = |rule_paths: &RulePaths, path: &Path, package: Option<PackageId>| {
         crate::profile::work(crate::profile::Work::ReadPathsLookedUp, 1);
-        (rule_paths.listers.get(path))
-            .and_then(|&at| rule_paths.lists.get(at as usize))
-            .is_some_and(|listers| {
-                (listers.rules.iter())
-                    .any(|m| members.contains(m) && package.is_none_or(|p| m.package == p))
-            })
+        (rule_paths.listers_of(path)).is_some_and(|listers| keyed_by(listers, package))
     };
     let mut unkeyed = Vec::new();
     for (path, package) in files {
@@ -1200,7 +1198,7 @@ fn unlisted(
         let (found, lists) = rule_paths.worked(&files);
         for (path, at) in files.iter().zip(found) {
             let listed = (at.and_then(|at| lists.get(at as usize)))
-                .is_some_and(|listers| listers.rules.iter().any(|m| members.contains(m)));
+                .is_some_and(|listers| keyed_by(&listers.rules, None));
             if !listed && !extra.contains(path) {
                 unkeyed.push(path.clone());
             }
@@ -1285,6 +1283,12 @@ fn path_hash(path: &Path) -> u64 {
 impl RulePaths {
     pub fn clear(&mut self) {
         *self = RulePaths::default();
+    }
+
+    /// The rules read so far that list `path`.
+    fn listers_of(&self, path: &Path) -> Option<&[TargetId]> {
+        let at = *self.listers.get(path)?;
+        self.lists.get(at as usize).map(|l| l.rules.as_slice())
     }
 
     /// Adds the files of each of `rules` not read before.
