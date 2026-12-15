@@ -203,6 +203,8 @@ impl<'ctx> At<'ctx> {
     // header), and `v` is an integer.
     binary! { int, IntValue:
         add LLVMBuildAdd, sub LLVMBuildSub, mul LLVMBuildMul, and LLVMBuildAnd,
+        /// A multiply whose signed answer doesn't wrap.
+        nsw_mul LLVMBuildNSWMul,
         or LLVMBuildOr, xor LLVMBuildXor, shl LLVMBuildShl,
         /// A logical (zero-filling) right shift.
         lshr LLVMBuildLShr,
@@ -421,6 +423,40 @@ impl<'ctx> At<'ctx> {
                     index.as_mut_ptr(),
                     1,
                     NONE,
+                ),
+                name,
+            ))
+        }
+    }
+
+    /// [`At::offset`] by `bytes` that are never negative: an element's place
+    /// in a block, past the header in front of it. `nuw` as well as
+    /// `inbounds`, which with the `mul nsw` that scales the index lets alias
+    /// analysis tell a write to an element from one to the header, so a count
+    /// stored before the element is read back after it without a load.
+    pub fn forward_offset(
+        self,
+        base: PointerValue<'ctx>,
+        bytes: IntValue<'ctx>,
+        name: &str,
+    ) -> PointerValue<'ctx> {
+        let i8t = base.get_type().get_context().i8_type();
+        let mut index = [bytes.as_value_ref()];
+        let flags = inkwell::llvm_sys::LLVMGEPFlagInBounds
+            | inkwell::llvm_sys::LLVMGEPFlagNUSW
+            | inkwell::llvm_sys::LLVMGEPFlagNUW;
+        // SAFETY: as `offset`; `bytes` is never negative, which is the claim
+        // `nuw` adds and LLVM does not check.
+        unsafe {
+            PointerValue::new(named(
+                llvm::LLVMBuildGEPWithNoWrapFlags(
+                    self.raw(),
+                    i8t.as_type_ref(),
+                    base.as_value_ref(),
+                    index.as_mut_ptr(),
+                    1,
+                    NONE,
+                    flags,
                 ),
                 name,
             ))

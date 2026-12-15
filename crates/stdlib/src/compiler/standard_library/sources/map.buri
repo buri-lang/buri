@@ -490,20 +490,29 @@ impl<K: Hash + Equal, V> Map<K, V> {
         key: K,
         update: fn(Option<V>) => Option<V>,
     ): Map<K, V> {
-        let Map { table, slots, size: _size } = self;
+        let Map { table, slots, size } = self;
         let tag = tagOf(key.hash());
         let at = find(table, slots, tag, key);
-        // A found entry's value moves out, so `update` gets it held once, and
-        // the hole it leaves is written over or removed below.
-        let (rest, held): ([Slot<K, V>], Option<V>) = if (at < 0) {
-            (slots, .None)
+        if (at < 0) {
+            match (update(.None)) {
+                .Some(w) => put(ctx, table, slots, at, tag, key, w),
+                .None => Map { table, slots, size },
+            }
         } else {
-            let (r, Slot(_k, v)) = takeAt(ctx, slots, positionAt(table, at));
-            (r, .Some(v))
-        };
-        match (update(held)) {
-            .Some(w) => put(ctx, table, rest, at, tag, key, w),
-            .None => cut(ctx, table, rest, at),
+            // A found entry's value moves out, so `update` gets it held once,
+            // and the hole it leaves is written over or removed below.
+            let position = positionAt(table, at);
+            let (rest, Slot(_k, v)) = takeAt(ctx, slots, position);
+            match (update(.Some(v))) {
+                .Some(w) => {
+                    Map {
+                        table,
+                        slots: rest.replaceAt(ctx, position, Slot(key, w)),
+                        size,
+                    }
+                },
+                .None => cut(ctx, table, rest, at),
+            }
         }
     }
 

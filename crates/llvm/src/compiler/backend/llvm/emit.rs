@@ -3577,7 +3577,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .filter(|(v, _)| *v == list && !grows)
             .map(|(_, wrote)| wrote)
             .or_else(|| {
-                let held = !grows && state.owned.safe.contains(&list);
+                // A `takeAt` of an element that holds no counts moves out
+                // nothing a read doesn't, and leaves the list as it was: the
+                // caller writes the place again before anything reads it. So
+                // it needs no count test, shared or not.
+                let reads = splice == Splice::TakeAt && release.is_none();
+                let held = reads || !grows && state.owned.safe.contains(&list);
                 held.then(|| self.ctx.bool_type().const_all_ones())
             });
         // A replace whose answer [`owned`] counts on being held once calls
@@ -3720,13 +3725,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 last
             }
             Splice::TakeAt => {
-                // The element moves out with its counts; the slot is zeroed,
-                // as the block's glue walks its whole capacity.
+                // The element moves out with its counts; a slot that held
+                // some is zeroed, as the block's glue walks its whole
+                // capacity.
                 let slot = self.elem_at(b, base, at, stride, "splice.slot");
                 let buf = buf.or_ice("a takeAt moves its element out through a buffer");
                 let old = b.byte_offset(buf, EXCHANGED_AT, "splice.old");
                 b.memcpy(old, Align::of(dalign), slot, elem_align, stride_v);
-                b.memset(slot, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                if release.is_some() {
+                    b.memset(slot, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                }
                 len
             }
         };
@@ -9281,9 +9289,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         name: &str,
     ) -> PointerValue<'ctx> {
         let word = self.ctx.i64_type();
-        let scaled = b.mul(i, word.const_int(u64::from(stride), false), "list.off");
-        // Every index here is below the block's element count.
-        b.offset(base, scaled, name)
+        // Every index here is below the block's element count, and never
+        // negative.
+        let scaled = b.nsw_mul(i, word.const_int(u64::from(stride), false), "list.off");
+        b.forward_offset(base, scaled, name)
     }
 
     /// A fresh block of `bytes` payload bytes, whose `cap` header is exactly
