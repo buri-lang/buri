@@ -3,6 +3,7 @@
 //! allocator gives back to the system and faults in again, counted by the
 //! runtime rather than measured.
 
+use crate::hang::Capped;
 use crate::shared::{heap_checked, ran_command};
 
 /// [`crate::shared::ALLOC_PROBE`], plus a line with the pages given back to the
@@ -100,14 +101,26 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// Runs `binary` with `args`, checks it printed `want`, and answers the
 /// probe's pages. Then runs it under the heap check, which must print the
 /// same and find nothing left over.
+///
+/// The counted run is never under Valgrind: there the allocator hands every
+/// block to the system, so it has no pages to pool or give back. The heap
+/// check's run is the one Memcheck checks.
 fn run(backend: &str, binary: &std::path::Path, args: &[&str], want: &str) -> (u64, u64) {
-    let shipped = ran_command(std::process::Command::new(binary).args(args));
-    assert_eq!(shipped.status, 0, "{backend} {args:?}: {}", shipped.stderr);
-    assert_eq!(shipped.stdout, want, "{backend} {args:?}");
+    let shipped = std::process::Command::new(binary)
+        .args(args)
+        .capped_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&shipped.stderr);
+    assert!(shipped.status.success(), "{backend} {args:?}: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&shipped.stdout),
+        want,
+        "{backend} {args:?}"
+    );
     let checked = ran_command(heap_checked(std::process::Command::new(binary).args(args)));
     assert_eq!(checked.status, 0, "{backend} {args:?}: {}", checked.stderr);
     assert_eq!(checked.stdout, want, "{backend} {args:?}");
-    let counted = pages(&shipped.stderr);
+    let counted = pages(&stderr);
     eprintln!("{backend} {args:?}: {counted:?} pages released, reused");
     counted
 }
