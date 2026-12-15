@@ -171,7 +171,11 @@ fn findings_and_regenerable(
     flags: &arguments::Flags,
     analyses: Vec<(TargetId, crate::compiler::driver::Analysis)>,
 ) -> (Diagnostics, Regenerable) {
-    let store = super::lint_cache::Store::open(&session.root, flags);
+    let store = super::lint_cache::Store::open(
+        &session.root,
+        flags,
+        std::rc::Rc::new(crate::build::sources::Listing::of(&session.root)),
+    );
     let linting = Linting::before_build(session, targets, store).unwrap_or_else(|| {
         crate::build::generators::prepare(session, flags, &crate::build::sources::Overlay::new());
         Linting::start(session, targets, flags)
@@ -204,7 +208,11 @@ impl Linting {
     }
 
     fn start(session: &mut Session, targets: &[TargetId], flags: &arguments::Flags) -> Linting {
-        let store = super::lint_cache::Store::open(&session.root, flags);
+        let store = super::lint_cache::Store::open(
+            &session.root,
+            flags,
+            std::rc::Rc::new(crate::build::sources::Listing::of(&session.root)),
+        );
         Linting::recall(session, targets, store)
     }
 

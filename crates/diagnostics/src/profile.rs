@@ -389,9 +389,17 @@ pub enum Work {
     /// Nodes `oversized-function` read for the tables a module's bodies
     /// hold (`lint.rs`).
     NodesReadForTables,
+    /// Directories the repository walk listed, one `read_dir` each, for the
+    /// packages it holds and the sources lint reads (`commands/format.rs`).
+    RepositoryDirectoriesListed,
+    /// Linkers chosen for the build keys of a run's suites
+    /// (`build/actions.rs`).
+    LinkersSelectedForKeys,
+    /// Files read off the disk to key an action (`build/mod.rs`).
+    FilesReadForKeys,
 }
 
-const WORKS: usize = Work::NodesReadForTables as usize + 1;
+const WORKS: usize = Work::FilesReadForKeys as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -478,6 +486,9 @@ const WORK_NAMES: [&str; WORKS] = [
     "javascript intrinsic expansions probed",
     "comment bytes searched for markers",
     "nodes read for tables",
+    "repository directories listed",
+    "linkers selected for keys",
+    "files read for keys",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

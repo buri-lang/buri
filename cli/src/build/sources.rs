@@ -49,10 +49,42 @@ pub struct Listing {
     pub names: u64,
     /// Each `target` and `node_modules` the walk passed over.
     pub skipped: Vec<PathBuf>,
+    /// Each directory the walk could not list. Whether one is a package is
+    /// asked of its `BUILD.buri` alone.
+    pub unreadable: Vec<PathBuf>,
     /// The files of each package directory lint walked for what this listing
     /// does not hold (`lint::package_files`), so a build's graph errors and
     /// its lint pass walk it once between them.
     pub walked: std::cell::RefCell<crate::hash::Map<PathBuf, Vec<String>>>,
+}
+
+impl Listing {
+    /// Every `.buri` and `.proto` file under `root`, sorted, from one
+    /// directory walk.
+    ///
+    /// Sources, every `BUILD.buri` and `REPO.buri` — they all wear the one
+    /// extension; a schema wears the other and is an input to analysis exactly
+    /// as they are. `read_dir` order is the filesystem's and no key may be, so
+    /// the list is sorted before anything hashes it.
+    pub fn of(root: &Path) -> Listing {
+        let mut files = Vec::new();
+        let mut skipped = Vec::new();
+        let mut unreadable = Vec::new();
+        crate::commands::format::collect_skipping(root, &mut files, &mut skipped, &mut unreadable);
+        files.sort();
+        let mut hasher = crate::hash::FxHasher::default();
+        hasher.write(root.as_os_str().as_encoded_bytes());
+        for path in &files {
+            hasher.write(path.as_os_str().as_encoded_bytes());
+        }
+        Listing {
+            files,
+            names: hasher.finish(),
+            skipped,
+            unreadable: unreadable.into_iter().map(|(dir, _)| dir).collect(),
+            walked: std::cell::RefCell::default(),
+        }
+    }
 }
 
 /// What one question has already read off the disk.
@@ -129,34 +161,20 @@ impl Sources {
         self.round = Round::default();
     }
 
-    /// Every `.buri` and `.proto` file under the root, sorted, from one
-    /// directory walk.
-    ///
-    /// Sources, every `BUILD.buri` and `REPO.buri` — they all wear the one
-    /// extension; a schema wears the other and is an input to analysis exactly
-    /// as they are. `read_dir` order is the filesystem's and no key may be, so
-    /// the list is sorted before anything hashes it.
+    /// The root's [`Listing`], walked once a round.
     pub fn listing(&mut self) -> Rc<Listing> {
-        if let Some(known) = &self.round.listing {
-            return Rc::clone(known);
-        }
-        let mut files = Vec::new();
-        let mut skipped = Vec::new();
-        crate::commands::format::collect_skipping(&self.root, &mut files, &mut skipped);
-        files.sort();
-        let mut hasher = crate::hash::FxHasher::default();
-        hasher.write(self.root.as_os_str().as_encoded_bytes());
-        for path in &files {
-            hasher.write(path.as_os_str().as_encoded_bytes());
-        }
-        let listing = Rc::new(Listing {
-            files,
-            names: hasher.finish(),
-            skipped,
-            walked: std::cell::RefCell::default(),
-        });
-        self.round.listing = Some(Rc::clone(&listing));
-        listing
+        let root = &self.root;
+        Rc::clone(
+            self.round
+                .listing
+                .get_or_insert_with(|| Rc::new(Listing::of(root))),
+        )
+    }
+
+    /// Takes `listing` as this round's, for a caller that walked the root
+    /// already: opening the graph lists the same directories.
+    pub fn seed(&mut self, listing: Rc<Listing>) {
+        self.round.listing = Some(listing);
     }
 
     /// A hash of the bytes an analysis would read for one file.
@@ -368,7 +386,8 @@ impl Sources {
     /// Opens the repository afresh as the warm copy, its graph at `key`.
     fn open(&mut self, key: u64) -> Result<(), String> {
         self.reads.opened = self.reads.opened.saturating_add(1);
-        let session = session::open_at(&self.root, &self.flags)?;
+        let listing = self.listing();
+        let session = session::open_with(&self.root, &self.flags, &listing)?;
         self.graph = key;
         self.held = BTreeMap::new();
         self.take_stock(&session);

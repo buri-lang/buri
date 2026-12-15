@@ -587,13 +587,18 @@ fn report(unread: &[String], refused: &[String], unreadable: &[String]) {
 /// list rather than two that can drift apart. Only a schema a rule's `inputs`
 /// lists is formatted, so `buri format` walks without them.
 pub fn collect_with_schemas(dir: &Path, out: &mut Vec<PathBuf>) {
-    collect_skipping(dir, out, &mut Vec::new());
+    collect_skipping(dir, out, &mut Vec::new(), &mut Vec::new());
 }
 
 /// [`collect_with_schemas`], putting each `target` and `node_modules` it
-/// skipped in `skipped`.
-pub fn collect_skipping(dir: &Path, out: &mut Vec<PathBuf>, skipped: &mut Vec<PathBuf>) {
-    walk(dir, out, true, &mut Vec::new(), skipped);
+/// skipped in `skipped` and each directory it could not read in `unreadable`.
+pub fn collect_skipping(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    skipped: &mut Vec<PathBuf>,
+    unreadable: &mut Vec<(PathBuf, std::io::Error)>,
+) {
+    walk(dir, out, true, unreadable, skipped);
 }
 
 /// The same walk, with or without schemas, putting each directory that can't
@@ -633,6 +638,7 @@ fn walk_dir(
             return;
         }
     };
+    crate::profile::work(crate::profile::Work::RepositoryDirectoriesListed, 1);
     for e in entries.filter_map(Result::ok) {
         let p = e.path();
         let name = p

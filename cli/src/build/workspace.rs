@@ -192,6 +192,18 @@ impl Workspace {
         map: &mut crate::diagnostics::SourceMap,
         diagnostics: &mut Diagnostics,
     ) -> std::io::Result<Workspace> {
+        let listing = crate::build::sources::Listing::of(root);
+        Workspace::load_listed(root, map, diagnostics, &listing)
+    }
+
+    /// [`Workspace::load`], finding the packages in `listing`, a walk of
+    /// `root` the caller already has.
+    pub fn load_listed(
+        root: &Path,
+        map: &mut crate::diagnostics::SourceMap,
+        diagnostics: &mut Diagnostics,
+        listing: &crate::build::sources::Listing,
+    ) -> std::io::Result<Workspace> {
         let repo_path = root.join("REPO.buri");
         let repo_id = map
             .load("REPO.buri", &repo_path)
@@ -200,9 +212,7 @@ impl Workspace {
         diagnostics.extend(read.errors);
         let repo = read.value;
 
-        let mut dirs = Vec::new();
-        collect_packages(root, "", &mut dirs);
-        dirs.sort();
+        let dirs = package_dirs(root, listing);
 
         let mut packages = Vec::new();
         // Platform rules the reader refused something in. Their outputs aren't
@@ -1799,57 +1809,32 @@ fn check_platform_reach(workspace: &Workspace) -> Vec<Diagnostic> {
     out
 }
 
-/// Walks the tree collecting every directory that holds a `BUILD.buri`, each
-/// named by its path under the root: `prefix` is `dir`'s, with a `/` after it
-/// unless `dir` is the root. A repository nested below is not walked into.
-fn collect_packages(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-    let entries = std::fs::read_dir(dir)
-        .ok()
-        .map(|e| e.filter_map(Result::ok).collect::<Vec<_>>());
-    // The listing's own file types answer `is_file` and `is_dir` without a
-    // `stat` per entry. A symbolic link is asked about what it points at, as
-    // `Path::is_dir` would.
-    let is = |entry: &std::fs::DirEntry, dir_wanted: bool| match entry.file_type() {
-        Ok(t) if !t.is_symlink() => {
-            if dir_wanted {
-                t.is_dir()
-            } else {
-                t.is_file()
-            }
-        }
-        _ => {
-            if dir_wanted {
-                entry.path().is_dir()
-            } else {
-                entry.path().is_file()
-            }
-        }
-    };
-    let has_build_file = match &entries {
-        Some(entries) => entries
-            .iter()
-            .any(|e| e.file_name() == "BUILD.buri" && is(e, false)),
-        None => dir.join("BUILD.buri").is_file(),
-    };
-    if has_build_file {
-        out.push(prefix.trim_end_matches('/').to_string());
-    }
-    let Some(entries) = entries else { return };
-    let mut subdirs: Vec<(PathBuf, String)> = entries
+/// Every directory of `listing` that holds a `BUILD.buri`, each named by its
+/// path under `root`, sorted. A listed `BUILD.buri` counts when it is a file,
+/// as a link to one is; a directory the walk could not list counts when its
+/// `BUILD.buri` is one.
+fn package_dirs(root: &Path, listing: &crate::build::sources::Listing) -> Vec<String> {
+    let listed = listing
+        .files
         .iter()
-        .map(|e| (e, e.file_name().to_string_lossy().to_string()))
-        .filter(|(_, name)| {
-            // `.buri` holds the cache and the outputs; nothing there is source.
-            !name.starts_with('.') && name != "target" && name != "node_modules"
+        .filter(|p| p.ends_with("BUILD.buri") && p.is_file())
+        .filter_map(|p| p.parent());
+    let unlisted = listing
+        .unreadable
+        .iter()
+        .filter(|dir| dir.join("BUILD.buri").is_file())
+        .map(PathBuf::as_path);
+    let mut dirs: Vec<String> = listed
+        .chain(unlisted)
+        .map(|dir| {
+            dir.strip_prefix(root)
+                .unwrap_or(dir)
+                .to_string_lossy()
+                .into_owned()
         })
-        .filter(|(e, _)| is(e, true))
-        .map(|(e, name)| (e.path(), name))
-        .filter(|(sub, _)| !is_root(sub))
         .collect();
-    subdirs.sort();
-    for (sub, name) in subdirs {
-        collect_packages(&sub, &format!("{prefix}{name}/"), out);
-    }
+    dirs.sort();
+    dirs
 }
 
 #[cfg(test)]

@@ -335,17 +335,18 @@ fn one_pass(
     let opened = match sources.as_deref_mut() {
         Some(sources) => {
             sources.begin_round();
-            sources.session(&crate::build::sources::Overlay::new())
+            sources
+                .session(&crate::build::sources::Overlay::new())
+                .map(|session| (session, sources.listing()))
         }
         None => match asked {
-            Asked::Served { root } => session::open_graph_at(root, &args.flags),
-            Asked::Once | Asked::Watching => {
-                session::root_of_cwd().and_then(|root| session::open_graph_at(&root, &args.flags))
-            }
+            Asked::Served { root } => session::open_graph_listed(root, &args.flags),
+            Asked::Once | Asked::Watching => session::root_of_cwd()
+                .and_then(|root| session::open_graph_listed(&root, &args.flags)),
         },
     };
-    let mut session = match opened {
-        Ok(session) => session,
+    let (mut session, listing) = match opened {
+        Ok(opened) => opened,
         Err(msg) => {
             eprintln!("error: {msg}");
             return watch::Pass {
@@ -403,8 +404,8 @@ fn one_pass(
     // `check_during_build` opens the lint records first: their listing of the
     // repository holds the files each package's graph errors read.
     let lints = session.workspace.repo.lint.check_during_build;
-    let mut store =
-        lints.then(|| crate::commands::lint_cache::Store::open(&session.root, &args.flags));
+    let mut store = lints
+        .then(|| crate::commands::lint_cache::Store::open(&session.root, &args.flags, listing));
     let listing = store
         .as_mut()
         .map(crate::commands::lint_cache::Store::listing);
@@ -472,7 +473,7 @@ fn one_pass(
     let keys = verdict_keys(&session, &with_tests, &args.flags);
     let mut slots = Slots::default();
     let mut plans: Vec<Plan> = Vec::new();
-    let mut graph = None;
+    let mut linkers = actions::Linkers::default();
     for ((target, suite), keys) in with_tests.iter().zip(&keys) {
         plans.push(plan(
             &mut session,
@@ -480,7 +481,7 @@ fn one_pass(
             suite,
             args,
             keys,
-            &mut graph,
+            &mut linkers,
             &mut slots,
         ));
     }
@@ -895,7 +896,7 @@ fn plan(
     suite: &Suite,
     args: &arguments::Args,
     keys: &[(Platform, crate::build::cache::ActionKey)],
-    graph: &mut Option<crate::build::cache::ActionKey>,
+    linkers: &mut actions::Linkers,
     slots: &mut Slots,
 ) -> Plan {
     let mut refused = Diagnostics::new();
@@ -981,10 +982,7 @@ fn plan(
                 crate::build::cache::Action::Test,
                 &key,
             );
-            let graph = graph
-                .get_or_insert_with(|| actions::graph_key(session, &args.flags))
-                .clone();
-            let at = actions::test_build_key(session, target, suite, &output, &args.flags, &graph);
+            let at = actions::test_build_key(session, target, suite, &output, &args.flags, linkers);
             // `--force` builds again, as it links again. So does `--coverage`:
             // a recorded build may put its probes on lines an edit has moved.
             let recalled = if args.flags.force || args.flags.coverage {

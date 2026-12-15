@@ -878,6 +878,70 @@ fn a_build_that_lints_walks_a_package_directory_once() {
     }
 }
 
+/// **A build or a test run that lints walks the repository once**, for the
+/// packages its graph holds and the sources its lint pass reads. Each walked
+/// it. `buri lint` walks it once for the graph's key and once for its records.
+#[test]
+fn a_run_that_lints_walks_the_repository_once() {
+    let scratch = repo();
+    scratch.write("REPO.buri", "lint {\n    check_during_build: true\n}\n");
+    // The root, `lib`, `lib/a` and `lib/a/test`.
+    let directories = 4.0;
+    for (command, walks) in [("build", 1.0), ("test", 1.0), ("lint", 2.0)] {
+        let run = scratch.run_with_env(&[command, "//..."], &[("BURI_PROFILE", "1")]);
+        assert_eq!(
+            work_count(&run.all(), "repository directories listed"),
+            Some(walks * directories),
+            "{command}:\n{}",
+            run.all()
+        );
+    }
+}
+
+/// **A test run chooses the linker its suites' build keys name once**, not
+/// once a suite: every native suite of a run links with the same one.
+#[test]
+fn a_test_run_selects_its_linker_once() {
+    let scratch = repo();
+    scratch.write(
+        "lib/b/BUILD.buri",
+        "library {\n  test { sources: [\"test/b.buri\"] }\n}\n",
+    );
+    scratch.write("lib/b/lib.buri", "export fn answer(): I64 { 43 }\n");
+    scratch.write(
+        "lib/b/test/b.buri",
+        "from \"//lib/b\" import { answer };\n\
+         from \"core/testing/assert\" import * as assert;\n\
+         \ntest \"b answers\" {\n  assert.equal(answer(), 43);\n}\n",
+    );
+    let run = scratch.run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
+    assert_eq!(run.tests_passed(), 2, "{}", run.all());
+    assert_eq!(
+        work_count(&run.all(), "linkers selected for keys"),
+        Some(1.0),
+        "{}",
+        run.all()
+    );
+}
+
+/// **A test run keys its build graph from the build files it loaded**, so a
+/// package the tested target doesn't reach costs no read of its `BUILD.buri`
+/// when the run keys its build.
+#[test]
+fn a_test_run_reads_no_build_file_again_to_key_its_graph() {
+    let read = |with_package: bool| {
+        let scratch = repo();
+        if with_package {
+            scratch.write("lib/c/BUILD.buri", "library {}\n");
+            scratch.write("lib/c/lib.buri", "export fn c(): I64 { 1 }\n");
+        }
+        let run = scratch.run_with_env(&["test", "//lib/a"], &[("BURI_PROFILE", "1")]);
+        assert_eq!(run.tests_passed(), 1, "{}", run.all());
+        work_count(&run.all(), "files read for keys").unwrap()
+    };
+    assert_eq!(read(true), read(false));
+}
+
 /// **A lint makes no finding for a rule the repository has turned off**, so
 /// ordinary comments cost nothing under the default rules. `no-comments` is off
 /// unless `REPO.buri` names it, and every comment was a finding made, recorded

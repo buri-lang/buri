@@ -7,11 +7,13 @@
 //! `Session::emit`, which is why `--error-format=json` is one decision taken
 //! in one place rather than a flag each command has to remember.
 
+use crate::build::sources::Listing;
 use crate::build::workspace::{find_root, Pattern, TargetId, Workspace};
 use crate::commands::arguments::{ErrorFormat, Flags};
 use crate::diagnostics::{Diagnostics, SourceMap};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// How diagnostics are rendered.
 ///
@@ -65,7 +67,17 @@ pub fn root_of_cwd() -> Result<PathBuf, String> {
 /// repositories open at once, so it keeps the roots the client named and asks
 /// for the one that owns the file each request is about.
 pub fn open_at(root: &std::path::Path, flags: &Flags) -> Result<Session, String> {
-    let mut session = open_graph_at(root, flags)?;
+    open_with(root, flags, &Listing::of(root))
+}
+
+/// [`open_at`], finding the packages in `listing`, a walk of `root` the
+/// caller already has.
+pub fn open_with(
+    root: &std::path::Path,
+    flags: &Flags,
+    listing: &Listing,
+) -> Result<Session, String> {
+    let mut session = open_graph_with(root, flags, listing)?;
     // A `generators` entry names a program, and running it needs a session to
     // build the tool with — so it cannot happen while the graph is loading, and
     // it has to happen before anything analyses a module a generator produced.
@@ -79,12 +91,27 @@ pub fn open_at(root: &std::path::Path, flags: &Flags) -> Result<Session, String>
 /// The graph alone: [`open_at`] without running any generator. The caller
 /// runs the ones it needs before analysing anything
 /// ([`crate::build::generators::prepare_for`]).
-pub fn open_graph_at(root: &std::path::Path, flags: &Flags) -> Result<Session, String> {
+///
+/// With the walk of the repository it found the packages in, for the lint
+/// records to read the sources off rather than walking it again.
+pub fn open_graph_listed(
+    root: &std::path::Path,
+    flags: &Flags,
+) -> Result<(Session, Rc<Listing>), String> {
+    let listing = Rc::new(Listing::of(root));
+    Ok((open_graph_with(root, flags, &listing)?, listing))
+}
+
+fn open_graph_with(
+    root: &std::path::Path,
+    flags: &Flags,
+    listing: &Listing,
+) -> Result<Session, String> {
     let root = root.to_path_buf();
     let mut map = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
-    let workspace =
-        Workspace::load(&root, &mut map, &mut diagnostics).map_err(|e| e.to_string())?;
+    let workspace = Workspace::load_listed(&root, &mut map, &mut diagnostics, listing)
+        .map_err(|e| e.to_string())?;
     let rendering = match flags.error_format {
         ErrorFormat::Json => Rendering::Json,
         ErrorFormat::Human => Rendering::Human {
@@ -289,10 +316,12 @@ pub fn open_and_resolve_to_build(
     args: &[String],
 ) -> Result<(Session, Vec<TargetId>), u8> {
     open_and_resolve_to_build_with(flags, args, |_, _| {})
+        .map(|(session, targets, _)| (session, targets))
 }
 
 /// [`open_and_resolve_to_build`], handing `resolved` the session and the
-/// targets before the generators run.
+/// targets before the generators run, and returning the walk of the
+/// repository the session was opened from.
 #[expect(
     clippy::print_stderr,
     reason = "the same argument as `open_or_exit` above"
@@ -301,10 +330,10 @@ pub fn open_and_resolve_to_build_with(
     flags: &Flags,
     args: &[String],
     resolved: impl FnOnce(&Session, &[TargetId]),
-) -> Result<(Session, Vec<TargetId>), u8> {
-    let opened = root_of_cwd().and_then(|root| open_graph_at(&root, flags));
-    let session = match opened {
-        Ok(session) => session,
+) -> Result<(Session, Vec<TargetId>, Rc<Listing>), u8> {
+    let opened = root_of_cwd().and_then(|root| open_graph_listed(&root, flags));
+    let (session, listing) = match opened {
+        Ok(opened) => opened,
         Err(msg) => {
             eprintln!("error: {msg}");
             return Err(2);
@@ -313,7 +342,7 @@ pub fn open_and_resolve_to_build_with(
     let (mut session, targets) = resolve_in(session, args)?;
     resolved(&session, &targets);
     crate::build::generators::prepare_for(&mut session, flags, &targets);
-    Ok((session, targets))
+    Ok((session, targets, listing))
 }
 
 /// The two steps above, over a session that is already open.

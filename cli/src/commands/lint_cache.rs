@@ -51,7 +51,7 @@
 
 use crate::build::cache::{Action, ActionKey, Cache, KeyBuilder, Status};
 use crate::build::session::Session;
-use crate::build::sources::{Overlay, Sources};
+use crate::build::sources::{Listing, Overlay, Sources};
 use crate::build::workspace::TargetId;
 use crate::commands::arguments::{BuildMode, Flags};
 use crate::diagnostics::{Diagnostic, Edit, FileId, SecondarySpan, Severity, SourceMap, Span};
@@ -131,8 +131,10 @@ struct Pending {
 }
 
 impl Store {
-    pub fn open(root: &Path, flags: &Flags) -> Store {
+    /// The records of the repository at `root`, whose walk is `listing`.
+    pub fn open(root: &Path, flags: &Flags, listing: std::rc::Rc<Listing>) -> Store {
         let mut sources = Sources::at(root, flags.clone());
+        sources.seed(listing);
         let overlay = Overlay::new();
         let graph = sources.graph_key(&overlay);
         let mut store = Store {

@@ -2,7 +2,8 @@
 //! names open in the editor, a test dependency on a platform, a dependency
 //! cycle, a suite naming a backend twice, a source that stops being UTF-8
 //! between two analyses, a build file that is not UTF-8, a package directory
-//! `lint` can't list, a `buri run` with no
+//! `lint` can't list, packages whose `BUILD.buri` is a link or sits in a
+//! directory that can't be listed, a `buri run` with no
 //! JavaScript runtime, a damaged record of a link's unlisted reads, a runner
 //! kept under a fresh `BURI_HOME`, a platform asset read as a schema, a
 //! `platform` rule outside `//platform/`, `format` on a `testing` surface, and
@@ -700,6 +701,36 @@ fn a_directory_lint_cannot_list_holds_no_unused_source() {
         .exits(1)
         .says("lib/a/private/stray.buri")
         .says("[unused-source]");
+}
+
+/// A `BUILD.buri` that links to a file makes a package, and one that links to
+/// nothing does not. A directory that can't be listed is a package when its
+/// `BUILD.buri` can still be read.
+#[test]
+fn packages_are_found_through_links_and_unlistable_directories() {
+    let scratch = Scratch::repo("rare-package-links");
+    scratch.write("lib/a/BUILD.buri", "library {}\n");
+    scratch.write("lib/a/lib.buri", ONE);
+    scratch.write("shared/linked.txt", "library {}\n");
+    scratch.write("lib/linked/lib.buri", ONE);
+    std::os::unix::fs::symlink(
+        "../../shared/linked.txt",
+        scratch.path("lib/linked/BUILD.buri"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(scratch.path("lib/dangling")).unwrap();
+    std::os::unix::fs::symlink("nowhere", scratch.path("lib/dangling/BUILD.buri")).unwrap();
+    scratch.write("lib/hidden/BUILD.buri", "library {}\n");
+    scratch.write("lib/hidden/lib.buri", ONE);
+    let hidden = restrict(&scratch.path("lib/hidden"), 0o311);
+    scratch.run(&["build", "//..."]).exits(0);
+    scratch.run(&["build", "//lib/linked"]).exits(0);
+    scratch.run(&["build", "//lib/hidden"]).exits(0);
+    scratch
+        .run(&["build", "//lib/dangling"])
+        .exits(2)
+        .says("lib/dangling has no BUILD.buri");
+    drop(hidden);
 }
 
 /// `buri run` of a JavaScript output where no runtime can be started says it

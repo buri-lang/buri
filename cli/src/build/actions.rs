@@ -1969,21 +1969,46 @@ pub fn test_build_key(
     suite: &crate::build::buildfile::TestSuite,
     output: &Output,
     flags: &Flags,
-    graph: &ActionKey,
+    linkers: &mut Linkers,
 ) -> ActionKey {
     let mut k = suite_key(session, target, suite, output, flags, Action::Build);
-    k.dependency(graph);
+    k.dependency(&graph_key(session, flags));
     if let Some(filter) = &flags.filter {
         k.input("filter", filter.as_bytes());
     }
     if target_of(output).platform.is_native() {
-        if let Ok(linker) = link::select(target_of(output), profile_of(flags)) {
-            let identity = linker.identity();
+        if let Some(identity) = linkers.identity(target_of(output), profile_of(flags)) {
             k.linker(&identity.name, &identity.version);
             k.input("libc", identity.link.as_bytes());
         }
     }
     k.finish()
+}
+
+/// The linker each target links with, as [`test_build_key`] names it, asked
+/// of [`link::select`] once a run rather than once a suite.
+///
+/// Choosing searches `PATH` and reads the libc's files, and every native suite
+/// of a run links with the same linker. A run is short enough that nothing is
+/// installed under it; a watch loop starts each pass with a new one.
+#[derive(Default)]
+pub struct Linkers(Vec<((Target, Profile), Option<link::LinkerIdentity>)>);
+
+impl Linkers {
+    fn identity(&mut self, target: Target, profile: Profile) -> Option<&link::LinkerIdentity> {
+        let asked = (target, profile);
+        if !self.0.iter().any(|(known, _)| *known == asked) {
+            crate::profile::work(crate::profile::Work::LinkersSelectedForKeys, 1);
+            let identity = link::select(target, profile)
+                .ok()
+                .map(|linker| linker.identity());
+            self.0.push((asked, identity));
+        }
+        self.0
+            .iter()
+            .find(|(known, _)| *known == asked)
+            .and_then(|(_, identity)| identity.as_ref())
+    }
 }
 
 /// Every build file's bytes: `REPO.buri`, then each package's `BUILD.buri` in
@@ -1997,19 +2022,14 @@ pub fn graph_key(session: &Session, flags: &Flags) -> ActionKey {
     if let Some((_, key)) = known.iter().find(|(mode, _)| *mode == flags.mode) {
         return key.clone();
     }
+    // The text the graph was loaded from, which the session holds: reading
+    // the files again would only cost a second read of each.
     let mut k = KeyBuilder::new(Action::Build, flags.mode);
-    k.file(
-        "REPO.buri",
-        crate::build::read_source(&workspace.root.join("REPO.buri"))
-            .ok()
-            .as_deref(),
-    );
+    let text = |id| session.map.text(id).as_bytes();
+    k.file("REPO.buri", session.map.find("REPO.buri").map(text));
     for package in &workspace.packages {
         let file = package.dir.join("BUILD.buri");
-        k.file(
-            &workspace.rel_of(&file),
-            crate::build::read_source(&file).ok().as_deref(),
-        );
+        k.file(&workspace.rel_of(&file), Some(text(package.build_file_id)));
     }
     let key = k.finish();
     known.push((flags.mode, key.clone()));

@@ -35,8 +35,8 @@ pub fn command_build(args: &arguments::Args) -> i32 {
         session::open_and_resolve_to_build_with(&args.flags, &args.targets, |session, targets| {
             start_cross_runtimes(session, targets, &args.flags);
         });
-    let (mut session, targets) = match opened {
-        Ok(both) => both,
+    let (mut session, targets, listing) = match opened {
+        Ok(opened) => opened,
         Err(c) => return c as i32,
     };
     // A graph that does not describe the code builds nothing: a file no rule
@@ -45,7 +45,7 @@ pub fn command_build(args: &arguments::Args) -> i32 {
     // repository holds the files each package's graph errors read.
     let check_during_build = session.workspace.repo.lint.check_during_build;
     let mut store = check_during_build
-        .then(|| crate::commands::lint_cache::Store::open(&session.root, &args.flags));
+        .then(|| crate::commands::lint_cache::Store::open(&session.root, &args.flags, listing));
     let listing = store
         .as_mut()
         .map(crate::commands::lint_cache::Store::listing);
