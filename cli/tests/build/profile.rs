@@ -858,6 +858,26 @@ fn lint_lists_no_package_directory_the_repository_listing_holds() {
     );
 }
 
+/// **A build that lints walks a package the repository's listing can't answer
+/// once**, for its graph errors and its lint pass both. Each walked it.
+#[test]
+fn a_build_that_lints_walks_a_package_directory_once() {
+    let scratch = Scratch::repo("profile-lint-walk-once");
+    scratch.write("REPO.buri", "lint {\n    check_during_build: true\n}\n");
+    scratch.write("lib/kit/BUILD.buri", "library {}\n");
+    scratch.write("lib/kit/lib.buri", "export fn one(): I64 { 1 }\n");
+    scratch.write("lib/kit/node_modules/x/README.md", "Not a source.\n");
+    for command in ["build", "test"] {
+        let run = scratch.run_with_env(&[command, "//..."], &[("BURI_PROFILE", "1")]);
+        assert_eq!(
+            work_count(&run.all(), "package directories listed"),
+            Some(3.0),
+            "{command}:\n{}",
+            run.all()
+        );
+    }
+}
+
 /// **A lint makes no finding for a rule the repository has turned off**, so
 /// ordinary comments cost nothing under the default rules. `no-comments` is off
 /// unless `REPO.buri` names it, and every comment was a finding made, recorded
@@ -906,6 +926,59 @@ fn a_lint_keeps_only_imported_names_for_unused_imports() {
     };
     assert_eq!(kept(2), Some(1.0), "two functions");
     assert_eq!(kept(8), Some(1.0), "eight functions");
+}
+
+/// **`todo-comment` reads only the comments.** The whole of every module was
+/// searched for the markers, code and all, and a hit was then asked whether a
+/// comment held it.
+#[test]
+fn todo_comment_searches_only_the_comments() {
+    let searched = |functions: usize| {
+        let scratch = Scratch::repo("profile-marker-search");
+        scratch.write("lib/money/BUILD.buri", "library {}\n");
+        let mut source = String::from("// TODO: name the units\n");
+        for i in 0..functions {
+            source.push_str(&format!("export fn f{i}(): I64 {{ {i} }}\n"));
+        }
+        scratch.write("lib/money/lib.buri", &source);
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        assert!(
+            run.all().contains("[todo-comment]"),
+            "the marker is still reported:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "comment bytes searched for markers")
+    };
+    let two = searched(2);
+    assert!(two.is_some_and(|n| n > 0.0), "the comment is searched");
+    assert_eq!(two, searched(8), "two functions against eight");
+}
+
+/// **`oversized-function` reads a module's tables only where a body is longer
+/// than the limit.** Every module's nodes were read for the tables a body's
+/// length leaves out, though a table can only shorten a body.
+#[test]
+fn oversized_function_reads_tables_only_for_a_long_body() {
+    let read = |long: bool| {
+        let scratch = Scratch::repo("profile-shape-tables");
+        scratch.write("lib/money/BUILD.buri", "library {}\n");
+        let lines = if long { 45 } else { 3 };
+        let body: String = (0..lines).map(|i| format!("  let a{i} = {i};\n")).collect();
+        scratch.write(
+            "lib/money/lib.buri",
+            &format!("export fn f(): [I64] {{\n{body}  [a0, a1, a2]\n}}\n"),
+        );
+        let run = scratch.run_with_env(&["lint", "//..."], &[("BURI_PROFILE", "1")]);
+        assert_eq!(
+            run.all().contains("[oversized-function]"),
+            long,
+            "oversized-function as before:\n{}",
+            run.all()
+        );
+        work_count(&run.all(), "nodes read for tables")
+    };
+    assert_eq!(read(false), Some(0.0), "a short body");
+    assert!(read(true).is_some_and(|n| n > 0.0), "a long body");
 }
 
 /// **`dead-code` asks the disk only about imports into the package it

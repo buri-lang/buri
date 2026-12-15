@@ -357,7 +357,7 @@ impl<'a> Reader<'a> {
 
 /// Where the first `"` or `\\` in `bytes` is, eight bytes at a time: a
 /// string's runs between escapes are what a tool's answer is mostly made of.
-fn quote_or_escape(bytes: &[u8]) -> Option<usize> {
+pub fn quote_or_escape(bytes: &[u8]) -> Option<usize> {
     const ONES: u64 = u64::from_ne_bytes([1; 8]);
     const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
     let zero_in = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;

@@ -342,35 +342,8 @@ fn read_module(r: &mut crate::json::Reader<'_>) -> Option<GeneratedModule> {
     ))
 }
 
-/// One piece of an anchor as tools write it.
-enum Piece {
-    /// These bytes.
-    Is(&'static [u8]),
-    /// An offset: digits, as many as an `i64` always holds.
-    Offset,
-    /// A string's contents with no escape in them.
-    Plain,
-}
-
-/// An anchor as every tool writes it, `{"start":0,"end":4,"file":"a.proto",
-/// "span":{"start":7,"end":11}}`: compact, its fields in order, its file
-/// with no escape. [`read_anchor`] reads it as it reads any other anchor.
-const PLAIN_ANCHOR: [Piece; 11] = [
-    Piece::Is(br#"{"start":"#),
-    Piece::Offset,
-    Piece::Is(br#","end":"#),
-    Piece::Offset,
-    Piece::Is(br#","file":""#),
-    Piece::Plain,
-    Piece::Is(br#"","span":{"start":"#),
-    Piece::Offset,
-    Piece::Is(br#","end":"#),
-    Piece::Offset,
-    Piece::Is(b"}}"),
-];
-
 /// How long the list of anchors at the start of `bytes` is, where it holds
-/// at least one and each is a [`PLAIN_ANCHOR`] with nothing between them.
+/// at least one and each is a [`plain_anchor`] with nothing between them.
 /// Anything else is `None` and read the long way, which is where every
 /// question about what is wrong with an answer is answered.
 fn plain_anchors(bytes: &[u8]) -> Option<usize> {
@@ -378,29 +351,61 @@ fn plain_anchors(bytes: &[u8]) -> Option<usize> {
     let mut before = b'[';
     loop {
         (bytes.get(at) == Some(&before)).then_some(())?;
-        at = at.saturating_add(1);
-        for piece in &PLAIN_ANCHOR {
-            let rest = bytes.get(at..).unwrap_or_default();
-            at = at.saturating_add(match piece {
-                Piece::Is(text) => rest.starts_with(text).then_some(text.len()),
-                Piece::Offset => Some(
-                    rest.iter()
-                        .take(19)
-                        .take_while(|c| c.is_ascii_digit())
-                        .count(),
-                )
-                .filter(|n| (1..=18).contains(n)),
-                Piece::Plain => rest
-                    .iter()
-                    .position(|c| matches!(c, b'"' | b'\\'))
-                    .filter(|&n| rest.get(n) == Some(&b'"')),
-            }?);
-        }
+        let (end, plain) = plain_anchor(bytes, at.saturating_add(1));
+        plain.then_some(())?;
+        at = end;
         if bytes.get(at) == Some(&b']') {
             return Some(at.saturating_add(1));
         }
         before = b',';
     }
+}
+
+/// Where the anchor at `at` ends, and whether it is written as every tool
+/// writes one, `{"start":0,"end":4,"file":"a.proto","span":{"start":7,
+/// "end":11}}`: compact, its fields in order, its offsets as many digits as an
+/// `i64` always holds, and its file with no escape. [`read_anchor`] reads it as
+/// it reads any other anchor.
+///
+/// Each piece is asked whatever the one before it answered, so an anchor is
+/// one run through fixed-length compares rather than a test at every piece.
+fn plain_anchor(bytes: &[u8], at: usize) -> (usize, bool) {
+    let (at, a) = is(bytes, at, br#"{"start":"#);
+    let (at, b) = digits(bytes, at);
+    let (at, c) = is(bytes, at, br#","end":"#);
+    let (at, d) = digits(bytes, at);
+    let (at, e) = is(bytes, at, br#","file":""#);
+    let (at, f) = unescaped(bytes, at);
+    let (at, g) = is(bytes, at, br#"","span":{"start":"#);
+    let (at, h) = digits(bytes, at);
+    let (at, i) = is(bytes, at, br#","end":"#);
+    let (at, j) = digits(bytes, at);
+    let (at, k) = is(bytes, at, b"}}");
+    (at, a & b & c & d & e & f & g & h & i & j & k)
+}
+
+/// Past `text` at `at`, and whether it is there.
+fn is<const N: usize>(bytes: &[u8], at: usize, text: &[u8; N]) -> (usize, bool) {
+    let rest = bytes.get(at..).unwrap_or_default();
+    (at.saturating_add(N), rest.first_chunk::<N>() == Some(text))
+}
+
+/// Past the digits at `at`, and whether there are as many as an `i64` always
+/// holds.
+fn digits(bytes: &[u8], at: usize) -> (usize, bool) {
+    let rest = bytes.get(at..).unwrap_or_default();
+    let digits = (rest.iter().take(19))
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    (at.saturating_add(digits), (1..=18).contains(&digits))
+}
+
+/// Up to the `"` that ends a string's contents at `at`, and whether no escape
+/// comes first.
+fn unescaped(bytes: &[u8], at: usize) -> (usize, bool) {
+    let rest = bytes.get(at..).unwrap_or_default();
+    let n = crate::json::quote_or_escape(rest).unwrap_or(rest.len());
+    (at.saturating_add(n), rest.get(n) == Some(&b'"'))
 }
 
 fn read_anchor(r: &mut crate::json::Reader<'_>) -> Option<Anchor> {

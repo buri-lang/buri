@@ -1415,7 +1415,8 @@ fn unclaimed(
 
 /// Every file in a package `unused-source` could report, package-relative and
 /// sorted: from `listed`, the repository's listing, where it holds them all,
-/// and otherwise from one walk of the package's directory.
+/// and otherwise from one walk of the package's directory, which `listed`
+/// keeps.
 ///
 /// The listing holds every `.buri` and `.proto`, so a package whose generators
 /// read another extension is walked, and so is one holding a directory the
@@ -1427,10 +1428,15 @@ fn package_files(
 ) -> Vec<String> {
     let p = session.workspace.package(package);
     let extensions = generator_extensions(session, package);
-    match listed
-        .filter(|l| extensions.is_empty() && !l.skipped.iter().any(|s| s.starts_with(&p.dir)))
-    {
-        Some(listed) => listed_files(session, p, listed),
+    match listed {
+        Some(listed)
+            if extensions.is_empty() && !listed.skipped.iter().any(|s| s.starts_with(&p.dir)) =>
+        {
+            listed_files(session, p, listed)
+        }
+        Some(listed) => (listed.walked.borrow_mut().entry(p.dir.clone()))
+            .or_insert_with(|| listing(&p.dir, &extensions))
+            .clone(),
         None => listing(&p.dir, &extensions),
     }
 }
@@ -2300,7 +2306,7 @@ const MAXIMUM_NESTING: usize = 4;
 fn check_function_shapes(session: &Session, m: &ModuleData, diagnostics: &mut Diagnostics) {
     use crate::parsing::tree::{Item, ParamKind};
     let file = session.map.get(m.file);
-    let tables = tables_of(m, file);
+    let tables = std::cell::OnceCell::new();
     let mut check = |d: &crate::parsing::tree::FnDecl| {
         let name = m.ast.tree.name(d.name);
         // `self` is the receiver and `ctx` is the effect budget. Neither is
@@ -2323,6 +2329,12 @@ fn check_function_shapes(session: &Session, m: &ModuleData, diagnostics: &mut Di
         let Some(body) = d.body else { return };
         let span = m.ast.tree.block_span(body);
         let whole = file.line(span.end) - file.line(span.start) + 1;
+        // A table only takes lines off, so a body within the limit is within
+        // it whatever its tables hold, and most modules never read theirs.
+        if whole <= MAXIMUM_FUNCTION_LINES {
+            return;
+        }
+        let tables = tables.get_or_init(|| tables_of(m, file));
         // The tables are apart and in order, so the ones inside the body are
         // a run starting at the first that starts inside it.
         let first = tables.partition_point(|(at, _)| at.start < span.start);
@@ -2366,10 +2378,12 @@ fn check_function_shapes(session: &Session, m: &ModuleData, diagnostics: &mut Di
 ///
 /// Once per module rather than once per function: a module's nodes are one flat
 /// array, so a walk per body would read the whole file for every declaration in
-/// it, and the language server lints on every keystroke.
+/// it, and the language server lints on every keystroke. And only for a module
+/// with a body longer than the limit, which is the only one it can change.
 fn tables_of(m: &ModuleData, file: &crate::diagnostics::SourceFile) -> Vec<(Span, usize)> {
     use crate::parsing::flat::{ExprId, Kind};
     let tree = &m.ast.tree;
+    crate::profile::work(crate::profile::Work::NodesReadForTables, tree.nodes().len());
     let mut spans: Vec<Span> = (0..tree.nodes().len())
         .map(|i| ExprId(i as u32))
         .filter(|id| matches!(tree.kind(*id), Kind::Array | Kind::Match))
@@ -2425,9 +2439,9 @@ const WARNING_MARKERS: &[&str] = &["TODO", "FIXME", "HACK"];
 /// which is what makes the rule about comments rather than about text: a
 /// `TODO` inside a string literal is inside a token and is never looked at.
 ///
-/// The text is searched once for the markers, and only a hit asks which
-/// comment holds it. The parse kept where each comment is
-/// ([`Lexical`](crate::parsing::lexical::Lexical)), so nothing is lexed again.
+/// Only the comments are searched, each on its own: the parse kept where each
+/// one is ([`Lexical`](crate::parsing::lexical::Lexical)), so nothing is lexed
+/// again, and the code between them, most of a file, is never read.
 fn check_warning_comments(
     text: &str,
     lexical: &Lexical,
@@ -2435,20 +2449,15 @@ fn check_warning_comments(
     diagnostics: &mut Diagnostics,
 ) {
     let mut found: Vec<(usize, &'static str)> = Vec::new();
-    for (start, marker) in markers_in(text) {
-        let end = start + marker.len();
-        let within = |at: &&crate::parsing::flat::Location| end <= at.end as usize;
-        // Each list is in order and its entries do not overlap, so the one
-        // that can hold the marker is the last to start at or before it.
-        let holds = |list: &[crate::parsing::flat::Location]| {
-            let after = list.partition_point(|at| at.start as usize <= start);
-            after
-                .checked_sub(1)
-                .and_then(|i| list.get(i))
-                .filter(within)
-                .is_some()
-        };
-        if holds(&lexical.comments) || holds(&lexical.docs) {
+    let bytes = text.as_bytes();
+    let mut searched = 0usize;
+    for at in lexical.comments.iter().chain(&lexical.docs) {
+        let from = at.start as usize;
+        let comment = bytes.get(from..at.end as usize).unwrap_or_default();
+        searched += comment.len();
+        for (offset, marker) in markers_in(comment) {
+            let start = from + offset;
+            let end = start + marker.len();
             // A whole word of its comment, so `HACKATHON` is prose rather
             // than a marker.
             let is_word =
@@ -2460,6 +2469,7 @@ fn check_warning_comments(
             }
         }
     }
+    crate::profile::work(crate::profile::Work::BytesSearchedForMarkers, searched);
 
     found.sort_unstable();
     for (offset, marker) in found {
@@ -2499,11 +2509,11 @@ fn check_stranded_docs(m: &ModuleData, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Where each marker starts in `text`, first to last.
+/// Where each marker starts in `bytes`, first to last.
 ///
 /// Eight bytes at a time: a word holding none of the markers' first letters,
 /// which is nearly every word, is passed over whole.
-fn markers_in(text: &str) -> Vec<(usize, &'static str)> {
+fn markers_in(bytes: &[u8]) -> Vec<(usize, &'static str)> {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGH: u64 = 0x8080_8080_8080_8080;
     // A byte of `word` that is `byte` becomes a zero, and a zero byte gets its
@@ -2513,7 +2523,6 @@ fn markers_in(text: &str) -> Vec<(usize, &'static str)> {
         let x = word ^ (ONES * u64::from(byte));
         x.wrapping_sub(ONES) & !x & HIGH != 0
     };
-    let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut look = |from: usize, to: usize| {
         for at in from..to {

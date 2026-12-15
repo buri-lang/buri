@@ -384,9 +384,14 @@ pub enum Work {
     /// Intrinsics the JavaScript emitter expanded against placeholders, to
     /// see whether a call to one may be pasted (`js/generate.rs`).
     JsIntrinsicExpansionsProbed,
+    /// Bytes `todo-comment` searched for its markers (`lint.rs`).
+    BytesSearchedForMarkers,
+    /// Nodes `oversized-function` read for the tables a module's bodies
+    /// hold (`lint.rs`).
+    NodesReadForTables,
 }
 
-const WORKS: usize = Work::JsIntrinsicExpansionsProbed as usize + 1;
+const WORKS: usize = Work::NodesReadForTables as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -471,6 +476,8 @@ const WORK_NAMES: [&str; WORKS] = [
     "javascript nodes remembered as marked",
     "javascript bodies walked for marks",
     "javascript intrinsic expansions probed",
+    "comment bytes searched for markers",
+    "nodes read for tables",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

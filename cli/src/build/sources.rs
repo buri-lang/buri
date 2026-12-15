@@ -49,6 +49,10 @@ pub struct Listing {
     pub names: u64,
     /// Each `target` and `node_modules` the walk passed over.
     pub skipped: Vec<PathBuf>,
+    /// The files of each package directory lint walked for what this listing
+    /// does not hold (`lint::package_files`), so a build's graph errors and
+    /// its lint pass walk it once between them.
+    pub walked: std::cell::RefCell<crate::hash::Map<PathBuf, Vec<String>>>,
 }
 
 /// What one question has already read off the disk.
@@ -149,6 +153,7 @@ impl Sources {
             files,
             names: hasher.finish(),
             skipped,
+            walked: std::cell::RefCell::default(),
         });
         self.round.listing = Some(Rc::clone(&listing));
         listing
