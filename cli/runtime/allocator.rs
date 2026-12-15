@@ -348,21 +348,27 @@ impl Drop for Exit {
     }
 }
 
+/// A spin lock's guard. Helgrind sees neither the lock's plain release store
+/// nor the order it gives, so under helgrind the flag isn't checked and each
+/// release is a hand-off to the next taker.
 struct Held(&'static AtomicBool);
 
 impl Drop for Held {
     fn drop(&mut self) {
+        valgrind::happens_before(self.0);
         self.0.store(false, Release);
     }
 }
 
 fn lock(flag: &'static AtomicBool) -> Held {
+    valgrind::atomic(flag);
     while flag
         .compare_exchange_weak(false, true, Acquire, Relaxed)
         .is_err()
     {
         std::thread::yield_now();
     }
+    valgrind::happens_after(flag);
     Held(flag)
 }
 
