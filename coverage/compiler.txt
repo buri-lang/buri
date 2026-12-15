@@ -6,7 +6,7 @@ area                              branches                      lines
 cli/build                        2252/2252  100.00%       18168/18654   97.39%
 cli/documentation                  490/490  100.00%         2833/2902   97.62%
 cli/format                         108/108  100.00%           451/453   99.56%
-cli/language_server              1300/1302   99.85%         8263/8419   98.15%
+cli/language_server              1301/1302   99.92%         8264/8419   98.16%
 cli/lint                           624/624  100.00%         3551/3571   99.44%
 cli/other                          657/660   99.55%         3839/3961   96.92%
 cli/run                              64/64  100.00%           348/358   97.21%
@@ -16,15 +16,15 @@ crates/backend                       82/82  100.00%           456/476   95.80%
 crates/diagnostics                 327/328   99.70%         2688/2772   96.97%
 crates/docs                        296/296  100.00%           888/991   89.61%
 crates/hash                          18/18  100.00%           330/384   85.94%
-crates/js                        1209/1222   98.94%         6388/6651   96.05%
+crates/js                        1210/1222   99.02%         6388/6651   96.05%
 crates/llvm                      1008/1008  100.00%       10820/11046   97.95%
-crates/middle                    3603/3606   99.92%       24859/25398   97.88%
+crates/middle                    3602/3604   99.94%       24862/25400   97.88%
 crates/project                   1320/1320  100.00%         6428/6601   97.38%
 crates/semantics                 2542/2542  100.00%       15451/15728   98.24%
 crates/stdlib                        12/12  100.00%           138/162   85.19%
 crates/stencil                   1643/1648   99.70%       10540/11068   95.23%
 crates/syntax                    1530/1530  100.00%         7788/7945   98.02%
-total                          19639/19666   99.86%     128383/131766   97.43%
+total                          19640/19664   99.88%     128387/131768   97.43%
 
 cli/src                           branches                      lines         
 build                            2252/2252  100.00%       18168/18654   97.39%
@@ -49,23 +49,22 @@ commands/watch                       32/32  100.00%           242/256   94.53%
 compiler                           310/312   99.36%         1909/1973   96.76%
 documentation                      490/490  100.00%         2833/2902   97.62%
 hold                                 18/18  100.00%             74/80   92.50%
-language_server                  1300/1302   99.85%         8263/8419   98.15%
+language_server                  1301/1302   99.92%         8264/8419   98.16%
 main                                 16/16  100.00%             80/84   95.24%
 
 The 30 files with the most uncovered branches:
 
 uncovered          branches           file
-       12           584/596   97.99%  crates/js/src/compiler/backend/js/javascript.rs
-        2           366/368   99.46%  crates/middle/src/compiler/middle/derives.rs
+       11           585/596   98.15%  crates/js/src/compiler/backend/js/javascript.rs
         2             44/46   95.65%  crates/stencil/src/compiler/backend/stencil/mod.rs
         1               1/2   50.00%  cli/src/commands/interrupt.rs
         1               1/2   50.00%  cli/src/compiler/backend/runtime_native.rs
         1           231/232   99.57%  cli/src/compiler/modules.rs
-        1             29/30   96.67%  cli/src/language_server/pull_diagnostics.rs
         1           109/110   99.09%  cli/src/language_server/state.rs
         1             49/50   98.00%  crates/diagnostics/src/profile.rs
         1           349/350   99.71%  crates/js/src/compiler/backend/js/generate.rs
         1             25/26   96.15%  crates/middle/src/compiler/backend/intrinsic_keys.rs
+        1           365/366   99.73%  crates/middle/src/compiler/middle/derives.rs
         1             37/38   97.37%  crates/stencil/src/compiler/backend/stencil/elf.rs
         1           793/794   99.87%  crates/stencil/src/compiler/backend/stencil/jit.rs
         1             39/40   97.50%  crates/stencil/src/compiler/backend/stencil/object.rs
@@ -85,3 +84,4 @@ uncovered          branches           file
         0           210/210  100.00%  cli/src/build/link.rs
         0             24/24  100.00%  cli/src/build/members.rs
         0               0/0        -  cli/src/build/mod.rs
+        0               0/0        -  cli/src/build/musl.rs

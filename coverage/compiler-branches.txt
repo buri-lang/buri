@@ -4,11 +4,11 @@
 # coverage job measured; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-untested 27 of 19666
+untested 24 of 19664
 area cli/build 0 of 2189
 area cli/documentation 0 of 490
 area cli/format 0 of 102
-area cli/language_server 2 of 1302
+area cli/language_server 1 of 1302
 area cli/lint 0 of 610
 area cli/other 3 of 660
 area cli/run 0 of 64
@@ -18,9 +18,9 @@ area crates/backend 0 of 70
 area crates/diagnostics 1 of 306
 area crates/docs 0 of 296
 area crates/hash 0 of 20
-area crates/js 13 of 1222
+area crates/js 12 of 1222
 area crates/llvm 0 of 682
-area crates/middle 3 of 3606
+area crates/middle 2 of 3604
 area crates/project 0 of 1320
 area crates/semantics 0 of 2504
 area crates/stdlib 0 of 12
@@ -103,7 +103,7 @@ area crates/syntax 0 of 1506
 0 of 30 cli/src/language_server/links.rs
 0 of 154 cli/src/language_server/mod.rs
 0 of 6 cli/src/language_server/origins.rs
-1 of 30 cli/src/language_server/pull_diagnostics.rs
+0 of 30 cli/src/language_server/pull_diagnostics.rs
 0 of 12 cli/src/language_server/rename.rs
 0 of 34 cli/src/language_server/schema.rs
 0 of 56 cli/src/language_server/semantic_tokens.rs
@@ -135,7 +135,7 @@ area crates/syntax 0 of 1506
 0 of 14 crates/js/src/compiler/backend/js/crossing.rs
 1 of 350 crates/js/src/compiler/backend/js/generate.rs
 0 of 108 crates/js/src/compiler/backend/js/intrinsics.rs
-12 of 596 crates/js/src/compiler/backend/js/javascript.rs
+11 of 596 crates/js/src/compiler/backend/js/javascript.rs
 0 of 14 crates/js/src/compiler/backend/js/mod.rs
 0 of 140 crates/js/src/compiler/backend/js/park.rs
 0 of 58 crates/llvm/src/compiler/backend/llvm/attrs.rs
@@ -159,7 +159,7 @@ area crates/syntax 0 of 1506
 0 of 140 crates/middle/src/compiler/middle/coverage/mod.rs
 0 of 20 crates/middle/src/compiler/middle/dce.rs
 0 of 40 crates/middle/src/compiler/middle/decision.rs
-2 of 368 crates/middle/src/compiler/middle/derives.rs
+1 of 366 crates/middle/src/compiler/middle/derives.rs
 0 of 32 crates/middle/src/compiler/middle/edge_values.rs
 0 of 52 crates/middle/src/compiler/middle/elements.rs
 0 of 6 crates/middle/src/compiler/middle/flags.rs
