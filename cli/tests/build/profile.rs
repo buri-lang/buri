@@ -4237,6 +4237,93 @@ fn a_view_is_drawn_again_once_when_its_helper_escapes() {
     );
 }
 
+/// A page of `k` views, each giving its own node the styles of `chain`, which
+/// picks one of `n` lists, each through the list before it. Answers the
+/// page's stylesheet and the build's `BURI_PROFILE` report.
+fn views_of_a_long_chain(k: usize, n: usize) -> (String, String) {
+    let scratch = Scratch::repo("profile-views-of-a-long-chain");
+    scratch.write(
+        "cmd/page/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"web\" }]\n}\n",
+    );
+    let picks: String = (1..=n)
+        .map(|i| {
+            format!(
+                "    let s{i}: [Style] = if (flag) {{ s{} }} else {{ [.MinWidth(.Px({}))] }};\n",
+                i - 1,
+                300 + i
+            )
+        })
+        .collect();
+    let views: String = (0..k)
+        .map(|j| {
+            format!(
+                "fn view{j}<C>(flag: Bool): Node<C> {{\n    \
+                 ui.stack({{ styles: chain(flag), children: [] }})\n}}\n\n"
+            )
+        })
+        .collect();
+    let shown: Vec<String> = (0..k).map(|j| format!("view{j}(true)")).collect();
+    scratch.write(
+        "cmd/page/main.buri",
+        &format!(
+            "from \"platform/effect\" import {{ Allocator, Stdout, Ui, Watch }};\n\
+             from \"ui/node\" import * as ui;\n\
+             from \"ui/node\" import {{ Node }};\n\
+             from \"ui/style\" import {{ Style }};\n\
+             from \"web\" import {{ WebHost }};\n\n\
+             fn chain(flag: Bool): [Style] {{\n    \
+             let s0: [Style] = [.MinWidth(.Px(300))];\n{picks}    s{n}\n}}\n\n{views}\
+             export fn main(host: WebHost): Result<(), Str> {{\n    \
+             let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout, Ui: host.ui, Watch: host.watch }};\n    \
+             ui.mount(ctx, ui.stack({{ styles: [], children: [{}] }}), [])\n}}\n",
+            shown.join(", ")
+        ),
+    );
+    let run = scratch.run_with_env(
+        &["build", "//cmd/page"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    (scratch.read(".buri/out/web/cmd/page/main.css"), run.all())
+}
+
+/// **A node styled by a long chain of picks holds every list it can pick.**
+/// The stylesheet holds each list's width, for each view.
+#[test]
+fn a_node_styled_through_a_chain_of_picks_holds_every_list() {
+    let (sheet, _) = views_of_a_long_chain(3, 5);
+    for px in 300..=305 {
+        assert!(
+            sheet.contains(&format!(".minw-{px}{{min-width:{px}px}}")),
+            "{sheet}"
+        );
+    }
+}
+
+/// **What a style list reads is summed up once, however many nodes read
+/// it.** Each node walked everything its list reads, so `k` nodes reading a
+/// chain of `n` lists walked it `k` times. A count of the demands walked,
+/// which no load can move.
+#[test]
+fn a_chain_many_nodes_read_is_summed_up_once() {
+    let (k, n) = (10, 40);
+    let summed = |k| {
+        work_count(
+            &views_of_a_long_chain(k, n).1,
+            "style demands summed for leaves",
+        )
+    };
+    let (Some(small), Some(large)) = (summed(k), summed(2 * k)) else {
+        return;
+    };
+    assert!(
+        large - small < (k * n) as f64,
+        "{small} demands summed for {k} views of a chain of {n}, {large} for {}",
+        2 * k
+    );
+}
+
 /// `n` helpers, each called once by `total` and so inlined there, which leaves
 /// every one of them reached by nothing. `main` calls `total` twice, so
 /// `total` is not inlined, and `main`'s size does not depend on `n`.
