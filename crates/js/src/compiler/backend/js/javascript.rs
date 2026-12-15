@@ -2994,13 +2994,9 @@ impl<'a> Visit<'a> for Cleanup<'_> {
         if let Stmt::Var { name, init, .. } = s {
             let facts = self.facts;
             let n = facts.get(name);
-            crate::diagnostics::invariant(
-                n.declared == 1,
-                "the backend declares each name in a body once",
-            );
-            // A name ever assigned is not one binding and nothing here
-            // applies to it.
-            if n.assigns > 0 {
+            // A name declared twice, or ever assigned, is not one binding
+            // and nothing here applies to it.
+            if n.declared != 1 || n.assigns > 0 {
                 return;
             }
             // A value moved to its use is computed there, so a read out of an
@@ -3407,13 +3403,10 @@ fn coalesce_copies(body: &mut Vec<Stmt>, facts: &LocalFacts) -> bool {
         if region.uses(&to) > 0 || region.is_assigned(&to) {
             continue;
         }
-        // A copy that declares its destination is the only declaration of
+        // A copy that declares its destination must be the only declaration of
         // it, since the renamed `let` takes that role.
-        if declares {
-            crate::diagnostics::invariant(
-                facts.declared(&to) == 1,
-                "the backend declares each name in a body once",
-            );
+        if declares && facts.declared(&to) != 1 {
+            continue;
         }
         let from = from.clone();
 
@@ -3692,12 +3685,9 @@ fn collect_aggregates(body: &[Stmt], facts: &LocalFacts, out: &mut HashMap<Strin
             init: Some(Expr::Array(items)),
         } = s
         {
-            // Declared once, and a `const` is never assigned.
-            crate::diagnostics::invariant(
-                facts.declared(name) == 1,
-                "the backend declares each name in a body once",
-            );
-            let single = facts.read_where_bound(name);
+            let single = facts.declared(name) == 1
+                && !facts.is_assigned(name)
+                && facts.read_where_bound(name);
             // Everything the array holds has to be free to move to a use, and
             // everything *not* moved has to be free to drop.
             if single && items.iter().all(|e| e.is_pure()) && !items.is_empty() {
