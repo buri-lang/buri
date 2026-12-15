@@ -1635,9 +1635,69 @@ const ALTER_STEPS: (u64, u64) = (10_000, 110_000);
 /// measured 158.3 when `alter` copied the found value out and wrote the
 /// entry back whole, 149.3 once it moved the entry out instead, with no count
 /// test for a list held once, and 134.4 once the moved-out value went to the
-/// update and the entry was rewritten in place. The bound sits between the
-/// last two.
-const ALTER_BOUND: f64 = 142.0;
+/// update and the entry was rewritten in place.
+///
+/// `counted` is `alter`'s one caller, so `alter`'s body moves into it and the
+/// update is a direct call LLVM inlines: 93.2. The map's small helpers it
+/// calls, such as the one that reads an index word as an `Option`, are then
+/// in another unit, and copied in so they inline too: 89.3. The bound sits
+/// below the second-to-last.
+const ALTER_BOUND: f64 = 92.0;
+
+/// **An `alter` called from one place answers the same under `buri test`**,
+/// on stencil and in release: values that count and values that don't, keys
+/// found and missing, and updates that keep, replace and remove an entry.
+#[test]
+fn an_alter_called_from_one_place_answers_the_same_under_buri_test() {
+    let prelude = r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+"#;
+    let test = r#"
+fn tally<C: Allocator>(ctx: C, m: Map<Int, Int>, keys: [Int], i: Int): Map<Int, Int> {
+    match (keys.get(i)) {
+        .None => m,
+        .Some(k) => {
+            let altered = m.alter(ctx, k, fn(o) => {
+                match (o) {
+                    .None => .Some(1),
+                    .Some(n) => if (n == 2) { .None } else { .Some(n + 1) },
+                }
+            });
+            tally(ctx, altered, keys, i + 1)
+        },
+    }
+}
+
+fn swapped<C: Allocator>(ctx: C, m: Map<Str, Str>, words: [Str], i: Int): Map<Str, Str> {
+    match (words.get(i)) {
+        .None => m,
+        .Some(w) => {
+            let altered = m.alter(ctx, w, fn(o) => {
+                match (o) {
+                    .None => if (w == "-") { .None } else { .Some(w) },
+                    .Some(s) => if (s == w) { .None } else { .Some(w) },
+                }
+            });
+            swapped(ctx, altered, words, i + 1)
+        },
+    }
+}
+
+test "an alter called from one place" {
+    let ctx = context { Allocator: alloc() };
+    let counts = tally(ctx, map.empty<Int, Int>(), [3, 1, 3, 1, 3, 7, 3], 0);
+    assert.equal(counts.entries(ctx), [(1, 2), (7, 1), (3, 1)]);
+    let base = map.empty<Str, Str>().insert(ctx, "x", "kept");
+    let words = swapped(ctx, base, ["ab", "-", "x", "ab", "cd", "x", "ab"], 0);
+    assert.equal(words.entries(ctx), [("cd", "cd"), ("ab", "ab")]);
+    assert.equal(base.entries(ctx), [("x", "kept")]);
+}
+"#;
+    crate::match_moves::passes_with("alter-once-cli", prelude, test, 1);
+}
 
 /// **An `alter` of a key the map holds moves its value through the update,
 /// on LLVM.** The value is moved out of its entry, so the update gets it held

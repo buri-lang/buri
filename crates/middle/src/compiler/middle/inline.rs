@@ -353,7 +353,8 @@ impl Graph {
     /// Whether `caller` may replace a call to `callee` with its body, while
     /// `caller` is still within its limit: `callee` is trivial as it ended up,
     /// or it was trivial as built, is single-use with its call in `caller`, or
-    /// [`Graph::rebuilds`] it, and it ended up within [`SINGLE_USE`].
+    /// [`Graph::rebuilds`] it, and it ended up within [`SINGLE_USE`]; or it is
+    /// single-use, handed a lambda, and within [`LENT`].
     ///
     /// The cap is on the finished body. Without it, a chain of thousands of
     /// wrappers, each pasting the one before, grows without bound, and bodies

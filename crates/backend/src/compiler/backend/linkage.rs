@@ -6,7 +6,7 @@
 //! cached object that dropped a function must not serve a program in which
 //! another unit calls it.
 
-use crate::compiler::middle::ir::{Body, Code, Const, Func, Inst, Program, Term};
+use crate::compiler::middle::ir::{Body, Code, Const, Func, Inst, Program, Term, Type};
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::FuncIdx;
 
@@ -58,9 +58,10 @@ pub const COPIED: usize = 24;
 ///
 /// A copy may only name what every object can reach, so the body is a leaf of
 /// at most [`COPIED`] instructions: no call of a Buri function, no closure, no
-/// count touched, nothing built, and no string literal. What's left is
-/// arithmetic, comparisons, reads, aborts and the runtime's own operations,
-/// such as an `Int`'s `compare`, which each object reaches by itself.
+/// count touched, nothing built but an enum of scalars, and no string literal.
+/// What's left is arithmetic, comparisons, reads, aborts, the `Option` a list's
+/// `get` answers, and the runtime's own operations, such as an `Int`'s
+/// `compare`, which each object reaches by itself.
 ///
 /// A body that never returns is no use to the inliner, and it's what a
 /// function another program lowered is stubbed with (`lower::Make::Stub`), so
@@ -89,10 +90,20 @@ pub fn copyable<'p>(program: &Program, func: &'p Func) -> Option<&'p Code> {
         | Inst::ArrayGet { .. }
         | Inst::CallIntrinsic { .. }
         | Inst::Abort { .. } => true,
+        // An enum of scalars, such as the `Option<U64>` a list's `get`
+        // answers, is built in registers and counts nothing.
+        Inst::MakeEnum { fields, .. } => fields.iter().all(|f| scalar(code.ty_of(*f))),
+        Inst::GetPayload { dest, .. } => scalar(code.ty_of(*dest)),
         Inst::Call { func, .. } => program.funcs.get(*func).runtime().is_some(),
         _ => false,
     });
     [returns, small, leaf].iter().all(|ok| *ok).then_some(code)
+}
+
+/// Whether a value of type `ty` is held in a register, with no count or block
+/// behind it.
+fn scalar(ty: Type) -> bool {
+    !matches!(ty, Type::Agg(_) | Type::Ptr)
 }
 
 /// Appends to `out` each function `func` calls in another unit that
