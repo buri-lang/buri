@@ -314,7 +314,7 @@ impl Graph {
     }
 
     /// [`Graph::rebuilt`]. Whether a type boxes fields is asked only of a
-    /// function that calls itself and calls another of its return type, once
+    /// function that calls itself and names another of its return type, once
     /// a type.
     fn rebuilt(
         program: &Program,
@@ -327,9 +327,8 @@ impl Graph {
         for (i, o) in own.entries().filter(|&(i, _)| *calls_itself.get(i)) {
             let ty = ret(i);
             let Some(con) = ty.head() else { continue };
-            for &(j, call) in &o.edges {
-                if call.is_call()
-                    && j != i
+            for &(j, _) in &o.edges {
+                if j != i
                     && ret(j) == ty
                     && *boxes
                         .entry(con)
@@ -398,10 +397,15 @@ impl Graph {
         self.rebuilt
             .get(&callee)
             .is_some_and(|ty| self.rebuilt.get(&caller) == Some(ty))
-            && args.is_none_or(|args| {
-                args.iter()
-                    .any(|a| matches!(&a.kind, ExprKind::CallFunc { func, .. } if *func == caller))
-            })
+            && args.is_none_or(|args| args.iter().any(|a| called(a) == Some(caller)))
+    }
+}
+
+/// The function `e` calls directly, if it is a direct call.
+fn called(e: &Expr) -> Option<FuncIdx> {
+    match &e.kind {
+        ExprKind::CallFunc { func, .. } => Some(*func),
+        _ => None,
     }
 }
 
