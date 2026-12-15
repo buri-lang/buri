@@ -1,0 +1,13 @@
+error: `Pair<Plain>` does not implement `Add` [missing-impl]
+  --> cmd/derived_operator_over_a_field_without_it/main.buri:13:15
+   |
+13 |     let sum = Pair { a: Plain(1), b: 2 } + Pair { a: Plain(3), b: 4 };
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = `Pair<Plain>` derives `Add`, but `Plain` does not satisfy it, and a derived implementation is a fold over the type's components
+   = fix: make `Plain` satisfy `Add` first
+
+     A context binding and a bound both ask for an impl. Having the right
+     methods isn't enough: a type conforms only once an impl says so. That's why
+     a test double is a struct plus an impl block.
+

@@ -1,0 +1,15 @@
+// EXPECT: `Pair<Plain>` does not implement `Add`
+from "node" import { NodeHost };
+
+derive Add for Pair;
+struct Pair<T> {
+    a: T,
+    b: Int,
+}
+
+struct Plain(Int);
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let sum = Pair { a: Plain(1), b: 2 } + Pair { a: Plain(3), b: 4 };
+    if (sum.b == 6) { .Ok(()) } else { .Err("no") }
+}

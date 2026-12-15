@@ -1,0 +1,13 @@
+error: `fn(Int) => Int` does not implement `Hash` [missing-impl]
+  --> cmd/function_value_where_a_bound_asks_for_hash/main.buri:13:9
+   |
+13 |     if (digest(double) == 0) { .Err("no") } else { .Ok(()) }
+   |         ^^^^^^^^^^^^^^
+   |
+   = a function implements no trait, so two functions can't be compared, ordered, hashed or shown
+   = fix: pass a value whose type implements `Hash` instead of a function
+
+     A context binding and a bound both ask for an impl. Having the right
+     methods isn't enough: a type conforms only once an impl says so. That's why
+     a test double is a struct plus an impl block.
+

@@ -1,0 +1,14 @@
+// EXPECT: `fn(Int) => Int` does not implement `Hash`
+from "node" import { NodeHost };
+
+fn digest<T: Hash>(value: T): U64 {
+    value.hash()
+}
+
+fn double(n: Int): Int {
+    n * 2
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    if (digest(double) == 0) { .Err("no") } else { .Ok(()) }
+}

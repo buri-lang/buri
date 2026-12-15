@@ -2191,10 +2191,9 @@ impl Monomorphizer<'_> {
         match info.self_ty {
             // `core/str` exists for `Str`, so `str.Str.len` says it twice.
             // `core/number` is the defining module of a dozen types, so there the
-            // type is what tells two conversions apart.
-            Some(con)
-                if is_prim(self.tables(), con) && short != "number" && info.impl_of.is_none() =>
-            {
+            // type is what tells two conversions apart. A primitive's `impl`
+            // could only be written in its own module, and none is.
+            Some(con) if is_prim(self.tables(), con) && short != "number" => {
                 format!("{short}.{}", info.name)
             }
             Some(con) => format!("{short}.{}.{}", self.tables().tycon(con).name, info.name),
@@ -3009,19 +3008,19 @@ impl Monomorphizer<'_> {
                     "checking proved every effect call's context binds the effect it calls",
                 );
             let impl_ty = self.sub(&impl_ty, ctx_args);
-            if let Some(first) = args.first_mut() {
-                let base =
-                    std::mem::replace(first, typed::Expr::new(ExprKind::Error, Ty::ERROR, span));
-                *first = typed::Expr::new(
-                    ExprKind::CtxGet {
-                        base: Box::new(base),
-                        trait_id,
-                        field,
-                    },
-                    impl_ty,
-                    span,
-                );
-            }
+            let first = args
+                .first_mut()
+                .or_ice("an effect call's first argument is its context");
+            let base = std::mem::replace(first, typed::Expr::new(ExprKind::Error, Ty::ERROR, span));
+            *first = typed::Expr::new(
+                ExprKind::CtxGet {
+                    base: Box::new(base),
+                    trait_id,
+                    field,
+                },
+                impl_ty,
+                span,
+            );
             return self.resolve_trait_call(trait_id, method, impl_ty, method_targs, args, span);
         }
 
@@ -3045,27 +3044,18 @@ impl Monomorphizer<'_> {
             return self.structural_call(trait_id, method, &recv, args, span);
         }
 
-        let Some(con) = recv.head() else {
-            self.diags
-                .push(Diagnostic::templated("undetermined-type", span).with_bind(
-                    "function",
-                    format!("a `{}` method", self.tables().trait_(trait_id).name),
-                ));
-            return ExprKind::Error;
-        };
-
-        let Some(imp) = self.tables().impls.get(&(trait_id, con)).cloned() else {
-            let t = self.tables().trait_(trait_id).name.clone();
-            let c = self.tables().tycon(con).name.clone();
-            self.diags.push(
-                Diagnostic::templated("missing-impl", span)
-                    .with_bind("type", c.clone())
-                    .with_bind("trait", t.clone())
-                    .with_note("conformance is nominal: a type satisfies a trait only where a declaration says so")
-                    .with_fix(crate::compiler::semantics::types::conformance_fix(&t, &c)),
-            );
-            return ExprKind::Error;
-        };
+        // Checking proved the receiver satisfies the trait: a type nothing
+        // determined is `()`, and a function satisfies only `Show`, both
+        // handled above.
+        let con = recv
+            .head()
+            .or_ice("checking proved a trait call's receiver is a named type here");
+        let imp = self
+            .tables()
+            .impls
+            .get(&(trait_id, con))
+            .cloned()
+            .or_ice("checking proved a trait call's receiver implements the trait");
 
         // `derive` generates the trait's methods structurally: struct fields
         // in declaration order, enum variants in declaration order, recursing
@@ -3074,11 +3064,10 @@ impl Monomorphizer<'_> {
             return self.structural_call(trait_id, method, &recv, args, span);
         }
 
-        // `None` covers an out-of-range slot and a method the `impl` never
-        // supplied; both are already diagnosed, and both are poison here.
-        let Some(fid) = imp.method(method) else {
-            return ExprKind::Error;
-        };
+        // An `impl` that leaves a method out is refused by checking.
+        let fid = imp
+            .method(method)
+            .or_ice("checking proved an `impl` supplies every method of its trait");
         let instance_targs =
             match instance_targs(&imp.head, &recv, imp.generics.len(), &method_targs) {
                 Ok(targs) => targs,
@@ -3128,9 +3117,6 @@ impl Monomorphizer<'_> {
                 Prim::Str | Prim::Template => typed::TemplatePart::Hole(h),
                 prim => typed::TemplatePart::Shown { prim, value: h },
             };
-        }
-        if h.ty.is_error() {
-            return typed::TemplatePart::Hole(h);
         }
         let span = h.span;
         let desc = self.descriptor(&h.ty);
@@ -3218,9 +3204,9 @@ impl Monomorphizer<'_> {
             }
             ("Flags", _) => {
                 all.pop(); // the descriptor, which the word does not need
-                let Some(word) = self.flags_word(recv, span) else {
-                    return ExprKind::Error;
-                };
+                let word = self
+                    .flags_word(recv, span)
+                    .or_ice("checking refused every `derive Flags` that is not a word");
                 let method = self
                     .tables()
                     .trait_(trait_id)
