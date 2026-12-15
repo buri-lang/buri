@@ -1873,14 +1873,22 @@ mod tests {
             let path = bin.join(name);
             let exit = if name == failing { 1 } else { 0 };
             let listed: String = (0..tests).map(|t| format!("t{t}: test\\n")).collect();
+            // Linux refuses to run a file any process holds open for
+            // writing, and a child another test's thread forks while this
+            // one writes inherits the open file until its own `exec`. So the
+            // bytes go to a file that never runs, and `cp` writes `path`
+            // from its own process.
+            let staged = bin.join(format!(".{name}.staged"));
             std::fs::write(
-                &path,
+                &staged,
                 format!(
                     "#!/bin/sh\nif [ \"$1\" = --list ]; then printf '{listed}'; exit 0; fi\n\
                          echo \"{name} $* $PROFILED\" >> started\necho ran {name}\nexit {exit}\n"
                 ),
             )
             .unwrap();
+            run(Command::new("cp").arg(&staged).arg(&path));
+            std::fs::remove_file(&staged).unwrap();
             let mut mode = std::fs::metadata(&path).unwrap().permissions();
             std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
             std::fs::set_permissions(&path, mode).unwrap();
