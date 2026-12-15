@@ -69,6 +69,14 @@ const GROWTH: usize = 96;
 /// monorepo (PERFORMANCE.md §6.229).
 const HANDED: usize = 64;
 
+/// A single-use body handed a lambda is inlined at its one call up to this
+/// size, whether the lambda captures or not. As with [`SINGLE_USE`], the body
+/// moves rather than copies, so nothing is built twice; pasted, the lambda is a
+/// `let` that `known_calls` makes a direct call of, which LLVM can inline,
+/// where the callee alone calls it through a pointer, as `Map.alter` did its
+/// `update`.
+const LENT: usize = 384;
+
 /// Inlines and folds every function, callees before callers.
 ///
 /// **What a function ends up as depends only on its own body and on what its
@@ -375,7 +383,8 @@ impl Graph {
         let small = c.size <= SINGLE_USE;
         let trivial = c.size <= TRIVIAL || (*self.built.get(callee) <= TRIVIAL && small);
         trivial
-            || (*self.single.get(callee) == Some(caller) && small)
+            || (*self.single.get(callee) == Some(caller)
+                && (small || (call != Use::Call && c.size <= LENT)))
             || (call == Use::Handed && c.size <= HANDED)
             || (call == Use::Call && small && self.rebuilds(caller, callee, args))
     }
@@ -418,18 +427,22 @@ enum Use {
     Call,
     /// By a direct call with a lambda that captures among its arguments.
     Handed,
+    /// By a direct call with a lambda among its arguments, none capturing.
+    Lent,
 }
 
 impl Use {
     fn of(args: &[Expr]) -> Use {
-        let handed = args
-            .iter()
-            .any(|a| matches!(&a.kind, ExprKind::Lambda { captures, .. } if !captures.is_empty()));
-        if handed {
-            Use::Handed
-        } else {
-            Use::Call
+        let mut call = Use::Call;
+        for a in args {
+            if let ExprKind::Lambda { captures, .. } = &a.kind {
+                if !captures.is_empty() {
+                    return Use::Handed;
+                }
+                call = Use::Lent;
+            }
         }
+        call
     }
 
     fn is_call(self) -> bool {
