@@ -758,7 +758,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ) {
         let versioned = versioned::version(code, |inst| self.replaced(inst));
         let code = versioned.as_ref().unwrap_or(code);
-        let deferred = deferred::defer(code);
+        // Only aarch64 defers ([`deferred`]): its copy vectorizes there.
+        let arm = (self.module.get_triple().as_str().to_bytes()).starts_with(b"aarch64");
+        let deferred = arm.then(|| deferred::defer(code)).flatten();
         let code = deferred.as_ref().unwrap_or(code);
         let entry = self.ctx.append_basic_block(value, "entry");
         let starts =

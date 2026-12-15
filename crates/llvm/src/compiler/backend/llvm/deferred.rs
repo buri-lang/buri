@@ -52,6 +52,16 @@
 //!
 //! Only the LLVM backend asks: on the stencil backend a check is one branch
 //! after a flag-setting add, and a recorded range costs more than it.
+//!
+//! And only for aarch64. The generic x86-64 CPU has SSE2 alone, with no
+//! compare or multiply of 64-bit lanes, so LLVM keeps the copy scalar there,
+//! and a scalar copy costs more than the checks it skips: its ranges are two
+//! `cmov`s per source. CI counted `kernel/pipeline` on x86_64 at 160.2M with
+//! the copy against 110.1M without it. The test is of the triple because
+//! every build targets its triple's generic CPU (`target::machine`), so the
+//! triple alone fixes the lane operations; LLVM's C API has no cost query to
+//! ask whether a copy would vectorize. A target with 64-bit lane compares on
+//! x86_64 would need its own measurement.
 
 use crate::compiler::middle::ir;
 use crate::compiler::semantics::typed::Magnitude;
