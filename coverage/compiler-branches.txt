@@ -4,7 +4,7 @@
 # coverage job measured; never edit a count by hand.
 # coverage/compiler/src/main.rs has the rest.
 hosts aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu+release
-untested 55 of 19638
+untested 42 of 19682
 area cli/build 0 of 2189
 area cli/documentation 0 of 490
 area cli/format 0 of 102
@@ -13,14 +13,14 @@ area cli/lint 0 of 610
 area cli/other 3 of 660
 area cli/run 0 of 64
 area cli/serve+watch 0 of 66
-area cli/test 6 of 492
+area cli/test 4 of 490
 area crates/backend 0 of 70
 area crates/diagnostics 1 of 306
 area crates/docs 0 of 296
 area crates/hash 0 of 20
-area crates/js 18 of 1210
+area crates/js 16 of 1224
 area crates/llvm 0 of 682
-area crates/middle 18 of 3206
+area crates/middle 9 of 3616
 area crates/project 0 of 1320
 area crates/semantics 0 of 2504
 area crates/stdlib 0 of 12
@@ -72,7 +72,7 @@ area crates/syntax 0 of 1506
 0 of 38 cli/src/commands/query.rs
 0 of 64 cli/src/commands/run.rs
 0 of 34 cli/src/commands/serve.rs
-6 of 490 cli/src/commands/test.rs
+4 of 488 cli/src/commands/test.rs
 0 of 2 cli/src/commands/test_times.rs
 0 of 4 cli/src/commands/version.rs
 0 of 32 cli/src/commands/watch.rs
@@ -135,12 +135,12 @@ area crates/syntax 0 of 1506
 0 of 14 crates/js/src/compiler/backend/js/crossing.rs
 1 of 350 crates/js/src/compiler/backend/js/generate.rs
 0 of 108 crates/js/src/compiler/backend/js/intrinsics.rs
-17 of 602 crates/js/src/compiler/backend/js/javascript.rs
+15 of 598 crates/js/src/compiler/backend/js/javascript.rs
 0 of 14 crates/js/src/compiler/backend/js/mod.rs
 0 of 140 crates/js/src/compiler/backend/js/park.rs
 0 of 58 crates/llvm/src/compiler/backend/llvm/attrs.rs
 0 of 10 crates/llvm/src/compiler/backend/llvm/build.rs
-0 of 78 crates/llvm/src/compiler/backend/llvm/deferred.rs
+0 of 80 crates/llvm/src/compiler/backend/llvm/deferred.rs
 0 of 590 crates/llvm/src/compiler/backend/llvm/emit.rs
 0 of 46 crates/llvm/src/compiler/backend/llvm/exits.rs
 0 of 16 crates/llvm/src/compiler/backend/llvm/mod.rs
@@ -150,7 +150,7 @@ area crates/syntax 0 of 1506
 0 of 0 crates/llvm/src/compiler/backend/llvm/route.rs
 0 of 54 crates/llvm/src/compiler/backend/llvm/target.rs
 0 of 46 crates/llvm/src/compiler/backend/llvm/versioned.rs
-1 of 28 crates/middle/src/compiler/backend/intrinsic_keys.rs
+1 of 26 crates/middle/src/compiler/backend/intrinsic_keys.rs
 0 of 12 crates/middle/src/compiler/backend/runtime_symbol.rs
 0 of 12 crates/middle/src/compiler/backend/runtime_table.rs
 0 of 30 crates/middle/src/compiler/middle/chunks.rs
@@ -164,7 +164,7 @@ area crates/syntax 0 of 1506
 0 of 52 crates/middle/src/compiler/middle/elements.rs
 0 of 6 crates/middle/src/compiler/middle/flags.rs
 0 of 18 crates/middle/src/compiler/middle/forward.rs
-0 of 28 crates/middle/src/compiler/middle/fuse.rs
+0 of 30 crates/middle/src/compiler/middle/fuse.rs
 0 of 106 crates/middle/src/compiler/middle/inline.rs
 0 of 64 crates/middle/src/compiler/middle/ir.rs
 0 of 26 crates/middle/src/compiler/middle/ir/packed.rs
@@ -172,9 +172,9 @@ area crates/syntax 0 of 1506
 0 of 26 crates/middle/src/compiler/middle/known_calls.rs
 0 of 54 crates/middle/src/compiler/middle/layout.rs
 0 of 212 crates/middle/src/compiler/middle/lower.rs
-0 of 106 crates/middle/src/compiler/middle/lower/lists.rs
+0 of 118 crates/middle/src/compiler/middle/lower/lists.rs
 0 of 20 crates/middle/src/compiler/middle/mod.rs
-7 of 220 crates/middle/src/compiler/middle/monomorphize.rs
+0 of 206 crates/middle/src/compiler/middle/monomorphize.rs
 0 of 46 crates/middle/src/compiler/middle/monomorphize/early_reads.rs
 0 of 106 crates/middle/src/compiler/middle/monomorphize/erase.rs
 1 of 178 crates/middle/src/compiler/middle/monomorphize/hand_written.rs
@@ -182,11 +182,12 @@ area crates/syntax 0 of 1506
 0 of 130 crates/middle/src/compiler/middle/monomorphize/upsert.rs
 0 of 30 crates/middle/src/compiler/middle/narrow.rs
 0 of 62 crates/middle/src/compiler/middle/pairs.rs
-2 of 782 crates/middle/src/compiler/middle/rc.rs
+0 of 38 crates/middle/src/compiler/middle/ranges.rs
+0 of 778 crates/middle/src/compiler/middle/rc.rs
 0 of 34 crates/middle/src/compiler/middle/read_first.rs
 0 of 100 crates/middle/src/compiler/middle/slices.rs
 0 of 138 crates/middle/src/compiler/middle/split.rs
-0 of 26 crates/middle/src/compiler/middle/steps.rs
+0 of 42 crates/middle/src/compiler/middle/steps.rs
 0 of 38 crates/middle/src/compiler/middle/tail_calls.rs
 0 of 80 crates/middle/src/compiler/middle/unboxes.rs
 0 of 66 crates/middle/src/compiler/middle/vacate.rs
