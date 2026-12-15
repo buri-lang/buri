@@ -675,6 +675,8 @@ struct Bufs {
     hoisted: Vec<(ir::ValueId, ir::BlockId, u32, u32)>,
     kept: Vec<usize>,
     block_uses: ir::PerValue<BlockUses>,
+    /// The last block stamp handed out ([`Bufs::stamps`]).
+    stamp: u64,
     /// [`Jit::mark_calls`]'s flags per instruction, in block order.
     calls: Vec<u8>,
     /// [`Jit::mark_calls`]'s `GetField`s that read their element where it
@@ -687,7 +689,7 @@ struct Bufs {
     stack: Vec<(ir::BlockId, usize)>,
     aliased: ir::PerValue<bool>,
     fixed: ir::PerValue<bool>,
-    last: ir::PerValue<(u32, u32)>,
+    last: ir::PerValue<(u64, u32)>,
     touched: Vec<Option<usize>>,
     opnd: Operands,
     /// Boxed, as the scratch that holds these moves in and out of every part.
@@ -723,6 +725,19 @@ impl Bufs {
         self.is_param = d.is_param;
         self.def_block = d.def_block;
         self.after_def = d.after_def;
+    }
+
+    /// The stamp of `code`'s block 0, block `b`'s being that plus `b`, for
+    /// the tables whose rows name the block they describe by its stamp. No
+    /// row an earlier function left in [`Bufs::reads`], [`Bufs::block_uses`]
+    /// or [`Bufs::last`] carries one of these, so those tables are kept from
+    /// one function to the next rather than cleared for each.
+    fn stamps(&mut self, code: &ir::Code) -> u64 {
+        // Stamp 0 is a row nothing wrote. A stamp a block is too many for
+        // the stamps to run out.
+        let base = self.stamp + 1;
+        self.stamp += code.blocks().len() as u64;
+        base
     }
 }
 
@@ -919,24 +934,25 @@ enum Held {
 /// [`Jit::pin_call_values`].
 #[derive(Clone, Copy, Default)]
 struct BlockUses {
-    /// The block this entry describes; any other block reads it as unused.
-    block: Option<ir::BlockId>,
+    /// The stamp of the block this entry describes ([`Bufs::stamps`]); any
+    /// other block reads it as unused.
+    stamp: u64,
     count: u32,
     /// Instruction indices, the terminator being one past the last.
     first: usize,
     last: usize,
 }
 
-/// Records a use of `o` at instruction `at` of block `block`. Uses arrive in
-/// instruction order, so the latest is the last.
-fn note_use(uses: &mut ir::PerValue<BlockUses>, block: ir::BlockId, o: ir::ValueId, at: usize) {
+/// Records a use of `o` at instruction `at` of the block stamped `stamp`.
+/// Uses arrive in instruction order, so the latest is the last.
+fn note_use(uses: &mut ir::PerValue<BlockUses>, stamp: u64, o: ir::ValueId, at: usize) {
     let u = uses.get_mut(o);
-    if u.block == Some(block) {
+    if u.stamp == stamp {
         u.count += 1;
         u.last = at;
     } else {
         *u = BlockUses {
-            block: Some(block),
+            stamp,
             count: 1,
             first: at,
             last: at,
@@ -3178,15 +3194,16 @@ impl<'a> Jit<'a> {
         };
         let mut aliased = code.per_value_in(&mut self.bufs.aliased, false);
         // Per class, the last instruction of the block at hand that touched
-        // it, stamped with the block.
-        let mut last = code.per_value_in(&mut self.bufs.last, (u32::MAX, 0));
+        // it, stamped with the block ([`Bufs::stamps`]).
+        let stamp0 = self.bufs.stamps(code);
+        let mut last = code.per_value_kept(&mut self.bufs.last, (0, 0));
         let mut touched_before = std::mem::take(&mut self.bufs.touched);
         let mut life = std::mem::take(&mut self.bufs.life);
         for (bid, b) in code.iter() {
             if !b.insts.iter().any(part) {
                 continue;
             }
-            let stamp = bid.index() as u32;
+            let stamp = stamp0 + bid.index() as u64;
             // Where in this block an instruction defines `v`.
             let def_at = |v: ir::ValueId| {
                 (*def_block.get(v) == Some(bid) && !*is_param.get(v))
@@ -3823,7 +3840,8 @@ impl<'a> Jit<'a> {
         // Where each value is read in the block at hand — an instruction's
         // index, or `last` for the terminator — and where it is defined. One
         // entry per value, stamped with the block it describes.
-        let mut reads = code.per_value_in(&mut self.bufs.reads, BlockUses::default());
+        let stamp0 = self.bufs.stamps(code);
+        let mut reads = code.per_value_kept(&mut self.bufs.reads, BlockUses::default());
         let mut sunk = code.per_value_in(&mut self.bufs.sunk, None);
         let mut kept = std::mem::take(&mut self.bufs.kept);
         let mut offs: Vec<u32> = Vec::new();
@@ -3846,12 +3864,13 @@ impl<'a> Jit<'a> {
                 so_far += usize::from(keeps_callee_frame(i, self.routes));
                 kept.push(so_far);
             }
+            let stamp = stamp0 + bid.index() as u64;
             for (k, row) in opnd.rows(bid, last).enumerate() {
                 for o in row {
-                    note_use(&mut reads, bid, *o, k);
+                    note_use(&mut reads, stamp, *o, k);
                 }
             }
-            let read_at = |v: ir::ValueId| Some(*reads.get(v)).filter(|u| u.block == Some(bid));
+            let read_at = |v: ir::ValueId| Some(*reads.get(v)).filter(|u| u.stamp == stamp);
             let def_at = |v: ir::ValueId| {
                 (*def_block.get(v) == Some(bid) && !*is_param.get(v))
                     .then(|| *after_def.get(v) as usize - 1)
@@ -4333,8 +4352,10 @@ impl<'a> Jit<'a> {
         // the producer had never written.
         // Where each value is used in the block being allocated: how often,
         // first and last. One entry per value of the function, stamped with
-        // the block it describes, so moving to the next block resets nothing.
-        let mut uses = code.per_value_in(&mut self.bufs.block_uses, BlockUses::default());
+        // the block it describes, so moving to the next block, or the next
+        // function, resets nothing.
+        let stamp0 = self.bufs.stamps(code);
+        let mut uses = code.per_value_kept(&mut self.bufs.block_uses, BlockUses::default());
         let calls = std::mem::take(&mut self.bufs.calls);
         let in_place = std::mem::take(&mut self.bufs.in_place);
         let taken = std::mem::take(&mut self.bufs.loops.taken);
@@ -4349,13 +4370,14 @@ impl<'a> Jit<'a> {
             // whose code clobbers the file.
             let barrier = calls.get(at..at + n).unwrap_or_default();
             at += n;
+            let stamp = stamp0 + bi.index() as u64;
             for (k, row) in opnd.rows(bi, n).enumerate() {
                 for o in row {
-                    note_use(&mut uses, bi, *o, k);
+                    note_use(&mut uses, stamp, *o, k);
                 }
             }
             // The uses of `v` in this block, if it has any.
-            let used = |v: ir::ValueId| Some(*uses.get(v)).filter(|u| u.block == Some(bi));
+            let used = |v: ir::ValueId| Some(*uses.get(v)).filter(|u| u.stamp == stamp);
 
             let (base, basef) = region
                 .get(bi)

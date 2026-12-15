@@ -1743,6 +1743,21 @@ impl Code {
         PerValue(rows)
     }
 
+    /// [`Code::per_value_in`] that refills nothing: the rows `spare` has keep
+    /// what an earlier code wrote, and only the rows it lacks are `init`. For
+    /// a table whose rows say themselves whether they are this code's.
+    pub fn per_value_kept<T: Clone>(&self, spare: &mut PerValue<T>, init: T) -> PerValue<T> {
+        let mut rows = std::mem::take(&mut spare.0);
+        if rows.len() < self.values.len() {
+            crate::profile::work(
+                crate::profile::Work::StampedRowsCleared,
+                self.values.len().saturating_sub(rows.len()),
+            );
+            rows.resize(self.values.len(), init);
+        }
+        PerValue(rows)
+    }
+
     /// A row per value, from each value in order, in `spare`'s storage, which
     /// is left empty.
     pub fn per_value_from<T>(

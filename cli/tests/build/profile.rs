@@ -5283,3 +5283,54 @@ fn finding_where_to_take_a_local_apart_is_linear_in_how_deep_it_is_read() {
         50,
     );
 }
+
+/// `n` functions alike, each calling the one before, and a `main` printing
+/// what the last answers at `n`: `n`.
+fn chained(n: usize) -> (String, String) {
+    let mut items = String::from("fn f0(k: Int): Int {\n    k\n}\n\n");
+    for i in 1..n {
+        items.push_str(&format!(
+            "fn f{i}(k: Int): Int {{\n    if (k <= 0) {{ 0 }} else {{ f{}(k - 1) + 1 }}\n}}\n\n",
+            i - 1
+        ));
+    }
+    let body = format!(
+        "    let _ = io.println(ctx, \"${{f{}({n})}}\").ignore();\n",
+        n - 1
+    );
+    (items, body)
+}
+
+/// **The stencil backend clears its block-stamped tables for the largest
+/// function, not for every function.** Where each value is read in the block
+/// at hand is a row per value that names its block by a stamp no block of
+/// another function shares, so the rows one function left are never read as
+/// the next one's, and only a function with more values than any before it
+/// clears rows. Twice as many functions alike clear about as many, where
+/// clearing for each function would clear twice as many. Both programs run.
+#[test]
+fn the_stencil_backend_clears_its_block_stamped_rows_once_not_once_a_function() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let cleared = |n: usize| {
+        let (items, body) = chained(n);
+        let scratch = large_shape("native", &items, &body);
+        let run = scratch.run_with_env(
+            &["build", "//app"],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+        let ran = std::process::Command::new(binary).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), format!("{n}\n"));
+        work_count(&run.all(), "stamped rows cleared").unwrap()
+    };
+    let (small, large) = (cleared(100), cleared(200));
+    assert!(small > 0.0, "the stamped tables are in use");
+    assert!(
+        large < small * 1.25,
+        "twice the functions, about as many rows cleared: {small} and {large}"
+    );
+}

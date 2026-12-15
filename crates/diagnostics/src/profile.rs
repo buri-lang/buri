@@ -400,9 +400,13 @@ pub enum Work {
     /// Directories the repository walk asked the disk whether a `REPO.buri`
     /// makes them a root of their own (`commands/format.rs`).
     DirectoriesAskedForRoots,
+    /// Rows of the tables whose rows name the block they describe, which the
+    /// stencil backend keeps from one function to the next, cleared for a
+    /// function with more values than any before it (`ir.rs`).
+    StampedRowsCleared,
 }
 
-const WORKS: usize = Work::DirectoriesAskedForRoots as usize + 1;
+const WORKS: usize = Work::StampedRowsCleared as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -493,6 +497,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "linkers selected for keys",
     "files read for keys",
     "directories asked for roots",
+    "stamped rows cleared",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
