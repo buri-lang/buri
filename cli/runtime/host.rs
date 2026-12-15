@@ -416,6 +416,12 @@ pub extern "C" fn buri_rt_main_returned() {
 /// reactor, so `Clock::sleepMilliseconds` calls it on that arm too.
 pub fn about_to_block() {
     buri_rt_flush();
+    // A wait is also where pages the program stopped using go back, however
+    // recently they went into the pool: no allocation ticks the pool's clock
+    // while the program waits. Not in a test build, where the pool isn't the
+    // global allocator's.
+    #[cfg(not(test))]
+    crate::allocator::trim();
 }
 
 /// Remember a stream failure for the next writer to answer with. The first one
