@@ -1634,8 +1634,9 @@ impl<'a> Extractor<'a> {
         {
             self.slots_in(&mut std::sync::Arc::make_mut(body).expr, &mut slots);
         }
+        let mut reads = Reads::default();
         for ((names, strictness), leaf) in slots.into_iter().zip(&self.wrapped) {
-            let (known, strict) = self.names(*leaf);
+            let (known, strict) = self.names(*leaf, &mut reads);
             let span = names.span;
             *names = self.known(known, span);
             *strictness = self.boolean(strict, span);
@@ -1712,20 +1713,17 @@ impl<'a> Extractor<'a> {
 
     /// The names a leaf's values can have, each with its class, and whether
     /// those are all the values it can hold.
-    fn names(&self, leaf: Demand) -> (Vec<(String, String)>, bool) {
-        let reach = closure(leaf, &[&self.flow.edges, &self.extra]);
-        let strict = reach
-            .iter()
-            .all(|d| !self.tainted.contains(d) && !self.flow.open(*d));
-        let mut known: Vec<(String, String)> = reach
-            .iter()
-            .filter_map(|d| self.directs.get(d))
+    fn names(&self, leaf: Demand, reads: &mut Reads) -> (Vec<(String, String)>, bool) {
+        let c = reads.of(self, leaf);
+        let (named, loose) = reads.summary(c);
+        let mut known: Vec<(String, String)> = named
+            .filter_map(|d| self.directs.get(&d))
             .flatten()
             .cloned()
             .collect();
         known.sort();
         known.dedup();
-        (known, strict)
+        (known, !loose)
     }
 
     /// `[(name, class), …]`, as a typed expression.
@@ -2372,20 +2370,134 @@ impl Part {
     }
 }
 
-/// Everything `from` reads in `graphs`, past the marked reads; [`reach`]
-/// goes through those too.
-fn closure(from: Demand, graphs: &[&Edges]) -> HashSet<Demand> {
-    let mut found = HashSet::default();
-    let mut work = vec![from];
-    while let Some(d) = work.pop() {
-        if found.insert(d) {
-            for g in graphs {
-                let reads = g.reads(d).iter().filter(|(_, _, stopped)| !stopped);
-                work.extend(reads.map(|(to, _, _)| *to));
+/// What each demand a leaf reads goes on to read, past the marked reads,
+/// summed up: the demands there that hold a style's names, and whether any is
+/// a value the compiler didn't see. A program's leaves mostly read the same
+/// demands, often most of the program, so each demand is walked once for all
+/// of them rather than once per leaf: Tarjan's walk, summing each strongly
+/// connected component as it closes.
+#[derive(Default)]
+struct Reads {
+    /// Each demand walked, numbered in the order it was first reached.
+    ids: HashMap<Demand, u32>,
+    demands: Vec<Demand>,
+    /// By number: the earliest demand on `stack` it reaches.
+    low: Vec<u32>,
+    /// By number: its component, once that has closed.
+    component: Vec<Option<u32>>,
+    /// By number: what it and what it reads have found so far.
+    found: Vec<Summary>,
+    /// The demands whose component hasn't closed, in the order reached.
+    stack: Vec<u32>,
+    /// By component: what it reads, all of it.
+    summaries: Vec<Summary>,
+}
+
+/// The demands holding names, by number in [`Reads`], sorted, each once,
+/// and whether any demand read is one the compiler didn't see.
+#[derive(Default)]
+struct Summary {
+    named: Vec<u32>,
+    loose: bool,
+}
+
+impl Summary {
+    fn add(&mut self, other: &Summary) {
+        self.loose |= other.loose;
+        if other.named.is_empty() || self.named == other.named {
+            return;
+        }
+        self.named.extend_from_slice(&other.named);
+        self.named.sort_unstable();
+        self.named.dedup();
+    }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`visit` numbers a demand as it grows `low`, `component` and `found`, and `of` a component as it pushes its summary"
+)]
+impl Reads {
+    /// The component of `from`, whose summary is what `from` reads, `from`
+    /// included. No demand reads a leaf, so a leaf is new here.
+    fn of(&mut self, ex: &Extractor<'_>, from: Demand) -> u32 {
+        let graphs = [&ex.flow.edges, &ex.extra];
+        let reads = |d: Demand| graphs.map(|g| g.reads(d));
+        let depth = self.stack.len();
+        let root = self.visit(ex, from);
+        let mut frames = vec![(root, depth, reads(from), 0, 0)];
+        while let Some((v, depth, around, g, i)) = frames.last_mut() {
+            let (v, depth) = (*v, *depth);
+            if let Some(&(to, _, stopped)) = around.get(*g).and_then(|r| r.get(*i)) {
+                *i = i.saturating_add(1);
+                if stopped {
+                    continue;
+                }
+                match self.ids.get(&to).copied() {
+                    None => {
+                        let depth = self.stack.len();
+                        let w = self.visit(ex, to);
+                        frames.push((w, depth, reads(to), 0, 0));
+                    }
+                    Some(w) => match self.component[w as usize] {
+                        None => self.low[v as usize] = self.low[v as usize].min(w),
+                        Some(c) => self.found[v as usize].add(&self.summaries[c as usize]),
+                    },
+                }
+                continue;
+            }
+            if *g == 0 {
+                (*g, *i) = (1, 0);
+                continue;
+            }
+            frames.pop();
+            if self.low[v as usize] == v {
+                let c = self.summaries.len() as u32;
+                let mut summary = Summary::default();
+                for w in self.stack.drain(depth..) {
+                    self.component[w as usize] = Some(c);
+                    summary.add(&std::mem::take(&mut self.found[w as usize]));
+                }
+                self.summaries.push(summary);
+            }
+            if let Some(&(p, ..)) = frames.last() {
+                match self.component[v as usize] {
+                    Some(c) => self.found[p as usize].add(&self.summaries[c as usize]),
+                    None => self.low[p as usize] = self.low[p as usize].min(self.low[v as usize]),
+                }
             }
         }
+        self.component[root as usize].unwrap_or_default()
     }
-    found
+
+    /// Numbers `d` and puts it on the stack.
+    fn visit(&mut self, ex: &Extractor<'_>, d: Demand) -> u32 {
+        crate::profile::work(crate::profile::Work::StyleDemandsSummed, 1);
+        let v = self.demands.len() as u32;
+        self.ids.insert(d, v);
+        self.demands.push(d);
+        self.low.push(v);
+        self.component.push(None);
+        self.stack.push(v);
+        self.found.push(Summary {
+            named: ex
+                .directs
+                .contains_key(&d)
+                .then_some(v)
+                .into_iter()
+                .collect(),
+            loose: ex.tainted.contains(&d) || ex.flow.open(d),
+        });
+        v
+    }
+
+    /// Component `c`'s demands holding names, and whether it reads a value
+    /// the compiler didn't see.
+    fn summary(&self, c: u32) -> (impl Iterator<Item = Demand> + '_, bool) {
+        let summary = &self.summaries[c as usize];
+        let named = summary.named.iter().map(|v| self.demands[*v as usize]);
+        (named, summary.loose)
+    }
 }
 
 /// A local of a function, with its number in [`Edges`].
@@ -2735,7 +2847,7 @@ impl<'a> Flow<'a> {
         let mut parts: HashMap<Owner, Vec<Read>> = HashMap::default();
         let mut locals = Vec::new();
         let into = (&mut edges, &mut parts);
-        flow.graph(walked, |_| true, (&mut drawn, also), into);
+        flow.graph(walked, None, (&mut drawn, also), into);
         loop {
             let (reached, roots) = reach(&mut edges, &flow.passing, &mut locals);
             let grown = flow.escaping(&edges, roots);
@@ -2743,12 +2855,17 @@ impl<'a> Flow<'a> {
                 flow.reached = reached;
                 break;
             }
-            let owners: HashSet<Owner> = grown
+            let mut owners: Vec<Owner> = grown
                 .iter()
                 .flat_map(|(f, _)| edges.callers.get(f))
                 .flatten()
                 .copied()
                 .collect();
+            owners.sort_unstable_by_key(|o| match o {
+                Owner::Const(id) => (false, id.index()),
+                Owner::Fn(id) => (true, id.index()),
+            });
+            owners.dedup();
             let stale: Vec<(Owner, Vec<Read>)> = owners
                 .iter()
                 .filter_map(|o| parts.remove_entry(o))
@@ -2756,7 +2873,7 @@ impl<'a> Flow<'a> {
             edges.forget(stale.iter().map(|(o, reads)| (*o, &reads[..])));
             flow.escaping.extend(grown);
             let into = (&mut edges, &mut parts);
-            flow.graph(walked, |o| owners.contains(&o), (&mut drawn, None), into);
+            flow.graph(walked, Some(&owners), (&mut drawn, None), into);
         }
         flow.demanded = edges.read_by_node(false, |_, _, _| {});
         flow.touched = std::mem::take(&mut edges.stops);
@@ -2798,21 +2915,39 @@ impl<'a> Flow<'a> {
         flow
     }
 
-    /// What reads what, across the declarations this run reads that `drawn`
-    /// keeps, running `also` at each expression of those `walked` names.
+    /// What reads what, across the declarations this run reads, or only
+    /// those in `only`, sorted as these are walked: constants first, each in
+    /// id order. It runs `also` at each expression of those `walked` names.
     ///
     /// A declaration whose part `kept` holds isn't walked, so a run that
     /// takes from [`Remembered`] is given no `also`.
     fn graph(
         &self,
         walked: &Walked,
-        drawn: impl Fn(Owner) -> bool,
+        only: Option<&[Owner]>,
         (kept, also): (&mut Side<'_, HashMap<Owner, Vec<Drawn>>>, Option<Also<'_>>),
         (edges, parts): (&mut Edges, &mut HashMap<Owner, Vec<Read>>),
     ) {
+        type Each<'i, T> = Box<dyn Iterator<Item = T> + 'i>;
+        let (consts, bodies): (Each<'_, (ConstId, &typed::Expr)>, Each<'_, (FnId, &_)>) = match only
+        {
+            None => (
+                Box::new(walked.unsettled_constants(self.tables, self.consts)),
+                Box::new(walked.unsettled(self.tables, self.bodies)),
+            ),
+            Some(only) => (
+                Box::new(only.iter().filter_map(|o| match o {
+                    Owner::Const(id) => Some((*id, self.consts.get(id)?)),
+                    Owner::Fn(_) => None,
+                })),
+                Box::new(only.iter().filter_map(|o| match o {
+                    Owner::Fn(id) => Some((*id, self.bodies.get(id)?)),
+                    Owner::Const(_) => None,
+                })),
+            ),
+        };
         let mut part = Part::default();
-        let consts = walked.unsettled_constants(self.tables, self.consts);
-        for (id, init) in consts.filter(|(id, _)| drawn(Owner::Const(*id))) {
+        for (id, init) in consts {
             let owner = Owner::Const(id);
             let also = also.filter(|_| walked.wants(self.tables.const_(id).span.file));
             self.draw(owner, kept, (edges, &mut part, parts), |out| {
@@ -2821,8 +2956,7 @@ impl<'a> Flow<'a> {
                 });
             });
         }
-        let bodies = walked.unsettled(self.tables, self.bodies);
-        for (id, body) in bodies.filter(|(id, _)| drawn(Owner::Fn(*id))) {
+        for (id, body) in bodies {
             let owner = Owner::Fn(id);
             let info = self.tables.fn_info(id);
             let also = also.filter(|_| walked.wants(info.span.file));
