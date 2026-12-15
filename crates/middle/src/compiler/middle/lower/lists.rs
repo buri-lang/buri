@@ -69,7 +69,7 @@ use crate::compiler::middle::ir::{
 };
 use crate::compiler::middle::monomorphize::{FuncKind, Program};
 use crate::compiler::middle::read_first::{self, ReadFirst};
-use crate::compiler::middle::{pairs, rc};
+use crate::compiler::middle::{fuse, pairs, rc};
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind};
 use crate::compiler::semantics::types::{
@@ -348,8 +348,17 @@ impl FnLower<'_> {
         let at = step_at(key);
         let mut step = None;
         let mut vals = Vec::with_capacity(args.len());
+        let mut range = None;
         for (i, a) in args.iter().enumerate() {
             self.last_closure = None;
+            if i == 0 {
+                if let Some([lo, hi]) = self.counted_range(key, a) {
+                    let (lo, hi) = (self.expr(lo), self.expr(hi));
+                    range = Some((lo, hi));
+                    vals.push(lo);
+                    continue;
+                }
+            }
             let v = self.expr(a);
             vals.push(v);
             if Some(i) != at {
@@ -372,7 +381,7 @@ impl FnLower<'_> {
             };
         }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty).collect();
-        match self.list_loop(key, &vals, &tys, step, ret) {
+        match self.list_loop(key, &vals, &tys, step, ret, range) {
             Some(v) => v,
             None => self.abort("a `core/list` call whose operands are not the types it declares"),
         }
@@ -383,7 +392,7 @@ impl FnLower<'_> {
         let vals = self.code.entry().params.clone();
         let tys: Vec<Ty> = params.iter().map(|p| self.locals.get(*p).ty).collect();
         let ret = self.ret;
-        let v = match self.list_loop(key, &vals, &tys, None, &ret) {
+        let v = match self.list_loop(key, &vals, &tys, None, &ret, None) {
             Some(v) => v,
             None => {
                 self.abort("a `core/list` function whose parameters are not the types it declares")
@@ -462,9 +471,44 @@ impl FnLower<'_> {
         }))
     }
 
+    /// The bounds of the `list.range(ctx, lo, hi)` call `source` is, where
+    /// `key`'s loop can count from `lo` to `hi` in place of reading the list
+    /// that call would build.
+    ///
+    /// Only a loop that reads its elements and builds no list of their length:
+    /// those that do need the length before the first element, which a range
+    /// whose length overflows an `Int` doesn't have. The call is the loop's own
+    /// operand, so nothing else reads the list, and `ctx` is a read, so leaving
+    /// it unevaluated is invisible. The list's block is never made, so `rc`'s
+    /// release of it is skipped with the node ([`FnLower::rc`]).
+    fn counted_range<'e>(&self, key: &str, source: &'e Expr) -> Option<&'e [Expr; 2]> {
+        let counts = intrinsic_keys::list_call(key).is_some_and(|c| {
+            matches!(
+                c.kind,
+                Step::Fold
+                    | Step::FoldResult
+                    | Step::Any
+                    | Step::All
+                    | Step::Count
+                    | Step::Find
+                    | Step::FindIndex
+            )
+        });
+        let ExprKind::CallFunc { func, args } = &source.kind else {
+            return None;
+        };
+        let ranged = self.program.funcs.get(*func).intrinsic_key() == Some("list.range");
+        match args.as_slice() {
+            [ctx, bounds @ ..] if counts && ranged && fuse::readonly(ctx) => bounds.try_into().ok(),
+            _ => None,
+        }
+    }
+
     /// `key`'s loop over these operands, answering the result. `tys` are the
     /// operands' source types and `step` is the function the closure operand
-    /// names where the call site shows one.
+    /// names where the call site shows one. With `range`, the list is
+    /// `list.range(ctx, lo, hi)`, counted rather than read
+    /// ([`FnLower::counted_range`]).
     pub(super) fn list_loop(
         &mut self,
         key: &str,
@@ -472,6 +516,7 @@ impl FnLower<'_> {
         tys: &[Ty],
         step: Option<Named>,
         ret: &Ty,
+        range: Option<(ValueId, ValueId)>,
     ) -> Option<ValueId> {
         match key {
             "list.get" => return self.list_get(vals, tys, ret),
@@ -510,24 +555,36 @@ impl FnLower<'_> {
             }),
             None => None,
         };
-        let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
+        // A counted range's index is its element, from `lo` up to `hi`, and
+        // its position is the index less `lo`.
+        let (from, n, bound) = match range {
+            Some((lo, hi)) => (Some(lo), hi, Prim::I64),
+            None => {
+                let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
+                (None, n, Prim::U64)
+            }
+        };
         let elem_t = self.type_of(&elem);
         let step_t = self.type_of(&step_ret);
         let ret_t = self.type_of(ret);
         let xs_l = self.list_of(elem);
         let element = |l: &mut Self, i: ValueId| {
-            let value = l.emit(elem_t, |dest| Inst::ArrayGet {
-                dest,
-                ty: xs_l,
-                array: xs,
-                index: i,
-            });
+            let value = match range {
+                Some(_) => i,
+                None => l.emit(elem_t, |dest| Inst::ArrayGet {
+                    dest,
+                    ty: xs_l,
+                    array: xs,
+                    index: i,
+                }),
+            };
             Arg {
                 value,
                 ty: elem,
                 owned: false,
             }
         };
+        let walk = |l: &mut Self, carried: &[ValueId]| l.walk_over(from, n, bound, carried);
         let with_ctx = |ctx: &Option<Arg>, rest: Vec<Arg>| -> Vec<Arg> {
             let mut all: Vec<Arg> = ctx
                 .iter()
@@ -677,7 +734,7 @@ impl FnLower<'_> {
             Step::Fold => {
                 let init = *vals.get(call.init?)?;
                 let init_ty = *tys.get(call.init?)?;
-                let w = self.walk(n, &[init]);
+                let w = walk(self, &[init]);
                 let acc = *w.vars.first()?;
                 let e = element(self, w.i);
                 let a = Arg {
@@ -697,7 +754,7 @@ impl FnLower<'_> {
                 let any = call.kind == Step::Any;
                 let decided = self.constant(Type::I1, Const::Bool(any));
                 let exhausted = self.constant(Type::I1, Const::Bool(!any));
-                let w = self.walk(n, &[]);
+                let w = walk(self, &[]);
                 let e = element(self, w.i);
                 let b = self.step(&callee, vec![e], step_t);
                 // `all` leaves on a `false`, which is `b == false`: a
@@ -730,7 +787,7 @@ impl FnLower<'_> {
             }
             Step::Count => {
                 let zero = self.int(Type::I64, 0);
-                let w = self.walk(n, &[zero]);
+                let w = walk(self, &[zero]);
                 let c = *w.vars.first()?;
                 let e = element(self, w.i);
                 let b = self.step(&callee, vec![e], step_t);
@@ -759,7 +816,7 @@ impl FnLower<'_> {
             Step::Find | Step::FindIndex => {
                 let some = VariantId::SOME;
                 let none = VariantId::NONE;
-                let w = self.walk(n, &[]);
+                let w = walk(self, &[]);
                 let e = element(self, w.i);
                 let b = self.step(&callee, vec![e], step_t);
                 let exit = self.block(&[ret_t]);
@@ -772,7 +829,17 @@ impl FnLower<'_> {
                     }
                     e.value
                 } else {
-                    w.i
+                    match from {
+                        Some(lo) => self.emit(Type::I64, |dest| Inst::Binary {
+                            site: Site::NONE,
+                            dest,
+                            op: BinOp::Sub,
+                            prim: Prim::I64,
+                            lhs: w.i,
+                            rhs: lo,
+                        }),
+                        None => w.i,
+                    }
                 };
                 let t = self.enum_of(ret, TyConId::OPTION);
                 let found = self.emit(ret_t, |dest| Inst::MakeEnum {
@@ -806,7 +873,7 @@ impl FnLower<'_> {
                 let acc_t = self.type_of(&init_ty);
                 let ok = VariantId::OK;
                 let ok_tag = self.int(Type::I32, ok.index());
-                let w = self.walk(n, &[init]);
+                let w = walk(self, &[init]);
                 let acc = *w.vars.first()?;
                 let e = element(self, w.i);
                 let a = Arg {
@@ -1931,7 +1998,22 @@ impl FnLower<'_> {
     /// postorder, `then` first, which puts the `else` arm right after the
     /// test, and a branch to the block laid out next costs nothing.
     fn walk(&mut self, n: ValueId, carried: &[ValueId]) -> Walk {
-        let zero = self.int(Type::I64, 0);
+        self.walk_over(None, n, Prim::U64, carried)
+    }
+
+    /// [`FnLower::walk`] from `from` rather than 0, with `i >= n` compared
+    /// as `prim`.
+    fn walk_over(
+        &mut self,
+        from: Option<ValueId>,
+        n: ValueId,
+        prim: Prim,
+        carried: &[ValueId],
+    ) -> Walk {
+        let zero = match from {
+            Some(v) => v,
+            None => self.int(Type::I64, 0),
+        };
         let mut types = vec![Type::I64];
         types.extend(carried.iter().map(|v| self.code.ty_of(*v)));
         let header = self.block(&types);
@@ -1950,7 +2032,7 @@ impl FnLower<'_> {
             site: Site::NONE,
             dest,
             op: BinOp::Ge,
-            prim: Prim::U64,
+            prim,
             lhs: i,
             rhs: n,
         });

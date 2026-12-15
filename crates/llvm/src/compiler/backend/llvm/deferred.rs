@@ -18,7 +18,10 @@
 //! starts a chain of its own, below the constant. A running total `a + t`
 //! (or `a - t`) whose `a` comes round the loop is a *sum*: it can't leave
 //! `Int` while `|start| < 2^62`, every `|t| < 2^32` and fewer than `2^30`
-//! sums have run, so the copy also counts its trips.
+//! sums have run, so the copy also counts its trips. The loop's index is
+//! read as a source without being recorded: it runs from its start up to
+//! what it is on the way out, so those are its ends. A counted `list.range`
+//! is the loop whose elements are its index.
 //!
 //! **Why that answers as the loop does.** Up to the first operation that
 //! leaves `Int`, the copy computes what the loop computes. That operation's
@@ -144,6 +147,9 @@ enum Range {
     Within(i128),
     /// The `k`th source, which the copy records.
     Source(usize),
+    /// The loop's index, which every trip adds `1` to: from what it starts
+    /// at to what it is on the way out.
+    Index,
     /// A checked step: `x op c`, or `c op x` where `first`.
     Step {
         op: ir::BinOp,
@@ -166,6 +172,8 @@ struct Plan {
     body: Set<usize>,
     ranges: Map<ir::ValueId, Range>,
     sources: Vec<ir::ValueId>,
+    /// The loop's index, and what it starts at.
+    index: (ir::ValueId, ir::ValueId),
     /// The checked operations that are steps, which the way out tests.
     steps: Vec<ir::ValueId>,
     /// Each sum's checked operation, and the term it adds.
@@ -332,6 +340,9 @@ impl<'c> Loops<'c> {
         let counter = self.counted(h, &body, &latches)?;
         self.pure(&body, counter).then_some(())?;
         let sums = self.sums(h, &body);
+        let start = (self.block(h).params.iter().zip(&into.args))
+            .find(|(p, _)| **p == counter)
+            .map(|(_, a)| *a)?;
         let mut plan = Plan {
             header: h,
             entry: entry.index(),
@@ -339,6 +350,7 @@ impl<'c> Loops<'c> {
             body,
             ranges: Map::default(),
             sources: Vec::new(),
+            index: (counter, start),
             steps: Vec::new(),
             sums: Vec::new(),
             starts: Vec::new(),
@@ -420,7 +432,7 @@ impl<'c> Loops<'c> {
                 _,
                 ir::Inst::Binary {
                     op: ir::BinOp::Ge,
-                    prim: Prim::U64,
+                    prim: Prim::U64 | Prim::I64,
                     lhs,
                     rhs,
                     ..
@@ -574,6 +586,7 @@ impl<'c> Loops<'c> {
         let invariant = |x: &ir::ValueId| self.invariant(body, *x);
         let r = match self.inside(body, v) {
             _ if invariant(&v) => Range::Exact,
+            _ if v == plan.index.0 => Range::Index,
             Some(ir::Inst::Binary {
                 op: ir::BinOp::Rem,
                 prim: Prim::I64,
@@ -899,6 +912,12 @@ impl Test<'_, '_> {
                 (x, x, None)
             }
             Range::Within(m) => (out.int(m.wrapping_neg()), out.int(m), None),
+            // Every value from the start to here, and here itself, which the
+            // way out by the test is one past the last trip's.
+            Range::Index => {
+                let (index, start) = self.plan.index;
+                ((self.rename)(start), (self.rename)(index), None)
+            }
             Range::Source(k) => {
                 let [low, high] = *self.state.bounds.get(k).or_ice("each source has bounds");
                 let seen = out.binary(ir::BinOp::Le, Prim::I64, low, high);

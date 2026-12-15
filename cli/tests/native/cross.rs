@@ -268,19 +268,25 @@ fn generator_case() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
-/// A library whose function hands `map` a lambda over its argument.
+/// A library whose function hands `map` a lambda over its argument, and
+/// one that calls each function of a list it is handed.
 const SHIFT_LIBRARY: &str = r#"from "platform/effect" import { Allocator };
 
 export fn shift<C: Allocator>(ctx: C, xs: [Int], by: Int): [Int] {
     xs.map(ctx, fn(x) => x + by)
 }
+
+export fn total(fs: [fn(Int) => Int], x: Int): Int {
+    fs.fold(fn(a, f) => a + f(x), 0)
+}
 "#;
 
-/// A program that hands `map` a lambda over a local too, and prints `33`.
+/// A program that hands `map` a lambda over a local too, and `total` a list
+/// of them, and prints `33`.
 const SHIFT_PROGRAM: &str = r#"from "platform/effect" import { Allocator, Stdout };
 from "native" import { NativeHost };
 from "core/io" import * as io;
-from "//lib/shift" import { shift };
+from "//lib/shift" import { shift, total };
 
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context {
@@ -289,7 +295,8 @@ export fn main(host: NativeHost): Result<(), Str> {
     };
     let k = shift(ctx, [1, 2, 3], 4).length();
     let ys = [5, 6].map(ctx, fn(x) => x * k);
-    io.println(ctx, "${ys.sum()}").mapErr(fn(_e) => "could not write to standard output")
+    let none = total([fn(x) => x - k, fn(x) => k - x], k);
+    io.println(ctx, "${ys.sum() + none}").mapErr(fn(_e) => "could not write to standard output")
 }
 "#;
 

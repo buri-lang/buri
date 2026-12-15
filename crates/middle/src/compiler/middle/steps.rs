@@ -20,6 +20,7 @@ use crate::compiler::middle::ir::{
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::FuncIdx;
 use crate::diagnostics::Invariant as _;
+use crate::hash::Map as HashMap;
 
 /// The most instructions a step's body may have to be copied: fields,
 /// arithmetic and a struct or two, where the call was most of the cost. A
@@ -54,12 +55,132 @@ pub fn inline(funcs: &mut Dense<FuncIdx, Func>, sites: &Dense<FuncIdx, Vec<Value
             }
         }
         // Last first, so each splice leaves the positions before it alone.
+        if found.is_empty() {
+            continue;
+        }
         let code = funcs.get_mut(caller).code_mut();
         let code = code.or_ice("a function with list loops has blocks");
         for (b, i, body) in found.drain(..).rev() {
             splice(code, b, i, body);
         }
+        unread_envs(code);
     }
+}
+
+/// Deletes each closure nothing calls, whose record of scalars only field
+/// reads read: what is left of a step's closure once its body is copied into
+/// the loop. Each read becomes the value the record was built from, so the
+/// record, the closure and its releases go, and the loop allocates nothing
+/// for its step.
+///
+/// Only scalars, because a field that holds counts would have to be released
+/// where the closure's release freed the record.
+fn unread_envs(code: &mut Code) {
+    let closes = |i: &Inst| matches!(i, Inst::MakeClosure { env: Some(_), .. });
+    if !code.iter().any(|(_, b)| b.insts.iter().any(closes)) {
+        return;
+    }
+    let mut uses: HashMap<ValueId, usize> = HashMap::default();
+    let mut records: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    let mut closures: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut reads: HashMap<ValueId, usize> = HashMap::default();
+    let mut releases: HashMap<ValueId, usize> = HashMap::default();
+    let mut operands = Vec::new();
+    for (_, block) in code.iter() {
+        for inst in &block.insts {
+            match inst {
+                Inst::MakeStruct { dest, fields, .. }
+                    if fields.iter().all(|f| scalar(code.ty_of(*f))) =>
+                {
+                    records.insert(*dest, fields.clone());
+                }
+                Inst::MakeClosure {
+                    dest,
+                    env: Some(env),
+                    ..
+                } => closures.push((*dest, env.value)),
+                Inst::GetField { agg, .. } => bump(reads.entry(*agg).or_default()),
+                Inst::DecRef { value } => bump(releases.entry(*value).or_default()),
+                _ => {}
+            }
+            operands.clear();
+            inst.operands(&mut operands);
+            for v in &operands {
+                bump(uses.entry(*v).or_default());
+            }
+        }
+        operands.clear();
+        block.term.operands(&mut operands);
+        let args = block.term.targets().flat_map(|t| t.args.iter());
+        for v in operands.iter().chain(args) {
+            bump(uses.entry(*v).or_default());
+        }
+    }
+    let count = |m: &HashMap<ValueId, usize>, v: ValueId| m.get(&v).copied().unwrap_or(0);
+    let mut gone: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    for (closure, record) in closures {
+        let Some(fields) = records.get(&record) else {
+            continue;
+        };
+        if count(&uses, closure) == count(&releases, closure)
+            && count(&uses, record) == count(&reads, record).saturating_add(1)
+        {
+            gone.insert(closure, Vec::new());
+            gone.insert(record, fields.clone());
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    let mut renames: HashMap<ValueId, ValueId> = HashMap::default();
+    for block in code.blocks_mut() {
+        block.insts.retain(|inst| match inst {
+            Inst::GetField {
+                dest, agg, field, ..
+            } => match gone.get(agg).and_then(|f| f.get(field.index())) {
+                Some(v) => {
+                    renames.insert(*dest, *v);
+                    false
+                }
+                None => true,
+            },
+            Inst::DecRef { value } => !gone.contains_key(value),
+            Inst::MakeStruct { dest, .. } | Inst::MakeClosure { dest, .. } => {
+                !gone.contains_key(dest)
+            }
+            _ => true,
+        });
+    }
+    let rename = |v: &mut ValueId| {
+        if let Some(to) = renames.get(v) {
+            *v = *to;
+        }
+    };
+    for block in code.blocks_mut() {
+        for inst in &mut block.insts {
+            inst.operands_mut(rename);
+        }
+        match &mut block.term {
+            Term::Branch { cond: v, .. } | Term::Switch { on: v, .. } | Term::Return(v) => {
+                rename(v)
+            }
+            Term::Jump(_) | Term::Unreachable => {}
+        }
+        block
+            .term
+            .targets_mut()
+            .flat_map(|t| t.args.iter_mut())
+            .for_each(rename);
+    }
+}
+
+/// Whether a value of type `t` holds no counts.
+fn bump(n: &mut usize) {
+    *n = n.saturating_add(1);
+}
+
+fn scalar(t: Type) -> bool {
+    !matches!(t, Type::Ptr | Type::Agg(_))
 }
 
 /// A step's body, copied out of its function, with what the call it replaces

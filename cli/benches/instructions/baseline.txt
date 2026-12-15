@@ -13,8 +13,8 @@ aarch64 kernel-dev/concat_int:copies                   0
 aarch64 kernel-dev/matmul                     1184633747
 aarch64 kernel-dev/matmul:allocations                  5
 aarch64 kernel-dev/matmul:copies                       0
-aarch64 kernel-dev/pipeline                    290162631
-aarch64 kernel-dev/pipeline:allocations              502
+aarch64 kernel-dev/pipeline                    260041951
+aarch64 kernel-dev/pipeline:allocations                1
 aarch64 kernel-dev/pipeline:copies                     0
 aarch64 kernel-dev/primes                     1365803953
 aarch64 kernel-dev/primes:allocations                  1
@@ -31,8 +31,8 @@ aarch64 kernel/concat_int:copies                       0
 aarch64 kernel/matmul                          284168329
 aarch64 kernel/matmul:allocations                      5
 aarch64 kernel/matmul:copies                           0
-aarch64 kernel/pipeline                         95163214
-aarch64 kernel/pipeline:allocations                  502
+aarch64 kernel/pipeline                         60060041
+aarch64 kernel/pipeline:allocations                    1
 aarch64 kernel/pipeline:copies                         0
 aarch64 kernel/primes                          805954410
 aarch64 kernel/primes:allocations                      1
@@ -56,7 +56,7 @@ x86_64 kernel-dev/matmul                     2387205662
 x86_64 kernel-dev/matmul:allocations                  5
 x86_64 kernel-dev/matmul:copies                       0
 x86_64 kernel-dev/pipeline                    525218713
-x86_64 kernel-dev/pipeline:allocations              502
+x86_64 kernel-dev/pipeline:allocations                1
 x86_64 kernel-dev/pipeline:copies                     0
 x86_64 kernel-dev/primes                     2472358061
 x86_64 kernel-dev/primes:allocations                  1
@@ -74,7 +74,7 @@ x86_64 kernel/matmul                          249998080
 x86_64 kernel/matmul:allocations                      5
 x86_64 kernel/matmul:copies                           0
 x86_64 kernel/pipeline                        110146615
-x86_64 kernel/pipeline:allocations                  502
+x86_64 kernel/pipeline:allocations                    1
 x86_64 kernel/pipeline:copies                         0
 x86_64 kernel/primes                         1432718555
 x86_64 kernel/primes:allocations                      1

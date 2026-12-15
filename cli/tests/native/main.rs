@@ -705,3 +705,7 @@ mod deferred_overflow;
 // list's room set aside on the way in, and how many blocks they take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod counted_pushes;
+// Chains over a `list.range`: what they answer, in what order their effects
+// run, and that they allocate nothing.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod counted_ranges;

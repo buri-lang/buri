@@ -74,6 +74,7 @@ pub mod lower;
 pub mod monomorphize;
 pub mod narrow;
 pub mod pairs;
+pub mod ranges;
 pub mod rc;
 pub mod read_first;
 pub mod slices;
@@ -164,7 +165,8 @@ pub fn native(program: &mut Program) -> Planned {
 /// more than the function it runs on.
 ///
 /// `derives` names what it mints after the first type to reach it, so another
-/// program can name the same function differently. Every pass after it
+/// program can name the same function differently, and `ranges` copies a
+/// function for the callers that hand it a `list.range`. Every pass after it
 /// changes only the function it runs on, and what that function mints into
 /// its own codegen unit, so a function's state here is the whole of what the
 /// rest of [`native`] makes of it ([`keys`]).
@@ -172,6 +174,9 @@ pub fn derive(program: &mut Program) {
     let minted = program.funcs.len();
     derives::run(program);
     tail_calls::rewrite_minted(program, minted);
+    // After `tail_calls`, whose loops a copy keeps, and before `fuse`, which
+    // fuses each chain the copy's ranges are the lists of.
+    ranges::run(program);
     // `derives` is the one pass past monomorphization that mints symbols, so
     // the one-symbol claim is asked again now that every minter has run.
     monomorphize::assert_one_symbol_per_function(program.funcs.as_slice(), "`derives::run`");

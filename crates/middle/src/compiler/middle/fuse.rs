@@ -377,6 +377,67 @@ impl Fuse<'_> {
     }
 }
 
+/// What predicting whether a chain fuses reads: the combinators.
+pub(crate) struct Chain<'a> {
+    pub(crate) funcs: &'a Dense<FuncIdx, Func>,
+}
+
+impl Chain<'_> {
+    /// The list a call of `func` with `args` reads, where the call is a
+    /// `fold`, `count`, `any` or `all` over any `map`s and `filter`s, or a
+    /// loop that only reads its list, such as `find` — which is what lets a
+    /// `list.range` there be counted rather than built (`lower/lists.rs`,
+    /// `FnLower::counted_range`).
+    ///
+    /// Only a guess, for [`super::ranges`], which runs before this pass:
+    /// every step is a lambda by then, a function passed by name too, but a
+    /// chain this pass leaves alone still answers the same, and builds its
+    /// range where it reads it.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the checker gives every call its declared arity, and each of these takes its list first"
+    )]
+    pub(crate) fn counted_source<'e>(&self, func: FuncIdx, args: &'e [Expr]) -> Option<&'e Expr> {
+        let key = self.funcs.get(func).intrinsic_key()?;
+        match Combinator::of(key) {
+            Some(Combinator::Fold | Combinator::Count | Combinator::Any | Combinator::All) => {
+                Some(self.down(&args[0]))
+            }
+            Some(_) => None,
+            None => list_reader(key).then(|| &args[0]),
+        }
+    }
+
+    /// The list under the `map`s and `filter`s `source` is.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the checker gives every call its declared arity, and each combinator takes its list first"
+    )]
+    fn down<'e>(&self, mut source: &'e Expr) -> &'e Expr {
+        while let ExprKind::CallFunc { func, args } = &source.kind {
+            match self
+                .funcs
+                .get(*func)
+                .intrinsic_key()
+                .and_then(Combinator::of)
+            {
+                Some(_) => source = &args[0],
+                None => break,
+            }
+        }
+        source
+    }
+}
+
+/// Whether `key` is a loop that reads its list and builds none of its length,
+/// whatever its step: those `lower` counts a `list.range` for.
+fn list_reader(key: &str) -> bool {
+    matches!(
+        key,
+        "list.foldCtx" | "list.foldResult" | "list.foldResultCtx" | "list.find" | "list.findIndex"
+    )
+}
+
 /// The two combinators [`Fuse::fuse`] read, and the fused step's element.
 struct Plan {
     consumer: Combinator,
@@ -485,7 +546,7 @@ fn movable(e: &Expr) -> bool {
 }
 
 /// Whether dropping this argument's evaluation is invisible.
-fn readonly(e: &Expr) -> bool {
+pub(crate) fn readonly(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Local(_) | ExprKind::Unit | ExprKind::FuncRef(_) => true,
         ExprKind::CtxGet { base, .. }
