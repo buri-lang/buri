@@ -13103,6 +13103,74 @@ over eight suites against 4 over two.
 `an_edit_to_a_generator_s_library_runs_the_suites_over_its_code_again` covers a
 file found by a later suite, and that editing it still runs both suites again.
 
+### 6.243 Three ways a release build stops paying for blocks and counts, 2026-12-14
+
+On `cli/benches/runtime`, release, macOS, the geomean against C -O3 by
+instructions fell from 2.21 to 2.13 over 43 programs. Every output matches,
+no program rose by more than 0.05%, and no peak memory rose.
+
+| Program | Before | After |
+|---|---:|---:|
+| rbtree_del | 2.89 | 1.81 |
+| knucleotide | 4.25 | 3.59 |
+| mergesort | 3.38 | 2.91 |
+| editdist | 3.36 | 3.03 |
+| base64 | 2.32 | 2.02 |
+| trie | 3.77 | 3.59 |
+| fasta | 2.35 | 2.15 |
+| hashmap | 2.34 | 2.19 |
+| bfs_grid | 3.57 | 3.45 |
+| bytecode_vm | 3.17 | 3.01 |
+
+- **A list element's offset never wraps** (`elem_at`). The offset is now a
+  `mul nsw` and the address an `inbounds nuw` GEP, so LLVM's alias analysis
+  sees that an element write can't touch the list's header. A push in place
+  stores the list's count; its caller lowers that count straight after; with
+  the element write between them proven apart, the stored count reaches the
+  caller's test and the pair folds. Most of the list-heavy programs gained:
+  base64 -13%, mergesort -14%, editdist -10%, trie -4.6%. Taking the push's
+  list over natively, the other way to drop that count, isn't needed now.
+- **`alter` moves a found value through its update** (`core/map`). It takes
+  the entry out with `takeAt`, hands the value to the update held once, and
+  writes the answer back at the same position. A count-free `takeAt` skips
+  its count test too. An `alter` step of an `Int` map costs 134
+  instructions, down from 158.
+- **A balance called with its caller's own answer is pasted there**
+  (`inline::Use::Rebuilds`).
+
+  ```buri
+  if (isRed(a)) { balanceLeft(ins(a, kx, vx), ky, vy, b) }
+  ```
+
+  `balanceLeft` has three callers, so it stayed a call. `ins` took its node
+  apart and freed the blocks; `balanceLeft` boxed the same fields again in
+  new ones, about 18 blocks an insert. Now a callee up to `SINGLE_USE` that
+  takes a self-call's answer and returns the caller's type is pasted into
+  that caller only, when that type boxes some of its fields. The rebuilt
+  nodes take the freed blocks, and rbtree_del's allocations fell from 83.0M
+  to 6.7M.
+
+  The rule costs a build that has no such call nothing. It asks only a
+  function that calls itself and another function of its return type,
+  walks that one type's shapes rather than every constructor's, and reads
+  a call's arguments only during a paste. A first version checked every
+  call's arguments in the inliner's measuring walk and built the
+  whole-program cycle analysis for each program: the goals' test build
+  then ran 0.6% more middle-end instructions, with no paste made. Now its
+  dev codegen counts the same instructions as before, within 0.01%.
+
+Guards, each failing without its change:
+
+- `rebuilt_paths::a_balance_of_a_recursive_answer_reuses_its_blocks`: one
+  block an insert and 1,598 instructions on LLVM, bound 1,800; it was 9.6
+  blocks and 2,535.
+- `collection_costs::a_push_reads_back_no_count_it_just_stored`: 42.0
+  instructions a push, bound 45; it was 47.7.
+- `collection_costs::an_alter_of_a_held_key_moves_its_value_through_the_update`:
+  134.4 instructions an alter, bound 142; it was 149.3 with only the
+  `takeAt` change, and 158.3 before either.
+- `inline::a_body_called_with_its_callers_answer_is_inlined_there_only`.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
