@@ -2334,12 +2334,13 @@ pub fn prepare_for_js(program: &mut monomorphize::Program) {
     middle::run(program, &middle::Options { split_lazy: true });
 }
 
-/// The middle end, composed for a native target ([`prepare_for_js`]).
+/// The middle end, composed for a native target ([`prepare_for_js`]), as a
+/// release build composes it.
 ///
 /// The reference-counting analysis comes back out, because the native branch's
 /// last pass is the analysis [`lower::run`] would otherwise redo.
 pub fn prepare_for_native(program: &mut monomorphize::Program) -> middle::Planned {
-    derive_for_native(program);
+    derive_for_native(program, Profile::Release);
     let _phase = crate::profile::enter(crate::profile::Phase::Middle);
     middle::native_except(
         program,
@@ -2350,10 +2351,10 @@ pub fn prepare_for_native(program: &mut monomorphize::Program) -> middle::Planne
 
 /// [`prepare_for_native`] up to [`middle::derive`], where each function's
 /// [key](middle::keys) is taken.
-fn derive_for_native(program: &mut monomorphize::Program) {
+fn derive_for_native(program: &mut monomorphize::Program, profile: Profile) {
     let _phase = crate::profile::enter(crate::profile::Phase::Middle);
     middle::run(program, &middle::Options { split_lazy: false });
-    middle::derive(program);
+    middle::derive(program, profile == Profile::Release);
 }
 
 /// The profile a set of flags names. One place, because `--release` decides
@@ -4290,7 +4291,7 @@ fn objects_named(
     // Named before the middle end inlines the library into the program's own
     // calls, after which no call reads `actor.start` any more.
     let cross_calls = cross_calls(program, back_target);
-    derive_for_native(program);
+    derive_for_native(program, profile);
     let cache = Cache::open(root);
     // Lowered once, here: for the unit *keys*, for the backend to resolve its
     // intrinsic keys against, and for the bytes. Lowering it a second time was

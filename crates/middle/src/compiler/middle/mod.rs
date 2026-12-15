@@ -69,6 +69,7 @@ pub mod inline;
 pub mod ir;
 pub mod keys;
 pub mod known_calls;
+pub mod known_fns;
 pub mod known_tags;
 pub mod layout;
 pub mod lower;
@@ -158,7 +159,7 @@ pub fn run(program: &mut Program, opts: &Options) {
 /// Its whole-program half, the fixpoints, runs here. The per-function half
 /// runs in [`Planned::plan`], for the functions the build still has to lower.
 pub fn native(program: &mut Program) -> Planned {
-    derive(program);
+    derive(program, true);
     native_except(program, &mut rc::Fixed::default(), Replays::default())
 }
 
@@ -171,13 +172,23 @@ pub fn native(program: &mut Program) -> Planned {
 /// changes only the function it runs on, and what that function mints into
 /// its own codegen unit, so a function's state here is the whole of what the
 /// rest of [`native`] makes of it ([`keys`]).
-pub fn derive(program: &mut Program) {
+///
+/// `release` says the build is a release one. Only those copy a function for
+/// the functions its callers pass it ([`known_fns`]): a copy is a body more to
+/// lower, which costs a debug build more than its direct calls save.
+pub fn derive(program: &mut Program, release: bool) {
     let minted = program.funcs.len();
     derives::run(program);
     tail_calls::rewrite_minted(program, minted);
     // After `tail_calls`, whose loops a copy keeps, and before `fuse`, which
     // fuses each chain the copy's ranges are the lists of.
     ranges::run(program);
+    // After `ranges`, whose copies pass a function on like any other body,
+    // and before `closures`, after which `known_calls` makes the calls
+    // through a copy's function direct.
+    if release {
+        known_fns::run(program);
+    }
     // `derives` is the one pass past monomorphization that mints symbols, so
     // the one-symbol claim is asked again now that every minter has run.
     monomorphize::assert_one_symbol_per_function(program.funcs.as_slice(), "`derives::run`");

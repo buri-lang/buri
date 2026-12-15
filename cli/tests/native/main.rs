@@ -517,6 +517,7 @@ mod short_lists;
 // A sort whose comparator compares integers: its answers at every width and
 // order, and its instructions counted rather than timed, on every backend.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod passed_functions;
 mod sort_comparators;
 // Tests of one value against literal after literal: each literal's arm, and
 // what such a chain costs, counted rather than timed, on every backend.
