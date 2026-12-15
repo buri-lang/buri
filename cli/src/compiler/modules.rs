@@ -34,6 +34,9 @@ pub struct Loader<'a> {
     broken_tools: std::collections::BTreeSet<String>,
     /// The rules whose generators' outcome this compilation has reported.
     reported_rules: std::collections::BTreeSet<TargetId>,
+    /// The files this compilation could not read and has said so: a second
+    /// load of one, through an import, says nothing more.
+    unreadable: std::collections::BTreeSet<String>,
     /// The packages, by label, whose missing root file this compilation has
     /// reported, with the file: an import of one says nothing more.
     rootless: std::collections::BTreeSet<(String, &'static str)>,
@@ -88,6 +91,7 @@ impl<'a> Loader<'a> {
             generated_rules: std::collections::BTreeSet::new(),
             broken_tools: std::collections::BTreeSet::new(),
             reported_rules: std::collections::BTreeSet::new(),
+            unreadable: std::collections::BTreeSet::new(),
             rootless: std::collections::BTreeSet::new(),
             rooted: Default::default(),
             test_sources: Vec::new(),
@@ -876,10 +880,12 @@ impl<'a> Loader<'a> {
             None => match self.map.load(rel, &disk) {
                 Ok(f) => (f, None),
                 Err(e) => {
-                    self.diags.push(
-                        Diagnostic::error(span, format!("cannot read {rel}: {e}"))
-                            .with_fix("check the file exists and is readable"),
-                    );
+                    if self.unreadable.insert(rel.to_string()) {
+                        self.diags.push(
+                            Diagnostic::error(span, format!("cannot read {rel}: {e}"))
+                                .with_fix("check the file exists and is readable"),
+                        );
+                    }
                     return None;
                 }
             },

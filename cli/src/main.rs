@@ -66,9 +66,7 @@ fn main() -> ExitCode {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         buri::progress::abandon();
-        if let Some(message) = info.payload().downcast_ref::<String>() {
-            arguments::failed_print(message);
-        }
+        arguments::failed_print(info.payload_as_str().unwrap_or_default());
         report(info);
     }));
     // The work happens on a thread of our own, because the main thread's stack
@@ -144,7 +142,8 @@ fn command() -> ExitCode {
     // The retain and release counter exists only in a toolchain built for
     // measurement (`rc-counts` in Cargo.toml), so any other refuses the switch
     // rather than build a program that counts nothing.
-    if !cfg!(feature = "rc-counts") && std::env::var_os("BURI_RC_COUNTS").is_some() {
+    #[cfg(not(feature = "rc-counts"))]
+    if std::env::var_os("BURI_RC_COUNTS").is_some() {
         eprintln!("error: BURI_RC_COUNTS needs a toolchain built with `--features rc-counts`");
         eprintln!("  = only the instruction benchmark builds one; unset BURI_RC_COUNTS");
         return ExitCode::from(2);
@@ -159,6 +158,11 @@ fn command() -> ExitCode {
         std::env::var_os("BURI_INTERNAL_ERROR_TEST").is_none(),
         "BURI_INTERNAL_ERROR_TEST asked for an internal error",
     );
+    // Test hook: the same for a panic, which only a compiler bug reaches too.
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("BURI_PANIC_TEST").is_some() {
+        panic!("BURI_PANIC_TEST asked for a panic in {}", args.command);
+    }
 
     if matches!(args.command.as_str(), "help" | "--help" | "-h") {
         arguments::out(&commands::usage());

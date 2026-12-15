@@ -1,0 +1,3 @@
+export fn tea(): Int {
+    1 ÿ
+}

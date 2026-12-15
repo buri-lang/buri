@@ -2313,6 +2313,46 @@ fn a_failing_suite_runs_again_without_being_built_again() {
     );
 }
 
+/// A library file that isn't UTF-8 fails each suite that imports it with one
+/// error, and the next run, building nothing, reports the same thing.
+#[test]
+fn an_unreadable_library_file_fails_its_suite_once_and_the_same_way_again() {
+    let scratch = Scratch::repo("unreadable-library");
+    suite_package(&scratch, "a", "");
+    suite_package(&scratch, "b", "");
+    let lib = scratch.write("lib/a/lib.buri", "");
+    std::fs::write(&lib, b"export fn one(): Int { 1 \xff }\n").unwrap();
+
+    let first = scratch.run(&["test"]);
+    first.exits(1);
+    assert_eq!(
+        first
+            .stderr
+            .matches("cannot read lib/a/lib.buri: stream did not contain valid UTF-8")
+            .count(),
+        1,
+        "{}",
+        indent(&first.all())
+    );
+    assert!(
+        first
+            .stdout
+            .contains("1 passed, 0 failed, 0 skipped, 1 failed to compile"),
+        "{}",
+        indent(&first.all())
+    );
+
+    let again = scratch.run(&["test", "--explain"]);
+    again.exits(1);
+    assert_eq!(
+        status(&again, "build //lib/a"),
+        "cached",
+        "{}",
+        indent(&again.all())
+    );
+    assert_eq!(again.stderr, first.stderr, "{}", indent(&again.all()));
+}
+
 /// A suite that doesn't compile says the same thing the second time, without
 /// being checked again, and an edit checks it again.
 #[test]

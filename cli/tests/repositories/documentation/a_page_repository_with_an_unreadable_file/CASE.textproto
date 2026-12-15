@@ -1,0 +1,9 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs.
+
+doc: "a repository a page builds stops on a file it cannot read, as `buri build` does"
+
+run {
+  args: ["docs", "test", "page.md"]
+  exit: 1
+  golden: "test.txt"
+}

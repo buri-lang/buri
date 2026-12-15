@@ -91,8 +91,8 @@ valgrind = []
 rc-counts = ["backend-llvm", "buri-llvm/rc-counts"]
 
 # Off by default. The places a test drives `buri` from outside: `BURI_HOLD`
-# (`src/hold.rs`) and `BURI_INTERNAL_ERROR_TEST`. Off, neither is compiled and
-# both variables do nothing. The dev-dependency below turns it on for every
+# (`src/hold.rs`), `BURI_INTERNAL_ERROR_TEST` and `BURI_PANIC_TEST`. Off, none
+# is compiled and the variables do nothing. The dev-dependency below turns it on for every
 # build of tests, examples and benches, and no other build.
 test-hooks = []
 
