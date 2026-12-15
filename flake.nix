@@ -394,11 +394,11 @@
         # exists. The from-source escape hatch (`packages.from-source`) is what
         # builds today.
         nightly = {
-          version = "0.3.69"; # nightly:version
+          version = "0.3.70"; # nightly:version
           hashes = {
-            "aarch64-apple-darwin" = "9758c96eacccbcd0c5562b173384e1204a91b1f5e54fbd0da13d679aa40c00a9"; # nightly:hash:aarch64-apple-darwin
-            "x86_64-unknown-linux-musl" = "2a90a86ae5f5cc87f69196303ef1034d4bc9d901b997455a5e016620abf44d2f"; # nightly:hash:x86_64-unknown-linux-musl
-            "aarch64-unknown-linux-musl" = "b7bb69b3e60c6b4a62c1fc157b2a4d937cdf97a508cc961c55fd4705a15f6a11"; # nightly:hash:aarch64-unknown-linux-musl
+            "aarch64-apple-darwin" = "30c3df5f302769ca5542276641a0389324360c32a4b80b25c9727ec45c69e938"; # nightly:hash:aarch64-apple-darwin
+            "x86_64-unknown-linux-musl" = "c343910233fdc774a5c5dbe272dfdfd601e7f6b7f3cc539228c4c2bf5c77dfc3"; # nightly:hash:x86_64-unknown-linux-musl
+            "aarch64-unknown-linux-musl" = "1a027fd8a6e843af3791534ca2dc274524e8dd5d9e0ac993d380c21af552ae53"; # nightly:hash:aarch64-unknown-linux-musl
           };
         };
 
