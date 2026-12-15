@@ -164,20 +164,21 @@ pub fn optimize(
         .run_passes(pipeline, machine, options)
         .map_err(|e| format!("the `{pipeline}` pipeline failed: {e}"))?;
     hide_from_strength_reduction(module);
-    lane_multiplies_by_shifts(module, machine);
+    lane_multiplies_by_shifts(module);
     Ok(())
 }
 
-/// On aarch64, a pair of `i64` lanes multiplied by a constant `2^a ± 2^b` is
-/// two shifts and an add or a subtract, after the pipeline.
+/// A pair of `i64` lanes multiplied by a constant `2^a ± 2^b` is two shifts
+/// and an add or a subtract, after the pipeline.
 ///
-/// NEON has no multiply of 64-bit lanes, so codegen moves each lane to a
-/// general register, multiplies it there and moves it back: six instructions
-/// for `x * 3` of two lanes, where `(x << 1) + x` is two. A vectorized
+/// Neither NEON nor SSE2 multiplies 64-bit lanes. On aarch64 codegen moves
+/// each lane to a general register, multiplies it there and moves it back:
+/// six instructions for `x * 3` of two lanes, where `(x << 1) + x` is two.
+/// On x86_64 the multiply is three `pmuludq`s and their shifts and adds. A vectorized
 /// `xs.map(fn(x) => x * 3 + k)` ([`super::deferred`]) paid that on every
 /// element. It runs after the pipeline because instcombine folds the shifts
 /// back into the multiply. Both answer alike, wrapping, in every lane.
-fn lane_multiplies_by_shifts(module: &Module<'_>, machine: &TargetMachine) {
+fn lane_multiplies_by_shifts(module: &Module<'_>) {
     use inkwell::llvm_sys::core::{
         LLVMBuildAdd, LLVMBuildShl, LLVMBuildSub, LLVMConstInt, LLVMConstIntGetSExtValue,
         LLVMConstVector, LLVMCreateBuilderInContext, LLVMDisposeBuilder, LLVMGetAggregateElement,
@@ -186,14 +187,6 @@ fn lane_multiplies_by_shifts(module: &Module<'_>, machine: &TargetMachine) {
         LLVMReplaceAllUsesWith, LLVMTypeOf, LLVMVectorType,
     };
     use inkwell::values::{AsValueRef, InstructionOpcode};
-    if !machine
-        .get_triple()
-        .as_str()
-        .to_bytes()
-        .starts_with(b"aarch64")
-    {
-        return;
-    }
     // SAFETY: the module's context outlives this call.
     let pair_of_i64 = unsafe {
         let ctx = LLVMGetModuleContext(module.as_mut_ptr());

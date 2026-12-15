@@ -387,3 +387,52 @@ fn a_scaled_fold_costs_few_instructions_an_element() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// **The loops answer the same in a program `buri build --release` made**,
+/// with their list and `k` read at run time, so nothing about them is known
+/// while the program compiles. Each loop's multiplier takes its own shape:
+/// `* 3` and `* 6` add shifts, `* 7` subtracts them, and `* 11`, `* -3` and
+/// `* k` stay multiplies.
+#[test]
+fn loops_that_only_compute_answer_the_same_when_built_by_the_cli() {
+    if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {
+        return;
+    }
+    let repo = crate::sweep::owned("native-deferred-overflow", "cli");
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let variant = format!("{os}-{arch}");
+    std::fs::create_dir_all(repo.join("app")).unwrap();
+    std::fs::write(repo.join("REPO.buri"), "").unwrap();
+    std::fs::write(
+        repo.join("app/BUILD.buri"),
+        format!(
+            "binary {{\n    outputs: [{{ platform: \"native\", variant: \"{variant}\" }}]\n}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(repo.join("app/main.buri"), program()).unwrap();
+    let built = crate::shared::ran_command(
+        std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+            .current_dir(&*repo)
+            .args(["build", "--release", "--force"]),
+    );
+    assert_eq!(built.status, 0, "{}\n{}", built.stdout, built.stderr);
+    let binary = repo.join(".buri/out/native").join(&variant).join("app/app");
+    for name in ["scaled", "times", "sixes", "sevens", "elevens", "thirds"] {
+        let r = ran_command(heap_checked(
+            std::process::Command::new(&binary).args([name, "37", "5"]),
+        ));
+        let want = expected(name, &list(37, &[]), 5).unwrap_or_default();
+        assert_eq!(r.status, 0, "{name}: {}", r.stderr);
+        assert_eq!(r.stdout, format!("{want}\n"), "{name}");
+    }
+}
