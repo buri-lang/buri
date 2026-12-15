@@ -1341,7 +1341,9 @@ fn output(command: &mut Command) -> String {
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8(out.stdout).unwrap()
+    // Lossy: a diff quotes a file's bytes, and a test fixture may be one that
+    // isn't UTF-8 on purpose.
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// The test executables in `cargo test --no-run --message-format=json`'s
