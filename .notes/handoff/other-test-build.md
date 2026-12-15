@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread (§6.241); profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once (§6.242); probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread (§6.241); profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once (§6.242); probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work (§6.244); probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md.
 
 ## Landed in phase 2
 
@@ -37,7 +37,17 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `unlisted` looked each generating rule's files up in the read-path map once per suite (76.8k lookups, ~280 M). `RulePaths` now remembers each rule's answer by its file list and looks again only at files whose hash matches a path read since: 785 lookups. Rules are deduped once per call. Guard: `profile::a_test_run_looks_a_generating_rule_s_files_up_once` (count `generated reads looked up`). E2E: `profile::an_edit_to_a_generator_s_library_runs_the_suites_over_its_code_again`.
 - `other` -3.1% (medians 7,505 to 7,271 M). Test results and lint output identical on the private copy.
 
+## Landed in phase 9
+
+- `todo-comment` searches only comment spans. Guard: `profile::todo_comment_searches_only_the_comments` (count `comment bytes searched for markers`).
+- A package directory lint walks is kept on the round's `Listing` (`walked`), so graph errors and lint walk it once (48 walks to 24). Guard: `profile::a_build_that_lints_walks_a_package_directory_once`.
+- `oversized-function` reads `tables_of` only for a body over the limit. Guard: `profile::oversized_function_reads_tables_only_for_a_long_body` (count `nodes read for tables`).
+- `plain_anchors` matches fixed-width pieces and reuses `json::quote_or_escape`: 149 M to 65 M over 172,670 anchors. No work count drops; covered by the generator unit tests.
+- `other` -2.9% (medians 7,332 to 7,122 M). Test results and lint output identical on the private copy.
+
 ## Left, by CPU saved
+
+- **Phase 9 probe** (M, other-only): `verdict_keys` 922, lint finish 896 (census walk 203, `Text::of` 276 of which idents loop 98, warning comments 64 and shapes 51 before this phase), `prepare_for` 1,212 (`build_tools` 498, `checks_start` 232, answers 466: `read_answer` 194 before this phase, `run_artifact` 137, `cache_put` 89, `ex:request` 62), `open` 200, `store_open` 126, `plan` 198, `graph_errors` ~70, lint `flush` 65.
 
 - **`put_checked`** (~2,070 M): file create 1,142, write 469, xattr tag 261, FxHash tag 200 (~0.6 instructions a byte). Almost all of it is the cache-file write that packing would remove, so it stays blocked on the user.
 - **Verdict keys**: source reads ~400 M over 1,630 files (kernel cost), `program_text` 301 M, goldens 132 M read plus 130 M hash over 323 files read once each. Nothing repeats.

@@ -13171,6 +13171,40 @@ Guards, each failing without its change:
   `takeAt` change, and 158.3 before either.
 - `inline::a_body_called_with_its_callers_answer_is_inlined_there_only`.
 
+### 6.244 Lint searches comments, walks a package once and reads tables on demand, 2026-12-14
+
+`other` on the private test build fell from 7,199–7,356 M to 7,086–7,142 M
+instructions (-2.9% at the medians), three pairs side by side at load 6–15.
+Test results match (6,048 passed, 96 failed, the same failures), and so does
+`buri lint //...`. Peak memory is unchanged.
+
+A probe of the row split lint after the build into its rules. Three did work
+the answer never needed, and the generators' answers spent most of their read
+checking anchors.
+
+- **`todo-comment` searches only comments.** It searched the whole text for
+  its markers and then threw away hits outside a comment. It now searches the
+  lexer's comment and doc spans.
+- **A package directory is walked once a round.** A package with generator
+  extensions, or holding a skipped `node_modules` or `target`, isn't in the
+  repository listing, so lint walks it. Graph errors and the lint pass each
+  walked it: 48 walks of 24 packages. The listing now keeps each walk.
+- **`oversized-function` reads tables only for a long body.** A table only
+  takes lines off, so a body within the limit never needs them.
+- **An anchor is checked in fixed-width pieces.** `plain_anchors` matches each
+  literal piece as one chunk and finds the file name's end with
+  `json::quote_or_escape`. Checking 172,670 anchors fell from 149 M to 65 M.
+
+Guards, each failing before its change:
+
+- `profile::todo_comment_searches_only_the_comments` counts `comment bytes
+  searched for markers`. The count no longer grows with the code: 232 bytes
+  against 76.
+- `profile::a_build_that_lints_walks_a_package_directory_once` counts `package
+  directories listed`: 6 against 3, in both `build` and `test`.
+- `profile::oversized_function_reads_tables_only_for_a_long_body` counts
+  `nodes read for tables`: 7 against 0 for a short body.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.
