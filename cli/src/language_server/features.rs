@@ -266,7 +266,7 @@ fn import_target(analyzed: &Analyzed, module_path: &str) -> Option<Value> {
         .ok()?;
     let module = resolved.in_package()?;
     if let Some(generated) = analyzed.session.workspace.generated.module(&module.path) {
-        let anchor = generated.anchors.first()?;
+        let anchor = generated.anchors().first()?;
         return Some(convert::top_of(
             &analyzed.session.workspace.root.join(&anchor.file),
         ));

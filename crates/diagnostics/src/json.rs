@@ -229,14 +229,12 @@ impl<'a> Reader<'a> {
 
     /// An object, handing `field` each key with the reader at its value.
     pub fn object(&mut self, mut field: impl FnMut(&str, &mut Self) -> Option<()>) -> Option<()> {
-        self.0.skip_whitespace();
-        self.0.eat(b'{').ok()?;
+        self.byte(b'{')?;
         self.0.depth = self.0.depth.saturating_add(1);
         let mut more = !self.empty(b'}');
         while more {
             let key = self.text()?;
-            self.0.skip_whitespace();
-            self.0.eat(b':').ok()?;
+            self.byte(b':')?;
             field(&key, self)?;
             more = self.close(b'}')?;
         }
@@ -246,8 +244,7 @@ impl<'a> Reader<'a> {
 
     /// An array, calling `item` with the reader at each item.
     pub fn array(&mut self, mut item: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
-        self.0.skip_whitespace();
-        self.0.eat(b'[').ok()?;
+        self.byte(b'[')?;
         self.0.depth = self.0.depth.saturating_add(1);
         let mut more = !self.empty(b']');
         while more {
@@ -255,6 +252,15 @@ impl<'a> Reader<'a> {
             more = self.close(b']')?;
         }
         self.0.depth = self.0.depth.saturating_sub(1);
+        Some(())
+    }
+
+    /// Past `c`, the next byte after any whitespace, or `None` where it is
+    /// something else.
+    fn byte(&mut self, c: u8) -> Option<()> {
+        self.0.skip_whitespace();
+        (self.0.b.get(self.0.i) == Some(&c)).then_some(())?;
+        self.0.bump();
         Some(())
     }
 
@@ -286,10 +292,9 @@ impl<'a> Reader<'a> {
     fn text(&mut self) -> Option<std::borrow::Cow<'a, str>> {
         self.0.skip_whitespace();
         let start = self.0.i;
-        self.0.eat(b'"').ok()?;
+        self.byte(b'"')?;
         let from = self.0.i;
-        let rest = self.0.b.get(from..)?;
-        let end = from.saturating_add(rest.iter().position(|c| matches!(c, b'"' | b'\\'))?);
+        let end = from.saturating_add(quote_or_escape(self.0.b.get(from..)?)?);
         match self.0.b.get(end) {
             Some(b'"') => {
                 self.0.i = end.saturating_add(1);
@@ -326,6 +331,17 @@ impl<'a> Reader<'a> {
         usize::try_from(n).ok()
     }
 
+    /// The text `scan` measures from here, as it is written: for a caller
+    /// that can tell a shape it knows from its bytes and reads it later, if
+    /// ever. `None`, with nothing read, where `scan` does not know the text.
+    pub fn raw(&mut self, scan: impl FnOnce(&[u8]) -> Option<usize>) -> Option<&'a str> {
+        self.0.skip_whitespace();
+        let from = self.0.i;
+        let end = from.saturating_add(scan(self.0.b.get(from..).unwrap_or_default())?);
+        let text = self.0.text;
+        text.get(from..end).inspect(|_| self.0.i = end)
+    }
+
     /// Any one value, as [`parse`] reads it.
     pub fn value(&mut self) -> Option<Value> {
         self.0.skip_whitespace();
@@ -337,6 +353,29 @@ impl<'a> Reader<'a> {
         self.0.skip_whitespace();
         self.0.i == self.0.b.len()
     }
+}
+
+/// Where the first `"` or `\\` in `bytes` is, eight bytes at a time: a
+/// string's runs between escapes are what a tool's answer is mostly made of.
+fn quote_or_escape(bytes: &[u8]) -> Option<usize> {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+    let zero_in = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    let mut at: usize = 0;
+    for chunk in chunks {
+        let v = u64::from_le_bytes(*chunk);
+        // A byte is zero in `v ^ fill` exactly where it equals the fill's
+        // byte; the lowest flag `zero_in` sets is always a true one.
+        let found = zero_in(v ^ ONES.wrapping_mul(u64::from(b'"')))
+            | zero_in(v ^ ONES.wrapping_mul(u64::from(b'\\')));
+        if found != 0 {
+            return Some(at.wrapping_add((found.trailing_zeros() / 8) as usize));
+        }
+        at = at.wrapping_add(8);
+    }
+    let tail = tail.iter().position(|c| matches!(c, b'"' | b'\\'))?;
+    Some(at.wrapping_add(tail))
 }
 
 struct Parser<'a> {
@@ -474,9 +513,8 @@ impl<'a> Parser<'a> {
             // A run with no quote or escape in it is copied whole. It starts and
             // ends beside an ASCII byte, so both ends are character boundaries.
             let rest = self.b.get(self.i..).unwrap_or(&[]);
-            let (run, &c) = (rest.iter().enumerate())
-                .find(|&(_, &c)| c == b'"' || c == b'\\')
-                .ok_or("a string is never closed")?;
+            let run = quote_or_escape(rest).ok_or("a string is never closed")?;
+            let c = rest.get(run).copied().unwrap_or(b'"');
             let end = self.i.saturating_add(run);
             out.push_str(self.text.get(self.i..end).unwrap_or(""));
             self.i = end.saturating_add(1);

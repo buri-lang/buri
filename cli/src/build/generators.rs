@@ -85,7 +85,7 @@ pub struct GeneratedModule {
     pub name: String,
     /// Buri source, as `buri format` would leave it.
     pub text: String,
-    pub anchors: Vec<Anchor>,
+    anchors: Anchors,
     /// The SHA-256 of `text`. A module is in the key of every suite whose
     /// closure reaches its rule, so its text is hashed once, not once a key.
     digest: String,
@@ -93,6 +93,10 @@ pub struct GeneratedModule {
 
 impl GeneratedModule {
     pub fn new(name: String, text: String, anchors: Vec<Anchor>) -> GeneratedModule {
+        GeneratedModule::with(name, text, Anchors::from(anchors))
+    }
+
+    fn with(name: String, text: String, anchors: Anchors) -> GeneratedModule {
         let digest = crate::build::cache::hash_bytes(text.as_bytes());
         crate::profile::work(crate::profile::Work::GeneratedModulesHashed, 1);
         GeneratedModule {
@@ -107,13 +111,61 @@ impl GeneratedModule {
         &self.digest
     }
 
+    pub fn anchors(&self) -> &[Anchor] {
+        self.anchors.get()
+    }
+
     /// The innermost anchor covering a byte offset in [`Self::text`], if there
     /// is one. This is what turns a position in generated text into a position
     /// in the input the generator read.
     pub fn anchor_at(&self, offset: usize) -> Option<&Anchor> {
-        self.anchors
+        self.anchors()
             .iter()
             .rfind(|a| a.start <= offset && offset < a.end)
+    }
+}
+
+/// A module's anchors. Only the editor asks for them, and an answer can carry
+/// hundreds of thousands, so a list written the way tools write it — see
+/// [`plain_anchors`] — is kept as its text and read when first asked for. Its
+/// text takes less room than the anchors it reads as.
+#[derive(Clone)]
+struct Anchors {
+    plain: Box<str>,
+    read: std::sync::OnceLock<Vec<Anchor>>,
+}
+
+impl Anchors {
+    fn get(&self) -> &[Anchor] {
+        self.read.get_or_init(|| {
+            let mut all = Vec::new();
+            let _ = crate::json::Reader::new(&self.plain)
+                .array(|r| read_anchor(r).map(|a| all.push(a)));
+            all
+        })
+    }
+}
+
+impl From<Vec<Anchor>> for Anchors {
+    fn from(anchors: Vec<Anchor>) -> Anchors {
+        Anchors {
+            plain: Box::default(),
+            read: std::sync::OnceLock::from(anchors),
+        }
+    }
+}
+
+impl PartialEq for Anchors {
+    fn eq(&self, other: &Anchors) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for Anchors {}
+
+impl std::fmt::Debug for Anchors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
     }
 }
 
@@ -268,20 +320,91 @@ fn read_module(r: &mut crate::json::Reader<'_>) -> Option<GeneratedModule> {
         "name" => once(&mut name, r.string()?),
         "text" => once(&mut text, r.string()?),
         "anchors" => {
-            let mut all = Vec::new();
-            r.array(|r| read_anchor(r).map(|a| all.push(a)))?;
-            once(&mut anchors, all)
+            let read = match r.raw(plain_anchors) {
+                Some(plain) => Anchors {
+                    plain: plain.into(),
+                    read: std::sync::OnceLock::new(),
+                },
+                None => {
+                    let mut all = Vec::new();
+                    r.array(|r| read_anchor(r).map(|a| all.push(a)))?;
+                    Anchors::from(all)
+                }
+            };
+            once(&mut anchors, read)
         }
         _ => r.value().map(drop),
     })?;
-    Some(GeneratedModule::new(
+    Some(GeneratedModule::with(
         name?,
         text?,
-        anchors.unwrap_or_default(),
+        anchors.unwrap_or_else(|| Anchors::from(Vec::new())),
     ))
 }
 
+/// One piece of an anchor as tools write it.
+enum Piece {
+    /// These bytes.
+    Is(&'static [u8]),
+    /// An offset: digits, as many as an `i64` always holds.
+    Offset,
+    /// A string's contents with no escape in them.
+    Plain,
+}
+
+/// An anchor as every tool writes it, `{"start":0,"end":4,"file":"a.proto",
+/// "span":{"start":7,"end":11}}`: compact, its fields in order, its file
+/// with no escape. [`read_anchor`] reads it as it reads any other anchor.
+const PLAIN_ANCHOR: [Piece; 11] = [
+    Piece::Is(br#"{"start":"#),
+    Piece::Offset,
+    Piece::Is(br#","end":"#),
+    Piece::Offset,
+    Piece::Is(br#","file":""#),
+    Piece::Plain,
+    Piece::Is(br#"","span":{"start":"#),
+    Piece::Offset,
+    Piece::Is(br#","end":"#),
+    Piece::Offset,
+    Piece::Is(b"}}"),
+];
+
+/// How long the list of anchors at the start of `bytes` is, where it holds
+/// at least one and each is a [`PLAIN_ANCHOR`] with nothing between them.
+/// Anything else is `None` and read the long way, which is where every
+/// question about what is wrong with an answer is answered.
+fn plain_anchors(bytes: &[u8]) -> Option<usize> {
+    let mut at: usize = 0;
+    let mut before = b'[';
+    loop {
+        (bytes.get(at) == Some(&before)).then_some(())?;
+        at = at.saturating_add(1);
+        for piece in &PLAIN_ANCHOR {
+            let rest = bytes.get(at..).unwrap_or_default();
+            at = at.saturating_add(match piece {
+                Piece::Is(text) => rest.starts_with(text).then_some(text.len()),
+                Piece::Offset => Some(
+                    rest.iter()
+                        .take(19)
+                        .take_while(|c| c.is_ascii_digit())
+                        .count(),
+                )
+                .filter(|n| (1..=18).contains(n)),
+                Piece::Plain => rest
+                    .iter()
+                    .position(|c| matches!(c, b'"' | b'\\'))
+                    .filter(|&n| rest.get(n) == Some(&b'"')),
+            }?);
+        }
+        if bytes.get(at) == Some(&b']') {
+            return Some(at.saturating_add(1));
+        }
+        before = b',';
+    }
+}
+
 fn read_anchor(r: &mut crate::json::Reader<'_>) -> Option<Anchor> {
+    crate::build::counted::add(crate::build::counted::Count::AnchorsRead);
     let (mut start, mut end, mut file, mut span) = (None, None, None, None);
     r.object(|key, r| match key {
         "start" => once(&mut start, r.offset()?),
@@ -323,6 +446,7 @@ fn modules_of_value(json: &Value) -> Result<Vec<GeneratedModule>, String> {
         let mut anchors = Vec::new();
         for a in items(item, "anchors")? {
             crate::build::counted::add(crate::build::counted::Count::AnchorsAsValues);
+            crate::build::counted::add(crate::build::counted::Count::AnchorsRead);
             let start = offset(a, "start").ok_or("an anchor has no `start`")?;
             let end = offset(a, "end").ok_or("an anchor has no `end`")?;
             let file = text(a, "file").ok_or("an anchor has no `file`")?;
@@ -2265,7 +2389,7 @@ mod tests {
         };
         let optional = |v: &Option<String>| v.clone().map_or(Value::Null, Value::Str);
         let modules = response.modules.iter().map(|m| {
-            let anchors = m.anchors.iter().map(|a| {
+            let anchors = m.anchors().iter().map(|a| {
                 Value::object(vec![
                     ("start", Value::number(a.start as i64)),
                     ("end", Value::number(a.end as i64)),

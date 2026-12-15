@@ -89,6 +89,10 @@ pub enum Count {
     /// straight from the answer's text, which only an answer that is not the
     /// usual shape costs (`generators::read_answer`).
     AnchorsAsValues,
+    /// An anchor of a tool's answer read at all, as a value or straight from
+    /// the text. One written the usual way is read only once something asks
+    /// for it, which a build never does (`generators::Anchors`).
+    AnchorsRead,
     /// A byte of a source read to key an action.
     KeyedBytes,
     /// A cache entry opened to read it back: once a round, since the entry
@@ -140,6 +144,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "bytes handed to test processes",
     "tool processes",
     "anchors read as JSON values",
+    "anchors read",
     "bytes keyed",
     "cache entries opened",
     "cache entries stored",

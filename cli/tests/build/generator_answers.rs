@@ -86,8 +86,7 @@ fn finding_in_the_input(scratch: &Scratch) -> String {
 fn counted(run: &Run, name: &str) -> u64 {
     let all = run.all();
     all.lines()
-        .find_map(|l| l.strip_prefix(&format!("{name} ")))
-        .and_then(|n| n.trim().parse().ok())
+        .find_map(|l| l.strip_prefix(&format!("{name} "))?.trim().parse().ok())
         .unwrap_or_else(|| panic!("no `{name}` count in\n{}", indent(&all)))
 }
 
@@ -109,6 +108,12 @@ fn an_answer_reads_alike_however_its_json_is_spelled() {
             r#""anchors":["#,
             r#""anchors":[{"start":0,"end":6,"file":"lib/wire/alpha.txt","span":{"start":0,"end":5}}],"anchors":["#,
         ),
+        ANSWER.replace(
+            r#""anchors":["#,
+            r#""anchors":[{"start":0,"end":6,"file":"lib/wire/alpha.txt","span":{"start":0,"end":5}},"#,
+        ),
+        ANSWER.replace("lib/wire/alpha.txt", r"lib\/wire\/alpha.txt"),
+        ANSWER.replace("}}]}]", "}} ]}]"),
         ANSWER.replace(
             r#"{"modules":["#,
             r#"{"modules":[{"name":"alpha","text":"export let alpha: Int = 1;\n","anchors":[]}],"modules":["#,
@@ -136,9 +141,23 @@ fn an_answer_s_anchors_are_read_without_a_json_value() {
     assert_eq!(counted(&run, "anchors read as JSON values"), 1);
 }
 
+/// **A build reads no anchor written the way tools write them.** Only the
+/// editor asks where generated text came from, so an answer's anchors, written
+/// compactly with their fields in order, wait until it does; anchors spelled
+/// any other way are read with their answer.
+#[test]
+fn a_build_leaves_an_answer_s_anchors_unread() {
+    let scratch = answering("answers-anchors-unread");
+    let run = build_answering(&scratch, ANSWER, 1);
+    assert_eq!(counted(&run, "anchors read"), 0);
+    let spaced = ANSWER.replace(r#""anchors":["#, r#""anchors":[ "#);
+    let run = build_answering(&scratch, &spaced, 2);
+    assert_eq!(counted(&run, "anchors read"), 1);
+}
+
 /// **An answer that is not one says so in the words it always did.** An
 /// offset with a fraction, a module with no `text`, a list that is not a
-/// list, a line that is not JSON.
+/// list, a line that is not JSON, a line that stops inside a string.
 #[test]
 fn an_answer_that_is_not_one_says_what_is_wrong() {
     let scratch = answering("answers-wrong");
@@ -163,6 +182,10 @@ fn an_answer_that_is_not_one_says_what_is_wrong() {
         ),
         (
             ANSWER.replace(r#""needs":[]}"#, r#""needs":[],}"#),
+            "the tool's answer is not JSON",
+        ),
+        (
+            ANSWER[..ANSWER.find("Int").unwrap()].to_string(),
             "the tool's answer is not JSON",
         ),
     ];
