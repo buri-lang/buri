@@ -4,7 +4,8 @@
 // one need not be. `same`'s result is `Bool`, so nothing above the call binds
 // `T`, and the first argument is checked against an inference variable —
 // solving it from the literal's own fields is the inference this feature is
-// deliberately not, so the fix says that rather than naming a type.
+// deliberately not, so the fix says that rather than naming
+// a type.
 //
 // The neighbouring case where the annotation *does* reach through the call is
 // not an error and is in the conformance suite: `let w: World = identity({ hi:

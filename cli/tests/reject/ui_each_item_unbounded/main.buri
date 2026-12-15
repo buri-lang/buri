@@ -1,9 +1,10 @@
 // EXPECT: `T` does not implement `Equal`
 //
-// A generic component that captures a `Prop<T>` bounds `T` with an ordinary
-// trait, because an unbounded type parameter could be a context. `ui.each`'s
-// three closures capture the list they are indexing, so `each` carries the
-// bound and a caller who has not carried it is told where it stopped.
+// A generic component that captures a `Prop<T>` bounds `T` with an
+// ordinary trait, because an unbounded type parameter could be a
+// context. `ui.each`'s three closures capture the list they are
+// indexing, so `each` carries the bound and a caller who has not
+// carried it is told where it stopped.
 from "platform/effect" import { Allocator };
 // PLATFORM: WEB — a platform is the set of effects its host exports, and `JS` exports no `ui`.
 from "web" import { WebHost };
