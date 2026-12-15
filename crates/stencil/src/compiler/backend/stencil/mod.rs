@@ -994,13 +994,7 @@ fn assemble_unit(
     let pool_slot =
         |r: &region::Reloc| matches!(r.target, region::Target::Pool).then_some(r.addend);
     let mut anchors: Vec<i64> = vec![0];
-    if emitted.pool.len() as u64 > object::MAX_ADDEND.unsigned_abs()
-        && emitted
-            .code_relocs
-            .iter()
-            .filter_map(pool_slot)
-            .any(|slot| slot > object::MAX_ADDEND)
-    {
+    if emitted.pool.len() as u64 > object::MAX_ADDEND.unsigned_abs() {
         let mut slots: Vec<i64> = emitted.code_relocs.iter().filter_map(pool_slot).collect();
         slots.sort_unstable();
         let mut last = 0;

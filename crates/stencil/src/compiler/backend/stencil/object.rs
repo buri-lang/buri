@@ -534,12 +534,15 @@ fn apply_abs64_addends(
             .zip(placed.get(r.section))
             .ok_or_else(|| format!("relocation names section {}", r.section))?;
         let start = r.offset as usize;
-        if section.data.len() < start.saturating_add(8) {
-            return Err(format!(
-                "Abs64 at {:#x} runs past section {}",
-                r.offset, section.name
-            ));
-        }
+        section
+            .data
+            .get(start..start.saturating_add(8))
+            .ok_or_else(|| {
+                format!(
+                    "Abs64 at {:#x} runs past section {}",
+                    r.offset, section.name
+                )
+            })?;
         let at = p.file_offset as usize + start;
         let field = out
             .get_mut(at..at + 8)
@@ -555,9 +558,11 @@ fn apply_abs64_addends(
 /// The on-disk relocation entries, by section and in ascending address order
 /// within each, and how many each section has.
 ///
-/// Sorting by address is what an assembler produces and what a reader of the
-/// stream expects; the `ARM64_RELOC_ADDEND` records are interleaved afterwards
-/// so that each stays immediately before the relocation it modifies.
+/// Ascending addresses are what an assembler produces and what a reader of
+/// the stream expects. The emitter records them in that order, so they are
+/// taken as they come, and one out of order is an error rather than a sort.
+/// The `ARM64_RELOC_ADDEND` records are interleaved so that each stays
+/// immediately before the relocation it modifies.
 fn group_relocs(
     sections: &[Section],
     relocs: &[Reloc],
@@ -566,46 +571,10 @@ fn group_relocs(
     // Each caller index's slot in the sorted table: the inverse permutation.
     let mut slot = vec![0u32; symbols.len()];
     for (new, (old, _)) in symbols.iter().enumerate() {
-        if let Some(s) = slot.get_mut(*old) {
-            *s = new as u32;
-        }
+        *slot
+            .get_mut(*old)
+            .ok_or_else(|| format!("symbol {old} is past the table"))? = new as u32;
     }
-    let mut out = Vec::new();
-    let mut counts = vec![0u64; sections.len()];
-    // The emitter writes them in order, so the first try takes them as they
-    // come and stops at the first one that is out of order. Equal addresses
-    // keep the caller's order either way.
-    if put_relocs(&mut out, &mut counts, sections, relocs.iter(), &slot, true)? {
-        return Ok((out, counts));
-    }
-    // The key travels with the index, so the comparison reads no `relocs`.
-    // The stable sort is the one that finds the ascending runs a caller
-    // wrote them in.
-    crate::profile::work(crate::profile::Work::RelocationsSorted, relocs.len());
-    let mut order: Vec<(usize, u64, usize)> = relocs
-        .iter()
-        .enumerate()
-        .map(|(i, r)| (r.section, r.offset, i))
-        .collect();
-    order.sort();
-    out.clear();
-    counts.fill(0);
-    let sorted = order.iter().filter_map(|(_, _, i)| relocs.get(*i));
-    put_relocs(&mut out, &mut counts, sections, sorted, &slot, false)?;
-    Ok((out, counts))
-}
-
-/// [`group_relocs`]' records for `relocs`, in the order they come, onto
-/// `out`, each counted in its section's `counts`, and whether they did: not
-/// when `in_order` asks that they ascend and one doesn't.
-fn put_relocs<'r>(
-    out: &mut Vec<u8>,
-    counts: &mut [u64],
-    sections: &[Section],
-    relocs: impl Iterator<Item = &'r Reloc>,
-    slot: &[u32],
-    in_order: bool,
-) -> Result<bool, String> {
     // `None` is an `ARM64_RELOC_ADDEND`'s record.
     let word = |address: u64, symbolnum: u32, r_type: u32, kind: Option<RelKind>| {
         let (pcrel, length, external) =
@@ -617,18 +586,21 @@ fn put_relocs<'r>(
             | ((r_type & 0xf) << 28);
         (u64::from(address as u32) | (u64::from(info) << 32)).to_le_bytes()
     };
+    let mut out = Vec::new();
+    let mut counts = vec![0u64; sections.len()];
+    // Checked in the pass that writes them, which costs less than a pass of
+    // its own. Equal addresses keep the caller's order.
+    let mut ascending = true;
     let mut last = (0, 0);
     for r in relocs {
-        if in_order {
-            if (r.section, r.offset) < last {
-                return Ok(false);
-            }
-            last = (r.section, r.offset);
-        }
-        let (Some(section), Some(count)) = (sections.get(r.section), counts.get_mut(r.section))
-        else {
-            return Err(format!("relocation names section {}", r.section));
-        };
+        ascending &= (r.section, r.offset) >= last;
+        last = (r.section, r.offset);
+        let section = sections
+            .get(r.section)
+            .ok_or_else(|| format!("relocation names section {}", r.section))?;
+        let count = counts
+            .get_mut(r.section)
+            .ok_or_else(|| format!("relocation names section {}", r.section))?;
         let symbolnum = *slot
             .get(r.symbol)
             .ok_or_else(|| format!("relocation names symbol {}", r.symbol))?;
@@ -659,7 +631,9 @@ fn put_relocs<'r>(
         out.extend_from_slice(&word(r.offset, symbolnum, r_type, Some(r.kind)));
         *count += 1;
     }
-    Ok(true)
+    ascending
+        .then_some((out, counts))
+        .ok_or_else(|| "relocations out of address order".to_string())
 }
 
 fn align_up(value: u64, align_log2: u32) -> u64 {
