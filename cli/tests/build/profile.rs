@@ -4237,6 +4237,99 @@ fn a_view_is_drawn_again_once_when_its_helper_escapes() {
     );
 }
 
+/// A page of `n` views, each handing its own styles to the first of `m`
+/// generic helpers in a pair. Each helper hands the pair on to the next, and
+/// the last gives its style list a node, so the escape loop finds one more
+/// helper's parameter going further than its result each round. Answers the
+/// page's stylesheet and the build's `BURI_PROFILE` report.
+fn views_through_a_chain_of_helpers(n: usize, m: usize) -> (String, String) {
+    let scratch = Scratch::repo("profile-views-through-a-chain-of-helpers");
+    scratch.write(
+        "cmd/page/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"web\" }]\n}\n",
+    );
+    let helpers: String = (1..m)
+        .map(|i| {
+            format!(
+                "fn styled{i}<T, C>(pair: (T, [Style]), children: [Node<C>]): Node<C> {{\n    \
+                 styled{}(pair, children)\n}}\n\n",
+                i - 1
+            )
+        })
+        .collect();
+    let views: String = (0..n)
+        .map(|i| {
+            format!(
+                "fn view{i}<C>(): Node<C> {{\n    \
+                 let styles: [Style] = [.MinWidth(.Px({}))];\n    \
+                 ui.stack({{ styles: [], children: [styled{}(({i}, styles), [])] }})\n}}\n\n",
+                300 + i,
+                m - 1
+            )
+        })
+        .collect();
+    let shown: Vec<String> = (0..n).map(|i| format!("view{i}()")).collect();
+    scratch.write(
+        "cmd/page/main.buri",
+        &format!(
+            "from \"platform/effect\" import {{ Allocator, Stdout, Ui, Watch }};\n\
+             from \"ui/node\" import * as ui;\n\
+             from \"ui/node\" import {{ Node }};\n\
+             from \"ui/style\" import {{ Style }};\n\
+             from \"web\" import {{ WebHost }};\n\n\
+             fn styled0<T, C>(pair: (T, [Style]), children: [Node<C>]): Node<C> {{\n    \
+             ui.stack({{ styles: pair.1, children: children }})\n}}\n\n{helpers}{views}\
+             export fn main(host: WebHost): Result<(), Str> {{\n    \
+             let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout, Ui: host.ui, Watch: host.watch }};\n    \
+             ui.mount(ctx, ui.stack({{ styles: [], children: [{}] }}), [])\n}}\n",
+            shown.join(", ")
+        ),
+    );
+    let run = scratch.run_with_env(
+        &["build", "//cmd/page"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    (scratch.read(".buri/out/web/cmd/page/main.css"), run.all())
+}
+
+/// **Views styled through a chain of generic helpers keep their styles.**
+/// The stylesheet holds every view's width.
+#[test]
+fn views_styled_through_a_chain_of_helpers_keep_their_styles() {
+    let (sheet, _) = views_through_a_chain_of_helpers(3, 4);
+    for px in 300..303 {
+        assert!(
+            sheet.contains(&format!(".minw-{px}{{min-width:{px}px}}")),
+            "{sheet}"
+        );
+    }
+}
+
+/// **The escape loop follows each read once, however many rounds it takes.**
+/// Each round walked everything a node reads again, so a chain of `m`
+/// helpers, one more found escaping a round, walked `n` views' reads about
+/// `m` times, about 3,500 reads a round here. A count of the reads
+/// followed, which no load can move.
+#[test]
+fn the_escape_loop_follows_each_read_once() {
+    let (n, m) = (40, 6);
+    let reached = |m| {
+        work_count(
+            &views_through_a_chain_of_helpers(n, m).1,
+            "style reads reached",
+        )
+    };
+    let (Some(small), Some(large)) = (reached(m), reached(2 * m)) else {
+        return;
+    };
+    assert!(
+        large - small < (n * m) as f64,
+        "{small} reads reached through a chain of {m} helpers, {large} through {}",
+        2 * m
+    );
+}
+
 /// A page of `k` views, each giving its own node the styles of `chain`, which
 /// picks one of `n` lists, each through the list before it. Answers the
 /// page's stylesheet and the build's `BURI_PROFILE` report.
