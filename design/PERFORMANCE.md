@@ -13044,6 +13044,32 @@ Guards, each failing without its change:
 - `rebuilt_paths::a_path_rebuilt_past_a_whole_node_arm_reuses_its_blocks`:
   copy-and-patch costs 3,084 instructions a step, bound 3,400; it was 4,292.
 
+### 6.241 A build leaves a tool's anchors unread, 2026-12-14
+
+`other` on the private test build fell from 7,690–7,757 M to 7,377–7,596 M
+instructions (-3.1% at the medians), three pairs side by side at load 8–17.
+Test results match (6,048 passed, 96 failed). Reading the 30 generator answers,
+18.6 MB of JSON with 172,670 anchors, took 450 M, of which the anchors were
+359 M.
+
+- **Anchors wait for the editor.** Only the language server asks where
+  generated text came from. A module's anchors written the way tools write
+  them, compact with their fields in order and no escape in the file, are
+  matched byte by byte and kept as their text. The first `anchors()` call reads
+  them with the same reader as before. Any other spelling is read up front, as
+  it was, so every error still says what it said. The text takes 14.0 MB where
+  the parsed anchors took about 21.5 MB with their lists' spare room.
+- **Strings find their end eight bytes at a time.** `quote_or_escape` looks for
+  a `"` or `\` a word at a time, for both the answer reader and `json::parse`.
+  The module text, 3.95 MB, read in 86 M before this.
+
+Guard: `generator_answers::a_build_leaves_an_answer_s_anchors_unread`, which
+counts `anchors read` and failed before the change, when the build read the
+answer's one anchor. The spellings in
+`an_answer_reads_alike_however_its_json_is_spelled` cover two anchors, an
+escaped file and a space before `]`, each still landing the editor's finding
+on the anchored word.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

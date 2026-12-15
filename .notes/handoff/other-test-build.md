@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread (§6.241); profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md.
 
 ## Landed in phase 2
 
@@ -26,7 +26,15 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `Text::of`'s identifier map is an open-addressing table over source spellings (`Spellings`): text loop 308 M to 288 M. Unit test `spellings_keep_each_name_apart`.
 - `other` on the private test build -2.2%; cold lint of the private copy -4.5%.
 
+## Landed in phase 7
+
+- A profile of the whole row found generator answers (450 M, anchors 359 M) bigger than any lint rule, so it went first. Anchors written in the tools' compact form are kept as text and read on the first `GeneratedModule::anchors()` call (the editor's); other spellings are read eagerly as before. Guard: `generator_answers::a_build_leaves_an_answer_s_anchors_unread` (count `anchors read`).
+- `json::quote_or_escape` finds a string's end eight bytes at a time.
+- `other` -3.1% (medians 7,723 to 7,482 M). Lint output identical on the private copy and all 715 repository cases.
+
 ## Left, by CPU saved
+
+- **Probe of the rest of `other`** (phase 7, M instructions): `put_checked` 1,590, verdict keys 962, unattributed 880, test `one_pass` 481, cache puts 474 over 349, `actions::unlisted` 295 over 137 calls, `Text::of` ~250, test binary link 230–360, `tools::program_key` 182 over 147 calls (a memo may pay), `Census::of` ~190, `collect_packages` 120. Packing cache files stays blocked on the user.
 
 - **Census node** (~132 M inside the fused walk): mostly `reach`/`builds` on misses and the `Con` bitset work. The bare walk is ~74 M of the fused 185 M.
 - **Other lint rules** on the private copy: `unused_declarations` ~48 M, `tests_assert` ~42 M, `dead_code` ~39 M, `Text::of`'s other checks (~288 M with the lex).
