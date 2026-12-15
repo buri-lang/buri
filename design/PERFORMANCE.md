@@ -13070,6 +13070,39 @@ answer's one anchor. The spellings in
 escaped file and a space before `]`, each still landing the editor's finding
 on the anchored word.
 
+### 6.242 A test run looks a generator's files up once, 2026-12-14
+
+`other` on the private test build fell from 7,468–7,819 M to 7,253–7,422 M
+instructions (-3.1% at the medians), three pairs side by side at load 2–27.
+Test results match (6,048 passed, 96 failed, the same failures), and so does
+`buri lint //...`.
+
+A profile of the row put `put_checked` first, at about 2,070 M, but 1,870 M of
+that is the kernel making, tagging and writing each cache file. Packing cache
+files would remove it, so it waits on that. Its hash is 200 M, already about
+0.6 instructions a byte. Verdict keys were next, at about 1,000 M: reading
+1,630 sources (about 400 M), their program text (300 M), and reading and
+hashing 81 MB of goldens (260 M). Each golden is read once, so none of that
+repeats.
+
+What did repeat was the record of a suite's reads. Every suite that loads a
+generator's code checked each file the code was worked out from, about 560 of
+them, against its rules' files, hashing each path twice. That was 76,771
+lookups and about 280 M.
+
+- **A rule's files are looked up once a pass.** `RulePaths` keeps where each
+  file's listers are, by the list `worked_out_from` returned, and each suite
+  asks its own members of those lists. A file no rule read so far lists is
+  looked up again only when a path read later has its hash. Lookups fell to
+  785.
+- **A rule is asked once per load**, not once for each module it generated.
+
+Guard: `profile::a_test_run_looks_a_generating_rule_s_files_up_once`, which
+counts `generated reads looked up` and failed before the change, 16 lookups
+over eight suites against 4 over two.
+`an_edit_to_a_generator_s_library_runs_the_suites_over_its_code_again` covers a
+file found by a later suite, and that editing it still runs both suites again.
+
 ### How steady each figure is
 
 Ten runs of each, 2026-10-05. Range is (max − min) / median.

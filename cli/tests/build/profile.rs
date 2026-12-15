@@ -2690,6 +2690,79 @@ fn a_suites_read_is_looked_up_once() {
     assert_eq!(looked_up(8), few, "read paths looked up");
 }
 
+/// **A test run looks a generating rule's files up once, however many suites
+/// read its code.** Each suite's record of its reads looked every file the
+/// rule's code was worked out from up among its rules' files again.
+#[test]
+fn a_test_run_looks_a_generating_rule_s_files_up_once() {
+    let looked_up = |n: usize| {
+        let run = tested_over_a_repository_tool(n).run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), n, "{}", indent(&run.all()));
+        work_count(&run.all(), "generated reads looked up")
+    };
+    let few = looked_up(2);
+    assert!(few > Some(0.0), "no generated read was looked up");
+    assert_eq!(looked_up(8), few, "generated reads looked up");
+}
+
+/// **Editing a library a generator's tool depends on runs every suite over
+/// the generated code again**, the one that depends on the library too and
+/// the one that doesn't. Until then both are served from the cache.
+#[test]
+fn an_edit_to_a_generator_s_library_runs_the_suites_over_its_code_again() {
+    let scratch = Scratch::repo("profile-generator-library-edit");
+    write_repository_tool(&scratch);
+    scratch.write(
+        "tools/words/BUILD.buri",
+        "tool {\n    dependencies: [\"//lib/helper\"]\n\n    generate {}\n}\n",
+    );
+    scratch.write(
+        "lib/helper/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/helper/lib.buri", "export fn one(): Int {\n    1\n}\n");
+    for (name, dependencies) in [
+        ("a", "\"//lib/words\""),
+        ("b", "\"//lib/words\", \"//lib/helper\""),
+    ] {
+        scratch.write(
+            &format!("lib/{name}/BUILD.buri"),
+            &format!(
+                "library {{\n    dependencies: [{dependencies}]\n\n    \
+                 test {{\n        sources: [\"test/count.buri\"]\n    }}\n}}\n"
+            ),
+        );
+        scratch.write(
+            &format!("lib/{name}/lib.buri"),
+            "export fn one(): Int {\n    1\n}\n",
+        );
+        scratch.write(
+            &format!("lib/{name}/test/count.buri"),
+            "from \"core/testing/assert\" import * as assert;\n\
+             from \"//lib/words\" import { COUNT };\n\n\
+             test \"count\" {\n    assert.equal(COUNT, 2);\n}\n",
+        );
+    }
+    let run = || {
+        let run = scratch.run(&["test", "//...", "--explain"]);
+        run.ok();
+        assert_eq!(run.tests_passed(), 2, "{}", indent(&run.all()));
+        run
+    };
+    run();
+    run()
+        .says("cached test //lib/a")
+        .says("cached test //lib/b");
+    scratch.write("lib/helper/lib.buri", "export fn one(): Int {\n    2\n}\n");
+    run()
+        .says("run    test //lib/a")
+        .says("run    test //lib/b");
+}
+
 /// **A test run walks a generating rule's files once, however many suites
 /// read its code.** Each suite's record of its reads walked the rule, its
 /// inputs and its tool's files over again.

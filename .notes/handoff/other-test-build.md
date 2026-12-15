@@ -1,6 +1,6 @@
 # `other` on the private test build
 
-Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread (§6.241); profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md.
+Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work, described in design/PERFORMANCE.md §6.222. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert` (§6.236); its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text` (§6.237); figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks (§6.239); figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread (§6.241); profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once (§6.242); probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md.
 
 ## Landed in phase 2
 
@@ -32,9 +32,17 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `json::quote_or_escape` finds a string's end eight bytes at a time.
 - `other` -3.1% (medians 7,723 to 7,482 M). Lint output identical on the private copy and all 715 repository cases.
 
+## Landed in phase 8
+
+- `unlisted` looked each generating rule's files up in the read-path map once per suite (76.8k lookups, ~280 M). `RulePaths` now remembers each rule's answer by its file list and looks again only at files whose hash matches a path read since: 785 lookups. Rules are deduped once per call. Guard: `profile::a_test_run_looks_a_generating_rule_s_files_up_once` (count `generated reads looked up`). E2E: `profile::an_edit_to_a_generator_s_library_runs_the_suites_over_its_code_again`.
+- `other` -3.1% (medians 7,505 to 7,271 M). Test results and lint output identical on the private copy.
+
 ## Left, by CPU saved
 
-- **Probe of the rest of `other`** (phase 7, M instructions): `put_checked` 1,590, verdict keys 962, unattributed 880, test `one_pass` 481, cache puts 474 over 349, `actions::unlisted` 295 over 137 calls, `Text::of` ~250, test binary link 230–360, `tools::program_key` 182 over 147 calls (a memo may pay), `Census::of` ~190, `collect_packages` 120. Packing cache files stays blocked on the user.
+- **`put_checked`** (~2,070 M): file create 1,142, write 469, xattr tag 261, FxHash tag 200 (~0.6 instructions a byte). Almost all of it is the cache-file write that packing would remove, so it stays blocked on the user.
+- **Verdict keys**: source reads ~400 M over 1,630 files (kernel cost), `program_text` 301 M, goldens 132 M read plus 130 M hash over 323 files read once each. Nothing repeats.
+- **Phases in `test`'s pass** (phase 8 probe, M): lint after the build 814, generators' `prepare_for` 631, `graph_errors` 211, `open` 160, `plans` 117.
+- **`tools::program_key`**: 147 calls, but only ~25 M is avoidable (record hits and base keys); the rest is compiling 5 tools.
 
 - **Census node** (~132 M inside the fused walk): mostly `reach`/`builds` on misses and the `Con` bitset work. The bare walk is ~74 M of the fused 185 M.
 - **Other lint rules** on the private copy: `unused_declarations` ~48 M, `tests_assert` ~42 M, `dead_code` ~39 M, `Text::of`'s other checks (~288 M with the lex).

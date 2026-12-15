@@ -1109,13 +1109,14 @@ pub fn tool_unkeyed_reads<'p>(
     )
 }
 
-/// The files a load's generators read: every rule whose generators it reported
-/// on, and the owner of every generated module it loaded, that `wanted` says.
+/// The rules whose generators a load read the files of: every rule whose
+/// generators it reported on, and the owner of every generated module it
+/// loaded, that `wanted` says.
 fn worked_out(
     session: &Session,
     loaded: &crate::compiler::modules::Loaded,
     wanted: impl Fn(TargetId) -> bool,
-) -> Vec<PathBuf> {
+) -> Vec<TargetId> {
     worked_out_over(
         session,
         &loaded.generated_rules,
@@ -1130,30 +1131,25 @@ fn worked_out_over<'m>(
     generated_rules: &[TargetId],
     modules: impl Iterator<Item = &'m crate::compiler::modules::ModuleData>,
     wanted: impl Fn(TargetId) -> bool,
-) -> Vec<PathBuf> {
+) -> Vec<TargetId> {
     let workspace = &session.workspace;
     let owners = modules
         .filter(|m| m.disk.is_none())
         .filter_map(|m| workspace.generated.owner(&m.path));
-    let mut worked = Vec::new();
-    for rule in generated_rules
-        .iter()
-        .copied()
+    // Once each: a rule owns every module it generates.
+    let mut worked: Vec<TargetId> = (generated_rules.iter().copied())
         .chain(owners)
         .filter(|r| wanted(*r))
-    {
-        worked.extend(
-            crate::build::generators::worked_out_from(workspace, rule)
-                .iter()
-                .cloned(),
-        );
-    }
+        .collect();
+    worked.sort();
+    worked.dedup();
     worked
 }
 
-/// Of `files`, each with the package it is in, and of what generators read in
-/// `worked`: those no rule among `members` lists and `extra` doesn't name.
-/// A file names its package, so only that package's rules are asked.
+/// Of `files`, each with the package it is in, and of the files the rules in
+/// `worked` generated their code from: those no rule among `members` lists and
+/// `extra` doesn't name. A file names its package, so only that package's
+/// rules are asked.
 #[allow(
     clippy::too_many_arguments,
     reason = "the session, who keys, what else is keyed, the two kinds of read, the memo and the               scope: none derivable from another"
@@ -1163,7 +1159,7 @@ fn unlisted(
     members: &std::collections::HashSet<TargetId>,
     extra: &crate::hash::Set<PathBuf>,
     files: impl Iterator<Item = (PathBuf, Option<crate::build::workspace::PackageId>)>,
-    worked: Vec<PathBuf>,
+    worked: Vec<TargetId>,
     rule_paths: &mut RulePaths,
 ) -> Vec<PathBuf> {
     let workspace = &session.workspace;
@@ -1171,11 +1167,12 @@ fn unlisted(
     // each rule that might.
     let listed = |rule_paths: &RulePaths, path: &Path, package: Option<PackageId>| {
         crate::profile::work(crate::profile::Work::ReadPathsLookedUp, 1);
-        rule_paths.listers.get(path).is_some_and(|listers| {
-            listers
-                .iter()
-                .any(|m| members.contains(m) && package.is_none_or(|p| m.package == p))
-        })
+        (rule_paths.listers.get(path))
+            .and_then(|&at| rule_paths.lists.get(at as usize))
+            .is_some_and(|listers| {
+                (listers.rules.iter())
+                    .any(|m| members.contains(m) && package.is_none_or(|p| m.package == p))
+            })
     };
     let mut unkeyed = Vec::new();
     for (path, package) in files {
@@ -1198,9 +1195,15 @@ fn unlisted(
     if !worked.is_empty() {
         rule_paths.read(workspace, members.iter().copied());
     }
-    for path in worked {
-        if !extra.contains(&path) && !listed(rule_paths, &path, None) {
-            unkeyed.push(path);
+    for rule in worked {
+        let files = crate::build::generators::worked_out_from(workspace, rule);
+        let (found, lists) = rule_paths.worked(&files);
+        for (path, at) in files.iter().zip(found) {
+            let listed = (at.and_then(|at| lists.get(at as usize)))
+                .is_some_and(|listers| listers.rules.iter().any(|m| members.contains(m)));
+            if !listed && !extra.contains(path) {
+                unkeyed.push(path.clone());
+            }
         }
     }
     unkeyed.sort();
@@ -1242,7 +1245,41 @@ pub fn held_record<'b>(root: &Path, record: &'b [u8]) -> Option<(String, &'b [u8
 #[derive(Default)]
 pub struct RulePaths {
     read: crate::hash::Set<TargetId>,
-    listers: crate::hash::Map<PathBuf, Vec<TargetId>>,
+    /// Where in `lists` each path's listers are.
+    listers: crate::hash::Map<PathBuf, u32>,
+    /// The rules that list each path, in the order the paths were found.
+    lists: Vec<Listers>,
+    /// Where each generating rule's files ([`crate::build::generators::worked_out_from`])
+    /// are in `listers`, so the many loads that read one rule's code look its
+    /// files up once. By the list's address: a recorded outcome gives a rule a
+    /// new list, and the list held here keeps its address from being reused.
+    worked: crate::hash::Map<usize, Worked>,
+}
+
+/// The rules read so far that list one path, and the path's hash.
+struct Listers {
+    hash: u64,
+    rules: Vec<TargetId>,
+}
+
+/// Where each of a generating rule's files is in [`RulePaths`]' `listers`.
+///
+/// A file found stays where it is, since a rule read later only joins its
+/// list. A file not found can be found only as a path new to `listers`, so it
+/// is looked for again when a path found since has its hash.
+struct Worked {
+    _files: std::sync::Arc<[PathBuf]>,
+    found: Vec<Option<u32>>,
+    /// The files not found, by hash.
+    missing: crate::hash::Map<u64, Vec<usize>>,
+    /// How many paths `lists` had when this was last brought up to date.
+    seen: usize,
+}
+
+/// A path's hash, as [`RulePaths`]' tables take it.
+fn path_hash(path: &Path) -> u64 {
+    use std::hash::BuildHasher as _;
+    std::hash::BuildHasherDefault::<crate::hash::FxHasher>::default().hash_one(path)
 }
 
 impl RulePaths {
@@ -1256,10 +1293,62 @@ impl RulePaths {
             if self.read.insert(rule) {
                 let dir = &workspace.package(rule.package).dir;
                 for rel in rule_files(workspace, rule) {
-                    self.listers.entry(dir.join(rel)).or_default().push(rule);
+                    let lists = &mut self.lists;
+                    let at = *self
+                        .listers
+                        .entry(dir.join(rel))
+                        .or_insert_with_key(|path| {
+                            let at = lists.len() as u32;
+                            lists.push(Listers {
+                                hash: path_hash(path),
+                                rules: Vec::new(),
+                            });
+                            at
+                        });
+                    let listers = lists.get_mut(at as usize);
+                    listers.into_iter().for_each(|l| l.rules.push(rule));
                 }
             }
         }
+    }
+
+    /// Where in `lists` the listers of each of `files`, a generating rule's
+    /// files, are, with the lists.
+    fn worked(&mut self, files: &std::sync::Arc<[PathBuf]>) -> (&[Option<u32>], &[Listers]) {
+        let Self {
+            listers,
+            lists,
+            worked,
+            ..
+        } = self;
+        let look_up = |path: &PathBuf| {
+            crate::profile::work(crate::profile::Work::GeneratedReadsLookedUp, 1);
+            listers.get(path).copied()
+        };
+        let address = std::sync::Arc::as_ptr(files).cast::<PathBuf>() as usize;
+        let known = worked.entry(address).or_insert_with(|| {
+            let found: Vec<Option<u32>> = files.iter().map(look_up).collect();
+            let mut missing: crate::hash::Map<u64, Vec<usize>> = crate::hash::Map::default();
+            for (i, (path, at)) in files.iter().zip(&found).enumerate() {
+                if at.is_none() {
+                    missing.entry(path_hash(path)).or_default().push(i);
+                }
+            }
+            Worked {
+                _files: std::sync::Arc::clone(files),
+                found,
+                missing,
+                seen: lists.len(),
+            }
+        });
+        for new in lists.get(known.seen..).into_iter().flatten() {
+            for &i in known.missing.get(&new.hash).into_iter().flatten() {
+                let slot = known.found.get_mut(i).zip(files.get(i));
+                slot.into_iter().for_each(|(at, path)| *at = look_up(path));
+            }
+        }
+        known.seen = lists.len();
+        (&known.found, lists)
     }
 }
 

@@ -318,6 +318,10 @@ pub enum Work {
     /// Files a load read that were looked for among the files its key's
     /// rules list, one lookup a file (`build/actions.rs`).
     ReadPathsLookedUp,
+    /// Files a generating rule's code was worked out from that were looked
+    /// for among the files a load's rules list, once each a pass while no
+    /// rule's files are read in between (`build/actions.rs`).
+    GeneratedReadsLookedUp,
     /// Threads started to help whole-program work, which live as long as the
     /// process (`parallel.rs`).
     HelperThreadsStarted,
@@ -446,6 +450,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "recorded reads digested",
     "generated code's files walked",
     "read paths looked up",
+    "generated reads looked up",
     "helper threads started",
     "javascript programs rendered",
     "javascript programs reused",
