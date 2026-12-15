@@ -96,10 +96,6 @@ pub enum Event {
 /// the operating system chunked the client's write, which is the property
 /// wave 4e's design rests on. The one thing the extra threads decide is *when*
 /// a sweep's publishes land, and that is what [`sweep::Mode`] is for.
-#[expect(
-    clippy::print_stderr,
-    reason = "a fatal read error has no id to answer and no Session to route through, and stdout carries protocol only. The same line goes out as a `window/logMessage`; stderr stays as the floor, because a report about a corrupt stream must not depend on that stream"
-)]
 pub fn command_language_server(_args: &arguments::Args) -> i32 {
     crate::compiler::modules::load_every_reexport();
     let mut state = State::new();
@@ -127,24 +123,34 @@ pub fn command_language_server(_args: &arguments::Args) -> i32 {
             }
         });
     // Nothing can be read, or nothing can sweep: a machine out of threads has
-    // nothing to serve. `|`, so that is one decision.
-    if reading.is_err() | sweeping.is_err() {
-        return 1;
-    }
-    loop {
-        // Nothing waiting: the editor is idle, so give back what the last
-        // burst of requests freed.
-        let event = match events.try_recv() {
-            Ok(event) => event,
-            Err(_) => {
-                crate::allocator::trim();
-                let Ok(event) = events.recv() else { break };
-                event
-            }
-        };
+    // nothing to serve.
+    reading
+        .and(sweeping)
+        .map_or(1, |_| serve(&mut state, &mut output, &events))
+}
+
+/// Answers events until the client ends the session or the stream breaks.
+#[expect(
+    clippy::print_stderr,
+    reason = "a fatal read error has no id to answer and no Session to route through, and stdout carries protocol only. The same line goes out as a `window/logMessage`; stderr stays as the floor, because a report about a corrupt stream must not depend on that stream"
+)]
+fn serve(
+    state: &mut State,
+    output: &mut impl Write,
+    events: &std::sync::mpsc::Receiver<Event>,
+) -> i32 {
+    // Nothing waiting: the editor is idle, so give back what the last burst of
+    // requests freed.
+    let next = || {
+        events.try_recv().or_else(|_| {
+            crate::allocator::trim();
+            events.recv()
+        })
+    };
+    for event in std::iter::from_fn(|| next().ok()) {
         match event {
             Event::Message(text) => {
-                if let Some(code) = answered(&mut state, &mut output, &text) {
+                if let Some(code) = answered(state, output, &text) {
                     return code;
                 }
             }
@@ -157,9 +163,9 @@ pub fn command_language_server(_args: &arguments::Args) -> i32 {
                     // and a report is believed only for the bytes as they are.
                     state.begin_message();
                     let landed = state.take_swept();
-                    for reply in swept_publishes(&mut state, landed) {
+                    for reply in swept_publishes(state, landed) {
                         echoed_to_stderr(&reply);
-                        write_message(&mut output, &reply);
+                        write_message(output, &reply);
                     }
                 }
             }
@@ -167,7 +173,7 @@ pub fn command_language_server(_args: &arguments::Args) -> i32 {
             Event::Broke(e) => {
                 let said = format!("buri lsp: {e}");
                 eprintln!("{said}");
-                write_message(&mut output, &message("window/logMessage", ERROR, &said));
+                write_message(output, &message("window/logMessage", ERROR, &said));
                 return 1;
             }
         }
@@ -267,9 +273,9 @@ fn echoed_to_stderr(reply: &Value) {
     ) {
         return;
     }
-    if let Some(said) = reply.at("params.message").and_then(|m| m.as_str()) {
-        eprintln!("buri lsp: {said}");
-    }
+    // Every one of them is built by [`message`], which gives it its text.
+    let said = reply.at("params.message").and_then(|m| m.as_str());
+    eprintln!("buri lsp: {}", said.unwrap_or_default());
 }
 
 // ---------------------------------------------------------------------------

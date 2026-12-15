@@ -66,7 +66,10 @@ fn main() -> ExitCode {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         buri::progress::abandon();
-        arguments::failed_print(info.payload_as_str().unwrap_or_default());
+        let payload = info.payload();
+        let message = (payload.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        arguments::failed_print(message.unwrap_or_default());
         report(info);
     }));
     // The work happens on a thread of our own, because the main thread's stack
@@ -160,6 +163,7 @@ fn command() -> ExitCode {
     );
     // Test hook: the same for a panic, which only a compiler bug reaches too.
     #[cfg(feature = "test-hooks")]
+    #[expect(clippy::panic, reason = "a panic is what this hook is for")]
     if std::env::var_os("BURI_PANIC_TEST").is_some() {
         panic!("BURI_PANIC_TEST asked for a panic in {}", args.command);
     }
