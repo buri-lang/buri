@@ -2152,8 +2152,8 @@ impl Rewrite for Fold<'_> {
             Expr::Call { callee, args } => {
                 // `Math.trunc` of something already known. Integer division emits
                 // one of these, so this is what finishes folding `18 / 3`.
-                if let (Expr::Member { obj, prop }, [Expr::Num(F64(n))]) = (&*callee, &args[..]) {
-                    if prop == "trunc" && matches!(&**obj, Expr::Ident(m) if m == "Math") {
+                if let [Expr::Num(F64(n))] = &args[..] {
+                    if callee.same_as(&Expr::member(Expr::ident("Math"), "trunc")) {
                         return Expr::Num(F64(n.trunc()));
                     }
                 }

@@ -1,0 +1,27 @@
+from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Flags {
+    on: Bool,
+    step: Int,
+}
+
+fn ping(n: Int): Int {
+    let flags = Flags { on: false, step: 1 };
+    if (flags.on) { pong(n - flags.step) } else { n + 10 }
+}
+
+fn pong(n: Int): Int {
+    let flags = Flags { on: false, step: 2 };
+    if (flags.on) { ping(n - flags.step) } else { n + 20 }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let _ = io.println(ctx, "${ping(4)} ${pong(5)}").ignore();
+    .Ok(())
+}

@@ -383,10 +383,11 @@ impl Monomorphizer<'_> {
     /// `ty` reaches a hand-written `Equal` or has no `Equal` at all, which
     /// makes every write a change. A cell whose type's `Equal` is derived all
     /// the way down compares by shape, which is the same answer.
+    ///
+    /// Asked once per write key and type. A second key writing the same type
+    /// asks again and gets the same function: `request` answers a key
+    /// it has seen with the function it made then.
     pub(super) fn cell_through_equal(&mut self, ty: Ty) {
-        if self.cell_equal.contains_key(&ty) {
-            return;
-        }
         let trait_id = TraitId::EQUAL;
         let f = match self.unbounded_fn(Op::Equal, ty, None) {
             None if !self.satisfies_once(trait_id, &ty) => Some(self.request(Key::Derived {

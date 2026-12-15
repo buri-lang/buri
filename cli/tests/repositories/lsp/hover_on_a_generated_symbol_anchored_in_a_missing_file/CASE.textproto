@@ -1,0 +1,9 @@
+doc: "hover on a name a generator wrote, whose origin names a file the repository does not have, shows the generated signature alone"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

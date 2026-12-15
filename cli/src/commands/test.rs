@@ -694,12 +694,18 @@ fn let_go<T: Send + 'static>(asked: &Asked, value: T) {
 /// Only a clean run is worth remembering: a failure is what you are trying to
 /// fix, and re-running it should re-run it. `--filter` is outside the cache in
 /// both directions, because the verdicts of a subset are not the suite's. An
-/// empty run is a run that produced nothing, and remembering it as "everything
-/// passed" would serve a suite that never ran.
+/// empty run would be remembered as "everything passed" for a suite that never
+/// ran, so it never gets here: a suite with no tests is answered before it is
+/// run, and an unfiltered run answers for each of its tests.
 fn may_cache(cases: &[Case], flags: &arguments::Flags) -> bool {
-    !cases.is_empty()
-        && cases.iter().all(|c| matches!(c.verdict, Verdict::Passed))
-        && flags.filter.is_none()
+    if flags.filter.is_some() {
+        return false;
+    }
+    crate::diagnostics::invariant(
+        !cases.is_empty(),
+        "a suite with no tests is answered before it runs",
+    );
+    cases.iter().all(|c| matches!(c.verdict, Verdict::Passed))
 }
 
 /// A target's `test` block, shared by every run of its suite.
@@ -2536,8 +2542,8 @@ fn native_ready(platform: Platform, flags: &arguments::Flags) -> bool {
     // its own. `buri build` cross-links a Linux artifact from a mac, but a suite
     // only ever names the host's own native platform ([`runs_of`]), so that is
     // held rather than asked.
-    actions::native_ready(target, actions::profile_of(flags))
-        && crate::build::spawn::resolve(&linker_name()).is_some()
+    crate::build::spawn::resolve(&linker_name()).is_some()
+        && actions::native_ready(target, actions::profile_of(flags))
 }
 
 /// Starts the linker-identity probe for the platform this pass will mostly run

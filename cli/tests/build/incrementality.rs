@@ -2410,6 +2410,77 @@ fn a_suite_that_does_not_compile_says_so_again_without_being_checked() {
     );
 }
 
+/// Deleting the comment between a name and a stray token leaves the program
+/// the same, so the suite keeps its key. The fix the recorded error carried
+/// began inside that comment, so the record is not served: the suite is checked
+/// again, and the error names the token's new column.
+#[test]
+fn a_refusal_whose_fix_began_in_a_deleted_comment_is_checked_again() {
+    let scratch = Scratch::repo("refusal-gap-deleted");
+    suite_package(&scratch, "a", "");
+    scratch.write(
+        "lib/a/lib.buri",
+        "export fn one(): Int { 1 }\n\nexport fn two(): Int { one /* c */ @() }\n",
+    );
+    let first = scratch.run(&["test", "//lib/a", "--explain"]);
+    first.exits(1).says("lib/a/lib.buri:3:36");
+
+    scratch.write(
+        "lib/a/lib.buri",
+        "export fn one(): Int { 1 }\n\nexport fn two(): Int { one@() }\n",
+    );
+    let edited = scratch.run(&["test", "//lib/a", "--explain"]);
+    edited.exits(1).says("lib/a/lib.buri:3:27");
+    assert_eq!(
+        status(&edited, "build //lib/a"),
+        "run",
+        "{}",
+        indent(&edited.all())
+    );
+
+    let again = scratch.run(&["test", "//lib/a", "--explain"]);
+    again.exits(1);
+    assert_eq!(
+        status(&again, "build //lib/a"),
+        "cached",
+        "{}",
+        indent(&again.all())
+    );
+    assert_eq!(again.stderr, edited.stderr, "{}", indent(&again.all()));
+}
+
+/// An error whose fix begins in a comment above the file's first token is
+/// served from the record while that comment stays, and checked again once it
+/// changes.
+#[test]
+fn a_refusal_whose_fix_began_before_the_first_token_follows_the_comment_above_it() {
+    let scratch = Scratch::repo("refusal-before-first-token");
+    suite_package(&scratch, "a", "");
+    scratch.write("lib/a/lib.buri", "/* c */ @\nexport fn one(): Int { 1 }\n");
+    let first = scratch.run(&["test", "//lib/a", "--explain"]);
+    first.exits(1).says("lib/a/lib.buri:1:9");
+
+    let again = scratch.run(&["test", "//lib/a", "--explain"]);
+    again.exits(1);
+    assert_eq!(
+        status(&again, "build //lib/a"),
+        "cached",
+        "{}",
+        indent(&again.all())
+    );
+    assert_eq!(again.stderr, first.stderr, "{}", indent(&again.all()));
+
+    scratch.write("lib/a/lib.buri", "/* cc */ @\nexport fn one(): Int { 1 }\n");
+    let edited = scratch.run(&["test", "//lib/a", "--explain"]);
+    edited.exits(1).says("lib/a/lib.buri:1:10");
+    assert_eq!(
+        status(&edited, "build //lib/a"),
+        "run",
+        "{}",
+        indent(&edited.all())
+    );
+}
+
 /// Failing suites that shared a binary run in it again, and an edit to one of
 /// them builds that one alone.
 ///

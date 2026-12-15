@@ -29,7 +29,6 @@ use crate::build::textproto::{self, Document};
 use crate::diagnostics::FileId;
 use crate::json::Value;
 use crate::parsing::tree::Item;
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -119,7 +118,7 @@ pub fn will_create(state: &mut State, params: &Value) -> Option<Value> {
             field,
             rel: place.rel.clone(),
         };
-        sources(state, &mut edits, &place.build_path, &change);
+        sources(&mut edits, &place, &change);
     }
     edits.finish()
 }
@@ -155,7 +154,7 @@ pub fn will_rename(state: &mut State, params: &Value) -> Option<Value> {
                     from: b.rel.clone(),
                     to: a.rel.clone(),
                 };
-                sources(state, &mut edits, &b.build_path, &change);
+                sources(&mut edits, b, &change);
             }
             _ => {
                 // Otherwise it leaves one list and joins another, if any list
@@ -167,7 +166,7 @@ pub fn will_rename(state: &mut State, params: &Value) -> Option<Value> {
                 // finding that asks for it.
                 if let Some(b) = &before {
                     let dropped = Change::Dropped { rel: b.rel.clone() };
-                    sources(state, &mut edits, &b.build_path, &dropped);
+                    sources(&mut edits, b, &dropped);
                 }
                 if let Some((a, (rule, field))) =
                     after.as_ref().and_then(|a| Some((a, destination(a)?)))
@@ -177,7 +176,7 @@ pub fn will_rename(state: &mut State, params: &Value) -> Option<Value> {
                         field,
                         rel: a.rel.clone(),
                     };
-                    sources(state, &mut edits, &a.build_path, &added);
+                    sources(&mut edits, a, &added);
                 }
             }
         }
@@ -213,7 +212,7 @@ pub fn will_delete(state: &mut State, params: &Value) -> Option<Value> {
         let change = Change::Dropped {
             rel: place.rel.clone(),
         };
-        sources(state, &mut edits, &place.build_path, &change);
+        sources(&mut edits, &place, &change);
     }
     edits.finish()
 }
@@ -267,6 +266,9 @@ pub fn gone(state: &mut State, params: &Value) -> Vec<Value> {
 /// that path is spelled with.
 struct Placement {
     build_path: PathBuf,
+    /// The package's `BUILD.buri` as the graph read it: the editor's buffer
+    /// when one is open, the disk's text otherwise.
+    build_text: String,
     /// The path relative to the package directory, as a `sources` entry.
     rel: String,
     /// The module path an import writes to name this file, when it has one.
@@ -286,6 +288,7 @@ fn placement(session: &Session, path: &Path) -> Option<Placement> {
         .replace('\\', "/");
     Some(Placement {
         build_path: p.build_path.clone(),
+        build_text: session.map.text(p.build_file_id).to_owned(),
         module: crate::build::workspace::names_a_file(&rel)
             .then(|| session.workspace.import_path(package, &rel)),
         rel,
@@ -400,18 +403,14 @@ impl Edits {
     }
 }
 
-/// Applies one change to a package's `BUILD.buri`, through the buffer the
-/// editor is holding for it when there is one.
-fn sources(state: &State, edits: &mut Edits, build_path: &Path, change: &Change) {
-    let current = match edits.build_files.entry(build_path.to_path_buf()) {
-        Entry::Occupied(held) => &mut held.into_mut().1,
-        Entry::Vacant(slot) => {
-            let Some(text) = state.text_of(build_path) else {
-                return;
-            };
-            &mut slot.insert((text.clone(), text)).1
-        }
-    };
+/// Applies one change to the `BUILD.buri` of the package `place` is in, on top
+/// of the changes already made to it.
+fn sources(edits: &mut Edits, place: &Placement, change: &Change) {
+    let current = &mut edits
+        .build_files
+        .entry(place.build_path.clone())
+        .or_insert_with(|| (place.build_text.clone(), place.build_text.clone()))
+        .1;
     if let Some(next) = rewrite(current, change) {
         *current = next;
     }
@@ -584,6 +583,7 @@ mod tests {
     fn a_new_file_is_placed_only_where_there_is_nothing_to_decide() {
         let place = |rel: &str, library: bool, binary: bool| Placement {
             build_path: PathBuf::new(),
+            build_text: String::new(),
             rel: rel.to_string(),
             module: None,
             has_library: library,

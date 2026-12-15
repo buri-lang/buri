@@ -29,7 +29,7 @@ use crate::compiler::semantics::typed::{
 use crate::compiler::semantics::types::{
     self, FieldId, FieldList, FuncIdx, LocalId, Tables, Ty, TyConId, TyDef, TyKind, VariantId,
 };
-use crate::diagnostics::Span;
+use crate::diagnostics::{Invariant, Span};
 use std::collections::HashMap;
 
 /// One decision of a derived operation: the `derive` it belongs to, what it
@@ -180,14 +180,10 @@ pub fn run(
 }
 
 /// Puts a call to the shadow before each derived call `made` has one for.
-fn precede(
-    e: &mut Expr,
-    made: &HashMap<(Op, Ty), Option<(FuncIdx, Ty)>>,
-    locals: &mut typed::Locals,
-) {
+fn precede(e: &mut Expr, made: &HashMap<(Op, Ty), (FuncIdx, Ty)>, locals: &mut typed::Locals) {
     typed::children_mut(e, &mut |c| precede(c, made, locals));
     let Some((op, ty)) = call(e) else { return };
-    let Some(Some((shadow, ret))) = made.get(&(op, ty)) else {
+    let Some((shadow, ret)) = made.get(&(op, ty)) else {
         return;
     };
     let span = e.span;
@@ -248,8 +244,8 @@ struct Shadows<'a> {
     descriptors: &'a [Desc],
     /// Where the shadows start in `Program::funcs`.
     base: usize,
-    /// Each shadow and what it answers, or `None` for one that can't be built.
-    made: HashMap<(Op, Ty), Option<(FuncIdx, Ty)>>,
+    /// Each shadow and what it answers.
+    made: HashMap<(Op, Ty), (FuncIdx, Ty)>,
     queue: Vec<(Op, Ty, FuncIdx)>,
     funcs: &'a mut Dense<FuncIdx, Func>,
     out: Vec<Derived>,
@@ -267,7 +263,7 @@ struct Body {
 
 impl Shadows<'_> {
     /// The shadow of `op` at `ty`, made on first request.
-    fn request(&mut self, op: Op, ty: Ty) -> Option<(FuncIdx, Ty)> {
+    fn request(&mut self, op: Op, ty: Ty) -> (FuncIdx, Ty) {
         if let Some(made) = self.made.get(&(op, ty)) {
             return *made;
         }
@@ -291,31 +287,20 @@ impl Shadows<'_> {
             env: false,
             span: Span::NONE,
         });
-        self.made.insert((op, ty), Some((idx, ret)));
+        self.made.insert((op, ty), (idx, ret));
         self.queue.push((op, ty, idx));
-        Some((idx, ret))
+        (idx, ret)
     }
 
+    /// Builds every requested shadow. Each one builds: a shadow is asked for
+    /// only at a type the user derives the operation for, in a file `file_of`
+    /// names, and the derived code built before this pass gave every part of
+    /// that type the descriptor [`Shadows::same`] reads.
     fn drain(&mut self) {
         while let Some((op, ty, slot)) = self.queue.pop() {
-            if self.build(op, ty, slot).is_none() {
-                // A shadow that can't be built is never called; it stays a
-                // function that does nothing, and nobody counts its decisions.
-                self.made.insert((op, ty), None);
-                let f = self.funcs.get_mut(slot);
-                let unit = Expr::new(ExprKind::Unit, Ty::UNIT, Span::NONE);
-                let answer = if f.ret == Ty::UNIT {
-                    unit
-                } else {
-                    Expr::new(ExprKind::Bool(true), f.ret, Span::NONE)
-                };
-                f.params = Vec::new();
-                f.locals = typed::Locals::new();
-                f.kind = FuncKind::Body(answer);
-            }
+            self.build(op, ty, slot)
+                .or_ice("every part of a type with a derive has a descriptor");
         }
-        // A shadow that calls one that couldn't be built would count only half
-        // a walk; there's none, because a failure fails its caller too.
     }
 
     fn build(&mut self, op: Op, ty: Ty, slot: FuncIdx) -> Option<()> {
@@ -633,7 +618,7 @@ impl Shadows<'_> {
         if !self.derives.contains_key(&(con, op)) {
             return None;
         }
-        let (func, ret) = self.request(op, t)?;
+        let (func, ret) = self.request(op, t);
         Some(Expr::new(
             ExprKind::CallFunc { func, args: values },
             ret,

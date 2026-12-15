@@ -5344,15 +5344,19 @@ impl Generator {
             return self.leaf(op, desc, args);
         }
         // Otherwise it's inlined only over operands that may be written any
-        // number of times, which are cheap to copy.
-        if (prim || unit) && args.iter().all(Generator::duplicable) {
+        // number of times, which are cheap to copy. Every operand the walk
+        // hands a primitive or `()` here is one: a parameter, a local a
+        // pattern bound, or a field of one.
+        if prim || unit {
+            crate::diagnostics::invariant(
+                args.iter().all(Generator::duplicable),
+                "a leaf's operands are locals or fields of one",
+            );
             if crate::profile::enabled() {
                 let copied = args.iter().map(nodes).sum();
                 crate::profile::work(crate::profile::Work::DeriveNodesBuilt, copied);
             }
-            if let Some(e) = self.leaf(op, desc, args.clone()) {
-                return Some(e);
-            }
+            return self.leaf(op, desc, args);
         }
         let f = self.request(op, desc)?;
         let ret = self.result_ty(op);

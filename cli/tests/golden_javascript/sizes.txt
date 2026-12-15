@@ -18,6 +18,7 @@ json_derive: 18537 bytes artifact, 6182 generated
 lazy_load: 3365 bytes artifact, 746 generated
 list_pattern_reused: 5158 bytes artifact, 2367 generated
 literals: 4029 bytes artifact, 948 generated
+narrow_division_folded: 3316 bytes artifact, 357 generated
 nested_match: 3162 bytes artifact, 1195 generated
 nested_option: 10802 bytes artifact, 6713 generated
 number_spellings: 3328 bytes artifact, 977 generated
@@ -30,6 +31,7 @@ str_match: 3078 bytes artifact, 748 generated
 structs: 3858 bytes artifact, 895 generated
 tail_closure: 5159 bytes artifact, 3156 generated
 tail_mutual: 3388 bytes artifact, 988 generated
+tail_mutual_folded: 3296 bytes artifact, 729 generated
 tail_rebound_tuple: 3761 bytes artifact, 1601 generated
 tail_self: 3887 bytes artifact, 1894 generated
 tail_short_circuit: 3969 bytes artifact, 2124 generated
@@ -45,5 +47,5 @@ ui_theme: 53265 bytes artifact, 13213 generated
 ui_theme_and_computed: 53652 bytes artifact, 8118 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 598951 bytes artifact, 183941 generated
+total: 605563 bytes artifact, 185027 generated
 largest function: 12140 bytes, ui_animation/$tree_render
