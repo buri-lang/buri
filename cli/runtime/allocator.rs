@@ -32,7 +32,11 @@
 //!   which is how `dealloc` tells them apart.
 //! - **`trim`** gives all but 8 MB of the pool back to the system. `buri lsp`
 //!   calls it whenever no request is waiting, the watch loops after each pass,
-//!   and a compiled program on each sweep of its block cache.
+//!   and a compiled program before it waits.
+//! - **`decay`** is a compiled program's clock, ticked on each sweep of its
+//!   block cache. Every `WINDOW` ticks, the pages past the 8 MB that no heap
+//!   took during them go back, unless the pool grew. A program that frees and
+//!   builds again in bursts reuses its pages instead of faulting them in again.
 //!
 //! Nothing here allocates or takes a `Mutex`: the pool and the abandoned list
 //! are behind spin locks, and a heap is never freed.
@@ -93,13 +97,29 @@ static NEXT_PAGE: AtomicUsize = AtomicUsize::new(0);
 static ABANDONED_LOCK: AtomicBool = AtomicBool::new(false);
 static ABANDONED: AtomicPtr<Heap> = AtomicPtr::new(null_mut());
 
-/// Pages with no block out, for any heap and class. `trim` gives all but
-/// `KEEP` of them back to the system and onto `RELEASED`.
+/// Pages with no block out, for any heap and class, newest first, linked
+/// through `next` and back through `prev`. `trim` and `decay` give all but
+/// `KEEP` of them back to the system and onto `RELEASED`, oldest first.
 static POOL_LOCK: AtomicBool = AtomicBool::new(false);
 static POOL: AtomicPtr<Page> = AtomicPtr::new(null_mut());
+/// The pool's oldest page while it has any.
+static POOL_TAIL: AtomicPtr<Page> = AtomicPtr::new(null_mut());
 static POOLED: AtomicUsize = AtomicUsize::new(0);
 const KEEP: usize = KEEP_BYTES / PAGE;
 const KEEP_BYTES: usize = 8 << 20;
+
+/// Ticks of [`decay`] since its window started.
+static TICKS: AtomicUsize = AtomicUsize::new(0);
+/// How many ticks of [`decay`] one window lasts.
+const WINDOW: usize = 32;
+/// The pool's pages when the window started, and the fewest it has held since.
+static START: AtomicUsize = AtomicUsize::new(0);
+static LOW: AtomicUsize = AtomicUsize::new(0);
+
+/// Pages given back to the system, and released pages taken again, over the
+/// whole run, for [`pages_released_and_reused`].
+static RELEASES: AtomicUsize = AtomicUsize::new(0);
+static REUSES: AtomicUsize = AtomicUsize::new(0);
 
 /// A stack of released pages' indices. A released page's own bytes may be
 /// gone, so the stack can't live in its header.
@@ -445,7 +465,9 @@ fn new_page(heap: *mut Heap, c: usize) -> *mut Page {
         if !page.is_null() {
             // SAFETY: a pooled page, owned by the pool, and the lock is held.
             POOL.store(unsafe { (*page).next }, Relaxed);
-            POOLED.store(POOLED.load(Relaxed) - 1, Relaxed);
+            let pooled = POOLED.load(Relaxed) - 1;
+            POOLED.store(pooled, Relaxed);
+            LOW.store(LOW.load(Relaxed).min(pooled), Relaxed);
             (page, None)
         } else {
             let top = RELEASED_TOP.load(Relaxed);
@@ -453,6 +475,7 @@ fn new_page(heap: *mut Heap, c: usize) -> *mut Page {
                 (null_mut(), None)
             } else {
                 RELEASED_TOP.store(top - 1, Relaxed);
+                REUSES.store(REUSES.load(Relaxed) + 1, Relaxed);
                 (null_mut(), Some(RELEASED[top - 1].load(Relaxed) as usize))
             }
         }
@@ -663,7 +686,13 @@ unsafe fn retire(heap: *mut Heap, page: *mut Page) {
             unlink(heap, page);
         }
         let _held = lock(&POOL_LOCK);
-        (*page).next = POOL.load(Relaxed);
+        let head = POOL.load(Relaxed);
+        (*page).next = head;
+        if head.is_null() {
+            POOL_TAIL.store(page, Relaxed);
+        } else {
+            (*head).prev = page;
+        }
         POOL.store(page, Relaxed);
         POOLED.store(POOLED.load(Relaxed) + 1, Relaxed);
     }
@@ -671,37 +700,89 @@ unsafe fn retire(heap: *mut Heap, page: *mut Page) {
 
 /// Gives the pool's pages past the first `KEEP` back to the system.
 ///
-/// For a process about to sit idle, such as `buri lsp` between requests. A
-/// build doesn't call it: its pages are about to be reused or the process is
-/// about to exit, and releasing them cost it 1–2%.
+/// For a process about to sit idle, such as `buri lsp` between requests or a
+/// compiled program about to wait. A build doesn't call it: its pages are
+/// about to be reused or the process is about to exit, and releasing them cost
+/// it 1–2%.
 pub fn trim() {
     if !os::RELEASES || POOLED.load(Relaxed) <= KEEP {
         return;
     }
-    let mut excess = {
+    let excess = {
         let _held = lock(&POOL_LOCK);
-        if POOLED.load(Relaxed) <= KEEP {
-            return;
-        }
-        let mut page = POOL.load(Relaxed);
-        // Keep the first `KEEP`, detach the rest.
-        let mut kept = 1;
-        while kept < KEEP && !page.is_null() {
-            // SAFETY: pooled pages, and the lock is held.
-            page = unsafe { (*page).next };
-            kept += 1;
-        }
-        if page.is_null() {
-            return;
-        }
-        // SAFETY: as above.
-        let rest = unsafe { std::mem::replace(&mut (*page).next, null_mut()) };
-        POOLED.store(KEEP, Relaxed);
-        rest
+        detach_oldest(POOLED.load(Relaxed).saturating_sub(KEEP))
     };
+    release(excess);
+}
+
+/// One tick of the pool's clock. Each [`WINDOW`] ticks, unless the pool grew
+/// in them, gives back the pages past the first `KEEP` that no heap took.
+///
+/// A compiled program ticks it on each sweep of its block cache, so the clock
+/// counts allocator work, not time, and a run decays the same way every time.
+/// Pages a heap takes within a window stay, and so does everything while the
+/// pool grows, which is a program freeing a structure, however long that
+/// takes. When each sweep gave back every page past `KEEP`, a program that
+/// frees a tree and builds another faulted the pages in again, and one that
+/// frees a 1.5 GB tree page by page (`deriv`) took 19% longer, one `madvise`
+/// a page. What stays past `KEEP` is never more than the program once had
+/// live, since the pool is used before any new page. A program that frees a
+/// lot and then runs small gives it back within two windows, and one that
+/// waits gives it back then ([`trim`]).
+pub fn decay() {
+    let ticks = TICKS.load(Relaxed) + 1;
+    if ticks < WINDOW {
+        TICKS.store(ticks, Relaxed);
+        return;
+    }
+    TICKS.store(0, Relaxed);
+    let excess = {
+        let _held = lock(&POOL_LOCK);
+        let pooled = POOLED.load(Relaxed);
+        let unused = if pooled > START.load(Relaxed) {
+            0
+        } else {
+            LOW.load(Relaxed).saturating_sub(KEEP)
+        };
+        let excess = detach_oldest(unused);
+        let pooled = POOLED.load(Relaxed);
+        START.store(pooled, Relaxed);
+        LOW.store(pooled, Relaxed);
+        excess
+    };
+    release(excess);
+}
+
+/// Takes the pool's `n` oldest pages off it, linked oldest first through
+/// `prev`. The caller holds the pool's lock, and leaves at least one page.
+fn detach_oldest(n: usize) -> *mut Page {
+    if n == 0 {
+        return null_mut();
+    }
+    let first = POOL_TAIL.load(Relaxed);
+    let mut last = first;
+    // SAFETY: pooled pages, and the caller holds the lock. At least one page
+    // stays, so each of the `n` has a newer one.
+    unsafe {
+        for _ in 1..n {
+            last = (*last).prev;
+        }
+        let tail = std::mem::replace(&mut (*last).prev, null_mut());
+        (*tail).next = null_mut();
+        POOL_TAIL.store(tail, Relaxed);
+    }
+    let pooled = POOLED.load(Relaxed) - n;
+    POOLED.store(pooled, Relaxed);
+    LOW.store(LOW.load(Relaxed).min(pooled), Relaxed);
+    first
+}
+
+/// Gives each page of a run [`detach_oldest`] took back to the system, onto
+/// `RELEASED`.
+fn release(mut excess: *mut Page) {
     while !excess.is_null() {
-        // SAFETY: detached from the pool above, so these pages are this call's.
-        let next = unsafe { (*excess).next };
+        // SAFETY: detached from the pool, so these pages are this call's.
+        let next = unsafe { (*excess).prev };
         let index = (excess.addr() - BASE.load(Relaxed).addr()) / PAGE;
         os::release(excess.cast());
         {
@@ -709,9 +790,16 @@ pub fn trim() {
             let top = RELEASED_TOP.load(Relaxed);
             RELEASED[top].store(index as u32, Relaxed);
             RELEASED_TOP.store(top + 1, Relaxed);
+            RELEASES.store(RELEASES.load(Relaxed) + 1, Relaxed);
         }
         excess = next;
     }
+}
+
+/// How many pages have gone back to the system, and how many of those were
+/// taken again, each one faulted in again, so far in this run.
+pub fn pages_released_and_reused() -> (u64, u64) {
+    (RELEASES.load(Relaxed) as u64, REUSES.load(Relaxed) as u64)
 }
 
 /// Giving a page's memory back to the system, and taking it again.
@@ -1482,6 +1570,56 @@ mod tests {
                     unsafe { check(p as *mut u8, 1000, i) };
                     unsafe { Allocator.dealloc(p as *mut u8, layout(1000)) };
                 }
+            });
+        });
+    }
+
+    /// At the end of each window of `decay` ticks, unless the pool grew, the
+    /// pages past `KEEP` that no heap took during it go back, and the rest
+    /// stay.
+    #[test]
+    fn pooled_pages_go_back_after_a_window_no_heap_took_them_in() {
+        let _one = serial();
+        let per_page = PAGE / 1024;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let alloc = |pages: usize| -> Vec<usize> {
+                    (0..pages * per_page)
+                        .map(|_| unsafe { Allocator.alloc(layout(1000)) } as usize)
+                        .collect()
+                };
+                let free = |blocks: Vec<usize>| {
+                    for p in blocks {
+                        unsafe { Allocator.dealloc(p as *mut u8, layout(1000)) };
+                    }
+                };
+                let window = || {
+                    for _ in 0..WINDOW {
+                        decay();
+                    }
+                };
+                trim();
+                TICKS.store(0, Relaxed);
+                window();
+                free(alloc(KEEP + 64));
+                let grown = POOLED.load(Relaxed);
+                assert!(grown > KEEP + 32);
+                let released = RELEASES.load(Relaxed);
+                // The pool grew in this window, so nothing goes.
+                window();
+                assert_eq!(POOLED.load(Relaxed), grown);
+                assert_eq!(RELEASES.load(Relaxed), released);
+                let taken = alloc(16);
+                let low = POOLED.load(Relaxed);
+                free(taken);
+                let back = POOLED.load(Relaxed);
+                assert!(low + 8 < back);
+                // Only the pages no heap took go.
+                window();
+                assert_eq!(POOLED.load(Relaxed), KEEP + back - low);
+                assert_eq!(RELEASES.load(Relaxed), released + low - KEEP);
+                window();
+                assert_eq!(POOLED.load(Relaxed), KEEP);
             });
         });
     }

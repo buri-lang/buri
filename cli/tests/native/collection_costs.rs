@@ -649,7 +649,7 @@ fn a_swap_of_records_answers_whether_held_or_past_the_end() {
 /// `replaceAt`s each kept their whole slow path in the body, which put it over
 /// LLVM's inlining threshold once it had two callers: a swap step cost 52
 /// instructions. The slow paths are now one shared out-of-line call, the swap
-/// inlines, and a step is about 36. The bound is 45.
+/// inlines, and a step is about 36. The bound is 38.
 ///
 /// A write step was 33 and is now 26: its loop takes the list over on entry
 /// and skips the count test. The swap's test sits in its own function, which
@@ -669,9 +669,9 @@ fn a_generic_swap_with_two_callers_inlines() {
         let (Some(swap), Some(_)) = (swap, write) else {
             continue;
         };
-        if backend == "llvm" && swap > 45 {
+        if backend == "llvm" && swap > 38 {
             failures.push(format!(
-                "{backend}: a swap step is {swap} instructions, over 45"
+                "{backend}: a swap step is {swap} instructions, over 38"
             ));
         }
     }

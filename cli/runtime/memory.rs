@@ -1317,11 +1317,12 @@ impl Cache {
         }
         self.publish();
         big_sweep();
-        // The pages under the blocks just released, past the pool's 8 MB. Not
-        // in a test build: there the pool isn't the global allocator's, and
-        // its own tests count every page in it.
+        // A tick of the pool's clock: the pages past its 8 MB that have sat
+        // unused long enough go back. Not in a test build: there the pool
+        // isn't the global allocator's, and its own tests count every page in
+        // it.
         #[cfg(not(test))]
-        crate::allocator::trim();
+        crate::allocator::decay();
     }
 
     /// Return up to `n` blocks of slot `idx` to the global allocator.
@@ -3517,6 +3518,26 @@ pub unsafe extern "C" fn buri_rt_heap_stats(out: *mut BuriHeapStats) {
             arena_released_bytes: ARENA_RELEASED_BYTES.load(Ordering::Relaxed),
         });
     }
+}
+
+/// How many pages the allocator has given back to the system so far in this
+/// run.
+///
+/// A probe: `cli/tests/native/page_decay.rs` links a destructor that prints
+/// it and [`buri_rt_pages_reused`], so a test can say a program gave its
+/// memory back, or kept the pages it builds in again, without measuring the
+/// process.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_pages_released() -> u64 {
+    crate::allocator::pages_released_and_reused().0
+}
+
+/// How many pages the allocator has taken again after giving them back, each
+/// one faulted in again, so far in this run. A probe, like
+/// [`buri_rt_pages_released`].
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_pages_reused() -> u64 {
+    crate::allocator::pages_released_and_reused().1
 }
 
 /// Blocks allocated and not yet freed. A test asserts it is zero at exit.

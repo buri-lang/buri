@@ -681,6 +681,10 @@ mod constant_tables;
 // answer, and how many blocks the refills take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod emptying_removes;
+// A large heap freed and built again, or freed before the program goes on
+// small: how many pages go back to the system and come back.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod page_decay;
 // A list read in a call's later argument after an earlier one handed it on:
 // what each way of writing it answers, and what a step costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
