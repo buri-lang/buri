@@ -5485,9 +5485,14 @@ fn rewrite(
             continue;
         };
         if key == JSON_DECODE {
-            let Some(decoder) = routed.get(&(Op::FromJson, d)).copied() else {
-                continue;
-            };
+            // `run` asked for a decoder for every descriptor `json.decode`
+            // was handed, and it's always there: `FromJson` is only ever
+            // derived, and a derive is refused unless every field implements
+            // it, so nothing a function or a context type poisons is decoded.
+            let decoder = routed
+                .get(&(Op::FromJson, d))
+                .copied()
+                .or_ice("every decoded type has a generated decoder");
             let root = root.or_ice("a decoder is generated only where `core/json` is loaded");
             decoder_body(program.funcs.get_mut(i), decoder, root.clone());
             continue;

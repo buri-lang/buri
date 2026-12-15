@@ -30,6 +30,7 @@ stdlib_chain: 5515 bytes artifact, 1158 generated
 str_match: 3078 bytes artifact, 748 generated
 structs: 3858 bytes artifact, 895 generated
 tail_closure: 5159 bytes artifact, 3156 generated
+tail_folded_nested_match: 3227 bytes artifact, 772 generated
 tail_mutual: 3388 bytes artifact, 988 generated
 tail_mutual_folded: 3296 bytes artifact, 729 generated
 tail_rebound_tuple: 3761 bytes artifact, 1601 generated
@@ -47,5 +48,5 @@ ui_theme: 53265 bytes artifact, 13213 generated
 ui_theme_and_computed: 53652 bytes artifact, 8118 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 605563 bytes artifact, 185027 generated
+total: 608790 bytes artifact, 185799 generated
 largest function: 12140 bytes, ui_animation/$tree_render

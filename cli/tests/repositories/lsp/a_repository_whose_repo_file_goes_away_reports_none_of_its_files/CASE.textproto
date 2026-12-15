@@ -1,0 +1,9 @@
+doc: "a workspace report after REPO.buri goes away names none of the files that were the repository's, and the server says the repository will not open"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}
