@@ -19,11 +19,12 @@
     reason = "every operand is a count of things already in memory — nodes in a body, functions in the program, slots in one function's local table — and nothing here subtracts, so no sum or product can leave the range of the machine holding them"
 )]
 
+use crate::compiler::middle::layout::Cycles;
 use crate::compiler::middle::monomorphize::{Func, Program};
 use crate::compiler::middle::strongly_connected;
 use crate::compiler::semantics::layered::{Dense, Shift};
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
-use crate::compiler::semantics::types::{FuncIdx, LocalId};
+use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty};
 
 /// How many times the pipeline may run.
 ///
@@ -79,12 +80,15 @@ const HANDED: usize = 64;
 /// what lets two programs build a function they share alike.
 pub fn run(program: &mut Program) -> Stats {
     let mut stats = Stats::default();
-    let mut own: Dense<FuncIdx, Own> = program.funcs.map(Own::of);
+    let mut own: Dense<FuncIdx, Own> = program.funcs.map(|_| Own::default());
+    for (i, func) in program.funcs.entries() {
+        *own.get_mut(i) = Own::of(i, func);
+    }
     // Measured once, from the original bodies: the ceiling must not move as
     // inlining grows a function, or a chain of small functions compounds.
     let limits: Dense<FuncIdx, usize> = own.map(|o| o.size * 2 + GROWTH);
     let mut live = Live::of(program, &own);
-    let graph = Graph::of(&own, &live);
+    let graph = Graph::of(program, &own, &live);
 
     // Whether a walk of a function's body could act on something the last one
     // didn't: it pasted or folded something, or it was never walked.
@@ -106,12 +110,12 @@ pub fn run(program: &mut Program) -> Stats {
             }
             let walked = walk(program, &own, &graph, &mut live, i, *limits.get(i));
             for j in walked.moved {
-                *own.get_mut(j) = Own::of(program.funcs.get(j));
+                *own.get_mut(j) = Own::of(j, program.funcs.get(j));
             }
             let touched = walked.inlined > 0 || walked.folded > 0;
             if touched {
                 let before = own.get(i).facts();
-                *own.get_mut(i) = Own::of(program.funcs.get(i));
+                *own.get_mut(i) = Own::of(i, program.funcs.get(i));
                 if own.get(i).facts() != before {
                     *changed.get_mut(i) = step;
                 }
@@ -265,11 +269,14 @@ struct Graph {
     /// stays trivial once it takes its callees' bodies: a wrapper that takes
     /// its single-use callee's body is still inlined into its callers.
     built: Dense<FuncIdx, usize>,
+    /// Each function's return type when it is a type whose values box some of
+    /// their fields, as a tree's nodes do: what [`Use::Rebuilds`] asks for.
+    rebuilt: Dense<FuncIdx, Option<Ty>>,
 }
 
 impl Graph {
     /// `live` holds the counts before anything is pasted.
-    fn of(own: &Dense<FuncIdx, Own>, live: &Live) -> Graph {
+    fn of(program: &Program, own: &Dense<FuncIdx, Own>, live: &Live) -> Graph {
         let mut recursive = own.map(|_| false);
         let mut single = own.map(|_| None);
         for (i, o) in own.entries() {
@@ -299,13 +306,34 @@ impl Graph {
             recursive,
             single,
             built: own.map(|o| o.size),
+            rebuilt: Self::rebuilt(program, own),
         }
+    }
+
+    /// [`Graph::rebuilt`]. The type analysis runs only for a program with a
+    /// [`Use::Rebuilds`] call in it; pasting never makes one, since that would
+    /// take a body that calls its caller, and such a callee is recursive.
+    fn rebuilt(program: &Program, own: &Dense<FuncIdx, Own>) -> Dense<FuncIdx, Option<Ty>> {
+        let asked = own
+            .iter()
+            .any(|o| o.edges.iter().any(|(_, call)| *call == Use::Rebuilds));
+        if !asked {
+            return program.funcs.map(|_| None);
+        }
+        let cycles = Cycles::from_shapes(&program.shapes);
+        program.funcs.map(|f| {
+            f.ret
+                .head()
+                .is_some_and(|con| cycles.recursive(con))
+                .then_some(f.ret)
+        })
     }
 
     /// Whether `caller` may replace a call to `callee` with its body, while
     /// `caller` is still within its limit: `callee` is trivial as it ended up,
-    /// or it was trivial as built or is single-use with its call in `caller`,
-    /// and it ended up within [`SINGLE_USE`].
+    /// or it was trivial as built, is single-use with its call in `caller`, or
+    /// is called with `caller`'s own answer and returns the same boxing type
+    /// ([`Use::Rebuilds`]), and it ended up within [`SINGLE_USE`].
     ///
     /// The cap is on the finished body. Without it, a chain of thousands of
     /// wrappers, each pasting the one before, grows without bound, and bodies
@@ -336,6 +364,10 @@ impl Graph {
         trivial
             || (*self.single.get(callee) == Some(caller) && small)
             || (call == Use::Handed && c.size <= HANDED)
+            || (call == Use::Rebuilds
+                && small
+                && self.rebuilt.get(callee).is_some()
+                && self.rebuilt.get(callee) == self.rebuilt.get(caller))
     }
 }
 
@@ -348,10 +380,28 @@ enum Use {
     Call,
     /// By a direct call with a lambda that captures among its arguments.
     Handed,
+    /// By a direct call with a call of the caller itself among its arguments,
+    /// as `balance(insert(left, key), ...)` inside `insert`. Inlined there up
+    /// to [`SINGLE_USE`], wherever else the callee is called, when it returns
+    /// the type its caller does and that type boxes fields of its own.
+    ///
+    /// A recursive function that rebuilds a tree takes its node apart into
+    /// registers and frees the blocks that held it. Called, the callee boxes
+    /// the same fields again in blocks it allocates; pasted, the caller's
+    /// lowering builds them in the blocks it freed. A red-black insert that
+    /// way allocated about 9.6 blocks a step, and one once its balances were
+    /// pasted.
+    Rebuilds,
 }
 
 impl Use {
-    fn of(args: &[Expr]) -> Use {
+    fn of(caller: FuncIdx, args: &[Expr]) -> Use {
+        let rebuilds = args
+            .iter()
+            .any(|a| matches!(&a.kind, ExprKind::CallFunc { func, .. } if *func == caller));
+        if rebuilds {
+            return Use::Rebuilds;
+        }
         let handed = args
             .iter()
             .any(|a| matches!(&a.kind, ExprKind::Lambda { captures, .. } if !captures.is_empty()));
@@ -371,6 +421,7 @@ impl Use {
 ///
 /// A function is measured again only when a walk changed its body, rather than
 /// every function every round.
+#[derive(Default)]
 struct Own {
     size: usize,
     has_try: bool,
@@ -382,7 +433,7 @@ struct Own {
 }
 
 impl Own {
-    fn of(func: &Func) -> Own {
+    fn of(me: FuncIdx, func: &Func) -> Own {
         let mut own = Own {
             size: 0,
             has_try: false,
@@ -393,7 +444,9 @@ impl Own {
         typed::walk(body, &mut |e| {
             own.size += 1;
             match &e.kind {
-                ExprKind::CallFunc { func, args } => own.edges.push((*func, Use::of(args))),
+                ExprKind::CallFunc { func, args } => {
+                    own.edges.push((*func, Use::of(me, args)));
+                }
                 ExprKind::FuncRef(func) => own.edges.push((*func, Use::Ref)),
                 ExprKind::Try { .. } => own.has_try = true,
                 _ => {}
@@ -599,7 +652,7 @@ impl Paste<'_> {
         let callee = *func;
         if !self
             .graph
-            .inlinable(self.own, self.caller, callee, Use::of(args))
+            .inlinable(self.own, self.caller, callee, Use::of(self.caller, args))
         {
             return;
         }
@@ -751,8 +804,9 @@ mod tests {
     use super::*;
     use crate::compiler::middle::func_id;
     use crate::compiler::middle::local_id;
+    use crate::compiler::middle::monomorphize::ConShape;
     use crate::compiler::semantics::name::Name;
-    use crate::compiler::semantics::types::{FieldId, Ty};
+    use crate::compiler::semantics::types::{FieldId, Ty, TyConId};
     use crate::diagnostics::{FileId, Span};
     use std::collections::HashSet;
 
@@ -927,6 +981,67 @@ mod tests {
 
         let stats = run(&mut p);
         assert_eq!(stats.inlined, 0, "a member of a cycle was inlined");
+    }
+
+    /// `helper` has two callers and is more than trivial, so only the one that
+    /// hands it its own answer, the recursive `rebuild`, takes its body: all
+    /// three return `Tree`, whose one variant holds a `Tree`. Returning a type
+    /// that boxes nothing, `rebuild` keeps its call.
+    #[test]
+    fn a_body_called_with_its_callers_answer_is_inlined_there_only() {
+        let tree_id = {
+            let table: Dense<TyConId, ()> = std::iter::once(()).collect();
+            table.ids().last().expect("one constructor")
+        };
+        let tree = Ty::con(tree_id, []);
+        let programs = |ret: Ty| {
+            let helper = func(
+                "helper",
+                vec![0],
+                1,
+                Some(e(ExprKind::Tuple(vec![local(0); 7]))),
+            );
+            let rebuild = func(
+                "rebuild",
+                vec![0],
+                1,
+                Some(call(2, vec![call(1, vec![local(0)])])),
+            );
+            let main = func(
+                "main",
+                vec![0],
+                1,
+                Some(e(ExprKind::Tuple(vec![
+                    call(1, vec![local(0)]),
+                    call(2, vec![local(0)]),
+                ]))),
+            );
+            let mut p = program(vec![main, rebuild, helper]);
+            p.shapes.cons = vec![ConShape::Enum(vec![tree])];
+            for f in p.funcs.iter_mut() {
+                f.ret = ret;
+            }
+            p
+        };
+        assert_eq!(
+            run(&mut programs(Ty::ERROR)).inlined,
+            0,
+            "a type that boxes nothing"
+        );
+
+        let mut p = programs(tree);
+        assert_eq!(run(&mut p).inlined, 1);
+        let calls = |f: usize| {
+            let mut callees = Vec::new();
+            typed::walk(p.funcs.as_slice()[f].body().unwrap(), &mut |e| {
+                if let ExprKind::CallFunc { func, .. } = &e.kind {
+                    callees.push(*func);
+                }
+            });
+            callees
+        };
+        assert_eq!(calls(1), vec![func_id(1)], "rebuild still calls helper");
+        assert_eq!(calls(0), vec![func_id(1), func_id(2)], "main took helper");
     }
 
     /// `Program::entry` and `TestEntry::func` are slot indices, so a pass that

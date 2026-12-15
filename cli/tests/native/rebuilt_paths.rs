@@ -504,3 +504,162 @@ fn a_node_rebuilt_past_a_color_test_reuses_its_block() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A red-black tree that `steps` fills with one key per step, in an order
+/// that rotates nodes on most steps. `balanceLeft` and `balanceRight` each
+/// take what `ins` answers, and `lifted` calls them too, so neither is called
+/// from one place only. `main` takes the mode and the step count and prints
+/// the tree's key count after the steps in mode `insert`, and 0 in mode
+/// `none`.
+const INSERTS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Environment, Stdout };
+
+enum Color {
+    Red,
+    Black,
+}
+
+enum Tree {
+    Leaf,
+    Node(Color, Tree, Int, Bool, Tree),
+}
+
+fn isRed(t: Tree): Bool {
+    match (t) {
+        .Node(.Red, _, _, _, _) => true,
+        _ => false,
+    }
+}
+
+fn blackened(t: Tree): Tree {
+    match (t) {
+        .Node(_, l, k, v, r) => .Node(.Black, l, k, v, r),
+        .Leaf => .Leaf,
+    }
+}
+
+fn reddened(t: Tree): Tree {
+    match (t) {
+        .Node(_, l, k, v, r) => .Node(.Red, l, k, v, r),
+        .Leaf => .Leaf,
+    }
+}
+
+fn ins(t: Tree, kx: Int): Tree {
+    match (t) {
+        .Leaf => .Node(.Red, .Leaf, kx, true, .Leaf),
+        .Node(.Red, a, ky, vy, b) => {
+            if (kx < ky) {
+                .Node(.Red, ins(a, kx), ky, vy, b)
+            } else {
+                .Node(.Red, a, ky, vy, ins(b, kx))
+            }
+        },
+        .Node(.Black, a, ky, vy, b) => {
+            if (kx < ky) {
+                if (isRed(a)) {
+                    balanceLeft(ins(a, kx), ky, vy, b)
+                } else {
+                    .Node(.Black, ins(a, kx), ky, vy, b)
+                }
+            } else if (isRed(b)) {
+                balanceRight(a, ky, vy, ins(b, kx))
+            } else {
+                .Node(.Black, a, ky, vy, ins(b, kx))
+            }
+        },
+    }
+}
+
+fn balanceLeft(l: Tree, k: Int, v: Bool, r: Tree): Tree {
+    match (l) {
+        .Node(_, .Node(.Red, lx, kx, vx, rx), ky, vy, ry) => {
+            .Node(.Red, .Node(.Black, lx, kx, vx, rx), ky, vy, .Node(.Black, ry, k, v, r))
+        },
+        .Node(_, ly, ky, vy, .Node(.Red, lx, kx, vx, rx)) => {
+            .Node(.Red, .Node(.Black, ly, ky, vy, lx), kx, vx, .Node(.Black, rx, k, v, r))
+        },
+        _ => .Node(.Black, l, k, v, r),
+    }
+}
+
+fn balanceRight(l: Tree, k: Int, v: Bool, r: Tree): Tree {
+    match (r) {
+        .Node(_, .Node(.Red, lx, kx, vx, rx), ky, vy, ry) => {
+            .Node(.Red, .Node(.Black, l, k, v, lx), kx, vx, .Node(.Black, rx, ky, vy, ry))
+        },
+        .Node(_, lx, kx, vx, .Node(.Red, ly, ky, vy, ry)) => {
+            .Node(.Red, .Node(.Black, l, k, v, lx), kx, vx, .Node(.Black, ly, ky, vy, ry))
+        },
+        _ => .Node(.Black, l, k, v, r),
+    }
+}
+
+fn lifted(t: Tree): Tree {
+    match (t) {
+        .Node(_, l, k, v, r) => balanceRight(reddened(l), k, v, balanceLeft(reddened(r), k, v, .Leaf)),
+        .Leaf => .Leaf,
+    }
+}
+
+fn count(t: Tree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Node(_, l, _, v, r) => count(l) + (if (v) { 1 } else { 0 }) + count(r),
+    }
+}
+
+fn steps(t: Tree, i: Int): Tree {
+    if (i == 0) { t } else { steps(blackened(ins(t, i * 7 % 100003)), i - 1) }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let n = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let mode = args.first().withDefault("none");
+  let answer = if (mode == "insert") { count(steps(.Leaf, n)) } else if (mode == "lifted") { count(lifted(steps(.Leaf, n))) } else { 0 };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The most instructions a step of [`INSERTS`] may cost on LLVM.
+const INSERT_STEP: u64 = 1_800;
+
+/// **A balance called with what a recursive call answers reuses the blocks
+/// that call's caller took apart, on LLVM.** `ins` takes its node apart into
+/// registers and hands the children to `balanceLeft`, which has callers
+/// besides `ins`, so it stayed a call. `ins` freed the blocks it took apart
+/// and the balance allocated new ones: about 9.6 blocks and 2,535
+/// instructions a step. Now a function called with its caller's own answer
+/// is pasted into that caller, so the balance builds its nodes in the blocks
+/// `ins` took apart, and a step allocates only the new key's block, under
+/// heap checking: about 1,598 instructions a step, under [`INSERT_STEP`].
+#[test]
+fn a_balance_of_a_recursive_answer_reuses_its_blocks() {
+    const STEPS: u64 = 20_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("inserts", INSERTS);
+        let steps = STEPS.to_string();
+        let (instructions, blocks) =
+            per_op(backend, &binary, "insert", &[&steps], STEPS, "20000\n");
+        eprintln!("{backend}: {instructions:?} instructions a step, {blocks} blocks");
+        if backend != "llvm" {
+            continue;
+        }
+        // The first key's node is the root, held in registers.
+        if blocks != STEPS - 1 {
+            failures.push(format!("{backend}: {blocks} blocks for {STEPS} steps"));
+        }
+        if let Some(i) = instructions.filter(|i| *i > INSERT_STEP) {
+            failures.push(format!(
+                "{backend}: {i} instructions a step, over {INSERT_STEP}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
