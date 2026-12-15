@@ -204,6 +204,9 @@ pub enum Work {
     /// Declarations' parts of the style graph added to it, whether walked or
     /// taken from another restyle (`styles.rs`).
     StylePartsDrawn,
+    /// Demands the style pass walked to sum up what each leaf reads
+    /// (`styles.rs`): each once per run, however many leaves read it.
+    StyleDemandsSummed,
     /// Functions a JavaScript artifact declares (`generate.rs`).
     JsFunctionsDeclared,
     /// Functions the JavaScript minifier folds (`javascript.rs`).
@@ -429,6 +432,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "findings keyed",
     "functions surveyed for styles",
     "style parts drawn",
+    "style demands summed for leaves",
     "javascript functions declared",
     "javascript functions folded",
     "functions instantiated",
