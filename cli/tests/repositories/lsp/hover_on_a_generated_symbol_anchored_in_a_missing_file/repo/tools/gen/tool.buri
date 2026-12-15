@@ -51,7 +51,10 @@ fn items<C: Allocator>(ctx: C, line: Str, at: Int): [ast.Item] {
                 let text = str.format(ctx, "export let ${split.0}: Int = ${value};");
                 let end = at + byteLen(ctx, line);
                 nodesOf(ctx, text).map(ctx, fn(item) => {
-                    ast.Item { kind: item.kind, origin: ast.origin("lib/wire/notes.txt", at, end) }
+                    ast.Item {
+                        kind: item.kind,
+                        origin: ast.origin("lib/wire/notes.txt", at, end),
+                    }
                 })
             },
         }
