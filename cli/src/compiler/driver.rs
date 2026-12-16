@@ -39,6 +39,7 @@ impl Analysis {
             reported: self.diagnostics.items.clone(),
             generated_rules: self.loaded.generated_rules.clone(),
             restyled: None,
+            reads: std::sync::Arc::default(),
         }
     }
 }
@@ -481,6 +482,9 @@ pub struct Share {
     pub generated_rules: Vec<crate::build::workspace::TargetId>,
     /// A program's own styles, once [`Shared::restyle`] has made them.
     pub restyled: Option<std::sync::Arc<crate::compiler::semantics::resolve::Restyled>>,
+    /// The files it reads that no key covers, worked out once for all its
+    /// outputs.
+    pub reads: std::sync::Arc<std::sync::OnceLock<Vec<std::path::PathBuf>>>,
 }
 
 impl Shared {
@@ -651,6 +655,7 @@ pub fn shared(
                 reported: Vec::new(),
                 generated_rules,
                 restyled: None,
+                reads: std::sync::Arc::default(),
             },
         );
     }

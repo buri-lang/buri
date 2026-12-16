@@ -5723,3 +5723,36 @@ fn the_stencil_backend_clears_its_block_stamped_rows_once_not_once_a_function() 
         "twice the functions, about as many rows cleared: {small} and {large}"
     );
 }
+
+/// **A program shared with others works out its unkeyed reads once for all
+/// its outputs.** Each output of a program in a build of several looked
+/// every file its program reads up among its rules' files again.
+#[test]
+fn a_shared_program_looks_its_reads_up_once_for_all_outputs() {
+    let looked_up = |outputs: usize| {
+        let scratch = Scratch::repo("profile-shared-program-outputs");
+        for name in ["a", "b"] {
+            let outputs: Vec<String> = (0..outputs)
+                .map(|i| format!("{{ platform: \"node\", artifact_name: \"{name}{i}\" }}"))
+                .collect();
+            scratch.write(
+                &format!("cmd/{name}/BUILD.buri"),
+                &format!("binary {{\n    outputs: [{}]\n}}\n", outputs.join(", ")),
+            );
+            scratch.write(
+                &format!("cmd/{name}/main.buri"),
+                "from \"node\" import { NodeHost };\n\n\
+                 export fn main(host: NodeHost): Result<(), Str> {\n    .Ok(())\n}\n",
+            );
+        }
+        let run = scratch.run_with_env(
+            &["build", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        work_count(&run.all(), "read paths looked up")
+    };
+    let one = looked_up(1);
+    assert!(one > Some(0.0), "no read was looked up");
+    assert_eq!(looked_up(3), one, "read paths looked up");
+}

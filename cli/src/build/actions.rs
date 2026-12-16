@@ -923,20 +923,24 @@ pub fn unkeyed_reads(
     )
 }
 
-/// [`unkeyed_reads`] for one program's share of a compilation.
+/// [`unkeyed_reads`] for one program's share of a compilation, worked out
+/// once for all its outputs.
 fn share_reads(
     session: &Session,
     target: TargetId,
     (analysis, share): Checked<'_>,
 ) -> Vec<PathBuf> {
-    let modules: Vec<&crate::compiler::modules::ModuleData> = share.modules(analysis).collect();
-    unkeyed_reads_over(
-        session,
-        target,
-        &share.generated_rules,
-        &modules,
-        &mut RulePaths::default(),
-    )
+    let reads = share.reads.get_or_init(|| {
+        let modules: Vec<&crate::compiler::modules::ModuleData> = share.modules(analysis).collect();
+        unkeyed_reads_over(
+            session,
+            target,
+            &share.generated_rules,
+            &modules,
+            &mut RulePaths::default(),
+        )
+    });
+    reads.clone()
 }
 
 /// [`unkeyed_reads`] for one target's share of a compilation of several: the
