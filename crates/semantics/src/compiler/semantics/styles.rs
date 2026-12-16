@@ -888,9 +888,23 @@ impl Remembered {
         let into = &mut self.drawn.numbers;
         // `Edges` numbers a node first.
         into.id(Demand::Node);
-        let mut renumber = |n: u32| match (n & !STOPPED).checked_sub(numbers.first) {
-            Some(i) => into.id(numbers.demands[i as usize]) | (n & STOPPED),
-            None => n,
+        let mut renumber = |n: u32| {
+            let (stopped, pending) = (n & STOPPED, n & PENDING != 0);
+            let n = n & !(STOPPED | PENDING);
+            match pending {
+                false => match n.checked_sub(numbers.first) {
+                    Some(i) => into.id(numbers.demands[i as usize]) | stopped,
+                    None => n | stopped,
+                },
+                true => match n.checked_sub(numbers.pending_first) {
+                    Some(i) => {
+                        let at = into.pending.len() as u32;
+                        into.pending.push(numbers.pending[i as usize]);
+                        at | PENDING | stopped
+                    }
+                    None => n | PENDING | stopped,
+                },
+            }
         };
         for (owner, mut drawn) in parts {
             for read in drawn.iter_mut().flat_map(|d| &mut d.part.reads) {
@@ -968,6 +982,9 @@ type Asked = Vec<(Query, bool)>;
 struct Drawn {
     asked: Asked,
     part: Part<Read>,
+    /// Where its reads went in the list of the run that drew it, whose walks
+    /// number them there.
+    at: usize,
 }
 
 /// The parts of the graph [`Remembered`] keeps, and the one numbering of
@@ -979,7 +996,8 @@ struct Drawings {
     numbers: Numbers,
 }
 
-/// Demands numbered in the order first seen, from `first` on.
+/// Demands numbered in the order first seen, from `first` on, and what the
+/// reads no walk has followed read, from `pending_first` on.
 #[derive(Default, Clone)]
 struct Numbers {
     ids: HashMap<Demand, u32>,
@@ -987,6 +1005,8 @@ struct Numbers {
     /// The number of the first demand in `demands`: where the numbering a
     /// relayed run took from ended, as its own numbers go on from there.
     first: u32,
+    pending: Vec<Demand>,
+    pending_first: u32,
 }
 
 impl Numbers {
@@ -2255,8 +2275,6 @@ struct Edges<'m> {
     own: Numbers,
     /// Every read drawn, [`GONE`] where taken out again.
     list: Vec<Read>,
-    /// What the reads in `list` read that no walk has followed yet.
-    pending: Vec<Demand>,
     /// The places in `list` of its first `indexed` reads, by what reads:
     /// each demand's are in `at` from `start` at its number to `start` at
     /// the next. `start` is empty while a read taken out is still in `at`.
@@ -2286,15 +2304,14 @@ struct Edges<'m> {
 impl<'m> Edges<'m> {
     /// A graph whose numbers go on from `base`'s, a node's first.
     fn new(base: Option<&'m Numbers>) -> Self {
-        let first = base.map_or(0, |b| b.end() as u32);
         let mut edges = Edges {
             base,
             own: Numbers {
-                first,
+                first: base.map_or(0, |b| b.end() as u32),
+                pending_first: base.map_or(0, |b| b.pending.len() as u32),
                 ..Numbers::default()
             },
             list: Vec::new(),
-            pending: Vec::new(),
             start: Vec::new(),
             at: Vec::new(),
             indexed: 0,
@@ -2328,6 +2345,14 @@ impl<'m> Edges<'m> {
         match self.base {
             Some(base) if n < self.own.first => base.demands[n as usize],
             _ => self.own.demands[n.saturating_sub(self.own.first) as usize],
+        }
+    }
+
+    /// What the pending read numbered `n` reads.
+    fn pending(&self, n: u32) -> Demand {
+        match self.base {
+            Some(base) if n < self.own.pending_first => base.pending[n as usize],
+            _ => self.own.pending[n.saturating_sub(self.own.pending_first) as usize],
         }
     }
 
@@ -2375,36 +2400,25 @@ impl<'m> Edges<'m> {
                 Some((d, id)) if d == from => id,
                 _ => self.id(from),
             };
-            let read = self.pending.len() as u32 | PENDING | if stopped { STOPPED } else { 0 };
-            self.pending.push(to);
+            let pending = (self.own.pending_first as usize).saturating_add(self.own.pending.len());
+            let read = pending as u32 | PENDING | if stopped { STOPPED } else { 0 };
+            self.own.pending.push(to);
             self.list.push((id, read));
             last = Some((from, id));
         }
         self.rest(owner, part, first, parts);
     }
 
-    /// Adds `owner`'s part as [`Edges::merge`] does, numbering every read
-    /// now, and gives it back numbered, to be kept.
-    fn number_all(
+    /// Adds `owner`'s part as [`Edges::merge`] does, and gives it back as
+    /// it went in, to be kept.
+    fn keep(
         &mut self,
         owner: Owner,
         part: Part,
         parts: &mut HashMap<Owner, std::ops::Range<usize>>,
     ) -> Part<Read> {
         let first = self.list.len();
-        self.list.reserve(part.reads.len());
-        let mut last: Option<(Demand, u32)> = None;
-        for &(from, to, stopped) in &part.reads {
-            crate::profile::work(crate::profile::Work::StyleReadsNumbered, 1);
-            let id = match last {
-                Some((d, id)) if d == from => id,
-                _ => self.id(from),
-            };
-            let read = self.id(to) | if stopped { STOPPED } else { 0 };
-            self.list.push((id, read));
-            last = Some((from, id));
-        }
-        self.rest(owner, &part, first, parts);
+        self.merge(owner, &part, parts);
         Part {
             reads: self.list[first..].to_vec(),
             stops: part.stops,
@@ -2521,7 +2535,7 @@ impl<'m> Edges<'m> {
         }
         crate::profile::work(crate::profile::Work::StyleReadsNumbered, 1);
         let stopped = to & STOPPED;
-        let n = self.id(self.pending[(to & !(PENDING | STOPPED)) as usize]) | stopped;
+        let n = self.id(self.pending(to & !(PENDING | STOPPED))) | stopped;
         self.list[place].1 = n;
         n
     }
@@ -3194,8 +3208,15 @@ impl<'a> Flow<'a> {
             false => reach.found,
         };
         flow.demanded = edges.read_by_node(false);
-        // What this run kept is numbered as its graph is.
+        // What this run kept is numbered as its graph is, each read a walk
+        // followed with what it reads.
         if let Some(keeps) = drawn.keeps() {
+            for drawn in keeps.parts.values_mut().flatten() {
+                let list = edges.list.iter().skip(drawn.at);
+                for (read, now) in drawn.part.reads.iter_mut().zip(list) {
+                    read.1 = now.1;
+                }
+            }
             keeps.numbers = edges.own.clone();
         }
         flow.touched = std::mem::take(&mut edges.stops);
@@ -3328,9 +3349,10 @@ impl<'a> Flow<'a> {
         self.asking();
         draw(&mut part);
         let asked = self.asked();
-        let part = into.number_all(owner, part, parts);
+        let at = into.list.len();
+        let part = into.keep(owner, part, parts);
         let drawn = kept.parts.entry(owner).or_default();
-        drawn.push(Drawn { asked, part });
+        drawn.push(Drawn { asked, part, at });
     }
 
     /// Starts keeping the questions asked.
