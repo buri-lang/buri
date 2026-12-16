@@ -9547,6 +9547,64 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.intrinsic(&self.module, id, overloads, args, "int")
     }
 
+    /// `memmove(dst, src, n)`, with up to 16 bytes copied in line: two loads
+    /// of 8 or 4 bytes that may overlap, the second ending at the last byte,
+    /// or the first, middle and last byte. Every load comes before any
+    /// store, so the ranges may overlap as a `memmove`'s may. The bytes a join adds are usually that few, and
+    /// libc's call costs more than they do.
+    fn move_bytes(
+        &mut self,
+        state: &mut Function<'ctx>,
+        dst: PointerValue<'ctx>,
+        src: PointerValue<'ctx>,
+        n: IntValue<'ctx>,
+    ) {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let k = |v: u64| word.const_int(v, false);
+        let done = self.ctx.append_basic_block(state.value, "move.done");
+        let call = self.ctx.append_basic_block(state.value, "move.call");
+        let small = self.ctx.append_basic_block(state.value, "move.small");
+        let big = b.icmp(IntPredicate::UGT, n, k(16), "move.big");
+        b.cond_br(big, call, small);
+        b.to_end(call);
+        b.memmove(dst, Align::of(1), src, Align::of(1), n);
+        b.br(done);
+        b.to_end(small);
+        // 8 to 16 bytes in two words, 4 to 7 in two halves, and 1 to 3 as
+        // the first, middle and last bytes.
+        let types = [self.ctx.i64_type(), self.ctx.i32_type(), self.ctx.i8_type()];
+        for (ty, least) in types.into_iter().zip([8, 4, 1]) {
+            let here = self.ctx.append_basic_block(state.value, "move.here");
+            let next = self.ctx.append_basic_block(state.value, "move.next");
+            let fits = b.icmp(IntPredicate::UGE, n, k(least), "move.fits");
+            b.cond_br(fits, here, next);
+            b.to_end(here);
+            let second = if least == 1 {
+                b.lshr(n, k(1), "move.mid")
+            } else {
+                b.sub(n, k(least), "move.tail")
+            };
+            let reads = [k(0), second].map(|at| {
+                let v = b.load_int(ty, b.offset(src, at, "move.src"), Align::of(1), "move.v");
+                (at, v)
+            });
+            let last = (least == 1).then(|| {
+                let at = b.sub(n, k(1), "move.last");
+                let v = b.load_int(ty, b.offset(src, at, "move.src"), Align::of(1), "move.v");
+                (at, v)
+            });
+            for (at, v) in reads.into_iter().chain(last) {
+                b.store(b.offset(dst, at, "move.dst"), v, Align::of(1));
+            }
+            b.br(done);
+            b.to_end(next);
+        }
+        // Nothing to copy.
+        b.br(done);
+        b.to_end(done);
+    }
+
     /// `str.concat`, growing a uniquely held left operand in place.
     ///
     /// Generated rather than called: the sequence is short enough that a `ccc`
@@ -9718,7 +9776,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let ptr_ty = self.ptr_ty();
         let written = self.declare_rt(runtime::STR_WRITTEN, &[ptr_ty.into()], None);
         self.call_c(b, written, &[a_base.into()]);
-        b.memmove(at, Align::of(1), b_ptr, Align::of(1), b_len);
+        self.move_bytes(state, at, b_ptr, b_len);
+        let b = state.b;
         // The join takes `a`'s count (`middle::rc`'s `TAKEN_NATIVELY`), so
         // the result holds the one the caller gave up and the count stays at
         // one. The `memmove` above writes through `a_base`, which is routinely
