@@ -8167,19 +8167,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         );
         // `BURI_OK` is `-1`, sign-extended into the `i32` the C side returns.
         let ok = i32t.const_int(runtime::BURI_OK as u64, true);
-        // The byte read in line is the `.Some` itself where the payload is
-        // one integer at the payload's own offset: it goes straight to the
-        // join, so the buffer is only the call's and the character stays in
-        // a register.
+        // The byte read in line is the `.Some` itself: it goes straight to
+        // the join, so the buffer is only the call's and the character stays
+        // in a register. `fast` comes only with `str.charAt`, whose
+        // `Option<Char>` is tagged, with the character its whole payload.
         let direct_slot = match enum_layout.repr {
             EnumRepr::Tagged { tag, payload } => {
                 let [_, slot] = repr::tagged(tag, payload, enum_layout.size);
                 match repr::slot_type(self.ctx, slot.ty) {
-                    BasicTypeEnum::IntType(t)
-                        if slot.offset == payload_at && t.get_bit_width() >= 32 =>
-                    {
-                        Some((tag, t))
-                    }
+                    BasicTypeEnum::IntType(t) => Some((tag, t)),
                     _ => None,
                 }
             }
