@@ -2038,10 +2038,6 @@ fn plain_decimal(src: &[u8], start: usize) -> Option<(u64, usize)> {
     }
 }
 
-/// Where the run of ordinary string content from `at` ends: at the first
-/// `"`, `\`, `$` or line break, eight bytes at a time. None of the four can
-/// be part of a longer UTF-8 sequence.
-#[inline]
 /// Whether another quote follows the one at `quote` on its line. A string
 /// can't span a line break, so one with no closing quote there is not a string.
 fn closes_on_its_line(src: &[u8], quote: usize) -> bool {
@@ -2051,6 +2047,10 @@ fn closes_on_its_line(src: &[u8], quote: usize) -> bool {
         .any(|&b| b == b'"')
 }
 
+/// Where the run of ordinary string content from `at` ends: at the first
+/// `"`, `\`, `$` or line break, eight bytes at a time. None of the four can
+/// be part of a longer UTF-8 sequence.
+#[inline]
 fn plain_str_end(src: &[u8], at: usize) -> usize {
     let mut at = at;
     while let Some(chunk) = src.get(at..).and_then(|rest| rest.first_chunk::<8>()) {
