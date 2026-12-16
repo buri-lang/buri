@@ -418,17 +418,23 @@ impl<'a, 'b> Infer<'a, 'b> {
         let want = self.as_prim(exp);
         let got = self.as_prim(&e.ty);
         if want == Some(Prim::Template) && got == Some(Prim::Str) {
-            let span = e.span;
-            let ty = self.prim(Prim::Template);
-            return typed::Expr::new(
-                typed::ExprKind::Template {
-                    parts: vec![typed::TemplatePart::Hole(e)],
-                },
-                ty,
-                span,
-            );
+            return self.widened(e);
         }
         e
+    }
+
+    /// The `Str` `e` as a `Template` of one hole. Out of line, because
+    /// [`Infer::coerce`] runs for every expression and rarely gets here.
+    #[inline(never)]
+    fn widened(&self, e: typed::Expr) -> typed::Expr {
+        let span = e.span;
+        typed::Expr::new(
+            typed::ExprKind::Template {
+                parts: vec![typed::TemplatePart::Hole(e)],
+            },
+            self.prim(Prim::Template),
+            span,
+        )
     }
 
     /// Whether a value of type `got` joining others of type `slot` makes them
@@ -530,7 +536,41 @@ impl<'a, 'b> Infer<'a, 'b> {
                 then,
                 else_,
                 span,
-            } => self.check_if(cond, then, else_, span, expected),
+            } => {
+                let bool_ty = self.prim(Prim::Bool);
+                let c = self.check_expr(cond, Some(&bool_ty));
+                // The condition must have type `Bool`. There is no truthiness.
+                let cond_span = self.tree().span(cond);
+                self.unify_at(cond_span, &c.ty, &bool_ty, "an `if` condition is");
+                let mut t = self.check_block(then, expected);
+                let mut f = self.check_expr(else_, expected.or(Some(&t.ty.clone())));
+                // Both branches must have the same type, except that a
+                // template branch beside a plain one makes the `if` a
+                // `Template`, and what it stands in judges that once. A plain
+                // `then` is widened only without an expected type: with one,
+                // the `else` was checked against it, and is where a mismatch
+                // belongs.
+                if !self.unifies(&f.ty, &t.ty) {
+                    if expected.is_none() && self.widens_to_template(&t.ty, &f.ty) {
+                        t = self.widened(t);
+                    } else if self.widens_to_template(&f.ty, &t.ty) {
+                        f = self.widened(f);
+                    } else {
+                        let else_span = self.tree().span(else_);
+                        self.unify_at(else_span, &f.ty, &t.ty, "the other branch is");
+                    }
+                }
+                let ty = t.ty;
+                typed::Expr::new(
+                    typed::ExprKind::If {
+                        cond: Box::new(c),
+                        then: Box::new(t),
+                        else_: Box::new(f),
+                    },
+                    ty,
+                    span,
+                )
+            }
             V::Match {
                 scrutinee,
                 arms,
@@ -2685,10 +2725,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             if !self.unifies(&c.ty, &elem_ty) {
                 if !from_context && self.widens_to_template(&elem_ty, &c.ty) {
                     elem_ty = self.prim(Prim::Template);
-                    checked = checked
-                        .into_iter()
-                        .map(|x| self.coerce(x, Some(&elem_ty)))
-                        .collect();
+                    checked = checked.into_iter().map(|x| self.widened(x)).collect();
                 } else {
                     let espan = self.tree().span(*e);
                     self.unify_at(espan, &c.ty, &elem_ty, "the element type is");
@@ -4044,53 +4081,6 @@ impl<'a, 'b> Infer<'a, 'b> {
         Some(self.c.import_path(info.module))
     }
 
-    /// An `if`, out of [`Infer::check_expr_inner`] so its widening doesn't
-    /// grow the frame every expression's check pays for.
-    #[inline(never)]
-    fn check_if(
-        &mut self,
-        cond: ExprId,
-        then: BlockId,
-        else_: ExprId,
-        span: Span,
-        expected: Option<&Ty>,
-    ) -> typed::Expr {
-        let bool_ty = self.prim(Prim::Bool);
-        let c = self.check_expr(cond, Some(&bool_ty));
-        // The condition must have type `Bool`. There is no truthiness.
-        let cond_span = self.tree().span(cond);
-        self.unify_at(cond_span, &c.ty, &bool_ty, "an `if` condition is");
-        let mut t = self.check_block(then, expected);
-        let mut f = self.check_expr(else_, expected.or(Some(&t.ty.clone())));
-        // Both branches must have the same type, except that a
-        // template branch beside a plain one makes the `if` a
-        // `Template`, and what it stands in judges that once. A plain
-        // `then` is widened only without an expected type: with one,
-        // the `else` was checked against it, and is where a mismatch
-        // belongs.
-        if !self.unifies(&f.ty, &t.ty) {
-            let template = self.prim(Prim::Template);
-            if expected.is_none() && self.widens_to_template(&t.ty, &f.ty) {
-                t = self.coerce(t, Some(&template));
-            } else if self.widens_to_template(&f.ty, &t.ty) {
-                f = self.coerce(f, Some(&template));
-            } else {
-                let else_span = self.tree().span(else_);
-                self.unify_at(else_span, &f.ty, &t.ty, "the other branch is");
-            }
-        }
-        let ty = t.ty;
-        typed::Expr::new(
-            typed::ExprKind::If {
-                cond: Box::new(c),
-                then: Box::new(t),
-                else_: Box::new(f),
-            },
-            ty,
-            span,
-        )
-    }
-
     fn check_match(
         &mut self,
         scrutinee: ExprId,
@@ -4126,7 +4116,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     checked = checked
                         .into_iter()
                         .map(|mut a| {
-                            a.body = self.coerce(a.body, Some(&result));
+                            a.body = self.widened(a.body);
                             a
                         })
                         .collect();
