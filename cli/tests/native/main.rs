@@ -616,6 +616,10 @@ mod archive_members;
 // counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod system_library;
+// A macOS program looks up its C library imports flat, not through
+// libSystem's re-exports, on every backend built in and every linker.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod startup_lookups;
 // A crash's core dump holds what the program used, not the 32 GiB its heap
 // reserved. Linux only: macOS writes no cores unless asked.
 #[cfg(all(

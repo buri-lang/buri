@@ -793,6 +793,12 @@ pub fn warm(target: Target, profile: Profile) {
     let _ = select(target, profile);
 }
 
+/// Has dyld look up each C library import in every loaded library's own
+/// exports, rather than search libSystem's 39 re-exported libraries through
+/// their re-export list: half the cost at startup, the same functions found.
+/// `build::splice::FLAT_LOOKUP` says why, for the links `buri` writes.
+const FLAT_NAMESPACE: &str = "-Wl,-flat_namespace";
+
 /// The driver and the linker for one target, probing `PATH`.
 ///
 /// The link directory is *not* a parameter, because it is named by the `link`
@@ -2007,6 +2013,7 @@ impl CDriver {
                 flags.push("-Wl,-dead_strip".into());
                 // Nothing loads an executable, so it needs no export trie.
                 flags.push("-Wl,-no_exported_symbols".into());
+                flags.push(FLAT_NAMESPACE.into());
                 // The third source of nondeterminism, on the linker's side of
                 // it. `ld64` records an `N_OSO` stab naming every input that
                 // carries debug information, as an absolute path — and the
@@ -2894,6 +2901,7 @@ impl CDriver {
         command.args(self.flavour.driver_flags());
         command.args(["-o", name, "main.o"]);
         command.arg(format!("-Wl,-force_load,{}", runtime_native::ARCHIVE_NAME));
+        command.arg(FLAT_NAMESPACE);
         crate::build::counted::add(crate::build::counted::Count::LinkProcesses);
         match spawn::output(&mut command) {
             Ok(out) if out.status.success() => Ok(()),

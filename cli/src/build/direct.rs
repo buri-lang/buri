@@ -41,7 +41,7 @@ use std::sync::OnceLock;
 
 use crate::build::image::{self, HostSymbols, Slots};
 use crate::build::splice::{
-    self, NewSection, NewSegment, Parsed, CODE_ATTRIBUTES, IMPORT, LC_BUILD_VERSION,
+    self, NewSection, NewSegment, Parsed, CODE_ATTRIBUTES, FLAT_LOOKUP, IMPORT, LC_BUILD_VERSION,
     LC_CODE_SIGNATURE, LC_DATA_IN_CODE, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_DYSYMTAB,
     LC_FUNCTION_STARTS, LC_LOAD_DYLIB, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT_64, LC_SYMTAB,
     LC_UUID, N_SECT, PAGE, SIGNED_PAGE, S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL, VM_EXECUTE, VM_READ,
@@ -222,8 +222,9 @@ const TEXT_VM: u64 = 0x1_0000_0000;
 const ROOM: u64 = 0x1000;
 const STUB: u64 = 12;
 const MH_EXECUTE: u32 = 2;
-/// `MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE`.
-const MH_FLAGS: u32 = 0x0020_0085;
+/// `MH_DYLDLINK | MH_PIE`, as lld's `-flat_namespace` writes: every import
+/// is a flat lookup (`splice::FLAT_LOOKUP`), so not `MH_TWOLEVEL`.
+const MH_FLAGS: u32 = 0x0020_0004;
 const MH_HAS_TLV_DESCRIPTORS: u32 = 0x0080_0000;
 /// macOS 14.0, as the linker driver's `-platform_version` gives it.
 const MACOS_14: u32 = 0x000e_0000;
@@ -1281,7 +1282,7 @@ impl<'r> Link<'r> {
         for import in &self.imports {
             let word = (u32::try_from(pool.len()).map_err(|_| "too many names")? << 9)
                 | (u32::from(import.weak) << 8)
-                | 1;
+                | FLAT_LOOKUP;
             fixups.extend_from_slice(&word.to_le_bytes());
             pool.extend_from_slice(import.name);
             pool.push(0);
@@ -1468,7 +1469,6 @@ impl<'r> Link<'r> {
             code: (self.code.0, code_section),
             text_vm: TEXT_VM,
             room: ROOM as usize,
-            libsystem: 1,
             hashes,
             directory: directory(text_size),
             uuid,

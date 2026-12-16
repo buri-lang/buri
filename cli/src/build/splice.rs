@@ -56,6 +56,14 @@ pub(super) const SIGNED_PAGE: usize = 4096;
 const PTR_64_OFFSET: u16 = 6;
 /// `DYLD_CHAINED_IMPORT`.
 pub(super) const IMPORT: u32 = 1;
+/// An import's library ordinal that has dyld look the name up in each loaded
+/// library's own exports, in load order: `BIND_SPECIAL_DYLIB_FLAT_LOOKUP`
+/// (-2) in a byte. Ordinal 1, libSystem, has it walk libSystem's 39
+/// re-exported libraries through their re-export list instead, at about twice
+/// the cost: 45 k instructions an import rather than 24 k, and an empty
+/// program has 67. The executable exports nothing, and libSystem's libraries
+/// load next, in their re-export order, so both find the same function.
+pub(super) const FLAT_LOOKUP: u32 = 0xfe;
 pub(super) const VM_READ: u32 = 1;
 pub(super) const VM_WRITE: u32 = 2;
 pub(super) const VM_EXECUTE: u32 = 4;
@@ -107,7 +115,6 @@ pub(super) struct Parsed {
     pub(super) text_vm: u64,
     /// Where the first section begins: the room the load commands have.
     pub(super) room: usize,
-    pub(super) libsystem: u32,
     /// Its page hashes, one per 4 KiB, from its signature.
     pub(super) hashes: Vec<[u8; 32]>,
     /// Its signature's code directory, up to the hashes.
@@ -421,8 +428,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
         .ok_or("a cut-short symbol pool")?;
     let mut pool_len = host_pool.len();
     for name in &new_imports {
-        let word = (u32::try_from(pool_len).map_err(|_| "too many names")? << 9)
-            | libsystem_ordinal(host)?;
+        let word = (u32::try_from(pool_len).map_err(|_| "too many names")? << 9) | FLAT_LOOKUP;
         fixups.extend_from_slice(&word.to_le_bytes());
         pool_len += name.len() + 1;
     }
@@ -802,12 +808,6 @@ fn linkedit_part(host: &Parsed, at: usize, field: usize) -> Result<&[u8], String
             .ok_or("a part of __LINKEDIT before it")?,
         u64::from(size),
     )
-}
-
-fn libsystem_ordinal(host: &Parsed) -> Result<u32, String> {
-    (host.libsystem < 256)
-        .then_some(host.libsystem)
-        .ok_or_else(|| "libSystem's ordinal is too big".to_string())
 }
 
 /// Appends an `LC_SEGMENT_64` for `seg`, whose offsets are from `base` in
