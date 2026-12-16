@@ -414,6 +414,21 @@ fn suites_styling_one_deep_helper_keep_only_their_own_styles() {
     scratch.run(&["test", "//..."]).ok().says("3 passed");
 }
 
+/// The `count` line of a `BURI_PROFILE` run of `suites` suites through a
+/// helper of `reads` reads.
+fn deep_count(suites: usize, reads: usize, count: &str) -> usize {
+    let scratch = Scratch::repo(&format!("shared-test-check-deep-count-{suites}"));
+    deep_suites(&scratch, suites, reads);
+    let run = scratch.run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    assert_eq!(run.tests_passed(), suites, "{}", indent(&run.all()));
+    let all = run.all();
+    all.lines()
+        .find_map(|l| l.strip_prefix(count)?.strip_prefix(' '))
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("no count:\n{}", indent(&all)))
+}
+
 /// **A suite numbers none of the reads it takes from the shared run.** Each
 /// suite's style pass looked up what every read it followed reads, so each
 /// more suite through a helper of `reads` reads cost about `reads` lookups.
@@ -421,21 +436,26 @@ fn suites_styling_one_deep_helper_keep_only_their_own_styles() {
 #[test]
 fn a_suite_numbers_no_read_it_takes_from_the_shared_run() {
     let reads = 40;
-    let numbered = |suites: usize| {
-        let scratch = Scratch::repo(&format!("shared-test-check-deep-numbered-{suites}"));
-        deep_suites(&scratch, suites, reads);
-        let run = scratch.run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
-        run.ok();
-        assert_eq!(run.tests_passed(), suites, "{}", indent(&run.all()));
-        let all = run.all();
-        all.lines()
-            .find_map(|l| l.strip_prefix("style reads numbered "))
-            .and_then(|n| n.trim().parse::<usize>().ok())
-            .unwrap_or_else(|| panic!("no count:\n{}", indent(&all)))
-    };
+    let numbered = |suites| deep_count(suites, reads, "style reads numbered");
     let (small, large) = (numbered(2), numbered(4));
     assert!(
         large.saturating_sub(small) < reads,
         "{small} reads numbered for 2 suites through {reads} reads, {large} for 4"
+    );
+}
+
+/// **A suite's escape loop reads none of the reads it takes from the shared
+/// run until it reaches them.** Each suite's first round read through every
+/// read in its graph for ones from what it had found, before it had found
+/// anything, so each more suite through a helper of `reads` reads cost
+/// about `reads` steps. A count of the reads read, which no load can move.
+#[test]
+fn a_suite_scans_no_read_it_takes_from_the_shared_run() {
+    let reads = 40;
+    let scanned = |suites| deep_count(suites, reads, "style reads scanned");
+    let (small, large) = (scanned(2), scanned(4));
+    assert!(
+        large.saturating_sub(small) < reads,
+        "{small} reads scanned for 2 suites through {reads} reads, {large} for 4"
     );
 }

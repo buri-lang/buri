@@ -2902,6 +2902,8 @@ impl Reach {
             true => self.followed,
             false => edges.list.len(),
         };
+        let scanned = edges.list.len().saturating_sub(drawn);
+        crate::profile::work(crate::profile::Work::StyleReadsScanned, scanned);
         for place in drawn..edges.list.len() {
             let from = edges.list[place].0;
             if self.found.get(from as usize) == Some(&true) {
