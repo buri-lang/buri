@@ -349,3 +349,93 @@ fn a_style_only_one_suite_gives_a_node_stays_a_value_in_the_other() {
     std::fs::remove_dir_all(scratch.path(".buri")).unwrap();
     scratch.run(&["test", "//..."]).ok().says("6 passed");
 }
+
+/// `suites` JavaScript suites, each giving a node a width of its own through
+/// `//lib/deep`'s `card`, which hands the styles through `reads` locals.
+/// Each suite asserts that its stylesheet holds its own width and not the
+/// next suite's.
+fn deep_suites(scratch: &Scratch, suites: usize, reads: usize) {
+    scratch.write(
+        "lib/deep/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    let hands: String = (1..=reads)
+        .map(|i| format!("    let s{i}: [Style] = s{};\n", i - 1))
+        .collect();
+    scratch.write(
+        "lib/deep/lib.buri",
+        &format!(
+            "from \"ui/node\" import * as ui;\n\
+             from \"ui/node\" import {{ Node }};\n\
+             from \"ui/style\" import {{ Style }};\n\n\
+             export fn card<C>(s0: [Style], children: [Node<C>]): Node<C> {{\n\
+             {hands}    ui.stack({{ styles: [.Group(s{reads})], children: children }})\n}}\n"
+        ),
+    );
+    for k in 0..suites {
+        let px = 300 + k;
+        scratch.write(
+            &format!("lib/s{k}/BUILD.buri"),
+            "library {\n    dependencies: [\"//lib/deep\"]\n\n    \
+             test {\n        sources: [\"test/t.buri\"]\n        backends: [JS]\n    }\n}\n",
+        );
+        scratch.write(
+            &format!("lib/s{k}/lib.buri"),
+            &format!(
+                "from \"ui/node\" import {{ Node }};\n\
+                 from \"//lib/deep\" import {{ card }};\n\n\
+                 export fn view<C>(): Node<C> {{\n    \
+                 card([.MinWidth(.Px({px}))], [])\n}}\n"
+            ),
+        );
+        scratch.write(
+            &format!("lib/s{k}/test/t.buri"),
+            &format!(
+                "from \"//lib/s{k}\" import {{ view }};\n\
+                 from \"core/testing/assert\" import * as assert;\n\
+                 from \"platform/effect\" import {{ Ui }};\n\
+                 from \"platform/effect/testing\" import {{ headless, render, stylesheet }};\n\n\
+                 test \"s{k} has only its own width\" {{\n    \
+                 let ctx = context {{\n        Ui: headless(),\n    }};\n    \
+                 let _ = render(ctx, view());\n    \
+                 assert.isTrue(stylesheet().contains(\".minw-{px}{{min-width:{px}px}}\"));\n    \
+                 assert.isFalse(stylesheet().contains(\"minw-{next}\"));\n}}\n",
+                next = px + 1
+            ),
+        );
+    }
+}
+
+/// **Suites styling one shared helper each keep only their own styles.**
+#[test]
+fn suites_styling_one_deep_helper_keep_only_their_own_styles() {
+    let scratch = Scratch::repo("shared-test-check-deep-styles");
+    deep_suites(&scratch, 3, 5);
+    scratch.run(&["test", "//..."]).ok().says("3 passed");
+}
+
+/// **A suite numbers none of the reads it takes from the shared run.** Each
+/// suite's style pass looked up what every read it followed reads, so each
+/// more suite through a helper of `reads` reads cost about `reads` lookups.
+/// A count of the reads looked up, which no load can move.
+#[test]
+fn a_suite_numbers_no_read_it_takes_from_the_shared_run() {
+    let reads = 40;
+    let numbered = |suites: usize| {
+        let scratch = Scratch::repo(&format!("shared-test-check-deep-numbered-{suites}"));
+        deep_suites(&scratch, suites, reads);
+        let run = scratch.run_with_env(&["test", "//..."], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        assert_eq!(run.tests_passed(), suites, "{}", indent(&run.all()));
+        let all = run.all();
+        all.lines()
+            .find_map(|l| l.strip_prefix("style reads numbered "))
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("no count:\n{}", indent(&all)))
+    };
+    let (small, large) = (numbered(2), numbered(4));
+    assert!(
+        large.saturating_sub(small) < reads,
+        "{small} reads numbered for 2 suites through {reads} reads, {large} for 4"
+    );
+}

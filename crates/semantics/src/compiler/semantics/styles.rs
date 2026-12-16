@@ -796,7 +796,7 @@ pub fn run(
     let (const_rules, body_rules) = ex.walk(&mut new_consts, &mut new_bodies, false);
     // What each leaf reads goes in the graph after a node's reads were
     // found: only `fill` follows it from there.
-    let mut edges = std::mem::take(&mut ex.flow.edges);
+    let mut edges = std::mem::replace(&mut ex.flow.edges, Edges::new(None));
     let leaves: Vec<u32> = (ex.wrapped.iter()).map(|leaf| edges.id(*leaf)).collect();
     edges.index();
     ex.fill(&mut new_consts, &mut new_bodies, &leaves, &mut edges);
@@ -872,16 +872,31 @@ pub fn declarations_walked() -> u64 {
 /// and taken again wherever every answer is the same.
 #[derive(Default)]
 pub struct Remembered {
-    drawn: HashMap<Owner, Vec<Drawn>>,
+    drawn: Drawings,
     scanned: HashMap<Owner, Scanned>,
     walks: HashMap<(Owner, bool), Walk>,
 }
 
 impl Remembered {
-    /// Takes what `found` kept as well.
+    /// Takes what `found` kept as well, its parts' reads numbered here.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a read's number from `first` on is one `found`'s numbering gave"
+    )]
     pub fn absorb(&mut self, found: Remembered) {
-        for (owner, drawn) in found.drawn {
-            self.drawn.entry(owner).or_default().extend(drawn);
+        let Drawings { parts, numbers } = found.drawn;
+        let into = &mut self.drawn.numbers;
+        // `Edges` numbers a node first.
+        into.id(Demand::Node);
+        let mut renumber = |n: u32| match (n & !STOPPED).checked_sub(numbers.first) {
+            Some(i) => into.id(numbers.demands[i as usize]) | (n & STOPPED),
+            None => n,
+        };
+        for (owner, mut drawn) in parts {
+            for read in drawn.iter_mut().flat_map(|d| &mut d.part.reads) {
+                *read = (renumber(read.0), renumber(read.1));
+            }
+            self.drawn.parts.entry(owner).or_default().extend(drawn);
         }
         self.scanned.extend(found.scanned);
         self.walks.extend(found.walks);
@@ -948,10 +963,46 @@ enum Query {
 /// Each question asked once, with its answer.
 type Asked = Vec<(Query, bool)>;
 
-/// One declaration's part of the graph, as drawn where it asked `asked`.
+/// One declaration's part of the graph, as drawn where it asked `asked`, its
+/// reads numbered as [`Drawings::numbers`] numbers them.
 struct Drawn {
     asked: Asked,
-    part: Part,
+    part: Part<Read>,
+}
+
+/// The parts of the graph [`Remembered`] keeps, and the one numbering of
+/// demands their reads share: a run that takes a part copies its reads as
+/// they are, numbering only what it draws itself.
+#[derive(Default)]
+struct Drawings {
+    parts: HashMap<Owner, Vec<Drawn>>,
+    numbers: Numbers,
+}
+
+/// Demands numbered in the order first seen, from `first` on.
+#[derive(Default, Clone)]
+struct Numbers {
+    ids: HashMap<Demand, u32>,
+    demands: Vec<Demand>,
+    /// The number of the first demand in `demands`: where the numbering a
+    /// relayed run took from ended, as its own numbers go on from there.
+    first: u32,
+}
+
+impl Numbers {
+    /// `d`'s number, given it now if it has none.
+    fn id(&mut self, d: Demand) -> u32 {
+        *self.ids.entry(d).or_insert_with(|| {
+            let id = self.first.saturating_add(self.demands.len() as u32);
+            self.demands.push(d);
+            id
+        })
+    }
+
+    /// The number after the last.
+    fn end(&self) -> usize {
+        (self.first as usize).saturating_add(self.demands.len())
+    }
 }
 
 /// What [`Extractor::alphas`] reported in one declaration, and whether it
@@ -1627,7 +1678,7 @@ impl<'a> Extractor<'a> {
         consts: &mut [(ConstId, typed::Expr)],
         bodies: &mut [(FnId, std::sync::Arc<typed::Body>)],
         leaves: &[u32],
-        edges: &mut Edges,
+        edges: &mut Edges<'_>,
     ) {
         let mut slots = Vec::new();
         for (_, init) in
@@ -1722,7 +1773,7 @@ impl<'a> Extractor<'a> {
         &self,
         leaf: u32,
         reads: &mut Reads,
-        edges: &mut Edges,
+        edges: &mut Edges<'_>,
     ) -> (Vec<(String, String)>, bool) {
         let c = reads.of(self, edges, leaf);
         let (named, loose) = reads.summary(edges, c);
@@ -2197,10 +2248,11 @@ const GONE: u32 = u32::MAX;
 /// no node reaches. The reads are kept in one list, in the order drawn, so a
 /// declaration's are side by side, and sorted by what reads only before a
 /// walk follows them.
-#[derive(Default)]
-struct Edges {
-    ids: HashMap<Demand, u32>,
-    demands: Vec<Demand>,
+struct Edges<'m> {
+    /// The numbering of the parts this run takes from [`Remembered`], which
+    /// `own` goes on from.
+    base: Option<&'m Numbers>,
+    own: Numbers,
     /// Every read drawn, [`GONE`] where taken out again.
     list: Vec<Read>,
     /// What the reads in `list` read that no walk has followed yet.
@@ -2231,14 +2283,57 @@ struct Edges {
     clippy::indexing_slicing,
     reason = "every number is one `Edges::id` gave, every place one `list` holds, and `index` sizes `start` past the last"
 )]
-impl Edges {
+impl<'m> Edges<'m> {
+    /// A graph whose numbers go on from `base`'s, a node's first.
+    fn new(base: Option<&'m Numbers>) -> Self {
+        let first = base.map_or(0, |b| b.end() as u32);
+        let mut edges = Edges {
+            base,
+            own: Numbers {
+                first,
+                ..Numbers::default()
+            },
+            list: Vec::new(),
+            pending: Vec::new(),
+            start: Vec::new(),
+            at: Vec::new(),
+            indexed: 0,
+            stops: HashSet::default(),
+            called: Vec::new(),
+            calls: Vec::new(),
+            referenced: Vec::new(),
+            bound: Vec::new(),
+            callers: HashMap::default(),
+        };
+        edges.id(Demand::Node);
+        edges
+    }
+
     /// `d`'s number, given it now if it has none.
     fn id(&mut self, d: Demand) -> u32 {
-        *self.ids.entry(d).or_insert_with(|| {
-            let id = self.demands.len() as u32;
-            self.demands.push(d);
-            id
-        })
+        match self.base.and_then(|b| b.ids.get(&d)) {
+            Some(n) => *n,
+            None => self.own.id(d),
+        }
+    }
+
+    /// `d`'s number, if it has one.
+    fn get(&self, d: Demand) -> Option<u32> {
+        let base = self.base.and_then(|b| b.ids.get(&d));
+        base.or_else(|| self.own.ids.get(&d)).copied()
+    }
+
+    /// The demand numbered `n`.
+    fn demand(&self, n: u32) -> Demand {
+        match self.base {
+            Some(base) if n < self.own.first => base.demands[n as usize],
+            _ => self.own.demands[n.saturating_sub(self.own.first) as usize],
+        }
+    }
+
+    /// How many demands are numbered.
+    fn count(&self) -> usize {
+        self.own.end()
     }
 
     fn add(&mut self, from: Demand, to: Demand, stopped: bool) {
@@ -2262,9 +2357,8 @@ impl Edges {
         self.start.clear();
     }
 
-    /// Adds `owner`'s part, after what this reads. A part that calls a
-    /// function with a `Param::Passed` parameter goes in `parts` too, as it
-    /// may have to come out again.
+    /// Adds `owner`'s part, after what this reads, numbering what each read
+    /// reads only when a walk follows it.
     fn merge(
         &mut self,
         owner: Owner,
@@ -2286,6 +2380,64 @@ impl Edges {
             self.list.push((id, read));
             last = Some((from, id));
         }
+        self.rest(owner, part, first, parts);
+    }
+
+    /// Adds `owner`'s part as [`Edges::merge`] does, numbering every read
+    /// now, and gives it back numbered, to be kept.
+    fn number_all(
+        &mut self,
+        owner: Owner,
+        part: Part,
+        parts: &mut HashMap<Owner, std::ops::Range<usize>>,
+    ) -> Part<Read> {
+        let first = self.list.len();
+        self.list.reserve(part.reads.len());
+        let mut last: Option<(Demand, u32)> = None;
+        for &(from, to, stopped) in &part.reads {
+            crate::profile::work(crate::profile::Work::StyleReadsNumbered, 1);
+            let id = match last {
+                Some((d, id)) if d == from => id,
+                _ => self.id(from),
+            };
+            let read = self.id(to) | if stopped { STOPPED } else { 0 };
+            self.list.push((id, read));
+            last = Some((from, id));
+        }
+        self.rest(owner, &part, first, parts);
+        Part {
+            reads: self.list[first..].to_vec(),
+            stops: part.stops,
+            called: part.called,
+            referenced: part.referenced,
+            bound: part.bound,
+            calls_passing: part.calls_passing,
+        }
+    }
+
+    /// Adds `owner`'s part as [`Remembered`] keeps it: numbered as this
+    /// graph's base is.
+    fn take(
+        &mut self,
+        owner: Owner,
+        part: &Part<Read>,
+        parts: &mut HashMap<Owner, std::ops::Range<usize>>,
+    ) {
+        let first = self.list.len();
+        self.list.extend_from_slice(&part.reads);
+        self.rest(owner, part, first, parts);
+    }
+
+    /// Adds what of `owner`'s part isn't its reads, which went in `list` from
+    /// `first`. A part that calls a function with a `Param::Passed` parameter
+    /// goes in `parts` too, as it may have to come out again.
+    fn rest<R>(
+        &mut self,
+        owner: Owner,
+        part: &Part<R>,
+        first: usize,
+        parts: &mut HashMap<Owner, std::ops::Range<usize>>,
+    ) {
         if part.stops {
             self.stops.insert(owner);
         }
@@ -2320,7 +2472,7 @@ impl Edges {
             }
         };
         let reads = &self.list[self.indexed..];
-        let mut next = vec![0u32; self.demands.len().saturating_sub(lo).saturating_add(1)];
+        let mut next = vec![0u32; self.count().saturating_sub(lo).saturating_add(1)];
         for &(from, _) in reads {
             if from != GONE {
                 let n = &mut next[(from as usize).saturating_sub(lo)];
@@ -2383,10 +2535,10 @@ impl Edges {
     /// by its number.
     fn read_by_node(&mut self, all: bool) -> Vec<bool> {
         self.index();
-        let mut found = vec![false; self.demands.len()];
-        let mut work: Vec<u32> = self.ids.get(&Demand::Node).copied().into_iter().collect();
+        let mut found = vec![false; self.count()];
+        let mut work: Vec<u32> = self.get(Demand::Node).into_iter().collect();
         while let Some(d) = work.pop() {
-            found.resize(self.demands.len(), false);
+            found.resize(self.count(), false);
             if std::mem::replace(&mut found[d as usize], true) {
                 continue;
             }
@@ -2397,15 +2549,14 @@ impl Edges {
                 }
             }
         }
-        found.resize(self.demands.len(), false);
+        found.resize(self.count(), false);
         found
     }
 
     /// Whether `marks` marks `d`, by its number.
     fn marked(&self, marks: &[bool], d: Demand) -> bool {
-        let id = self.ids.get(&d);
-        id.and_then(|id| marks.get(*id as usize))
-            .is_some_and(|m| *m)
+        let id = self.get(d);
+        id.and_then(|id| marks.get(id as usize)).is_some_and(|m| *m)
     }
 }
 
@@ -2428,9 +2579,8 @@ fn mark(marks: &mut Vec<bool>, fns: &[FnId], mut new: impl FnMut(FnId)) {
 
 /// One declaration's part of [`Edges`], as [`Flow::edges`] walks it: kept in
 /// the order it was found, since only the whole graph is ever looked up.
-#[derive(Default)]
-struct Part {
-    reads: Vec<(Demand, Demand, bool)>,
+struct Part<R = (Demand, Demand, bool)> {
+    reads: Vec<R>,
     /// Whether it holds a style extracted where a node is given it.
     stops: bool,
     called: Vec<FnId>,
@@ -2438,6 +2588,19 @@ struct Part {
     bound: Vec<(Owner, LocalId)>,
     /// The functions it calls with a `Param::Passed` parameter.
     calls_passing: Vec<FnId>,
+}
+
+impl<R> Default for Part<R> {
+    fn default() -> Self {
+        Part {
+            reads: Vec::new(),
+            stops: false,
+            called: Vec::new(),
+            referenced: Vec::new(),
+            bound: Vec::new(),
+            calls_passing: Vec::new(),
+        }
+    }
 }
 
 impl Part {
@@ -2511,8 +2674,8 @@ impl Reads {
     /// The component of `from`, by number in [`Edges`], whose summary is
     /// what `from` reads, `from` included. No demand reads a leaf, so a leaf
     /// is new here.
-    fn of(&mut self, ex: &Extractor<'_>, edges: &mut Edges, from: u32) -> u32 {
-        self.ids.resize(edges.demands.len(), UNSEEN);
+    fn of(&mut self, ex: &Extractor<'_>, edges: &mut Edges<'_>, from: u32) -> u32 {
+        self.ids.resize(edges.count(), UNSEEN);
         let depth = self.stack.len();
         let root = self.visit(ex, edges, from);
         let mut frames = vec![(root, depth, edges.reads(from))];
@@ -2523,7 +2686,7 @@ impl Reads {
                 if to & STOPPED != 0 {
                     continue;
                 }
-                self.ids.resize(edges.demands.len(), UNSEEN);
+                self.ids.resize(edges.count(), UNSEEN);
                 match self.ids[to as usize] {
                     UNSEEN => {
                         let depth = self.stack.len();
@@ -2558,9 +2721,9 @@ impl Reads {
     }
 
     /// Numbers `n` and puts it on the stack.
-    fn visit(&mut self, ex: &Extractor<'_>, edges: &Edges, n: u32) -> u32 {
+    fn visit(&mut self, ex: &Extractor<'_>, edges: &Edges<'_>, n: u32) -> u32 {
         crate::profile::work(crate::profile::Work::StyleDemandsSummed, 1);
-        let d = edges.demands[n as usize];
+        let d = edges.demand(n);
         let v = self.demands.len() as u32;
         self.ids[n as usize] = v;
         self.demands.push(n);
@@ -2583,12 +2746,11 @@ impl Reads {
     /// the compiler didn't see.
     fn summary<'e>(
         &'e self,
-        edges: &'e Edges,
+        edges: &'e Edges<'_>,
         c: u32,
     ) -> (impl Iterator<Item = Demand> + 'e, bool) {
         let summary = &self.summaries[c as usize];
-        let named =
-            (summary.named.iter()).map(|v| edges.demands[self.demands[*v as usize] as usize]);
+        let named = (summary.named.iter()).map(|v| edges.demand(self.demands[*v as usize]));
         (named, summary.loose)
     }
 }
@@ -2626,7 +2788,7 @@ struct Reach {
 )]
 impl Reach {
     /// Follows the reads drawn since the last call.
-    fn grow(&mut self, edges: &mut Edges, fns: &HashSet<FnId>) {
+    fn grow(&mut self, edges: &mut Edges<'_>, fns: &HashSet<FnId>) {
         edges.index();
         self.fit(edges, fns);
         let mut work = Vec::new();
@@ -2658,17 +2820,24 @@ impl Reach {
     }
 
     /// Sizes `found` and `locals` to what `edges` numbered.
-    fn fit(&mut self, edges: &Edges, fns: &HashSet<FnId>) {
-        self.found.resize(edges.demands.len(), false);
-        let new = edges.demands[self.locals.len()..].iter();
-        self.locals.extend(new.map(|d| match *d {
+    fn fit(&mut self, edges: &Edges<'_>, fns: &HashSet<FnId>) {
+        self.found.resize(edges.count(), false);
+        let new = (self.locals.len()..edges.count()).map(|n| edges.demand(n as u32));
+        self.locals.extend(new.map(|d| match d {
             Demand::Local(Owner::Fn(f), l) if fns.contains(&f) => Some((f, l)),
             _ => None,
         }));
     }
 
     /// The read of `to` by `d`.
-    fn follow(&mut self, edges: &Edges, fns: &HashSet<FnId>, d: u32, to: u32, work: &mut Vec<u32>) {
+    fn follow(
+        &mut self,
+        edges: &Edges<'_>,
+        fns: &HashSet<FnId>,
+        d: u32,
+        to: u32,
+        work: &mut Vec<u32>,
+    ) {
         work.push(to);
         if self.locals.len() <= to as usize {
             self.fit(edges, fns);
@@ -2676,7 +2845,7 @@ impl Reach {
         let Some((f, l)) = self.locals[to as usize] else {
             return;
         };
-        let from = edges.demands[d as usize];
+        let from = edges.demand(d);
         let inside =
             from == Demand::Ret(f) || matches!(from, Demand::Local(Owner::Fn(g), _) if g == f);
         if !inside {
@@ -2903,7 +3072,7 @@ struct Flow<'a> {
     /// The declarations holding such a style, or a local only it reads.
     touched: HashSet<Owner>,
     /// What reads what.
-    edges: Edges,
+    edges: Edges<'a>,
     /// What [`Flow::edges`] saw in each declaration it walked, so
     /// [`Extractor::scan`] need not walk it again, and in the one it walks
     /// now.
@@ -2930,7 +3099,7 @@ impl<'a> Flow<'a> {
         walked: &Walked,
         bodies: &'a BodyMap,
         consts: &'a ConstMap,
-        (mut drawn, also): (Side<'_, HashMap<Owner, Vec<Drawn>>>, Option<Also<'_>>),
+        (mut drawn, also): (Side<'a, Drawings>, Option<Also<'_>>),
     ) -> Flow<'a> {
         let style = Ty::con(style_con, []);
         let mut flow = Flow {
@@ -2950,7 +3119,7 @@ impl<'a> Flow<'a> {
             demanded: Vec::new(),
             reached: Vec::new(),
             touched: HashSet::default(),
-            edges: Edges::default(),
+            edges: Edges::new(None),
             seen_in: RefCell::default(),
             seen: Cell::default(),
             bound: HashSet::default(),
@@ -2985,8 +3154,7 @@ impl<'a> Flow<'a> {
         // part it was last drawn with, which comes out of the graph as the
         // new one goes in.
         GRAPHS_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut edges = Edges::default();
-        edges.id(Demand::Node);
+        let mut edges = Edges::new(drawn.taken().map(|d| &d.numbers));
         let mut parts: HashMap<Owner, std::ops::Range<usize>> = HashMap::default();
         let mut reach = Reach::default();
         let mut redrawn = false;
@@ -3026,16 +3194,15 @@ impl<'a> Flow<'a> {
             false => reach.found,
         };
         flow.demanded = edges.read_by_node(false);
+        // What this run kept is numbered as its graph is.
+        if let Some(keeps) = drawn.keeps() {
+            keeps.numbers = edges.own.clone();
+        }
         flow.touched = std::mem::take(&mut edges.stops);
         let marks = flow.reached.iter().zip(&flow.demanded);
-        for (d, _) in edges
-            .demands
-            .iter()
-            .zip(marks)
-            .filter(|(_, (r, d))| **r & !**d)
-        {
-            if let Demand::Local(owner, _) = d {
-                flow.touched.insert(*owner);
+        for (n, _) in (0..).zip(marks).filter(|(_, (r, d))| **r & !**d) {
+            if let Demand::Local(owner, _) = edges.demand(n) {
+                flow.touched.insert(owner);
             }
         }
         // A function no one reads as a value is called only where its name is
@@ -3075,8 +3242,8 @@ impl<'a> Flow<'a> {
         &self,
         walked: &Walked,
         only: Option<&[Owner]>,
-        (kept, also): (&mut Side<'_, HashMap<Owner, Vec<Drawn>>>, Option<Also<'_>>),
-        (edges, parts): (&mut Edges, &mut HashMap<Owner, std::ops::Range<usize>>),
+        (kept, also): (&mut Side<'_, Drawings>, Option<Also<'_>>),
+        (edges, parts): (&mut Edges<'_>, &mut HashMap<Owner, std::ops::Range<usize>>),
     ) {
         type Each<'i, T> = Box<dyn Iterator<Item = T> + 'i>;
         let (consts, bodies): (Each<'_, (ConstId, &typed::Expr)>, Each<'_, (FnId, &_)>) = match only
@@ -3134,9 +3301,9 @@ impl<'a> Flow<'a> {
     fn draw(
         &self,
         owner: Owner,
-        kept: &mut Side<'_, HashMap<Owner, Vec<Drawn>>>,
+        kept: &mut Side<'_, Drawings>,
         (into, scratch, parts): (
-            &mut Edges,
+            &mut Edges<'_>,
             &mut Part,
             &mut HashMap<Owner, std::ops::Range<usize>>,
         ),
@@ -3144,11 +3311,11 @@ impl<'a> Flow<'a> {
     ) {
         let found = kept
             .kept()
-            .and_then(|kept| kept.get(&owner))
+            .and_then(|kept| kept.parts.get(&owner))
             .and_then(|drawn| drawn.iter().find(|d| self.answers(&d.asked)));
         crate::profile::work(crate::profile::Work::StylePartsDrawn, 1);
         if let Some(found) = found {
-            into.merge(owner, &found.part, parts);
+            into.take(owner, &found.part, parts);
             return;
         }
         let Some(kept) = kept.keeps() else {
@@ -3161,8 +3328,9 @@ impl<'a> Flow<'a> {
         self.asking();
         draw(&mut part);
         let asked = self.asked();
-        into.merge(owner, &part, parts);
-        kept.entry(owner).or_default().push(Drawn { asked, part });
+        let part = into.number_all(owner, part, parts);
+        let drawn = kept.parts.entry(owner).or_default();
+        drawn.push(Drawn { asked, part });
     }
 
     /// Starts keeping the questions asked.
@@ -3238,8 +3406,8 @@ impl<'a> Flow<'a> {
         clippy::indexing_slicing,
         reason = "every number is one `Edges::id` gave, and `found` is sized to them"
     )]
-    fn escaping(&self, edges: &Edges, roots: &[Root]) -> HashSet<(FnId, LocalId)> {
-        let mut found = vec![false; edges.demands.len()];
+    fn escaping(&self, edges: &Edges<'_>, roots: &[Root]) -> HashSet<(FnId, LocalId)> {
+        let mut found = vec![false; edges.count()];
         let mut grown = HashSet::default();
         let mut work = roots.to_vec();
         while let Some((d, f, l)) = work.pop() {
@@ -3252,7 +3420,7 @@ impl<'a> Flow<'a> {
             }
             work.extend(edges.reads(d).filter_map(|i| {
                 let n = edges.followed(i) & !STOPPED;
-                match edges.demands[n as usize] {
+                match edges.demand(n) {
                     Demand::Local(Owner::Fn(g), m) if g == f => Some((n, f, m)),
                     _ => None,
                 }
