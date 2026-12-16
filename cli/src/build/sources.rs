@@ -190,7 +190,7 @@ impl Sources {
         let mut hasher = crate::hash::FxHasher::default();
         match overlay.get(path) {
             Some(text) => hasher.write(text.as_bytes()),
-            None => match std::fs::read(path) {
+            None => match crate::diagnostics::SourceMap::read_bytes(path) {
                 Ok(bytes) => hasher.write(&bytes),
                 Err(_) => hasher.write_u8(0),
             },

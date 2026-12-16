@@ -958,6 +958,10 @@ struct Place {
 /// rather than silently given offsets that wrapped.
 const MAX_SOURCE_BYTES: u64 = u32::MAX as u64;
 
+/// Every file [`SourceMap::read_bytes`] has read, by path, once
+/// [`SourceMap::keep_reads`] has been called.
+static KEPT: std::sync::Mutex<Option<HashMap<PathBuf, Arc<[u8]>>>> = std::sync::Mutex::new(None);
+
 /// Cheap to clone, and deliberately so. A file's text is shared rather than
 /// copied, so a command that hands one analysis its own copy of the map is
 /// copying a vector of pointers — which is what lets the parses [`SourceMap`]
@@ -1084,19 +1088,51 @@ impl SourceMap {
     /// What [`SourceMap::load`] reads from `abs_path`, without keeping it: for
     /// a caller that reads files side by side and adds them in order.
     pub fn read(abs_path: &Path) -> std::io::Result<String> {
-        let (mut file, size) = SourceMap::open(abs_path)?;
-        let mut text = String::with_capacity(size);
-        std::io::Read::read_to_string(&mut file, &mut text)?;
-        Ok(text)
+        String::from_utf8(SourceMap::read_bytes(abs_path)?).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })
     }
 
     /// [`SourceMap::read`]'s bytes, for a caller that hashes them: a file too
-    /// big to load is refused before a byte of it is read.
+    /// big to load is refused before a byte of it is read. After
+    /// [`SourceMap::keep_reads`], a file read before is not read again.
     pub fn read_bytes(abs_path: &Path) -> std::io::Result<Vec<u8>> {
+        let kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bytes) = kept.as_ref().and_then(|k| k.get(abs_path)) {
+            return Ok(bytes.to_vec());
+        }
+        let keeping = kept.is_some();
+        drop(kept);
         let (mut file, size) = SourceMap::open(abs_path)?;
         let mut bytes = Vec::with_capacity(size);
         std::io::Read::read_to_end(&mut file, &mut bytes)?;
+        crate::profile::work(crate::profile::Work::SourceFilesRead, 1);
+        if keeping {
+            let mut kept = KEPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(kept) = kept.as_mut() {
+                kept.insert(abs_path.to_path_buf(), bytes.as_slice().into());
+            }
+        }
         Ok(bytes)
+    }
+
+    /// From here to the end of the process, each file [`SourceMap::read`]
+    /// reads is read from the disk once: for a command that answers once and
+    /// writes no source (`crate::build::actions::remember_reads`). A source
+    /// is read for its key, then for its parse, and again for each tool or
+    /// lint that loads it.
+    pub fn keep_reads() {
+        let mut kept = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.get_or_insert_with(HashMap::new);
     }
 
     /// The file at `abs_path` and its size, or an error if it is too big to load.

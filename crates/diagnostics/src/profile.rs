@@ -424,9 +424,11 @@ pub enum Work {
     /// text up to its last token once, however many tokens it holds
     /// (`profile.rs`).
     BytesSearchedForLineEnds,
+    /// Source files read off the disk, for a key or a parse (`diagnostics.rs`).
+    SourceFilesRead,
 }
 
-const WORKS: usize = Work::BytesSearchedForLineEnds as usize + 1;
+const WORKS: usize = Work::SourceFilesRead as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -524,6 +526,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "directories asked for roots",
     "stamped rows cleared",
     "bytes searched for line ends",
+    "source files read",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

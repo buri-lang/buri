@@ -1997,7 +1997,7 @@ struct Checks {
 fn input_text(overlay: &Overlay, full: &std::path::Path) -> std::io::Result<String> {
     match overlay.get(full) {
         Some(text) => Ok(text.clone()),
-        None => std::fs::read_to_string(full),
+        None => crate::diagnostics::SourceMap::read(full),
     }
 }
 

@@ -987,6 +987,34 @@ fn a_test_run_reads_no_build_file_again_to_key_its_graph() {
     assert_eq!(read(true), read(false));
 }
 
+/// **A test run reads each source off the disk once**, though its key, its
+/// parse and lint each read it. Opening a source again cost more than reading
+/// its bytes did.
+#[test]
+fn a_test_run_reads_each_source_off_the_disk_once() {
+    let read = |sources: usize| {
+        let scratch = repo();
+        let names: Vec<String> = (0..sources).map(|i| format!("\"m{i}.buri\"")).collect();
+        scratch.write(
+            "lib/a/BUILD.buri",
+            &format!(
+                "library {{\n  sources: [{}]\n  test {{ sources: [\"test/a.buri\"] }}\n}}\n",
+                names.join(", ")
+            ),
+        );
+        for i in 0..sources {
+            scratch.write(
+                &format!("lib/a/m{i}.buri"),
+                &format!("export fn f{i}(): I64 {{ {i} }}\n"),
+            );
+        }
+        let run = scratch.run_with_env(&["test", "//lib/a"], &[("BURI_PROFILE", "1")]);
+        assert_eq!(run.tests_passed(), 1, "{}", run.all());
+        work_count(&run.all(), "source files read").unwrap()
+    };
+    assert_eq!(read(3) - read(1), 2.0);
+}
+
 /// **A lint makes no finding for a rule the repository has turned off**, so
 /// ordinary comments cost nothing under the default rules. `no-comments` is off
 /// unless `REPO.buri` names it, and every comment was a finding made, recorded

@@ -363,7 +363,7 @@ pub fn reader<'a>(
         let full = root.join(rel);
         match overlay.get(&full) {
             Some(text) => Some(text.clone()),
-            None => std::fs::read_to_string(&full).ok(),
+            None => buri_diagnostics::diagnostics::SourceMap::read(&full).ok(),
         }
     }
 }

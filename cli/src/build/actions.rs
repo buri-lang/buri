@@ -1814,6 +1814,7 @@ pub fn remember_reads() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     memo.get_or_insert_with(Reads::default);
+    crate::diagnostics::SourceMap::keep_reads();
 }
 
 /// Every file one rule names, package-relative and sorted: its entry module,
