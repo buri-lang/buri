@@ -1,0 +1,9 @@
+error: expected an integer literal, found `Str` [type-mismatch]
+ --> cmd/match_first_arm_against_the_list_it_is_in/main.buri:6:33
+  |
+6 |   let xs = [1, match (n) { _ => "many" }];
+  |                                 ^^^^^^ the expected type is an integer literal
+  |
+  = expected: an integer literal
+  = actual: `Str`
+  = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
