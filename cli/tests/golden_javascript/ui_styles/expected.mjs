@@ -36,7 +36,7 @@ const $k35=[$k22];
 const $k36=[$k35];
 const $k37=[5,$k36];
 const $k38=[$k37];
-const $k39=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k39=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k40=[void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.grow-1{flex-grow:1}\n.shrink-0{flex-shrink:0}\n.gap-8{gap:8px}\n.p-r1{padding:1rem}\n.px-r0_5{padding-inline:0.5rem}\n.w-var{width:var(--buri-w)}\n.h-var{height:var(--buri-h)}\n.bg-f0f0f5{background-color:rgb(240,240,245)}\n.hover_bg-18181b:hover{background-color:rgb(24,24,27)}\n.fg-18181b{color:rgb(24,24,27)}\n.hover_fg-f0f0f5:hover{color:rgb(240,240,245)}\n.r-6{border-radius:6px}\n@media (min-width:40rem){\n.sm_hover_r-4:hover{border-radius:4px}\n}\n@media (min-width:48rem){\n.md_gap-16{gap:16px}\n.md_p-r2{padding:2rem}\n}\n@media (min-width:64rem){\n.lg_maxw-r64{max-width:64rem}\n}\n';
 $tree_declare_hook=$tree_declare;
@@ -129,11 +129,12 @@ const $buri$program={main:async ()=>{
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
 const $buri$platform = await (async () => {
-$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb });
+$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
-// `location` and `history`, and `IndexedDb`, under `HostStorage`, over
-// `indexedDB`.
+// `location` and `history`, `IndexedDb`, under `HostStorage`, over
+// `indexedDB`, and `SystemClipboard`, under `HostClipboard`, over
+// `navigator.clipboard`.
 //
 // A JavaScript host that is not a browser has neither, so each is asked for
 // before it is used: the page still runs to its first paint under bun, at `/`,
@@ -153,6 +154,15 @@ function current() {
 
 function hasHistory() {
   return typeof history !== "undefined" && history !== null;
+}
+
+// The window's scroll offset, made on first ask like `address`, from where the
+// window is, so a position the browser restored is there, and written on every
+// `scroll`.
+let offset;
+
+function scrolled() {
+  return typeof scrollX === "number" ? [scrollX, scrollY] : [0, 0];
 }
 
 // The window scrolled to `x` and `y`, instantly whatever the page's
@@ -188,6 +198,29 @@ const HostLocation = {
     if (hasHistory()) history.back();
   },
   scrollTo: (self, x, y) => scroll(x, y),
+  scrollOffset: (self) => {
+    if (offset === undefined) {
+      offset = signal(scrolled());
+      if (typeof addEventListener === "function") {
+        addEventListener("scroll", () => write(offset, scrolled()));
+      }
+    }
+    return offset;
+  },
+};
+
+// `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
+// anything waits, inside the press that asked, as a browser requires.
+const SystemClipboard = {
+  writeText: async (self, text) => {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (typeof clipboard?.writeText !== "function") throw new Error("unsupported");
+    try {
+      await clipboard.writeText(text);
+    } catch {
+      throw new Error("denied");
+    }
+  },
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in
@@ -259,5 +292,5 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "IndexedDb": IndexedDb };
+return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "IndexedDb": IndexedDb };
 })();

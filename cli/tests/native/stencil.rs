@@ -2322,6 +2322,7 @@ const CORPUS_COMPILES: &[&str] = &[
     "variants/variants.buri",
     "vectors/convert.buri",
     "vectors/simd.buri",
+    "web/clipboard.buri",
     "web/follow.buri",
     "web/routing.buri",
 ];

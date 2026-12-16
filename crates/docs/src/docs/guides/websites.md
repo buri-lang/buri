@@ -359,8 +359,35 @@ fn toTop<C: Location + Ui>(): Node<C> {
 }
 ```
 
-It scrolls the window at once rather than smoothly. In a test, `address` has no
-window, so `scrollTo` does nothing there.
+It scrolls the window at once rather than smoothly.
+
+`web.scrollOffset(ctx)` reads how far the window is scrolled, as a
+`Prop<ScrollOffset>`. The document does the scrolling, so there's no nested
+scroll container to hang an `onScroll` on:
+
+```buri
+# from "platform/effect" import { Location, Ui };
+# from "ui/node" import * as ui;
+# from "ui/node" import { Node };
+# from "ui/web" import * as web;
+
+fn toTopOnceScrolled<C: Location + Ui>(ctx: C): Node<C> {
+    let offset = web.scrollOffset(ctx);
+    ui.choose(
+        .Computed(fn(scope) => offset.read(scope).y > 400.0),
+        ui.button({
+            label: .Const("Back to top"),
+            styles: [],
+            onPress: .Some(fn(c) => web.scrollTo(c, 0.0, 0.0)),
+        }),
+        ui.empty(),
+    )
+}
+```
+
+It starts where the window is, including a position the browser restored, and
+changes on every scroll. In a test, `address` has no window: its offset starts
+at the top and `scrollTo` moves it.
 
 `web.back(ctx)` is the reader's Back button, pressed by the page:
 
@@ -600,6 +627,58 @@ test "a full store refuses the write" {
 
 Only `web` offers `Storage`. A native or `node` entry that binds `host.storage`
 is refused, as a worker asking for `location` is above.
+
+## Copy to the clipboard
+
+`clipboard.writeText` puts plain text on the reader's clipboard and says
+whether it worked:
+
+```buri
+# from "platform/effect" import { Ui };
+# from "ui/node" import * as ui;
+# from "ui/node" import { Node };
+# from "ui/signal" import { Signal };
+from "web/clipboard" import * as clipboard;
+from "web/clipboard" import { Clipboard };
+
+fn copyButton<C: Clipboard + Ui>(said: Signal<Str>): Node<C> {
+    ui.button({
+        label: .Const("Copy"),
+        styles: [],
+        onPress: .Some(fn(c) => {
+            let outcome = match (clipboard.writeText(c, "hello")) {
+                .Ok(()) => "Copied",
+                .Err(_why) => "Select the text and copy it",
+            };
+            said.set(c, outcome)
+        }),
+    })
+}
+```
+
+A browser allows the write only during the reader's press, so call it from a
+press handler before anything the handler waits on. `.Denied` means the browser
+refused, and `.Unsupported` means it has no clipboard, as on a page served over
+plain HTTP. Bind `host.clipboard` in `main`; only `web` offers `Clipboard`.
+
+In a test, `web/clipboard/testing`'s `clipboard()` holds what was written, and
+`refusing(.Denied)` refuses every write:
+
+```buri role=test
+from "core/testing/assert" import * as assert;
+from "web/clipboard" import * as clipboard;
+from "web/clipboard" import { Clipboard };
+from "web/clipboard/testing" import * as testing;
+
+test "copying puts the text on the clipboard" {
+    let board = testing.clipboard();
+    let ctx = context {
+        Clipboard: board,
+    };
+    assert.equal(clipboard.writeText(ctx, "hello"), .Ok(()));
+    assert.equal(board.text(), .Some("hello"));
+}
+```
 
 ## Look at it locally
 

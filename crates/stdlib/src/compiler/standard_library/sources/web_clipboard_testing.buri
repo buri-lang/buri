@@ -1,0 +1,55 @@
+//! web/clipboard/testing — a `Clipboard` a test reads back.
+//!
+//! ```buri role=test
+//! from "core/testing/assert" import * as assert;
+//! from "web/clipboard" import * as clipboard;
+//! from "web/clipboard" import { Clipboard };
+//! from "web/clipboard/testing" import * as testing;
+//!
+//! test "the copy button copies the greeting" {
+//!     let board = testing.clipboard();
+//!     let ctx = context {
+//!         Clipboard: board,
+//!     };
+//!     assert.equal(clipboard.writeText(ctx, "hello"), .Ok(()));
+//!     assert.equal(board.text(), .Some("hello"));
+//! }
+//! ```
+//!
+//! Each `clipboard()` starts empty. `refusing` makes the browser's two refusals
+//! happen on demand.
+
+from "core/platforms/testing/state" import * as state;
+from "web/clipboard" import { Clipboard, ClipboardError };
+
+/// A clipboard held in memory, shared by every copy.
+export struct TestClipboard {
+    held: state.State<Option<Str>>,
+    refusal: Option<ClipboardError>,
+}
+
+impl Clipboard for TestClipboard {
+    fn writeText(self, text: Str): Result<(), ClipboardError> {
+        match (self.refusal) {
+            .Some(why) => .Err(why),
+            .None => state.update(self.held, fn(_c, _held) => (.Some(text), .Ok(()))),
+        }
+    }
+}
+
+/// An empty clipboard that takes every write.
+export fn clipboard(): TestClipboard {
+    TestClipboard { held: state.new(.None), refusal: .None }
+}
+
+/// An empty clipboard whose browser answers every write with `why`.
+export fn refusing(why: ClipboardError): TestClipboard {
+    TestClipboard { ..clipboard(), refusal: .Some(why) }
+}
+
+impl TestClipboard {
+    /// The text the last write put there, or `.None` before any did.
+    export fn text(self): Option<Str> {
+        state.read(self.held)
+    }
+}

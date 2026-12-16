@@ -1,4 +1,4 @@
-const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k1=[1200n,'lay-col'];
 const $k2=[$k1];
 const $k3=[$k2];
@@ -161,11 +161,12 @@ const $buri$program={main:async ()=>{
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
 const $buri$platform = await (async () => {
-$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb });
+$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
-// `location` and `history`, and `IndexedDb`, under `HostStorage`, over
-// `indexedDB`.
+// `location` and `history`, `IndexedDb`, under `HostStorage`, over
+// `indexedDB`, and `SystemClipboard`, under `HostClipboard`, over
+// `navigator.clipboard`.
 //
 // A JavaScript host that is not a browser has neither, so each is asked for
 // before it is used: the page still runs to its first paint under bun, at `/`,
@@ -185,6 +186,15 @@ function current() {
 
 function hasHistory() {
   return typeof history !== "undefined" && history !== null;
+}
+
+// The window's scroll offset, made on first ask like `address`, from where the
+// window is, so a position the browser restored is there, and written on every
+// `scroll`.
+let offset;
+
+function scrolled() {
+  return typeof scrollX === "number" ? [scrollX, scrollY] : [0, 0];
 }
 
 // The window scrolled to `x` and `y`, instantly whatever the page's
@@ -220,6 +230,29 @@ const HostLocation = {
     if (hasHistory()) history.back();
   },
   scrollTo: (self, x, y) => scroll(x, y),
+  scrollOffset: (self) => {
+    if (offset === undefined) {
+      offset = signal(scrolled());
+      if (typeof addEventListener === "function") {
+        addEventListener("scroll", () => write(offset, scrolled()));
+      }
+    }
+    return offset;
+  },
+};
+
+// `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
+// anything waits, inside the press that asked, as a browser requires.
+const SystemClipboard = {
+  writeText: async (self, text) => {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (typeof clipboard?.writeText !== "function") throw new Error("unsupported");
+    try {
+      await clipboard.writeText(text);
+    } catch {
+      throw new Error("denied");
+    }
+  },
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in
@@ -291,5 +324,5 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "IndexedDb": IndexedDb };
+return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "IndexedDb": IndexedDb };
 })();

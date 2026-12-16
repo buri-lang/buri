@@ -1,0 +1,7 @@
+error: an import declaration ends with `;` [missing-semicolon]
+ --> main.buri:4:43
+  |
+4 | from "web/clipboard" import * as clipboard
+  |                                           ^
+  |
+  = fix: write `;` here

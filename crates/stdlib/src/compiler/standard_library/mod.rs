@@ -312,6 +312,18 @@ pub const MODULES: &[StdModule] = &[
             include_str!("sources/web_storage_testing.buri"),
         )
     },
+    // `web`'s other own effect, `WebHost.clipboard`, for the same reasons.
+    StdModule {
+        platform: true,
+        ..m("web/clipboard", include_str!("sources/web_clipboard.buri"))
+    },
+    StdModule {
+        platform: true,
+        ..m(
+            "web/clipboard/testing",
+            include_str!("sources/web_clipboard_testing.buri"),
+        )
+    },
     // Not a platform module, deliberately. It *implements* `Allocator` rather than
     // declaring it, and `Allocator` is the one effect whose implementation carries
     // no authority — a `Region` is a number, so a library that builds its own
@@ -1075,6 +1087,12 @@ pub const WRAPPERS: &[Wrapper] = &[
     w("Location", "push", "ui/web", "web.navigate(ctx, path)"),
     w("Location", "replace", "ui/web", "web.replace(ctx, path)"),
     w("Location", "scrollTo", "ui/web", "web.scrollTo(ctx, x, y)"),
+    w(
+        "Location",
+        "scrollOffset",
+        "ui/web",
+        "web.scrollOffset(ctx)",
+    ),
     // `web`'s own store.
     w("Storage", "get", "web/storage", "storage.get(ctx, key)"),
     w(
@@ -1094,6 +1112,13 @@ pub const WRAPPERS: &[Wrapper] = &[
         "keys",
         "web/storage",
         "storage.keys(ctx, prefix)",
+    ),
+    // `web`'s own clipboard.
+    w(
+        "Clipboard",
+        "writeText",
+        "web/clipboard",
+        "clipboard.writeText(ctx, text)",
     ),
 ];
 
@@ -1204,7 +1229,13 @@ mod tests {
     /// it, which is precisely the hole [`WRAPPERS`] exists to close.
     fn declared_effect_methods() -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for path in ["platform/effect", "core/fs", "core/process", "web/storage"] {
+        for path in [
+            "platform/effect",
+            "core/fs",
+            "core/process",
+            "web/storage",
+            "web/clipboard",
+        ] {
             let src = source(path).expect("a platform module");
             let mut effect: Option<String> = None;
             for line in src.lines() {

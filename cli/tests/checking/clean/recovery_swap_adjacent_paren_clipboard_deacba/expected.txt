@@ -1,0 +1,9 @@
+error: expected an identifier, found `,` [unexpected-token]
+  --> main.buri:15:53
+   |
+15 |     assert.equal(clipboard.writeText(ctx, "again"). ,Ok(()));
+   |                                                     ^
+   |
+   = expected: an identifier
+   = actual: `,`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

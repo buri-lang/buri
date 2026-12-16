@@ -1,0 +1,32 @@
+// `web/clipboard`, through `web/clipboard/testing`'s clipboard.
+
+from "core/testing/assert" import * as assert;
+from "web/clipboard" import * as clipboard;
+from "web/clipboard" import { Clipboard };
+from "web/clipboard/testing" import * as testing;
+
+test "a write puts the text on the clipboard" {
+    let board = testing.clipboard();
+    let ctx = context {
+        Clipboard: board,
+    };
+    assert.equal(board.text(), .None);
+    assert.equal(clipboard.writeText(ctx, "hello"), .Ok(()));
+    assert.equal(clipboard.writeText(ctx, "again"). ,Ok(()));
+    assert.notEqual(clipboard.writeText(ctx, "again"), .Err(.Denied));
+    assert.equal(board.text(), .Some("again"));
+}
+
+test "a refused write leaves the clipboard as it was" {
+    let denied = testing.refusing(.Denied);
+    let ctx = context {
+        Clipboard: denied,
+    };
+    assert.equal(clipboard.writeText(ctx, "hello"), .Err(.Denied));
+    assert.notEqual(clipboard.writeText(ctx, "hello"), .Ok(()));
+    assert.equal(denied.text(), .None);
+    let missing = context {
+        Clipboard: testing.refusing(.Unsupported),
+    };
+    assert.equal(clipboard.writeText(missing, "hello"), .Err(.Unsupported));
+}

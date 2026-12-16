@@ -408,8 +408,9 @@ learns about the pointer, focus, scrolling, a keypress, a press that landed
 elsewhere, a drag, its size, or the viewport, without any of them being a
 required parameter. There is no
 generic `onTap`: activating something is a `button`'s or a `link`'s job.
-`onScroll` reads how far a box has scrolled; a page scrolls the window with
-`ui/web`'s [`scrollTo`](websites.md#the-page-navigates-itself).
+`onScroll` reads how far a box has scrolled; a page reads the window's offset
+with `ui/web`'s [`scrollOffset`](websites.md#the-page-navigates-itself) and
+scrolls it with `scrollTo`.
 
 **A box hears its own layout.** `onResize` gets the box's `Bounds` once the
 browser lays it out, then again each time its width or height changes, even

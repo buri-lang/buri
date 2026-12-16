@@ -89,6 +89,10 @@
 ///  * `moves`, every move the address bar made, in order;
 ///  * Back and Forward scrolling the window to where it was when the reader
 ///    left that entry, which happy-dom leaves out;
+///  * a `scroll` event at the document, a task after the window moves, which
+///    happy-dom doesn't fire;
+///  * `navigator.clipboard.writeText` refusing a write that comes outside a
+///    press, a click or a key, as a browser does and happy-dom doesn't;
 ///  * an input's value sanitized as Chromium does it, where happy-dom
 ///    sanitizes in part: a slider on its track and its step, a number field
 ///    empty unless it holds a number, a line field without line breaks and an
@@ -1601,5 +1605,48 @@ for (const [method, steps] of [["back", () => -1], ["forward", () => 1], ["go", 
     traverse(delta);
     if (history.scrollRestoration === "auto" && scrolled[to] !== null) scrollTo(...scrolled[to]);
   };
+}
+
+// The `scroll` event a browser fires at the document, a task after the window
+// moves, which bubbles to the window. happy-dom moves the window and fires
+// nothing.
+for (const method of ["scroll", "scrollTo", "scrollBy"]) {
+  const move = window[method].bind(window);
+  const moved = (...args) => {
+    const from = [scrollX, scrollY];
+    move(...args);
+    if (scrollX !== from[0] || scrollY !== from[1]) {
+      setTimeout(() => document.dispatchEvent(new Event("scroll", { bubbles: true })), 0);
+    }
+  };
+  window[method] = moved;
+  globalThis[method] = moved;
+}
+
+// Transient activation, which happy-dom leaves out: a clipboard write is
+// refused unless a press, a click or a key is being dispatched as it's asked
+// for.
+let activated = 0;
+const ACTIVATING = new Set(["click", "keydown", "keyup", "mousedown", "mouseup", "pointerdown", "pointerup"]);
+// happy-dom's own `EventTarget`, the root of every node's prototype chain,
+// which the global one need not be.
+let root = Object.getPrototypeOf(document);
+while (Object.getPrototypeOf(root) !== Object.prototype) root = Object.getPrototypeOf(root);
+const dispatch = root.dispatchEvent;
+root.dispatchEvent = function (event) {
+  const activates = ACTIVATING.has(event.type);
+  if (activates) activated++;
+  try {
+    return dispatch.call(this, event);
+  } finally {
+    if (activates) activated--;
+  }
+};
+if (navigator.clipboard) {
+  const writeText = navigator.clipboard.writeText.bind(navigator.clipboard);
+  navigator.clipboard.writeText = (text) =>
+    activated > 0
+      ? writeText(text)
+      : Promise.reject(new DOMException("Document is not focused.", "NotAllowedError"));
 }
 "##;

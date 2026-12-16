@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> main.buri:28:19
+   |
+28 |     let missing = , context {
+   |                   ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

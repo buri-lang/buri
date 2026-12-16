@@ -1,0 +1,72 @@
+error: expected `import`, found `*` [unexpected-token]
+ --> main.buri:3:28
+  |
+3 | from "core/testing/assert" * import as assert;
+  |                            ^
+  |
+  = expected: `import`
+  = actual: `*`
+  = fix: write `import` here
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:13:5
+   |
+13 |     assert.equal(board.text(), .None);
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:14:5
+   |
+14 |     assert.equal(clipboard.writeText(ctx, "hello"), .Ok(()));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:15:5
+   |
+15 |     assert.equal(clipboard.writeText(ctx, "again"), .Ok(()));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:16:5
+   |
+16 |     assert.notEqual(clipboard.writeText(ctx, "again"), .Err(.Denied));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:17:5
+   |
+17 |     assert.equal(board.text(), .Some("again"));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:25:5
+   |
+25 |     assert.equal(clipboard.writeText(ctx, "hello"), .Err(.Denied));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:26:5
+   |
+26 |     assert.notEqual(clipboard.writeText(ctx, "hello"), .Ok(()));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:27:5
+   |
+27 |     assert.equal(denied.text(), .None);
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports
+error: there is nothing named `assert` in scope [unknown-name]
+  --> main.buri:31:5
+   |
+31 |     assert.equal(clipboard.writeText(missing, "hello"), .Err(.Unsupported));
+   |     ^^^^^^
+   |
+   = fix: declare `assert`, or import it — a name is in scope only from this module's own declarations and its imports

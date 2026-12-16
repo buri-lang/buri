@@ -1,0 +1,7 @@
+error: a call argument ends with `,` [missing-comma]
+  --> main.buri:31:45
+   |
+31 |     assert.equal(clipboard.writeText(missing"hello" ,), .Err(.Unsupported));
+   |                                             ^
+   |
+   = fix: write `,` here

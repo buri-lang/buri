@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:21:42
+   |
+21 |     let denied = testing.refusing(.Denied;
+   |                                          ^
+   |
+  --> main.buri:21:34
+   |
+21 |     let denied = testing.refusing(.Denied;
+   |                                  ^ opened here
+   |
+   = fix: write `)` here

@@ -1254,9 +1254,10 @@ export struct Event(Int);
 /// browser goes back an entry and fires `popstate`, which writes the signal.
 /// `ui/web`'s `back` is its door.
 ///
-/// `scrollTo` is where on the page the reader is, which a history entry keeps
-/// beside its address: `push` opens the new entry at the top, and going back
-/// or forward returns to where the reader had scrolled, as a browser does.
+/// `scrollOffset` and `scrollTo` are where on the page the reader is, which a
+/// history entry keeps beside its address: `push` opens the new entry at the
+/// top, and going back or forward returns to where the reader had scrolled, as
+/// a browser does.
 export effect Location {
     /// The cell holding the path of the page's address, as `/guide/routing`.
     /// The runtime writes it when the reader navigates.
@@ -1277,4 +1278,9 @@ export effect Location {
     /// Scrolls the window to `x` and `y` CSS pixels from the page's top left
     /// corner, at once rather than smoothly.
     fn scrollTo(self, x: Float, y: Float): ();
+    /// The cell holding how far the window is scrolled, as `(x, y)` CSS
+    /// pixels from the page's top left corner. It starts where the window is
+    /// and the runtime writes it on every scroll, a position the browser
+    /// restores included.
+    fn scrollOffset(self): Int;
 }

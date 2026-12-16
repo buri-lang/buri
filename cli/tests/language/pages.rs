@@ -15,6 +15,11 @@ use std::process::Command;
 /// Builds `source` as a page and runs `driver` against it in [`browser`],
 /// answering what the driver printed.
 pub(super) fn drive(name: &str, source: &str, driver: &str) -> String {
+    drive_from(name, source, "", driver)
+}
+
+/// [`drive`], with `before` run in [`browser`] before the page loads.
+pub(super) fn drive_from(name: &str, source: &str, before: &str, driver: &str) -> String {
     let scratch = Scratch::repo(name);
     scratch.write(
         "cmd/page/BUILD.buri",
@@ -22,7 +27,7 @@ pub(super) fn drive(name: &str, source: &str, driver: &str) -> String {
     );
     scratch.write("cmd/page/main.buri", source);
     scratch.run(&["build", "//cmd/page"]).ok();
-    let out = run_page(&scratch, ".buri/out/web/cmd/page/main.mjs", driver);
+    let out = run_page_from(&scratch, ".buri/out/web/cmd/page/main.mjs", before, driver);
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert_eq!(
         out.status.code(),
@@ -35,7 +40,20 @@ pub(super) fn drive(name: &str, source: &str, driver: &str) -> String {
 
 /// Imports the module `artifact` names in [`browser`], then runs `driver`.
 fn run_page(scratch: &Scratch, artifact: &str, driver: &str) -> std::process::Output {
-    let script = format!("{}\nawait import(\"./{artifact}\");\n{driver}", browser());
+    run_page_from(scratch, artifact, "", driver)
+}
+
+/// [`run_page`], with `before` run in [`browser`] before the module loads.
+fn run_page_from(
+    scratch: &Scratch,
+    artifact: &str,
+    before: &str,
+    driver: &str,
+) -> std::process::Output {
+    let script = format!(
+        "{}\n{before}\nawait import(\"./{artifact}\");\n{driver}",
+        browser()
+    );
     let path = scratch.write("drive.mjs", &script);
     Command::new(js_runtime())
         .arg(&path)

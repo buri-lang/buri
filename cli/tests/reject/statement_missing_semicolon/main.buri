@@ -1,0 +1,9 @@
+// EXPECT: a statement ends with `;`
+export fn total(a: Int, b: Int): Int {
+  let sum = add(a, b)
+  sum
+}
+
+fn add(a: Int, b: Int): Int {
+  a + b
+}

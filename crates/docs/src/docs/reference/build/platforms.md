@@ -154,6 +154,9 @@ implements over the browser's IndexedDB, and turns the error the browser throws
 into a `StorageError`. [Build a website](../../guides/websites.md#keep-data-across-a-reload)
 shows it in use.
 
+`clipboard` is the same: `Clipboard` from `web/clipboard`, which `HostClipboard`
+implements over a `SystemClipboard` struct in `main.mjs`.
+
 ## The crossing table
 
 What an entry with a `js` file takes and answers, and what a method the file

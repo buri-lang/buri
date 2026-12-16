@@ -65,14 +65,14 @@
 //! The document half is JavaScript's. A native artifact has nothing to render
 //! into, so a native build that reaches `render`, `shell`, `resume`, `state` or
 //! `title` stops at code generation naming the operation. `path`, `route`,
-//! `navigate`, `replace`, `back`, `scrollTo` and `routeLink` are ordinary Buri
-//! over the graph, and run wherever a `Location` does.
+//! `navigate`, `replace`, `back`, `scrollTo`, `scrollOffset` and `routeLink` are
+//! ordinary Buri over the graph, and run wherever a `Location` does.
 
 from "core/json" import * as json;
 from "core/json" import { Json };
 from "platform/effect" import { Allocator, Location, Ui, Watch };
 from "ui/node" import * as node;
-from "ui/node" import { Link, Node };
+from "ui/node" import { Link, Node, ScrollOffset };
 from "ui/prop" import { Prop };
 
 // --- The server's half ---------------------------------------------------------
@@ -398,9 +398,47 @@ export fn back<C: Location>(ctx: C): () {
 /// }
 /// ```
 ///
-/// A headless `Location` has no window, so there it does nothing.
+/// A headless `Location` has no window, so there it moves `scrollOffset` and
+/// nothing else.
 export fn scrollTo<C: Location>(ctx: C, x: Float, y: Float): () {
     ctx.scrollTo(x, y)
+}
+
+/// How far the window is scrolled, as a value that varies.
+///
+/// The document scrolls, not an element of it, so this is the offset a long
+/// page's reader moves, which an `onScroll` on the page's own stack never sees.
+/// It holds where the window is when it's asked for, a position the browser
+/// restored included, and changes on every scroll after that. What read it
+/// re-runs then, and nothing else does.
+///
+/// ```buri role=std
+/// # from "platform/effect" import { Location, Ui };
+/// # from "ui/node" import * as ui;
+/// # from "ui/node" import { Node };
+/// # from "ui/web" import * as web;
+///
+/// export fn toTop<C: Location + Ui>(ctx: C): Node<C> {
+///     let offset = web.scrollOffset(ctx);
+///     ui.choose(
+///         .Computed(fn(scope) => offset.read(scope).y > 400.0),
+///         ui.button({
+///             label: .Const("Back to top"),
+///             styles: [],
+///             onPress: .Some(fn(c) => web.scrollTo(c, 0.0, 0.0)),
+///         }),
+///         ui.empty(),
+///     )
+/// }
+/// ```
+///
+/// A headless `Location` starts at `0.0, 0.0`, and `scrollTo` moves it.
+export fn scrollOffset<C: Location>(ctx: C): Prop<ScrollOffset> {
+    let id = ctx.scrollOffset();
+    .Computed(fn(scope) => {
+        let at: (Float, Float) = scope.read(id);
+        ScrollOffset { x: at.0, y: at.1 }
+    })
 }
 
 /// A link that navigates without loading a document.

@@ -910,6 +910,9 @@ const PACKAGES: &[Case] = &[
     // A route link followed, and opened in a new tab, in the headless scene
     // `render` builds on both backends: no worker and no HTML document.
     included("web/follow.buri"),
+    // `web/clipboard/testing`'s clipboard is ordinary Buri, so a native test
+    // of a copy button runs it as a page's does.
+    included("web/clipboard.buri"),
     excluded(
         "web_unstyled/document.buri",
         "`ui/web`'s `shell` around a body written by hand, for `web/document.buri`'s \

@@ -1398,11 +1398,13 @@ export fn observer(): Observer;
 /// entry behind it back and writes the cell, as a browser's `popstate` does.
 /// So a test checks a Back button by where it lands: a second `back` goes
 /// further back, which it wouldn't if the first had pushed. With nothing
-/// behind, `back` does nothing. There is no window, so `scrollTo` does nothing
-/// either.
+/// behind, `back` does nothing. There is no window, so the scroll offset is a
+/// cell too: it starts at `(0.0, 0.0)` and `web.scrollTo` writes it, so a test
+/// scrolls the page by calling it.
 export struct Address {
     cell: Int,
     behind: Int,
+    scroll: Int,
 }
 
 impl Location for Address {
@@ -1434,11 +1436,21 @@ impl Location for Address {
         }
     }
 
-    fn scrollTo(self, x: Float, y: Float): () {}
+    fn scrollTo(self, x: Float, y: Float): () {
+        headless().write(self.scroll, (x, y))
+    }
+
+    fn scrollOffset(self): Int {
+        self.scroll
+    }
 }
 
 /// A headless `Location` starting at `at`, over `ctx`'s graph.
 export fn address<C: Ui>(ctx: C, at: Str): Address {
     let behind: [Str] = [];
-    Address { cell: ctx.signal(at), behind: ctx.signal(behind) }
+    Address {
+        cell: ctx.signal(at),
+        behind: ctx.signal(behind),
+        scroll: ctx.signal((0.0, 0.0)),
+    }
 }

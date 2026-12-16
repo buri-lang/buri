@@ -7,7 +7,7 @@ const $k5=[$k4];
 const $k6=[$k5];
 const $k7=[5,$k6];
 const $k8=[0,false];
-const $k9=[[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k9=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-pulse{50%{opacity:0.5}}\n@keyframes buri-spin{to{rotate:360deg}}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-var{animation:var(--buri-anim)}}\n';
 $tree_declare_hook=$tree_motion();
 function __cmd_x_main_buri$main$withHost(host_0){
@@ -67,11 +67,12 @@ const $buri$program={main:async ()=>{
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
 const $buri$platform = await (async () => {
-$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb });
+$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
-// `location` and `history`, and `IndexedDb`, under `HostStorage`, over
-// `indexedDB`.
+// `location` and `history`, `IndexedDb`, under `HostStorage`, over
+// `indexedDB`, and `SystemClipboard`, under `HostClipboard`, over
+// `navigator.clipboard`.
 //
 // A JavaScript host that is not a browser has neither, so each is asked for
 // before it is used: the page still runs to its first paint under bun, at `/`,
@@ -91,6 +92,15 @@ function current() {
 
 function hasHistory() {
   return typeof history !== "undefined" && history !== null;
+}
+
+// The window's scroll offset, made on first ask like `address`, from where the
+// window is, so a position the browser restored is there, and written on every
+// `scroll`.
+let offset;
+
+function scrolled() {
+  return typeof scrollX === "number" ? [scrollX, scrollY] : [0, 0];
 }
 
 // The window scrolled to `x` and `y`, instantly whatever the page's
@@ -126,6 +136,29 @@ const HostLocation = {
     if (hasHistory()) history.back();
   },
   scrollTo: (self, x, y) => scroll(x, y),
+  scrollOffset: (self) => {
+    if (offset === undefined) {
+      offset = signal(scrolled());
+      if (typeof addEventListener === "function") {
+        addEventListener("scroll", () => write(offset, scrolled()));
+      }
+    }
+    return offset;
+  },
+};
+
+// `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
+// anything waits, inside the press that asked, as a browser requires.
+const SystemClipboard = {
+  writeText: async (self, text) => {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (typeof clipboard?.writeText !== "function") throw new Error("unsupported");
+    try {
+      await clipboard.writeText(text);
+    } catch {
+      throw new Error("denied");
+    }
+  },
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in
@@ -197,5 +230,5 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "IndexedDb": IndexedDb };
+return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "IndexedDb": IndexedDb };
 })();

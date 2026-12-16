@@ -1337,8 +1337,11 @@ in-page Back button adds no entry. It needs only `Location`: the browser writes
 the signal when it gets there. `platform/effect/testing`'s `address` keeps a
 history too, so a test checks where `back` lands. `navigate` opens the new page
 at its top, and Back and Forward return to where the reader had scrolled.
-`web.scrollTo(ctx, x, y)` scrolls the window anywhere else, at once; it needs
-only `Location`, and does nothing under `address`.
+`web.scrollTo(ctx, x, y)` scrolls the window anywhere else, at once, and
+`web.scrollOffset(ctx)` is how far it's scrolled, as a `Prop<ScrollOffset>`
+that starts where the window is and changes on every scroll. Both need only
+`Location`. Under `address` the offset starts at the top and `scrollTo` moves
+it.
 
 `web.routeLink({ dest, styles, children, isCurrent, onFollow })` is that
 navigation as a link: it takes `ui.link`'s config and fills an `onFollow` left
@@ -1375,6 +1378,8 @@ export fn main(host: NodeHost): Result<(), Str> {
 | [`native`](../../../../stdlib/src/platforms/native/platform.buri), [`node`](../../../../stdlib/src/platforms/node/platform.buri), [`web`](../../../../stdlib/src/platforms/web/platform.buri) | Each bundled platform's host type, `NativeHost`, `NodeHost` or `WebHost`, and its bodiless `main` | Anyone, for the host type; importing `main` is `entry-declaration-imported` |
 | [`web/storage`](../../../../stdlib/src/compiler/standard_library/sources/web_storage.buri) | `web`'s own `Storage`, a key-value store of bytes over IndexedDB, and its `get`, `set`, `delete` and `keys` | Anyone; only `WebHost` implements it |
 | [`web/storage/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_storage_testing.buri) | `TestStorage`, an in-memory `Storage` that can reload, fill up or refuse | A test source |
+| [`web/clipboard`](../../../../stdlib/src/compiler/standard_library/sources/web_clipboard.buri) | `web`'s own `Clipboard`, a plain-text write over `navigator.clipboard`, and its `writeText` | Anyone; only `WebHost` implements it |
+| [`web/clipboard/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_clipboard_testing.buri) | `TestClipboard`, a `Clipboard` a test reads back or makes refuse | A test source |
 
 [`core/fs`](../../../../stdlib/src/compiler/standard_library/sources/fs.buri) declares the
 filesystem's two effects, and `core/process` declares `Spawn`.

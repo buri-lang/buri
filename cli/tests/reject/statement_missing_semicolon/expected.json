@@ -1,0 +1,1 @@
+{"severity":"error","message":"a statement ends with `;`","code":"missing-semicolon","location":{"file":"cmd/statement_missing_semicolon/main.buri","line":3,"column":22,"endLine":3,"endColumn":22,"text":"  let sum = add(a, b)"},"fix":"write `;` here","notes":[],"related":[]}

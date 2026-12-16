@@ -1,0 +1,14 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> cmd/statement_missing_semicolon/main.buri:3:22
+  |
+3 |   let sum = add(a, b)
+  |                      ^
+  |
+  = fix: write `;` here
+
+    An editor's quick fix and buri lint --fix both write the ; for you.
+
+    A declaration ends with ; unless its last token is a }. So let, type,
+    derive, an import and a tuple struct end with ;, while a fn, a struct with
+    fields, an enum, a trait and an impl end with }.
+

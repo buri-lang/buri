@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> main.buri:14:43
+   |
+14 |     assert.equal(clipboard.writeText(ctx, , "hello"), .Ok(()));
+   |                                           ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

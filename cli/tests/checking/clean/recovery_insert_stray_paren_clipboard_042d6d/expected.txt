@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:31:55
+   |
+31 |     assert.equal(clipboard.writeText(missing, "hello")@ , .Err(.Unsupported));
+   |                                                       ^
+   |
+   = fix: delete it

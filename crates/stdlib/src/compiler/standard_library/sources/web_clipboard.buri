@@ -1,0 +1,57 @@
+//! web/clipboard — plain text a page puts on the reader's clipboard.
+//!
+//! ```buri
+//! from "platform/effect" import { Ui };
+//! from "ui/node" import * as ui;
+//! from "ui/node" import { Node };
+//! from "ui/signal" import { Signal };
+//! from "web/clipboard" import * as clipboard;
+//! from "web/clipboard" import { Clipboard };
+//!
+//! /// Copies `text`, and says whether it worked.
+//! fn copyButton<C: Clipboard + Ui>(text: Str, said: Signal<Str>): Node<C> {
+//!     ui.button({
+//!         label: .Const("Copy"),
+//!         styles: [],
+//!         onPress: .Some(fn(c) => {
+//!             let outcome = match (clipboard.writeText(c, text)) {
+//!                 .Ok(()) => "Copied",
+//!                 .Err(.Denied) => "Select the text and copy it",
+//!                 .Err(.Unsupported) => "Select the text and copy it",
+//!             };
+//!             said.set(c, outcome)
+//!         }),
+//!     })
+//! }
+//! ```
+//!
+//! Only `web` offers `Clipboard`: `WebHost.clipboard` writes through the
+//! browser's `navigator.clipboard`. A browser allows a write only while it
+//! handles the reader's press, so call `writeText` from a press handler, before
+//! anything the handler waits on. A test binds `web/clipboard/testing`'s
+//! clipboard instead.
+//!
+//! A refusal doesn't stop the program. It comes back as a `ClipboardError`, so
+//! the page can offer another way to copy.
+
+/// The reader's clipboard, written to and never read.
+export effect Clipboard {
+    /// Puts `text` on the clipboard, replacing what was there.
+    fn writeText(self, text: Str): Result<(), ClipboardError>;
+}
+
+derive Equal, Show for ClipboardError;
+/// Why the browser didn't put the text on the clipboard.
+export enum ClipboardError {
+    /// The browser refused: the write came outside a press, the page isn't
+    /// focused, or the reader blocked it.
+    Denied,
+    /// The browser has no clipboard to write to, as on a page served over
+    /// plain HTTP.
+    Unsupported,
+}
+
+/// Puts `text` on the reader's clipboard, replacing what was there.
+export fn writeText<C: Clipboard>(ctx: C, text: Str): Result<(), ClipboardError> {
+    ctx.writeText(text)
+}

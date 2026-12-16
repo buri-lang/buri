@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:13:38
+   |
+13 |     assert.equal(board.text(), .None)
+   |                                      ^
+   |
+   = fix: write `;` here

@@ -11,9 +11,12 @@
 //     in-memory store surviving the address changing is the whole reason to
 //     navigate rather than link.
 
+from "core/str" import * as str;
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Location, Ui, Watch };
 from "platform/effect/testing" import { address, headless, observer, recorder };
+from "ui/node" import { ScrollOffset };
+from "ui/prop" import { Prop };
 from "ui/signal" import { signal, watch };
 from "ui/web" import * as web;
 
@@ -167,8 +170,9 @@ test "what read the route re-runs when the page goes back" {
     assert.equal(log.recorded(), ["home", "about", "home"]);
 }
 
-// buri-lang/buri#362. A headless address has no window, so `scrollTo` does
-// nothing there, and a page that scrolls is still one a test can drive.
+// buri-lang/buri#362. A headless address has no window, so `scrollTo` moves
+// its offset and nothing else, and a page that scrolls is still one a test can
+// drive.
 test "scrollTo leaves a headless address where it is" {
     let ctx = context {
         Ui: headless(),
@@ -178,4 +182,40 @@ test "scrollTo leaves a headless address where it is" {
     web.navigate(ctx, "/long");
     web.scrollTo(ctx, 0.0, 400.0);
     assert.equal(web.path(ctx), "/long");
+}
+
+// buri-lang/buri#673.
+test "the scroll offset starts at the top and follows scrollTo" {
+    let ctx = context {
+        Ui: headless(),
+        Watch: observer(),
+        Location: address(headless(), "/"),
+    };
+    let log = recorder();
+    let offset = web.scrollOffset(ctx);
+    let _ = watch(ctx, fn(s) => {
+        let at = offset.read(s);
+        log.record(str.format(s, "${at.x} ${at.y}"))
+    });
+    web.scrollTo(ctx, 10.0, 450.0);
+    web.scrollTo(ctx, 0.0, 0.0);
+    assert.equal(log.recorded(), ["0.0 0.0", "10.0 450.0", "0.0 0.0"]);
+}
+
+test "a scroll offset can also be given fixed or held in a signal" {
+    let ctx = context {
+        Ui: headless(),
+        Watch: observer(),
+    };
+    let held = signal(ctx, ScrollOffset { x: 0.0, y: 0.0 });
+    let fixed: Prop<ScrollOffset> = .Const(ScrollOffset { x: 0.0, y: 650.0 });
+    let followed: Prop<ScrollOffset> = .Cell(held);
+    let log = recorder();
+    let _ = watch(ctx, fn(s) => {
+        let a = fixed.read(s);
+        let b = followed.read(s);
+        log.record(str.format(s, "${a.y} ${b.y}"))
+    });
+    let _ = held.set(ctx, ScrollOffset { x: 0.0, y: 300.0 });
+    assert.equal(log.recorded(), ["650.0 0.0", "650.0 300.0"]);
 }

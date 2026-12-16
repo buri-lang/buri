@@ -399,10 +399,10 @@ fn early_semicolon(
             TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
                 depth = depth.saturating_add(1);
             }
-            TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket if depth == 0 => {
-                break;
-            }
             TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                if depth == 0 {
+                    break;
+                }
                 depth = depth.saturating_sub(1);
             }
             TokenKind::Semi if depth == 0 => break,

@@ -2,9 +2,9 @@
 //!
 //! `main` is handed a `WebHost`: the effects a page has. A page has a
 //! document, so it has `ui` and `watch`, which the backend implements, and
-//! `location` and `storage`, which this platform implements itself in
-//! `main.mjs`. It has no filesystem, no standard input, no environment, no
-//! process and no port of its own.
+//! `location`, `storage` and `clipboard`, which this platform implements
+//! itself in `main.mjs`. It has no filesystem, no standard input, no
+//! environment, no process and no port of its own.
 //!
 //! Every output gets `main.mjs`, the page's module, and `index.html`, the
 //! document that loads it, with `main.css` beside them when the page uses
@@ -31,6 +31,7 @@ from "platform/host" import {
     HostAllocator, HostClock, HostEntropy, HostNetwork, HostRandom, HostSockets,
     HostStderr, HostStdout, HostTasks, HostUi, HostWatch, HostWebSocketClient,
 };
+from "web/clipboard" import { Clipboard, ClipboardError };
 from "web/storage" import { Storage, StorageError };
 
 /// What a `web` entry is handed.
@@ -49,6 +50,7 @@ export struct WebHost {
     export watch: HostWatch,
     export location: HostLocation,
     export storage: HostStorage,
+    export clipboard: HostClipboard,
 }
 
 /// The address bar, over the browser's own `location` and `history`. A page
@@ -58,7 +60,9 @@ export struct WebHost {
 /// `main.mjs` implements it: `path` is a signal holding `location.pathname`,
 /// written again on every `popstate`, `push`, `replace` and `back` are
 /// `history.pushState`, `history.replaceState` and `history.back`, and
-/// `scrollTo` is the window's. `push` also scrolls the window to the top.
+/// `scrollTo` is the window's. `scrollOffset` is a signal holding `scrollX`
+/// and `scrollY`, written again on every `scroll`. `push` also scrolls the
+/// window to the top.
 export struct HostLocation {}
 
 impl Location for HostLocation {
@@ -71,6 +75,8 @@ impl Location for HostLocation {
     fn back(self): ();
 
     fn scrollTo(self, x: Float, y: Float): ();
+
+    fn scrollOffset(self): Int;
 }
 
 /// The page's store, over the browser's IndexedDB: one object store in a
@@ -114,6 +120,31 @@ impl IndexedDb {
     fn delete(self, key: Str): Result<(), Str>;
 
     fn keys(self, prefix: Str): Result<[Str], Str>;
+}
+
+/// The system clipboard, over the browser's `navigator.clipboard`.
+///
+/// `main.mjs` implements `SystemClipboard`, which this wraps. It calls
+/// `writeText` before it waits on anything, so a write a press handler asks
+/// for happens during the reader's press, which is when a browser allows one.
+export struct HostClipboard {}
+
+impl Clipboard for HostClipboard {
+    fn writeText(self, text: Str): Result<(), ClipboardError> {
+        SystemClipboard {}
+            .writeText(text)
+            .mapErr(fn(reason) => {
+                if (reason == "unsupported") { .Unsupported } else { .Denied }
+            })
+    }
+}
+
+// main.mjs implements it, throwing `unsupported` where the browser has no
+// clipboard and `denied` where it refused the write.
+struct SystemClipboard {}
+
+impl SystemClipboard {
+    fn writeText(self, text: Str): Result<(), Str>;
 }
 
 /// The page. It runs once, when the page loads; `.Err(msg)` prints `msg` to
