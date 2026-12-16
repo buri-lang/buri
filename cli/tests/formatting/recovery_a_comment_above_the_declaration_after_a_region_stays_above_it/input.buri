@@ -1,7 +1,8 @@
 struct Point {
   x: Int,
+  // a second field is coming
 
-// where the program starts
-export fn main(): Int {
-  1
+// the distance from a point to itself
+export fn zero(): Int {
+  0
 }
