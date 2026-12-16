@@ -2142,6 +2142,9 @@ pub const ENTRIES: &[Entry] = &[
     e("ui_node.pointerOverRow", &[Scalar], Ret::Scalar(U8)),
     e("ui_node.pointerRow", &[Scalar], Ret::Out),
     e("ui_node.drawnUnder", &[Scalar, Scalar], Ret::Out),
+    // A `Measure`'s read. A scene document lays nothing out, so natively it
+    // leaves the cell `.None`.
+    e("ui_node.measureNow", &[Scalar], Ret::Void),
     e(
         "host_testing.Rendered.pointerDown",
         &[Scalar, Str, Float, Float],

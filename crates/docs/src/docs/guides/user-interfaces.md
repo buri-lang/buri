@@ -401,14 +401,80 @@ handler runs inside a transaction, so three writes cause one pass over the
 watchers rather than three. A field and a toggle have no change event at all —
 they are bound to a `Signal`, and what the reader typed is in it.
 
-Every element node carries eight more handlers, each an omittable `onX`:
+Every element node carries ten more handlers, each an omittable `onX`:
 `onHover`, `onFocus`, `onScroll`, `onKey`, `onPressOutside`, `onPointerDown`,
-`onPointerMove` and `onPointerUp`. They are how a box learns about the pointer,
-focus, scrolling, a keypress, a press that landed elsewhere, or a drag, without
-any of them being a required parameter. There is no
+`onPointerMove`, `onPointerUp`, `onResize` and `onVisible`. They are how a box
+learns about the pointer, focus, scrolling, a keypress, a press that landed
+elsewhere, a drag, its size, or the viewport, without any of them being a
+required parameter. There is no
 generic `onTap`: activating something is a `button`'s or a `link`'s job.
 `onScroll` reads how far a box has scrolled; a page scrolls the window with
 `ui/web`'s [`scrollTo`](websites.md#the-page-navigates-itself).
+
+**A box hears its own layout.** `onResize` gets the box's `Bounds` once the
+browser lays it out, then again each time its width or height changes, even
+when the window didn't. `onVisible` says whether the viewport shows at least
+`share` of the box, once and then at each change, whether a scroll or a layout
+moved it:
+
+```buri
+from "platform/effect" import { Ui };
+from "ui/node" import * as ui;
+from "ui/node" import { Node };
+from "ui/signal" import { Signal };
+
+fn visitors<C: Ui>(width: Signal<Float>): Node<C> {
+    ui.drawing({
+        alt: .AccessibilityText("Visitors over the last 30 days"),
+        size: .Const((100.0, 40.0)),
+        styles: [.Grow(1), .Height(.Px(160))],
+        shapes: [],
+        onResize: .Some(fn(c, at) => width.set(c, at.width)),
+    })
+}
+
+fn footer<C: Ui>(seen: Signal<Bool>): Node<C> {
+    ui.stack({
+        styles: [.Height(.Px(200))],
+        children: [],
+        onVisible: .Some({ share: 0.5, run: fn(c, half) => seen.set(c, half) }),
+    })
+}
+```
+
+**A `Measure` reads where a box is right now.** Make one with `ui.measure`,
+hand it to the box's `measure`, and call `bounds` from a handler. It answers
+the box's place in the viewport after any scroll, or `.None` while the box
+isn't mounted:
+
+```buri
+from "platform/effect" import { Ui };
+from "ui/node" import * as ui;
+from "ui/node" import { Measure, Node };
+from "ui/signal" import { Signal };
+
+fn anchor<C: Ui>(box: Measure, top: Signal<Float>): Node<C> {
+    ui.stack({
+        styles: [],
+        children: [
+            ui.stack({ styles: [.Height(.Px(40))], children: [], measure: .Some(box) }),
+            ui.button({
+                label: .Const("Where is it?"),
+                styles: [],
+                onPress: .Some(fn(c) => {
+                    match (box.bounds(c)) {
+                        .Some(at) => top.set(c, at.y),
+                        .None => (),
+                    }
+                }),
+            }),
+        ],
+    })
+}
+```
+
+Only a browser lays a page out, so `platform/effect/testing`'s `render` and a
+snapshot run neither handler, and `bounds` answers `.None` there.
 
 **A form ends in a `.Submit` button.** Enter in a field is the browser's own
 dispatch, and the browser's own rule comes with it: a form is submitted

@@ -74,6 +74,16 @@
 ///  * `boxes(container)`, the boxes a browser lays out for `container`'s
 ///    children, each the nodes it holds, in the order a flex or grid
 ///    container places them by `order`, which happy-dom lays out none of;
+///  * `getBoundingClientRect()` on an element in the flow answering where
+///    `offsetOf` and `sizeOf` lay its border box out, less the window's
+///    scroll, where happy-dom answers an empty box;
+///  * `ResizeObserver` and `IntersectionObserver`, which happy-dom leaves
+///    inert, each reporting at `frame()`, the rendering step a browser takes
+///    after a change: a `ResizeObserver` reports an element's border box once
+///    it has a size and each time that changes, and an `IntersectionObserver`
+///    reports how much of an element the viewport shows the first time and
+///    each time that crosses one of its thresholds or the element starts or
+///    stops touching the viewport;
 ///  * `parse(html)`, which lays out a document a server sent as a browser
 ///    parses it, running its inline scripts;
 ///  * `moves`, every move the address bar made, in order;
@@ -1422,6 +1432,106 @@ function editorWidth(element) {
   if (element.localName === "textarea") return Math.ceil(each * (Number(element.getAttribute("cols")) || 20));
   const count = Number(element.getAttribute("size")) || 20;
   return Math.ceil(each * (count - 1) + Math.round(widest * size));
+}
+
+// Where a browser lays out `element`'s border box from the viewport's top
+// left, which happy-dom answers as an empty box: where `offsetOf` and `sizeOf`
+// put it in the page, less the window's scroll. A box out of the flow keeps
+// happy-dom's answer.
+const emptyBox = Element.prototype.getBoundingClientRect;
+Element.prototype.getBoundingClientRect = function () {
+  if (!this.isConnected || ["absolute", "fixed"].includes(getComputedStyle(this).position)) return emptyBox.call(this);
+  return layoutQuestion(() => {
+    const x = offsetOf(this, "width") - scrollX;
+    const y = offsetOf(this, "height") - scrollY;
+    return new DOMRect(x, y, sizeOf(this, "width"), sizeOf(this, "height"));
+  })();
+};
+
+// The observers `frame()` reports to, in the order they were made.
+const layoutObservers = [];
+
+// A `ResizeObserver`: each element it observes, with the size it last
+// reported, starting from none at all, so an element first reports once it
+// has a size.
+globalThis.ResizeObserver = window.ResizeObserver = class ResizeObserver {
+  constructor(callback) {
+    this.callback = callback;
+    this.targets = new Map();
+    layoutObservers.push(this);
+  }
+  observe(target) {
+    if (!this.targets.has(target)) this.targets.set(target, "0x0");
+  }
+  unobserve(target) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
+  report() {
+    const entries = [];
+    for (const [target, last] of this.targets) {
+      if (!target.isConnected) continue;
+      const box = target.getBoundingClientRect();
+      const size = `${box.width}x${box.height}`;
+      if (size === last) continue;
+      this.targets.set(target, size);
+      const borderBoxSize = [{ inlineSize: box.width, blockSize: box.height }];
+      entries.push({ target, contentRect: box, borderBoxSize });
+    }
+    if (entries.length > 0) this.callback(entries, this);
+  }
+};
+
+// An `IntersectionObserver` on the viewport: each element it observes, with
+// the threshold index and whether it touched the viewport when it last
+// reported, by Intersection Observer §3.2.10. It reports the first time, then
+// each time either changes. An element with no area that touches the
+// viewport shows all of itself.
+globalThis.IntersectionObserver = window.IntersectionObserver = class IntersectionObserver {
+  constructor(callback, options = {}) {
+    this.callback = callback;
+    this.thresholds = [options.threshold ?? 0].flat().sort((a, b) => a - b);
+    this.targets = new Map();
+    layoutObservers.push(this);
+  }
+  observe(target) {
+    if (!this.targets.has(target)) this.targets.set(target, null);
+  }
+  unobserve(target) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
+  takeRecords() {
+    return [];
+  }
+  report() {
+    const entries = [];
+    for (const [target, last] of this.targets) {
+      if (!target.isConnected) continue;
+      const box = target.getBoundingClientRect();
+      const width = Math.min(box.right, innerWidth) - Math.max(box.left, 0);
+      const height = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
+      const isIntersecting = width >= 0 && height >= 0;
+      const area = box.width * box.height;
+      const intersectionRatio = !isIntersecting ? 0 : area === 0 ? 1 : (width * height) / area;
+      const index = this.thresholds.filter((t) => t <= intersectionRatio).length;
+      const state = `${isIntersecting} ${index}`;
+      if (state === last) continue;
+      this.targets.set(target, state);
+      entries.push({ target, isIntersecting, intersectionRatio, boundingClientRect: box });
+    }
+    if (entries.length > 0) this.callback(entries, this);
+  }
+};
+
+// The rendering step a browser takes after a change: every observer reports
+// what changed since it last did.
+function frame() {
+  for (const observer of layoutObservers) observer.report();
 }
 
 // The inertness a modal dialog gives the rest of the page, which happy-dom

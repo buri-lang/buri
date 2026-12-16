@@ -43,8 +43,8 @@ function __cmd_x_main_buri$main(){
 }
 function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
   const count_2=[$host_HostUi_signal(ctx_0[3],0n)];
-  const config_10=[[0,label_1],[],void 0,c_3=>$host_HostUi_write(c_3[3],count_2[0],(n_4=>$ovI64(n_4+1n))($host_HostUi_read(c_3[3],count_2[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
-  const events_11=ui_node$listen$npfqdy(config_10[10],config_10[11],config_10[12],config_10[13],config_10[14],config_10[15],config_10[16],config_10[17]);
+  const config_10=[[0,label_1],[],void 0,c_3=>$host_HostUi_write(c_3[3],count_2[0],(n_4=>$ovI64(n_4+1n))($host_HostUi_read(c_3[3],count_2[0]))),void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+  const events_11=ui_node$listen$npfqdy(config_10[10],config_10[11],config_10[12],config_10[13],config_10[14],config_10[15],config_10[16],config_10[17],config_10[18],config_10[19],config_10[20]);
   const focus_12=[config_10[8],config_10[9]];
   let $t1;
   const $t2=config_10[4];
@@ -105,7 +105,7 @@ function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
       $abort('no arm matched');
     }
     return String($t14);
-  }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
+  }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
 function __cmd_x_main_buri$cardTheme(t_0){
   switch(t_0){
@@ -181,7 +181,7 @@ function __cmd_x_main_buri$Card_color(self_0){
   }
 }
 function ui_node$stack$npfqdy(config_0){
-  const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15]);
+  const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17],config_0[18]);
   let $t1;
   const $t2=config_0[4];
   if($t2!==void 0){
@@ -212,8 +212,8 @@ function ui_node$stack$npfqdy(config_0){
     $abort('no arm matched');
   }
 }
-function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7){
-  return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7];
+function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10){
+  return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10];
 }
 function ui_node$text$npfqdy(config_0){
   const $t1=config_0[1];

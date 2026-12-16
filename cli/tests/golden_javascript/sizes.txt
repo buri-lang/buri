@@ -37,16 +37,16 @@ tail_rebound_tuple: 3761 bytes artifact, 1601 generated
 tail_self: 3887 bytes artifact, 1894 generated
 tail_short_circuit: 3969 bytes artifact, 2124 generated
 traits: 2997 bytes artifact, 737 generated
-ui_animation: 49001 bytes artifact, 9060 generated
-ui_animation_dynamic: 51770 bytes artifact, 7740 generated
-ui_counter: 50045 bytes artifact, 11228 generated
+ui_animation: 50279 bytes artifact, 9251 generated
+ui_animation_dynamic: 52973 bytes artifact, 7803 generated
+ui_counter: 51320 bytes artifact, 11440 generated
 ui_signals: 12221 bytes artifact, 7216 generated
-ui_styles: 53169 bytes artifact, 10131 generated
-ui_styles_dynamic: 52089 bytes artifact, 8581 generated
-ui_styles_handed: 62417 bytes artifact, 44458 generated
-ui_theme: 53265 bytes artifact, 13213 generated
-ui_theme_and_computed: 53652 bytes artifact, 8118 generated
+ui_styles: 54435 bytes artifact, 10254 generated
+ui_styles_dynamic: 53355 bytes artifact, 8704 generated
+ui_styles_handed: 63641 bytes artifact, 44539 generated
+ui_theme: 54540 bytes artifact, 13425 generated
+ui_theme_and_computed: 54876 bytes artifact, 8199 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 608790 bytes artifact, 185799 generated
+total: 618801 bytes artifact, 186885 generated
 largest function: 12140 bytes, ui_animation/$tree_render

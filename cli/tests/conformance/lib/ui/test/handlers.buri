@@ -333,3 +333,41 @@ test "a signal an onFocus makes as hasFocus moves the focus outlasts the focus m
         .None => assert.isTrue(false),
     }
 }
+
+test "a render lays nothing out, so onResize, onVisible and a measure hear nothing" {
+    let ctx = context {
+        Ui: headless(),
+    };
+    let log = recorder();
+    let box = ui.measure(ctx);
+    let page = render(
+        ctx,
+        ui.stack({
+            styles: [],
+            children: [
+                ui.stack({
+                    styles: [],
+                    children: [ui.text({ content: .Const("Chart") })],
+                    onResize: .Some(fn(_c, _at) => log.record("resized")),
+                    onVisible: .Some({
+                        share: 0.5,
+                        run: fn(_c, _half) => log.record("visible"),
+                    }),
+                    measure: .Some(box),
+                }),
+                ui.button({
+                    label: .Const("Where"),
+                    styles: [],
+                    onPress: .Some(fn(c) => {
+                        log.record(match (box.bounds(c)) {
+                            .Some(_at) => "measured",
+                            .None => "not measured",
+                        })
+                    }),
+                }),
+            ],
+        }),
+    );
+    let _ = page.press("Where");
+    assert.equal(log.recorded(), ["not measured"]);
+}

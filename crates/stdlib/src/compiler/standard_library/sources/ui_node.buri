@@ -39,7 +39,7 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator, Event, Scope, Ui };
 from "ui/prop" import { Prop };
 from "ui/shape" import { group, Shape };
-from "ui/signal" import { Signal };
+from "ui/signal" import { Signal, signal };
 from "ui/style" import {
     Animation, Color, Corner, Edge, FontFamily, Length, Shadow, State, Style, Track,
 };
@@ -205,6 +205,62 @@ export struct ScrollOffset {
     export y: Float,
 }
 
+/// Where an element's border box is, in CSS pixels, handed to an `onResize`
+/// handler and answered by `Measure.bounds`.
+export struct Bounds {
+    /// From the left edge of the viewport to the element's left edge.
+    export x: Float,
+    /// From the top edge of the viewport to the element's top edge.
+    export y: Float,
+    /// How wide the element is.
+    export width: Float,
+    /// How tall the element is.
+    export height: Float,
+}
+
+/// What `onVisible` watches for: whether the viewport shows at least `share`
+/// of an element, and what runs when that changes.
+export struct Visible<C> {
+    /// How much of the element's area must be inside the viewport, from `0.0`
+    /// to `1.0`. At `0.0`, any of it counts, even an edge touching the
+    /// viewport's; at `1.0`, all of it must show.
+    export share: Float,
+    /// Runs once the element is laid out, with whether the viewport shows at
+    /// least `share` of it, and again each time that changes, whether a scroll
+    /// or a change of layout moved it.
+    export run: fn(C, Bool) => (),
+}
+
+/// A handle that reads where an element is, right now.
+///
+/// Make one with `measure`, hand it to an element's `measure` field, and call
+/// `bounds` from a handler. A handle names one element at a time: handing it
+/// to a second one makes `bounds` answer for the one mounted last.
+export struct Measure(Signal<Option<Bounds>>);
+
+/// A handle for an element's `measure` field that reads nothing yet.
+export fn measure<C: Ui>(ctx: C): Measure {
+    Measure(signal(ctx, .None))
+}
+
+impl Measure {
+    /// Where the element holding this handle is now, after any scroll and
+    /// layout since it was mounted.
+    ///
+    /// `.None` while no element holding it is mounted in a browser: before it
+    /// mounts, after it unmounts, and always in `platform/effect/testing`'s
+    /// `render` and in a snapshot, which lay nothing out.
+    export fn bounds<C: Ui>(self, ctx: C): Option<Bounds> {
+        let cell = self.0.index();
+        let _ = measureNow(cell);
+        ctx.read(cell)
+    }
+}
+
+/// Writes the cell `at` names with the bounds of the element holding its
+/// `Measure`, or `.None` while no element holding it is mounted in a browser.
+fn measureNow(at: Int): ();
+
 /// A key, as the name a browser gives one: `"Escape"`, `"ArrowDown"`, `"Enter"`.
 export type Key = Str;
 
@@ -228,17 +284,19 @@ export struct PointerAt {
     export overRow: Option<Str>,
 }
 
-/// The eight generic events any element carries, each an omittable handler.
+/// The generic events any element carries, each an omittable handler, and the
+/// `Measure` that reads where it is.
 ///
 /// Named handlers rather than an `on: [Event]` list — omittable, discoverable,
 /// and consistent with `onPress`/`onSubmit`. There is deliberately **no generic
 /// `onTap`**: activation is a `button`'s or a `link`'s concern (a press on a
 /// plain box is the "clickable div" anti-pattern), so it stays on those nodes.
 ///
-/// A snapshot has no pointer, keyboard or scroll, so every one of these is inert
-/// in `describe`. `platform/effect/testing`'s `render` registers all but
-/// `onScroll`, because it moves the pointer and the focus and presses keys but
-/// scrolls nothing. In a browser all eight are wired.
+/// A snapshot has no pointer, keyboard, scroll or layout, so every one of these
+/// is inert in `describe`. `platform/effect/testing`'s `render` registers all
+/// but `onScroll`, `onResize`, `onVisible` and `measure`, because it moves the
+/// pointer and the focus and presses keys but scrolls and lays out nothing. In
+/// a browser all of them are wired.
 struct Events<C> {
     /// True as the pointer enters this element, false as it leaves.
     onHover: Option<fn(C, Bool) => ()>,
@@ -273,6 +331,14 @@ struct Events<C> {
     /// The pointer released over this element, or anywhere while it holds the
     /// press. The capture ends here.
     onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// This element's bounds, once it is laid out and each time its size
+    /// changes: a `ResizeObserver` on the web.
+    onResize: Option<fn(C, Bounds) => ()>,
+    /// Whether the viewport shows enough of this element, once it is laid out
+    /// and each time that changes: an `IntersectionObserver` on the web.
+    onVisible: Option<Visible<C>>,
+    /// The handle `Measure.bounds` finds this element by while it is mounted.
+    measure: Option<Measure>,
 }
 
 /// A user interface, as a value.
@@ -294,8 +360,8 @@ export struct Node<C>(NodeKind<C>);
 /// `Region`. The split is the renderer's, kept because each half lowers to a
 /// different element and takes a different reset.
 ///
-/// Every element-producing variant ends in an `Events<C>` — the eight generic
-/// handlers — which the browser wires and a snapshot ignores.
+/// Every element-producing variant ends in an `Events<C>` — the generic
+/// handlers and the `Measure` — which the browser wires and a snapshot ignores.
 enum NodeKind<C> {
     Empty,
     Text(Prop<Str>),
@@ -383,9 +449,10 @@ enum NodeKind<C> {
 // reads as that field's default. Required fields are plain, non-`Option` — a
 // label, an `alt`, a `dest`, a `kind` — and that is where the accessibility
 // guarantee lives: you cannot leave one out. Behaviour is named `onX` handlers,
-// gathered from a config's eight generic ones into `Events` by `listen`.
+// gathered from a config's generic ones into `Events` by `listen`.
 
-/// The eight generic handlers a config carries, gathered into one `Events`.
+/// The generic handlers and the `Measure` a config carries, gathered into one
+/// `Events`.
 fn listen<C>(
     onHover: Option<fn(C, Bool) => ()>,
     onFocus: Option<fn(C, Bool) => ()>,
@@ -395,6 +462,9 @@ fn listen<C>(
     onPointerDown: Option<fn(C, PointerAt) => ()>,
     onPointerMove: Option<fn(C, PointerAt) => ()>,
     onPointerUp: Option<fn(C, PointerAt) => ()>,
+    onResize: Option<fn(C, Bounds) => ()>,
+    onVisible: Option<Visible<C>>,
+    measure: Option<Measure>,
 ): Events<C> {
     Events {
         onHover: onHover,
@@ -405,6 +475,9 @@ fn listen<C>(
         onPointerDown: onPointerDown,
         onPointerMove: onPointerMove,
         onPointerUp: onPointerUp,
+        onResize: onResize,
+        onVisible: onVisible,
+        measure: measure,
     }
 }
 
@@ -432,6 +505,9 @@ fn noEvents<C>(): Events<C> {
         onPointerDown: .None,
         onPointerMove: .None,
         onPointerUp: .None,
+        onResize: .None,
+        onVisible: .None,
+        measure: .None,
     }
 }
 
@@ -534,6 +610,15 @@ struct Stack<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn stack<C>(config: Stack<C>): Node<C> {
@@ -546,6 +631,9 @@ export fn stack<C>(config: Stack<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     let current = orFalse(config.isCurrent);
     let focus = Focus { signal: config.hasFocus, order: config.isInFocusOrder };
@@ -719,6 +807,15 @@ struct Button<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn button<C>(config: Button<C>): Node<C> {
@@ -731,6 +828,9 @@ export fn button<C>(config: Button<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     let focus = Focus { signal: config.hasFocus, order: config.isInFocusOrder };
     match (config.kind) {
@@ -818,6 +918,15 @@ export struct Link<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn link<C>(config: Link<C>): Node<C> {
@@ -830,6 +939,9 @@ export fn link<C>(config: Link<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Link(
@@ -888,6 +1000,15 @@ struct Image<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn image<C>(config: Image<C>): Node<C> {
@@ -900,6 +1021,9 @@ export fn image<C>(config: Image<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     match (config.alt) {
         .Decorative => Node(.Icon(config.styles, artworkOf(config.source), events)),
@@ -928,6 +1052,10 @@ struct Drawing<C> {
     /// `platform/effect/testing`'s `render`, takes the drawing's box to span
     /// its units, so the point a test moves to is the point the handler hears.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid the drawing out, with its bounds in CSS
+    /// pixels, and again each time its width or height changes: what decides
+    /// how many labels fit along an axis.
+    export onResize: Option<fn(C, Bounds) => ()>,
 }
 
 /// A picture built from shapes, so its geometry can come from data.
@@ -974,7 +1102,11 @@ export fn drawing<C>(config: Drawing<C>): Node<C> {
     let lay = fn(builder: Builder, repaint: fn(Scope) => ()) => {
         layShape(builder, repaint, all)
     };
-    let events = Events { ..noEvents(), onPointerMove: config.onPointerMove };
+    let events = Events {
+        ..noEvents(),
+        onPointerMove: config.onPointerMove,
+        onResize: config.onResize,
+    };
     Node(.Drawing(config.alt, box, artwork, config.styles, shapes, events, lay))
 }
 
@@ -1113,6 +1245,15 @@ struct Field<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn field<C>(config: Field<C>): Node<C> {
@@ -1125,6 +1266,9 @@ export fn field<C>(config: Field<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Field(
@@ -1205,6 +1349,15 @@ struct Slider<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn slider<C>(config: Slider<C>): Node<C> {
@@ -1217,6 +1370,9 @@ export fn slider<C>(config: Slider<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Slider(
@@ -1291,6 +1447,15 @@ struct Toggle<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn toggle<C>(config: Toggle<C>): Node<C> {
@@ -1303,6 +1468,9 @@ export fn toggle<C>(config: Toggle<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Toggle(
@@ -1356,6 +1524,15 @@ struct Form<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn form<C>(config: Form<C>): Node<C> {
@@ -1368,6 +1545,9 @@ export fn form<C>(config: Form<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(.Form(submitHandler(config.onSubmit), config.styles, config.children, events))
 }
@@ -1436,6 +1616,15 @@ struct Dialog<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn dialog<C>(config: Dialog<C>): Node<C> {
@@ -1448,6 +1637,9 @@ export fn dialog<C>(config: Dialog<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Dialog(
@@ -1525,6 +1717,15 @@ struct Picker<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn picker<C>(config: Picker<C>): Node<C> {
@@ -1537,6 +1738,9 @@ export fn picker<C>(config: Picker<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     let style = match (config.style) {
         .Some(chosen) => chosen,
@@ -1633,6 +1837,15 @@ struct FilePicker<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 /// On the web it is a `<button>` that opens a hidden `<input type="file">`, so
@@ -1649,6 +1862,9 @@ export fn filePicker<C>(config: FilePicker<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     let accept = match (config.accept) {
         .Some(entries) => entries,
@@ -1785,6 +2001,15 @@ struct Progress<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn progress<C>(config: Progress<C>): Node<C> {
@@ -1797,6 +2022,9 @@ export fn progress<C>(config: Progress<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Progress(
@@ -1859,6 +2087,15 @@ struct Disclosure<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn disclosure<C>(config: Disclosure<C>): Node<C> {
@@ -1871,6 +2108,9 @@ export fn disclosure<C>(config: Disclosure<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(
         .Disclosure(
@@ -1927,6 +2167,15 @@ struct Tooltip<C> {
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
     /// The pointer released over this element, or anywhere while it holds the press.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
+    /// Runs once the browser has laid this element out, with its bounds, and
+    /// again each time its width or height changes, for whatever reason.
+    export onResize: Option<fn(C, Bounds) => ()>,
+    /// Runs once the browser has laid this element out, with whether the
+    /// viewport shows at least the share of it `Visible` names, and again each
+    /// time that changes.
+    export onVisible: Option<Visible<C>>,
+    /// Lets `Measure.bounds` read where this element is.
+    export measure: Option<Measure>,
 }
 
 export fn tooltip<C>(config: Tooltip<C>): Node<C> {
@@ -1939,6 +2188,9 @@ export fn tooltip<C>(config: Tooltip<C>): Node<C> {
         config.onPointerDown,
         config.onPointerMove,
         config.onPointerUp,
+        config.onResize,
+        config.onVisible,
+        config.measure,
     );
     Node(.Tooltip(config.text, config.styles, config.children, events))
 }

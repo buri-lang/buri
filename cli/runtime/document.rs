@@ -1747,6 +1747,11 @@ pub unsafe extern "C" fn buri_rt_ui_node_pointer_row(handle: i64, out: *mut Buri
     unsafe { out.write(str_of(&row)) };
 }
 
+/// `measureNow(at)` — writes a `Measure`'s cell with the bounds of the element
+/// holding it. A scene document lays nothing out, so the cell stays `.None`.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_ui_node_measure_now(_at: i64) {}
+
 impl Document {
     /// The accessible name a reader hears for `node`: every run of text in its
     /// subtree, in document order, joined by a space — the same joining

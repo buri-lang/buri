@@ -71,6 +71,7 @@ mod js_wrapping;
 mod lexing;
 mod named_types;
 mod page_focus;
+mod page_observers;
 mod page_output;
 mod page_pin_containing_box;
 mod page_pointer_capture;

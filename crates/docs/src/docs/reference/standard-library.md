@@ -1196,9 +1196,9 @@ snapshot, the way a toggle answers for `checked`.
 move the focus the way a reader does, `press` focuses the button it presses,
 and `focused()` says what has it.
 
-`onPressOutside` is one of the eight generic handlers every element node carries
-— `onHover`, `onFocus`, `onScroll`, `onKey`, it, and the three pointer handlers
-below — each an omittable `onX` field of the config. It fires when a press lands
+`onPressOutside` is one of the ten generic handlers every element node carries
+— `onHover`, `onFocus`, `onScroll`, `onKey`, it, the three pointer handlers
+below, `onResize` and `onVisible` — each an omittable `onX` field of the config. It fires when a press lands
 outside that element, so a non-modal overlay — a menu, a popover, a select —
 dismisses itself the way a `dialog` does with Escape and its backdrop: set it on
 the panel, or on a `stack` around it. On the web it lowers to one document-level
@@ -1222,6 +1222,19 @@ moved. A press in a field never captures, so it keeps its caret and selection. `
 in the `each` the element is a row of, looking through the element's own row.
 `platform/effect/testing`'s `drag(label, to)`, `pointerDown`, `pointerMove` and `pointerUp`
 drive them. A native painter leaves them inert.
+
+`onResize: Option<fn(C, Bounds) => ()>` runs once the browser lays the element
+out and again each time its border box changes size, for any reason: a
+`ResizeObserver`. `drawing` takes it too. `Bounds` is `x` and `y` from the
+viewport's top left, `width` and `height`, in CSS pixels. A box with no size at
+all reports once it has one.
+`onVisible: Option<Visible<C>>` runs `run` with whether the viewport shows at
+least `share` of the element (`0.0` to `1.0`; at `0.0` touching counts), once
+and then at each change, from a scroll or a layout: an `IntersectionObserver`.
+`measure: Option<Measure>` lets `Measure.bounds(ctx)` read the element's
+`Bounds` right now, or `.None` while it isn't mounted. `ui.measure(ctx)` makes
+the handle. All three stop with the element. `platform/effect/testing`'s
+`render` and a native painter lay nothing out, so they leave all three inert.
 
 `picker({ label, options, value, styles, style, isDisabled })` is a single choice
 among a few, and it absorbs the old `radioGroup`. Its `ChoiceStyle` picks the

@@ -22,8 +22,8 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  const config_12=[[$k3,$k7,[62,$host_HostWatch_read(ctx_1[2],busy_2[0])?1:0]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
-  const events_13=[config_12[8],config_12[9],config_12[10],config_12[11],config_12[12],config_12[13],config_12[14],config_12[15]];
+  const config_12=[[$k3,$k7,[62,$host_HostWatch_read(ctx_1[2],busy_2[0])?1:0]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+  const events_13=[config_12[8],config_12[9],config_12[10],config_12[11],config_12[12],config_12[13],config_12[14],config_12[15],config_12[16],config_12[17],config_12[18]];
   let $t3;
   const $t4=config_12[4];
   if($t4!==void 0){

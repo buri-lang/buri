@@ -6643,8 +6643,8 @@ function $dom_markup(node) {
 //  14 Submit  15 Dialog 16 Disclosure 17 Progress 18 When 19 Computed 20 Each
 //  21 Raw     22 Fragment 23 FilePicker 24 Tooltip 25 Drawing
 //
-// Every element-producing node ends with an `Events` struct — eight optional
-// listeners `$tree_events` wires on — and `Raw` and `Fragment` are the
+// Every element-producing node ends with an `Events` struct — the optional
+// listeners and the `Measure` `$tree_events` wires on — and `Raw` and `Fragment` are the
 // renderer's own, minted by a reactive widget's rebuild rather than by any
 // program.
 //
@@ -7592,10 +7592,11 @@ function $tree_icon(parent, styles, source, anchor) {
   return root;
 }
 
-// The eight generic listeners a node may carry, wired onto its element. `events`
-// is the `Events` struct every element-producing node ends with — an array of
-// eight `Option<fn>`, each the handler itself or `undefined` — so a node that
-// listens for nothing registers nothing. Every side-effecting call runs inside
+// The generic listeners a node may carry, wired onto its element. `events` is
+// the `Events` struct every element-producing node ends with — an array of
+// `Option`s, each the handler itself or `undefined` — so a node that listens
+// for nothing registers nothing. The last three watch the layout
+// ([`$tree_observers`]). Every side-effecting call runs inside
 // one transaction, the rule a press already follows: a handler that writes three
 // signals causes one pass over the watchers rather than three.
 function $tree_events(ctx, element, events) {
@@ -7688,6 +7689,71 @@ function $tree_events(ctx, element, events) {
       );
     }
   }
+  if (!element.$shim) $tree_observers(ctx, element, events);
+}
+
+// The elements whose `Measure` is mounted, by the number of the cell the
+// handle reads into.
+const $tree_measured = new Map();
+
+// What watches `element`'s layout: `onResize` through a `ResizeObserver` on its
+// border box, `onVisible` through an `IntersectionObserver` on the viewport,
+// and `measure` by keeping `element` where `$ui_node_measureNow` finds it.
+// Each lasts as long as the element is mounted. The substitute document lays
+// nothing out, so it watches nothing.
+function $tree_observers(ctx, element, events) {
+  const onResize = events[8];
+  if (onResize !== undefined) {
+    const observer = new ResizeObserver(() =>
+      $ui_flush(() => onResize($taskApart(ctx), $tree_bounds(element))),
+    );
+    observer.observe(element, { box: "border-box" });
+    $ui_dispose_with(() => observer.disconnect());
+  }
+  const onVisible = events[9];
+  if (onVisible !== undefined) {
+    // A `Visible` is `{share, run}`. A share outside 0 to 1 is the nearer end,
+    // where an `IntersectionObserver` would throw.
+    const share = onVisible[0] >= 1 ? 1 : onVisible[0] > 0 ? onVisible[0] : 0;
+    const run = onVisible[1];
+    // The observer also reports the element touching the viewport and leaving
+    // it, which may not cross `share`; only a change is the handler's.
+    let shown;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        const now = entry.isIntersecting && entry.intersectionRatio >= share;
+        if (now === shown) return;
+        shown = now;
+        $ui_flush(() => run($taskApart(ctx), now));
+      },
+      { threshold: share },
+    );
+    observer.observe(element);
+    $ui_dispose_with(() => observer.disconnect());
+  }
+  const measure = events[10];
+  if (measure !== undefined) {
+    // A `Measure` is the `Signal` its reads go into.
+    const cell = Number(measure[0][0]);
+    $tree_measured.set(cell, element);
+    $ui_dispose_with(() => {
+      if ($tree_measured.get(cell) === element) $tree_measured.delete(cell);
+    });
+  }
+}
+
+// A `Bounds`: `element`'s border box from the viewport's top left.
+function $tree_bounds(element) {
+  const box = element.getBoundingClientRect();
+  return [box.left, box.top, box.width, box.height];
+}
+
+// Writes the cell `at` with the bounds of the element whose `Measure` reads
+// into it, or `.None` when none is mounted.
+function $ui_node_measureNow(at) {
+  const element = $tree_measured.get(Number(at));
+  $ui_write(at, element === undefined ? undefined : $tree_bounds(element));
 }
 
 // The elements that act on a press of their own: activating, following,
