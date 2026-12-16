@@ -282,3 +282,71 @@ fn a_mistake_beside_an_unclosed_block_is_still_reported() {
         .says("lib/a/lib.buri:6:18")
         .says("this block is missing its closing `}`");
 }
+
+/// A library and a binary that names one of the library's enums through a
+/// namespace import, as `shapes.Shape.X`.
+fn shapes_through_a_namespace(name: &str, shapes: &str) -> Scratch {
+    let scratch = Scratch::repo(name);
+    scratch.write(
+        "lib/shapes/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/shapes/lib.buri", shapes);
+    scratch.write(
+        "cmd/b/BUILD.buri",
+        "binary {\n  dependencies: [\"//lib/shapes\"]\n  outputs: [{ platform: \"node\" }]\n}\n",
+    );
+    scratch.write(
+        "cmd/b/main.buri",
+        r#"from "node" import { NodeHost };
+from "//lib/shapes" import * as shapes;
+
+fn sides(s: shapes.Shape): Int {
+  match (s) {
+    shapes.Shape.Circle(n) => n,
+    shapes.Shape.Square(n) => n,
+  }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let a = shapes.Shape.Square;
+  let b = shapes.Shape.Hexagon(6);
+  let c = shapes.Shape.Heptagon { sides: 7 };
+  .Ok(())
+}
+"#,
+    );
+    scratch
+}
+
+/// Which variants an enum missing its `}` declares is the parser's guess, so
+/// naming one through a namespace reports nothing: the `}` is the one error.
+#[test]
+fn an_enum_cut_short_reports_nothing_about_its_variants_through_a_namespace() {
+    let scratch = shapes_through_a_namespace(
+        "diagnostics-namespaced-cut-short",
+        "export enum Shape {\n  Circle(Int),\n\nexport fn area(): Int {\n  1\n}\n",
+    );
+    scratch
+        .run(&["build", "//cmd/b"])
+        .exits(1)
+        .says_once("error:")
+        .says("this `enum` is missing its closing `}`");
+}
+
+/// A variant a closed enum doesn't declare, named through a namespace, is an
+/// unknown variant, not the enum's name used as a value.
+#[test]
+fn an_unknown_variant_through_a_namespace_is_an_unknown_variant() {
+    let scratch = shapes_through_a_namespace(
+        "diagnostics-namespaced-unknown-variant",
+        "export enum Shape {\n  Circle(Int),\n  Square(Int),\n}\n",
+    );
+    scratch
+        .run(&["build", "//cmd/b"])
+        .exits(1)
+        .says_once("`Shape` has no variant `Hexagon` [unknown-variant]")
+        .says_once("`Shape` has no variant `Heptagon` [unknown-variant]")
+        .silent_about("[type-not-value]")
+        .silent_about("[struct-literal-head]");
+}

@@ -462,7 +462,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
-    fn report_no_variant(&mut self, con: TyConId, name: &str, span: Span) {
+    pub(super) fn report_no_variant(&mut self, con: TyConId, name: &str, span: Span) {
         // Which variants an enum cut short has is the parser's guess: see
         // `TyCon::cut_short`.
         if self.c.tables.tycon(con).cut_short {
@@ -724,7 +724,7 @@ enum Fields {
 /// deserve the same sentence. They had two spellings, and the two disagreed
 /// about whether the variant names are quoted. The span stays the caller's,
 /// because it is the only thing that genuinely differs.
-pub(crate) fn no_variant_advice(
+fn no_variant_advice(
     tables: &Tables,
     con: TyConId,
     name: &str,

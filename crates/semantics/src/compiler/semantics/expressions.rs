@@ -27,9 +27,9 @@ enum Static {
     Const(ConstId),
     /// A tuple struct's name, which constructs one: `Meters(9.8)`.
     TupleStruct(TyConId, TupleDecl),
-    /// `Enum.Name` for a variant an enum cut short does not declare, which is
-    /// not reported: see `TyCon::cut_short`.
-    Guessed,
+    /// `Enum.Name` for a variant the enum does not declare, which
+    /// `report_no_variant` reports.
+    NoVariant(TyConId),
 }
 
 /// A call that supplied the wrong number of things, and what it was measured
@@ -951,8 +951,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // below. A namespace qualifies an enum the way it qualifies anything
         // else, so the variants of that enum are reached the same way.
         if let Some(con) = self.namespaced_tycon(base) {
-            let index = self.c.tables.variant_index(con, name)?;
-            return Some(Static::Variant(con, index));
+            return self.variant_named(con, name);
         }
         let V::Ident { name: head, .. } = self.tree().expr(base) else {
             return None;
@@ -972,17 +971,19 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
         // `Shape.Circle` — a qualified variant.
         if let Some(Sym::Ty(con)) = self.c.scope(self.module).name(head).cloned() {
-            return match self.c.tables.variant_index(con, name) {
-                Some(index) => Some(Static::Variant(con, index)),
-                None => self
-                    .c
-                    .tables
-                    .tycon(con)
-                    .cut_short
-                    .then_some(Static::Guessed),
-            };
+            return self.variant_named(con, name);
         }
         None
+    }
+
+    /// What `Type.name` names when `Type` is `con`: its variant `name`, or,
+    /// for an enum or a type cut short that declares none, `NoVariant`.
+    fn variant_named(&self, con: TyConId, name: &str) -> Option<Static> {
+        if let Some(index) = self.c.tables.variant_index(con, name) {
+            return Some(Static::Variant(con, index));
+        }
+        let t = self.c.tables.tycon(con);
+        (t.cut_short || matches!(t.def, TyDef::Enum { .. })).then_some(Static::NoVariant(con))
     }
 
     /// The type `ns.Name` names, where `ns` is a namespace import. `None` for
@@ -1120,7 +1121,11 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let head_span = self.tree().span(callee);
                 self.construct_variant(con, index, args, span, expected, head_span)
             }
-            Some(Static::Guessed) => self.error_expr(span),
+            Some(Static::NoVariant(con)) => {
+                let name = self.written_name(callee);
+                self.report_no_variant(con, &name, self.tree().span(callee));
+                self.error_expr(span)
+            }
             Some(Static::TupleStruct(con, decl)) => {
                 let head_span = self.tree().span(callee);
                 self.construct_tuple_struct(con, decl, explicit, args, span, expected, head_span)
@@ -2305,7 +2310,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.templated("tuple-struct-not-called", span);
                     self.error_expr(span)
                 }
-                Static::Guessed => self.error_expr(span),
+                Static::NoVariant(con) => {
+                    self.report_no_variant(con, name, span);
+                    self.error_expr(span)
+                }
             };
         }
 
@@ -2548,23 +2556,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             return self.error_expr(span);
         };
         let Some(index) = self.c.tables.variant_index(*con, name) else {
-            // See `build_struct_lit`: which variants an enum cut short has
-            // is the parser's guess.
-            if self.c.tables.tycon(*con).cut_short {
-                return self.error_expr(span);
-            }
-            let ty = self.c.tables.tycon(*con).name.clone();
-            let (note, fix) =
-                crate::compiler::semantics::patterns::no_variant_advice(&self.c.tables, *con, name);
-            let d = self
-                .templated("unknown-variant", dot_span)
-                .bind("type", ty)
-                .bind("variant", name.to_string());
-            d.notes.extend(note);
-            // After the binds: every `bind` re-renders the page's own fix over it.
-            if let Some(fix) = fix {
-                d.fix(fix);
-            }
+            self.report_no_variant(*con, name, dot_span);
             return self.error_expr(span);
         };
         self.construct_variant(*con, index, args, span, Some(&exp), dot_span)
@@ -3068,28 +3060,30 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
-    /// The variant a struct literal's head names, or `Some(None)` for one an
-    /// enum cut short does not declare: see `Static::Guessed`.
+    /// The variant a struct literal's head names, or `Some(None)` for one
+    /// its enum does not declare, which this reports: see
+    /// `Static::NoVariant`.
     fn struct_lit_variant(
         &mut self,
         head: ExprId,
         expected: Option<&Ty>,
     ) -> Option<Option<(TyConId, VariantId)>> {
-        match self.tree().expr(head) {
+        let (found, name) = match self.tree().expr(head) {
             V::DotVariant { name, .. } => {
                 let TyKind::Con(con, _) = self.resolve(expected?).kind() else {
                     return None;
                 };
-                match self.c.tables.variant_index(*con, name) {
-                    Some(index) => Some(Some((*con, index))),
-                    None => self.c.tables.tycon(*con).cut_short.then_some(None),
-                }
+                (self.variant_named(*con, name), name)
             }
-            V::Field { .. } => match self.static_ref(head) {
-                Some(Static::Variant(con, index)) => Some(Some((con, index))),
-                Some(Static::Guessed) => Some(None),
-                _ => None,
-            },
+            V::Field { base, name, .. } => (self.static_ref_field(base, name), name),
+            _ => return None,
+        };
+        match found? {
+            Static::Variant(con, index) => Some(Some((con, index))),
+            Static::NoVariant(con) => {
+                self.report_no_variant(con, name, self.tree().span(head));
+                Some(None)
+            }
             _ => None,
         }
     }

@@ -1,0 +1,18 @@
+// EXPECT: `Shape` has no variant `Unknown`
+from "node" import { NodeHost };
+
+enum Shape {
+  Circle,
+  Square(Int),
+}
+
+fn pentagon(): Shape {
+  .Pentagon { sides: 5 }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let a = Shape.Unknown;
+  let b = Shape.Hexagon(6);
+  let c = Shape.Heptagon { sides: 7 };
+  .Ok(())
+}

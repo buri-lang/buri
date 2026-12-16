@@ -1,0 +1,36 @@
+error: `Shape` has no variant `Pentagon` [unknown-variant]
+  --> cmd/an_unknown_variant_of_a_closed_enum_is_an_unknown_variant/main.buri:10:3
+   |
+10 |   .Pentagon { sides: 5 }
+   |   ^^^^^^^^^
+   |
+   = its variants are `Circle` and `Square`
+   = fix: name a variant the enum declares
+
+     The fix names a near miss when there is one. Otherwise the diagnostic
+     prints the enum's declaration.
+
+error: `Shape` has no variant `Unknown` [unknown-variant]
+  --> cmd/an_unknown_variant_of_a_closed_enum_is_an_unknown_variant/main.buri:14:11
+   |
+14 |   let a = Shape.Unknown;
+   |           ^^^^^^^^^^^^^
+   |
+   = its variants are `Circle` and `Square`
+   = fix: name a variant the enum declares
+error: `Shape` has no variant `Hexagon` [unknown-variant]
+  --> cmd/an_unknown_variant_of_a_closed_enum_is_an_unknown_variant/main.buri:15:11
+   |
+15 |   let b = Shape.Hexagon(6);
+   |           ^^^^^^^^^^^^^
+   |
+   = its variants are `Circle` and `Square`
+   = fix: name a variant the enum declares
+error: `Shape` has no variant `Heptagon` [unknown-variant]
+  --> cmd/an_unknown_variant_of_a_closed_enum_is_an_unknown_variant/main.buri:16:11
+   |
+16 |   let c = Shape.Heptagon { sides: 7 };
+   |           ^^^^^^^^^^^^^^
+   |
+   = its variants are `Circle` and `Square`
+   = fix: name a variant the enum declares
