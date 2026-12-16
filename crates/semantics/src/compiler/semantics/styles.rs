@@ -2868,10 +2868,6 @@ impl Reads {
 /// A local of a function, with its number in [`Edges`].
 type Root = (u32, FnId, LocalId);
 
-/// What a demand is, by number, where it's a local of a function [`Reach`]
-/// looks for.
-type LocalOf = Option<(FnId, LocalId)>;
-
 /// What a node reads in [`Edges`], through the marked reads too, as the
 /// escape loop draws it, and each local of a function in `fns` read there
 /// from outside that function: not by its result or another of its locals.
@@ -2885,22 +2881,19 @@ struct Reach {
     /// By number.
     found: Vec<bool>,
     roots: Vec<Root>,
-    /// By number, which demands are a local of a function in `fns`: it
-    /// grows with the graph.
-    locals: Vec<LocalOf>,
     /// How much of [`Edges::list`] the rounds before followed.
     followed: usize,
 }
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "every number is one `Edges::id` gave, and `grow` sizes `found` and `locals` to them"
+    reason = "every number is one `Edges::id` gave, and `grow` sizes `found` to them"
 )]
 impl Reach {
     /// Follows the reads drawn since the last call.
     fn grow(&mut self, edges: &mut Edges<'_>, fns: &HashSet<FnId>) {
         edges.index();
-        self.fit(edges, fns);
+        self.found.resize(edges.count(), false);
         let mut work = Vec::new();
         let mut followed = 0usize;
         for place in self.followed..edges.list.len() {
@@ -2929,16 +2922,6 @@ impl Reach {
         crate::profile::work(crate::profile::Work::StyleReadsReached, followed);
     }
 
-    /// Sizes `found` and `locals` to what `edges` numbered.
-    fn fit(&mut self, edges: &Edges<'_>, fns: &HashSet<FnId>) {
-        self.found.resize(edges.count(), false);
-        let new = (self.locals.len()..edges.count()).map(|n| edges.demand(n as u32));
-        self.locals.extend(new.map(|d| match d {
-            Demand::Local(Owner::Fn(f), l) if fns.contains(&f) => Some((f, l)),
-            _ => None,
-        }));
-    }
-
     /// The read of `to` by `d`.
     fn follow(
         &mut self,
@@ -2949,12 +2932,15 @@ impl Reach {
         work: &mut Vec<u32>,
     ) {
         work.push(to);
-        if self.locals.len() <= to as usize {
-            self.fit(edges, fns);
+        if self.found.len() <= to as usize {
+            self.found.resize(edges.count(), false);
         }
-        let Some((f, l)) = self.locals[to as usize] else {
+        let Demand::Local(Owner::Fn(f), l) = edges.demand(to) else {
             return;
         };
+        if !fns.contains(&f) {
+            return;
+        }
         let from = edges.demand(d);
         let inside =
             from == Demand::Ret(f) || matches!(from, Demand::Local(Owner::Fn(g), _) if g == f);
