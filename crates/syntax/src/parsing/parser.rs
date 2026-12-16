@@ -457,20 +457,21 @@ fn early_semicolon(
     None
 }
 
-/// Marks the declaration that the closer [`repair`] wrote at `closer` ends,
-/// or that holds it in a variant's payload, as cut short: its members are a
-/// guess, so nothing is reported about the names it lacks.
+/// Marks the struct, enum, trait or impl that holds the closer [`repair`]
+/// wrote at `closer`, its own or one inside it, as cut short: its members are
+/// a guess, so nothing is reported about the names it lacks.
 #[cold]
 fn mark_cut_short(module: &mut Module, closer: u32) {
-    let ends = |span: Span| span.end == closer.saturating_add(1);
     for item in &mut module.items {
-        match item {
-            Item::Struct(d) if ends(d.span) => d.recovered = true,
-            Item::Trait(d) if ends(d.span) => d.recovered = true,
-            Item::Impl(d) if ends(d.span) => d.recovered = true,
-            Item::Enum(d) if d.span.start < closer && closer < d.span.end => d.recovered = true,
-            _ => {}
-        }
+        let (span, recovered) = match item {
+            Item::Struct(d) => (d.span, &mut d.recovered),
+            Item::Trait(d) => (d.span, &mut d.recovered),
+            Item::Impl(d) => (d.span, &mut d.recovered),
+            Item::Enum(d) => (d.span, &mut d.recovered),
+            _ => continue,
+        };
+        // `&` rather than `&&`: neither side needs guarding by the other.
+        *recovered |= (span.start < closer) & (closer < span.end);
     }
 }
 
