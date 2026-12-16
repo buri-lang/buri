@@ -22,20 +22,46 @@
 //! edges gone, the inner loop of fannkuch's `reversePrefix` is two loads, two
 //! stores and the counter arithmetic.
 //!
+//! A loop that counts one index down to `0` is the other shape:
+//!
+//! ```text
+//! loop(xs, i): if i == 0 { done } else { xs[i - 1] ...; loop(replaced xs, i - 1) }
+//! ```
+//!
+//! Past the guard, `1 <= i <= i0`. With `0 <= i0 <= len`, an index `i - 1`
+//! is in bounds; with `i0 < len`, so is an index `i`. The guard may be
+//! `i != 0`, or `0 < i` in any of its forms, and each trip passes on `i - 1`
+//! or `i` itself. The test also asks `i0 < 2^31`, so the copy knows `i`'s
+//! range as numbers: each `+`, `-` and `*` reading only `i` and constants,
+//! whose answer stays inside `Int`, wraps instead of checking, and each
+//! division by such a value that is at least `1` skips its checks
+//! ([`Versioned::divisors`]). pidigits' spigot step divides by `2 * i - 1`.
+//!
 //! Only the LLVM backend asks, so only release builds carry the copy.
 
 use crate::compiler::middle::ir;
 use crate::compiler::semantics::typed::Magnitude;
 use crate::compiler::semantics::types::Prim;
 use crate::diagnostics::Invariant;
-use crate::hash::Map;
+use crate::hash::{Map, Set};
+
+/// A function with a loop versioned.
+pub(super) struct Versioned {
+    pub(super) code: ir::Code,
+    /// The divisions and remainders in the copy whose divisor is at least `1`,
+    /// by their result: neither can abort.
+    pub(super) divisors: Set<ir::ValueId>,
+}
+
+/// The highest start a countdown's copy takes: below it, `i * i` fits `Int`.
+const COUNT_LIMIT: u64 = 1 << 31;
 
 /// `code` with its first loop that qualifies versioned, or `None` where none
 /// does. `replaced` answers the list a `replaceAt` reads.
 pub(super) fn version(
     code: &ir::Code,
     replaced: impl Fn(&ir::Inst) -> Option<ir::ValueId>,
-) -> Option<ir::Code> {
+) -> Option<Versioned> {
     // Most functions read no list's length, and those need no dominator tree.
     if !code
         .blocks()
@@ -64,6 +90,16 @@ struct Plan {
     hi0: ir::ValueId,
     /// Each list's length at the loop's entry, and whether `hi` indexes it.
     lens: Vec<(ir::ValueId, bool)>,
+    /// A countdown's index, with the first block past its guard.
+    down: Option<(ir::ValueId, usize)>,
+}
+
+/// The indices a loop's guard compares.
+enum Shape {
+    /// `lo < hi` past the guard.
+    Pair(ir::ValueId, ir::ValueId),
+    /// `0 < i` past the guard.
+    Down(ir::ValueId),
 }
 
 struct Loops<'c, F> {
@@ -125,16 +161,26 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         entry: &[ir::ValueId],
         v: ir::ValueId,
         ops: [ir::BinOp; 2],
+        step: impl Fn(ir::ValueId) -> bool,
     ) -> Option<ir::ValueId> {
         let k = self.param(h, v)?;
         let steps = self.latches(h).all(|args| {
-            args.get(k).is_some_and(|a| {
-                *a == v
-                    || matches!(self.inst(*a), Some(ir::Inst::Binary { op: o, lhs, rhs, .. })
-                        if ops.contains(o) && *lhs == v && self.non_negative(*rhs))
-            })
+            args.get(k)
+                .is_some_and(|a| *a == v || self.stepped(*a, v, ops, &step))
         });
         steps.then(|| entry.get(k).copied()).flatten()
+    }
+
+    /// Whether `a` is `v` moved by one of `ops` with a step `step` takes.
+    fn stepped(
+        &self,
+        a: ir::ValueId,
+        v: ir::ValueId,
+        ops: [ir::BinOp; 2],
+        step: impl Fn(ir::ValueId) -> bool,
+    ) -> bool {
+        matches!(self.inst(a), Some(ir::Inst::Binary { op, lhs, rhs, .. })
+            if ops.contains(op) && *lhs == v && step(*rhs))
     }
 
     fn param(&self, h: usize, v: ir::ValueId) -> Option<usize> {
@@ -146,16 +192,21 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
     }
 
     fn non_negative(&self, v: ir::ValueId) -> bool {
-        matches!(
-            self.inst(v),
-            Some(ir::Inst::Const {
-                value: ir::Const::Int {
-                    negative: false,
-                    ..
-                },
+        self.constant(v).is_some_and(|c| c >= 0)
+    }
+
+    /// `v`'s value, where it is an integer constant.
+    fn constant(&self, v: ir::ValueId) -> Option<i128> {
+        match self.inst(v)? {
+            ir::Inst::Const {
+                value: ir::Const::Int { bits, negative },
                 ..
-            })
-        )
+            } => {
+                let m = i128::try_from(bits.get()).ok()?;
+                Some(if *negative { m.saturating_neg() } else { m })
+            }
+            _ => None,
+        }
     }
 
     /// The list `v` was made from by `replaceAt`s, back to the first that
@@ -221,20 +272,53 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         else {
             return None;
         };
-        // `lo < hi` on the edge to `past`.
-        let (lo, hi, past) = match op {
-            ir::BinOp::Lt => (*lhs, *rhs, then),
-            ir::BinOp::Ge => (*lhs, *rhs, else_),
-            ir::BinOp::Gt => (*rhs, *lhs, then),
-            ir::BinOp::Le => (*rhs, *lhs, else_),
+        let zero = |v: &ir::ValueId| self.constant(*v) == Some(0);
+        // `lo < hi`, or `0 < i`, on the edge to `past`.
+        let (shape, past) = match op {
+            ir::BinOp::Eq if zero(rhs) => (Shape::Down(*lhs), else_),
+            ir::BinOp::Ne if zero(rhs) => (Shape::Down(*lhs), then),
+            ir::BinOp::Lt => (Shape::Pair(*lhs, *rhs), then),
+            ir::BinOp::Ge => (Shape::Pair(*lhs, *rhs), else_),
+            ir::BinOp::Gt => (Shape::Pair(*rhs, *lhs), then),
+            ir::BinOp::Le => (Shape::Pair(*rhs, *lhs), else_),
             _ => return None,
+        };
+        let shape = match shape {
+            Shape::Pair(lo, hi) if zero(&lo) => Shape::Down(hi),
+            shape => shape,
         };
         let past = past.block.index();
         if self.preds.get(ir::BlockId::at(past)).len() != 1 {
             return None;
         }
-        let lo0 = self.start(h, &into.args, lo, [ir::BinOp::AddChecked, ir::BinOp::Add])?;
-        let hi0 = self.start(h, &into.args, hi, [ir::BinOp::SubChecked, ir::BinOp::Sub])?;
+        let up = [ir::BinOp::AddChecked, ir::BinOp::Add];
+        let down = [ir::BinOp::SubChecked, ir::BinOp::Sub];
+        let one = |v: ir::ValueId| self.constant(v) == Some(1);
+        // The start of each end, and whether an index is `hi` or `lo`; a
+        // countdown's `lo` is `i - 1`, so `hi0 <= len` keeps it in bounds.
+        let (lo0, hi0, indexes): (_, _, Box<dyn Fn(ir::ValueId) -> Option<bool>>) = match shape {
+            Shape::Pair(lo, hi) => (
+                self.start(h, &into.args, lo, up, |v| self.non_negative(v))?,
+                self.start(h, &into.args, hi, down, |v| self.non_negative(v))?,
+                Box::new(move |index| {
+                    (index == hi)
+                        .then_some(true)
+                        .or((index == lo).then_some(false))
+                }),
+            ),
+            Shape::Down(i) => {
+                let i0 = self.start(h, &into.args, i, down, one)?;
+                (
+                    i0,
+                    i0,
+                    Box::new(move |index| {
+                        (index == i)
+                            .then_some(true)
+                            .or(self.stepped(index, i, down, one).then_some(false))
+                    }),
+                )
+            }
+        };
         let mut checks = Vec::new();
         let mut lens = Vec::new();
         for (id, block) in self.code.iter() {
@@ -254,8 +338,10 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             let Some(ir::Inst::ArrayLen { array, .. }) = self.inst(*len) else {
                 continue;
             };
-            let by_hi = *index == hi;
-            if !(by_hi || *index == lo) || !self.dom.dominates(past, id.index()) {
+            let Some(by_hi) = indexes(*index) else {
+                continue;
+            };
+            if !self.dom.dominates(past, id.index()) {
                 continue;
             }
             let Some(len0) = self.entry_len_of(h, &into.args, *array) else {
@@ -274,11 +360,91 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             lo0,
             hi0,
             lens,
+            down: match shape {
+                Shape::Down(i) => Some((i, past)),
+                Shape::Pair(..) => None,
+            },
         })
     }
 
+    /// For a countdown with index `i`, between `1` and [`COUNT_LIMIT`] in
+    /// every block past its guard: each checked operation there whose answer
+    /// stays inside `Int` with the operation it can be instead, and each
+    /// division or remainder by a value at least `1`.
+    fn counted(
+        &self,
+        i: ir::ValueId,
+        past: usize,
+    ) -> (Map<ir::ValueId, ir::BinOp>, Set<ir::ValueId>) {
+        let limit = i128::from(COUNT_LIMIT);
+        let mut range: Map<ir::ValueId, (i128, i128)> = Map::default();
+        range.insert(i, (1, limit.saturating_sub(1)));
+        let mut plain = Map::default();
+        let mut divisors = Set::default();
+        let blocks: Vec<&ir::Block> = (self.code.iter())
+            .filter(|(id, _)| self.dom.dominates(past, id.index()))
+            .map(|(_, b)| b)
+            .collect();
+        // Each pass learns at least one more range, or stops.
+        loop {
+            let known = range.len();
+            for inst in blocks.iter().flat_map(|b| &b.insts) {
+                let ir::Inst::Binary {
+                    dest,
+                    op,
+                    prim: Prim::I64,
+                    lhs,
+                    rhs,
+                    ..
+                } = inst
+                else {
+                    continue;
+                };
+                let of = |v: &ir::ValueId| {
+                    (range.get(v).copied()).or_else(|| self.constant(*v).map(|c| (c, c)))
+                };
+                if range.contains_key(dest) {
+                    continue;
+                }
+                if let (ir::BinOp::Div | ir::BinOp::Rem, Some((low, _))) = (op, of(rhs)) {
+                    if low >= 1 {
+                        divisors.insert(*dest);
+                    }
+                    continue;
+                }
+                let (Some((a, b)), Some((c, d))) = (of(lhs), of(rhs)) else {
+                    continue;
+                };
+                let (to, ends) = match op {
+                    ir::BinOp::AddChecked | ir::BinOp::Add => {
+                        (ir::BinOp::Add, [a.saturating_add(c), b.saturating_add(d)])
+                    }
+                    ir::BinOp::SubChecked | ir::BinOp::Sub => {
+                        (ir::BinOp::Sub, [a.saturating_sub(d), b.saturating_sub(c)])
+                    }
+                    ir::BinOp::MulChecked | ir::BinOp::Mul => {
+                        let p = [a, b].map(|x| [c, d].map(|y| x.saturating_mul(y)));
+                        let p = p.as_flattened();
+                        let (lo, hi) = (p.iter().min(), p.iter().max());
+                        (ir::BinOp::Mul, [*lo.or_ice("four"), *hi.or_ice("four")])
+                    }
+                    _ => continue,
+                };
+                let fits = |v: i128| i64::try_from(v).is_ok();
+                if ends.iter().all(|v| fits(*v)) {
+                    range.insert(*dest, (ends[0], ends[1]));
+                    plain.insert(*dest, to);
+                }
+            }
+            if range.len() == known {
+                break;
+            }
+        }
+        (plain, divisors)
+    }
+
     /// `plan` carried out on a copy of the code.
-    fn apply(&self, plan: &Plan) -> ir::Code {
+    fn apply(&self, plan: &Plan) -> Versioned {
         let mut code = self.code.clone();
         let region: Vec<usize> = (0..code.blocks().len())
             .filter(|b| self.dom.dominates(plan.header, *b))
@@ -329,6 +495,29 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 &compare(ir::BinOp::BitAnd, Prim::Bool, all, fits),
             );
         }
+        let (plain, divisors) = match plan.down {
+            Some((i, past)) => {
+                let limit = emit(&mut code, ir::Type::I64, &|dest| ir::Inst::Const {
+                    dest,
+                    value: ir::Const::Int {
+                        bits: Magnitude::new(u128::from(COUNT_LIMIT)),
+                        negative: false,
+                    },
+                });
+                let below = emit(
+                    &mut code,
+                    ir::Type::I1,
+                    &compare(ir::BinOp::Lt, Prim::I64, plan.hi0, limit),
+                );
+                all = emit(
+                    &mut code,
+                    ir::Type::I1,
+                    &compare(ir::BinOp::BitAnd, Prim::Bool, all, below),
+                );
+                self.counted(i, past)
+            }
+            None => (Map::default(), Set::default()),
+        };
         // The copy: fresh blocks and values, renamed inside it.
         let copies: Vec<ir::BlockId> = region
             .iter()
@@ -364,6 +553,11 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             let from = self.code.get(ir::BlockId::at(*b));
             let mut insts = from.insts.clone();
             for inst in &mut insts {
+                if let ir::Inst::Binary { dest, op, .. } = inst {
+                    if let Some(to) = plain.get(dest) {
+                        *op = *to;
+                    }
+                }
                 inst.operands_mut(rename);
                 if let Some(r) = inst.results_mut() {
                     rename(r);
@@ -410,6 +604,9 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         // A miss path's copy is entered from nowhere now, and the emitter
         // leaves a block it never reaches without a terminator.
         code.retain_reachable();
-        code
+        let divisors = (divisors.iter())
+            .filter_map(|d| values.get(d).copied())
+            .collect();
+        Versioned { code, divisors }
     }
 }

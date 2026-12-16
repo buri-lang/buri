@@ -702,6 +702,10 @@ mod versioned_loops;
 // `Int` arithmetic overflows stops with an overflow wherever that happens.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod deferred_overflow;
+// Loops that count an index down to `0` over a list: what they answer, where
+// they stop, and what a trip costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod countdown_loops;
 // Loops that count down and push once a trip: what they answer with the
 // list's room set aside on the way in, and how many blocks they take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

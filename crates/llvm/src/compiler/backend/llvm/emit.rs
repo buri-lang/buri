@@ -628,6 +628,9 @@ struct Function<'ctx> {
     /// The `unbox`es whose value only goes back into a box ([`Unit::moves`]),
     /// with the box each one read once it is emitted.
     moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
+    /// The divisions and remainders that can't abort, by their result
+    /// ([`versioned::Versioned::divisors`]).
+    divisors: crate::hash::Set<ir::ValueId>,
 }
 
 /// A block every check of one reason in a function branches to: a call to
@@ -757,7 +760,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         value: FunctionValue<'ctx>,
     ) {
         let versioned = versioned::version(code, |inst| self.replaced(inst));
-        let code = versioned.as_ref().unwrap_or(code);
+        let code = versioned.as_ref().map_or(code, |v| &v.code);
         // Only aarch64 defers ([`deferred`]): its copy vectorizes there.
         let arm = (self.module.get_triple().as_str().to_bytes()).starts_with(b"aarch64");
         // A callee's body is read only where the unit's key carries it: in
@@ -815,6 +818,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             owned_args: Map::default(),
             reserves: self.reserves(code),
             moves: self.moves(code),
+            divisors: versioned
+                .as_ref()
+                .map(|v| v.divisors.clone())
+                .unwrap_or_default(),
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -1243,7 +1250,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let r = self.get(state, *rhs);
                 let operand = code.ty_of(*lhs);
                 state.site = code.site_place(*site).map(Box::from);
-                let v = self.binary(state, *op, *prim, operand, l, r);
+                let v = match op {
+                    ir::BinOp::Div if state.divisors.contains(dest) => {
+                        state.b.sdiv(int(l), int(r), "sdiv").into()
+                    }
+                    ir::BinOp::Rem if state.divisors.contains(dest) => {
+                        state.b.srem(int(l), int(r), "srem").into()
+                    }
+                    _ => self.binary(state, *op, *prim, operand, l, r),
+                };
                 state.site = None;
                 self.set(state, *dest, v);
             }
@@ -6975,6 +6990,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             owned_args: Map::default(),
             reserves: Map::default(),
             moves: Map::default(),
+            divisors: crate::hash::Set::default(),
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)

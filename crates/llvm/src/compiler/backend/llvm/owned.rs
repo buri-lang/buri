@@ -4,9 +4,11 @@
 //! In a program that never runs Buri code on a second thread, a replace
 //! answers a block held once. It writes in place, or the runtime copies the
 //! list (`buri_rt_map_replace_at_owned`). The answer stays held once while
-//! nothing but reads, splices, jumps and returns name it: anything that could
-//! take a second count is an `incref`, or a use that hands the value
-//! somewhere else.
+//! nothing but reads, splices, jumps, returns and constructions name it:
+//! anything that could take a second count is an `incref`, or a use that hands
+//! the value somewhere else. A struct or variant built from the list takes
+//! over its count (`rc`'s consuming uses), so nothing names the list after it
+//! without an `incref` first.
 //!
 //! A loop carries such a list in a block parameter. Where some edges into it
 //! pass a list held once and others may not, as a loop's back edge and its
@@ -60,7 +62,10 @@ pub fn find(
     for block in code.blocks() {
         for inst in &block.insts {
             match inst {
-                ir::Inst::ArrayLen { .. } | ir::Inst::DecRef { .. } => continue,
+                ir::Inst::ArrayLen { .. }
+                | ir::Inst::DecRef { .. }
+                | ir::Inst::MakeStruct { .. }
+                | ir::Inst::MakeEnum { .. } => continue,
                 ir::Inst::ArrayGet { index, .. } => {
                     shared.insert(*index);
                     continue;
