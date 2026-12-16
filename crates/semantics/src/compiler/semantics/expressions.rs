@@ -435,6 +435,9 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// all `Template`s: SPEC 3.6 widens a `Str` where a `Template` is wanted,
     /// so a match, an `if` or an array literal is a `Template` whether its
     /// first template comes before or after its plain strings.
+    ///
+    /// Asked only once `got` has failed to unify with `slot`, so the joins
+    /// pay nothing for it when their parts agree.
     fn widens_to_template(&self, slot: &Ty, got: &Ty) -> bool {
         self.as_prim(slot) == Some(Prim::Str) && self.as_prim(got) == Some(Prim::Template)
     }
@@ -535,20 +538,23 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.unify_at(cond_span, &c.ty, &bool_ty, "an `if` condition is");
                 let mut t = self.check_block(then, expected);
                 let mut f = self.check_expr(else_, expected.or(Some(&t.ty.clone())));
-                // A template branch beside a plain one makes the `if` a
+                // Both branches must have the same type, except that a
+                // template branch beside a plain one makes the `if` a
                 // `Template`, and what it stands in judges that once. A plain
-                // `then` is widened only without an expected type, which the
-                // `else` was then checked against and is the better place to
-                // report a mismatch.
-                let template = self.prim(Prim::Template);
-                if expected.is_none() && self.widens_to_template(&t.ty, &f.ty) {
-                    t = self.coerce(t, Some(&template));
-                } else if self.widens_to_template(&f.ty, &t.ty) {
-                    f = self.coerce(f, Some(&template));
+                // `then` is widened only without an expected type: with one,
+                // the `else` was checked against it, and is where a mismatch
+                // belongs.
+                if !self.unifies(&f.ty, &t.ty) {
+                    let template = self.prim(Prim::Template);
+                    if expected.is_none() && self.widens_to_template(&t.ty, &f.ty) {
+                        t = self.coerce(t, Some(&template));
+                    } else if self.widens_to_template(&f.ty, &t.ty) {
+                        f = self.coerce(f, Some(&template));
+                    } else {
+                        let else_span = self.tree().span(else_);
+                        self.unify_at(else_span, &f.ty, &t.ty, "the other branch is");
+                    }
                 }
-                // Both branches must have the same type.
-                let else_span = self.tree().span(else_);
-                self.unify_at(else_span, &f.ty, &t.ty, "the other branch is");
                 let ty = t.ty;
                 typed::Expr::new(
                     typed::ExprKind::If {
@@ -2711,15 +2717,18 @@ impl<'a, 'b> Infer<'a, 'b> {
         let mut checked: Vec<typed::Expr> = Vec::with_capacity(elems.len());
         for e in elems {
             let c = self.check_expr(*e, Some(&elem_ty));
-            if !from_context && self.widens_to_template(&elem_ty, &c.ty) {
-                elem_ty = self.prim(Prim::Template);
-                checked = checked
-                    .into_iter()
-                    .map(|x| self.coerce(x, Some(&elem_ty)))
-                    .collect();
+            if !self.unifies(&c.ty, &elem_ty) {
+                if !from_context && self.widens_to_template(&elem_ty, &c.ty) {
+                    elem_ty = self.prim(Prim::Template);
+                    checked = checked
+                        .into_iter()
+                        .map(|x| self.coerce(x, Some(&elem_ty)))
+                        .collect();
+                } else {
+                    let espan = self.tree().span(*e);
+                    self.unify_at(espan, &c.ty, &elem_ty, "the element type is");
+                }
             }
-            let espan = self.tree().span(*e);
-            self.unify_at(espan, &c.ty, &elem_ty, "the element type is");
             checked.push(c);
         }
         // An array literal has a statically known length and is not, by
@@ -4099,23 +4108,26 @@ impl<'a, 'b> Infer<'a, 'b> {
                 e
             });
             let body = self.check_expr(ExprId(arm.body), Some(&result));
-            if expected.is_none() && self.widens_to_template(&result, &body.ty) {
-                result = self.prim(Prim::Template);
-                checked = checked
-                    .into_iter()
-                    .map(|mut a| {
-                        a.body = self.coerce(a.body, Some(&result));
-                        a
-                    })
-                    .collect();
+            if !self.unifies(&body.ty, &result) {
+                if expected.is_none() && self.widens_to_template(&result, &body.ty) {
+                    result = self.prim(Prim::Template);
+                    checked = checked
+                        .into_iter()
+                        .map(|mut a| {
+                            a.body = self.coerce(a.body, Some(&result));
+                            a
+                        })
+                        .collect();
+                } else {
+                    let what = match i {
+                        _ if from_context || i == 0 => "the expected type is",
+                        1 => "the arm above is",
+                        _ => "each arm above is",
+                    };
+                    let body_span = t.span(ExprId(arm.body));
+                    self.unify_at(body_span, &body.ty, &result, what);
+                }
             }
-            let body_span = t.span(ExprId(arm.body));
-            let what = match i {
-                _ if from_context || i == 0 => "the expected type is",
-                1 => "the arm above is",
-                _ => "each arm above is",
-            };
-            self.unify_at(body_span, &body.ty, &result, what);
             self.pop_scope(scope);
             checked.push(typed::Arm {
                 pattern: pat,

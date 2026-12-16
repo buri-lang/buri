@@ -1086,6 +1086,12 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.subst.fresh(span)
     }
 
+    /// Unifies without reporting: the caller reports a failure itself,
+    /// through [`Infer::unify_at`], which fails again the same way.
+    pub(crate) fn unifies(&mut self, actual: &Ty, expected: &Ty) -> bool {
+        self.subst.unify(&self.c.tables, actual, expected).is_ok()
+    }
+
     /// Unifies, reporting a mismatch at `span`. Answers whether they unified.
     ///
     /// `what` is the label up to the expected type, verb included — "the
