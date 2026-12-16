@@ -4413,6 +4413,30 @@ fn the_escape_loop_follows_each_read_once() {
     );
 }
 
+/// **The escape loop walks a function's locals again only once redrawn.**
+/// Each round walked every escaping root's locals again, so a chain of `m`
+/// helpers, one more found escaping a round, walked 147 locals more for `m`
+/// more helpers here, where now it walks 6. A count of the locals walked,
+/// which no load can move.
+#[test]
+fn the_escape_loop_walks_only_what_a_round_redrew() {
+    let (n, m) = (40, 6);
+    let walked = |m| {
+        work_count(
+            &views_through_a_chain_of_helpers(n, m).1,
+            "style locals walked for escapes",
+        )
+    };
+    let (Some(small), Some(large)) = (walked(m), walked(2 * m)) else {
+        return;
+    };
+    assert!(
+        large - small < n as f64,
+        "{small} locals walked through a chain of {m} helpers, {large} through {}",
+        2 * m
+    );
+}
+
 /// **A redraw sorts again only the reads beside the ones it took out.**
 /// Each round of the escape loop sorted every read in the graph again, so a
 /// chain of `m` helpers, one more found escaping a round, sorted `n` views'

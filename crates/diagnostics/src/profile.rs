@@ -220,6 +220,9 @@ pub enum Work {
     /// Reads the style pass's escape loop read through for ones from what
     /// it found (`styles.rs`): only those drawn after its first round.
     StyleReadsScanned,
+    /// Locals the style pass's escape loop walked from the escaping roots
+    /// (`styles.rs`): once each, and again only in a function a round redrew.
+    StyleLocalsWalkedForEscapes,
     /// Functions a JavaScript artifact declares (`generate.rs`).
     JsFunctionsDeclared,
     /// Functions the JavaScript minifier folds (`javascript.rs`).
@@ -460,6 +463,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "style reads numbered",
     "style reads sorted",
     "style reads scanned",
+    "style locals walked for escapes",
     "javascript functions declared",
     "javascript functions folded",
     "functions instantiated",

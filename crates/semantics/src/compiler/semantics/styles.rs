@@ -2854,6 +2854,19 @@ impl Reads {
 /// A local of a function, with its number in [`Edges`].
 type Root = (u32, FnId, LocalId);
 
+/// What [`Flow::escaping`] found in the rounds before.
+#[derive(Default)]
+struct Escapes {
+    /// By number.
+    found: Vec<bool>,
+    /// Each function's roots, and the demands a walk from them found.
+    fns: HashMap<FnId, (Vec<Root>, Vec<u32>)>,
+    /// How many of [`Reach::roots`] the rounds before walked from.
+    roots: usize,
+    /// The functions redrawn since.
+    redrawn: Vec<FnId>,
+}
+
 /// What a node reads in [`Edges`], through the marked reads too, as the
 /// escape loop draws it, and each local of a function in `fns` read there
 /// from outside that function: not by its result or another of its locals.
@@ -3247,12 +3260,13 @@ impl<'a> Flow<'a> {
         let mut edges = Edges::new(drawn.taken().map(|d| &d.numbers));
         let mut parts: HashMap<Owner, std::ops::Range<usize>> = HashMap::default();
         let mut reach = Reach::default();
+        let mut escapes = Escapes::default();
         let mut redrawn = false;
         let into = (&mut edges, &mut parts);
         flow.graph(walked, None, (&mut drawn, also), into);
         loop {
             reach.grow(&mut edges, &flow.passing);
-            let grown = flow.escaping(&edges, &reach.roots);
+            let grown = flow.escaping(&edges, &reach.roots, &mut escapes);
             if grown.is_empty() {
                 break;
             }
@@ -3273,6 +3287,12 @@ impl<'a> Flow<'a> {
                 .filter_map(|o| parts.remove_entry(o))
                 .collect();
             edges.forget(stale.into_iter());
+            escapes
+                .redrawn
+                .extend(owners.iter().filter_map(|o| match o {
+                    Owner::Fn(f) => Some(*f),
+                    Owner::Const(_) => None,
+                }));
             flow.escaping.extend(grown);
             let into = (&mut edges, &mut parts);
             flow.graph(walked, Some(&owners), (&mut drawn, None), into);
@@ -3500,18 +3520,43 @@ impl<'a> Flow<'a> {
     /// or through a local of their own function. Such a parameter is given
     /// every caller's argument wherever those go, as one whose type is not
     /// generic is.
+    ///
+    /// A walk from a function's roots stays in its locals, which only its own
+    /// part reads from. So each round walks from the roots `rounds` hasn't
+    /// seen, and from all of a function's again only where it was redrawn.
     #[expect(
         clippy::indexing_slicing,
         reason = "every number is one `Edges::id` gave, and `found` is sized to them"
     )]
-    fn escaping(&self, edges: &Edges<'_>, roots: &[Root]) -> HashSet<(FnId, LocalId)> {
-        let mut found = vec![false; edges.count()];
+    fn escaping(
+        &self,
+        edges: &Edges<'_>,
+        roots: &[Root],
+        rounds: &mut Escapes,
+    ) -> HashSet<(FnId, LocalId)> {
+        let found = &mut rounds.found;
+        found.resize(edges.count(), false);
+        let mut work: Vec<Root> = Vec::new();
+        for f in rounds.redrawn.drain(..) {
+            if let Some((from, walked)) = rounds.fns.get_mut(&f) {
+                for d in walked.drain(..) {
+                    found[d as usize] = false;
+                }
+                work.extend_from_slice(from);
+            }
+        }
+        for root in roots.get(rounds.roots..).unwrap_or_default() {
+            rounds.fns.entry(root.1).or_default().0.push(*root);
+            work.push(*root);
+        }
+        rounds.roots = roots.len();
         let mut grown = HashSet::default();
-        let mut work = roots.to_vec();
         while let Some((d, f, l)) = work.pop() {
             if std::mem::replace(&mut found[d as usize], true) {
                 continue;
             }
+            crate::profile::work(crate::profile::Work::StyleLocalsWalkedForEscapes, 1);
+            rounds.fns.entry(f).or_default().1.push(d);
             let passed = |ps: &Vec<(LocalId, Param)>| ps.contains(&(l, Param::Passed));
             if !self.escaping.contains(&(f, l)) && self.params.get(&f).is_some_and(passed) {
                 grown.insert((f, l));
