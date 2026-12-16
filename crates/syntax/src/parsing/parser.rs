@@ -1394,7 +1394,8 @@ struct Parser<'a> {
     /// [`Parser::type_args_in_expr`]. A trial that fails must leave no trace,
     /// so while this is set nothing is reported and nothing is recorded as
     /// reported: the tokens it walked will be walked again, by whichever
-    /// reading wins, and that reading is the one entitled to complain.
+    /// reading wins, and that reading is the one entitled to complain. A trial
+    /// reads only types, so no statement or expression is read under one.
     trial: u32,
     /// A token the source wrote one place too early, held until the
     /// production that wants it asks.
@@ -2417,7 +2418,7 @@ impl<'a> Parser<'a> {
             return Err(Bail);
         }
         let prev = self.prev_span();
-        let guessed = self.trial == 0 && self.semicolon_guessed(prev);
+        let guessed = self.semicolon_guessed(prev);
         if guessed {
             self.guessed_at = Some(prev.end);
         }
@@ -4875,7 +4876,7 @@ impl<'a> Parser<'a> {
                 // A file that stops here is short of the `else` and of every
                 // closer around it. No `}` makes it read, so the `else` is the
                 // one error: see `report_unclosed`.
-                if self.at_eof() && self.trial == 0 {
+                if self.at_eof() {
                     let eof = self.span();
                     self.reported.insert((eof.start, eof.end));
                 }
@@ -5237,7 +5238,7 @@ impl<'a> Parser<'a> {
                 // `"${name` at the end of the file: the hole's `}` and the
                 // string's quote are both missing, and the one edit writes
                 // them ahead of every closer still open around it.
-                TokenKind::Eof if self.trial == 0 => {
+                TokenKind::Eof => {
                     self.hole_unclosed(hole_at, "}\"");
                     let end = self.prev_span();
                     return Ok((self.template_node(base, start.to(end), at), read));
