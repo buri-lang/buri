@@ -2386,14 +2386,13 @@ impl<'m> Edges<'m> {
 
     /// Takes out what some declarations read, as `parts` has them: where in
     /// the list the parts they were last drawn with went.
+    /// Sorts the list first, so no read taken out is in a tail `index`
+    /// hasn't sorted.
     fn forget(&mut self, parts: impl Iterator<Item = (Owner, std::ops::Range<usize>)>) {
+        self.index();
         for (owner, reads) in parts {
-            let sorted = self.indexed.clamp(reads.start, reads.end);
-            for read in &mut self.list[reads.start..sorted] {
+            for read in &mut self.list[reads] {
                 self.gone.push(std::mem::replace(&mut read.0, GONE));
-            }
-            for read in &mut self.list[sorted..reads.end] {
-                read.0 = GONE;
             }
             self.stops.remove(&owner);
         }
@@ -2490,25 +2489,20 @@ impl<'m> Edges<'m> {
     /// each demand's places go in again as they were, less those taken out,
     /// followed by the new ones.
     fn index(&mut self) {
-        let fresh = self.gone.is_empty();
-        if self.indexed == self.list.len() && !self.start.is_empty() && fresh {
-            return;
-        }
-        let known = self.start.len().checked_sub(1);
         let tail = self.list[self.indexed..].iter();
-        let lo = match known {
-            Some(k) if fresh && tail.clone().all(|&(f, _)| f as usize >= k) => k,
-            Some(k) => return self.reindex(k),
+        let lo = match self.start.len().checked_sub(1) {
             None => 0,
+            Some(k) if !self.gone.is_empty() => return self.reindex(k),
+            Some(_) if self.indexed == self.list.len() => return,
+            Some(k) if tail.clone().all(|&(f, _)| f as usize >= k) => k,
+            Some(k) => return self.reindex(k),
         };
         let reads = &self.list[self.indexed..];
         crate::profile::work(crate::profile::Work::StyleReadsSorted, reads.len());
         let mut next = vec![0u32; self.count().saturating_sub(lo).saturating_add(1)];
         for &(from, _) in reads {
-            if from != GONE {
-                let n = &mut next[(from as usize).saturating_sub(lo)];
-                *n = n.saturating_add(1);
-            }
+            let n = &mut next[(from as usize).saturating_sub(lo)];
+            *n = n.saturating_add(1);
         }
         let mut at = self.at.len() as u32;
         for s in &mut next {
@@ -2520,11 +2514,9 @@ impl<'m> Edges<'m> {
         self.start.extend_from_slice(&next);
         self.at.resize(at as usize, 0);
         for (place, &(from, _)) in (self.indexed..).zip(reads) {
-            if from != GONE {
-                let i = &mut next[(from as usize).saturating_sub(lo)];
-                self.at[*i as usize] = place as u32;
-                *i = i.saturating_add(1);
-            }
+            let i = &mut next[(from as usize).saturating_sub(lo)];
+            self.at[*i as usize] = place as u32;
+            *i = i.saturating_add(1);
         }
         self.indexed = self.list.len();
     }
@@ -2542,22 +2534,18 @@ impl<'m> Edges<'m> {
         let mut next = vec![0u32; count];
         let mut touched = Vec::new();
         for &(from, _) in tail {
-            if from != GONE {
-                let n = &mut next[from as usize];
-                if *n == 0 {
-                    touched.push(from);
-                }
-                *n = n.saturating_add(1);
-            }
-        }
-        for &from in &self.gone {
             let n = &mut next[from as usize];
             if *n == 0 {
                 touched.push(from);
             }
-            *n |= TOOK;
+            *n = n.saturating_add(1);
         }
+        for &from in &self.gone {
+            next[from as usize] |= TOOK;
+        }
+        touched.extend_from_slice(&self.gone);
         touched.sort_unstable();
+        touched.dedup();
         let mut sorted = tail.len();
         let old = std::mem::take(&mut self.at);
         let mut at = Vec::with_capacity(old.len().saturating_add(tail.len()));
@@ -2596,11 +2584,9 @@ impl<'m> Edges<'m> {
         run(start, &mut at, moved, count);
         start[count] = at.len() as u32;
         for (place, &(from, _)) in (self.indexed..).zip(tail) {
-            if from != GONE {
-                let i = &mut next[from as usize];
-                at[*i as usize] = place as u32;
-                *i = i.saturating_add(1);
-            }
+            let i = &mut next[from as usize];
+            at[*i as usize] = place as u32;
+            *i = i.saturating_add(1);
         }
         crate::profile::work(crate::profile::Work::StyleReadsSorted, sorted);
         self.at = at;
