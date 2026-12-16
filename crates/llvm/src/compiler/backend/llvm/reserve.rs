@@ -237,15 +237,15 @@ impl Loops<'_> {
                 matches!(inst, ir::Inst::ArrayLen { .. } | ir::Inst::ArrayGet { .. })
                     || !operands.iter().any(|v| pushes.contains(v))
             });
-            operands.clear();
-            block.term.operands(&mut operands);
+            // A trip's terminator names no list: it doesn't return, and it
+            // branches on a flag or switches on a tag.
             let targets = block.term.targets().all(|t| {
                 t.args
                     .iter()
                     .enumerate()
                     .all(|(k, a)| !pushes.contains(a) || (t.block == header && k == at))
             });
-            insts && targets && !operands.iter().any(|v| pushes.contains(v))
+            insts && targets
         });
         if kept {
             pushes

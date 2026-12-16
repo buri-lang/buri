@@ -14,7 +14,8 @@ use crate::shared::{heap_checked, ran_command};
 /// one that pushes onto a list it never passes on, a step of two to `== 0`,
 /// a count taken from another number, and two loops that stop early with the
 /// list they have. Last, a loop that keeps each list it pushes onto another,
-/// and one that reads each list it pushes before the next trip.
+/// one that reads each list it pushes before the next trip, and one that
+/// pushes once on one side of a branch and twice on the other.
 const LOOPS: &str = r#"
 struct Point {
     x: Int,
@@ -111,6 +112,15 @@ fn lengths<C: Allocator>(ctx: C, left: Int, acc: [Int], total: Int): Int {
     }
 }
 
+fn chosen<C: Allocator>(ctx: C, left: Int, acc: [Int]): [Int] {
+    if (left == 0) {
+        acc
+    } else {
+        let longer = if (left % 2 == 0) { acc.push(ctx, left) } else { acc.push(ctx, 0).push(ctx, left) };
+        chosen(ctx, left - 1, longer)
+    }
+}
+
 fn dropped<C: Allocator>(ctx: C, left: Int, acc: [Int]): Int {
     if (left == 0) {
         acc.length()
@@ -132,7 +142,8 @@ from "platform/effect/testing" import { alloc };
 /// nothing, from a list held once, from one held after the loop too, and with
 /// no trips; text and records; then the loops of other shapes, a pushed
 /// list pushed onto again after its loop, three more loops of other shapes,
-/// and the pushed lists kept and read.
+/// the pushed lists kept and read, and a loop that pushes on either side of
+/// a branch.
 const ANSWERS: &str = r#"
 fn answers<C: Allocator>(ctx: C): [Str] {
     let start = [7, 8].push(ctx, 9);
@@ -149,7 +160,7 @@ fn answers<C: Allocator>(ctx: C): [Str] {
         str.format(ctx, "${both(ctx, 3, pair, pair)} ${dropped(ctx, 4, [])} ${pair}"),
         str.format(ctx, "${ints(ctx, 5, 3, []).push(ctx, 0).push(ctx, 1)}"),
         str.format(ctx, "${evens(ctx, 4, [])} ${trailing(ctx, 3, 3, [])} ${stopped(ctx, 9, [])} ${either(ctx, 9, [])}"),
-        str.format(ctx, "${grownKept(ctx, 3, [], [])} ${grownKept(ctx, 1, start, [])} ${lengths(ctx, 4, [9], 0)}"),
+        str.format(ctx, "${grownKept(ctx, 3, [], [])} ${grownKept(ctx, 1, start, [])} ${lengths(ctx, 4, [9], 0)} ${chosen(ctx, 4, [])}"),
     ]
 }
 "#;
@@ -165,7 +176,7 @@ const WANT: [&str; 10] = [
     "55 1 [1, 2]",
     "[5, 4, 1, 0, 1]",
     "[4, 2] [3, 2, 1] [9, 8, 7] [9, 8]",
-    "[[3], [3, 2], [3, 2, 1]] [[7, 8, 9, 1]] 33",
+    "[[3], [3, 2], [3, 2, 1]] [[7, 8, 9, 1]] 33 [4, 0, 3, 2, 0, 1]",
 ];
 
 /// **A loop that pushes a known number of times answers as it would without
