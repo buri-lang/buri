@@ -2292,8 +2292,6 @@ struct Edges<'m> {
     /// The demands, by number, that reads taken out of `at`'s places came
     /// from, each once a read.
     gone: Vec<u32>,
-    /// The places `index` last moved `at` from, kept to be written again.
-    spare: Vec<u32>,
     /// The declarations holding such a style.
     stops: HashSet<Owner>,
     /// The functions a call names, each once.
@@ -2331,7 +2329,6 @@ impl<'m> Edges<'m> {
             at: Vec::new(),
             indexed: 0,
             gone: Vec::new(),
-            spare: Vec::new(),
             stops: HashSet::default(),
             called: Vec::new(),
             calls: Vec::new(),
@@ -2563,9 +2560,7 @@ impl<'m> Edges<'m> {
         touched.sort_unstable();
         let mut sorted = tail.len();
         let old = std::mem::take(&mut self.at);
-        let mut at = std::mem::take(&mut self.spare);
-        at.clear();
-        at.reserve(old.len().saturating_add(tail.len()));
+        let mut at = Vec::with_capacity(old.len().saturating_add(tail.len()));
         let start = &mut self.start;
         start.resize(count.saturating_add(1), start[k]);
         // Moves the places of the demands from `from` to `to` as they are,
@@ -2609,7 +2604,6 @@ impl<'m> Edges<'m> {
         }
         crate::profile::work(crate::profile::Work::StyleReadsSorted, sorted);
         self.at = at;
-        self.spare = old;
         self.gone.clear();
         self.indexed = self.list.len();
     }
