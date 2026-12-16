@@ -232,6 +232,9 @@ pub enum Work {
     JsFunctionsFolded,
     /// Functions monomorphization instantiated (`monomorphize.rs`).
     FunctionsInstantiated,
+    /// Function bodies walked for a cross build's first call into what its
+    /// runtime lacks (`backend/mod.rs`): each once per family of operations.
+    BodiesWalkedForCrossCalls,
     /// Functions monomorphization named (`monomorphize.rs`): only a program
     /// that will be compiled is.
     FunctionsNamed,
@@ -471,6 +474,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "javascript functions declared",
     "javascript functions folded",
     "functions instantiated",
+    "bodies walked for cross calls",
     "functions named",
     "function rows moved",
     "bodies rewritten for derives",

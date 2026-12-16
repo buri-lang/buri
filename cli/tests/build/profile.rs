@@ -5756,3 +5756,60 @@ fn a_shared_program_looks_its_reads_up_once_for_all_outputs() {
     assert!(one > Some(0.0), "no read was looked up");
     assert_eq!(looked_up(3), one, "read paths looked up");
 }
+
+/// **A cross build walks each body once to find the call its runtime lacks.**
+/// The search widened from the runtime's operations through the library a
+/// round at a time, and walked every body again each round. Now one walk
+/// notes every call, so `n` more functions are `n` more bodies walked.
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
+fn a_cross_build_walks_each_body_once_for_its_missing_call() {
+    let walked = |n: usize| {
+        let scratch = Scratch::repo("profile-cross-missing-call");
+        scratch.write(
+            "cmd/actor/BUILD.buri",
+            "binary {\n    outputs: [{ platform: \"native\", variant: \"linux-x86_64\" }]\n}\n",
+        );
+        let helpers: String = (1..=n)
+            .map(|i| format!("fn h{i}(x: Int): Int {{\n    h{}(x) + 1\n}}\n\n", i - 1))
+            .collect();
+        scratch.write(
+            "cmd/actor/main.buri",
+            &format!(
+                "from \"core/actor\" import * as actor;\n\
+                 from \"native\" import {{ NativeHost }};\n\
+                 from \"platform/effect\" import {{ Allocator, Tasks }};\n\n\
+                 fn h0(x: Int): Int {{\n    x\n}}\n\n{helpers}\
+                 export fn main(host: NativeHost): Result<(), Str> {{\n    \
+                 let ctx = context {{ Allocator: host.alloc, Tasks: host.tasks }};\n    \
+                 let counter = actor.start(ctx, actor.Actor {{\n        \
+                 state: 0,\n        \
+                 step: fn(_c, total, n) => actor.Stepped {{ state: total + n, answer: total + n }},\n        \
+                 onStop: .None,\n    }});\n    \
+                 match (counter.sendMessage(ctx, h{n}(2))) {{\n        \
+                 .Ok(_n) => .Ok(()),\n        \
+                 .Err(_e) => .Err(\"the actor stopped\"),\n    }}\n}}\n"
+            ),
+        );
+        let run = scratch.run_with_env(
+            &["build", "//cmd/actor", "--output=native/linux-x86_64"],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        let all = run.all();
+        assert!(
+            all.contains("[cross-networking-unavailable]"),
+            "{}",
+            indent(&all)
+        );
+        work_count(&all, "bodies walked for cross calls")
+    };
+    let n = 20;
+    let (Some(small), Some(large)) = (walked(0), walked(n)) else {
+        return;
+    };
+    assert!(small > 0.0, "no body was walked");
+    assert!(
+        large - small <= n as f64,
+        "{small} bodies walked, and {large} with {n} functions more"
+    );
+}

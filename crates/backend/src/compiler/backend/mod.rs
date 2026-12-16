@@ -576,6 +576,9 @@ pub fn first_call(program: &Program, keys: &[String]) -> Option<(Span, String)> 
 }
 
 /// The span and callee index behind [`first_call`].
+///
+/// One walk notes every call with its caller, by callee. Each round then
+/// reads only the calls into what the round before found reaching.
 fn first_reaching(program: &Program, keys: &[String]) -> Option<(Span, usize)> {
     let funcs = program.funcs.as_slice();
     let mut reaching: Vec<bool> = funcs
@@ -585,41 +588,52 @@ fn first_reaching(program: &Program, keys: &[String]) -> Option<(Span, usize)> {
                 .is_some_and(|k| keys.iter().any(|m| m == k))
         })
         .collect();
-    loop {
-        let mut found: Option<(Span, usize)> = None;
-        let mut widened = Vec::new();
-        for (i, f) in funcs.iter().enumerate() {
-            let Some(body) = f.body() else { continue };
-            typed::walk(body, &mut |e| {
-                let (typed::ExprKind::CallFunc { func, .. } | typed::ExprKind::FuncRef(func)) =
-                    &e.kind
-                else {
-                    return;
-                };
-                if reaching.get(func.to_index()) != Some(&true) {
-                    return;
-                }
-                if !e.span.file.is_standard() {
-                    let key = |s: Span| (s.file, s.start);
-                    if found.is_none_or(|(s, _)| key(e.span) < key(s)) {
-                        found = Some((e.span, func.to_index()));
-                    }
-                } else if reaching.get(i) == Some(&false) {
-                    widened.push(i);
-                }
-            });
-        }
-        if found.is_some() {
-            return found;
-        }
-        if widened.is_empty() {
-            return None;
-        }
-        // `widened` is in function order, so a search finds each one.
-        for (i, r) in reaching.iter_mut().enumerate() {
-            *r |= widened.binary_search(&i).is_ok();
-        }
+    let mut new: Vec<usize> = (reaching.iter().enumerate())
+        .filter_map(|(i, r)| r.then_some(i))
+        .collect();
+    // Each call by callee: its span, its caller and its place in the walk.
+    let mut calls: crate::hash::Map<usize, Vec<(Span, usize, usize)>> = crate::hash::Map::default();
+    let mut seen = 0usize;
+    for (i, f) in funcs.iter().enumerate() {
+        let Some(body) = f.body() else { continue };
+        buri_diagnostics::profile::work(
+            buri_diagnostics::profile::Work::BodiesWalkedForCrossCalls,
+            1,
+        );
+        typed::walk(body, &mut |e| {
+            if let typed::ExprKind::CallFunc { func, .. } | typed::ExprKind::FuncRef(func) = &e.kind
+            {
+                calls
+                    .entry(func.to_index())
+                    .or_default()
+                    .push((e.span, i, seen));
+                seen = seen.saturating_add(1);
+            }
+        });
     }
+    let key = |s: Span| (s.file, s.start);
+    while !new.is_empty() {
+        // The earliest call outside the library, the first walked on a tie.
+        let mut found: Option<(Span, usize, usize)> = None;
+        let mut widened = Vec::new();
+        for &callee in &new {
+            for &(span, caller, at) in calls.get(&callee).into_iter().flatten() {
+                if !span.file.is_standard() {
+                    if found.is_none_or(|(s, _, o)| (key(span), at) < (key(s), o)) {
+                        found = Some((span, callee, at));
+                    }
+                } else if let Some(r) = reaching.get_mut(caller).filter(|r| !**r) {
+                    *r = true;
+                    widened.push(caller);
+                }
+            }
+        }
+        if let Some((span, callee, _)) = found {
+            return Some((span, callee));
+        }
+        new = widened;
+    }
+    None
 }
 
 /// The sentence one cause of a missing key refuses its keys with.
