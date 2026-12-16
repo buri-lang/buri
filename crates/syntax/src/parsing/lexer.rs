@@ -453,10 +453,11 @@ pub struct Tokens<'a> {
     wide: Vec<(u32, u32)>,
     ints: Vec<u128>,
     floats: Vec<f64>,
-    /// Cooked text — a string literal's contents, a template segment's — end
-    /// to end, one allocation for the file rather than one per literal.
+    /// Cooked text — the contents of a string literal or template segment
+    /// with an escape in it — end to end, one allocation for the file rather
+    /// than one per literal.
     cooked: String,
-    /// Where each literal's text sits in `cooked`.
+    /// Where each literal's text is, as [`text_of`] reads it.
     strs: Vec<(u32, u32)>,
     /// The string tokens whose closing `"` was never written, ascending.
     ///
@@ -468,12 +469,27 @@ pub struct Tokens<'a> {
 }
 
 /// A file's literal tables, as [`Tokens::take_literals`] hands them to the
-/// tree. `strs` holds each string's range in `cooked`.
+/// tree. `strs` holds where each string's text is, as [`text_of`] reads it.
 pub struct Literals {
     pub ints: Vec<u128>,
     pub floats: Vec<f64>,
     pub cooked: String,
     pub strs: Vec<(u32, u32)>,
+}
+
+/// The text of a string literal or template segment at `at`, a range of
+/// `src` followed by `cooked`: of the source it was lexed from when it starts
+/// inside that, and of the cooked text, `src.len()` further on, when it
+/// starts past it. Escapes are what make a string's text differ from its
+/// source, so only a string with one is cooked.
+pub(crate) fn text_of<'s>(src: &'s str, cooked: &'s str, (start, end): (u32, u32)) -> &'s str {
+    let (text, base) = if (start as usize) < src.len() {
+        (src, 0)
+    } else {
+        (cooked, src.len())
+    };
+    text.get((start as usize).wrapping_sub(base)..(end as usize).wrapping_sub(base))
+        .unwrap_or("")
 }
 
 /// How a run of string body ended — see [`Lexer::scan_str_body`].
@@ -521,46 +537,33 @@ const _: () = assert!(std::mem::offset_of!(Record, pay) == 9);
 const _: () = assert!(std::mem::size_of::<Token<'_>>() == 32);
 
 thread_local! {
-    /// The buffers of the last [`Tokens`] this thread dropped, which the next
-    /// one lexes into.
+    /// The record buffer of the last [`Tokens`] this thread dropped, which the
+    /// next one lexes into.
     ///
     /// A build lexes a file, parses it and drops its tokens, one file after
     /// another, while the trees it keeps grow. So buffers of its own for each
     /// file were always memory nothing had touched yet, three times the size
     /// of the file: a cache miss for every line of it written, and a page
-    /// fault for every page. The one set is as large as the largest file this
-    /// thread has lexed, up to [`SPARE_BYTES`] a buffer, and is warm.
-    static SPARE: Cell<Spare> = const {
-        Cell::new(Spare {
-            records: Vec::new(),
-            cooked: String::new(),
-        })
-    };
+    /// fault for every page. The one buffer is as large as the largest file this
+    /// thread has lexed, up to [`SPARE_BYTES`], and is warm.
+    static SPARE: Cell<Vec<Record>> = const { Cell::new(Vec::new()) };
 }
 
-#[derive(Default)]
-struct Spare {
-    records: Vec<Record>,
-    cooked: String,
-}
-
-/// The most a spare buffer keeps: the records of a 4 MiB file. A larger one is
-/// freed, so a long-lived process that once lexed a huge file doesn't hold its
-/// buffers for good.
+/// The most the spare buffer keeps: the records of a 4 MiB file. A larger one
+/// is freed, so a long-lived process that once lexed a huge file doesn't hold
+/// its buffer for good.
 const SPARE_BYTES: usize = 12 << 20;
 
-/// Hands the buffers to the next file this thread lexes.
+/// Hands the record buffer to the next file this thread lexes.
 impl Drop for Tokens<'_> {
     fn drop(&mut self) {
-        let keep = |bytes: usize| bytes <= SPARE_BYTES;
-        let mut spare = Spare::default();
-        if keep(self.records.capacity().saturating_mul(size_of::<Record>())) {
-            spare.records = std::mem::take(&mut self.records);
-        }
-        if keep(self.cooked.capacity()) {
-            spare.cooked = std::mem::take(&mut self.cooked);
-        }
-        // A thread that is exiting has no spare to keep: the buffers are freed.
+        let keep = self.records.capacity().saturating_mul(size_of::<Record>()) <= SPARE_BYTES;
+        let spare = if keep {
+            std::mem::take(&mut self.records)
+        } else {
+            Vec::new()
+        };
+        // A thread that is exiting has no spare to keep: the buffer is freed.
         let _ = SPARE.try_with(|slot| slot.set(spare));
     }
 }
@@ -573,20 +576,13 @@ impl<'a> Tokens<'a> {
         // tables follow the goals workspace: a token in 27 is an integer, one
         // in 64 a string, and a string cooks to 5 bytes.
         let n = src.len().wrapping_div(4).saturating_add(1);
-        let Spare {
-            mut records,
-            mut cooked,
-        } = SPARE.try_with(Cell::take).unwrap_or_default();
+        let mut records = SPARE.try_with(Cell::take).unwrap_or_default();
         // A buffer too small is replaced rather than grown, which would copy
         // all of it for nothing.
         if records.capacity() < n {
             records = Vec::with_capacity(n);
         }
         records.clear();
-        if cooked.capacity() < n / 12 {
-            cooked = String::with_capacity(n / 12);
-        }
-        cooked.clear();
         Tokens {
             src,
             file,
@@ -594,7 +590,9 @@ impl<'a> Tokens<'a> {
             wide: Vec::new(),
             ints: Vec::with_capacity(n / 32),
             floats: Vec::new(),
-            cooked,
+            // Only a string with an escape in it writes here: see
+            // `Lexer::scan_str_body`.
+            cooked: String::new(),
             strs: Vec::with_capacity(n / 64),
             unterminated: Vec::new(),
         }
@@ -706,8 +704,7 @@ impl<'a> Tokens<'a> {
     pub fn str_at(&self, i: usize) -> &str {
         self.strs
             .get(self.pay(i))
-            .and_then(|&(start, end)| self.cooked.get(start as usize..end as usize))
-            .unwrap_or("")
+            .map_or("", |&at| text_of(self.src, &self.cooked, at))
     }
 
     pub fn ch(&self, i: usize) -> char {
@@ -1083,14 +1080,10 @@ impl<'a> Lexer<'a> {
         (TokenKind::Float, at)
     }
 
-    /// A string token whose text is what `scan_str_body` appended to the
-    /// cooked text since `from`.
-    fn text(&mut self, kind: TokenKind, from: usize) -> (TokenKind, u32) {
+    /// A string token whose text is at `text`, as [`text_of`] reads it.
+    fn text(&mut self, kind: TokenKind, text: (u32, u32)) -> (TokenKind, u32) {
         let at = self.tokens.strs.len() as u32;
-        let end = u32::try_from(self.tokens.cooked.len()).unwrap_or(u32::MAX);
-        self.tokens
-            .strs
-            .push((u32::try_from(from).unwrap_or(u32::MAX), end));
+        self.tokens.strs.push(text);
         (kind, at)
     }
 
@@ -1540,35 +1533,36 @@ impl<'a> Lexer<'a> {
     /// Scans string body text, stopping at `"`, at an unescaped `${`, or at the
     /// line break that means the closing quote was never written.
     ///
-    /// The text goes onto the end of the cooked text, and the caller records
-    /// where it started.
-    fn scan_str_body(&mut self) -> StrEnd {
-        // `chunk` is the start of the run of source that belongs in the result
-        // verbatim. A string with no escape is one such run, so the common
-        // literal is copied once rather than a character at a time through a
-        // fresh UTF-8 decode per character.
+    /// Returns how the run ended and where its text is, as `strs` holds it
+    /// (see [`text_of`]). A run with no escape in it, which is most of them,
+    /// is its range of the source, so its text is never copied: the copy was
+    /// a write of every byte of every string into memory the tree keeps,
+    /// which nothing had touched yet. A run with an escape is written onto
+    /// the end of the cooked text.
+    fn scan_str_body(&mut self) -> (StrEnd, (u32, u32)) {
+        let start = self.pos;
+        // `chunk` is the start of the run of source not yet copied, and
+        // `cooked` where this text starts in the cooked text, once an escape
+        // has made it differ from the source.
         let mut chunk = self.pos;
-        loop {
+        let mut cooked = None;
+        let (end, at) = loop {
             if self.pos >= self.src.len() {
-                self.tokens.cooked.push_str(self.slice(chunk, self.pos));
                 let span = Span::new(self.file, self.pos, self.pos);
                 self.templated("unterminated-string", span);
-                return StrEnd::Unterminated;
+                break (StrEnd::Unterminated, self.pos);
             }
             match self.peek() {
                 b'"' => {
-                    let text = self.slice(chunk, self.pos);
                     self.pos = self.pos.saturating_add(1);
-                    self.tokens.cooked.push_str(text);
-                    return StrEnd::Quote;
+                    break (StrEnd::Quote, self.pos.saturating_sub(1));
                 }
                 b'$' if self.peek_at(1) == b'{' => {
-                    let text = self.slice(chunk, self.pos);
                     self.pos = self.pos.saturating_add(2);
-                    self.tokens.cooked.push_str(text);
-                    return StrEnd::Hole;
+                    break (StrEnd::Hole, self.pos.saturating_sub(2));
                 }
                 b'\\' => {
+                    cooked.get_or_insert(self.tokens.cooked.len());
                     self.tokens.cooked.push_str(self.slice(chunk, self.pos));
                     let start = self.pos;
                     self.pos = self.pos.saturating_add(1);
@@ -1583,10 +1577,9 @@ impl<'a> Lexer<'a> {
                     chunk = self.pos;
                 }
                 b'\n' => {
-                    self.tokens.cooked.push_str(self.slice(chunk, self.pos));
                     let span = Span::new(self.file, self.pos, self.pos.saturating_add(1));
                     self.templated("unterminated-string", span);
-                    return StrEnd::Unterminated;
+                    break (StrEnd::Unterminated, self.pos);
                 }
                 _ => {
                     // A `$` with no `{` after it is content, so the first step
@@ -1595,7 +1588,20 @@ impl<'a> Lexer<'a> {
                     self.pos = plain_str_end(self.src, self.pos.saturating_add(1));
                 }
             }
-        }
+        };
+        let (from, to) = match cooked {
+            None => (start, at),
+            Some(from) => {
+                self.tokens.cooked.push_str(self.slice(chunk, at));
+                let base = self.src.len();
+                (
+                    base.saturating_add(from),
+                    base.saturating_add(self.tokens.cooked.len()),
+                )
+            }
+        };
+        let at = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+        (end, (at(from), at(to)))
     }
 
     fn next_char(&mut self) -> char {
@@ -1668,15 +1674,15 @@ impl<'a> Lexer<'a> {
         let quote = self.pos;
         self.pos = self.pos.saturating_add(1); // the opening quote
         let from = self.tokens.cooked.len();
-        let end = self.scan_str_body();
+        let (end, text) = self.scan_str_body();
         if end == StrEnd::Hole {
             self.holes.push(0);
-            self.text(TokenKind::TemplateHead, from)
+            self.text(TokenKind::TemplateHead, text)
         } else if end == StrEnd::Unterminated && self.holes.last() == Some(&0) {
             self.quote_ends_the_template(quote, from, at)
         } else {
             self.mark(end, at);
-            self.text(TokenKind::Str, from)
+            self.text(TokenKind::Str, text)
         }
     }
 
@@ -1702,15 +1708,14 @@ impl<'a> Lexer<'a> {
 
     /// Resumes template text after the `}` that closes a hole, as token `at`.
     fn resume_template(&mut self, at: usize) -> (TokenKind, u32) {
-        let from = self.tokens.cooked.len();
-        let end = self.scan_str_body();
+        let (end, text) = self.scan_str_body();
         if end == StrEnd::Hole {
-            self.text(TokenKind::TemplateSpan, from)
+            self.text(TokenKind::TemplateSpan, text)
         } else {
             self.mark(end, at);
             debug_assert_eq!(self.holes.last(), Some(&0));
             self.holes.pop();
-            self.text(TokenKind::TemplateTail, from)
+            self.text(TokenKind::TemplateTail, text)
         }
     }
 

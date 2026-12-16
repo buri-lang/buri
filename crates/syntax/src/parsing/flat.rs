@@ -46,7 +46,7 @@
 //! it immediately.
 
 use crate::diagnostics::{FileId, SourceText, Span};
-use crate::parsing::lexer::Literals;
+use crate::parsing::lexer::{text_of, Literals};
 use crate::parsing::tree::{
     BinOp, FieldDecl, FnDecl, GenericParam, ImportSpec, Param, TupleField, UnOp, Variant,
 };
@@ -615,9 +615,10 @@ pub struct Tree {
     floats: Vec<f64>,
     /// Cooked string and template text, end to end: the only owned text left
     /// in the tree, and one allocation for the file rather than one per
-    /// literal.
+    /// literal. A literal with no escape in it is not here: its text is the
+    /// source's.
     cooked: String,
-    /// Where each literal's text sits in `cooked`.
+    /// Where each literal's text is, as [`text_of`] reads it.
     strs: Vec<(u32, u32)>,
 
     // -- the declaration level ----------------------------------------------
@@ -1418,20 +1419,20 @@ impl Tree {
     }
 
     pub fn push_str(&mut self, v: &str) -> u32 {
-        let start = u32::try_from(self.cooked.len()).unwrap_or(u32::MAX);
+        let at = |len: usize| u32::try_from(self.src.len().saturating_add(len)).unwrap_or(u32::MAX);
+        let start = at(self.cooked.len());
         self.cooked.push_str(v);
-        let end = u32::try_from(self.cooked.len()).unwrap_or(u32::MAX);
+        let end = at(self.cooked.len());
         self.strs.push((start, end));
         self.strs.len().saturating_sub(1) as u32
     }
 
-    /// The cooked text at `at`: a string the lexer read, or one
-    /// [`Tree::push_str`] stored.
+    /// The text at `at`: a string the lexer read, or one [`Tree::push_str`]
+    /// stored.
     pub(crate) fn str_at(&self, at: u32) -> &str {
         self.strs
             .get(at as usize)
-            .and_then(|&(start, end)| self.cooked.get(start as usize..end as usize))
-            .unwrap_or("")
+            .map_or("", |&at| text_of(&self.src, &self.cooked, at))
     }
 
     /// Append one element to a declaration's arena. A list is the run of
