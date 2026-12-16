@@ -1,4 +1,4 @@
-# `other` on the private test build
+# `other` on the private test build, after phase 7 (2026-12-16)
 
 Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert`; its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text`; figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks; figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread; profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once; probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work; probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md. Phase 10 walked the repository once and chose the linker once; probe and figures in ~/.buri-perf/other-test-build-10-2026-12-14.md, notes in its commit message. Phase 11 cut the generator exchange's copies, tool starts and `buri lint`'s second walk; probe and figures in ~/.buri-perf/other-test-build-11-2026-12-14.md.
 
@@ -61,7 +61,23 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - `check_json` prepare stays before the cache lookup: every lookup missed on a cold run (30 of 30), and the key depends on what prepare reads.
 - `other` -2.2% (medians of 4 pairs, 6,998 to 6,843 M). Test results and lint output identical on the private copy.
 
+## Landed in phase 7 (2026-12-16)
+
+- The profile's count of lines of code reads each file once, counting newlines since the last token, instead of binary-searching every token; the repeat check hashes with FxHasher. `profile::lexed` 804 M to ~240 M. It runs only under `BURI_PROFILE`, so this is profiler work that sat in `other`, not build CPU. Guard: `profile::the_line_count_reads_a_file_once` (count `bytes searched for line ends`). Unit test `code_lines_counts_each_line_a_token_touches_once`.
+- `other` on the private test build: 6,806 to 6,307 M (-7.3%, 17.0k to 15.8k a line). Monorepo build -7.4%, test -11.8%. Figures in ~/.buri-perf/other-test-build-7-2026-12-16.md.
+
 ## Left, by CPU saved
+
+Phase 7 (2026-12-16) probe of `other`, ~6.85 B before its change (M):
+
+- **Blocked, cache stores** ~1,900: create 1,098, write 519, xattr 258. Kernel cost on this Mac (a create is ~550k instructions, an open ~150k).
+- **Generators' `prepare_for`** 993: `build_tools` 418 (tool compile 115, link 266), `run_rule` 585 (exchange 399: `read_answer` JSON 146 at ~7.8 instructions a byte over 18.6 MB, put 91, `run_artifact` 69, request 37).
+- **`verdict_keys`** 946: `prepare_test_keys` 367, `test_key` 578 (`suite_key` ~316, goldens 257 over 82.5 MB of PNGs); source digests 726 including `program_text` 302.
+- **Lint `finish`** 732: `one_target` 588 (`Text::of` 182, census walk 175, `unused_declarations` 49, `tests_assert` 46, `dead_code` 41, `unused_imports` 38, `function_shapes` 38, `remember` 32).
+- **The profile's own line count** 240 left. Charging it to no phase would take it out of `other` entirely; not done.
+- **Smaller:** `Lexical::of` 75, `note_reads` 107, `put_roots` 90–154, `queue_batch` 88, test workers (`run_member` 191, `batch_job` 200, `start_js` 111). `encode_reads` re-reads 195 sources as bytes; lint's graph key reads each `BUILD.buri` a second time (~25 M).
+
+Earlier lists:
 
 Every lever below that isn't blocked is under 1% of `other` (~68 M).
 
