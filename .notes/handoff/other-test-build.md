@@ -1,4 +1,4 @@
-# `other` on the private test build, after phase 7 (2026-12-16)
+# `other` on the private test build, after phase 8 (2026-12-16)
 
 Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint work. The breakdown is in ~/.buri-perf/other-test-build-2026-12-13.md, and phase 2's figures are in ~/.buri-perf/other-test-build-2-2026-12-14.md. Phase 4 memoized `check_tests_assert`; its profile and figures are in ~/.buri-perf/other-test-build-4-2026-12-14.md. Phase 5 sped up `program_text`; figures in ~/.buri-perf/other-test-build-5-2026-12-14.md. Phase 6 fused lint's typed walks; figures in ~/.buri-perf/other-test-build-6-2026-12-14.md. Phase 7 left generator answers' anchors unread; profile and figures in ~/.buri-perf/other-test-build-7-2026-12-14.md. Phase 8 looked a generator's files up once; probe and figures in ~/.buri-perf/other-test-build-8-2026-12-14.md. Phase 9 cut lint and anchor work; probe and figures in ~/.buri-perf/other-test-build-9-2026-12-14.md. Phase 10 walked the repository once and chose the linker once; probe and figures in ~/.buri-perf/other-test-build-10-2026-12-14.md, notes in its commit message. Phase 11 cut the generator exchange's copies, tool starts and `buri lint`'s second walk; probe and figures in ~/.buri-perf/other-test-build-11-2026-12-14.md.
 
@@ -66,7 +66,19 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 - The profile's count of lines of code reads each file once, counting newlines since the last token, instead of binary-searching every token; the repeat check hashes with FxHasher. `profile::lexed` 804 M to ~240 M. It runs only under `BURI_PROFILE`, so this is profiler work that sat in `other`, not build CPU. Guard: `profile::the_line_count_reads_a_file_once` (count `bytes searched for line ends`). Unit test `code_lines_counts_each_line_a_token_touches_once`.
 - `other` on the private test build: 6,806 to 6,307 M (-7.3%, 17.0k to 15.8k a line). Monorepo build -7.4%, test -11.8%. Figures in ~/.buri-perf/other-test-build-7-2026-12-16.md.
 
+## Landed in phase 8 (2026-12-16)
+
+- A build or test without `--watch` keeps every file `SourceMap::read_bytes` reads, from `remember_reads` on, and serves it again from memory. `SourceMap::read`, generator inputs, proto imports and `Sources::content_hash` all go through it, so a source's key, its parse, lint's second `BUILD.buri` read and the closing hash share one open (~128k instructions each on this Mac). Guard: `profile::a_test_run_reads_each_source_off_the_disk_once` (count `source files read`). Both small items from phase 7's list (`encode_reads`' 195 re-reads, lint's second `BUILD.buri` read) are gone.
+- `other` 6,392 to 6,145 M (-3.9%), `lex+parse` 993 to 791 M, two pairs with probes. Main-process opens 4,482 to 3,943. Test results identical. Figures in ~/.buri-perf/other-test-build-8-2026-12-16.md.
+
 ## Left, by CPU saved
+
+Phase 8 (2026-12-16) probe, M, beyond phase 7's list below:
+
+- **Goldens** 259 over 82.5 MB: hardware SHA-256 at ~1.5 instructions a byte, and chunked reads measured no faster than one buffer. Little left.
+- **`read_answer`** 146: texts with escapes fall back to `Parser::string`; unescaping in place might save 30-40.
+- **Repeat opens left** ~10-15: ~69 `.buri`, 39 proto and ~30 `schema.json` files still opened twice, through readers that don't use `SourceMap::read`.
+- **`build_tools`' link** 266 may be mostly attribution of the linker child's wait; not split out.
 
 Phase 7 (2026-12-16) probe of `other`, ~6.85 B before its change (M):
 
