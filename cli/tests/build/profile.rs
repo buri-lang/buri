@@ -4394,6 +4394,84 @@ fn a_node_styled_through_a_chain_of_picks_holds_every_list() {
     }
 }
 
+/// A page whose one node is styled by a pick of two lists, beside `m`
+/// generic functions no node calls, each handing what it's given through `r`
+/// locals. Answers the page's stylesheet and the build's `BURI_PROFILE`
+/// report.
+fn a_node_beside_unused_helpers(m: usize, r: usize) -> (String, String) {
+    let scratch = Scratch::repo("profile-a-node-beside-unused-helpers");
+    scratch.write(
+        "cmd/page/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"web\" }]\n}\n",
+    );
+    let unused: String = (0..m)
+        .map(|j| {
+            let hands: String = (1..=r)
+                .map(|i| format!("    let x{i}: T = x{};\n", i - 1))
+                .collect();
+            format!("fn unused{j}<T>(x0: T): T {{\n{hands}    x{r}\n}}\n\n")
+        })
+        .collect();
+    scratch.write(
+        "cmd/page/main.buri",
+        &format!(
+            "from \"platform/effect\" import {{ Allocator, Stdout, Ui, Watch }};\n\
+             from \"ui/node\" import * as ui;\n\
+             from \"ui/node\" import {{ Node }};\n\
+             from \"ui/style\" import {{ Style }};\n\
+             from \"web\" import {{ WebHost }};\n\n\
+             fn view<C>(flag: Bool): Node<C> {{\n    \
+             let wide: [Style] = [.MinWidth(.Px(300))];\n    \
+             let styles: [Style] = if (flag) {{ wide }} else {{ [.MinWidth(.Px(301))] }};\n    \
+             ui.stack({{ styles: styles, children: [] }})\n}}\n\n{unused}\
+             export fn main(host: WebHost): Result<(), Str> {{\n    \
+             let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout, Ui: host.ui, Watch: host.watch }};\n    \
+             ui.mount(ctx, ui.stack({{ styles: [], children: [view(true)] }}), [])\n}}\n"
+        ),
+    );
+    let run = scratch.run_with_env(
+        &["build", "//cmd/page"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    run.ok();
+    (scratch.read(".buri/out/web/cmd/page/main.css"), run.all())
+}
+
+/// **A node beside generic functions no node calls keeps both its widths.**
+#[test]
+fn a_node_beside_unused_helpers_keeps_its_styles() {
+    let (sheet, _) = a_node_beside_unused_helpers(3, 4);
+    for px in [300, 301] {
+        assert!(
+            sheet.contains(&format!(".minw-{px}{{min-width:{px}px}}")),
+            "{sheet}"
+        );
+    }
+}
+
+/// **The style pass looks up only the reads a walk follows.** Each read's
+/// demand was looked up as it went in the graph, so `m` more functions no
+/// node calls, each with `r` reads, cost about `m * r` lookups. A count of
+/// the reads looked up, which no load can move.
+#[test]
+fn reads_no_node_reaches_are_never_looked_up() {
+    let (m, r) = (10, 20);
+    let numbered = |m| {
+        work_count(
+            &a_node_beside_unused_helpers(m, r).1,
+            "style reads numbered",
+        )
+    };
+    let (Some(small), Some(large)) = (numbered(m), numbered(2 * m)) else {
+        return;
+    };
+    assert!(
+        large - small < (m * r / 2) as f64,
+        "{small} reads numbered beside {m} unused helpers of {r} reads, {large} beside {}",
+        2 * m
+    );
+}
+
 /// **What a style list reads is summed up once, however many nodes read
 /// it.** Each node walked everything its list reads, so `k` nodes reading a
 /// chain of `n` lists walked it `k` times. A count of the demands walked,

@@ -796,11 +796,10 @@ pub fn run(
     let (const_rules, body_rules) = ex.walk(&mut new_consts, &mut new_bodies, false);
     // What each leaf reads goes in the graph after a node's reads were
     // found: only `fill` follows it from there.
-    let leaves: Vec<u32> = (ex.wrapped.iter())
-        .map(|leaf| ex.flow.edges.id(*leaf))
-        .collect();
-    ex.flow.edges.index();
-    ex.fill(&mut new_consts, &mut new_bodies, &leaves);
+    let mut edges = std::mem::take(&mut ex.flow.edges);
+    let leaves: Vec<u32> = (ex.wrapped.iter()).map(|leaf| edges.id(*leaf)).collect();
+    edges.index();
+    ex.fill(&mut new_consts, &mut new_bodies, &leaves, &mut edges);
     let styled = Styled {
         const_rules,
         body_rules,
@@ -1628,6 +1627,7 @@ impl<'a> Extractor<'a> {
         consts: &mut [(ConstId, typed::Expr)],
         bodies: &mut [(FnId, std::sync::Arc<typed::Body>)],
         leaves: &[u32],
+        edges: &mut Edges,
     ) {
         let mut slots = Vec::new();
         for (_, init) in
@@ -1641,7 +1641,7 @@ impl<'a> Extractor<'a> {
         }
         let mut reads = Reads::default();
         for ((names, strictness), leaf) in slots.into_iter().zip(leaves) {
-            let (known, strict) = self.names(*leaf, &mut reads);
+            let (known, strict) = self.names(*leaf, &mut reads, edges);
             let span = names.span;
             *names = self.known(known, span);
             *strictness = self.boolean(strict, span);
@@ -1718,9 +1718,14 @@ impl<'a> Extractor<'a> {
 
     /// The names a leaf's values can have, each with its class, and whether
     /// those are all the values it can hold.
-    fn names(&self, leaf: u32, reads: &mut Reads) -> (Vec<(String, String)>, bool) {
-        let c = reads.of(self, leaf);
-        let (named, loose) = reads.summary(&self.flow.edges, c);
+    fn names(
+        &self,
+        leaf: u32,
+        reads: &mut Reads,
+        edges: &mut Edges,
+    ) -> (Vec<(String, String)>, bool) {
+        let c = reads.of(self, edges, leaf);
+        let (named, loose) = reads.summary(edges, c);
         let mut known: Vec<(String, String)> = named
             .filter_map(|d| self.directs.get(&d))
             .flatten()
@@ -2168,14 +2173,18 @@ fn atom(
     ))
 }
 
-/// One read of [`Edges`]: what reads and what it reads, by number, the
+/// One read of [`Edges`]: what reads, by number, and what it reads, the
 /// latter with [`STOPPED`] set where it's under a style extracted where it
-/// stands.
+/// stands: by number, or with [`PENDING`] set, by its place in
+/// [`Edges::pending`] until a walk follows the read.
 type Read = (u32, u32);
 
-/// Set in the number a read reads where it's under a style extracted where
-/// it stands.
+/// Set in what a read reads where it's under a style extracted where it
+/// stands.
 const STOPPED: u32 = 1 << 31;
+
+/// Set in what a read reads until it's numbered.
+const PENDING: u32 = 1 << 30;
 
 /// What reads in a read [`Edges::forget`] took out.
 const GONE: u32 = u32::MAX;
@@ -2183,19 +2192,25 @@ const GONE: u32 = u32::MAX;
 /// What reads what, each read marked when it's under a style extracted where
 /// it stands.
 ///
-/// Each demand is numbered the first time it is seen. The reads are kept in
-/// one list, in the order drawn, so a declaration's are side by side, and
-/// sorted by what reads into a second only before a walk follows them.
+/// Each demand that reads is numbered the first time it is seen, and what it
+/// reads the first time a walk follows the read: most of what a graph reads,
+/// no node reaches. The reads are kept in one list, in the order drawn, so a
+/// declaration's are side by side, and sorted by what reads only before a
+/// walk follows them.
 #[derive(Default)]
 struct Edges {
     ids: HashMap<Demand, u32>,
     demands: Vec<Demand>,
     /// Every read drawn, [`GONE`] where taken out again.
     list: Vec<Read>,
-    /// The reads in `list`, by what reads: each demand's are in `to` from
-    /// `start` at its number to `start` at the next. Empty while stale.
+    /// What the reads in `list` read that no walk has followed yet.
+    pending: Vec<Demand>,
+    /// The places in `list` of its first `indexed` reads, by what reads:
+    /// each demand's are in `at` from `start` at its number to `start` at
+    /// the next. `start` is empty while a read taken out is still in `at`.
     start: Vec<u32>,
-    to: Vec<u32>,
+    at: Vec<u32>,
+    indexed: usize,
     /// The declarations holding such a style.
     stops: HashSet<Owner>,
     /// The functions a call names, each once.
@@ -2214,7 +2229,7 @@ struct Edges {
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "every number is one `Edges::id` gave, and `index` sizes `start` past the last"
+    reason = "every number is one `Edges::id` gave, every place one `list` holds, and `index` sizes `start` past the last"
 )]
 impl Edges {
     /// `d`'s number, given it now if it has none.
@@ -2227,12 +2242,12 @@ impl Edges {
     }
 
     fn add(&mut self, from: Demand, to: Demand, stopped: bool) {
+        crate::profile::work(crate::profile::Work::StyleReadsNumbered, 1);
         let read = (
             self.id(from),
             self.id(to) | if stopped { STOPPED } else { 0 },
         );
         self.list.push(read);
-        self.start.clear();
     }
 
     /// Takes out what some declarations read, as `parts` has them: where in
@@ -2266,11 +2281,11 @@ impl Edges {
                 Some((d, id)) if d == from => id,
                 _ => self.id(from),
             };
-            let to = self.id(to) | if stopped { STOPPED } else { 0 };
-            self.list.push((id, to));
+            let read = self.pending.len() as u32 | PENDING | if stopped { STOPPED } else { 0 };
+            self.pending.push(to);
+            self.list.push((id, read));
             last = Some((from, id));
         }
-        self.start.clear();
         if part.stops {
             self.stops.insert(owner);
         }
@@ -2285,46 +2300,83 @@ impl Edges {
         }
     }
 
-    /// Sorts the list by what reads, unless it is already.
+    /// Sorts the list by what reads, unless it is already. Reads added
+    /// since the last sort that all come from demands numbered since then,
+    /// as a leaf's do, go after the sorted ones; any other change sorts the
+    /// whole list again.
     fn index(&mut self) {
-        if !self.start.is_empty() {
+        if self.indexed == self.list.len() && !self.start.is_empty() {
             return;
         }
-        let n = self.demands.len();
-        let mut start = vec![0u32; n.saturating_add(1)];
-        for &(from, _) in &self.list {
+        let known = self.start.len().checked_sub(1);
+        let tail = self.list[self.indexed..].iter();
+        let lo = match known {
+            Some(k) if tail.clone().all(|&(f, _)| f as usize >= k) => k,
+            _ => {
+                self.start.clear();
+                self.at.clear();
+                self.indexed = 0;
+                0
+            }
+        };
+        let reads = &self.list[self.indexed..];
+        let mut next = vec![0u32; self.demands.len().saturating_sub(lo).saturating_add(1)];
+        for &(from, _) in reads {
             if from != GONE {
-                start[from as usize] = start[from as usize].saturating_add(1);
+                let n = &mut next[(from as usize).saturating_sub(lo)];
+                *n = n.saturating_add(1);
             }
         }
-        let mut at = 0;
-        for s in &mut start {
+        let mut at = self.at.len() as u32;
+        for s in &mut next {
             let count = *s;
             *s = at;
             at = at.saturating_add(count);
         }
-        let mut next = start.clone();
-        self.to.clear();
-        self.to.resize(at as usize, 0);
-        for &(from, to) in &self.list {
+        self.start.truncate(lo);
+        self.start.extend_from_slice(&next);
+        self.at.resize(at as usize, 0);
+        for (place, &(from, _)) in (self.indexed..).zip(reads) {
             if from != GONE {
-                let i = &mut next[from as usize];
-                self.to[*i as usize] = to;
+                let i = &mut next[(from as usize).saturating_sub(lo)];
+                self.at[*i as usize] = place as u32;
                 *i = i.saturating_add(1);
             }
         }
-        self.start = start;
+        self.indexed = self.list.len();
     }
 
-    /// What number `d` reads, each by number with [`STOPPED`] set where
-    /// it's under a style extracted where it stands. The list must be
+    /// Where in `at` the places of `d`'s reads are. The list must be
     /// [indexed](Edges::index).
-    fn reads(&self, d: u32) -> &[u32] {
-        debug_assert!(!self.start.is_empty(), "reads of an unsorted graph");
+    fn reads(&self, d: u32) -> std::ops::Range<usize> {
         match (self.start.get(d as usize), self.start.get(d as usize + 1)) {
-            (Some(&from), Some(&to)) => &self.to[from as usize..to as usize],
-            _ => &[],
+            (Some(&from), Some(&to)) => from as usize..to as usize,
+            _ => 0..0,
         }
+    }
+
+    /// What the read at `i` in `at` reads, numbering it if it isn't yet.
+    fn follow(&mut self, i: usize) -> u32 {
+        self.number(self.at[i] as usize)
+    }
+
+    /// What the read at `place` in `list` reads, numbering it if it isn't
+    /// yet.
+    fn number(&mut self, place: usize) -> u32 {
+        let to = self.list[place].1;
+        if to & PENDING == 0 {
+            return to;
+        }
+        crate::profile::work(crate::profile::Work::StyleReadsNumbered, 1);
+        let stopped = to & STOPPED;
+        let n = self.id(self.pending[(to & !(PENDING | STOPPED)) as usize]) | stopped;
+        self.list[place].1 = n;
+        n
+    }
+
+    /// What the read at `i` in `at` reads, numbered if a walk followed it.
+    fn followed(&self, i: usize) -> u32 {
+        self.list[self.at[i] as usize].1
     }
 
     /// Each demand a node reads, through the marked reads too when `all`,
@@ -2334,16 +2386,18 @@ impl Edges {
         let mut found = vec![false; self.demands.len()];
         let mut work: Vec<u32> = self.ids.get(&Demand::Node).copied().into_iter().collect();
         while let Some(d) = work.pop() {
+            found.resize(self.demands.len(), false);
             if std::mem::replace(&mut found[d as usize], true) {
                 continue;
             }
-            let reads = self.reads(d).iter();
-            work.extend(
-                reads
-                    .filter(|to| all || *to & STOPPED == 0)
-                    .map(|to| to & !STOPPED),
-            );
+            for i in self.reads(d) {
+                let to = self.follow(i);
+                if all || to & STOPPED == 0 {
+                    work.push(to & !STOPPED);
+                }
+            }
         }
+        found.resize(self.demands.len(), false);
         found
     }
 
@@ -2457,24 +2511,24 @@ impl Reads {
     /// The component of `from`, by number in [`Edges`], whose summary is
     /// what `from` reads, `from` included. No demand reads a leaf, so a leaf
     /// is new here.
-    fn of(&mut self, ex: &Extractor<'_>, from: u32) -> u32 {
-        let edges = &ex.flow.edges;
+    fn of(&mut self, ex: &Extractor<'_>, edges: &mut Edges, from: u32) -> u32 {
         self.ids.resize(edges.demands.len(), UNSEEN);
         let depth = self.stack.len();
-        let root = self.visit(ex, from);
-        let mut frames = vec![(root, depth, edges.reads(from), 0)];
-        while let Some((v, depth, around, i)) = frames.last_mut() {
+        let root = self.visit(ex, edges, from);
+        let mut frames = vec![(root, depth, edges.reads(from))];
+        while let Some((v, depth, around)) = frames.last_mut() {
             let (v, depth) = (*v, *depth);
-            if let Some(&to) = around.get(*i) {
-                *i = i.saturating_add(1);
+            if let Some(i) = around.next() {
+                let to = edges.follow(i);
                 if to & STOPPED != 0 {
                     continue;
                 }
+                self.ids.resize(edges.demands.len(), UNSEEN);
                 match self.ids[to as usize] {
                     UNSEEN => {
                         let depth = self.stack.len();
-                        let w = self.visit(ex, to);
-                        frames.push((w, depth, edges.reads(to), 0));
+                        let w = self.visit(ex, edges, to);
+                        frames.push((w, depth, edges.reads(to)));
                     }
                     w => match self.component[w as usize] {
                         None => self.low[v as usize] = self.low[v as usize].min(w),
@@ -2504,9 +2558,9 @@ impl Reads {
     }
 
     /// Numbers `n` and puts it on the stack.
-    fn visit(&mut self, ex: &Extractor<'_>, n: u32) -> u32 {
+    fn visit(&mut self, ex: &Extractor<'_>, edges: &Edges, n: u32) -> u32 {
         crate::profile::work(crate::profile::Work::StyleDemandsSummed, 1);
-        let d = ex.flow.edges.demands[n as usize];
+        let d = edges.demands[n as usize];
         let v = self.demands.len() as u32;
         self.ids[n as usize] = v;
         self.demands.push(n);
@@ -2574,19 +2628,14 @@ impl Reach {
     /// Follows the reads drawn since the last call.
     fn grow(&mut self, edges: &mut Edges, fns: &HashSet<FnId>) {
         edges.index();
-        let n = edges.demands.len();
-        self.found.resize(n, false);
-        let new = edges.demands[self.locals.len()..].iter();
-        self.locals.extend(new.map(|d| match *d {
-            Demand::Local(Owner::Fn(f), l) if fns.contains(&f) => Some((f, l)),
-            _ => None,
-        }));
+        self.fit(edges, fns);
         let mut work = Vec::new();
         let mut followed = 0usize;
-        for i in self.followed..edges.list.len() {
-            let (from, to) = edges.list[i];
-            if from != GONE && self.found[from as usize] {
-                self.follow(edges, from, to & !STOPPED, &mut work);
+        for place in self.followed..edges.list.len() {
+            let from = edges.list[place].0;
+            if self.found.get(from as usize) == Some(&true) {
+                let to = edges.number(place) & !STOPPED;
+                self.follow(edges, fns, from, to, &mut work);
                 followed = followed.saturating_add(1);
             }
         }
@@ -2597,18 +2646,33 @@ impl Reach {
         }
         while let Some(d) = work.pop() {
             if !std::mem::replace(&mut self.found[d as usize], true) {
-                for &to in edges.reads(d) {
-                    self.follow(edges, d, to & !STOPPED, &mut work);
+                let reads = edges.reads(d);
+                followed = followed.saturating_add(reads.len());
+                for i in reads {
+                    let to = edges.follow(i) & !STOPPED;
+                    self.follow(edges, fns, d, to, &mut work);
                 }
-                followed = followed.saturating_add(edges.reads(d).len());
             }
         }
         crate::profile::work(crate::profile::Work::StyleReadsReached, followed);
     }
 
+    /// Sizes `found` and `locals` to what `edges` numbered.
+    fn fit(&mut self, edges: &Edges, fns: &HashSet<FnId>) {
+        self.found.resize(edges.demands.len(), false);
+        let new = edges.demands[self.locals.len()..].iter();
+        self.locals.extend(new.map(|d| match *d {
+            Demand::Local(Owner::Fn(f), l) if fns.contains(&f) => Some((f, l)),
+            _ => None,
+        }));
+    }
+
     /// The read of `to` by `d`.
-    fn follow(&mut self, edges: &Edges, d: u32, to: u32, work: &mut Vec<u32>) {
+    fn follow(&mut self, edges: &Edges, fns: &HashSet<FnId>, d: u32, to: u32, work: &mut Vec<u32>) {
         work.push(to);
+        if self.locals.len() <= to as usize {
+            self.fit(edges, fns);
+        }
         let Some((f, l)) = self.locals[to as usize] else {
             return;
         };
@@ -3186,8 +3250,8 @@ impl<'a> Flow<'a> {
             if !self.escaping.contains(&(f, l)) && self.params.get(&f).is_some_and(passed) {
                 grown.insert((f, l));
             }
-            work.extend(edges.reads(d).iter().filter_map(|to| {
-                let n = to & !STOPPED;
+            work.extend(edges.reads(d).filter_map(|i| {
+                let n = edges.followed(i) & !STOPPED;
                 match edges.demands[n as usize] {
                     Demand::Local(Owner::Fn(g), m) if g == f => Some((n, f, m)),
                     _ => None,
