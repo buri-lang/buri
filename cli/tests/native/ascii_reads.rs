@@ -102,12 +102,13 @@ fn a_character_read_answers_the_same_on_ascii_text() {
 /// isn't ASCII. `isSpace` below 0x80 is a compare in line.
 ///
 /// In instructions a split of the nine-word line on the release backend, a
-/// step went from 8,737 to 3,224. The bound sits about halfway. Only the
-/// release backend is bounded.
+/// step went from 8,737 to 3,224, then to 2,482 once a slice of ASCII text
+/// and a push of a string went in line too. The bound sits about halfway
+/// from 3,224. Only the release backend is bounded.
 #[test]
 fn an_ascii_character_read_makes_no_call() {
     const STEPS: u64 = 100_000;
-    const BOUND: u64 = 6_000;
+    const BOUND: u64 = 2_850;
     let steps = STEPS.to_string();
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
