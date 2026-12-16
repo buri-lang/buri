@@ -545,6 +545,10 @@ mod glue_counts;
 // backend built in and on JavaScript, and what a step through one costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod match_moves;
+// The children of a shared node taken apart: what each step answers, under
+// the heap check, and what a step costs, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod shared_children;
 // A field taken out of a record nothing reads again: what it answers, under
 // the heap check, on every backend built in and on JavaScript, and what a
 // step costs.

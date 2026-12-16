@@ -5940,7 +5940,10 @@ struct Place<'ctx> {
 /// hundred blocks. A function that moved such a record through a wide `match`
 /// was over twenty thousand blocks before optimization, and LLVM's jump
 /// threading spent minutes on each one.
-const OPEN_CODED_RC: u32 = 8;
+///
+/// Nine is a six-variant tree such as deriv's `Expr`, a tag and eight boxes,
+/// whose retains through glue spilled each child to the stack for a call.
+const OPEN_CODED_RC: u32 = 9;
 
 /// One `Checked` or `Saturating` operation, bundled.
 ///
