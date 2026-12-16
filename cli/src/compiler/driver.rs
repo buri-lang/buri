@@ -639,9 +639,11 @@ pub fn shared(
         }
     }
     let mut shares = std::collections::BTreeMap::new();
+    let imports = Imports::of(loaded);
+    let library = Reached::library(&imports)?;
     for unit in units {
         let target = unit.target?;
-        let (holds, generated_rules) = reach(ws, loaded, target, unit.with_tests)?;
+        let (holds, generated_rules) = reach(ws, &library, target, unit.with_tests)?;
         shares.insert(
             (target, unit.with_tests),
             Share {
@@ -727,24 +729,20 @@ pub(crate) fn imports(m: &ModuleData) -> impl Iterator<Item = &str> {
 /// several, and the rules whose generated code it loaded.
 ///
 /// What `Loader::load_unit` starts from, its test sources only `with_tests`,
-/// followed through every import. `None` where one of those starting points
-/// wasn't loaded, or was loaded in a role other than the one this target gives
-/// it (see [`shared`]).
+/// followed through every import, after what every target starts from,
+/// `library`. `None` where one of those starting points wasn't loaded, or was
+/// loaded in a role other than the one this target gives it (see [`shared`]).
 pub(crate) fn reach(
     ws: &crate::build::workspace::Workspace,
-    loaded: &crate::compiler::modules::Loaded,
+    library: &Reached<'_>,
     target: TargetId,
     with_tests: bool,
 ) -> Option<(PerModule<bool>, Vec<TargetId>)> {
     use crate::compiler::modules::Role;
+    let loaded = library.imports.loaded;
     let pkg = ws.package(target.package);
-    // Each start, and the role the target loads it in; `None` for the standard
-    // library's, whose role is the library's own.
-    let mut starts: Vec<(String, Option<Role>)> =
-        crate::compiler::standard_library::prelude_modules()
-            .chain(crate::compiler::standard_library::eager_modules())
-            .map(|path| (path.to_string(), None))
-            .collect();
+    // Each start, and the role the target loads it in.
+    let mut starts: Vec<(String, Role)> = Vec::new();
     let rules: Vec<TargetId> = ws
         .closure(target)
         .into_iter()
@@ -753,7 +751,7 @@ pub(crate) fn reach(
                 || crate::build::generators::has_contracts(ws, *r)
         })
         .collect();
-    let generated = |starts: &mut Vec<(String, Option<Role>)>| {
+    let generated = |starts: &mut Vec<(String, Role)>| {
         if rules.is_empty() {
             return;
         }
@@ -764,26 +762,22 @@ pub(crate) fn reach(
                     .owner(&m.path)
                     .is_some_and(|r| rules.contains(&r))
             {
-                starts.push((m.path.clone(), Some(Role::Source)));
+                starts.push((m.path.clone(), Role::Source));
             }
         }
     };
-    let listed = |starts: &mut Vec<(String, Option<Role>)>,
+    let listed = |starts: &mut Vec<(String, Role)>,
                   sources: &[crate::build::buildfile::Spanned<String>],
                   role: Role| {
-        starts.extend(
-            sources
-                .iter()
-                .map(|s| (pkg.module_path(&s.value), Some(role))),
-        );
+        starts.extend(sources.iter().map(|s| (pkg.module_path(&s.value), role)));
     };
     match ws.rule(target) {
         Rule::Library(lib) => {
-            starts.push((pkg.module_path("lib.buri"), Some(Role::Source)));
+            starts.push((pkg.module_path("lib.buri"), Role::Source));
             generated(&mut starts);
             listed(&mut starts, &lib.sources, Role::Source);
             if let Some(testing) = &lib.testing {
-                starts.push((pkg.module_path("testing/lib.buri"), Some(Role::TestOnly)));
+                starts.push((pkg.module_path("testing/lib.buri"), Role::TestOnly));
                 listed(&mut starts, &testing.sources, Role::TestOnly);
             }
             if let Some(suite) = lib.test.as_ref().filter(|_| with_tests) {
@@ -793,9 +787,9 @@ pub(crate) fn reach(
         Rule::Binary(bin) => {
             generated(&mut starts);
             for platform in ws.custom_platforms(target) {
-                starts.push((platform.label, Some(Role::Source)));
+                starts.push((platform.label, Role::Source));
             }
-            starts.push((pkg.module_path("main.buri"), Some(Role::Entry)));
+            starts.push((pkg.module_path("main.buri"), Role::Entry));
             listed(&mut starts, &bin.sources, Role::Source);
             if let Some(suite) = bin.test.as_ref().filter(|_| with_tests) {
                 listed(&mut starts, &suite.sources, Role::TestSource);
@@ -803,7 +797,7 @@ pub(crate) fn reach(
         }
         Rule::Tool(tool) => {
             generated(&mut starts);
-            starts.push((pkg.module_path("tool.buri"), Some(Role::Source)));
+            starts.push((pkg.module_path("tool.buri"), Role::Source));
             listed(&mut starts, &tool.sources, Role::Source);
             if let Some(suite) = tool.test.as_ref().filter(|_| with_tests) {
                 listed(&mut starts, &suite.sources, Role::TestSource);
@@ -811,66 +805,147 @@ pub(crate) fn reach(
         }
     }
 
-    let mut holds = loaded.modules.per_module(false);
+    let mut reached = library.clone();
     let mut queue: Vec<ModuleId> = Vec::new();
     for (path, role) in &starts {
         let id = loaded.find(path)?;
-        if role.is_some_and(|role| loaded.module(id).role != role) {
+        if loaded.module(id).role != *role {
             return None;
         }
         queue.push(id);
     }
-    use crate::compiler::modules::{reexports_of, specs, wanted, wants, Specs};
-    use crate::parsing::tree::Item;
-    // Each module's re-exports not reached yet, as the loader wakes them.
-    let mut waiting: PerModule<Option<Vec<&crate::parsing::tree::ReExport>>> =
-        loaded.modules.per_module(None);
-    while let Some(id) = queue.pop() {
-        let seen = holds.get_mut(id);
-        if std::mem::replace(seen, true) {
-            continue;
-        }
-        let module = loaded.module(id);
-        // As the loader does: a module of the program's own that imports from
-        // `ui/` loads `classify` too.
-        let own = !matches!(module.role, Role::Std | Role::Platform);
-        let classify = (own && imports(module).any(|path| path.starts_with("ui/")))
-            .then(|| loaded.find(crate::compiler::standard_library::CLASSIFY_MODULE))
-            .flatten();
-        queue.extend(classify);
-        let waits = module.file.is_standard();
-        // Each edge is the module it reaches, and the tree and specifiers of
-        // the line that reaches it.
-        let mut edges: Vec<(ModuleId, &crate::parsing::flat::Tree, Specs)> = Vec::new();
-        for item in &module.ast.items {
-            let (path, specs) = match item {
-                Item::Import(i) => (&i.path, specs(&i.clause)),
-                Item::ReExport(r) if !waits => (&r.path, Some(r.specs)),
-                _ => continue,
-            };
-            edges.extend(loaded.find(path).map(|to| (to, &module.ast.tree, specs)));
-        }
-        // Each edge reaches its module, and the re-exports of it that the
-        // line wants, which want what they list in turn.
-        while let Some((to, t, specs)) = edges.pop() {
-            queue.push(to);
-            let target = loaded.module(to);
-            let at_hand = waiting.get_mut(to).get_or_insert_with(|| {
-                let std = target.file.is_standard();
-                reexports_of(target).into_iter().filter(|_| std).collect()
+    reached.walk(queue);
+    Some((reached.holds, rules))
+}
+
+/// Each module's imports, found once for every walk over one compilation.
+pub(crate) struct Imports<'a> {
+    loaded: &'a Loaded,
+    /// The module each import line reaches, and what the line wants of it
+    /// where that module is the standard library's and re-exports: every
+    /// module's lines in one list, so a compilation of thousands of modules
+    /// makes one allocation rather than one per module.
+    edges: Vec<(ModuleId, Option<crate::compiler::modules::Wanted>)>,
+    /// Where each module's lines are in `edges`.
+    lines: PerModule<std::ops::Range<usize>>,
+    /// `ui/style/classify`, for each module that loads it too, as the loader
+    /// does: a module of the program's own that imports from `ui/`.
+    classify: PerModule<Option<ModuleId>>,
+}
+
+impl<'a> Imports<'a> {
+    pub(crate) fn of(loaded: &'a Loaded) -> Imports<'a> {
+        use crate::compiler::modules::{reexports_of, specs, wanted, Role};
+        use crate::parsing::tree::Item;
+        let classify = loaded.find(crate::compiler::standard_library::CLASSIFY_MODULE);
+        let mut edges = Vec::new();
+        let mut at = loaded.modules.per_module(0..0);
+        let mut classifies = loaded.modules.per_module(None);
+        for module in &loaded.modules {
+            let own = !matches!(module.role, Role::Std | Role::Platform);
+            if own && imports(module).any(|path| path.starts_with("ui/")) {
+                *classifies.get_mut(module.id) = classify;
+            }
+            // A standard library module's re-exports wait to be woken.
+            let waits = module.file.is_standard();
+            let lines = module.ast.items.iter().filter_map(|item| match item {
+                Item::Import(i) => Some((&i.path, specs(&i.clause))),
+                Item::ReExport(r) if !waits => Some((&r.path, Some(r.specs))),
+                _ => None,
             });
-            if at_hand.is_empty() {
+            let t = &module.ast.tree;
+            let lines = lines.inspect(|_| {
+                crate::profile::work(crate::profile::Work::ImportLinesReadForReach, 1)
+            });
+            let start = edges.len();
+            edges.extend(lines.filter_map(|(path, specs)| {
+                let to = loaded.find(path)?;
+                let target = loaded.module(to);
+                let waking = target.file.is_standard() && !reexports_of(target).is_empty();
+                Some((to, waking.then(|| wanted(t, specs))))
+            }));
+            *at.get_mut(module.id) = start..edges.len();
+        }
+        Imports {
+            loaded,
+            edges,
+            lines: at,
+            classify: classifies,
+        }
+    }
+}
+
+/// The modules a walk from some starting points reaches, and each one's
+/// re-exports it hasn't woken yet, as the loader wakes them.
+#[derive(Clone)]
+pub(crate) struct Reached<'a> {
+    imports: &'a Imports<'a>,
+    holds: PerModule<bool>,
+    waiting: PerModule<Option<Vec<&'a crate::parsing::tree::ReExport>>>,
+}
+
+impl<'a> Reached<'a> {
+    /// The walk from what every target starts from: the standard library's
+    /// prelude and eager modules. `None` where one wasn't loaded.
+    pub(crate) fn library(imports: &'a Imports<'a>) -> Option<Reached<'a>> {
+        let loaded = imports.loaded;
+        let starts = crate::compiler::standard_library::prelude_modules()
+            .chain(crate::compiler::standard_library::eager_modules());
+        let queue = starts
+            .map(|path| loaded.find(path))
+            .collect::<Option<_>>()?;
+        let mut reached = Reached {
+            imports,
+            holds: loaded.modules.per_module(false),
+            waiting: loaded.modules.per_module(None),
+        };
+        reached.walk(queue);
+        Some(reached)
+    }
+
+    /// Follows every import from `queue`.
+    fn walk(&mut self, mut queue: Vec<ModuleId>) {
+        use crate::compiler::modules::{reexports_of, wanted, wants, Wanted};
+        let loaded = self.imports.loaded;
+        let mut edges: Vec<(ModuleId, std::borrow::Cow<'_, Option<Wanted>>)> = Vec::new();
+        while let Some(id) = queue.pop() {
+            let seen = self.holds.get_mut(id);
+            if std::mem::replace(seen, true) {
                 continue;
             }
-            let names = wanted(t, specs);
-            let woken = at_hand.extract_if(.., |r| wants(&target.ast.tree, r, names.as_deref()));
-            for r in woken.collect::<Vec<_>>() {
-                let next = loaded.find(&r.path);
-                edges.extend(next.map(|next| (next, &target.ast.tree, Some(r.specs))));
+            queue.extend(*self.imports.classify.get(id));
+            // Each edge is the module it reaches, and what the line that
+            // reaches it wants of it, where it has re-exports to wake.
+            edges.extend(
+                (self.imports.edges.get(self.imports.lines.get(id).clone()))
+                    .into_iter()
+                    .flatten()
+                    .map(|(to, names)| (*to, std::borrow::Cow::Borrowed(names))),
+            );
+            // Each edge reaches its module, and the re-exports of it that the
+            // line wants, which want what they list in turn.
+            while let Some((to, names)) = edges.pop() {
+                queue.push(to);
+                let Some(names) = names.as_ref() else {
+                    continue;
+                };
+                let target = loaded.module(to);
+                let at_hand = self.waiting.get_mut(to).get_or_insert_with(|| {
+                    let std = target.file.is_standard();
+                    reexports_of(target).into_iter().filter(|_| std).collect()
+                });
+                if at_hand.is_empty() {
+                    continue;
+                }
+                let t = &target.ast.tree;
+                let woken = at_hand.extract_if(.., |r| wants(t, r, names.as_deref()));
+                for r in woken.collect::<Vec<_>>() {
+                    let names = std::borrow::Cow::Owned(Some(wanted(t, Some(r.specs))));
+                    edges.extend(loaded.find(&r.path).map(|next| (next, names)));
+                }
             }
         }
     }
-    Some((holds, rules))
 }
 
 /// Every file in the closure that the standard library did not supply.

@@ -426,9 +426,13 @@ pub enum Work {
     BytesSearchedForLineEnds,
     /// Source files read off the disk, for a key or a parse (`diagnostics.rs`).
     SourceFilesRead,
+    /// Import lines read to find which modules each target of a shared
+    /// compilation holds: each module's once, however many targets reach it
+    /// (`driver.rs`).
+    ImportLinesReadForReach,
 }
 
-const WORKS: usize = Work::SourceFilesRead as usize + 1;
+const WORKS: usize = Work::ImportLinesReadForReach as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -527,6 +531,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "stamped rows cleared",
     "bytes searched for line ends",
     "source files read",
+    "import lines read for reach",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];

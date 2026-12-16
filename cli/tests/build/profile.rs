@@ -1164,6 +1164,43 @@ fn dead_code_resolves_only_imports_into_its_own_package() {
     assert_eq!(resolved(8), Some(1.0), "imports from eight other packages");
 }
 
+/// A build checking several libraries together reads each module's import
+/// lines once, not once for every library that reaches the module.
+#[test]
+fn a_shared_check_reads_each_import_line_once() {
+    let read = |libraries: usize| {
+        let scratch = Scratch::repo("profile-reach-imports");
+        scratch.write(
+            "lib/base/BUILD.buri",
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        scratch.write(
+            "lib/base/lib.buri",
+            "export fn size(n: I64): I64 { n + 1 }\n",
+        );
+        for i in 0..libraries {
+            scratch.write(
+                &format!("lib/p{i}/BUILD.buri"),
+                "library {\n    dependencies: [\"//lib/base\"]\n}\n",
+            );
+            scratch.write(
+                &format!("lib/p{i}/lib.buri"),
+                &format!(
+                    "from \"//lib/base\" import {{ size }};\nexport fn v{i}(): I64 {{ size({i}) }}\n"
+                ),
+            );
+        }
+        let run = scratch.run_with_env(&["build", "//..."], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        work_count(&run.all(), "import lines read for reach").unwrap()
+    };
+    assert_eq!(
+        read(8) - read(2),
+        6.0,
+        "six more libraries, one import line each"
+    );
+}
+
 /// **`unused-variable` walks each body once**: what is read and what a `let`
 /// binds come off the same walk, which was two.
 #[test]
