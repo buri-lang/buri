@@ -1023,6 +1023,11 @@ impl Numbers {
     fn end(&self) -> usize {
         (self.first as usize).saturating_add(self.demands.len())
     }
+
+    /// The number of the next pending read.
+    fn end_pending(&self) -> u32 {
+        self.pending_first.saturating_add(self.pending.len() as u32)
+    }
 }
 
 /// What [`Extractor::alphas`] reported in one declaration, and whether it
@@ -2272,15 +2277,23 @@ struct Edges<'m> {
     /// The numbering of the parts this run takes from [`Remembered`], which
     /// `own` goes on from.
     base: Option<&'m Numbers>,
+    /// `base`'s demands and pending reads, empty where there is none.
+    base_demands: &'m [Demand],
+    base_pending: &'m [Demand],
     own: Numbers,
     /// Every read drawn, [`GONE`] where taken out again.
     list: Vec<Read>,
     /// The places in `list` of its first `indexed` reads, by what reads:
     /// each demand's are in `at` from `start` at its number to `start` at
-    /// the next. `start` is empty while a read taken out is still in `at`.
+    /// the next.
     start: Vec<u32>,
     at: Vec<u32>,
     indexed: usize,
+    /// By number, the demands a read taken out of `at`'s places came from,
+    /// empty while none was.
+    gone: Vec<bool>,
+    /// The places `index` last moved `at` from, kept to be written again.
+    spare: Vec<u32>,
     /// The declarations holding such a style.
     stops: HashSet<Owner>,
     /// The functions a call names, each once.
@@ -2306,15 +2319,19 @@ impl<'m> Edges<'m> {
     fn new(base: Option<&'m Numbers>) -> Self {
         let mut edges = Edges {
             base,
+            base_demands: base.map_or(&[], |b| &b.demands),
+            base_pending: base.map_or(&[], |b| &b.pending),
             own: Numbers {
                 first: base.map_or(0, |b| b.end() as u32),
-                pending_first: base.map_or(0, |b| b.pending.len() as u32),
+                pending_first: base.map_or(0, Numbers::end_pending),
                 ..Numbers::default()
             },
             list: Vec::new(),
             start: Vec::new(),
             at: Vec::new(),
             indexed: 0,
+            gone: Vec::new(),
+            spare: Vec::new(),
             stops: HashSet::default(),
             called: Vec::new(),
             calls: Vec::new(),
@@ -2342,17 +2359,17 @@ impl<'m> Edges<'m> {
 
     /// The demand numbered `n`.
     fn demand(&self, n: u32) -> Demand {
-        match self.base {
-            Some(base) if n < self.own.first => base.demands[n as usize],
-            _ => self.own.demands[n.saturating_sub(self.own.first) as usize],
+        match n.checked_sub(self.own.first) {
+            Some(i) => self.own.demands[i as usize],
+            None => self.base_demands[n as usize],
         }
     }
 
     /// What the pending read numbered `n` reads.
     fn pending(&self, n: u32) -> Demand {
-        match self.base {
-            Some(base) if n < self.own.pending_first => base.pending[n as usize],
-            _ => self.own.pending[n.saturating_sub(self.own.pending_first) as usize],
+        match n.checked_sub(self.own.pending_first) {
+            Some(i) => self.own.pending[i as usize],
+            None => self.base_pending[n as usize],
         }
     }
 
@@ -2374,12 +2391,19 @@ impl<'m> Edges<'m> {
     /// the list the parts they were last drawn with went.
     fn forget(&mut self, parts: impl Iterator<Item = (Owner, std::ops::Range<usize>)>) {
         for (owner, reads) in parts {
-            for read in &mut self.list[reads] {
+            let sorted = self.indexed.clamp(reads.start, reads.end);
+            for read in &mut self.list[reads.start..sorted] {
+                let from = std::mem::replace(&mut read.0, GONE) as usize;
+                if self.gone.len() <= from {
+                    self.gone.resize(from.saturating_add(1), false);
+                }
+                self.gone[from] = true;
+            }
+            for read in &mut self.list[sorted..reads.end] {
                 read.0 = GONE;
             }
             self.stops.remove(&owner);
         }
-        self.start.clear();
     }
 
     /// Adds `owner`'s part, after what this reads, numbering what each read
@@ -2395,13 +2419,14 @@ impl<'m> Edges<'m> {
         // A walk reads one position's children in a row, so a read most often
         // comes from where the one before it did.
         let mut last: Option<(Demand, u32)> = None;
+        let mut pending = self.own.end_pending();
         for &(from, to, stopped) in &part.reads {
             let id = match last {
                 Some((d, id)) if d == from => id,
                 _ => self.id(from),
             };
-            let pending = (self.own.pending_first as usize).saturating_add(self.own.pending.len());
-            let read = pending as u32 | PENDING | if stopped { STOPPED } else { 0 };
+            let read = pending | PENDING | if stopped { STOPPED } else { 0 };
+            pending = pending.wrapping_add(1);
             self.own.pending.push(to);
             self.list.push((id, read));
             last = Some((from, id));
@@ -2468,24 +2493,23 @@ impl<'m> Edges<'m> {
 
     /// Sorts the list by what reads, unless it is already. Reads added
     /// since the last sort that all come from demands numbered since then,
-    /// as a leaf's do, go after the sorted ones; any other change sorts the
-    /// whole list again.
+    /// as a leaf's do, go after the sorted ones; after any other change,
+    /// each demand's places go in again as they were, less those taken out,
+    /// followed by the new ones.
     fn index(&mut self) {
-        if self.indexed == self.list.len() && !self.start.is_empty() {
+        let fresh = self.gone.is_empty();
+        if self.indexed == self.list.len() && !self.start.is_empty() && fresh {
             return;
         }
         let known = self.start.len().checked_sub(1);
         let tail = self.list[self.indexed..].iter();
         let lo = match known {
-            Some(k) if tail.clone().all(|&(f, _)| f as usize >= k) => k,
-            _ => {
-                self.start.clear();
-                self.at.clear();
-                self.indexed = 0;
-                0
-            }
+            Some(k) if fresh && tail.clone().all(|&(f, _)| f as usize >= k) => k,
+            Some(k) => return self.reindex(k),
+            None => 0,
         };
         let reads = &self.list[self.indexed..];
+        crate::profile::work(crate::profile::Work::StyleReadsSorted, reads.len());
         let mut next = vec![0u32; self.count().saturating_sub(lo).saturating_add(1)];
         for &(from, _) in reads {
             if from != GONE {
@@ -2509,6 +2533,57 @@ impl<'m> Edges<'m> {
                 *i = i.saturating_add(1);
             }
         }
+        self.indexed = self.list.len();
+    }
+
+    /// Indexes the list again when `start` holds the first `k` demands'
+    /// places, keeping the order those were in: each demand's old places,
+    /// less any taken out, then its new ones, as sorting it all would.
+    fn reindex(&mut self, k: usize) {
+        let tail = &self.list[self.indexed..];
+        let count = self.count();
+        let mut next = vec![0u32; count.saturating_add(1)];
+        let mut sorted = tail.len();
+        for &(from, _) in tail {
+            if from != GONE {
+                let n = &mut next[from as usize];
+                *n = n.saturating_add(1);
+            }
+        }
+        let mut at = std::mem::take(&mut self.spare);
+        at.clear();
+        at.reserve(self.at.len().saturating_add(tail.len()));
+        self.start.resize(count.saturating_add(1), 0);
+        let mut old = self.start[0] as usize;
+        for (d, slot) in next.iter_mut().enumerate().take(count) {
+            let here = at.len() as u32;
+            if d < k {
+                let end = self.start[d.saturating_add(1)] as usize;
+                let places = &self.at[old..end];
+                if self.gone.get(d) == Some(&true) {
+                    sorted = sorted.saturating_add(places.len());
+                    let list = &self.list;
+                    at.extend(places.iter().filter(|&&p| list[p as usize].0 != GONE));
+                } else {
+                    at.extend_from_slice(places);
+                }
+                old = end;
+            }
+            self.start[d] = here;
+            let new = std::mem::replace(slot, at.len() as u32);
+            at.resize(at.len().saturating_add(new as usize), 0);
+        }
+        self.start[count] = at.len() as u32;
+        for (place, &(from, _)) in (self.indexed..).zip(tail) {
+            if from != GONE {
+                let i = &mut next[from as usize];
+                at[*i as usize] = place as u32;
+                *i = i.saturating_add(1);
+            }
+        }
+        crate::profile::work(crate::profile::Work::StyleReadsSorted, sorted);
+        self.spare = std::mem::replace(&mut self.at, at);
+        self.gone.clear();
         self.indexed = self.list.len();
     }
 

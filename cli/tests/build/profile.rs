@@ -4330,6 +4330,30 @@ fn the_escape_loop_follows_each_read_once() {
     );
 }
 
+/// **A redraw sorts again only the reads beside the ones it took out.**
+/// Each round of the escape loop sorted every read in the graph again, so a
+/// chain of `m` helpers, one more found escaping a round, sorted `n` views'
+/// reads about `m` times. A count of the reads sorted, which no load can
+/// move.
+#[test]
+fn a_redraw_sorts_only_the_reads_it_touches() {
+    let (n, m) = (40, 6);
+    let sorted = |m| {
+        work_count(
+            &views_through_a_chain_of_helpers(n, m).1,
+            "style reads sorted",
+        )
+    };
+    let (Some(small), Some(large)) = (sorted(m), sorted(2 * m)) else {
+        return;
+    };
+    assert!(
+        large - small < (n * m) as f64,
+        "{small} reads sorted through a chain of {m} helpers, {large} through {}",
+        2 * m
+    );
+}
+
 /// A page of `k` views, each giving its own node the styles of `chain`, which
 /// picks one of `n` lists, each through the list before it. Answers the
 /// page's stylesheet and the build's `BURI_PROFILE` report.

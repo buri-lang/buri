@@ -213,6 +213,10 @@ pub enum Work {
     /// Reads whose demand the style pass's graph looked up (`styles.rs`):
     /// a leaf's as it goes in, any other only when a walk follows it.
     StyleReadsNumbered,
+    /// Reads the style pass's graph placed by what reads them (`styles.rs`):
+    /// each once as it goes in, and again only where a redraw took out a
+    /// read beside it.
+    StyleReadsSorted,
     /// Functions a JavaScript artifact declares (`generate.rs`).
     JsFunctionsDeclared,
     /// Functions the JavaScript minifier folds (`javascript.rs`).
@@ -441,6 +445,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "style demands summed for leaves",
     "style reads reached",
     "style reads numbered",
+    "style reads sorted",
     "javascript functions declared",
     "javascript functions folded",
     "functions instantiated",
