@@ -127,6 +127,26 @@ fn removes_answer_as_written() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// **Removes answer the same in a program `buri build --release` made.**
+#[test]
+fn removes_answer_as_written_when_built_by_the_cli() {
+    if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {
+        return;
+    }
+    let (_dir, binary) =
+        crate::shared::buri_built("native-queue-pops", "cli", PROGRAM, &["--release"]);
+    for (mode, n, k, want) in [
+        ("drain", 9, 2, drained(9, 2)),
+        ("removes", 10, 1, removed(10, 1)),
+    ] {
+        let args = [mode.to_string(), n.to_string(), k.to_string()];
+        let r = ran_command(heap_checked(
+            std::process::Command::new(&binary).args(&args),
+        ));
+        assert_eq!(r.stdout, format!("{want}\n"), "{args:?}: {}", r.stderr);
+    }
+}
+
 /// **A queue pop costs few instructions**, counted rather than timed.
 ///
 /// In instructions a push and pop, on LLVM on arm64, it measured 87 while
