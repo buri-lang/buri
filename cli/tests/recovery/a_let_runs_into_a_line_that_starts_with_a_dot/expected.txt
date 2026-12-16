@@ -1,0 +1,20 @@
+error [missing-semicolon] 4:7-4:7
+message: a statement ends with `;`
+fix: write `;` here
+edit: 4:7-4:7 ";"
+
+error [unknown-field] 4:4-4:7
+message: `<integer>` has no field `foo`
+fix: check the spelling, or name a field the type declares
+
+error [statement-outside-test] 4:8-4:11
+message: an expression statement is legal only in a test source
+fix: bind its `()`: `let () = ...;`, or make it the block's result expression
+edit: 4:8-4:8 "let () = "
+edit: 4:11-4:11 ";"
+note: a block is `let`s followed by a result expression
+
+error [unknown-name] 4:8-4:11
+message: there is nothing named `bar` in scope
+fix: declare `bar`, or import it — a name is in scope only from this module's own declarations and its imports
+

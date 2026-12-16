@@ -1,0 +1,5 @@
+error [stray-token] 4:1-4:2
+message: unexpected `@`
+fix: delete it
+edit: 4:1-4:2 ""
+

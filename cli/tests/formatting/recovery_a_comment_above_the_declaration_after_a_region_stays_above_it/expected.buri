@@ -1,0 +1,7 @@
+struct Point {
+  x: Int,
+
+// where the program starts
+export fn main(): Int {
+    1
+}

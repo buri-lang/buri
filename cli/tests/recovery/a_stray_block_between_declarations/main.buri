@@ -1,0 +1,15 @@
+// EXPECT: expected a declaration, found `{`
+export fn one(): Int {
+  1
+}
+
+{
+  struct Point { x: Int }
+  enum Shape { Dot }
+  impl Point { fn x(self): Int { self.x } }
+  derive Equal for Point;
+}
+
+export fn two(): Int {
+  2
+}

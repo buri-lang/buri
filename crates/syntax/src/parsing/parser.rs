@@ -495,35 +495,40 @@ fn closed_by(
     let next = (0..tokens.len()).find(|&t| tokens.span(t).start >= at)?;
     let clear_to = tokens.span(next).end;
     let opened = tokens.span(opener);
-    let (again, construct) = loop {
-        let (again, construct) = closed_at(text, &close, at, opened.start, file, allow_bodyless)?;
-        let near: Vec<&Diagnostic> = again
+    let point = Span::point(file, at as usize);
+    let near = |found: &[Diagnostic]| -> usize {
+        found
             .iter()
             .filter(|e| e.span.start >= opened.start && e.span.start <= clear_to)
-            .collect();
-        match near.as_slice() {
-            [] => break (again, construct),
-            [one]
-                if close.len() == 1
-                    && one.span == Span::point(file, at as usize)
-                    && one.edits.len() == 1 =>
-            {
-                close.extend(one.edits.iter().map(|e| e.replacement.as_str()));
-            }
-            _ => return None,
-        }
+            .count()
     };
+    let (mut again, mut construct) =
+        closed_at(text, &close, at, opened.start, file, allow_bodyless)?;
+    // The one error left can be the `;` or `,` that belongs straight after
+    // the closer, and then the closer's edit writes it too.
+    let after: Option<String> = match again.as_slice() {
+        found if near(found) == 1 => found
+            .iter()
+            .find(|e| e.span == point)
+            .map(|e| e.edits.iter().map(|e| e.replacement.as_str()).collect()),
+        _ => None,
+    };
+    if let Some(after) = after {
+        close.push_str(&after);
+        (again, construct) = closed_at(text, &close, at, opened.start, file, allow_bodyless)?;
+    }
+    if near(&again) > 0 {
+        return None;
+    }
     if again.len() >= errors.len() {
         return None;
     }
-    let point = Span::point(file, at as usize);
     let mut d = Diagnostic::templated("unclosed-delimiter", point);
     d.bind("construct", construct)
         .bind("token", format!("`{token}`"))
         .bind("written", format!("`{close}`"))
         .secondary_span(opened, "opened here")
         .edit(point, &close);
-    let mut again = again;
     let i = again.partition_point(|e| e.span.start < at);
     again.insert(i, d);
     let reread = |trial: &str| {
@@ -2035,47 +2040,57 @@ impl<'a> Parser<'a> {
         if self.trial > 0 {
             return Err(Bail);
         }
-        let quiet = self.after_an_unterminated_string();
-        let token = format!("`{}`", close.text());
         // The closer is late rather than absent when it is still there at this
         // construct's own depth. Skipping to it is what stops the cursor from
         // stalling on a token nothing consumes, and stalling is what turns one
         // stray token into an error on every line after it.
-        match self.find_close(close) {
+        let late = self.find_close(close);
+        if !self.after_an_unterminated_string() {
+            self.report_unclosed(late.is_some(), close, construct, opened);
+        }
+        let prev = self.prev_span();
+        match late {
             Some(steps) => {
-                if !quiet {
-                    let span = self.span();
-                    self.templated("unclosed-delimiter", span)
-                        .bind("construct", construct)
-                        .bind("token", token.clone())
-                        .bind("written", token)
-                        .secondary_span(opened, "opened here");
-                }
                 self.closed = Closed::Late;
                 for _ in 0..steps {
                     self.bump();
                 }
                 Ok(self.bump())
             }
-            // The closer belongs straight after the last token the construct
-            // holds, not on whatever comes next, which is often a line below.
-            // An error already on that next token is the mistake: the file
-            // stops after `==`, say, and no closer would make it read. And an
-            // error the next token causes after this one is its cascade.
             None => {
-                let prev = self.prev_span();
-                let here = self.span();
-                let next = (here.start, here.end);
-                if !quiet && (self.extendable(prev).is_some() || !self.reported.contains(&next)) {
-                    self.missing_token("unclosed-delimiter", prev, close.text())
-                        .bind("construct", construct)
-                        .bind("token", token)
-                        .secondary_span(opened, "opened here");
-                    self.reported.insert(next);
-                }
                 self.closed = Closed::Absent;
                 Ok(prev)
             }
+        }
+    }
+
+    /// The error [`Parser::unclosed`] reports: on the token in the late
+    /// closer's way, or with the edit that writes an absent one.
+    ///
+    /// An absent closer belongs straight after the last token the construct
+    /// holds, not on whatever comes next, which is often a line below. An
+    /// error already on that next token is the mistake: the file stops after
+    /// `==`, say, and no closer would make it read. And an error the next
+    /// token causes after this one is its cascade.
+    fn report_unclosed(&mut self, late: bool, close: Punctuation, construct: &str, opened: Span) {
+        let token = format!("`{}`", close.text());
+        let here = self.span();
+        if late {
+            self.templated("unclosed-delimiter", here)
+                .bind("construct", construct)
+                .bind("token", token.clone())
+                .bind("written", token)
+                .secondary_span(opened, "opened here");
+            return;
+        }
+        let prev = self.prev_span();
+        let next = (here.start, here.end);
+        if self.extendable(prev).is_some() || !self.reported.contains(&next) {
+            self.missing_token("unclosed-delimiter", prev, close.text())
+                .bind("construct", construct)
+                .bind("token", token)
+                .secondary_span(opened, "opened here");
+            self.reported.insert(next);
         }
     }
 
@@ -2106,7 +2121,7 @@ impl<'a> Parser<'a> {
     /// found missing there too joins its edit. See `missing_token`.
     fn extendable(&mut self, prev: Span) -> Option<&mut Diagnostic> {
         let at = Span::point(prev.file, prev.end as usize);
-        let open = self.trial == 0 && self.sealed != Some((at.start, at.end));
+        let open = self.sealed != Some((at.start, at.end));
         self.errors.last_mut().filter(|d| {
             open && d.span == at
                 && d.edits.len() == 1

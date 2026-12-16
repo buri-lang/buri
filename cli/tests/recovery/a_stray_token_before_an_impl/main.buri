@@ -1,0 +1,9 @@
+// EXPECT: unexpected `@`
+struct Point { x: Int }
+
+@
+impl Point {
+  fn twice(self): Int {
+    self.x * 2
+  }
+}

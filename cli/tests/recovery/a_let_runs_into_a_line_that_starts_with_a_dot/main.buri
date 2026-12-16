@@ -1,0 +1,6 @@
+// EXPECT: a statement ends with `;`
+export fn main(): Int {
+  let x = 1
+  .foo bar
+  x
+}

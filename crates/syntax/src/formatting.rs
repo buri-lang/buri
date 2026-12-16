@@ -225,8 +225,7 @@ fn holder(items: &[Span], skipped: &[bool], d: &Diagnostic) -> Option<usize> {
     if names_a_missing_token(d.code.as_deref()) {
         return items
             .iter()
-            .position(|s| at > s.start && at <= s.end)
-            .or_else(|| items.iter().rposition(|s| s.end < at))
+            .rposition(|s| s.start < at)
             .or_else(|| items.iter().position(|s| s.start == at));
     }
     items
