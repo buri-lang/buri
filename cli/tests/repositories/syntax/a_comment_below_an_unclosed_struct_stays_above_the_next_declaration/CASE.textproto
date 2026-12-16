@@ -1,0 +1,15 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a `struct` that never closes ends at the declaration below it: buri format leaves the struct as written and keeps the comment above that declaration"
+
+run {
+  args: ["format"]
+  exit: 0
+  golden: "format.txt"
+}
+
+file {
+  path: "lib/shapes/lib.buri"
+  golden: "lib.buri"
+}

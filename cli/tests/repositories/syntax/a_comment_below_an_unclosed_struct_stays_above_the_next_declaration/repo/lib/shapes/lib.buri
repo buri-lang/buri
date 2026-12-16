@@ -1,0 +1,7 @@
+struct Point {
+  x: Int,
+
+// the distance from a point to itself
+export fn zero(): Int {
+  0
+}

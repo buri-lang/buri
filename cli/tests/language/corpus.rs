@@ -291,6 +291,11 @@ const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
          to move up past the `}`",
     ),
     (
+        "cli/tests/repositories/syntax/a_comment_below_an_unclosed_struct_stays_above_the_next_declaration/repo/lib/shapes",
+        "a `struct` that never closes, with a comment above the declaration after it, which \
+         `build::repositories::syntax` asks `buri format` to keep where it is",
+    ),
+    (
         "cli/tests/repositories/syntax/an_open_comment_is_left_as_written/repo/lib/notes",
         "a file that is one block comment never closed, which `build::repositories::syntax` \
          asks `buri format` about",
