@@ -3730,7 +3730,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
                 let last = b.sub(len, one, "splice.len");
                 let tail = b.mul(b.sub(last, at, "splice.tailn"), stride_v, "splice.tail");
+                // A remove from the end, as a queue's pop is, shifts nothing:
+                // skip the call.
+                let shift = self.ctx.append_basic_block(state.value, "splice.shift");
+                let shifted = self.ctx.append_basic_block(state.value, "splice.shifted");
+                let some = b.icmp(IntPredicate::NE, tail, word.const_zero(), "splice.some");
+                b.cond_br(some, shift, shifted);
+                b.to_end(shift);
                 b.memmove(slot, elem_align, next, elem_align, tail);
+                b.br(shifted);
+                b.to_end(shifted);
                 // The slot that frees up is zeroed: the block's glue walks its
                 // whole capacity.
                 let freed = self.elem_at(b, base, last, stride, "splice.freed");

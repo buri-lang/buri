@@ -714,6 +714,10 @@ mod bounded_loops;
 // what a walk that replaces nothing costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod walk_loops;
+// Removes from a list's end, start and middle: what they answer, and what a
+// queue pop costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod queue_pops;
 // Loops that count down and push once a trip: what they answer with the
 // list's room set aside on the way in, and how many blocks they take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
