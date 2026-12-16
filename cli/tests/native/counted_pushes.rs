@@ -13,7 +13,8 @@ use crate::shared::{heap_checked, ran_command};
 /// that keeps every list it grows, one that grows two lists that are one,
 /// one that pushes onto a list it never passes on, a step of two to `== 0`,
 /// a count taken from another number, and two loops that stop early with the
-/// list they have.
+/// list they have. Last, a loop that keeps each list it pushes onto another,
+/// and one that reads each list it pushes before the next trip.
 const LOOPS: &str = r#"
 struct Point {
     x: Int,
@@ -92,6 +93,24 @@ fn either<C: Allocator>(ctx: C, left: Int, acc: [Int]): [Int] {
     if (left == 0 || acc.length() > 1) { acc } else { either(ctx, left - 1, acc.push(ctx, left)) }
 }
 
+fn grownKept<C: Allocator>(ctx: C, left: Int, acc: [Int], all: [[Int]]): [[Int]] {
+    if (left == 0) {
+        all
+    } else {
+        let longer = acc.push(ctx, left);
+        grownKept(ctx, left - 1, longer, all.push(ctx, longer))
+    }
+}
+
+fn lengths<C: Allocator>(ctx: C, left: Int, acc: [Int], total: Int): Int {
+    if (left == 0) {
+        total + acc.getOr(0, 0)
+    } else {
+        let longer = acc.push(ctx, left);
+        lengths(ctx, left - 1, longer, total + longer.length() + longer.getOr(longer.length() - 1, 0))
+    }
+}
+
 fn dropped<C: Allocator>(ctx: C, left: Int, acc: [Int]): Int {
     if (left == 0) {
         acc.length()
@@ -112,8 +131,8 @@ from "platform/effect/testing" import { alloc };
 /// The answers, one per line of [`WANT`]: lists of numbers built from
 /// nothing, from a list held once, from one held after the loop too, and with
 /// no trips; text and records; then the loops of other shapes, a pushed
-/// list pushed onto again after its loop, and three more loops of other
-/// shapes.
+/// list pushed onto again after its loop, three more loops of other shapes,
+/// and the pushed lists kept and read.
 const ANSWERS: &str = r#"
 fn answers<C: Allocator>(ctx: C): [Str] {
     let start = [7, 8].push(ctx, 9);
@@ -130,12 +149,13 @@ fn answers<C: Allocator>(ctx: C): [Str] {
         str.format(ctx, "${both(ctx, 3, pair, pair)} ${dropped(ctx, 4, [])} ${pair}"),
         str.format(ctx, "${ints(ctx, 5, 3, []).push(ctx, 0).push(ctx, 1)}"),
         str.format(ctx, "${evens(ctx, 4, [])} ${trailing(ctx, 3, 3, [])} ${stopped(ctx, 9, [])} ${either(ctx, 9, [])}"),
+        str.format(ctx, "${grownKept(ctx, 3, [], [])} ${grownKept(ctx, 1, start, [])} ${lengths(ctx, 4, [9], 0)}"),
     ]
 }
 "#;
 
 /// What [`ANSWERS`] answers, line by line.
-const WANT: [&str; 9] = [
+const WANT: [&str; 10] = [
     "[1, 3, 9, 5, 4] [7, 8, 9, 4, 1] []",
     "[5, 6, 4, 2, 6, 7] [5, 6, 4]",
     "[\"t3\", \"t2\", \"t1\"] [\"a\", \"t2\", \"t1\"]",
@@ -145,6 +165,7 @@ const WANT: [&str; 9] = [
     "55 1 [1, 2]",
     "[5, 4, 1, 0, 1]",
     "[4, 2] [3, 2, 1] [9, 8, 7] [9, 8]",
+    "[[3], [3, 2], [3, 2, 1]] [[7, 8, 9, 1]] 33",
 ];
 
 /// **A loop that pushes a known number of times answers as it would without
@@ -225,11 +246,17 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// it builds in its `long` mode.
 const ROUNDS: u64 = 100_000;
 
+/// How many instructions a word of [`BUILDS`] may cost in release, where
+/// its pushes test nothing: 395 on arm64. Testing each push's count and room,
+/// and dropping the list it read through the count's own test, cost 525.
+const LLVM_WORD_BOUND: u64 = 440;
+
 /// **A list a loop pushes a known number of times onto takes one block**,
-/// in release, where the loop's entry sets the room aside. Ten numbers took
-/// two blocks each, since the first push's block holds eight; a list of
-/// 100,000 took one block each time it doubled, 15. Other native builds still
-/// grow as they push: two blocks a word, and 15 for the long list.
+/// in release, where the loop's entry sets the room aside, and its pushes
+/// write in place without testing for it. Ten numbers took two blocks each,
+/// since the first push's block holds eight; a list of 100,000 took one block
+/// each time it doubled, 15. Other native builds still grow as they push: two
+/// blocks a word, and 15 for the long list.
 #[test]
 fn a_counted_push_loop_takes_one_block() {
     let words = format!("{}\n", (0..ROUNDS).map(|i| 10 + (i + 9) % 7).sum::<u64>());
@@ -241,6 +268,13 @@ fn a_counted_push_loop_takes_one_block() {
         let (word_bound, long_bound) = if backend == "llvm" { (1, 1) } else { (2, 15) };
         let (instructions, blocks) = per_op(backend, &binary, "words", &[&n], ROUNDS, &words);
         eprintln!("{backend} words: {instructions:?} instructions a word, {blocks} blocks");
+        if let (Some(instructions), "llvm") = (instructions, backend) {
+            if instructions > LLVM_WORD_BOUND {
+                failures.push(format!(
+                    "llvm words: {instructions} instructions a word, over {LLVM_WORD_BOUND}"
+                ));
+            }
+        }
         if blocks > word_bound * ROUNDS {
             failures.push(format!(
                 "{backend} words: {blocks} blocks for {ROUNDS} lists"

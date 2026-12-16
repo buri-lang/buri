@@ -138,6 +138,12 @@ pub const CAP_ARENA_FLAG: u64 = 1 << 62;
 /// that [`CAP_MASK`] takes it off too.
 pub const CAP_SETTLED_FLAG: u64 = 1 << 61;
 
+/// The most bytes the runtime's `buri_rt_list_reserve` sets aside ahead of a
+/// counted push loop (`cli/runtime/splice.rs`, which keeps its own copy). A
+/// loop entered with a count of more pushes than fit in it gets no promise of
+/// room, so its pushes test for it.
+pub const RESERVED_AT_MOST: u64 = 1 << 26;
+
 /// The usable payload bytes of a block, once the flag bits are off.
 pub const CAP_MASK: u64 = !(CAP_SHARED_FLAG | CAP_ARENA_FLAG | CAP_SETTLED_FLAG);
 

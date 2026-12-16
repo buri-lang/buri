@@ -547,6 +547,8 @@ pub unsafe extern "C" fn buri_rt_list_owned(
 /// The most bytes [`buri_rt_list_reserve`] sets aside ahead of a loop. A loop
 /// may stop early by aborting, and a larger count would then ask for memory
 /// the program never needed. Past it the list grows by doubling as usual.
+/// The compiler's copy, `layout::RESERVED_AT_MOST`, must not be larger: a
+/// loop entered with a count under it pushes without testing for room.
 const RESERVED_AT_MOST: u64 = 1 << 26;
 
 /// The list `ptr` of `len` elements, held once, with room for `count` more

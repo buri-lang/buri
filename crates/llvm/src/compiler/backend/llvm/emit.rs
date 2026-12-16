@@ -616,6 +616,13 @@ struct Function<'ctx> {
     sole: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// [`Function::sole`] as it was before the instruction being emitted.
     sole_before: Option<(ir::ValueId, IntValue<'ctx>)>,
+    /// The list a push of [`Function::roomy_pushes`] read, with the test that
+    /// sent it the in-place way, until an instruction that can count runs.
+    /// That way the list's count is two, the answer's and its own, so a drop
+    /// of it then only writes the answer's one back.
+    lent: Option<(ir::ValueId, IntValue<'ctx>)>,
+    /// [`Function::lent`] as it was before the instruction being emitted.
+    lent_before: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// The lists held once wherever they are named ([`owned::find`]).
     owned: owned::Owned,
     /// Each list an edge takes over on the way into a parameter of
@@ -625,6 +632,10 @@ struct Function<'ctx> {
     /// The count of pushes a loop makes onto the list its entry's jump passes
     /// it ([`reserve::find`]): by the entry block and the list's position.
     reserves: Map<(usize, usize), ir::ValueId>,
+    /// The pushes in those loops that find the block held once with room
+    /// ([`reserve::Reserve::pushes`]), each with the count its loop's entry
+    /// passed, which says whether the entry set the room aside.
+    roomy_pushes: Map<ir::ValueId, ir::ValueId>,
     /// The `unbox`es whose value only goes back into a box ([`Unit::moves`]),
     /// with the box each one read once it is emitted.
     moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
@@ -799,6 +810,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // are phis, created empty here and filled once every predecessor's
         // terminator exists.
         let b = At::end_of(self.builder, entry);
+        let (reserves, roomy_pushes) = self.reserves(code);
         let mut state = Function {
             value,
             b,
@@ -814,9 +826,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             aborts: Vec::new(),
             sole: None,
             sole_before: None,
+            lent: None,
+            lent_before: None,
             owned: self.owned_lists(code),
             owned_args: Map::default(),
-            reserves: self.reserves(code),
+            reserves,
+            roomy_pushes,
             moves: self.moves(code),
             divisors: versioned
                 .as_ref()
@@ -914,17 +929,24 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             b.to_end(state.block(id).start);
             let cancelled = self.cancelled_counts(&block.insts, &projections);
             state.sole = None;
+            state.lent = None;
             for (inst, cancelled) in block.insts.iter().zip(cancelled) {
                 let held = state.sole.take();
+                let lent = state.lent.take();
                 if cancelled {
                     self.observe_cancelled(&mut state, code, inst);
                     continue;
                 }
                 state.sole_before = held;
+                state.lent_before = lent;
                 self.inst(&mut state, code, inst);
                 state.sole_before = None;
+                state.lent_before = None;
                 if state.sole.is_none() && keeps_sole(inst) {
                     state.sole = held;
+                }
+                if state.lent.is_none() && cannot_count(inst) {
+                    state.lent = lent;
                 }
             }
             state.block(id).end.set(b.block());
@@ -3626,10 +3648,31 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // A `putAt`, which may append, tests its count and room as an insert
         // does.
         let grows = matches!(splice, Splice::Insert | Splice::Push | Splice::PutAt);
-        let known = state
-            .sole_before
-            .filter(|(v, _)| *v == list && !grows)
-            .map(|(_, wrote)| wrote)
+        // A push in a counted push loop whose entry set room aside for every
+        // trip ([`reserve::Reserve::pushes`]) finds the block held once with
+        // room. The entry did where its count was at least one and at most
+        // what `buri_rt_list_reserve` sets aside.
+        let roomy = (splice == Splice::Push)
+            .then(|| state.roomy_pushes.get(&dest).copied())
+            .flatten()
+            .map(|count| {
+                let count = int(self.get(state, count));
+                let most = layout::RESERVED_AT_MOST / u64::from(stride);
+                let below = b.sub(count, one, "splice.trips");
+                b.icmp(
+                    IntPredicate::ULT,
+                    below,
+                    word.const_int(most, false),
+                    "splice.roomy",
+                )
+            });
+        let known = roomy
+            .or_else(|| {
+                state
+                    .sole_before
+                    .filter(|(v, _)| *v == list && !grows)
+                    .map(|(_, wrote)| wrote)
+            })
             .or_else(|| {
                 // A `takeAt` of an element that holds no counts moves out
                 // nothing a read doesn't, and leaves the list as it was: the
@@ -3649,9 +3692,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let needed = b.mul(grown, stride_v, "splice.needed");
             b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
         };
+        let mut lent = None;
         if let Some(wrote) = known {
             let take = b.and(go, wrote, "splice.known");
             b.cond_br(take, fast, slow);
+            lent = roomy.map(|_| (list, take));
         } else {
             let probe = self.ctx.append_basic_block(state.value, "splice.probe");
             b.cond_br(go, probe, slow);
@@ -3895,6 +3940,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         if let Some(wrote) = wrote {
             state.sole = Some((dest, wrote));
         }
+        state.lent = lent;
         self.set(state, dest, value);
         true
     }
@@ -4786,7 +4832,28 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     fn decref(&mut self, state: &mut Function<'ctx>, code: &ir::Code, v: ir::ValueId) {
+        let Some((_, take)) = state.lent_before.filter(|(l, _)| *l == v) else {
+            self.rc(state, code, v, Count::Release);
+            return;
+        };
+        // The list a roomy push just wrote in place: its block is held once,
+        // and twice now, so the drop leaves the answer's count of one.
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let known = self.ctx.append_basic_block(state.value, "lent.known");
+        let counted = self.ctx.append_basic_block(state.value, "lent.counted");
+        let join = self.ctx.append_basic_block(state.value, "lent.done");
+        b.cond_br(take, known, counted);
+        b.to_end(known);
+        let [base, _] = repr::disassemble_n(b, self.get(state, v));
+        let rc_at = b.byte_offset(ptr(base), i64::from(HEADER_RC_OFFSET), "lent.rcp");
+        b.store(rc_at, word.const_int(1, false), Align::of(8));
+        b.br(join);
+        b.to_end(counted);
         self.rc(state, code, v, Count::Release);
+        let b = state.b;
+        b.br(join);
+        b.to_end(join);
     }
 
     /// Which `incref`s and `decref`s in a block cancel, by instruction.
@@ -5406,8 +5473,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// [`reserve::find`] over `code`, by the entry block and the list's
-    /// position.
-    fn reserves(&self, code: &ir::Code) -> Map<(usize, usize), ir::ValueId> {
+    /// position; and [`Function::roomy_pushes`]. Only a jump sets room
+    /// aside ([`Unit::reserve_edge`]).
+    #[allow(clippy::type_complexity)]
+    fn reserves(
+        &self,
+        code: &ir::Code,
+    ) -> (
+        Map<(usize, usize), ir::ValueId>,
+        Map<ir::ValueId, ir::ValueId>,
+    ) {
         let pushed = |inst: &ir::Inst| {
             let (Route::Row(entry), _, dest, args) = self.row_of(inst)? else {
                 return None;
@@ -5418,10 +5493,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             })?;
             (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
         };
-        reserve::find(code, pushed)
+        let mut roomy = Map::default();
+        let edges = reserve::find(code, pushed)
             .into_iter()
+            .inspect(|r| {
+                if matches!(code.get(ir::BlockId::at(r.entry)).term, ir::Term::Jump(_)) {
+                    roomy.extend(r.pushes.iter().map(|p| (*p, r.count)));
+                }
+            })
             .map(|r| ((r.entry, r.at), r.count))
-            .collect()
+            .collect();
+        (edges, roomy)
     }
 
     /// Hands the runtime each list the jump from `from` passes into a counted
@@ -5544,12 +5626,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         ptr(b.select(some, base, past, "own.at"))
     }
 
-    /// [`Unit::reserve_list`]'s body: the room test, and the runtime's copy
-    /// where it fails. A count that isn't positive reads as more than any
-    /// room, unsigned, and the runtime hands the list back. A block that has
-    /// the room but is shared stays as it is: the first push copies it, as it
-    /// would without the reserve, and a loop entered with room to spare, as
-    /// one appending to a long list is, pays only this test.
+    /// [`Unit::reserve_list`]'s body: the count and room tests, and the
+    /// runtime's copy where they fail. A count that isn't positive reads as
+    /// more than any room, unsigned, and the runtime hands the list back. A
+    /// block held once with the room stays, so a loop entered with room to
+    /// spare, as one appending to a long list is, pays only these tests. A
+    /// shared one is copied here rather than by the first push, so the loop's
+    /// pushes need no tests of their own ([`Function::roomy_pushes`]).
     fn build_reserve(&mut self, state: &mut Function<'ctx>, value: FunctionValue<'ctx>, elem: &Ty) {
         let b = state.b;
         let word = self.ctx.i64_type();
@@ -5576,6 +5659,28 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         );
         let spare = b.sub(room, len, "reserve.spare");
         let fits = b.icmp(IntPredicate::ULE, count, spare, "reserve.fits");
+        // `buri_rt_unique_cap`'s test, as an open-coded splice makes it.
+        let rc_at = b.byte_offset(at, i64::from(HEADER_RC_OFFSET), "reserve.rcp");
+        let rc = b.load_int(word, rc_at, Align::of(8), "reserve.rc");
+        let sole = b.icmp(
+            IntPredicate::EQ,
+            rc,
+            word.const_int(1, false),
+            "reserve.one",
+        );
+        let marked = match self.shared_mask(b, "reserve") {
+            Some(mask) => b.or(cap, mask, "reserve.marked"),
+            None => cap,
+        };
+        let flags = word.const_int(CAP_SHARED_FLAG | layout::CAP_SETTLED_FLAG, false);
+        let unmarked = b.icmp(
+            IntPredicate::EQ,
+            b.and(marked, flags, "reserve.flags"),
+            word.const_zero(),
+            "reserve.unmarked",
+        );
+        let held = b.and(sole, unmarked, "reserve.held");
+        let fits = b.and(fits, held, "reserve.kept");
         let keep = self.ctx.append_basic_block(value, "reserve.keep");
         let call = self.ctx.append_basic_block(value, "reserve.call");
         b.cond_br(fits, keep, call);
@@ -6998,9 +7103,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             aborts: Vec::new(),
             sole: None,
             sole_before: None,
+            lent: None,
+            lent_before: None,
             owned: owned::Owned::default(),
             owned_args: Map::default(),
             reserves: Map::default(),
+            roomy_pushes: Map::default(),
             moves: Map::default(),
             divisors: crate::hash::Set::default(),
         };

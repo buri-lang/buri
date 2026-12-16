@@ -31,6 +31,10 @@ pub(super) struct Reserve {
     pub at: usize,
     /// The count the entry passes the loop.
     pub count: ir::ValueId,
+    /// The pushes onto the list whose answer only goes round the loop, read
+    /// or not. Where the entry set the room aside, each of these finds the
+    /// block held once with room for one more ([`Loops::sole_pushes`]).
+    pub pushes: Vec<ir::ValueId>,
 }
 
 /// Every reserve `code` qualifies for. `pushed` answers the list a push
@@ -194,12 +198,60 @@ impl Loops<'_> {
                         .get(*k)
                         .is_some_and(|given| into.args.iter().filter(|a| *a == given).count() == 1)
             })
-            .map(|(at, _)| Reserve {
+            .map(|(at, xs)| Reserve {
                 entry: entry.index(),
                 at,
                 count: *count,
+                pushes: self.sole_pushes(&trips, header, at, xs),
             })
             .collect()
+    }
+
+    /// The pushes onto `xs`, the header's parameter `at`, where every one's
+    /// answer is only read or passed back as that parameter. A trip then
+    /// pushes once, onto the block the last trip's push answered, and the
+    /// list it pushed onto is dropped before the next ([`Self::only_pushed`]):
+    /// held once, entered with room for every trip, the block is held once
+    /// with room at each push. Empty where any answer goes anywhere else.
+    fn sole_pushes(
+        &self,
+        trips: &Set<usize>,
+        header: ir::BlockId,
+        at: usize,
+        xs: ir::ValueId,
+    ) -> Vec<ir::ValueId> {
+        // Only the trips' own: a push past the loop finds the room used up.
+        let pushes: Vec<ir::ValueId> = trips
+            .iter()
+            .flat_map(|b| &self.code.get(ir::BlockId::at(*b)).insts)
+            .flat_map(ir::Inst::results)
+            .filter(|r| self.pushes.get(r) == Some(&xs))
+            .copied()
+            .collect();
+        let mut operands = Vec::new();
+        let kept = trips.iter().all(|b| {
+            let block = self.code.get(ir::BlockId::at(*b));
+            let insts = block.insts.iter().all(|inst| {
+                operands.clear();
+                inst.operands(&mut operands);
+                matches!(inst, ir::Inst::ArrayLen { .. } | ir::Inst::ArrayGet { .. })
+                    || !operands.iter().any(|v| pushes.contains(v))
+            });
+            operands.clear();
+            block.term.operands(&mut operands);
+            let targets = block.term.targets().all(|t| {
+                t.args
+                    .iter()
+                    .enumerate()
+                    .all(|(k, a)| !pushes.contains(a) || (t.block == header && k == at))
+            });
+            insts && targets && !operands.iter().any(|v| pushes.contains(v))
+        });
+        if kept {
+            pushes
+        } else {
+            Vec::new()
+        }
     }
 
     /// Whether the loop names `xs` only to push onto it, read it or drop it:
