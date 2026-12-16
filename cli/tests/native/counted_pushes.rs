@@ -179,6 +179,31 @@ const WANT: [&str; 10] = [
     "[[3], [3, 2], [3, 2, 1]] [[7, 8, 9, 1]] 33 [[3, 2, 1], [3, 2, 1]]",
 ];
 
+/// A program that prints [`ANSWERS`], one per line.
+fn program() -> String {
+    format!(
+        "from \"core/io\" import * as io;\nfrom \"core/str\" import * as str;\n\
+         from \"native\" import {{ NativeHost }};\n\
+         from \"platform/effect\" import {{ Allocator }};\n{LOOPS}{ANSWERS}\n\
+         export fn main(host: NativeHost): Result<(), Str> {{\n\
+         \x20   io.println(host.stdout, answers(host.alloc).join(host.alloc, \"\\n\")).mapErr(fn(_e) => \"stdout\")\n}}\n"
+    )
+}
+
+/// **The same loops answer the same in a program `buri build --release`
+/// made.** Under the heap check.
+#[test]
+fn counted_push_loops_answer_the_same_when_built_by_the_cli() {
+    if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {
+        return;
+    }
+    let (_dir, binary) =
+        crate::shared::buri_built("native-counted-pushes", "cli", &program(), &["--release"]);
+    let ran = ran_command(heap_checked(&mut std::process::Command::new(&binary)));
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    assert_eq!(ran.stdout, format!("{}\n", WANT.join("\n")));
+}
+
 /// **A loop that pushes a known number of times answers as it would without
 /// its room set aside**, natively, on every backend: lists of numbers, text
 /// and records, from nothing, from a list held once and from one held after
@@ -186,13 +211,7 @@ const WANT: [&str; 10] = [
 /// each. Under the heap check.
 #[test]
 fn a_counted_push_loop_answers_as_without_its_room_set_aside() {
-    let program = format!(
-        "from \"core/io\" import * as io;\nfrom \"core/str\" import * as str;\n\
-         from \"native\" import {{ NativeHost }};\n\
-         from \"platform/effect\" import {{ Allocator }};\n{LOOPS}{ANSWERS}\n\
-         export fn main(host: NativeHost): Result<(), Str> {{\n\
-         \x20   io.println(host.stdout, answers(host.alloc).join(host.alloc, \"\\n\")).mapErr(fn(_e) => \"stdout\")\n}}\n"
-    );
+    let program = program();
     let want = format!("{}\n", WANT.join("\n"));
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("counted-pushes", &program);
