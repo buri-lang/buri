@@ -420,9 +420,13 @@ pub enum Work {
     /// stencil backend keeps from one function to the next, cleared for a
     /// function with more values than any before it (`ir.rs`).
     StampedRowsCleared,
+    /// Bytes the count of lines of code searched for newlines: each byte of a
+    /// text up to its last token once, however many tokens it holds
+    /// (`profile.rs`).
+    BytesSearchedForLineEnds,
 }
 
-const WORKS: usize = Work::StampedRowsCleared as usize + 1;
+const WORKS: usize = Work::BytesSearchedForLineEnds as usize + 1;
 
 const WORK_NAMES: [&str; WORKS] = [
     "derive nodes built",
@@ -519,6 +523,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "files read for keys",
     "directories asked for roots",
     "stamped rows cleared",
+    "bytes searched for line ends",
 ];
 
 static WORK: [AtomicU64; WORKS] = [const { AtomicU64::new(0) }; WORKS];
@@ -618,7 +623,7 @@ pub fn lexed(text: &str, spans: impl Iterator<Item = (u32, u32)>) {
     let _counting = enter(Phase::Other);
     let key = {
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = buri_hash::hash::FxHasher::default();
         text.hash(&mut h);
         (h.finish(), text.len())
     };
@@ -633,20 +638,32 @@ pub fn lexed(text: &str, spans: impl Iterator<Item = (u32, u32)>) {
 }
 
 /// The lines of `text` that hold part of a token: blank lines and lines of
-/// nothing but comments don't count. `spans` are the tokens' byte ranges.
+/// nothing but comments don't count. `spans` are its tokens' byte ranges, in
+/// order.
+///
+/// Each token's lines come from counting newlines since the last token's, so
+/// the text is read once, however many tokens it holds.
 pub fn code_lines(text: &str, spans: impl Iterator<Item = (u32, u32)>) -> usize {
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
-    let line_of = |at: usize| starts.partition_point(|&s| s <= at).saturating_sub(1);
-    let mut code = vec![false; starts.len()];
+    let bytes = text.as_bytes();
+    let (mut at, mut line) = (0, 0);
+    let mut line_of = |to: usize| {
+        let to = to.clamp(at, bytes.len());
+        line += bytes
+            .get(at..to)
+            .map_or(0, |b| b.iter().filter(|&&c| c == b'\n').count());
+        at = to;
+        line
+    };
+    // Lines before `counted` are counted.
+    let (mut code, mut counted) = (0, 0);
     for (start, end) in spans.filter(|(s, e)| s < e) {
-        let (first, last) = (line_of(start as usize), line_of(end as usize - 1));
-        for line in code.get_mut(first..=last).into_iter().flatten() {
-            *line = true;
-        }
+        let first = line_of(start as usize);
+        let last = line_of(end as usize - 1);
+        code += (last + 1).saturating_sub(first.max(counted));
+        counted = counted.max(last + 1);
     }
-    code.iter().filter(|&&c| c).count()
+    work(Work::BytesSearchedForLineEnds, at);
+    code
 }
 
 /// Charges child `pid`'s instructions and CPU time to this thread's phase.
@@ -1226,6 +1243,35 @@ mod tests {
         let row = line("run", &[0, 0, 0, 0, 0, 8_000_000], &columns);
         let words: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(words[words.len() - 3..], ["-", "0.008", "s"], "{row}");
+    }
+
+    /// The count matches marking each token's lines by searching for them,
+    /// for tokens on one line, spanning lines and past the end.
+    #[test]
+    fn code_lines_counts_each_line_a_token_touches_once() {
+        let searched = |text: &str, spans: &[(u32, u32)]| {
+            let starts: Vec<usize> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let line_of = |at: usize| starts.partition_point(|&s| s <= at) - 1;
+            let mut code = vec![false; starts.len()];
+            for &(s, e) in spans.iter().filter(|(s, e)| s < e) {
+                code[line_of(s as usize)..=line_of(e as usize - 1)].fill(true);
+            }
+            code.iter().filter(|&&c| c).count()
+        };
+        let text = "let a = 1\n\n// note\nlet s = \"x\ny\"\n  \nb\n";
+        let cases: [&[(u32, u32)]; 4] = [
+            &[(0, 3), (4, 5), (8, 9), (19, 22), (27, 32), (36, 37)],
+            &[(0, 3), (27, 32), (36, 37)],
+            &[(0, 0), (8, 9), (8, 9)],
+            &[(9, 10), (35, 36), (36, 90)],
+        ];
+        for spans in cases {
+            let counted = code_lines(text, spans.iter().copied());
+            assert_eq!(counted, searched(text, spans), "{spans:?}");
+        }
+        assert_eq!(code_lines(text, cases[0].iter().copied()), 4);
     }
 
     #[test]

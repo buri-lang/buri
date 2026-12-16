@@ -4027,6 +4027,24 @@ fn the_line_count_counts_the_standard_library_once() {
     assert_eq!(both, first + 8, "the standard library was counted twice");
 }
 
+/// **Counting lines of code reads a file once, however many tokens it
+/// holds.** The count runs on every lexed file of a profiled run, and a search
+/// per token made it a ninth of the `other` row on a large test build.
+#[test]
+fn the_line_count_reads_a_file_once() {
+    let searched = |expected: &str| {
+        let scratch = repo();
+        let to = format!("answer(), {expected}");
+        scratch.edit("lib/a/test/a.buri", "answer(), 42", &to);
+        let run = scratch.run_with_env(&["test", "//lib/a"], &[("BURI_PROFILE", "1")]);
+        assert_eq!(run.tests_passed(), 1, "{}", run.all());
+        work_count(&run.all(), "bytes searched for line ends").unwrap()
+    };
+    let many = format!("{} + 2", vec!["1"; 40].join(" + "));
+    let few = format!("{:<1$}", "40 + 2", many.len());
+    assert_eq!(searched(&many), searched(&few));
+}
+
 /// **A build told to count one phase for callgrind builds as usual outside
 /// valgrind**, whatever the group: `BURI_PROFILE_COLLECT`'s requests do
 /// nothing there, and a group it doesn't know is ignored.
