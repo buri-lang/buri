@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_app_fe7162/main.buri:47:1
+  --> lib/recovery_delete_closer_module_app_fe7162/main.buri:45:87
    |
-47 | 
-   | ^
+45 |     io.println(ctx, "${total}").mapErr(fn(_e) => "could not write to standard output")
+   |                                                                                       ^
    |
   --> lib/recovery_delete_closer_module_app_fe7162/main.buri:33:49
    |

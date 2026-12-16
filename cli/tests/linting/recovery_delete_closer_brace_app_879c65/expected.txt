@@ -1,8 +1,8 @@
 error: this lambda parameter list is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_879c65/main.buri:34:11
+  --> lib/recovery_delete_closer_brace_app_879c65/main.buri:34:10
    |
 34 |     fn(_c => x
-   |           ^^
+   |          ^
    |
   --> lib/recovery_delete_closer_brace_app_879c65/main.buri:34:7
    |

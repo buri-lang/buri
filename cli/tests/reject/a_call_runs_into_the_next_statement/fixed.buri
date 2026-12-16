@@ -1,0 +1,10 @@
+// EXPECT: this call is missing its closing `)`
+from "node" import { NodeHost };
+
+fn add(a: Int, b: Int): Int { a + b }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let n = add(1, 2);
+  let m = n + 1;
+  if (m == 4) { .Ok(()) } else { .Err("no") }
+}

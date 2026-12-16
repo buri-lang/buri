@@ -1,0 +1,12 @@
+// EXPECT: this `trait` body is missing its closing `}`
+from "node" import { NodeHost };
+
+trait Named {
+  fn name(self): Str;
+
+struct Point { x: Int }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let p = Point { x: 1 };
+  if (p.x == 1) { .Ok(()) } else { .Err("no") }
+}

@@ -1,8 +1,8 @@
 error: this function type is missing its closing `)` [unclosed-delimiter]
- --> main.buri:9:7
+ --> main.buri:9:6
   |
 9 |   Int => Int;
-  |       ^^
+  |      ^
   |
  --> main.buri:8:33
   |

@@ -1,0 +1,7 @@
+// EXPECT: this lambda parameter list is missing its closing `)`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let f = fn(a => a + 1;
+  if (f(1) == 2) { .Ok(()) } else { .Err("no") }
+}

@@ -122,7 +122,7 @@ pub fn broken_regions(text: &str) -> Vec<(usize, usize)> {
 /// The same, for text read as `dialect`.
 pub fn broken_regions_in(text: &str, dialect: Dialect) -> Vec<(usize, usize)> {
     let (parsed, _) = read(text, dialect);
-    regions(&parsed)
+    regions(&parsed, text)
         .into_iter()
         .map(|s| (s.start as usize, s.end as usize))
         .collect()
@@ -149,7 +149,7 @@ fn read(text: &str, dialect: Dialect) -> (crate::parsing::parser::Parsed, Kept<'
 }
 
 /// The same, over a parse already in hand.
-fn regions(parsed: &crate::parsing::parser::Parsed) -> Vec<Span> {
+fn regions(parsed: &crate::parsing::parser::Parsed, text: &str) -> Vec<Span> {
     if parsed.errors.is_empty() {
         return Vec::new();
     }
@@ -160,12 +160,41 @@ fn regions(parsed: &crate::parsing::parser::Parsed) -> Vec<Span> {
             *b = true;
         }
     }
+    let next = items
+        .iter()
+        .skip(1)
+        .map(|s| s.start as usize)
+        .chain([text.len()]);
     items
         .iter()
+        .zip(next)
         .zip(&broken)
         .filter(|(_, b)| **b)
-        .map(|(s, _)| *s)
+        .map(|((s, next), _)| indented_tail(text, *s, next))
         .collect()
+}
+
+/// A declaration that did not parse, and the indented lines under it.
+///
+/// A body whose closer is missing ends, as far as the parser is concerned,
+/// at the last token it read, and a comment the author indented inside it
+/// is still inside it. So the region runs on over every line that starts
+/// with a blank, up to the line that does not or the next declaration.
+fn indented_tail(text: &str, at: Span, next: usize) -> Span {
+    let mut end = at.end as usize;
+    let mut line = end;
+    while let Some(rest) = text.get(line..next).filter(|r| !r.is_empty()) {
+        let stop = rest.find('\n').map_or(next, |n| line.saturating_add(n));
+        let written = text.get(line..stop).unwrap_or("");
+        if line != end && !written.starts_with([' ', '\t']) {
+            break;
+        }
+        if !written.trim().is_empty() {
+            end = stop;
+        }
+        line = stop.saturating_add(1);
+    }
+    Span::new(at.file, at.start as usize, end)
 }
 
 /// Every declaration's span, and whether the recovery skipped over it.
@@ -255,7 +284,7 @@ fn region_text(text: &str, regions: &[Span]) -> Vec<String> {
 /// The formatter without its safety check, for the toolchain's own tests.
 pub fn source_unchecked(text: &str) -> String {
     let (parsed, kept) = read(text, Dialect::Source);
-    let broken = regions(&parsed);
+    let broken = regions(&parsed, text);
     let mut tv = Comments::read(text, kept, &parsed.module);
     render(
         &Build {
@@ -300,7 +329,7 @@ pub fn source_with_regions(text: &str) -> Option<Formatted> {
 /// back verbatim.
 pub fn formatted(text: &str, dialect: Dialect) -> Option<Formatted> {
     let (parsed, kept) = read(text, dialect);
-    let broken = regions(&parsed);
+    let broken = regions(&parsed, text);
     if !placed(&parsed) {
         return None;
     }
@@ -330,7 +359,7 @@ pub fn formatted(text: &str, dialect: Dialect) -> Option<Formatted> {
     // was refused above if it had one, and the printer writes nothing ahead
     // of the first declaration but comments and blank lines it read as such.
     let (check, kept) = read(&out, dialect);
-    let after = regions(&check);
+    let after = regions(&check, &out);
     if region_text(text, &broken) != region_text(&out, &after) {
         return None;
     }
@@ -1443,6 +1472,31 @@ impl Comments {
         out
     }
 
+    /// The comments a region printed as written holds, taken out of the run
+    /// below it: an indented comment after a body whose closer is missing is
+    /// read as written above the next declaration, and its bytes are already
+    /// in the region.
+    fn claim_before(&mut self, hi: u32) {
+        let next = self.first_at(hi);
+        let Some(e) = self.entries.get_mut(next) else {
+            return;
+        };
+        if let Trivia::Run {
+            comments,
+            docs,
+            blank,
+            ..
+        } = &mut e.trivia
+        {
+            let written = comments.len();
+            comments.retain(|c| c.offset >= hi);
+            if comments.len() != written {
+                *blank = comments.first().is_some_and(|c| c.blank_before);
+                e.claimed = comments.is_empty() && docs.lines().is_empty();
+            }
+        }
+    }
+
     /// Whether a blank line was written above the token at `at`.
     ///
     /// Peeked rather than claimed: the sweep that follows consumes the record
@@ -1872,7 +1926,7 @@ impl<'t> Build<'t> {
             // with it, above it. One that did not parse is printed as written,
             // comments and all, so its inside is left to `verbatim`.
             let at = item.span();
-            let inside = if self.broken.contains(&at) {
+            let inside = if self.broken.iter().any(|s| s.start == at.start) {
                 at.start
             } else {
                 at.end.saturating_sub(1)
@@ -1976,8 +2030,8 @@ impl<'t> Build<'t> {
     fn item(&mut self, item: &Item) -> Doc<'t> {
         // What the parser could not read, it did not understand, and what it
         // did not understand it does not lay out.
-        if self.broken.iter().any(|s| *s == item.span()) {
-            return self.verbatim(item.span());
+        if let Some(region) = self.broken.iter().find(|s| s.start == item.span().start) {
+            return self.verbatim(*region);
         }
         match item {
             Item::Import(i) => {
@@ -2134,7 +2188,7 @@ impl<'t> Build<'t> {
     /// The blanks between two declarations that did not parse, when the second
     /// begins on the line the first ends on.
     fn same_line(&self, before: Span, at: Span) -> Option<&'t str> {
-        let broken = |s: Span| self.broken.contains(&s);
+        let broken = |s: Span| self.broken.iter().any(|b| b.start == s.start);
         let gap = self.src.get(before.end as usize..at.start as usize)?;
         (broken(before) && broken(at) && gap.bytes().all(|b| b == b' ' || b == b'\t'))
             .then_some(gap)
@@ -2150,6 +2204,7 @@ impl<'t> Build<'t> {
     /// starts one byte later to say so.
     fn verbatim(&mut self, at: Span) -> Doc<'t> {
         self.tv.drain(at.start.saturating_add(1), at.end);
+        self.tv.claim_before(at.end);
         let src = self
             .src
             .get(at.start as usize..at.end as usize)

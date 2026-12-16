@@ -1,0 +1,8 @@
+// EXPECT: this array is missing its closing `]`
+from "node" import { NodeHost };
+
+let DIGITS: [Int] = [1, 2];
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (DIGITS.length() == 2) { .Ok(()) } else { .Err("no") }
+}

@@ -13,16 +13,4 @@ error: a statement ends with `;` [missing-semicolon]
 8 | }
   |  ^
   |
-  = fix: write `;` here
-error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:9:1
-  |
-9 | 
-  | ^
-  |
- --> main.buri:1:18
-  |
-1 | fn f(n: Int): () {
-  |                  ^ opened here
-  |
-  = fix: write `}` here
+  = fix: write `;}` here

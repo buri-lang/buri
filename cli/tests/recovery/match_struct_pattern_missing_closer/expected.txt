@@ -8,8 +8,9 @@ message: a match arm is `pattern => expression`
 fix: write `=>` here
 edit: 10:4-10:4 " =>"
 
-error [unclosed-delimiter] 12:1-12:1
+error [unclosed-delimiter] 11:2-11:2
 message: this function body is missing its closing `}`
 fix: write `}` here
+edit: 11:2-11:2 "}"
 related: 7:34-7:35 opened here
 

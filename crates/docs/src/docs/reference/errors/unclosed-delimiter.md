@@ -1,7 +1,7 @@
 ---
 title: Every delimiter a construct opens is closed
 message: this {construct} is missing its closing {token}
-fix: write {token} here
+fix: write {written} here
 ---
 # Every delimiter a construct opens is closed
 

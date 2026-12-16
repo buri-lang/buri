@@ -1,0 +1,10 @@
+// EXPECT: this struct literal is missing its closing `}`
+from "node" import { NodeHost };
+
+struct Point { x: Int, y: Int }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let p = Point { x: 1, y: 2};
+  let m = p.x;
+  if (m == 1) { .Ok(()) } else { .Err("no") }
+}

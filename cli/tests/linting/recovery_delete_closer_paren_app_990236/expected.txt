@@ -2,7 +2,7 @@ error: this call is missing its closing `)` [unclosed-delimiter]
   --> lib/recovery_delete_closer_paren_app_990236/main.buri:19:48
    |
 19 |         .println(ctx, "${total(1, 2, 3, 4, 5, 6}")
-   |                                                ^^
+   |                                                ^
    |
   --> lib/recovery_delete_closer_paren_app_990236/main.buri:19:31
    |

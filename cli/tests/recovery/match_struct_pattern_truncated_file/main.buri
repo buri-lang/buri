@@ -1,4 +1,4 @@
-// EXPECT: a match arm is `pattern => expression`
+// EXPECT: this struct pattern is missing its closing `}`
 export struct Point {
   export x: Int,
   export y: Int,

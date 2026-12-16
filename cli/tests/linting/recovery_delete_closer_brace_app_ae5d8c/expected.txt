@@ -8,10 +8,10 @@ error: expected an expression, found `,` [unexpected-token]
    = actual: `,`
    = fix: write a value here
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_ae5d8c/main.buri:52:1
+  --> lib/recovery_delete_closer_brace_app_ae5d8c/main.buri:50:2
    |
-52 | export fn main(host: NodeHost): Result<(), Str> {
-   | ^^^^^^
+50 | }
+   |  ^
    |
   --> lib/recovery_delete_closer_brace_app_ae5d8c/main.buri:45:34
    |

@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:6:1
+ --> main.buri:4:53
   |
-6 | 
-  | ^
+4 |     ["a\${x}b", "$4.00", "$.tags[2]", "ends in a $"]
+  |                                                     ^
   |
  --> main.buri:1:22
   |

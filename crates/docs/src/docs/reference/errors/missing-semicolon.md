@@ -1,7 +1,7 @@
 ---
 title: A declaration ends with `;`
 message: {construct} ends with `;`
-fix: write `;` here
+fix: write {written} here
 ---
 # A declaration ends with `;`
 

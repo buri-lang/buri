@@ -1,9 +1,12 @@
-error: expected an identifier, found `enum` [unexpected-token]
-  --> main.buri:17:8
+error: this `enum` is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:14:15
    |
-17 | export enum Just {
-   |        ^^^^
+14 |     Now(Bool),
+   |               ^
    |
-   = expected: an identifier
-   = actual: `enum`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+  --> main.buri:12:19
+   |
+12 | export enum Hello {
+   |                   ^ opened here
+   |
+   = fix: write `}` here

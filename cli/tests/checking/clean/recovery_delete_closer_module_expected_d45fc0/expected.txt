@@ -1,9 +1,12 @@
-error: expected an identifier, found `fn` [unexpected-token]
- --> main.buri:7:1
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:4:12
   |
-7 | fn origin(): Point {
-  | ^^
+4 |     z: Int,
+  |            ^
   |
-  = expected: an identifier
-  = actual: `fn`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+ --> main.buri:1:14
+  |
+1 | struct Point {
+  |              ^ opened here
+  |
+  = fix: write `}` here

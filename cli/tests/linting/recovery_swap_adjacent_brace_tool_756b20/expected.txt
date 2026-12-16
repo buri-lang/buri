@@ -11,10 +11,10 @@ error: this array is missing its closing `]` [unclosed-delimiter]
   |
   = fix: write `]` here
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_swap_adjacent_brace_tool_756b20/lib.buri:7:57
+ --> lib/recovery_swap_adjacent_brace_tool_756b20/lib.buri:7:56
   |
 7 |     Generated { modules: [], diagnostics: [], needs: [} ]
-  |                                                         ^
+  |                                                        ^
   |
  --> lib/recovery_swap_adjacent_brace_tool_756b20/lib.buri:6:84
   |

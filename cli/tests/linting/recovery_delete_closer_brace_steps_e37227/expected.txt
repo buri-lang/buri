@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_steps_e37227/lib.buri:25:1
+  --> lib/recovery_delete_closer_brace_steps_e37227/lib.buri:21:16
    |
-25 | export fn apply(n: I64): I64 {
-   | ^^^^^^
+21 |         _ => n,
+   |                ^
    |
   --> lib/recovery_delete_closer_brace_steps_e37227/lib.buri:18:31
    |

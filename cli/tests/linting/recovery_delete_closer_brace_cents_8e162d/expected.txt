@@ -8,10 +8,10 @@ error: expected an identifier, found a string literal [unexpected-token]
    = actual: a string literal
    = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_cents_8e162d/lib.buri:12:1
+  --> lib/recovery_delete_closer_brace_cents_8e162d/lib.buri:11:2
    |
-12 | 
-   | ^
+11 | }
+   |  ^
    |
  --> lib/recovery_delete_closer_brace_cents_8e162d/lib.buri:8:31
   |

@@ -3,7 +3,6 @@ struct Point {
     y: Int,
     z: Int,
 
-
 fn origin(): Point {
     Point {
         // the horizontal one

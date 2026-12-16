@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_delete_closer_module_tool_9c3560/lib.buri:9:1
+ --> lib/recovery_delete_closer_module_tool_9c3560/lib.buri:7:58
   |
-9 | 
-  | ^
+7 |     Generated { modules: [], diagnostics: [], needs: [] }
+  |                                                          ^
   |
  --> lib/recovery_delete_closer_module_tool_9c3560/lib.buri:6:84
   |

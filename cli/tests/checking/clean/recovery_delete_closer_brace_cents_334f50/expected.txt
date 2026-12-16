@@ -16,10 +16,10 @@ error: expected `;`, found `else` [unexpected-token]
    = actual: `else`
    = fix: write `;` here
 error: this `impl` body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:69:1
+  --> main.buri:68:2
    |
-69 | 
-   | ^
+68 | }
+   |  ^
    |
   --> main.buri:26:12
    |

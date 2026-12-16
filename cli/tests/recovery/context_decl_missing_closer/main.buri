@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `export`
+// EXPECT: this context is missing its closing `}`
 // ROLE: test
 from "platform/effect" import { Stdout };
 from "node" import { NodeHost };

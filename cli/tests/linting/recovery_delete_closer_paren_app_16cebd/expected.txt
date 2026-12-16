@@ -2,7 +2,7 @@ error: this call is missing its closing `)` [unclosed-delimiter]
   --> lib/recovery_delete_closer_paren_app_16cebd/main.buri:47:35
    |
 47 |         .println(ctx, "${size(5000} ${ladder(1)}")
-   |                                   ^^^^
+   |                                   ^
    |
   --> lib/recovery_delete_closer_paren_app_16cebd/main.buri:47:30
    |

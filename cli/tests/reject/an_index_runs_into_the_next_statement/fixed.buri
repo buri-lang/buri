@@ -1,0 +1,9 @@
+// EXPECT: this index is missing its closing `]`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let xs = [1, 2];
+  let n = xs[0];
+  let m = n;
+  if (m == .Some(1)) { .Ok(()) } else { .Err("no") }
+}

@@ -2,7 +2,7 @@ error: this call is missing its closing `)` [unclosed-delimiter]
   --> lib/recovery_delete_closer_paren_app_7cfbdd/main.buri:49:76
    |
 49 |         .println(ctx, "${hexByte(ctx, 171)} ${B64.charAt(0).withDefault('?'}")
-   |                                                                            ^^
+   |                                                                            ^
    |
   --> lib/recovery_delete_closer_paren_app_7cfbdd/main.buri:49:72
    |

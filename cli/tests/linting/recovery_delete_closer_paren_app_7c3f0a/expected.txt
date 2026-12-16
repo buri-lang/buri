@@ -2,7 +2,7 @@ error: this call is missing its closing `)` [unclosed-delimiter]
   --> lib/recovery_delete_closer_paren_app_7c3f0a/main.buri:48:43
    |
 48 |         .println(ctx, "${banner(ctx, label} is ${width(ctx, label)} wide")
-   |                                           ^^^^^^^
+   |                                           ^
    |
   --> lib/recovery_delete_closer_paren_app_7c3f0a/main.buri:48:32
    |

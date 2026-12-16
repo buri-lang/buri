@@ -3,7 +3,6 @@ struct Point {
     x: Int,
     y: Int,
 
-
 enum Shape {
     Circle {
         // from the middle

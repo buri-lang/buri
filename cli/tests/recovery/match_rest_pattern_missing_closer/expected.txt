@@ -2,8 +2,9 @@ error [unexpected-token] 4:44-4:45
 message: expected an expression, found `,`
 fix: write a value here
 
-error [unclosed-delimiter] 8:1-8:1
+error [unclosed-delimiter] 7:2-7:2
 message: this function body is missing its closing `}`
 fix: write `}` here
+edit: 7:2-7:2 "}"
 related: 2:32-2:33 opened here
 

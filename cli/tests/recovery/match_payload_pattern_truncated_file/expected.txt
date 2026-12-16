@@ -1,10 +1,6 @@
-error [missing-arrow] 9:16-9:16
-message: a match arm is `pattern => expression`
-fix: write `=>` here
-edit: 9:16-9:16 " =>"
-
-error [unclosed-delimiter] 10:1-10:1
+error [unclosed-delimiter] 9:16-9:16
 message: this variant payload pattern is missing its closing `)`
 fix: write `)` here
+edit: 9:16-9:16 ")"
 related: 9:11-9:12 opened here
 

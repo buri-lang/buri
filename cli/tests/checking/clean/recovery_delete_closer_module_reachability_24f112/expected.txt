@@ -1,9 +1,12 @@
-error: expected an identifier, found `fn` [unexpected-token]
-  --> main.buri:24:1
+error: this `enum` is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:21:9
    |
-24 | fn length(c: Chain): Int {
-   | ^^
+21 |     End,
+   |         ^
    |
-   = expected: an identifier
-   = actual: `fn`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+  --> main.buri:19:12
+   |
+19 | enum Chain {
+   |            ^ opened here
+   |
+   = fix: write `}` here

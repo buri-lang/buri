@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 9:1-9:1
+error [unclosed-delimiter] 8:15-8:15
 message: this struct literal is missing its closing `}`
-fix: write `}` here
+fix: write `}}` here
+edit: 8:15-8:15 "}}"
 related: 8:9-8:10 opened here
 

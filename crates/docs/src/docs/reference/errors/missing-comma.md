@@ -1,7 +1,7 @@
 ---
 title: A list separates its elements with `,`
 message: {construct} ends with `,`
-fix: write `,` here
+fix: write {written} here
 ---
 # A list separates its elements with `,`
 

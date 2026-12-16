@@ -1,4 +1,4 @@
-// EXPECT: expected an identifier, found `derive`
+// EXPECT: this `struct` body is missing its closing `}`
 from "core/str" import * as str;
 
 struct Chain {

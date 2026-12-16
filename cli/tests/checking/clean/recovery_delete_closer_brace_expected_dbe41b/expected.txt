@@ -6,11 +6,11 @@ error: comparison operators are non-associative [chained-comparison]
    |
    = write `a < b && b < c` rather than `a < b < c`
    = fix: write `a < b && b < c` rather than `a < b < c`
-error: this tuple is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:39:1
+error: this parenthesized expression is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:38:20
    |
-39 | }
-   | ^
+38 |     !(a < b == true
+   |                    ^
    |
   --> main.buri:38:6
    |

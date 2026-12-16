@@ -1,8 +1,8 @@
 error: this `impl` body is missing its closing `}` [unclosed-delimiter]
- --> cmd/impl_body_runs_to_end_of_file/main.buri:6:1
+ --> cmd/impl_body_runs_to_end_of_file/main.buri:5:26
   |
-6 | 
-  | ^
+5 |   fn get(self): Int { 1 }
+  |                          ^
   |
  --> cmd/impl_body_runs_to_end_of_file/main.buri:4:10
   |

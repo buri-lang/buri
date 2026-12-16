@@ -1,8 +1,8 @@
 warning: `spare` is bound and never used [unused-variable]
-  --> lib/money/routes.buri:15:7
+  --> lib/money/routes.buri:16:9
    |
-15 |   let spare = 7;
-   |       ^^^^^
+16 |     let spare = 7;
+   |         ^^^^^
    |
    = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
    = fix: use it, or delete the `let`

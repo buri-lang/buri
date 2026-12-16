@@ -91,6 +91,8 @@ fn conformance_suite_can_fail() {
 ///   main.buri       the program
 ///   expected.txt    the diagnostics, exactly as a terminal shows them
 ///   expected.json   the same, as `--error-format=json` emits them
+///   fixed.buri      optional: the program after `buri lint --fix`, which
+///                   must compile
 /// ```
 ///
 /// The `// EXPECT:` line in `main.buri` states the intent in one phrase. The
@@ -210,6 +212,22 @@ fn rejected_case(case: &std::path::Path, corpus: &[std::path::PathBuf]) -> Golde
 
     for (file, content) in [("expected.txt", &printed), ("expected.json", &json)] {
         g.check(&case.join(file), &format!("{name}/{file}"), content);
+    }
+
+    // The fix is the whole mistake: `buri lint --fix` writes `fixed.buri`,
+    // and that compiles.
+    let fixed = case.join("fixed.buri");
+    if fixed.exists() {
+        scratch.run(&["lint", "--fix", &target]);
+        let written = scratch.read(&format!("cmd/{name}/main.buri"));
+        g.check(&fixed, &format!("{name}/fixed.buri"), &written);
+        let build = scratch.run(&["build", &target]);
+        if build.code != 0 {
+            g.fail(format!(
+                "{name}: the fixed program doesn't compile:\n{}",
+                indent(&build.all())
+            ));
+        }
     }
     g
 }

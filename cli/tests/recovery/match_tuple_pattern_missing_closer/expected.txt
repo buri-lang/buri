@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:11-4:13
+error [unclosed-delimiter] 4:10-4:10
 message: this tuple pattern is missing its closing `)`
 fix: write `)` here
+edit: 4:10-4:10 ")"
 related: 4:5-4:6 opened here
 

@@ -1,8 +1,8 @@
 error: this `impl` body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:69:1
+  --> main.buri:67:6
    |
-69 | 
-   | ^
+67 |     }
+   |      ^
    |
   --> main.buri:26:12
    |

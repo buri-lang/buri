@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 2:44-2:45
+error [unclosed-delimiter] 2:44-2:44
 message: this parameter list is missing its closing `)`
 fix: write `)` here
+edit: 2:44-2:44 ")"
 related: 2:35-2:36 opened here
 

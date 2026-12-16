@@ -11,10 +11,10 @@ error: this `if` branch is missing its closing `}` [unclosed-delimiter]
     |
     = fix: write `}` here
 error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:164:1
+   --> main.buri:163:2
     |
-164 | 
-    | ^
+163 | }
+    |  ^
     |
    --> main.buri:146:45
     |

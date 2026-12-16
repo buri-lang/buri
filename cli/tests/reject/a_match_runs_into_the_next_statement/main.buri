@@ -1,0 +1,13 @@
+// EXPECT: this `match` is missing its closing `}`
+from "node" import { NodeHost };
+
+enum Shape { Dot, Line }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let s: Shape = .Dot;
+  let n = match (s) {
+    .Dot => 1,
+    .Line => 2,
+  let m = n;
+  if (m == 1) { .Ok(()) } else { .Err("no") }
+}

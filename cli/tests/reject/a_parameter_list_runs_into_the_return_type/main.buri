@@ -1,0 +1,8 @@
+// EXPECT: this parameter list is missing its closing `)`
+from "node" import { NodeHost };
+
+fn add(a: Int, b: Int: Int { a + b }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (add(1, 2) == 3) { .Ok(()) } else { .Err("no") }
+}

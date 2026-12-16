@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:1-4:1
+error [unclosed-delimiter] 3:6-3:6
 message: this array is missing its closing `]`
-fix: write `]` here
+fix: write `]}` here
+edit: 3:6-3:6 "]}"
 related: 3:3-3:4 opened here
 

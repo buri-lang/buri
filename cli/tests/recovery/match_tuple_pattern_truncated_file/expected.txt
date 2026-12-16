@@ -1,10 +1,6 @@
-error [missing-arrow] 4:10-4:10
-message: a match arm is `pattern => expression`
-fix: write `=>` here
-edit: 4:10-4:10 " =>"
-
-error [unclosed-delimiter] 5:1-5:1
+error [unclosed-delimiter] 4:10-4:10
 message: this tuple pattern is missing its closing `)`
 fix: write `)` here
+edit: 4:10-4:10 ")"
 related: 4:5-4:6 opened here
 

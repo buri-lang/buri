@@ -1,9 +1,12 @@
-error: expected an identifier, found `enum` [unexpected-token]
- --> main.buri:7:1
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:4:12
   |
-7 | enum Shape {
-  | ^^^^
+4 |     y: Int,
+  |            ^
   |
-  = expected: an identifier
-  = actual: `enum`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+ --> main.buri:1:14
+  |
+1 | struct Point {
+  |              ^ opened here
+  |
+  = fix: write `}` here

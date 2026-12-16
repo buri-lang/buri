@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 9:17-9:19
+error [unclosed-delimiter] 9:16-9:16
 message: this variant payload pattern is missing its closing `)`
 fix: write `)` here
+edit: 9:16-9:16 ")"
 related: 9:11-9:12 opened here
 

@@ -1,0 +1,15 @@
+// EXPECT: this `enum` is missing its closing `}`
+from "node" import { NodeHost };
+
+enum Shape {
+  Dot,
+  Line,
+
+fn dot(): Shape { .Dot }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  match (dot()) {
+    .Dot => .Ok(()),
+    .Line => .Err("no"),
+  }
+}

@@ -1,4 +1,6 @@
-error [unexpected-token] 11:1-11:7
-message: expected an identifier, found `export`
-fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+error [unclosed-delimiter] 8:20-8:20
+message: this context is missing its closing `}`
+fix: write `}` here
+edit: 8:20-8:20 "}"
+related: 7:17-7:18 opened here
 

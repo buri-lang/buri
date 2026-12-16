@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:1-4:1
+error [unclosed-delimiter] 3:12-3:12
 message: this variant payload is missing its closing `)`
-fix: write `)` here
+fix: write `)}` here
+edit: 3:12-3:12 ")}"
 related: 3:8-3:9 opened here
 

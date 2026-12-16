@@ -1,0 +1,5 @@
+// EXPECT: this call is missing its closing `)`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  .Ok(()

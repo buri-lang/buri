@@ -11,10 +11,10 @@ error: this call is missing its closing `)` [unclosed-delimiter]
   |
   = fix: write `)` here
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:7:58
+ --> main.buri:7:57
   |
 7 |     Flags { verbose: args.any(fn(a) => a == "--verbose"} )
-  |                                                          ^
+  |                                                         ^
   |
  --> main.buri:6:42
   |

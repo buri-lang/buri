@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:86:1
+  --> main.buri:79:2
    |
-86 | export fn spanText(schemaText: Str, o: ast.Origin): Str {
-   | ^^^^^^
+79 | }
+   |  ^
    |
   --> main.buri:68:23
    |

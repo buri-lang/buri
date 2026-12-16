@@ -6,10 +6,10 @@ error: a tuple element ends with `,` [missing-comma]
   |
   = fix: write `,` here
 error: this tuple is missing its closing `)` [unclosed-delimiter]
- --> main.buri:9:1
+ --> main.buri:8:12
   |
-9 | }
-  | ^
+8 |     }.abs()
+  |            ^
   |
  --> main.buri:6:5
   |

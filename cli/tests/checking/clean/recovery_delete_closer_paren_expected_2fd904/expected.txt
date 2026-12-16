@@ -1,8 +1,8 @@
 error: this `if` branch is missing its closing `}` [unclosed-delimiter]
- --> main.buri:2:21
+ --> main.buri:2:19
   |
 2 |     (if (true) { 1  else { 2 }).abs()
-  |                     ^^^^
+  |                   ^
   |
  --> main.buri:2:16
   |

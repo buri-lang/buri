@@ -749,6 +749,8 @@ cli/tests/reject/non_exhaustive_match/
   main.buri       the program
   expected.txt    the diagnostics, exactly as a terminal shows them
   expected.json   the same, as `--error-format=json` emits them
+  fixed.buri      optional: the program after `buri lint --fix`, which must
+                  compile
 ```
 
 The `// EXPECT:` line says what the case is *about*. The two recorded files pin

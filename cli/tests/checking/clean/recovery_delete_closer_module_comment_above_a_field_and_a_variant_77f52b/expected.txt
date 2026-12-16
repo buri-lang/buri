@@ -1,8 +1,8 @@
 error: this `enum` is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:14:1
+  --> main.buri:11:10
    |
-14 | 
-   | ^
+11 |   B(Int),
+   |          ^
    |
  --> main.buri:8:15
   |

@@ -8,10 +8,10 @@ error: expected an expression, found `,` [unexpected-token]
    = actual: `,`
    = fix: write a value here
 error: this `test` body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:69:1
+  --> main.buri:68:2
    |
-69 | 
-   | ^
+68 | }
+   |  ^
    |
   --> main.buri:16:64
    |

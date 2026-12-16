@@ -1,0 +1,7 @@
+// EXPECT: this type argument list is missing its closing `>`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let x: Option<Int> = .Some(1);
+  if (x == .Some(1)) { .Ok(()) } else { .Err("no") }
+}

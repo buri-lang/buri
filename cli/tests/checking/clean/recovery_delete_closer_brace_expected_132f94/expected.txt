@@ -8,10 +8,10 @@ error: expected a pattern, found `=>` [unexpected-token]
    = actual: `=>`
    = fix: write a pattern: a binding, a literal, `.Variant`, or `_`
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:33:1
+  --> main.buri:32:2
    |
-33 | 
-   | ^
+32 | }
+   |  ^
    |
   --> main.buri:18:40
    |

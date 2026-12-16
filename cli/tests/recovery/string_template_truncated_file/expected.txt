@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 7:1-7:1
+error [unclosed-delimiter] 6:14-6:14
 message: this call is missing its closing `)`
-fix: write `)` here
+fix: write `)}` here
+edit: 6:14-6:14 ")}"
 related: 6:13-6:14 opened here
 

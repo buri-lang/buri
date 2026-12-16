@@ -1,8 +1,8 @@
 error: this `test` body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:15:1
+  --> main.buri:12:29
    |
-15 | test "the canary holds under a context" {
-   | ^^^^
+12 |     assert.equal(6 * 7, 42); // CANARY_42
+   |                             ^
    |
   --> main.buri:11:25
    |

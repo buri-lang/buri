@@ -3,8 +3,3 @@ message: a match arm is `pattern => expression`
 fix: write `=>` here
 edit: 4:14-4:14 " =>"
 
-error [unclosed-delimiter] 5:1-5:1
-message: this `match` is missing its closing `}`
-fix: write `}` here
-related: 3:13-3:14 opened here
-

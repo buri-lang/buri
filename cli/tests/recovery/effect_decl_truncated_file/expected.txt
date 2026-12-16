@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 5:1-5:1
+error [unclosed-delimiter] 4:17-4:17
 message: this parameter list is missing its closing `)`
-fix: write `)` here
+fix: write `)}` here
+edit: 4:17-4:17 ")}"
 related: 4:12-4:13 opened here
 

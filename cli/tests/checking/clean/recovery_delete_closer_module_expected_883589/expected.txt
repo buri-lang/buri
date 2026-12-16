@@ -1,9 +1,12 @@
-error: expected an identifier, found `struct` [unexpected-token]
- --> main.buri:8:8
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:5:12
   |
-8 | export struct One {
-  |        ^^^^^^
+5 |     y: Int,
+  |            ^
   |
-  = expected: an identifier
-  = actual: `struct`
-  = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+ --> main.buri:3:21
+  |
+3 | export struct Point {
+  |                     ^ opened here
+  |
+  = fix: write `}` here

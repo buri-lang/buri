@@ -1,8 +1,8 @@
 error: this struct literal is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_swap_adjacent_brace_app_276f69/main.buri:33:44
+  --> lib/recovery_swap_adjacent_brace_app_276f69/main.buri:33:43
    |
 33 |     match (HEX_DIGITS[value / shift % 16]{ )
-   |                                            ^
+   |                                           ^
    |
   --> lib/recovery_swap_adjacent_brace_app_276f69/main.buri:33:42
    |

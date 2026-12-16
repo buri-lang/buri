@@ -1,9 +1,12 @@
-error: expected an identifier, found `:` [unexpected-token]
-  --> main.buri:11:1
-   |
-11 | : Int {
-   | ^
-   |
-   = expected: an identifier
-   = actual: `:`
-   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+error: this parameter list is missing its closing `)` [unclosed-delimiter]
+ --> main.buri:9:12
+  |
+9 |     a: Int,
+  |            ^
+  |
+ --> main.buri:8:12
+  |
+8 | export fn g(
+  |            ^ opened here
+  |
+  = fix: write `)` here

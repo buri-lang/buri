@@ -1,8 +1,8 @@
 error: this variant payload pattern is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_c0ba1a/main.buri:34:21
+  --> lib/recovery_delete_closer_brace_app_c0ba1a/main.buri:34:20
    |
 34 |         .Err(_error => 1,
-   |                     ^^
+   |                    ^
    |
   --> lib/recovery_delete_closer_brace_app_c0ba1a/main.buri:34:13
    |

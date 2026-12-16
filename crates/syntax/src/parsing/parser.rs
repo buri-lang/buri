@@ -256,6 +256,7 @@ fn parse_inner(
             .collect(),
         errors: lexed.errors,
         discarded: Diagnostic::error(Span::NONE, String::new()),
+        sealed: None,
         allow_bodyless,
         depth: 0,
         trial: 0,
@@ -432,7 +433,7 @@ fn early_semicolon(
                 let mut d = first.clone();
                 d.span = point;
                 d.edits.clear();
-                d.edit(point, ";");
+                d.bind("written", "`;`").edit(point, ";");
                 let i = again.partition_point(|e| e.span.start < before);
                 let mut found = again;
                 found.insert(i, d);
@@ -453,6 +454,13 @@ fn early_semicolon(
 /// its closer, or before the block that opens at the end of its own line. So
 /// the closer is written there, the copy read again, and if that clears errors
 /// with none left near it, the missing closer is the one error reported.
+///
+/// A copy whose one error left is the `;` or `,` that belongs straight after
+/// the closer — a `let` whose value never closed — is read again with that
+/// written too, since the one edit has to leave code that reads. The closer
+/// goes ahead of a `,` that ends its line, and after it when that is what
+/// reads: the `,` can be the last element's, as in a `match` whose last arm
+/// ends the line.
 fn missing_closer(
     text: &str,
     tokens: &Tokens<'_>,
@@ -461,30 +469,97 @@ fn missing_closer(
     allow_bodyless: bool,
 ) -> Option<(Vec<Diagnostic>, Option<String>)> {
     let (opener, at) = unclosed_by_indentation(text, tokens)?;
-    let close = match tokens.kind(opener) {
+    closed_by(text, tokens, errors, file, allow_bodyless, opener, at).or_else(|| {
+        let after = at.saturating_add(1);
+        (text.get(at as usize..after as usize)? == ",")
+            .then(|| closed_by(text, tokens, errors, file, allow_bodyless, opener, after))?
+    })
+}
+
+/// [`missing_closer`] with the closer for token `opener` written at `at`.
+fn closed_by(
+    text: &str,
+    tokens: &Tokens<'_>,
+    errors: &[Diagnostic],
+    file: FileId,
+    allow_bodyless: bool,
+    opener: usize,
+    at: u32,
+) -> Option<(Vec<Diagnostic>, Option<String>)> {
+    let token = match tokens.kind(opener) {
         TokenKind::LBrace => "}",
         TokenKind::LParen => ")",
         _ => "]",
     };
-    let head = text.get(..at as usize)?;
-    let tail = text.get(at as usize..)?;
-    let trial = format!("{head}{close}{tail}");
-    let shared = SourceText::from(trial.clone());
-    let (parsed, kept) = parse_inner(&trial, shared, file, allow_bodyless, Pass::Recording, false);
+    let mut close = token.to_string();
+    let next = (0..tokens.len()).find(|&t| tokens.span(t).start >= at)?;
+    let clear_to = tokens.span(next).end;
+    let opened = tokens.span(opener);
+    let (again, construct) = loop {
+        let (again, construct) = closed_at(text, &close, at, opened.start, file, allow_bodyless)?;
+        let near: Vec<&Diagnostic> = again
+            .iter()
+            .filter(|e| e.span.start >= opened.start && e.span.start <= clear_to)
+            .collect();
+        match near.as_slice() {
+            [] => break (again, construct),
+            [one]
+                if close.len() == 1
+                    && one.span == Span::point(file, at as usize)
+                    && one.edits.len() == 1 =>
+            {
+                close.extend(one.edits.iter().map(|e| e.replacement.as_str()));
+            }
+            _ => return None,
+        }
+    };
+    if again.len() >= errors.len() {
+        return None;
+    }
+    let point = Span::point(file, at as usize);
+    let mut d = Diagnostic::templated("unclosed-delimiter", point);
+    d.bind("construct", construct)
+        .bind("token", format!("`{token}`"))
+        .bind("written", format!("`{close}`"))
+        .secondary_span(opened, "opened here")
+        .edit(point, &close);
+    let mut again = again;
+    let i = again.partition_point(|e| e.span.start < at);
+    again.insert(i, d);
     let reread = |trial: &str| {
         let shared = SourceText::from(trial.to_owned());
         parse_inner(trial, shared, file, allow_bodyless, Pass::Again, false)
             .0
             .errors
     };
-    let opened = tokens.span(opener);
+    let kept = in_place(text, at as usize, &close)
+        .filter(|kept| reread(kept).len() <= again.len().saturating_sub(1));
+    Some((again, kept))
+}
+
+/// `text` read again with `close` written at `at`: its errors, at their
+/// offsets in `text`, and what the delimiter at offset `opened` opens.
+fn closed_at(
+    text: &str,
+    close: &str,
+    at: u32,
+    opened: u32,
+    file: FileId,
+    allow_bodyless: bool,
+) -> Option<(Vec<Diagnostic>, String)> {
+    let head = text.get(..at as usize)?;
+    let tail = text.get(at as usize..)?;
+    let trial = format!("{head}{close}{tail}");
+    let shared = SourceText::from(trial.clone());
+    let (parsed, kept) = parse_inner(&trial, shared, file, allow_bodyless, Pass::Recording, false);
     let construct = kept
         .constructs
         .iter()
-        .find(|(start, _)| *start == opened.start)
+        .find(|(start, _)| *start == opened)
         .map(|(_, construct)| construct.clone())?;
     // Offsets past the written closer, back in the source's terms.
-    let back = |n: u32| if n > at { n.saturating_sub(1) } else { n };
+    let width = close.len() as u32;
+    let back = |n: u32| if n > at { n.saturating_sub(width) } else { n };
     let mut again: Vec<Diagnostic> = parsed.errors;
     for d in &mut again {
         d.span = Span::new(
@@ -507,46 +582,28 @@ fn missing_closer(
             );
         }
     }
-    let next = (0..tokens.len()).find(|&t| tokens.span(t).start >= at)?;
-    let clear_to = tokens.span(next).end;
-    let near = again
-        .iter()
-        .any(|e| e.span.start >= opened.start && e.span.start <= clear_to);
-    if near || again.len() >= errors.len() {
-        return None;
-    }
-    let point = Span::point(file, at as usize);
-    let mut d = Diagnostic::templated("unclosed-delimiter", point);
-    d.bind("construct", construct)
-        .bind("token", format!("`{close}`"))
-        .secondary_span(opened, "opened here")
-        .edit(point, close);
-    let i = again.partition_point(|e| e.span.start < at);
-    again.insert(i, d);
-    let kept = in_place(text, at as usize, close)
-        .filter(|kept| reread(kept).len() <= again.len().saturating_sub(1));
-    Some((again, kept))
+    Some((again, construct))
 }
 
-/// `text` with `close` written at `at`, and a blank beside it dropped, so
-/// that every offset stays where it was — all but those of a `,` or `;`
+/// `text` with `close` written at `at`, and as many blanks beside it dropped,
+/// so that every offset stays where it was — all but those of a `,` or `;`
 /// between the two, which no part of the tree points at.
 fn in_place(text: &str, at: usize, close: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let blank = |i: usize| bytes.get(i) == Some(&b' ');
     // `at` is never 0: the closer goes after its opener.
-    if blank(at.saturating_sub(1)) {
+    if close.len() == 1 && blank(at.saturating_sub(1)) {
         let head = text.get(..at.saturating_sub(1))?;
         return Some(format!("{head}{close}{}", text.get(at..)?));
     }
     let rest = text.get(at..)?;
-    let spot = rest.find(' ')?;
+    let spot = rest.find(&" ".repeat(close.len()))?;
     let between = rest.get(..spot)?;
     if !between.chars().all(|c| matches!(c, ',' | ';' | '\n')) {
         return None;
     }
     let head = text.get(..at)?;
-    let tail = rest.get(spot.checked_add(1)?..)?;
+    let tail = rest.get(spot.checked_add(close.len())?..)?;
     Some(format!("{head}{close}{between}{tail}"))
 }
 
@@ -629,6 +686,10 @@ fn closer_point(tokens: &Tokens<'_>, line_of: &[usize], open: usize, found: usiz
     Some(tokens.span(end).end)
 }
 
+/// The errors whose fix writes missing tokens, as `{written}`: one of these
+/// takes on each token found missing at the same point after it.
+const WRITTEN: &[&str] = &["unclosed-delimiter", "missing-semicolon", "missing-comma"];
+
 /// The most strays one file is re-read for.
 const MAX_STRAYS: usize = 8;
 
@@ -673,10 +734,12 @@ fn deleted_strays(
             break;
         };
         // An error with its own code, or its own edit, already names the
-        // mistake more precisely than "delete it" could. A missing `=>`'s edit
-        // is only a guess at where the arm's pattern ended.
+        // mistake more precisely than "delete it" could. A missing `=>`'s or
+        // closer's edit is only a guess at where the arm or construct ended.
         let code = first.code.as_deref().unwrap_or("");
-        if !GENERIC.contains(&code) || (!first.edits.is_empty() && code != "missing-arrow") {
+        if !GENERIC.contains(&code)
+            || (!first.edits.is_empty() && !matches!(code, "missing-arrow" | "unclosed-delimiter"))
+        {
             break;
         }
         let at = first.span.start;
@@ -1314,6 +1377,10 @@ struct Parser<'a> {
     /// binding or an edit has a diagnostic to add it to and need not ask
     /// whether its own was kept. Nothing reads it.
     discarded: Diagnostic,
+    /// The last span a second error was suppressed at. Tokens found missing
+    /// there join no edit: the suppressed error was a mistake of another
+    /// kind in between, so writing them would not make the code read.
+    sealed: Option<(u32, u32)>,
     allow_bodyless: bool,
     depth: u32,
     /// Non-zero while a speculative parse is running — see
@@ -1679,10 +1746,20 @@ impl<'a> Parser<'a> {
     /// `.bind(…)` for each `{placeholder}` the page names.
     fn templated(&mut self, code: &str, span: Span) -> &mut Diagnostic {
         // One syntax error usually causes several; the first is the useful one.
-        if self.trial > 0 || !self.reported.insert((span.start, span.end)) {
+        if self.trial > 0 || !self.first_at(span) {
             return self.discard();
         }
         self.keep(Diagnostic::templated(code, span))
+    }
+
+    /// Whether no error has been reported at `span` yet, recording that one
+    /// now is.
+    fn first_at(&mut self, span: Span) -> bool {
+        let first = self.reported.insert((span.start, span.end));
+        if !first {
+            self.sealed = Some((span.start, span.end));
+        }
+        first
     }
 
     /// The diagnostic a suppressed error is built in: see `discarded`.
@@ -1714,7 +1791,7 @@ impl<'a> Parser<'a> {
         if span == self.span() && self.tokens.is_unterminated(self.pos) {
             return self.discard();
         }
-        if self.trial > 0 || !self.reported.insert((span.start, span.end)) {
+        if self.trial > 0 || !self.first_at(span) {
             return self.discard();
         }
         let (want, found) = (want.to_string(), found.to_string());
@@ -1792,6 +1869,32 @@ impl<'a> Parser<'a> {
             )
     }
 
+    /// Whether the next token starts a declaration other than the kind a body
+    /// opened at `open` holds, `member`, back at the body's own indentation:
+    /// a body that reaches one was never closed. One indented further is a
+    /// mistake inside the body.
+    fn declaration_follows(&self, member: TokenKind, open: Span) -> bool {
+        let next = match self.peek() {
+            TokenKind::KeywordExport => self.kind_at(self.pos.saturating_add(1)),
+            t => t,
+        };
+        next != member
+            && (matches!(next, TokenKind::KeywordFn | TokenKind::KeywordLet)
+                || starts_declaration(next))
+            && self.indent_at(self.span().start) <= self.indent_at(open.start)
+    }
+
+    /// How far the line holding offset `at` is indented.
+    fn indent_at(&self, at: u32) -> usize {
+        let line = self.src.get(..at as usize).unwrap_or("");
+        let start = line.rfind('\n').map_or(0, |n| n.saturating_add(1));
+        line.get(start..)
+            .unwrap_or("")
+            .bytes()
+            .take_while(|&b| b == b' ')
+            .count()
+    }
+
     /// One list element ended: whether another one follows.
     ///
     /// A separator that is missing with the next element already under the
@@ -1822,10 +1925,8 @@ impl<'a> Parser<'a> {
     /// edit that writes it — which is what makes it an editor quick fix.
     fn separator_missing(&mut self, construct: &str) {
         let prev = self.prev_span();
-        let at = Span::point(prev.file, prev.end as usize);
-        self.templated("missing-comma", at)
-            .bind("construct", construct)
-            .edit(at, ",");
+        self.missing_token("missing-comma", prev, ",")
+            .bind("construct", construct);
     }
 
     /// `.5`: a number straight after the `.` the caller has read, which is a
@@ -1934,31 +2035,83 @@ impl<'a> Parser<'a> {
         if self.trial > 0 {
             return Err(Bail);
         }
-        if !self.after_an_unterminated_string() {
-            let span = self.span();
-            let token = format!("`{}`", close.text());
-            self.templated("unclosed-delimiter", span)
-                .bind("construct", construct)
-                .bind("token", token)
-                .secondary_span(opened, "opened here");
-        }
+        let quiet = self.after_an_unterminated_string();
+        let token = format!("`{}`", close.text());
         // The closer is late rather than absent when it is still there at this
         // construct's own depth. Skipping to it is what stops the cursor from
         // stalling on a token nothing consumes, and stalling is what turns one
         // stray token into an error on every line after it.
         match self.find_close(close) {
             Some(steps) => {
+                if !quiet {
+                    let span = self.span();
+                    self.templated("unclosed-delimiter", span)
+                        .bind("construct", construct)
+                        .bind("token", token.clone())
+                        .bind("written", token)
+                        .secondary_span(opened, "opened here");
+                }
                 self.closed = Closed::Late;
                 for _ in 0..steps {
                     self.bump();
                 }
                 Ok(self.bump())
             }
+            // The closer belongs straight after the last token the construct
+            // holds, not on whatever comes next, which is often a line below.
+            // An error already on that next token is the mistake: the file
+            // stops after `==`, say, and no closer would make it read. And an
+            // error the next token causes after this one is its cascade.
             None => {
+                let prev = self.prev_span();
+                let here = self.span();
+                let next = (here.start, here.end);
+                if !quiet && (self.extendable(prev).is_some() || !self.reported.contains(&next)) {
+                    self.missing_token("unclosed-delimiter", prev, close.text())
+                        .bind("construct", construct)
+                        .bind("token", token)
+                        .secondary_span(opened, "opened here");
+                    self.reported.insert(next);
+                }
                 self.closed = Closed::Absent;
-                Ok(self.prev_span())
+                Ok(prev)
             }
         }
+    }
+
+    /// A token missing straight after `prev`, reported there with the edit
+    /// that writes it.
+    ///
+    /// A second token missing at the same point is part of the same mistake:
+    /// `let xs = [1, 2` before the next statement lacks its `]` and then its
+    /// `;`, and a file that stops short lacks every closer still open. Each
+    /// adds its token to the first one's edit rather than making an error of
+    /// its own, so the one fix writes all of them and the code it leaves reads.
+    fn missing_token(&mut self, code: &str, prev: Span, token: &str) -> &mut Diagnostic {
+        let at = Span::point(prev.file, prev.end as usize);
+        if let Some(first) = self.extendable(prev) {
+            for edit in &mut first.edits {
+                edit.replacement.push_str(token);
+            }
+            let written: String = first.edits.iter().map(|e| e.replacement.as_str()).collect();
+            first.bind("written", format!("`{written}`"));
+            return self.discard();
+        }
+        self.templated(code, at)
+            .bind("written", format!("`{token}`"))
+            .edit(at, token)
+    }
+
+    /// The last error, when it writes tokens straight after `prev`: a token
+    /// found missing there too joins its edit. See `missing_token`.
+    fn extendable(&mut self, prev: Span) -> Option<&mut Diagnostic> {
+        let at = Span::point(prev.file, prev.end as usize);
+        let open = self.trial == 0 && self.sealed != Some((at.start, at.end));
+        self.errors.last_mut().filter(|d| {
+            open && d.span == at
+                && d.edits.len() == 1
+                && matches!(d.code.as_deref(), Some(c) if WRITTEN.contains(&c))
+        })
     }
 
     /// How many tokens away this construct's closer is, if it is still ahead.
@@ -2196,10 +2349,8 @@ impl<'a> Parser<'a> {
             return Err(Bail);
         }
         let prev = self.prev_span();
-        let at = Span::point(prev.file, prev.end as usize);
-        self.templated("missing-semicolon", at)
-            .bind("construct", construct)
-            .edit(at, ";");
+        self.missing_token("missing-semicolon", prev, ";")
+            .bind("construct", construct);
         Ok(prev)
     }
 
@@ -3253,7 +3404,7 @@ impl<'a> Parser<'a> {
             StructBody::Tuple(self.tree.since(at))
         } else {
             let open = self.expect(Punctuation::LBrace)?;
-            let fields = self.field_decls(Punctuation::RBrace, true)?;
+            let fields = self.field_decls(Punctuation::RBrace, true, open)?;
             self.expect_close(Punctuation::RBrace, "`struct` body", open)?;
             StructBody::Record(fields)
         };
@@ -3274,9 +3425,10 @@ impl<'a> Parser<'a> {
         &mut self,
         close: Punctuation,
         per_field_export: bool,
+        open: Span,
     ) -> PResult<List<FieldDecl>> {
         let at = self.tree.len_of::<FieldDecl>();
-        while !self.list_ended(close) {
+        while !self.list_ended(close) && !self.declaration_follows(TokenKind::Ident, open) {
             let docs = self.docs();
             let start = self.span();
             let keyword = if self.is_keyword(Keyword::Export) {
@@ -3323,7 +3475,9 @@ impl<'a> Parser<'a> {
         let open = self.expect(Punctuation::LBrace)?;
         let at = self.tree.len_of::<Variant>();
         let mut recovered = false;
-        while !self.list_ended(Punctuation::RBrace) {
+        while !self.list_ended(Punctuation::RBrace)
+            && !self.declaration_follows(TokenKind::Ident, open)
+        {
             let before = self.pos;
             let save = self.save();
             match self.variant() {
@@ -3401,7 +3555,7 @@ impl<'a> Parser<'a> {
             VariantPayload::Tuple(tys)
         } else if self.is(Punctuation::LBrace) {
             let open = self.bump();
-            let fields = self.field_decls(Punctuation::RBrace, false)?;
+            let fields = self.field_decls(Punctuation::RBrace, false, open)?;
             self.expect_close(Punctuation::RBrace, "variant field list", open)?;
             VariantPayload::Record(fields)
         } else {
@@ -3461,7 +3615,10 @@ impl<'a> Parser<'a> {
         let generics = self.generic_params()?;
         let open = self.expect(Punctuation::LBrace)?;
         let at = self.tree.len_of::<FnDecl>();
-        while !self.is(Punctuation::RBrace) && !self.at_eof() {
+        while !self.is(Punctuation::RBrace)
+            && !self.at_eof()
+            && !self.declaration_follows(TokenKind::KeywordFn, open)
+        {
             let save = self.save();
             match self.method_sig() {
                 Ok(m) => self.tree.add(m),
@@ -3514,7 +3671,10 @@ impl<'a> Parser<'a> {
         };
         let open = self.expect(Punctuation::LBrace)?;
         let at = self.tree.len_of::<FnDecl>();
-        while !self.is(Punctuation::RBrace) && !self.at_eof() {
+        while !self.is(Punctuation::RBrace)
+            && !self.at_eof()
+            && !self.declaration_follows(TokenKind::KeywordFn, open)
+        {
             let save = self.save();
             let docs = self.docs();
             let mstart = self.span();
@@ -4872,7 +5032,12 @@ impl<'a> Parser<'a> {
                     self.scratch.exprs.push(e);
                 }
                 let closed = self.is(Punctuation::RParen);
-                let end = self.expect_close(Punctuation::RParen, "tuple", start)?;
+                let what = if self.scratch.exprs.len().saturating_sub(base) < 2 {
+                    "parenthesized expression"
+                } else {
+                    "tuple"
+                };
+                let end = self.expect_close(Punctuation::RParen, what, start)?;
                 if !closed {
                     // What is inside a group that never closed is whatever the
                     // recovery stopped at, not what was written — so it is an
@@ -4915,6 +5080,13 @@ impl<'a> Parser<'a> {
             });
         }
         loop {
+            // The `${` the hole opens with: the end of the text before it.
+            let opened = self.prev_span();
+            let opened = Span::new(
+                opened.file,
+                opened.end.saturating_sub(2) as usize,
+                opened.end as usize,
+            );
             let hole = self.expr()?;
             self.scratch.parts.push(PartData {
                 text: NONE,
@@ -4940,6 +5112,15 @@ impl<'a> Parser<'a> {
                     return Ok((self.error_expr(start.to(end)), read));
                 }
                 TokenKind::TemplateTail => {
+                    // `"${name"`: the lexer ended the template at a quote that
+                    // came where the hole's `}` belongs.
+                    if self.src.as_bytes().get(self.span().start as usize) == Some(&b'"') {
+                        let prev = self.prev_span();
+                        self.missing_token("unclosed-delimiter", prev, "}")
+                            .bind("construct", "interpolation")
+                            .bind("token", "`}`")
+                            .secondary_span(opened, "opened here");
+                    }
                     if !self.text_here().is_empty() {
                         let ix = self.text_into_tree();
                         self.scratch.parts.push(PartData {

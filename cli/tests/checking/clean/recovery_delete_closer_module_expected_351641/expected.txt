@@ -1,8 +1,8 @@
 error: this `struct` body is missing its closing `}` [unclosed-delimiter]
-  --> main.buri:14:1
+  --> main.buri:12:25
    |
-14 | 
-   | ^
+12 |     export fourth: Bool,
+   |                         ^
    |
  --> main.buri:8:20
   |

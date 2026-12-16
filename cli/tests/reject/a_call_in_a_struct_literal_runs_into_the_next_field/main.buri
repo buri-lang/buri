@@ -1,0 +1,14 @@
+// EXPECT: this call is missing its closing `)`
+from "node" import { NodeHost };
+
+fn add(a: Int, b: Int): Int { a + b }
+
+struct Point { x: Int, y: Int }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let p = Point {
+    x: add(1, 2
+    y: 3,
+  };
+  if (p.x == 3) { .Ok(()) } else { .Err("no") }
+}

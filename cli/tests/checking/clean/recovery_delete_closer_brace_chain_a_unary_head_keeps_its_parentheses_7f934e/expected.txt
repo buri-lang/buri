@@ -1,8 +1,8 @@
-error: this tuple is missing its closing `)` [unclosed-delimiter]
- --> main.buri:1:39
+error: this parenthesized expression is missing its closing `)` [unclosed-delimiter]
+ --> main.buri:1:38
   |
 1 | fn magnitude(n: Int): Int { (-n.abs() }
-  |                                       ^
+  |                                      ^
   |
  --> main.buri:1:29
   |

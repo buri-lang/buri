@@ -13,16 +13,4 @@ error: a statement ends with `;` [missing-semicolon]
 114 | }
     |  ^
     |
-    = fix: write `;` here
-error: this `test` body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:115:1
-    |
-115 | 
-    | ^
-    |
-   --> main.buri:108:68
-    |
-108 | test "a lambda whose body answers the `Result` the position wants" {
-    |                                                                    ^ opened here
-    |
-    = fix: write `}` here
+    = fix: write `;}` here

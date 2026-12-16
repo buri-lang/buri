@@ -1,8 +1,8 @@
-error: this tuple is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:27:1
+error: this parenthesized expression is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:26:31
    |
-27 | }
-   | ^
+26 |     (a < b || b < c) == (a < c
+   |                               ^
    |
   --> main.buri:26:25
    |

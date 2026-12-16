@@ -1,4 +1,4 @@
-// EXPECT: this tuple is missing its closing `)`
+// EXPECT: this parenthesized expression is missing its closing `)`
 export fn ordered(a: Int, b: Int, c: Bool, d: Bool): Bool {
   (a < b) == (c >= d
 }

@@ -1,15 +1,15 @@
 error: this `if` branch is missing its closing `}` [unclosed-delimiter]
- --> cmd/if_branch_runs_to_end_of_file/main.buri:7:1
+ --> cmd/if_branch_runs_to_end_of_file/main.buri:6:13
   |
-7 | 
-  | ^
+6 |   if (c) { 1
+  |             ^
   |
  --> cmd/if_branch_runs_to_end_of_file/main.buri:6:10
   |
 6 |   if (c) { 1
   |          ^ opened here
   |
-  = fix: write `}` here
+  = fix: write `}}` here
 
     An unclosed construct claims the next closer it meets, and every error after
     that would be about the miscount. Naming the opener stops that cascade.

@@ -20,10 +20,10 @@ error: expected `=>`, found `,` [unexpected-token]
    = actual: `,`
    = fix: write `=>` here
 error: this `test` body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:115:1
+   --> main.buri:114:2
     |
-115 | 
-    | ^
+114 | }
+    |  ^
     |
   --> main.buri:93:48
    |

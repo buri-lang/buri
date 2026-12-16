@@ -1,8 +1,8 @@
 error: this lambda parameter list is missing its closing `)` [unclosed-delimiter]
- --> main.buri:6:9
+ --> main.buri:6:8
   |
 6 |     Int => a + b;
-  |         ^^
+  |        ^
   |
  --> main.buri:4:13
   |

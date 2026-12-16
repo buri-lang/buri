@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:9:1
+ --> main.buri:7:17
   |
-9 | 
-  | ^
+7 |   g(1) + h(1, 2)
+  |                 ^
   |
  --> main.buri:1:20
   |

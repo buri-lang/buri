@@ -19,10 +19,10 @@ error: this `if` branch is missing its closing `}` [unclosed-delimiter]
    |
    = fix: write `}` here
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_091db7/main.buri:50:1
+  --> lib/recovery_delete_closer_brace_app_091db7/main.buri:49:2
    |
-50 | 
-   | ^
+49 | }
+   |  ^
    |
  --> lib/recovery_delete_closer_brace_app_091db7/main.buri:9:22
   |

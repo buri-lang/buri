@@ -12,17 +12,17 @@ error: `Int` does not implement `Clock` [missing-impl]
      a test double is a struct plus an impl block.
 
 error: this block is missing its closing `}` [unclosed-delimiter]
-  --> lib/fixtures/testing/lib.buri:15:1
+  --> lib/fixtures/testing/lib.buri:14:15
    |
-15 | 
-   | ^
+14 |         unused
+   |               ^
    |
  --> lib/fixtures/testing/lib.buri:9:13
   |
 9 |     Stdout: {
   |             ^ opened here
   |
-  = fix: write `}` here
+  = fix: write `}}` here
 
     An unclosed construct claims the next closer it meets, and every error after
     that would be about the miscount. Naming the opener stops that cascade.

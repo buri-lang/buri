@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:1-4:1
+error [unclosed-delimiter] 3:20-3:20
 message: this variant field list is missing its closing `}`
-fix: write `}` here
+fix: write `}}` here
+edit: 3:20-3:20 "}}"
 related: 3:8-3:9 opened here
 

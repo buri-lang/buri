@@ -26,7 +26,6 @@ export enum Shade {
     /// What draws the eye.
     Accent,
 
-
 impl Shade {
     /// The custom property this shade is, namespaced by this package.
     export fn color(self): Color {

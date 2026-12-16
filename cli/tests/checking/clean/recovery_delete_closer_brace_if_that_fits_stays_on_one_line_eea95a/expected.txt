@@ -11,10 +11,10 @@ error: this `if` branch is missing its closing `}` [unclosed-delimiter]
   |
   = fix: write `}` here
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> main.buri:2:1
+ --> main.buri:1:63
   |
-2 | 
-  | ^
+1 | export fn f(x: Int): Str { if (x > 0) { "yes"  else { "no" } }
+  |                                                               ^
   |
  --> main.buri:1:26
   |

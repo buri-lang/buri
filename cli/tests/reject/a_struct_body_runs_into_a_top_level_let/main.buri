@@ -1,0 +1,11 @@
+// EXPECT: this `struct` body is missing its closing `}`
+from "node" import { NodeHost };
+
+struct Point {
+  x: Int,
+
+let ONE: Int = 1;
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (ONE == 1) { .Ok(()) } else { .Err("no") }
+}

@@ -1,8 +1,8 @@
 error: this variant payload pattern is missing its closing `)` [unclosed-delimiter]
-  --> main.buri:52:17
+  --> main.buri:52:16
    |
 52 |         .Some(i => out.slice(ctx, i, i + count),
-   |                 ^^
+   |                ^
    |
   --> main.buri:52:14
    |

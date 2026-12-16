@@ -8,10 +8,10 @@ error: expected an expression, found `,` [unexpected-token]
   = actual: `,`
   = fix: write a value here
 error: this function body is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_delete_closer_brace_tool_ceb3c5/lib.buri:9:1
+ --> lib/recovery_delete_closer_brace_tool_ceb3c5/lib.buri:8:2
   |
-9 | 
-  | ^
+8 | }
+  |  ^
   |
  --> lib/recovery_delete_closer_brace_tool_ceb3c5/lib.buri:6:84
   |

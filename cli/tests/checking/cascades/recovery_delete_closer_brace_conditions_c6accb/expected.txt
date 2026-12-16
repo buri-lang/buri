@@ -8,10 +8,10 @@ error: expected an identifier, found `2` [unexpected-token]
     = actual: `2`
     = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
 error: this function body is missing its closing `}` [unclosed-delimiter]
-   --> main.buri:164:1
+   --> main.buri:163:2
     |
-164 | 
-    | ^
+163 | }
+    |  ^
     |
    --> main.buri:134:37
     |

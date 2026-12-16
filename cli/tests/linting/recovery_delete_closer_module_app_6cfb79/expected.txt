@@ -1,8 +1,8 @@
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_app_6cfb79/main.buri:22:1
+  --> lib/recovery_delete_closer_module_app_6cfb79/main.buri:20:8
    |
-22 | 
-   | ^
+20 |     ctx
+   |        ^
    |
   --> lib/recovery_delete_closer_module_app_6cfb79/main.buri:18:20
    |

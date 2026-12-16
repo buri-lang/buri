@@ -1,8 +1,8 @@
 error: this function type is missing its closing `)` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:46
+  --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:45
    |
 33 | fn later<C: Allocator>(ctx: C, x: Int): fn(C => Int {
-   |                                              ^^
+   |                                             ^
    |
   --> lib/recovery_delete_closer_module_expected_22a4b5/main.buri:33:43
    |

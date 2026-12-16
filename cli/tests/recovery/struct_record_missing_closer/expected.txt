@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 6:1-6:1
+error [unclosed-delimiter] 4:17-4:17
 message: this `struct` body is missing its closing `}`
 fix: write `}` here
+edit: 4:17-4:17 "}"
 related: 2:21-2:22 opened here
 

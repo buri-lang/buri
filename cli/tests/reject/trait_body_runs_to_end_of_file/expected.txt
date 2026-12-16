@@ -1,8 +1,8 @@
 error: this `trait` body is missing its closing `}` [unclosed-delimiter]
- --> cmd/trait_body_runs_to_end_of_file/main.buri:4:1
+ --> cmd/trait_body_runs_to_end_of_file/main.buri:3:22
   |
-4 | 
-  | ^
+3 |   fn area(self): Int;
+  |                      ^
   |
  --> cmd/trait_body_runs_to_end_of_file/main.buri:2:13
   |

@@ -12,7 +12,6 @@ export enum Light {
     Red,
     Green,
 
-
 derive Equal for Pair<
     // the first
     Int, // beside the first

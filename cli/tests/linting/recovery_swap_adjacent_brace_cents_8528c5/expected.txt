@@ -1,8 +1,8 @@
 error: this struct literal is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_swap_adjacent_brace_cents_8528c5/lib.buri:9:17
+ --> lib/recovery_swap_adjacent_brace_cents_8528c5/lib.buri:9:16
   |
 9 |     if (n == 0{ ) "zero" } else { "some" }
-  |                 ^
+  |                ^
   |
  --> lib/recovery_swap_adjacent_brace_cents_8528c5/lib.buri:9:15
   |

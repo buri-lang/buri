@@ -1,17 +1,8 @@
-error: expected `(`, found `count` [unexpected-token]
-  --> lib/recovery_delete_closer_brace_app_48c4f6/main.buri:31:4
-   |
-31 | fn count<C: Stdout>(ctx: C, line: Str): Int {
-   |    ^^^^^
-   |
-   = expected: `(`
-   = actual: `count`
-   = fix: write `(` here
 error: this function body is missing its closing `}` [unclosed-delimiter]
-  --> lib/recovery_delete_closer_brace_app_48c4f6/main.buri:62:1
+  --> lib/recovery_delete_closer_brace_app_48c4f6/main.buri:27:28
    |
-62 | 
-   | ^
+27 |         .Err(_error) => (),
+   |                            ^
    |
   --> lib/recovery_delete_closer_brace_app_48c4f6/main.buri:24:42
    |
@@ -19,11 +10,3 @@ error: this function body is missing its closing `}` [unclosed-delimiter]
    |                                          ^ opened here
    |
    = fix: write `}` here
-error: an expression statement is legal only in a test source [statement-outside-test]
-  --> lib/recovery_delete_closer_brace_app_48c4f6/main.buri:25:5
-   |
-25 |     match (write(ctx, line)) {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = a block is `let`s followed by a result expression
-   = fix: bind its `()`: `let () = ...;`, or make it the block's result expression

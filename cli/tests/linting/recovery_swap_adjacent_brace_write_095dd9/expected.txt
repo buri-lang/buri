@@ -1,8 +1,8 @@
 error: this struct literal is missing its closing `}` [unclosed-delimiter]
- --> lib/recovery_swap_adjacent_brace_write_095dd9/lib.buri:5:35
+ --> lib/recovery_swap_adjacent_brace_write_095dd9/lib.buri:5:34
   |
 5 |     match (io.println(ctx, line){ )
-  |                                   ^
+  |                                  ^
   |
  --> lib/recovery_swap_adjacent_brace_write_095dd9/lib.buri:5:33
   |

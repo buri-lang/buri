@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 4:1-4:1
+error [unclosed-delimiter] 3:9-3:9
 message: this function body is missing its closing `}`
 fix: write `}` here
+edit: 3:9-3:9 "}"
 related: 2:38-2:39 opened here
 

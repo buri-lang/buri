@@ -1213,6 +1213,14 @@ impl<'a> Lexer<'a> {
                     return;
                 }
                 Class::Digit => literal!(start, self.number(start)),
+                // `"${name"`: a quote straight inside a hole whose string
+                // would run to the end of its line ends the template instead,
+                // and the parser reports the hole's missing `}`.
+                Class::Quote
+                    if self.holes.last() == Some(&0) && !closes_on_its_line(src, start) =>
+                {
+                    literal!(start, self.resume_template(records.len()))
+                }
                 Class::Quote => literal!(start, self.string_or_template(records.len())),
                 Class::Apostrophe => literal!(start, (Char, self.char_literal(start))),
                 Class::LBrace => {
@@ -2034,6 +2042,15 @@ fn plain_decimal(src: &[u8], start: usize) -> Option<(u64, usize)> {
 /// `"`, `\`, `$` or line break, eight bytes at a time. None of the four can
 /// be part of a longer UTF-8 sequence.
 #[inline]
+/// Whether another quote follows the one at `quote` on its line. A string
+/// can't span a line break, so one with no closing quote there is not a string.
+fn closes_on_its_line(src: &[u8], quote: usize) -> bool {
+    src.iter()
+        .skip(quote.saturating_add(1))
+        .take_while(|&&b| b != b'\n')
+        .any(|&b| b == b'"')
+}
+
 fn plain_str_end(src: &[u8], at: usize) -> usize {
     let mut at = at;
     while let Some(chunk) = src.get(at..).and_then(|rest| rest.first_chunk::<8>()) {

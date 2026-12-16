@@ -1,0 +1,12 @@
+// EXPECT: this call is missing its closing `)`
+from "node" import { NodeHost };
+
+from "core/str" import * as str;
+
+fn twice(s: Str): Str { s }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let name = "a";
+  let s = str.format(host.alloc, "hi ${twice(name)}");
+  if (s == "hi a") { .Ok(()) } else { .Err("no") }
+}

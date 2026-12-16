@@ -1,0 +1,10 @@
+// EXPECT: this block is missing its closing `}`
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let n = {
+    let a = 1;
+    a};
+  let m = n;
+  if (m == 1) { .Ok(()) } else { .Err("no") }
+}
