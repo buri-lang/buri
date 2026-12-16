@@ -386,14 +386,19 @@ fn programs_sharing_ui_libraries_are_each_styled_as_alone() {
 /// The `style declarations walked` count of a profiled cold
 /// `buri build <label>`.
 fn styles_walked(scratch: &Scratch, label: &str) -> u64 {
+    work_count(scratch, label, "style declarations walked")
+}
+
+/// The count `BURI_PROFILE` reports for `work` in a cold build of `label`.
+fn work_count(scratch: &Scratch, label: &str, work: &str) -> u64 {
     std::fs::remove_dir_all(scratch.path(".buri")).ok();
     let run = scratch.run_with_env(&["build", label], &[("BURI_PROFILE", "1")]);
     run.ok();
     let all = run.all();
     all.lines()
-        .find_map(|l| l.strip_prefix("style declarations walked "))
+        .find_map(|l| l.strip_prefix(work)?.strip_prefix(' '))
         .and_then(|n| n.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no count:\n{}", indent(&all)))
+        .unwrap_or_else(|| panic!("no `{work}`:\n{}", indent(&all)))
 }
 
 /// **Programs sharing UI libraries walk only what's new to each.** Each
@@ -412,5 +417,22 @@ fn programs_sharing_ui_libraries_walk_only_what_is_new_to_each() {
     assert!(
         many - few < alone,
         "two programs walk {few}, six walk {many}, and the last alone {alone}"
+    );
+}
+
+/// **The first program a build restyles keeps its style graph as it drew it.**
+/// What each restyle kept was numbered again into what the ones before it
+/// kept, the first's whole graph too, though nothing was kept before it. Now
+/// only the later programs' parts are numbered again, fewer reads than one
+/// program numbers alone.
+#[test]
+fn the_first_restyle_keeps_its_graph_as_drawn() {
+    let scratch = Scratch::repo("shared-check-styles-renumbered");
+    ui_programs(&scratch, 2);
+    let alone = work_count(&scratch, "//cmd/p0", "style reads numbered");
+    let renumbered = work_count(&scratch, "//...", "style reads renumbered");
+    assert!(
+        renumbered < alone,
+        "two programs number {renumbered} reads again, and the first alone numbers {alone}"
     );
 }

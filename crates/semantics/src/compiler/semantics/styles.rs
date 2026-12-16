@@ -884,6 +884,13 @@ impl Remembered {
         reason = "a read's number from `first` on is one `found`'s numbering gave"
     )]
     pub fn absorb(&mut self, found: Remembered) {
+        self.scanned.extend(found.scanned);
+        self.walks.extend(found.walks);
+        // The first run's numbers go on from none, so they are kept as they are.
+        if self.drawn.numbers.ids.is_empty() {
+            self.drawn = found.drawn;
+            return;
+        }
         let Drawings { parts, numbers } = found.drawn;
         let into = &mut self.drawn.numbers;
         // `Edges` numbers a node first.
@@ -908,12 +915,11 @@ impl Remembered {
         };
         for (owner, mut drawn) in parts {
             for read in drawn.iter_mut().flat_map(|d| &mut d.part.reads) {
+                crate::profile::work(crate::profile::Work::StyleReadsRenumbered, 1);
                 *read = (renumber(read.0), renumber(read.1));
             }
             self.drawn.parts.entry(owner).or_default().extend(drawn);
         }
-        self.scanned.extend(found.scanned);
-        self.walks.extend(found.walks);
     }
 }
 
