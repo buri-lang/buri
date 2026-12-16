@@ -3462,6 +3462,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             ("character.isSpace", ir::Answer::Bool, &[c]) => {
                 self.is_space(state, code, dest, entry, c, argv);
             }
+            ("str.slice", ir::Answer::Out, &[text, start, end]) => {
+                self.ascii_slice(state, code, dest, entry, (text, start, end), argv);
+            }
             // One instruction, rounded as the runtime's `f64::sqrt` is.
             ("math.squareRoot", _, &[x]) => {
                 let x = self.get(state, x);
@@ -3495,6 +3498,74 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let inside = b.icmp(IntPredicate::ULT, at, bytes, "char.in");
         let fast = b.and(ascii, inside, "char.fast");
         (fast, b.offset(ptr(ptr_v), at, "char.at"))
+    }
+
+    /// `str.slice(text, start, end)` of an ASCII string that leaves bytes in
+    /// it: the runtime's `slice_of`, a view into the same block that takes a
+    /// count on it. Indices are bytes there, clamped as the runtime clamps
+    /// them. An empty answer, or a string with wider scalars, calls the
+    /// runtime.
+    fn ascii_slice(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        dest: ir::ValueId,
+        entry: &runtime::Entry,
+        (text, start, end): (ir::ValueId, ir::ValueId, ir::ValueId),
+        argv: Vec<BasicMetadataValueEnum<'ctx>>,
+    ) {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let value = self.get(state, text);
+        let [base, ptr_v, raw] = repr::disassemble_n(b, value);
+        let raw = int(raw);
+        let (start, end) = (int(self.get(state, start)), int(self.get(state, end)));
+        let n = b.and(raw, word.const_int(STR_LEN_MASK, false), "slice.n");
+        let flag = b.and(raw, word.const_int(STR_ASCII_FLAG, false), "slice.flag");
+        let ascii = b.icmp(IntPredicate::NE, flag, word.const_zero(), "slice.ascii");
+        let zero = word.const_zero();
+        // `x` where `x pred y` holds, else `y`: a max or a min.
+        let pick = |b: At<'ctx>, x: IntValue<'ctx>, y: IntValue<'ctx>, pred, name| {
+            let keep = b.icmp(pred, x, y, name);
+            int(b.select(keep, x, y, name))
+        };
+        let lo = pick(b, start, zero, IntPredicate::SGT, "slice.lo");
+        let hi = pick(b, end, lo, IntPredicate::SGT, "slice.hi");
+        let from = pick(b, n, lo, IntPredicate::ULT, "slice.from");
+        let to = pick(b, n, hi, IntPredicate::ULT, "slice.to");
+        let some = b.icmp(IntPredicate::ULT, from, to, "slice.some");
+        let fast = b.and(ascii, some, "slice.fast");
+        let view = self.ctx.append_basic_block(state.value, "slice.view");
+        let call = self.ctx.append_basic_block(state.value, "slice.call");
+        let join = self.ctx.append_basic_block(state.value, "slice.done");
+        b.cond_br(fast, view, call);
+        b.to_end(view);
+        self.incref_pointer(state, ptr(base), Counted::Nullable);
+        let b = state.b;
+        let at = b.offset(ptr(ptr_v), from, "slice.at");
+        let bytes = b.sub(to, from, "slice.bytes");
+        let len = b.or(bytes, word.const_int(STR_ASCII_FLAG, false), "slice.len");
+        let (slots, _, _) = self.dest_shape(code, dest);
+        let viewed = self.assemble(
+            b,
+            &slots,
+            &[base, at.as_basic_value_enum(), len.as_basic_value_enum()],
+        );
+        let view_end = b.block();
+        b.br(join);
+        b.to_end(call);
+        self.call_entry(state, code, dest, entry, ir::Answer::Out, argv);
+        let b = state.b;
+        let called = self.get(state, dest);
+        let called_end = b.block();
+        b.br(join);
+        b.to_end(join);
+        let phi = b.phi(called.get_type(), "slice");
+        phi.add_incoming(&[
+            (&viewed as &dyn BasicValue<'ctx>, view_end),
+            (&called as &dyn BasicValue<'ctx>, called_end),
+        ]);
+        self.set(state, dest, phi.as_basic_value());
     }
 
     /// `character.isSpace(c)`: below 0x80 the answer is a tab through a
@@ -3558,8 +3629,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// writes the answer into the buffer the entry would have, so both
     /// paths meet at one read of it.
     ///
-    /// An insert or a push of an element that holds counts stays a call: the
-    /// slot past the end has to be spare, which is a scan.
+    /// A push of an element that holds counts needs the slot past the end
+    /// to be spare (all zero bytes), so it first ORs that slot's words, for
+    /// elements up to [`SPARE_TESTED`] bytes. An insert of such an element
+    /// stays a call: every slot it shifts would need the same test.
     fn splice(
         &mut self,
         state: &mut Function<'ctx>,
@@ -3575,7 +3648,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let release = self.glue(Op::Release, elem);
         let appends = matches!(splice, Splice::Insert | Splice::Push);
-        let fits = stride != 0 && (!appends || release.is_none());
+        // A push of an element that holds counts writes in place only over a
+        // spare slot, all zero bytes, which a few word loads test.
+        let spare_test = splice == Splice::Push && release.is_some() && stride <= SPARE_TESTED;
+        let fits = stride != 0 && (!appends || release.is_none() || spare_test);
         // A `putAt` past the end appends, which is open-coded only where the
         // element holds no counts, as an insert's is; inside, it replaces.
         let moves_out = matches!(splice, Splice::Exchange | Splice::TakeAt);
@@ -3611,6 +3687,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let fast = self.ctx.append_basic_block(state.value, "splice.inplace");
         let slow = self.ctx.append_basic_block(state.value, "splice.call");
         let join = self.ctx.append_basic_block(state.value, "splice.join");
+        // Where the slot past the end needs its test, the paths that find
+        // room go to it first.
+        let spare = spare_test.then(|| self.ctx.append_basic_block(state.value, "splice.spare"));
+        let fast_entry = spare.unwrap_or(fast);
 
         // An insert clamps its index to the list; the others write inside
         // it, and a remove that would empty the list gives its block back.
@@ -3704,15 +3784,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mut took = None;
         if let Some(wrote) = known {
             let take = b.and(go, wrote, "splice.known");
-            took = Some(take);
-            b.cond_br(take, fast, slow);
+            took = spare.is_none().then_some(take);
+            b.cond_br(take, fast_entry, slow);
         } else if held_push {
             let probe = self.ctx.append_basic_block(state.value, "splice.probe");
             b.cond_br(go, probe, slow);
             b.to_end(probe);
             let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
             let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
-            b.cond_br(room_for_one(b, cap_raw), fast, slow);
+            b.cond_br(room_for_one(b, cap_raw), fast_entry, slow);
         } else {
             let probe = self.ctx.append_basic_block(state.value, "splice.probe");
             b.cond_br(go, probe, slow);
@@ -3752,7 +3832,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 };
                 take = b.and(take, fine, "splice.take");
             }
-            b.cond_br(take, fast, slow);
+            b.cond_br(take, fast_entry, slow);
+        }
+        if let Some(spare) = spare {
+            // The slot at `len` is inside the block: every path here found
+            // room for one more.
+            b.to_end(spare);
+            let slot = self.elem_at(b, base, len, stride, "splice.slot");
+            let bits = b.or_words(slot, stride, Align::of(8), "splice.spare");
+            let free = b.icmp(IntPredicate::EQ, bits, word.const_zero(), "splice.free");
+            b.cond_br(free, fast, slow);
         }
 
         b.to_end(fast);
@@ -4147,12 +4236,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // An element with release glue holds a pointer, so its stride is
         // whole words.
         if stride <= 32 {
-            let mut any = word.const_zero();
-            for i in (0..stride).step_by(8) {
-                let at = b.byte_offset(slot, i64::from(i), "splice.wordp");
-                let w = b.load_int(word, at, Align::of(8), "splice.word");
-                any = b.or(any, w, "splice.any");
-            }
+            let any = b.or_words(slot, stride, Align::of(8), "splice.any");
             let holds = b.icmp(IntPredicate::NE, any, word.const_zero(), "splice.holds");
             b.cond_br(holds, call, done);
         } else {
@@ -6399,6 +6483,10 @@ impl Splice {
     }
 }
 
+/// The widest element whose push [`Unit::splice`] open-codes when it holds
+/// counts, as the runtime's `spare` reads one slot in a handful of loads.
+const SPARE_TESTED: u32 = 64;
+
 /// Where an `exchangeAt` answer's element sits: after the list's two words,
 /// as `cli/runtime/splice.rs`'s `EXCHANGED_AT` has it.
 const EXCHANGED_AT: i64 = 16;
@@ -7457,12 +7545,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         if stride / 8 > SPARE_WORDS_UNROLLED {
             return self.unless_spare_looped(state, at, stride);
         }
-        let mut any = word.const_zero();
-        for off in (0..stride).step_by(8) {
-            let p = b.byte_offset(at, i64::from(off), "spare.p");
-            let v = b.load_int(word, p, Align::of(1), "spare.w");
-            any = b.or(any, v, "spare.or");
-        }
+        let any = b.or_words(at, stride, Align::of(1), "spare.or");
         let zero = b.icmp(IntPredicate::EQ, any, word.const_zero(), "spare");
         let walk = self.ctx.append_basic_block(state.value, "elem.walk");
         let rejoin = self.ctx.append_basic_block(state.value, "elem.rejoin");
@@ -8084,33 +8167,72 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         );
         // `BURI_OK` is `-1`, sign-extended into the `i32` the C side returns.
         let ok = i32t.const_int(runtime::BURI_OK as u64, true);
+        // The byte read in line is the `.Some` itself where the payload is
+        // one integer at the payload's own offset: it goes straight to the
+        // join, so the buffer is only the call's and the character stays in
+        // a register.
+        let direct_slot = match enum_layout.repr {
+            EnumRepr::Tagged { tag, payload } => {
+                let [_, slot] = repr::tagged(tag, payload, enum_layout.size);
+                match repr::slot_type(self.ctx, slot.ty) {
+                    BasicTypeEnum::IntType(t)
+                        if slot.offset == payload_at && t.get_bit_width() >= 32 =>
+                    {
+                        Some((tag, t))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let byte = fast.map(|(cond, at)| {
             let read = self.ctx.append_basic_block(state.value, "sum.byte");
             let call = self.ctx.append_basic_block(state.value, "sum.call");
             b.cond_br(cond, read, call);
             b.to_end(read);
             let byte = int(b.load(self.ctx.i8_type(), at, Align::of(1), "sum.b"));
-            b.store(out, b.zext(byte, i32t, "sum.c"), Align::of(4));
+            let direct = match direct_slot {
+                Some((tag, t)) => {
+                    let tag_value = match repr::slot_type(self.ctx, SlotTy::Scalar(tag)) {
+                        BasicTypeEnum::IntType(tt) => tt
+                            .const_int(some_at.index() as u64, false)
+                            .as_basic_value_enum(),
+                        other => other.const_zero(),
+                    };
+                    let blob = b.zext(byte, t, "sum.c").as_basic_value_enum();
+                    Some(self.assemble(b, &slots, &[tag_value, blob]))
+                }
+                None => {
+                    b.store(out, b.zext(byte, i32t, "sum.c"), Align::of(4));
+                    None
+                }
+            };
+            let read_end = b.block();
             b.to_end(call);
-            read
+            (read_end, direct)
         });
         let call = self.call_c(b, f, &argv);
         state.observed.allocates = true;
         state.observed.opaque = true;
         let mut disc = int(b.answer(call));
-        if let Some(read) = byte {
-            let called = b.block();
-            let met = self.ctx.append_basic_block(state.value, "sum.met");
-            b.br(met);
-            b.to_end(read);
-            b.br(met);
-            b.to_end(met);
-            let phi = b.phi(i32t, "sum.disc");
-            phi.add_incoming(&[
-                (&ok as &dyn BasicValue<'ctx>, read),
-                (&disc as &dyn BasicValue<'ctx>, called),
-            ]);
-            disc = phi.as_basic_value().into_int_value();
+        let mut direct = None;
+        match byte {
+            Some((read, Some(value))) => direct = Some((read, value)),
+            Some((read, None)) => {
+                let called = b.block();
+                let met = self.ctx.append_basic_block(state.value, "sum.met");
+                b.br(met);
+                b.to_end(read);
+                b.br(met);
+                b.to_end(met);
+                let phi = b.phi(i32t, "sum.disc");
+                phi.add_incoming(&[
+                    (&ok as &dyn BasicValue<'ctx>, read),
+                    (&disc as &dyn BasicValue<'ctx>, called),
+                ]);
+                disc = phi.as_basic_value().into_int_value();
+            }
+            None => {}
         }
         let is_ok = b.icmp(IntPredicate::EQ, disc, ok, "sum.ok");
         let some_bb = self.ctx.append_basic_block(state.value, "sum.some");
@@ -8133,6 +8255,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             (&some_value as &dyn BasicValue<'ctx>, some_bb),
             (&none_value as &dyn BasicValue<'ctx>, none_bb),
         ]);
+        if let Some((read, value)) = direct {
+            b.to_end(read);
+            b.br(join);
+            b.to_end(join);
+            phi.add_incoming(&[(&value as &dyn BasicValue<'ctx>, read)]);
+        }
         self.set(state, dest, phi.as_basic_value());
     }
 

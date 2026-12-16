@@ -477,6 +477,25 @@ impl<'ctx> At<'ctx> {
         self.offset(base, i64t.const_int(bytes as u64, true), name)
     }
 
+    /// The `or` of the words in the `bytes` bytes at `at`, each loaded at
+    /// `align`: zero exactly when every byte is. `bytes` is whole words.
+    pub fn or_words(
+        self,
+        at: PointerValue<'ctx>,
+        bytes: u32,
+        align: Align,
+        name: &str,
+    ) -> IntValue<'ctx> {
+        let word = at.get_type().get_context().i64_type();
+        let mut any = word.const_zero();
+        for off in (0..bytes).step_by(8) {
+            let p = self.byte_offset(at, i64::from(off), name);
+            let w = self.load_int(word, p, align, name);
+            any = self.or(any, w, name);
+        }
+        any
+    }
+
     /// `bytes` bytes on the stack, at the top of the entry block of the
     /// function the builder is in, leaving the builder where it was.
     ///

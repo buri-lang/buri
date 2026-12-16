@@ -440,6 +440,11 @@ mod int_hashes;
 // counted rather than timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod ascii_reads;
+// Text cut into slices, read a character at a time and pushed onto lists:
+// what each answers at every edge, and what a step costs, counted rather than
+// timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod text_slices;
 // A square root: the root at the ends of the float range, and what one costs,
 // counted rather than timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
