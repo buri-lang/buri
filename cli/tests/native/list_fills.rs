@@ -1,6 +1,6 @@
-//! Lists `list.range` and `reverse` fill, natively, on every native backend
-//! built in: their elements at every length, stride and end of `Int`, and
-//! what an element costs, counted rather than timed.
+//! Lists `list.range`, `list.repeat` and `reverse` fill, natively, on every
+//! native backend built in: their elements at every length, stride and end of
+//! `Int`, and what an element costs, counted rather than timed.
 
 use crate::collection_costs::steps_cost;
 use crate::shared::{heap_checked, ran_command};
@@ -283,6 +283,124 @@ fn a_reversed_element_is_a_few_instructions_past_its_copy() {
         if n.is_some_and(|n| n > BOUND * elements) {
             failures.push(format!(
                 "{backend}: {each:?} instructions a reversed record, over {BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `main` takes `answers`, or a count of repeats. `answers` prints, for every
+/// length up to 19, a repeat of an `Int`, of a `Str` and of a record holding
+/// one, then the lengths of repeats asked for zero and fewer times. A count
+/// `n` fills `n` repeats of 10,000 `Int`s and reads three elements of each.
+const REPEATS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct P { x: Int, name: Str }
+
+fn line<C: Allocator>(ctx: C, n: Int): Str {
+  let ints = list.repeat(ctx, n - 7, n).foldCtx(ctx, fn(c, acc: Str, i) => acc.concat(c, str.format(c, "${i},")), "");
+  let strs = list.repeat(ctx, str.format(ctx, "w${n}"), n).join(ctx, ",");
+  let people = list.repeat(ctx, P { x: n * 3, name: str.fromInt(ctx, n * 7) }, n)
+    .foldCtx(ctx, fn(c, acc: Str, p) => acc.concat(c, str.format(c, "${p.x}:${p.name},")), "");
+  str.format(ctx, "${ints} ${strs} ${people}\n")
+}
+
+fn lines<C: Allocator>(ctx: C, n: Int, acc: Str): Str {
+  if (n > 19) { acc } else { lines(ctx, n + 1, acc.concat(ctx, line(ctx, n))) }
+}
+
+fn answers<C: Allocator>(ctx: C): Str {
+  lines(ctx, 0, "")
+    .concat(ctx, str.format(ctx, "${list.repeat(ctx, 4, 0).length()} ${list.repeat(ctx, "x", -3).length()}\n"))
+}
+
+fn fills<C: Allocator>(ctx: C, r: Int, n: Int, acc: Int): Int {
+  if (r >= n) {
+    acc
+  } else {
+    let xs = list.repeat(ctx, r, 10000);
+    let read = xs.length() + xs.get(r % 10000).withDefault(0) + xs.last().withDefault(0);
+    fills(ctx, r + 1, n, (acc + read) % 1000000007)
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let answer = match (env.arguments(ctx).first()) {
+    .Some("answers") => answers(ctx),
+    .Some(s) => str.format(ctx, "${fills(ctx, 0, s.toInt().withDefault(0), 0)}\n"),
+    .None => "0\n",
+  };
+  io.print(ctx, answer).mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What `answers` in [`REPEATS`] prints, worked out here.
+fn repeated_answers() -> String {
+    let mut out = String::new();
+    for n in 0..=19i64 {
+        let count = n as usize;
+        let ints = format!("{},", n - 7).repeat(count);
+        let strs = vec![format!("w{n}"); count].join(",");
+        let people = format!("{}:{},", n * 3, n * 7).repeat(count);
+        out += &format!("{ints} {strs} {people}\n");
+    }
+    out += "0 0\n";
+    out
+}
+
+/// **`list.repeat` holds its item at every place.** Every length up to 19,
+/// so each doubling of a fill and its leftover, of an `Int`, of a `Str` and
+/// of a record holding one; and repeats asked for zero and fewer times. Under
+/// the heap check, which fails on a count a repeat took too few or too many
+/// of.
+#[test]
+fn a_repeat_holds_its_item_at_every_place() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("list-repeat-answers", REPEATS);
+        let ran = ran_command(heap_checked(
+            std::process::Command::new(&binary).arg("answers"),
+        ));
+        assert_eq!(ran.status, 0, "{backend}: {}", ran.stderr);
+        assert_eq!(ran.stdout, repeated_answers(), "{backend}");
+    }
+}
+
+/// What `fills` in [`REPEATS`] prints after `n` repeats.
+fn repeat_fills_answer(n: u64) -> String {
+    let acc = (0..n).fold(0u64, |acc, r| (acc + 10_000 + r + r) % 1_000_000_007);
+    format!("{acc}\n")
+}
+
+/// **`list.repeat` fills an element in about an instruction.** It copied
+/// its item one element at a time, each through the general copy with a
+/// saturating multiply for its offset: 13.0 instructions an element on
+/// macOS, on both backends. The places already filled are now copied over the
+/// next as many, doubling them each time: 1.6 instructions an element.
+///
+/// The bound is half the old fill's 13, so it fails if the fill goes back to
+/// one element at a time, and four times the new fill's figure. The fill is
+/// the runtime's, so every backend is bounded.
+#[test]
+fn a_repeat_fills_an_element_in_about_an_instruction() {
+    const BOUND: u64 = 6;
+    let (fewer, more) = FILL_COUNTS;
+    let elements = (more - fewer) * 10_000;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("list-repeat-fills", REPEATS);
+        let n = steps_cost(backend, &binary, FILL_COUNTS, repeat_fills_answer);
+        let each = n.map(|n| n as f64 / elements as f64);
+        eprintln!("{backend}: {each:?} instructions an element");
+        if n.is_some_and(|n| n > BOUND * elements) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions an element, over {BOUND}"
             ));
         }
     }

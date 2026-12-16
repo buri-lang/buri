@@ -826,9 +826,29 @@ pub unsafe extern "C" fn buri_rt_list_repeat(
     let n = times.max(0) as usize;
     let s = stride as usize;
     let result = block(n, s);
-    for i in 0..n {
-        // SAFETY: `i * s` is inside the `n`-element block just allocated.
-        unsafe { copy_retaining(result.ptr.add(i.saturating_mul(s)), item, 1, s, retain) };
+    if !result.ptr.is_null() {
+        // The item goes in the first place, and then the places filled so far
+        // are copied over the next as many, doubling them each time, so the
+        // fill is a few wide copies rather than one copy an element.
+        let total = n.saturating_mul(s);
+        // SAFETY: the block holds `n` elements of `s` bytes, the first copy
+        // reads the caller's item, and each later one reads the filled prefix
+        // and writes past it, so no copy overlaps itself.
+        unsafe {
+            copy_small(item, result.ptr, s);
+            let mut filled = s;
+            while filled < total {
+                let more = filled.min(total.saturating_sub(filled));
+                std::ptr::copy_nonoverlapping(result.ptr, result.ptr.add(filled), more);
+                filled = filled.saturating_add(more);
+            }
+        }
+        if let Some(retain) = retain {
+            for i in 0..n {
+                // SAFETY: `i * s` is inside the block just filled.
+                unsafe { retain(result.ptr.add(i.saturating_mul(s))) }
+            }
+        }
     }
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(result) }
