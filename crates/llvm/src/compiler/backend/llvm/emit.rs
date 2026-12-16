@@ -616,10 +616,10 @@ struct Function<'ctx> {
     sole: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// [`Function::sole`] as it was before the instruction being emitted.
     sole_before: Option<(ir::ValueId, IntValue<'ctx>)>,
-    /// The list a push of [`Function::roomy_pushes`] read, with the test that
-    /// sent it the in-place way, until an instruction that can count runs.
-    /// That way the list's count is two, the answer's and its own, so a drop
-    /// of it then only writes the answer's one back.
+    /// The list an open-coded push read, with whether it wrote in place, until
+    /// an instruction that can count runs. In place, the list's count is two,
+    /// the answer's and its own, so a drop of it then only writes the
+    /// answer's one back.
     lent: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// [`Function::lent`] as it was before the instruction being emitted.
     lent_before: Option<(ir::ValueId, IntValue<'ctx>)>,
@@ -3657,7 +3657,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .flatten()
             .map(|count| {
                 let count = int(self.get(state, count));
-                let most = layout::RESERVED_AT_MOST / u64::from(stride);
+                // A list of fieldless elements needs no room, but its count
+                // still says whether the entry made it its own.
+                let most = layout::RESERVED_AT_MOST
+                    .checked_div(u64::from(stride))
+                    .unwrap_or(layout::RESERVED_AT_MOST);
                 let below = b.sub(count, one, "splice.trips");
                 b.icmp(
                     IntPredicate::ULT,
@@ -3692,11 +3696,23 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let needed = b.mul(grown, stride_v, "splice.needed");
             b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
         };
-        let mut lent = None;
+        // A push onto a list held once, by [`owned`]'s reckoning, tests its
+        // room alone.
+        let held_push = splice == Splice::Push && state.owned.safe.contains(&list);
+        // The branch's own condition, where it is one: LLVM folds the lent
+        // list's release on it, and not on a phi at the join.
+        let mut took = None;
         if let Some(wrote) = known {
             let take = b.and(go, wrote, "splice.known");
+            took = Some(take);
             b.cond_br(take, fast, slow);
-            lent = roomy.map(|_| (list, take));
+        } else if held_push {
+            let probe = self.ctx.append_basic_block(state.value, "splice.probe");
+            b.cond_br(go, probe, slow);
+            b.to_end(probe);
+            let cap_at = b.byte_offset(base, i64::from(HEADER_CAP_OFFSET), "splice.capp");
+            let cap_raw = b.load_int(word, cap_at, Align::of(8), "splice.cap.raw");
+            b.cond_br(room_for_one(b, cap_raw), fast, slow);
         } else {
             let probe = self.ctx.append_basic_block(state.value, "splice.probe");
             b.cond_br(go, probe, slow);
@@ -3916,6 +3932,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             wrote.add_incoming(&[(&yes, fast_end), (&no, slow_end)]);
             wrote.as_basic_value().into_int_value()
         });
+        // A push that wrote in place left its block counted twice, for the
+        // answer and the list it read ([`Function::lent`]).
+        let mut lent = None;
+        if splice == Splice::Push {
+            let pushed = took.unwrap_or_else(|| {
+                let bit = self.ctx.bool_type();
+                let pushed = b.phi(bit, "splice.pushed");
+                let (yes, no) = (bit.const_all_ones(), bit.const_zero());
+                pushed.add_incoming(&[(&yes, fast_end), (&no, slow_end)]);
+                pushed.as_basic_value().into_int_value()
+            });
+            lent = Some((list, pushed));
+        }
         let value = match (buf, called) {
             (Some(buf), _) => self.adopt(b, buf, &dslots, dalign),
             (None, called) => {
@@ -4836,8 +4865,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.rc(state, code, v, Count::Release);
             return;
         };
-        // The list a roomy push just wrote in place: its block is held once,
-        // and twice now, so the drop leaves the answer's count of one.
+        // The list a push just wrote in place: its block was held once, and
+        // twice now, so the drop leaves the answer's count of one.
         let b = state.b;
         let word = self.ctx.i64_type();
         let known = self.ctx.append_basic_block(state.value, "lent.known");
@@ -5397,6 +5426,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         if self.shares {
             return owned::Owned::default();
         }
+        let dropped = dropped_after_push(code, |inst| {
+            let (Route::Row(entry), _, dest, args) = self.row_of(inst)? else {
+                return None;
+            };
+            let list = c_params(entry, args).find_map(|p| match p {
+                CParam::Arg(runtime::Arg::Elems, a) => Some(a),
+                _ => None,
+            })?;
+            (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
+        });
         let classify = |unit: &mut Self, inst: &ir::Inst| {
             let Some((route, answer, dest, args)) = unit.row_of(inst) else {
                 return owned::ListUse::Other;
@@ -5417,11 +5456,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                         return owned::ListUse::Other;
                     };
                     // As `Unit::splice` decides: a replace is open-coded
-                    // wherever its element has a size.
+                    // wherever its element has a size. A push's answer is
+                    // held once from the drop of the list it read on, where
+                    // that drop comes next.
                     let fresh = splice == Splice::Replace
                         && unit
                             .generic_element(code, dest, entry, args)
-                            .is_some_and(|elem| unit.reprs.of_ty(&elem).layout.stride != 0);
+                            .is_some_and(|elem| unit.reprs.of_ty(&elem).layout.stride != 0)
+                        || dropped.contains(&dest);
                     owned::ListUse::Splice { list, dest, fresh }
                 }
                 _ => owned::ListUse::Other,
@@ -5554,7 +5596,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ) {
         let params = &code.get(target.block).params;
         for (at, (p, a)) in params.iter().zip(&target.args).enumerate() {
-            if !state.owned.entered.contains(p) || state.owned.safe.contains(a) {
+            // A list whose room the edge set aside is held once already.
+            if !state.owned.entered.contains(p)
+                || state.owned.safe.contains(a)
+                || state.owned_args.contains_key(&(from, k, at))
+            {
                 continue;
             }
             let elem = self
@@ -11610,6 +11656,32 @@ fn projections(code: &ir::Code) -> Map<usize, Projection> {
 /// Whether an instruction can't touch a count: no call, no allocation, no
 /// store. An `incref` and a `decref` with only these between them can cancel
 /// (`Unit::cancelled_counts`).
+/// The pushes in `code` whose list is dropped next, before any instruction
+/// that can count: their answers are held once from there on, whichever
+/// way the push went. `pushed` answers a push's list and answer.
+fn dropped_after_push(
+    code: &ir::Code,
+    pushed: impl Fn(&ir::Inst) -> Option<(ir::ValueId, ir::ValueId)>,
+) -> Set<ir::ValueId> {
+    let mut out = Set::default();
+    for block in code.blocks() {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let Some((list, dest)) = pushed(inst) else {
+                continue;
+            };
+            let next = block
+                .insts
+                .iter()
+                .skip(i.saturating_add(1))
+                .find(|n| !cannot_count(n));
+            if matches!(next, Some(ir::Inst::DecRef { value }) if *value == list) {
+                out.insert(dest);
+            }
+        }
+    }
+    out
+}
+
 fn cannot_count(inst: &ir::Inst) -> bool {
     match inst {
         ir::Inst::Const { .. }
