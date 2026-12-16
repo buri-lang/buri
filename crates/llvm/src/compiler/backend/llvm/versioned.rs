@@ -37,6 +37,17 @@
 //! division by such a value that is at least `1` skips its checks
 //! ([`Versioned::divisors`]). pidigits' spigot step divides by `2 * i - 1`.
 //!
+//! A loop that counts up by one to a constant `k` is the third:
+//!
+//! ```text
+//! loop(g, i): if i == 81 { done } else { g.rows[i / 9] ...; loop(g, i + 1) }
+//! ```
+//!
+//! With `0 <= i0 <= k`, `0 <= i < k` past the guard. The same interval
+//! fixpoint bounds each index read from `i`, here `i / 9` to `0..=8`, and the
+//! test asks each list to be longer than its highest index. A list may be a
+//! field of a parameter every trip passes on unchanged, as sudoku's board is.
+//!
 //! Only the LLVM backend asks, so only release builds carry the copy.
 
 use crate::compiler::middle::ir;
@@ -85,13 +96,61 @@ struct Plan {
     checks: Vec<usize>,
     /// The arguments the entry passes the header.
     args: Vec<ir::ValueId>,
-    /// The start of `lo`, and of `hi`.
+    /// The start of `lo`, which the test asks to be at least `0`.
     lo0: ir::ValueId,
-    hi0: ir::ValueId,
-    /// Each list's length at the loop's entry, and whether `hi` indexes it.
-    lens: Vec<(ir::ValueId, bool)>,
-    /// A countdown's index, with the first block past its guard.
-    down: Option<(ir::ValueId, usize)>,
+    /// Each list's length at the loop's entry, with the end that must stay
+    /// below it (`Ends::below`) or at most reach it.
+    lens: Vec<(Entry, Ends, bool)>,
+    /// Starts the test asks to be below a constant.
+    below: Vec<(ir::ValueId, i128)>,
+    /// A counted index with its range past the guard, and the first block
+    /// past it.
+    counted: Option<(ir::ValueId, (i128, i128), usize)>,
+}
+
+/// A list's value at a loop's entry: a value the entry passes the header, or
+/// fields read out of one, innermost first.
+#[derive(Clone)]
+struct Entry {
+    arg: ir::ValueId,
+    fields: Vec<ir::Inst>,
+}
+
+impl Entry {
+    /// What tells two entries apart.
+    fn key(&self) -> (usize, Vec<usize>) {
+        let fields = (self.fields.iter())
+            .map(|f| match f {
+                ir::Inst::GetField { field, .. } => field.index(),
+                _ => usize::MAX,
+            })
+            .collect();
+        (self.arg.index(), fields)
+    }
+}
+
+/// An end an index stays inside.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    /// A value from before the loop.
+    Value(ir::ValueId),
+    /// A constant.
+    Const(i128),
+}
+
+/// The end an index stays below (`true`) or at most reaches, where it is one
+/// the plan bounds.
+type EndOf<'a> = Box<dyn Fn(ir::ValueId) -> Option<(Ends, bool)> + 'a>;
+
+/// What [`Loops::counted`] learns past a guard.
+struct Counts {
+    /// Each checked operation whose answer stays inside `Int`, with the
+    /// operation it can be instead.
+    plain: Map<ir::ValueId, ir::BinOp>,
+    /// Each division or remainder by a value at least `1`.
+    divisors: Set<ir::ValueId>,
+    /// The range of each value read from the index.
+    ranges: Map<ir::ValueId, (i128, i128)>,
 }
 
 /// The indices a loop's guard compares.
@@ -100,6 +159,8 @@ enum Shape {
     Pair(ir::ValueId, ir::ValueId),
     /// `0 < i` past the guard.
     Down(ir::ValueId),
+    /// `i < k` past the guard, for a constant `k`.
+    Up(ir::ValueId, i128),
 }
 
 struct Loops<'c, F> {
@@ -273,10 +334,17 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             return None;
         };
         let zero = |v: &ir::ValueId| self.constant(*v) == Some(0);
-        // `lo < hi`, or `0 < i`, on the edge to `past`.
+        // A constant an index counts up to.
+        let limit = |v: &ir::ValueId| {
+            self.constant(*v)
+                .filter(|k| (1..=i128::from(COUNT_LIMIT)).contains(k))
+        };
+        // `lo < hi`, `0 < i` or `i < k`, on the edge to `past`.
         let (shape, past) = match op {
             ir::BinOp::Eq if zero(rhs) => (Shape::Down(*lhs), else_),
             ir::BinOp::Ne if zero(rhs) => (Shape::Down(*lhs), then),
+            ir::BinOp::Eq => (Shape::Up(*lhs, limit(rhs)?), else_),
+            ir::BinOp::Ne => (Shape::Up(*lhs, limit(rhs)?), then),
             ir::BinOp::Lt => (Shape::Pair(*lhs, *rhs), then),
             ir::BinOp::Ge => (Shape::Pair(*lhs, *rhs), else_),
             ir::BinOp::Gt => (Shape::Pair(*rhs, *lhs), then),
@@ -285,6 +353,10 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         };
         let shape = match shape {
             Shape::Pair(lo, hi) if zero(&lo) => Shape::Down(hi),
+            Shape::Pair(lo, hi) => match limit(&hi) {
+                Some(k) => Shape::Up(lo, k),
+                None => Shape::Pair(lo, hi),
+            },
             shape => shape,
         };
         let past = past.block.index();
@@ -294,33 +366,59 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         let up = [ir::BinOp::AddChecked, ir::BinOp::Add];
         let down = [ir::BinOp::SubChecked, ir::BinOp::Sub];
         let one = |v: ir::ValueId| self.constant(v) == Some(1);
-        // The start of each end, and whether an index is `hi` or `lo`; a
-        // countdown's `lo` is `i - 1`, so `hi0 <= len` keeps it in bounds.
-        let (lo0, hi0, indexes): (_, _, Box<dyn Fn(ir::ValueId) -> Option<bool>>) = match shape {
-            Shape::Pair(lo, hi) => (
-                self.start(h, &into.args, lo, up, |v| self.non_negative(v))?,
-                self.start(h, &into.args, hi, down, |v| self.non_negative(v))?,
-                Box::new(move |index| {
-                    (index == hi)
-                        .then_some(true)
-                        .or((index == lo).then_some(false))
-                }),
-            ),
+        // The start of `lo`, the tests on starts, the range a counted index
+        // keeps past the guard, and for each index the end it stays below
+        // (`true`) or at most reaches.
+        let mut below = Vec::new();
+        let (lo0, counted, ends): (_, _, EndOf<'_>) = match shape {
+            Shape::Pair(lo, hi) => {
+                let lo0 = self.start(h, &into.args, lo, up, |v| self.non_negative(v))?;
+                let hi0 = self.start(h, &into.args, hi, down, |v| self.non_negative(v))?;
+                (
+                    lo0,
+                    None,
+                    Box::new(move |index| {
+                        (index == hi)
+                            .then_some((Ends::Value(hi0), true))
+                            .or((index == lo).then_some((Ends::Value(hi0), false)))
+                    }),
+                )
+            }
+            // A countdown's `lo` is `i - 1`, so `i0 <= len` keeps it in
+            // bounds.
             Shape::Down(i) => {
                 let i0 = self.start(h, &into.args, i, down, one)?;
+                below.push((i0, i128::from(COUNT_LIMIT)));
                 (
                     i0,
-                    i0,
+                    Some((i, (1, i128::from(COUNT_LIMIT - 1)), past)),
                     Box::new(move |index| {
-                        (index == i)
-                            .then_some(true)
-                            .or(self.stepped(index, i, down, one).then_some(false))
+                        (index == i).then_some((Ends::Value(i0), true)).or(self
+                            .stepped(index, i, down, one)
+                            .then_some((Ends::Value(i0), false)))
+                    }),
+                )
+            }
+            // Counting up by one from `i0` to `k`, with `0 <= i0 <= k`,
+            // `0 <= i < k` past the guard: each index's range, read from
+            // `i`'s, bounds it.
+            Shape::Up(i, k) => {
+                let i0 = self.start(h, &into.args, i, up, one)?;
+                below.push((i0, k.saturating_add(1)));
+                let range = (0, k.saturating_sub(1));
+                let ranges = self.counted(i, range, past).ranges;
+                (
+                    i0,
+                    Some((i, range, past)),
+                    Box::new(move |index| match ranges.get(&index) {
+                        Some((lo, hi)) if *lo >= 0 => Some((Ends::Const(*hi), true)),
+                        _ => None,
                     }),
                 )
             }
         };
         let mut checks = Vec::new();
-        let mut lens = Vec::new();
+        let mut lens: Vec<(Entry, Ends, bool)> = Vec::new();
         for (id, block) in self.code.iter() {
             let ir::Term::Branch { cond, .. } = &block.term else {
                 continue;
@@ -338,47 +436,78 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             let Some(ir::Inst::ArrayLen { array, .. }) = self.inst(*len) else {
                 continue;
             };
-            let Some(by_hi) = indexes(*index) else {
+            let Some((end, strict)) = ends(*index) else {
                 continue;
             };
             if !self.dom.dominates(past, id.index()) {
                 continue;
             }
-            let Some(len0) = self.entry_len_of(h, &into.args, *array) else {
+            let Some(entry) = self.entry_list(h, &into.args, *array) else {
                 continue;
             };
             checks.push(id.index());
-            lens.push((len0, by_hi));
+            let known = lens.iter_mut().find(|(e, at, _)| {
+                e.key() == entry.key()
+                    && match (at, end) {
+                        (Ends::Value(a), Ends::Value(b)) => *a == b,
+                        (Ends::Const(_), Ends::Const(_)) => true,
+                        _ => false,
+                    }
+            });
+            match known {
+                Some((_, at, s)) => {
+                    // The highest constant end, and a strict test where any
+                    // index needs one.
+                    if let (Ends::Const(a), Ends::Const(b)) = (*at, end) {
+                        *at = Ends::Const(a.max(b));
+                    }
+                    *s |= strict;
+                }
+                None => lens.push((entry, end, strict)),
+            }
         }
-        lens.sort_unstable_by_key(|(v, by_hi)| (v.index(), *by_hi));
-        lens.dedup();
         (!checks.is_empty()).then_some(Plan {
             header: h,
             entry: entry.index(),
             args: into.args.clone(),
             checks,
             lo0,
-            hi0,
             lens,
-            down: match shape {
-                Shape::Down(i) => Some((i, past)),
-                Shape::Pair(..) => None,
-            },
+            below,
+            counted,
         })
     }
 
-    /// For a countdown with index `i`, between `1` and [`COUNT_LIMIT`] in
-    /// every block past its guard: each checked operation there whose answer
-    /// stays inside `Int` with the operation it can be instead, and each
-    /// division or remainder by a value at least `1`.
-    fn counted(
-        &self,
-        i: ir::ValueId,
-        past: usize,
-    ) -> (Map<ir::ValueId, ir::BinOp>, Set<ir::ValueId>) {
-        let limit = i128::from(COUNT_LIMIT);
+    /// The list `xs` inside the loop `h` heads, at the loop's entry, where
+    /// every trip keeps its length: a header parameter every trip passes on
+    /// itself or a `replaceAt` of itself, or fields of a header parameter
+    /// every trip passes on unchanged.
+    fn entry_list(&self, h: usize, entry: &[ir::ValueId], xs: ir::ValueId) -> Option<Entry> {
+        if let Some(arg) = self.entry_len_of(h, entry, xs) {
+            return Some(Entry {
+                arg,
+                fields: Vec::new(),
+            });
+        }
+        let mut fields = Vec::new();
+        let mut at = xs;
+        while let Some(inst @ ir::Inst::GetField { agg, .. }) = self.inst(at) {
+            fields.push(inst.clone());
+            at = *agg;
+        }
+        fields.reverse();
+        let k = self.param(h, at).filter(|_| !fields.is_empty())?;
+        let kept = self.latches(h).all(|args| args.get(k) == Some(&at));
+        kept.then(|| entry.get(k).copied())
+            .flatten()
+            .map(|arg| Entry { arg, fields })
+    }
+
+    /// What holds for an index `i` inside `ends` in every block past its
+    /// guard.
+    fn counted(&self, i: ir::ValueId, ends: (i128, i128), past: usize) -> Counts {
         let mut range: Map<ir::ValueId, (i128, i128)> = Map::default();
-        range.insert(i, (1, limit.saturating_sub(1)));
+        range.insert(i, ends);
         let mut plain = Map::default();
         let mut divisors = Set::default();
         let blocks: Vec<&ir::Block> = (self.code.iter())
@@ -406,9 +535,20 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 if range.contains_key(dest) {
                     continue;
                 }
-                if let (ir::BinOp::Div | ir::BinOp::Rem, Some((low, _))) = (op, of(rhs)) {
-                    if low >= 1 {
+                if let (ir::BinOp::Div | ir::BinOp::Rem, Some((c, d))) = (op, of(rhs)) {
+                    if c >= 1 {
                         divisors.insert(*dest);
+                        // A value that isn't negative, divided by one at
+                        // least `1`, stays between `0` and itself.
+                        if let Some((a, b)) = of(lhs).filter(|(a, _)| *a >= 0) {
+                            let ends = match op {
+                                ir::BinOp::Div => {
+                                    (a.checked_div(d).unwrap_or(0), b.checked_div(c).unwrap_or(b))
+                                }
+                                _ => (0, b.min(d.saturating_sub(1))),
+                            };
+                            range.insert(*dest, ends);
+                        }
                     }
                     continue;
                 }
@@ -440,7 +580,11 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 break;
             }
         }
-        (plain, divisors)
+        Counts {
+            plain,
+            divisors,
+            ranges: range,
+        }
     }
 
     /// `plan` carried out on a copy of the code.
@@ -451,10 +595,23 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             .collect();
         // The test, at the end of the entry block.
         let mut test = Vec::new();
-        let mut emit = |code: &mut ir::Code, ty: ir::Type, f: &dyn Fn(ir::ValueId) -> ir::Inst| {
+        let emit = |code: &mut ir::Code,
+                    test: &mut Vec<ir::Inst>,
+                    ty: ir::Type,
+                    f: &dyn Fn(ir::ValueId) -> ir::Inst| {
             let dest = code.value(ty);
             test.push(f(dest));
             dest
+        };
+        // Every constant the test reads is at least `0`.
+        let constant = |code: &mut ir::Code, test: &mut Vec<ir::Inst>, c: i128| {
+            emit(code, test, ir::Type::I64, &|dest| ir::Inst::Const {
+                dest,
+                value: ir::Const::Int {
+                    bits: Magnitude::new(u128::try_from(c).unwrap_or(0)),
+                    negative: false,
+                },
+            })
         };
         let compare = |op, prim, lhs, rhs| {
             move |dest| ir::Inst::Binary {
@@ -466,55 +623,66 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 site: ir::Site::NONE,
             }
         };
-        let zero = emit(&mut code, ir::Type::I64, &|dest| ir::Inst::Const {
-            dest,
-            value: ir::Const::Int {
-                bits: Magnitude::new(0),
-                negative: false,
-            },
-        });
-        let mut all = emit(
-            &mut code,
-            ir::Type::I1,
-            &compare(ir::BinOp::Ge, Prim::I64, plan.lo0, zero),
-        );
-        for (xs, by_hi) in &plan.lens {
-            let len = emit(&mut code, ir::Type::I64, &|dest| ir::Inst::ArrayLen {
-                dest,
-                array: *xs,
+        let zero = constant(&mut code, &mut test, 0);
+        let mut tests = vec![(ir::BinOp::Ge, plan.lo0, zero)];
+        for (entry, end, strict) in &plan.lens {
+            let mut xs = entry.arg;
+            for field in &entry.fields {
+                let ty = (field.results().first()).map(|r| self.code.ty_of(*r));
+                xs = emit(
+                    &mut code,
+                    &mut test,
+                    ty.or_ice("a field read has a result"),
+                    &|dest| {
+                        let mut read = field.clone();
+                        if let ir::Inst::GetField { dest: d, agg, .. } = &mut read {
+                            (*d, *agg) = (dest, xs);
+                        }
+                        read
+                    },
+                );
+            }
+            let len = emit(&mut code, &mut test, ir::Type::I64, &|dest| {
+                ir::Inst::ArrayLen { dest, array: xs }
             });
-            let op = if *by_hi { ir::BinOp::Lt } else { ir::BinOp::Le };
+            let end = match end {
+                Ends::Value(v) => *v,
+                Ends::Const(c) => constant(&mut code, &mut test, *c),
+            };
+            let op = if *strict {
+                ir::BinOp::Lt
+            } else {
+                ir::BinOp::Le
+            };
+            tests.push((op, end, len));
+        }
+        for (start, c) in &plan.below {
+            let c = constant(&mut code, &mut test, *c);
+            tests.push((ir::BinOp::Lt, *start, c));
+        }
+        let mut all = None;
+        for (op, lhs, rhs) in tests {
             let fits = emit(
                 &mut code,
+                &mut test,
                 ir::Type::I1,
-                &compare(op, Prim::I64, plan.hi0, len),
+                &compare(op, Prim::I64, lhs, rhs),
             );
-            all = emit(
-                &mut code,
-                ir::Type::I1,
-                &compare(ir::BinOp::BitAnd, Prim::Bool, all, fits),
-            );
+            all = Some(match all {
+                Some(all) => emit(
+                    &mut code,
+                    &mut test,
+                    ir::Type::I1,
+                    &compare(ir::BinOp::BitAnd, Prim::Bool, all, fits),
+                ),
+                None => fits,
+            });
         }
-        let (plain, divisors) = match plan.down {
-            Some((i, past)) => {
-                let limit = emit(&mut code, ir::Type::I64, &|dest| ir::Inst::Const {
-                    dest,
-                    value: ir::Const::Int {
-                        bits: Magnitude::new(u128::from(COUNT_LIMIT)),
-                        negative: false,
-                    },
-                });
-                let below = emit(
-                    &mut code,
-                    ir::Type::I1,
-                    &compare(ir::BinOp::Lt, Prim::I64, plan.hi0, limit),
-                );
-                all = emit(
-                    &mut code,
-                    ir::Type::I1,
-                    &compare(ir::BinOp::BitAnd, Prim::Bool, all, below),
-                );
-                self.counted(i, past)
+        let all = all.or_ice("the test asks at least the start");
+        let (plain, divisors) = match plan.counted {
+            Some((i, ends, past)) => {
+                let counts = self.counted(i, ends, past);
+                (counts.plain, counts.divisors)
             }
             None => (Map::default(), Set::default()),
         };

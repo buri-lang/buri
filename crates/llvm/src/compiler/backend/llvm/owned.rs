@@ -17,7 +17,10 @@
 //! once too, and a swap loop tests its list's count once before the loop, not
 //! on every step. A copy on the way in costs what the loop's first splice
 //! would have paid for it. Only a jump takes a list over; a parameter that a
-//! branch or a switch reaches is left out.
+//! branch or a switch reaches is left out. So is a loop that may leave on an
+//! element it read before its first splice ([`walks`]): a union-find `find`
+//! often leaves on its first trip, and a test on the way in costs it more
+//! than the splices' own tests.
 
 use crate::compiler::middle::ir;
 use crate::hash::{Map, Set};
@@ -59,14 +62,20 @@ pub fn find(
     // Values named anywhere that could take a second count on them.
     let mut shared: Set<ir::ValueId> = Set::default();
     let mut operands = Vec::new();
-    for block in code.blocks() {
+    // The blocks each list is spliced in, and each element read's list.
+    let mut splices: Vec<(ir::ValueId, usize)> = Vec::new();
+    let mut elements: Vec<(ir::ValueId, ir::ValueId)> = Vec::new();
+    for (at, block) in code.blocks().iter().enumerate() {
         for inst in &block.insts {
             match inst {
                 ir::Inst::ArrayLen { .. }
                 | ir::Inst::DecRef { .. }
                 | ir::Inst::MakeStruct { .. }
                 | ir::Inst::MakeEnum { .. } => continue,
-                ir::Inst::ArrayGet { index, .. } => {
+                ir::Inst::ArrayGet {
+                    dest, array, index, ..
+                } => {
+                    elements.push((*array, *dest));
                     shared.insert(*index);
                     continue;
                 }
@@ -81,6 +90,7 @@ pub fn find(
                     fresh: f,
                 } => {
                     spliced.insert(list);
+                    splices.push((list, at));
                     if f {
                         fresh.push(dest);
                     }
@@ -149,7 +159,7 @@ pub fn find(
     let mut useful: Set<ir::ValueId> = flagged
         .iter()
         .copied()
-        .filter(|p| spliced.contains(p))
+        .filter(|p| spliced.contains(p) && !walks(code, *p, &splices, &elements, &is_list))
         .collect();
     let mut work: Vec<ir::ValueId> = useful.iter().copied().collect();
     while let Some(p) = work.pop() {
@@ -164,4 +174,92 @@ pub fn find(
         safe,
         entered: useful,
     }
+}
+
+/// Whether the loop that carries list `p` in a block parameter may leave
+/// before it splices `p`, on a test that reads `p`'s elements: a walk through
+/// the list by what it holds, as a union-find root search is. Such a walk
+/// often leaves on its first trip, so a takeover on the way in costs a count
+/// test that a splice inside would have spent only where it runs.
+fn walks(
+    code: &ir::Code,
+    p: ir::ValueId,
+    splices: &[(ir::ValueId, usize)],
+    elements: &[(ir::ValueId, ir::ValueId)],
+    is_list: impl Fn(ir::ValueId) -> bool,
+) -> bool {
+    let Some(header) = code.blocks().iter().position(|b| b.params.contains(&p)) else {
+        return false;
+    };
+    // The blocks that reach the header again: the loop and what enters it.
+    let preds = code.preds();
+    let mut back: Set<usize> = Set::default();
+    let mut work = vec![header];
+    while let Some(b) = work.pop() {
+        for pred in preds.get(ir::BlockId::at(b)) {
+            if back.insert(pred.index()) {
+                work.push(pred.index());
+            }
+        }
+    }
+    // Values made from `p`'s elements, through instructions and jumps. A list
+    // made from them, as a replace of one is, is no element.
+    let mut read: Set<ir::ValueId> = (elements.iter())
+        .filter(|(list, _)| *list == p)
+        .map(|(_, dest)| *dest)
+        .collect();
+    if read.is_empty() {
+        return false;
+    }
+    let mut operands = Vec::new();
+    loop {
+        let known = read.len();
+        for block in code.blocks() {
+            for inst in &block.insts {
+                operands.clear();
+                inst.operands(&mut operands);
+                if operands.iter().any(|v| read.contains(v)) {
+                    read.extend(inst.results().iter().copied().filter(|v| !is_list(*v)));
+                }
+            }
+            for t in block.term.targets() {
+                let params = &code.get(t.block).params;
+                for (param, a) in params.iter().zip(&t.args) {
+                    if read.contains(a) && !is_list(*param) {
+                        read.insert(*param);
+                    }
+                }
+            }
+        }
+        if read.len() == known {
+            break;
+        }
+    }
+    // The blocks from the header up to the first splice of `p`, and each
+    // test there that leaves the loop. A block that ends unreachable is no
+    // way out.
+    let mut seen: Set<usize> = Set::default();
+    let mut work = vec![header];
+    seen.insert(header);
+    while let Some(b) = work.pop() {
+        if splices.contains(&(p, b)) {
+            continue;
+        }
+        let term = &code.get(ir::BlockId::at(b)).term;
+        let tested = match term {
+            ir::Term::Branch { cond: v, .. } | ir::Term::Switch { on: v, .. } => read.contains(v),
+            _ => false,
+        };
+        for t in term.targets() {
+            let to = t.block.index();
+            let ends = matches!(code.get(t.block).term, ir::Term::Unreachable);
+            if tested && !back.contains(&to) && !ends {
+                return true;
+            }
+            if seen.insert(to) {
+                work.push(to);
+            }
+        }
+    }
+    false
 }

@@ -706,6 +706,14 @@ mod deferred_overflow;
 // they stop, and what a trip costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod countdown_loops;
+// Loops that count an index up to a constant over lists: what they answer,
+// where they stop, and what a trip costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod bounded_loops;
+// Loops that walk a list by what they read from it: what they answer, and
+// what a walk that replaces nothing costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod walk_loops;
 // Loops that count down and push once a trip: what they answer with the
 // list's room set aside on the way in, and how many blocks they take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
