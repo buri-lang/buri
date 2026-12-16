@@ -2289,9 +2289,9 @@ struct Edges<'m> {
     start: Vec<u32>,
     at: Vec<u32>,
     indexed: usize,
-    /// By number, the demands a read taken out of `at`'s places came from,
-    /// empty while none was.
-    gone: Vec<bool>,
+    /// The demands, by number, that reads taken out of `at`'s places came
+    /// from, each once a read.
+    gone: Vec<u32>,
     /// The places `index` last moved `at` from, kept to be written again.
     spare: Vec<u32>,
     /// The declarations holding such a style.
@@ -2393,11 +2393,7 @@ impl<'m> Edges<'m> {
         for (owner, reads) in parts {
             let sorted = self.indexed.clamp(reads.start, reads.end);
             for read in &mut self.list[reads.start..sorted] {
-                let from = std::mem::replace(&mut read.0, GONE) as usize;
-                if self.gone.len() <= from {
-                    self.gone.resize(from.saturating_add(1), false);
-                }
-                self.gone[from] = true;
+                self.gone.push(std::mem::replace(&mut read.0, GONE));
             }
             for read in &mut self.list[sorted..reads.end] {
                 read.0 = GONE;
@@ -2538,42 +2534,72 @@ impl<'m> Edges<'m> {
 
     /// Indexes the list again when `start` holds the first `k` demands'
     /// places, keeping the order those were in: each demand's old places,
-    /// less any taken out, then its new ones, as sorting it all would.
+    /// less any taken out, then its new ones, as sorting it all would. The
+    /// places of the demands neither change touches move as they are, a
+    /// run at a time.
     fn reindex(&mut self, k: usize) {
+        const TOOK: u32 = 1 << 31;
         let tail = &self.list[self.indexed..];
         let count = self.count();
-        let mut next = vec![0u32; count.saturating_add(1)];
-        let mut sorted = tail.len();
+        // Each demand's new reads, with `TOOK` set where one was taken out.
+        let mut next = vec![0u32; count];
+        let mut touched = Vec::new();
         for &(from, _) in tail {
             if from != GONE {
                 let n = &mut next[from as usize];
+                if *n == 0 {
+                    touched.push(from);
+                }
                 *n = n.saturating_add(1);
             }
         }
+        for &from in &self.gone {
+            let n = &mut next[from as usize];
+            if *n == 0 {
+                touched.push(from);
+            }
+            *n |= TOOK;
+        }
+        touched.sort_unstable();
+        let mut sorted = tail.len();
+        let old = std::mem::take(&mut self.at);
         let mut at = std::mem::take(&mut self.spare);
         at.clear();
-        at.reserve(self.at.len().saturating_add(tail.len()));
-        self.start.resize(count.saturating_add(1), 0);
-        let mut old = self.start[0] as usize;
-        for (d, slot) in next.iter_mut().enumerate().take(count) {
-            let here = at.len() as u32;
-            if d < k {
-                let end = self.start[d.saturating_add(1)] as usize;
-                let places = &self.at[old..end];
-                if self.gone.get(d) == Some(&true) {
-                    sorted = sorted.saturating_add(places.len());
-                    let list = &self.list;
-                    at.extend(places.iter().filter(|&&p| list[p as usize].0 != GONE));
-                } else {
-                    at.extend_from_slice(places);
+        at.reserve(old.len().saturating_add(tail.len()));
+        let start = &mut self.start;
+        start.resize(count.saturating_add(1), start[k]);
+        // Moves the places of the demands from `from` to `to` as they are,
+        // and their starts with them.
+        let run = |start: &mut [u32], at: &mut Vec<u32>, from: usize, to: usize| {
+            let (lo, hi) = (start[from] as usize, start[to] as usize);
+            let by = (at.len() as u32).wrapping_sub(start[from]);
+            at.extend_from_slice(&old[lo..hi]);
+            if by != 0 {
+                for s in &mut start[from..to] {
+                    *s = s.wrapping_add(by);
                 }
-                old = end;
             }
-            self.start[d] = here;
-            let new = std::mem::replace(slot, at.len() as u32);
-            at.resize(at.len().saturating_add(new as usize), 0);
+        };
+        let mut moved = 0;
+        for d in touched {
+            let d = d as usize;
+            run(start, &mut at, moved, d);
+            let places = &old[start[d] as usize..start[d.saturating_add(1)] as usize];
+            start[d] = at.len() as u32;
+            let n = next[d];
+            if n & TOOK != 0 {
+                sorted = sorted.saturating_add(places.len());
+                let list = &self.list;
+                at.extend(places.iter().filter(|&&p| list[p as usize].0 != GONE));
+            } else {
+                at.extend_from_slice(places);
+            }
+            next[d] = at.len() as u32;
+            at.resize(at.len().saturating_add((n & !TOOK) as usize), 0);
+            moved = d.saturating_add(1);
         }
-        self.start[count] = at.len() as u32;
+        run(start, &mut at, moved, count);
+        start[count] = at.len() as u32;
         for (place, &(from, _)) in (self.indexed..).zip(tail) {
             if from != GONE {
                 let i = &mut next[from as usize];
@@ -2582,7 +2608,8 @@ impl<'m> Edges<'m> {
             }
         }
         crate::profile::work(crate::profile::Work::StyleReadsSorted, sorted);
-        self.spare = std::mem::replace(&mut self.at, at);
+        self.at = at;
+        self.spare = old;
         self.gone.clear();
         self.indexed = self.list.len();
     }
