@@ -535,11 +535,12 @@ pub fn find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.name == name)
 }
 
-/// A command that answers once reads each source once for its keys
-/// ([`crate::build::actions::remember_reads`]); under `--watch` it answers
-/// again after the disk moves, so it reads afresh.
+/// A command that answers once reads each source once
+/// ([`crate::build::actions::remember_reads`]). Under `--watch` it answers
+/// again after the disk moves, and `--check-reproducible` reads the tree
+/// afresh for each of its two builds, so both read again.
 fn once(args: &Args, command: fn(&Args) -> i32) -> i32 {
-    if !args.flags.watch {
+    if !args.flags.watch && !args.flags.check_reproducible {
         crate::build::actions::remember_reads();
     }
     counted(args, command)
