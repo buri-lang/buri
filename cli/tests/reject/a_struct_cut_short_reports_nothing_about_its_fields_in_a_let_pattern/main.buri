@@ -1,0 +1,8 @@
+// EXPECT: this `struct` body is missing its closing `}`
+struct Route {
+  id: Int,
+
+export fn route(r: Route): Int {
+  let Route { spare } = r;
+  spare
+}

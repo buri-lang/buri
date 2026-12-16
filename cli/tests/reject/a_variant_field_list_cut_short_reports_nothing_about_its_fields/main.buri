@@ -1,0 +1,16 @@
+// EXPECT: this variant field list is missing its closing `}`
+enum Shape {
+  Circle { radius: Int,
+  Square(Int),
+}
+
+export fn area(s: Shape): Int {
+  match (s) {
+    .Circle { radius, spare } => radius + spare,
+    .Square(n) => n,
+  }
+}
+
+export fn circle(): Shape {
+  .Circle { radius: 1, spare: 2 }
+}

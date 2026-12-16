@@ -1,0 +1,9 @@
+// EXPECT: this `impl` body is missing its closing `}`
+struct Person { id: Int }
+
+impl Person {
+  fn name(self): Str { "person" }
+
+  fn age(self): Int { 1 }
+
+export fn age(p: Person): Int { p.age() + p.height() }

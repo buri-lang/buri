@@ -348,15 +348,22 @@ fn repair(
     pass: Pass,
     module: &mut Module,
 ) -> Vec<Diagnostic> {
-    let (mut errors, repaired) = if pass != Pass::First {
-        (errors, None)
+    let (mut errors, repaired, closer) = if pass != Pass::First {
+        (errors, None, None)
     } else {
         match missing_closer(text, tokens, &errors, file, allow_bodyless) {
-            Some(found) => found,
-            None => match early_semicolon(text, tokens, &errors, file, allow_bodyless) {
-                Some(found) => found,
-                None => deleted_strays(text, tokens, errors, file, allow_bodyless),
-            },
+            Some((found, kept)) => {
+                let (repaired, closer) = kept.unzip();
+                (found, repaired, closer)
+            }
+            None => {
+                let (found, repaired) =
+                    match early_semicolon(text, tokens, &errors, file, allow_bodyless) {
+                        Some(found) => found,
+                        None => deleted_strays(text, tokens, errors, file, allow_bodyless),
+                    };
+                (found, repaired, None)
+            }
         }
     };
     for e in &mut errors {
@@ -367,6 +374,9 @@ fn repair(
         *module = parse_inner(&repaired, shared, file, allow_bodyless, Pass::Again, false)
             .0
             .module;
+        if let Some(closer) = closer {
+            mark_cut_short(module, closer);
+        }
     }
     errors
 }
@@ -447,6 +457,27 @@ fn early_semicolon(
     None
 }
 
+/// Marks the declaration that the closer [`repair`] wrote at `closer` ends,
+/// or that holds it in a variant's payload, as cut short: its members are a
+/// guess, so nothing is reported about the names it lacks.
+#[cold]
+fn mark_cut_short(module: &mut Module, closer: u32) {
+    let ends = |span: Span| span.end == closer.saturating_add(1);
+    for item in &mut module.items {
+        match item {
+            Item::Struct(d) if ends(d.span) => d.recovered = true,
+            Item::Trait(d) if ends(d.span) => d.recovered = true,
+            Item::Impl(d) if ends(d.span) => d.recovered = true,
+            Item::Enum(d) if d.span.start < closer && closer < d.span.end => d.recovered = true,
+            _ => {}
+        }
+    }
+}
+
+/// A copy of the source with a missing closer written in, and the offset the
+/// closer landed at.
+type Closing = (String, u32);
+
 /// A closing delimiter the indentation says is missing.
 ///
 /// A missing `}` or `)` is rarely noticed where it belongs: the parser reads
@@ -469,7 +500,7 @@ fn missing_closer(
     errors: &[Diagnostic],
     file: FileId,
     allow_bodyless: bool,
-) -> Option<(Vec<Diagnostic>, Option<String>)> {
+) -> Option<(Vec<Diagnostic>, Option<Closing>)> {
     let (opener, at) = unclosed_by_indentation(text, tokens)?;
     closed_by(text, tokens, errors, file, allow_bodyless, opener, at).or_else(|| {
         let after = at.saturating_add(1);
@@ -487,7 +518,7 @@ fn closed_by(
     allow_bodyless: bool,
     opener: usize,
     at: u32,
-) -> Option<(Vec<Diagnostic>, Option<String>)> {
+) -> Option<(Vec<Diagnostic>, Option<Closing>)> {
     let token = match tokens.kind(opener) {
         TokenKind::LBrace => "}",
         TokenKind::LParen => ")",
@@ -539,8 +570,8 @@ fn closed_by(
             .0
             .errors
     };
-    let kept = in_place(text, at as usize, &close)
-        .filter(|kept| reread(kept).len() <= again.len().saturating_sub(1));
+    let kept = in_place(text, at, &close)
+        .filter(|(kept, _)| reread(kept).len() <= again.len().saturating_sub(1));
     Some((again, kept))
 }
 
@@ -594,14 +625,15 @@ fn closed_at(
 
 /// `text` with `close` written at `at`, and as many blanks beside it dropped,
 /// so that every offset stays where it was — all but those of a `,` or `;`
-/// between the two, which no part of the tree points at.
-fn in_place(text: &str, at: usize, close: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let blank = |i: usize| bytes.get(i) == Some(&b' ');
+/// between the two, which no part of the tree points at. With the offset the
+/// closer landed at.
+fn in_place(text: &str, at: u32, close: &str) -> Option<(String, u32)> {
     // `at` is never 0: the closer goes after its opener.
-    if close.len() == 1 && blank(at.saturating_sub(1)) {
-        let head = text.get(..at.saturating_sub(1))?;
-        return Some(format!("{head}{close}{}", text.get(at..)?));
+    let before = at.saturating_sub(1);
+    let (at, i) = (at as usize, before as usize);
+    if close.len() == 1 && text.as_bytes().get(i) == Some(&b' ') {
+        let head = text.get(..i)?;
+        return Some((format!("{head}{close}{}", text.get(at..)?), before));
     }
     let rest = text.get(at..)?;
     let spot = rest.find(&" ".repeat(close.len()))?;
@@ -611,7 +643,7 @@ fn in_place(text: &str, at: usize, close: &str) -> Option<String> {
     }
     let head = text.get(..at)?;
     let tail = rest.get(spot.checked_add(close.len())?..)?;
-    Some(format!("{head}{close}{between}{tail}"))
+    Some((format!("{head}{close}{between}{tail}"), at as u32))
 }
 
 /// The first delimiter the indentation says was never closed: its token, and
@@ -1905,9 +1937,11 @@ impl<'a> Parser<'a> {
             TokenKind::KeywordExport => self.kind_at(self.pos.saturating_add(1)),
             t => t,
         };
-        next != member
-            && (matches!(next, TokenKind::KeywordFn | TokenKind::KeywordLet)
-                || starts_declaration(next))
+        // `export fn` starting a line backs out of the body as `fn` does.
+        if next == member {
+            return member == TokenKind::KeywordFn && self.member_back_out();
+        }
+        (matches!(next, TokenKind::KeywordFn | TokenKind::KeywordLet) || starts_declaration(next))
             && (self.indent_at(self.span().start) <= self.indent_at(open.start)
                 || self.braces_unclosed())
     }
@@ -3606,6 +3640,7 @@ impl<'a> Parser<'a> {
         // second thing to fix.
         if !recovered || self.is(Punctuation::RBrace) {
             self.expect_close(Punctuation::RBrace, "`enum`", open)?;
+            recovered |= self.closed == Closed::Absent;
         }
         let span = start.to(self.prev_span());
         let variants = self.tree.since(at);
@@ -3744,6 +3779,7 @@ impl<'a> Parser<'a> {
             exported,
             span,
             docs,
+            recovered: self.closed == Closed::Absent,
         })
     }
 
@@ -3820,6 +3856,7 @@ impl<'a> Parser<'a> {
             self_ty,
             methods,
             span: start.to(self.prev_span()),
+            recovered: self.closed == Closed::Absent,
         })
     }
 

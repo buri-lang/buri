@@ -1,0 +1,12 @@
+// EXPECT: this `impl` body is missing its closing `}`
+trait Named {
+  fn name(self): Str;
+  fn title(self): Str;
+}
+
+struct Person { id: Int }
+
+impl Named for Person {
+  fn name(self): Str { "person" }
+
+export fn name(p: Person): Str { p.name() }

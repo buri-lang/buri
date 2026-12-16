@@ -1302,6 +1302,8 @@ impl<'a> Checker<'a> {
                     def: TyDef::Struct { fields: Dense::new(), form: struct_form(d) },
                     exported: d.exported,
                     span: d.name.span,
+                    cut_short: d.recovered,
+                    methods_cut_short: false,
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
             }
@@ -1314,6 +1316,8 @@ impl<'a> Checker<'a> {
                     def: TyDef::Enum { variants: Variants::new() },
                     exported: d.exported,
                     span: d.name.span,
+                    cut_short: d.recovered,
+                    methods_cut_short: false,
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
                 // Refused here, before any signature names it, so that every
@@ -1367,6 +1371,7 @@ impl<'a> Checker<'a> {
                     is_effect: d.is_effect,
                     exported: d.exported,
                     span: d.name.span,
+                    cut_short: d.recovered,
                 });
                 self.declare(module, d.name, Sym::Trait(id), d.exported);
             }
@@ -1989,9 +1994,7 @@ impl<'a> Checker<'a> {
                                         span: f.span,
                                     })
                                     .collect(),
-                                form: StructForm::Record {
-                                    cut_short: d.recovered,
-                                },
+                                form: StructForm::Record,
                             },
                             tree::StructBody::Tuple(fields) => TyDef::Struct {
                                 fields: t
@@ -3488,6 +3491,12 @@ impl<'a> Checker<'a> {
             return;
         }
 
+        // Which methods a body cut short declares or supplies is the parser's
+        // guess, so none is reported as missing or as not the trait's: the
+        // `}` is the one error.
+        let guessed = d.recovered || self.tables.trait_(trait_id).cut_short;
+        self.tables.tycon_mut(self_con).methods_cut_short |= guessed;
+
         // Register the methods, checked against the trait's signatures.
         let trait_methods = self.tables.trait_(trait_id).methods.clone();
         let mut supplied = trait_methods.map(|_| None);
@@ -3498,6 +3507,9 @@ impl<'a> Checker<'a> {
                 .zip(trait_methods.entries())
                 .find(|(_, (_, m))| m.name == mname)
             else {
+                if guessed {
+                    continue;
+                }
                 let t = self.tables.trait_(trait_id).name.clone();
                 let n = mname.to_string();
                 self.templated("impl-unknown-method", method.name.span)
@@ -3561,7 +3573,7 @@ impl<'a> Checker<'a> {
             .filter(|(_, s)| s.is_none())
             .map(|(m, _)| m.name.clone())
             .collect();
-        if !missing.is_empty() {
+        if !missing.is_empty() && !guessed {
             let t = self.tables.trait_(trait_id).name.clone();
             let c = self.tables.tycon(self_con).name.clone();
             let missing = crate::diagnostics::names(&missing);
@@ -3732,6 +3744,8 @@ impl<'a> Checker<'a> {
                     );
                 return;
             }
+            // See `TyCon::methods_cut_short`.
+            self.tables.tycon_mut(con).methods_cut_short |= d.recovered;
         }
 
         for (sub, method) in self.tree(module).list(d.methods).iter().enumerate() {
@@ -4043,7 +4057,7 @@ impl<'a> Checker<'a> {
         let name = tycon.name.clone();
         let field = match &tycon.def {
             TyDef::Struct {
-                form: StructForm::Record { .. },
+                form: StructForm::Record,
                 fields,
             } if !fields.is_empty() => Err("its fields are named".to_string()),
             TyDef::Struct { fields, .. } => match fields.as_slice() {
@@ -4554,9 +4568,7 @@ fn bound_phrase(tables: &Tables, name: &str, bounds: &[TraitId]) -> String {
 /// Which form `d` is written in, with a tuple struct's generics and fields.
 fn struct_form(d: &tree::StructDecl) -> StructForm {
     match d.body {
-        tree::StructBody::Record(_) => StructForm::Record {
-            cut_short: d.recovered,
-        },
+        tree::StructBody::Record(_) => StructForm::Record,
         tree::StructBody::Tuple(fields) => StructForm::Tuple(TupleDecl {
             generics: d.generics,
             fields,
@@ -4586,6 +4598,7 @@ mod tests {
                 is_effect: false,
                 exported: true,
                 span: Span::NONE,
+                cut_short: false,
             })
         })
     }

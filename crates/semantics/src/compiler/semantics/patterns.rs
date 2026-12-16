@@ -336,6 +336,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             };
             let Some(index) = self.c.tables.variant_index(*con, head) else {
                 self.report_no_variant(*con, head, span);
+                self.poisoned_payload(payload);
                 return typed::PatKind::Error;
             };
             return self.variant_pattern(*con, index, args, payload, span);
@@ -399,9 +400,13 @@ impl<'a, 'b> Infer<'a, 'b> {
                     };
                     let Some(index) = self.c.tables.variant_index(con, vname) else {
                         self.report_no_variant(con, vname, span);
+                        self.poisoned_payload(payload);
                         return typed::PatKind::Error;
                     };
                     self.variant_pattern(con, index, &args, payload, span)
+                } else if self.c.tables.tycon(con).cut_short {
+                    self.poisoned_payload(payload);
+                    typed::PatKind::Error
                 } else {
                     let fields = self.struct_field_patterns(con, &args, payload, span);
                     typed::PatKind::Struct { con, fields }
@@ -458,6 +463,11 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     fn report_no_variant(&mut self, con: TyConId, name: &str, span: Span) {
+        // Which variants an enum cut short has is the parser's guess: see
+        // `TyCon::cut_short`.
+        if self.c.tables.tycon(con).cut_short {
+            return;
+        }
         let ty = self.c.tables.tycon(con).name.clone();
         let (note, fix) = no_variant_advice(&self.c.tables, con, name);
         let d = self
@@ -479,6 +489,12 @@ impl<'a, 'b> Infer<'a, 'b> {
         payload: Option<PatPayloadData>,
         span: Span,
     ) -> typed::PatKind {
+        // Which fields its variants have is the parser's guess too, so a
+        // pattern of one is checked as if it were broken, and binds its names.
+        if self.c.tables.tycon(con).cut_short {
+            self.poisoned_payload(payload);
+            return typed::PatKind::Error;
+        }
         let variant = self.c.tables.tycon(con).variant(index);
         // A variant is exported exactly when its enum is, so this fires only
         // where a private enum reached another module through a signature.

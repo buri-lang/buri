@@ -577,10 +577,8 @@ pub enum TyDef {
 /// Which of the two struct declarations a struct has.
 #[derive(Clone, Debug)]
 pub enum StructForm {
-    /// `struct S { a: T }`, built with a struct literal. `cut_short` when the
-    /// body's `}` is missing, so that which fields it has is the parser's
-    /// guess and a field it lacks is not reported.
-    Record { cut_short: bool },
+    /// `struct S { a: T }`, built with a struct literal.
+    Record,
     /// `struct S(T)`, whose name is its constructor.
     Tuple(TupleDecl),
 }
@@ -595,7 +593,7 @@ pub struct TupleDecl {
 
 impl StructForm {
     pub fn is_record(&self) -> bool {
-        matches!(self, StructForm::Record { .. })
+        matches!(self, StructForm::Record)
     }
 }
 
@@ -620,23 +618,20 @@ pub struct TyCon {
     pub def: TyDef,
     pub exported: bool,
     pub span: Span,
+    /// Whether its body's closer is missing, or for an enum a variant or a
+    /// payload's, so that which fields or variants it has is the parser's
+    /// guess. Nothing reports a field or variant a use names that it lacks,
+    /// or one it has that a use leaves out: the closer is the one error.
+    pub cut_short: bool,
+    /// Whether an `impl` for it, or a trait one implements, is missing its
+    /// `}`, so that which methods it has is the parser's guess. Nothing
+    /// reports a method a call names that it lacks.
+    pub methods_cut_short: bool,
 }
 
 impl TyCon {
     pub fn arity(&self) -> usize {
         self.generics.len()
-    }
-
-    /// Whether this is a struct whose body's `}` is missing: see
-    /// [`StructForm::Record`].
-    pub fn is_cut_short(&self) -> bool {
-        matches!(
-            self.def,
-            TyDef::Struct {
-                form: StructForm::Record { cut_short: true },
-                ..
-            }
-        )
     }
 
     pub fn variants(&self) -> &Variants {
@@ -770,6 +765,11 @@ pub struct TraitInfo {
     pub is_effect: bool,
     pub exported: bool,
     pub span: Span,
+    /// Whether its body's `}` is missing, so that which methods it declares
+    /// is the parser's guess. Nothing reports a method an `impl` supplies
+    /// that it lacks, one an `impl` leaves out, or one a call through it
+    /// names.
+    pub cut_short: bool,
 }
 
 impl TraitInfo {
@@ -1140,6 +1140,8 @@ impl Default for Tables {
                 def: TyDef::Prim(*p),
                 exported: true,
                 span: Span::NONE,
+                cut_short: false,
+                methods_cut_short: false,
             });
         }
         t

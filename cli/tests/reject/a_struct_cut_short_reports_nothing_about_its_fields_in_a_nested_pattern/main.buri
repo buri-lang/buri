@@ -1,0 +1,10 @@
+// EXPECT: this `struct` body is missing its closing `}`
+struct Route {
+  id: Int,
+
+export fn route(r: Option<Route>): Int {
+  match (r) {
+    .Some(Route { spare }) => spare,
+    .None => 0,
+  }
+}

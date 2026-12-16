@@ -326,8 +326,9 @@ pub struct EnumDecl {
     pub exported: bool,
     pub span: Span,
     pub docs: Docs,
-    /// Whether a variant was skipped for not reading, so that `variants` may
-    /// be short of what was written.
+    /// Whether a variant was skipped for not reading, or the body or a
+    /// payload is missing its closer, so that `variants` may be short of what
+    /// was written.
     pub recovered: bool,
 }
 
@@ -381,6 +382,9 @@ pub struct TraitDecl {
     pub exported: bool,
     pub span: Span,
     pub docs: Docs,
+    /// Whether the body's `}` is missing, so that which methods it declares
+    /// is the parser's guess.
+    pub recovered: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -394,6 +398,9 @@ pub struct ImplDecl {
     pub self_ty: TypeId,
     pub methods: List<FnDecl>,
     pub span: Span,
+    /// Whether the body's `}` is missing, so that which methods it supplies
+    /// is the parser's guess.
+    pub recovered: bool,
 }
 
 #[derive(Clone, Debug)]

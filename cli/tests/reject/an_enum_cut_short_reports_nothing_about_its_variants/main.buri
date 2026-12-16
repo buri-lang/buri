@@ -1,0 +1,31 @@
+// EXPECT: this `enum` is missing its closing `}`
+enum Shape {
+  Circle(Int),
+
+export fn sides(s: Shape): Int {
+  match (s) {
+    .Circle(n) => n,
+    .Square(n) => n,
+    Shape.Triangle(n) => n,
+  }
+}
+
+export fn hexagon(): Shape {
+  Shape.Hexagon
+}
+
+export fn octagon(): Shape {
+  Shape.Octagon(8)
+}
+
+export fn heptagon(): Shape {
+  Shape.Heptagon { sides: 7 }
+}
+
+export fn pentagon(): Shape {
+  .Pentagon { sides: 5 }
+}
+
+export fn nonagon(): Shape {
+  .Nonagon(9)
+}

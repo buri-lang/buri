@@ -1,0 +1,19 @@
+// EXPECT: this `enum` is missing its closing `}`
+enum Shape {
+  Circle { radius: Int },
+  Square(Int),
+
+export fn area(s: Shape): Int {
+  match (s) {
+    .Circle { radius, spare } => radius + spare,
+    .Square(a, b) => a + b,
+  }
+}
+
+export fn circle(): Shape {
+  .Circle { spare: 2 }
+}
+
+export fn square(): Shape {
+  .Square(1, 2)
+}

@@ -3076,7 +3076,7 @@ fn check_unused_declarations(
             // a reader writes, and the type is the finding.
             TyDef::Struct {
                 fields,
-                form: StructForm::Record { .. },
+                form: StructForm::Record,
             } => {
                 // A `derive` is a fold over one type definition, so a type
                 // that derives anything has every field of it read.

@@ -1,0 +1,7 @@
+// EXPECT: this `trait` body is missing its closing `}`
+trait Named {
+  fn name(self): Str;
+
+fn show<T: Named>(x: T): Str { x.title() }
+
+export fn one(): Int { 1 }

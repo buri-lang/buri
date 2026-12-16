@@ -27,6 +27,9 @@ enum Static {
     Const(ConstId),
     /// A tuple struct's name, which constructs one: `Meters(9.8)`.
     TupleStruct(TyConId, TupleDecl),
+    /// `Enum.Name` for a variant an enum cut short does not declare, which is
+    /// not reported: see `TyCon::cut_short`.
+    Guessed,
 }
 
 /// A call that supplied the wrong number of things, and what it was measured
@@ -969,8 +972,15 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
         // `Shape.Circle` — a qualified variant.
         if let Some(Sym::Ty(con)) = self.c.scope(self.module).name(head).cloned() {
-            let index = self.c.tables.variant_index(con, name)?;
-            return Some(Static::Variant(con, index));
+            return match self.c.tables.variant_index(con, name) {
+                Some(index) => Some(Static::Variant(con, index)),
+                None => self
+                    .c
+                    .tables
+                    .tycon(con)
+                    .cut_short
+                    .then_some(Static::Guessed),
+            };
         }
         None
     }
@@ -1110,6 +1120,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let head_span = self.tree().span(callee);
                 self.construct_variant(con, index, args, span, expected, head_span)
             }
+            Some(Static::Guessed) => self.error_expr(span),
             Some(Static::TupleStruct(con, decl)) => {
                 let head_span = self.tree().span(callee);
                 self.construct_tuple_struct(con, decl, explicit, args, span, expected, head_span)
@@ -2088,7 +2099,7 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     fn report_no_method(&mut self, recv: &Ty, name: &str, span: Span) {
-        if recv.is_error() {
+        if recv.is_error() || self.methods_guessed(recv) {
             return;
         }
         if self.is_unsolved(recv) {
@@ -2164,6 +2175,20 @@ impl<'a, 'b> Infer<'a, 'b> {
         d.notes.extend(notes);
         // After the binds: every `bind` re-renders the page's own fix over it.
         d.fix(fix);
+    }
+
+    /// Whether which methods `recv` has is the parser's guess: see
+    /// [`TyCon::methods_cut_short`] and [`TraitInfo::cut_short`].
+    fn methods_guessed(&self, recv: &Ty) -> bool {
+        let tables = &self.c.tables;
+        match recv.kind() {
+            TyKind::Con(con, _) => tables.tycon(*con).methods_cut_short,
+            TyKind::Param(i) => self
+                .generics
+                .get(*i as usize)
+                .is_some_and(|g| g.bounds.iter().any(|b| tables.trait_(*b).cut_short)),
+            _ => false,
+        }
     }
 
     /// Whether a type has no module to declare a method in (SPEC 6.7.3).
@@ -2280,6 +2305,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.templated("tuple-struct-not-called", span);
                     self.error_expr(span)
                 }
+                Static::Guessed => self.error_expr(span),
             };
         }
 
@@ -2402,7 +2428,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let mut near = None;
         if let TyKind::Con(con, _) = ty.kind() {
             // See `build_struct_lit`: the struct's `}` is the one error.
-            if self.c.tables.tycon(*con).is_cut_short() {
+            if self.c.tables.tycon(*con).cut_short {
                 return;
             }
             let names: Vec<String> = self
@@ -2522,6 +2548,11 @@ impl<'a, 'b> Infer<'a, 'b> {
             return self.error_expr(span);
         };
         let Some(index) = self.c.tables.variant_index(*con, name) else {
+            // See `build_struct_lit`: which variants an enum cut short has
+            // is the parser's guess.
+            if self.c.tables.tycon(*con).cut_short {
+                return self.error_expr(span);
+            }
             let ty = self.c.tables.tycon(*con).name.clone();
             let (note, fix) =
                 crate::compiler::semantics::patterns::no_variant_advice(&self.c.tables, *con, name);
@@ -2639,7 +2670,11 @@ impl<'a, 'b> Infer<'a, 'b> {
                 args,
                 checked: &checked,
             };
-            self.report_wrong_value_count(head_span, &name, &shape, &call);
+            // See `build_struct_lit`: which values a variant of an enum cut
+            // short holds is the parser's guess.
+            if !self.c.tables.tycon(con).cut_short {
+                self.report_wrong_value_count(head_span, &name, &shape, &call);
+            }
             checked
         };
         let ty = Ty::con(con, targs.clone());
@@ -2708,8 +2743,12 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
 
         // A record-like enum variant: `.Rect { width, height }`.
-        if let Some((con, index)) = self.struct_lit_variant(head, expected) {
-            return self.build_record_variant(con, index, fields, span, expected, head_span);
+        match self.struct_lit_variant(head, expected) {
+            Some(Some((con, index))) => {
+                return self.build_record_variant(con, index, fields, span, expected, head_span);
+            }
+            Some(None) => return self.error_expr(span),
+            None => {}
         }
 
         let explicit = match self.tree().expr(head) {
@@ -2756,7 +2795,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // Which fields a body cut short declares is the parser's guess, so a
         // field named here is neither unknown nor missing: the `}` is the one
         // error.
-        if self.c.tables.tycon(con).is_cut_short() {
+        if self.c.tables.tycon(con).cut_short {
             return self.error_expr(span);
         }
         let ty = Ty::con(con, targs.clone());
@@ -3029,21 +3068,26 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
+    /// The variant a struct literal's head names, or `Some(None)` for one an
+    /// enum cut short does not declare: see `Static::Guessed`.
     fn struct_lit_variant(
         &mut self,
         head: ExprId,
         expected: Option<&Ty>,
-    ) -> Option<(TyConId, VariantId)> {
+    ) -> Option<Option<(TyConId, VariantId)>> {
         match self.tree().expr(head) {
             V::DotVariant { name, .. } => {
                 let TyKind::Con(con, _) = self.resolve(expected?).kind() else {
                     return None;
                 };
-                let index = self.c.tables.variant_index(*con, name)?;
-                Some((*con, index))
+                match self.c.tables.variant_index(*con, name) {
+                    Some(index) => Some(Some((*con, index))),
+                    None => self.c.tables.tycon(*con).cut_short.then_some(None),
+                }
             }
             V::Field { .. } => match self.static_ref(head) {
-                Some(Static::Variant(con, index)) => Some((con, index)),
+                Some(Static::Variant(con, index)) => Some(Some((con, index))),
+                Some(Static::Guessed) => Some(None),
                 _ => None,
             },
             _ => None,
@@ -3059,6 +3103,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         expected: Option<&Ty>,
         head_span: Span,
     ) -> typed::Expr {
+        // See `build_struct_lit`.
+        if self.c.tables.tycon(con).cut_short {
+            return self.error_expr(span);
+        }
         // The one variant, for the reason `construct_variant` gives.
         let (owner, arity, variant) = self.variant_to_build(con, index);
         if owner != self.module && !variant.exported {
