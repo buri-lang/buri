@@ -1878,7 +1878,15 @@ impl<'a> Parser<'a> {
     /// opened at `open` holds, `member`, back at the body's own indentation:
     /// a body that reaches one was never closed. One indented further is a
     /// mistake inside the body.
+    #[inline]
     fn declaration_follows(&self, member: TokenKind, open: Span) -> bool {
+        self.peek() != member && self.declaration_next(member, open)
+    }
+
+    /// [`Parser::declaration_follows`] past a token that isn't a member's.
+    #[cold]
+    #[inline(never)]
+    fn declaration_next(&self, member: TokenKind, open: Span) -> bool {
         let next = match self.peek() {
             TokenKind::KeywordExport => self.kind_at(self.pos.saturating_add(1)),
             t => t,
@@ -1928,6 +1936,8 @@ impl<'a> Parser<'a> {
 
     /// The diagnostic itself, at the point the separator belongs, with the
     /// edit that writes it — which is what makes it an editor quick fix.
+    #[cold]
+    #[inline(never)]
     fn separator_missing(&mut self, construct: &str) {
         let prev = self.prev_span();
         self.missing_token("missing-comma", prev, ",")
@@ -2102,6 +2112,8 @@ impl<'a> Parser<'a> {
     /// `;`, and a file that stops short lacks every closer still open. Each
     /// adds its token to the first one's edit rather than making an error of
     /// its own, so the one fix writes all of them and the code it leaves reads.
+    #[cold]
+    #[inline(never)]
     fn missing_token(&mut self, code: &str, prev: Span, token: &str) -> &mut Diagnostic {
         let at = Span::point(prev.file, prev.end as usize);
         if let Some(first) = self.extendable(prev) {
@@ -5082,6 +5094,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The missing `}` of the hole whose expression starts at token `at`.
+    #[cold]
+    #[inline(never)]
+    fn hole_unclosed(&mut self, at: usize) {
+        // The `${` the hole opens with: the end of the text before it.
+        let text = self.tokens.span(at.saturating_sub(1));
+        let opened = Span::new(
+            text.file,
+            text.end.saturating_sub(2) as usize,
+            text.end as usize,
+        );
+        let prev = self.prev_span();
+        self.missing_token("unclosed-delimiter", prev, "}")
+            .bind("construct", "interpolation")
+            .bind("token", "`}`")
+            .secondary_span(opened, "opened here");
+    }
+
     /// `head` is where the tree keeps the text before the first hole, when
     /// there is any.
     fn template(&mut self, head: Option<u32>, start: Span) -> PResult<Read<ExprId>> {
@@ -5095,13 +5125,7 @@ impl<'a> Parser<'a> {
             });
         }
         loop {
-            // The `${` the hole opens with: the end of the text before it.
-            let opened = self.prev_span();
-            let opened = Span::new(
-                opened.file,
-                opened.end.saturating_sub(2) as usize,
-                opened.end as usize,
-            );
+            let hole_at = self.pos;
             let hole = self.expr()?;
             self.scratch.parts.push(PartData {
                 text: NONE,
@@ -5130,11 +5154,7 @@ impl<'a> Parser<'a> {
                     // `"${name"`: the lexer ended the template at a quote that
                     // came where the hole's `}` belongs.
                     if self.src.as_bytes().get(self.span().start as usize) == Some(&b'"') {
-                        let prev = self.prev_span();
-                        self.missing_token("unclosed-delimiter", prev, "}")
-                            .bind("construct", "interpolation")
-                            .bind("token", "`}`")
-                            .secondary_span(opened, "opened here");
+                        self.hole_unclosed(hole_at);
                     }
                     if !self.text_here().is_empty() {
                         let ix = self.text_into_tree();

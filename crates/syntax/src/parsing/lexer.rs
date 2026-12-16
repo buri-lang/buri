@@ -1213,14 +1213,6 @@ impl<'a> Lexer<'a> {
                     return;
                 }
                 Class::Digit => literal!(start, self.number(start)),
-                // `"${name"`: a quote straight inside a hole whose string
-                // would run to the end of its line ends the template instead,
-                // and the parser reports the hole's missing `}`.
-                Class::Quote
-                    if self.holes.last() == Some(&0) && !closes_on_its_line(src, start) =>
-                {
-                    literal!(start, self.resume_template(records.len()))
-                }
                 Class::Quote => literal!(start, self.string_or_template(records.len())),
                 Class::Apostrophe => literal!(start, (Char, self.char_literal(start))),
                 Class::LBrace => {
@@ -1673,16 +1665,39 @@ impl<'a> Lexer<'a> {
 
     /// A string, or a template's head, as token `at`.
     fn string_or_template(&mut self, at: usize) -> (TokenKind, u32) {
+        let quote = self.pos;
         self.pos = self.pos.saturating_add(1); // the opening quote
         let from = self.tokens.cooked.len();
         let end = self.scan_str_body();
         if end == StrEnd::Hole {
             self.holes.push(0);
             self.text(TokenKind::TemplateHead, from)
+        } else if end == StrEnd::Unterminated && self.holes.last() == Some(&0) {
+            self.quote_ends_the_template(quote, from, at)
         } else {
             self.mark(end, at);
             self.text(TokenKind::Str, from)
         }
+    }
+
+    /// `"${name"`: a quote straight inside a hole whose string runs to the
+    /// end of its line ends the template instead, and the parser reports the
+    /// hole's missing `}`. What reading the string wrote is taken back.
+    #[cold]
+    #[inline(never)]
+    fn quote_ends_the_template(
+        &mut self,
+        quote: usize,
+        from: usize,
+        at: usize,
+    ) -> (TokenKind, u32) {
+        self.tokens.cooked.truncate(from);
+        let read = self
+            .errors
+            .partition_point(|e| (e.span.start as usize) < quote);
+        self.errors.truncate(read);
+        self.pos = quote;
+        self.resume_template(at)
     }
 
     /// Resumes template text after the `}` that closes a hole, as token `at`.
@@ -2036,15 +2051,6 @@ fn plain_decimal(src: &[u8], start: usize) -> Option<(u64, usize)> {
         b'_' | b'.' | b'e' | b'E' | b'x' | b'X' | b'o' | b'O' | b'b' | b'B' => None,
         _ => Some((value, at)),
     }
-}
-
-/// Whether another quote follows the one at `quote` on its line. A string
-/// can't span a line break, so one with no closing quote there is not a string.
-fn closes_on_its_line(src: &[u8], quote: usize) -> bool {
-    src.iter()
-        .skip(quote.saturating_add(1))
-        .take_while(|&&b| b != b'\n')
-        .any(|&b| b == b'"')
 }
 
 /// Where the run of ordinary string content from `at` ends: at the first
