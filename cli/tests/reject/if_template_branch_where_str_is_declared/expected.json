@@ -1,0 +1,1 @@
+{"severity":"error","message":"expected `Str`, found `Template`","code":"type-mismatch","location":{"file":"cmd/if_template_branch_where_str_is_declared/main.buri","line":4,"column":23,"endLine":6,"endColumn":2,"text":"fn label(n: Int): Str {","label":"the declared return type is `Str`"},"expected":"`Str`","actual":"`Template`","notes":[],"related":[]}

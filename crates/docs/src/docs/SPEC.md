@@ -241,7 +241,9 @@ The same goes for `T: Show` in a generic body, since `T` might have a
 hand-written `Show`: write `"${x.show(ctx)}"`, not `"${x}"`.
 
 In argument position a `Str` widens to a `Template`, so `io.println(ctx, "hi")`
-type-checks. It's the language's only implicit conversion.
+type-checks. So does a plain arm, branch or element beside a template one, in
+either order: `match (n) { 0 => "none", _ => "${n} items" }` is a `Template`.
+It's the language's only implicit conversion.
 
 Write `\$` for a literal dollar sign before a brace.
 

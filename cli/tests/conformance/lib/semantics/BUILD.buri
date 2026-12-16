@@ -15,6 +15,7 @@ library {
             "test/lambdas.buri",
             "test/namespaces.buri",
             "test/reachability.buri",
+            "test/template_joins.buri",
             "test/traits.buri",
             "test/values.buri",
             "test/variance.buri",

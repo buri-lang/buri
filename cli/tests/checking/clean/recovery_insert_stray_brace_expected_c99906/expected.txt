@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
- --> main.buri:4:5
-  |
-4 |     ? export b: Int,
-  |     ^
-  |
-  = fix: delete it

@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> main.buri:38:31
+   |
+38 |     assert.equal(ts.map(alloc(, ), fn(t) => str.format(alloc(), t)), ["plain", "n=4"]);
+   |                               ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

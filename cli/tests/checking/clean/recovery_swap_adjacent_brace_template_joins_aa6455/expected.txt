@@ -1,0 +1,9 @@
+error: expected `else`, found `{` [unexpected-token]
+  --> main.buri:31:36
+   |
+31 |     let u = if (n < 5) { "small" } { else "n=${n}" };
+   |                                    ^
+   |
+   = expected: `else`
+   = actual: `{`
+   = fix: delete it — the `else` branch follows

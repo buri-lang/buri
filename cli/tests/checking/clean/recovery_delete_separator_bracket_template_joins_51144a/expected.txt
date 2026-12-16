@@ -1,0 +1,7 @@
+error: an array element ends with `,` [missing-comma]
+  --> main.buri:32:74
+   |
+32 |     assert.equal([str.format(alloc(), t), str.format(alloc(), u)], ["n=3" "small"]);
+   |                                                                          ^
+   |
+   = fix: write `,` here

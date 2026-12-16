@@ -1,0 +1,33 @@
+error: this lambda parameter list is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:31:37
+   |
+31 |                 onPress: .Some(fn(c => {
+   |                                     ^^
+   |
+  --> main.buri:31:34
+   |
+31 |                 onPress: .Some(fn(c => {
+   |                                  ^ opened here
+   |
+   = fix: write `)` here
+error: expected `=>`, found `,` [unexpected-token]
+  --> main.buri:38:19
+   |
+38 |                 }),
+   |                   ^
+   |
+   = expected: `=>`
+   = actual: `,`
+   = fix: write `=>` here
+error: this function body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:99:2
+   |
+99 | }
+   |  ^
+   |
+  --> main.buri:22:36
+   |
+22 | fn toaster<C: Ui>(ctx: C): Node<C> {
+   |                                    ^ opened here
+   |
+   = fix: write `}` here

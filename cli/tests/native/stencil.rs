@@ -2287,6 +2287,7 @@ const CORPUS_COMPILES: &[&str] = &[
     "semantics/lambdas.buri",
     "semantics/namespaces.buri",
     "semantics/reachability.buri",
+    "semantics/template_joins.buri",
     "semantics/traits.buri",
     "semantics/values.buri",
     "semantics/handed_on.buri",

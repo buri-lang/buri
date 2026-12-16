@@ -1,0 +1,11 @@
+// EXPECT: has no variant `Zebra`
+from "node" import { NodeHost };
+
+enum Only {
+  One,
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let o: Only = .Zebra;
+  .Ok(())
+}

@@ -47,6 +47,10 @@ test "a callback parameter takes a lambda whose body is a template" {
     assert.equal(label(fn(x) => "n=${x}"), "n=3");
 }
 
+test "a callback parameter takes a lambda whose if has one template branch" {
+    assert.equal(label(fn(x) => if (x > 0) { "n=${x}" } else { "none" }), "n=3");
+}
+
 test "an annotated binding takes a lambda whose body is a template" {
     let f: fn(Int) => Str = fn(x) => "n=${x}";
     assert.equal(f(7), "n=7");

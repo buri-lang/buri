@@ -1,0 +1,30 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:25:48
+   |
+25 |     assert.equal(str.format(alloc(), t, "zero");
+   |                                                ^
+   |
+  --> main.buri:25:17
+   |
+25 |     assert.equal(str.format(alloc(), t, "zero");
+   |                 ^ opened here
+   |
+   = fix: write `)` here
+error: `equal` takes 2 arguments, but 1 was given [argument-count]
+  --> main.buri:25:5
+   |
+25 |     assert.equal(str.format(alloc(), t, "zero");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 2
+   = actual: 1
+   = fix: pass `equal` the following arguments: equal<T: Equal>(actual: T, expected: T)
+error: `format` takes 2 arguments, but 3 were given [argument-count]
+  --> main.buri:25:18
+   |
+25 |     assert.equal(str.format(alloc(), t, "zero");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 2
+   = actual: 3
+   = fix: pass `format` the following arguments: format<C: Allocator>(ctx: C, template: Template)

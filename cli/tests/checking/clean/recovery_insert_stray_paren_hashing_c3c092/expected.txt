@@ -1,7 +1,0 @@
-error: unexpected `@` [stray-token]
-  --> main.buri:20:35
-   |
-20 |     assert.equal(uuid.zero().hash(@ ), uuid.zero().hash());
-   |                                   ^
-   |
-   = fix: delete it

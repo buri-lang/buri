@@ -1,0 +1,16 @@
+error: a call argument ends with `,` [missing-comma]
+  --> main.buri:38:32
+   |
+38 |     assert.equal(ts.map(alloc()fn ,(t) => str.format(alloc(), t)), ["plain", "n=4"]);
+   |                                ^
+   |
+   = fix: write `,` here
+error: expected `(`, found `,` [unexpected-token]
+  --> main.buri:38:35
+   |
+38 |     assert.equal(ts.map(alloc()fn ,(t) => str.format(alloc(), t)), ["plain", "n=4"]);
+   |                                   ^
+   |
+   = expected: `(`
+   = actual: `,`
+   = fix: write `(` here

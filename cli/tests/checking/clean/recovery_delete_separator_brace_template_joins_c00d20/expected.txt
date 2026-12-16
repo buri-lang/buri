@@ -1,0 +1,7 @@
+error: a match arm ends with `,` [missing-comma]
+  --> main.buri:12:20
+   |
+12 |         0 => "zero"
+   |                    ^
+   |
+   = fix: write `,` here

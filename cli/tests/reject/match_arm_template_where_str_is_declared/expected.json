@@ -1,0 +1,1 @@
+{"severity":"error","message":"expected `Str`, found `Template`","code":"type-mismatch","location":{"file":"cmd/match_arm_template_where_str_is_declared/main.buri","line":8,"column":10,"endLine":8,"endColumn":22,"text":"    _ => \"many: ${n}\",","label":"the expected type is `Str`"},"expected":"`Str`","actual":"`Template`","notes":[],"related":[]}

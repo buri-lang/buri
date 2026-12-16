@@ -61,34 +61,34 @@ impl<'a, 'b> Infer<'a, 'b> {
                     span,
                 };
                 let lit = self.subst.fresh_int(lit, span);
-                self.unify_at(span, &lit, &ty, "the scrutinee");
+                self.unify_at(span, &lit, &ty, "the scrutinee is");
                 typed::PatKind::Int(typed::Magnitude::new(value), negative)
             }
             P::LitFloat {
                 value, negative, ..
             } => {
                 let lit = self.subst.fresh_float(span);
-                self.unify_at(span, &lit, &ty, "the scrutinee");
+                self.unify_at(span, &lit, &ty, "the scrutinee is");
                 typed::PatKind::Float(if negative { -value } else { value })
             }
             P::LitStr { value, .. } => {
                 let s = self.prim(Prim::Str);
-                self.unify_at(span, &s, &ty, "the scrutinee");
+                self.unify_at(span, &s, &ty, "the scrutinee is");
                 typed::PatKind::Str(value.into())
             }
             P::LitChar { value, .. } => {
                 let c = self.prim(Prim::Char);
-                self.unify_at(span, &c, &ty, "the scrutinee");
+                self.unify_at(span, &c, &ty, "the scrutinee is");
                 typed::PatKind::Char(value)
             }
             P::LitBool { value, .. } => {
                 let b = self.prim(Prim::Bool);
-                self.unify_at(span, &b, &ty, "the scrutinee");
+                self.unify_at(span, &b, &ty, "the scrutinee is");
                 typed::PatKind::Bool(value)
             }
 
             P::Unit { .. } => {
-                self.unify_at(span, &Ty::UNIT, &ty, "the scrutinee");
+                self.unify_at(span, &Ty::UNIT, &ty, "the scrutinee is");
                 typed::PatKind::Unit
             }
 
@@ -287,7 +287,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let local = match self.or_alternative_local(name) {
             Some(existing) => {
                 let existing_ty = self.local_ty(existing);
-                self.unify_at(span, ty, &existing_ty, "the other alternative");
+                self.unify_at(span, ty, &existing_ty, "the other alternative is");
                 existing
             }
             None => {
@@ -748,10 +748,10 @@ fn no_variant_advice(
         // An enum with no variant is never a pattern's or a value's type: a
         // signature that names it gets the error type instead.
         None => (
-            Some(format!(
-                "its variants are {}",
-                crate::diagnostics::names(&variants)
-            )),
+            Some(match variants.as_slice() {
+                [only] => format!("its only variant is `{only}`"),
+                _ => format!("its variants are {}", crate::diagnostics::names(&variants)),
+            }),
             None,
         ),
     }

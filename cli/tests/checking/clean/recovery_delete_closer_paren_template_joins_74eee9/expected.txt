@@ -1,0 +1,12 @@
+error: this array is missing its closing `]` [unclosed-delimiter]
+  --> main.buri:32:83
+   |
+32 |     assert.equal([str.format(alloc(), t), str.format(alloc(), u)], ["n=3", "small");
+   |                                                                                   ^
+   |
+  --> main.buri:32:68
+   |
+32 |     assert.equal([str.format(alloc(), t), str.format(alloc(), u)], ["n=3", "small");
+   |                                                                    ^ opened here
+   |
+   = fix: write `]` here

@@ -1,0 +1,12 @@
+error: `Only` has no variant `Zebra` [unknown-variant]
+ --> cmd/unknown_variant_of_a_one_variant_enum/main.buri:9:17
+  |
+9 |   let o: Only = .Zebra;
+  |                 ^^^^^^
+  |
+  = its only variant is `One`
+  = fix: name a variant the enum declares
+
+    The fix names a near miss when there is one. Otherwise the diagnostic prints
+    the enum's declaration.
+

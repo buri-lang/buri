@@ -1,0 +1,8 @@
+error: expected `Str`, found `Template` [type-mismatch]
+ --> cmd/match_arm_template_where_str_is_declared/main.buri:8:10
+  |
+8 |     _ => "many: ${n}",
+  |          ^^^^^^^^^^^^ the expected type is `Str`
+  |
+  = expected: `Str`
+  = actual: `Template`

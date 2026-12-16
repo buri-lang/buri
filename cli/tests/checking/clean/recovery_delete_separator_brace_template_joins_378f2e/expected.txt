@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:31:53
+   |
+31 |     let u = if (n < 5) { "small" } else { "n=${n}" }
+   |                                                     ^
+   |
+   = fix: write `;` here

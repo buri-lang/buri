@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
-   --> main.buri:103:20
-    |
-103 |         Allocator: ? alloc(),
-    |                    ^
-    |
-    = fix: delete it

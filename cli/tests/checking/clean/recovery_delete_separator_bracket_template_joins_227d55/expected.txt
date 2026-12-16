@@ -1,0 +1,7 @@
+error: an array element ends with `,` [missing-comma]
+  --> main.buri:37:22
+   |
+37 |     let ts = ["plain" "n=${n}"];
+   |                      ^
+   |
+   = fix: write `,` here

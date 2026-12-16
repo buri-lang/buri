@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> main.buri:93:40
+   |
+93 |     assert.equal(io.readAllBytes(ctx)[ ,104, 0, 105, 255, 0]);
+   |                                        ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

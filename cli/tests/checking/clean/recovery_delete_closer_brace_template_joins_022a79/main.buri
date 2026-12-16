@@ -1,0 +1,39 @@
+// SPEC 3.6: a `Str` widens to a `Template` where a `Template` is wanted, so a
+// match, an `if` or an array literal mixing the two is a `Template` whichever
+// comes first.
+
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect/testing" import { alloc };
+
+test "a match whose plain arms come before its template arm is a template" {
+    let n = 2;
+    let t = match (n) {
+        0 => "zero",
+        1 => "one",
+        _ => "n=${n}",
+    };
+    assert.equal(str.format(alloc(), t), "n=2");
+}
+
+test "a plain arm before a template arm keeps its own text" {
+    let n = 0;
+    let t = match (n) {
+        0 => "zero",
+        _ => "n=${n}",
+    };
+    assert.equal(str.format(alloc(), t), "zero");
+}
+
+test "an if whose plain branch comes first is a template" {
+    let n = 3;
+    let t = if (n > 5) { "big" } else { "n=${n}" };
+    let u = if (n < 5) { "small"  else { "n=${n}" };
+    assert.equal([str.format(alloc(), t), str.format(alloc(), u)], ["n=3", "small"]);
+}
+
+test "an array whose plain element comes first holds templates" {
+    let n = 4;
+    let ts = ["plain", "n=${n}"];
+    assert.equal(ts.map(alloc(), fn(t) => str.format(alloc(), t)), ["plain", "n=4"]);
+}

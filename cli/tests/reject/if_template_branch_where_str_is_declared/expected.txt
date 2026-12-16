@@ -1,0 +1,8 @@
+error: expected `Str`, found `Template` [type-mismatch]
+ --> cmd/if_template_branch_where_str_is_declared/main.buri:4:23
+  |
+4 | fn label(n: Int): Str {
+  |                       ^ the declared return type is `Str`
+  |
+  = expected: `Str`
+  = actual: `Template`

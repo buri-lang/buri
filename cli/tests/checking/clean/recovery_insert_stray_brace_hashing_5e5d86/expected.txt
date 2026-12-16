@@ -1,0 +1,9 @@
+error: expected `;`, found `,` [unexpected-token]
+  --> main.buri:37:20
+   |
+37 |     assert.notEqual, (bigint.of(42).hash(), bigint.of(-42).hash());
+   |                    ^
+   |
+   = expected: `;`
+   = actual: `,`
+   = fix: write `;` here

@@ -1,0 +1,9 @@
+error: expected `let`, found `n` [unexpected-token]
+  --> main.buri:29:5
+   |
+29 |     n let = 3;
+   |     ^
+   |
+   = expected: `let`
+   = actual: `n`
+   = fix: write `let` first: `let n`

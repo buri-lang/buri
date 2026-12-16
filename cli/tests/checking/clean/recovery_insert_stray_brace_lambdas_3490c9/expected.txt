@@ -1,7 +1,0 @@
-error: unexpected `?` [stray-token]
-   --> main.buri:104:5
-    |
-104 |     ? };
-    |     ^
-    |
-    = fix: delete it

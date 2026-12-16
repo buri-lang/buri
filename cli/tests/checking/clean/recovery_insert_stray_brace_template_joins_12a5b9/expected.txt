@@ -1,0 +1,9 @@
+error: expected `{`, found `extra` [unexpected-token]
+  --> main.buri:31:41
+   |
+31 |     let u = if (n < 5) { "small" } else extra { "n=${n}" };
+   |                                         ^^^^^
+   |
+   = expected: `{`
+   = actual: `extra`
+   = fix: write `{` here

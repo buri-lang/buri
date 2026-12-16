@@ -1,0 +1,14 @@
+error: an array element ends with `,` [missing-comma]
+  --> main.buri:32:74
+   |
+32 |     assert.equal([str.format(alloc(), t), str.format(alloc(), u)], ["n=3"extra , "small"]);
+   |                                                                          ^
+   |
+   = fix: write `,` here
+error: there is nothing named `extra` in scope [unknown-name]
+  --> main.buri:32:74
+   |
+32 |     assert.equal([str.format(alloc(), t), str.format(alloc(), u)], ["n=3"extra , "small"]);
+   |                                                                          ^^^^^
+   |
+   = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports

@@ -5,7 +5,7 @@ error: `//platform/cloudflare_worker` has no entry `main` [unknown-entry]
   |                                                                                                  ^^^^^^
   |
   = each `name` in `entries` is one of the platform's entries, and its `function` fills it
-  = fix: its entries are fetch
+  = fix: use an entry it offers: `fetch`
 
     For example:
 

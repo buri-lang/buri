@@ -1,0 +1,12 @@
+error: this `if` condition is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:31:22
+   |
+31 |     let u = if (n < 5, ) { "small" } else { "n=${n}" };
+   |                      ^
+   |
+  --> main.buri:31:16
+   |
+31 |     let u = if (n < 5, ) { "small" } else { "n=${n}" };
+   |                ^ opened here
+   |
+   = fix: write `)` here

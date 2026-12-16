@@ -1,0 +1,11 @@
+// EXPECT: expected `Str`, found `Template`
+from "node" import { NodeHost };
+
+fn label(n: Int): Str {
+  if (n > 1) { "many ${n}" } else { "one" }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let _ = label(2);
+  .Ok(())
+}

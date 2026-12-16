@@ -1,0 +1,29 @@
+error: `if` requires an `else` branch [missing-else]
+  --> main.buri:31:24
+   |
+31 |     let u = if (n < 5) { "small"  else { "n=${n}" };
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = `if` is an expression, so both branches must produce a value of the same type
+   = fix: add `else { ... }`; an `if` is an expression, so it has a value either way
+error: expected `;`, found `else` [unexpected-token]
+  --> main.buri:31:35
+   |
+31 |     let u = if (n < 5) { "small"  else { "n=${n}" };
+   |                                   ^^^^
+   |
+   = expected: `;`
+   = actual: `else`
+   = fix: write `;` here
+error: this `test` body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:39:2
+   |
+39 | }
+   |  ^
+   |
+  --> main.buri:28:59
+   |
+28 | test "an if whose plain branch comes first is a template" {
+   |                                                           ^ opened here
+   |
+   = fix: write `}` here

@@ -2,7 +2,7 @@
 title: An output fills the entries its platform offers
 message: '`{platform}` has no entry `{entry}`'
 note: each `name` in `entries` is one of the platform's entries, and its `function` fills it
-fix: 'its entries are {entries}'
+fix: 'use an entry it offers: {entries}'
 reproduction: none
 ---
 # An output fills the entries its platform offers

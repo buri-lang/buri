@@ -1,0 +1,9 @@
+error: expected an integer literal, found `Str` [type-mismatch]
+ --> cmd/match_arm_disagrees_with_the_arms_above/main.buri:9:10
+  |
+9 |     _ => "many",
+  |          ^^^^^^ each arm above is an integer literal
+  |
+  = expected: an integer literal
+  = actual: `Str`
+  = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one

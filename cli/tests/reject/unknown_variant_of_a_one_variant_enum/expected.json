@@ -1,0 +1,1 @@
+{"severity":"error","message":"`Only` has no variant `Zebra`","code":"unknown-variant","location":{"file":"cmd/unknown_variant_of_a_one_variant_enum/main.buri","line":9,"column":17,"endLine":9,"endColumn":23,"text":"  let o: Only = .Zebra;"},"fix":"name a variant the enum declares","notes":["its only variant is `One`"],"related":[]}

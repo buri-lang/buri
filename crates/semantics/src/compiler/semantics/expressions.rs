@@ -198,7 +198,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     }
                     // A type nothing has pinned yet is pinned here, to `()`.
                     if self.is_unsolved(&ty) {
-                        self.unify_at(span, &ty, &Ty::UNIT, "a statement");
+                        self.unify_at(span, &ty, &Ty::UNIT, "a statement is");
                     } else if !outside_test && !matches!(ty.kind(), TyKind::Unit | TyKind::Error) {
                         let shown = self.show_ty(&ty);
                         let d = self
@@ -266,7 +266,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let value_span = self.tree().span(value);
         let value_hir = self.check_expr(value, expected.as_ref());
         if let Some(exp) = &expected {
-            self.unify_at(value_span, &value_hir.ty, exp, "the annotation");
+            self.unify_at(value_span, &value_hir.ty, exp, "the annotation is");
         }
         let ty = expected.unwrap_or(value_hir.ty);
 
@@ -431,6 +431,14 @@ impl<'a, 'b> Infer<'a, 'b> {
         e
     }
 
+    /// Whether a value of type `got` joining others of type `slot` makes them
+    /// all `Template`s: SPEC 3.6 widens a `Str` where a `Template` is wanted,
+    /// so a match, an `if` or an array literal is a `Template` whether its
+    /// first template comes before or after its plain strings.
+    fn widens_to_template(&self, slot: &Ty, got: &Ty) -> bool {
+        self.as_prim(slot) == Some(Prim::Str) && self.as_prim(got) == Some(Prim::Template)
+    }
+
     fn check_expr_inner(&mut self, e: ExprId, expected: Option<&Ty>) -> typed::Expr {
         match self.tree().expr(e) {
             V::Int { value, raw, span } => {
@@ -524,12 +532,23 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let c = self.check_expr(cond, Some(&bool_ty));
                 // The condition must have type `Bool`. There is no truthiness.
                 let cond_span = self.tree().span(cond);
-                self.unify_at(cond_span, &c.ty, &bool_ty, "an `if` condition");
-                let t = self.check_block(then, expected);
-                let f = self.check_expr(else_, expected.or(Some(&t.ty.clone())));
+                self.unify_at(cond_span, &c.ty, &bool_ty, "an `if` condition is");
+                let mut t = self.check_block(then, expected);
+                let mut f = self.check_expr(else_, expected.or(Some(&t.ty.clone())));
+                // A template branch beside a plain one makes the `if` a
+                // `Template`, and what it stands in judges that once. A plain
+                // `then` is widened only without an expected type, which the
+                // `else` was then checked against and is the better place to
+                // report a mismatch.
+                let template = self.prim(Prim::Template);
+                if expected.is_none() && self.widens_to_template(&t.ty, &f.ty) {
+                    t = self.coerce(t, Some(&template));
+                } else if self.widens_to_template(&f.ty, &t.ty) {
+                    f = self.coerce(f, Some(&template));
+                }
                 // Both branches must have the same type.
                 let else_span = self.tree().span(else_);
-                self.unify_at(else_span, &f.ty, &t.ty, "the other branch");
+                self.unify_at(else_span, &f.ty, &t.ty, "the other branch is");
                 let ty = t.ty;
                 typed::Expr::new(
                     typed::ExprKind::If {
@@ -646,7 +665,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let int_ty = self.prim(Prim::I64);
                 let i = self.check_expr(index, Some(&int_ty));
                 let index_span = self.tree().span(index);
-                self.unify_at(index_span, &i.ty, &int_ty, "an index");
+                self.unify_at(index_span, &i.ty, &int_ty, "an index is");
                 let bty = self.resolve(&b.ty);
                 let elem = match bty.kind() {
                     TyKind::Array(e) => *e,
@@ -1218,7 +1237,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         for (a, want) in args.iter().zip(params) {
             let checked = self.check_expr(*a, Some(want));
             let aspan = self.tree().span(*a);
-            self.unify_at(aspan, &checked.ty, want, "the parameter type");
+            self.unify_at(aspan, &checked.ty, want, "the parameter type is");
             out.push(checked);
         }
     }
@@ -1298,7 +1317,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.ty_lists.push(params);
                 return self.refuse_selfless_call(name, args, span);
             };
-            self.unify_at(r.span, &r.ty, want, "the receiver");
+            self.unify_at(r.span, &r.ty, want, "the receiver is");
             param_types = rest;
             hir_args.push(r);
         }
@@ -2685,19 +2704,24 @@ impl<'a, 'b> Infer<'a, 'b> {
     fn check_array(&mut self, elems: &[ExprId], span: Span, expected: Option<&Ty>) -> typed::Expr {
         // Literals take their type from context, so `let c: [F32] = [1.5]`
         // makes every element an F32.
-        let elem_ty = match expected.map(|t| self.resolve(t).kind()) {
-            Some(TyKind::Array(e)) => *e,
-            _ => self.fresh(span),
+        let (mut elem_ty, from_context) = match expected.map(|t| self.resolve(t).kind()) {
+            Some(TyKind::Array(e)) => (*e, true),
+            _ => (self.fresh(span), false),
         };
-        let checked: Vec<typed::Expr> = elems
-            .iter()
-            .map(|e| {
-                let c = self.check_expr(*e, Some(&elem_ty));
-                let espan = self.tree().span(*e);
-                self.unify_at(espan, &c.ty, &elem_ty, "the element type");
-                c
-            })
-            .collect();
+        let mut checked: Vec<typed::Expr> = Vec::with_capacity(elems.len());
+        for e in elems {
+            let c = self.check_expr(*e, Some(&elem_ty));
+            if !from_context && self.widens_to_template(&elem_ty, &c.ty) {
+                elem_ty = self.prim(Prim::Template);
+                checked = checked
+                    .into_iter()
+                    .map(|x| self.coerce(x, Some(&elem_ty)))
+                    .collect();
+            }
+            let espan = self.tree().span(*e);
+            self.unify_at(espan, &c.ty, &elem_ty, "the element type is");
+            checked.push(c);
+        }
         // An array literal has a statically known length and is not, by
         // itself, an allocation the programmer must account for.
         typed::Expr::new(
@@ -2801,7 +2825,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 // anywhere the type is visible.
                 let b = self.check_expr(base, Some(&ty));
                 let base_span = self.tree().span(base);
-                self.unify_at(base_span, &b.ty, &ty, "the base of the update");
+                self.unify_at(base_span, &b.ty, &ty, "the base of the update is");
                 let updates: Vec<(FieldId, typed::Expr)> = decl_fields
                     .ids()
                     .zip(values)
@@ -2904,13 +2928,13 @@ impl<'a, 'b> Infer<'a, 'b> {
                 Some(v) => {
                     let c = self.check_expr(v, Some(&want));
                     let vspan = t.span(v);
-                    self.unify_at(vspan, &c.ty, &want, "the field type");
+                    self.unify_at(vspan, &c.ty, &want, "the field type is");
                     c
                 }
                 // Field shorthand: `Point { x, y }` binds `x: x`.
                 None => {
                     let c = self.check_ident(iname, ispan, Some(&want));
-                    self.unify_at(ispan, &c.ty, &want, "the field type");
+                    self.unify_at(ispan, &c.ty, &want, "the field type is");
                     c
                 }
             };
@@ -3174,7 +3198,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let b = self.prim(Prim::Bool);
         let e = self.check_expr(operand, Some(&b));
         let ospan = self.tree().span(operand);
-        self.unify_at(ospan, &e.ty, &b, "`!` takes a `Bool`");
+        self.unify_at(ospan, &e.ty, &b, "`!` takes");
         typed::Expr::new(
             typed::ExprKind::Unary {
                 op: typed::UnaryOp::Not,
@@ -3293,10 +3317,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         let b = self.prim(Prim::Bool);
         let l = self.check_expr(lhs, Some(&b));
         let lspan = self.tree().span(lhs);
-        self.unify_at(lspan, &l.ty, &b, "a logical operand");
+        self.unify_at(lspan, &l.ty, &b, "a logical operand is");
         let r = self.check_expr(rhs, Some(&b));
         let rspan = self.tree().span(rhs);
-        self.unify_at(rspan, &r.ty, &b, "a logical operand");
+        self.unify_at(rspan, &r.ty, &b, "a logical operand is");
         let kind = if and {
             typed::ExprKind::And {
                 lhs: Box::new(l),
@@ -3357,10 +3381,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         let agreed = match wanted {
             Some((w, _)) if blame_left => {
                 let lspan = self.tree().span(lhs);
-                self.unify_at(lspan, &l.ty, &w, "the expected result");
+                self.unify_at(lspan, &l.ty, &w, "the expected result is");
                 false
             }
-            _ => self.unify_at(rspan, &r.ty, &lty, "the left operand's type"),
+            _ => self.unify_at(rspan, &r.ty, &lty, "the left operand's type is"),
         };
         // The operands' mismatch is the one mistake; the result's type is
         // unknown rather than the left operand's, which nothing else should
@@ -3744,7 +3768,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let lambda_ret = std::mem::replace(&mut self.ret, outer_ret);
         if let Some(r) = &declared_ret {
             let body_span = self.tree().span(body);
-            self.unify_at(body_span, &body_hir.ty, r, "the declared return type");
+            self.unify_at(body_span, &body_hir.ty, r, "the declared return type is");
         }
         // An unannotated lambda's body is checked against the return type the
         // position wants, exactly as an annotated one is checked against the
@@ -3789,7 +3813,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                         body_span,
                         &body_hir.ty.clone(),
                         &r,
-                        "the expected return type",
+                        "the expected return type is",
                     );
                 }
             }
@@ -4056,25 +4080,42 @@ impl<'a, 'b> Infer<'a, 'b> {
         let t = self.tree();
         let s = self.check_expr(scrutinee, None);
         let sty = self.resolve(&s.ty);
-        let result = match expected {
+        let mut result = match expected {
             Some(ty) => *ty,
             None => self.fresh(span),
         };
+        let from_context =
+            expected.is_some_and(|t| !matches!(self.resolve(t).kind(), TyKind::Var(_)));
         let bool_ty = self.prim(Prim::Bool);
-        let mut checked = Vec::new();
-        for arm in arms {
+        let mut checked: Vec<typed::Arm> = Vec::new();
+        for (i, arm) in arms.iter().enumerate() {
             let scope = self.push_scope();
             self.pattern_names.clear();
             let pat = self.check_pattern(flat::PatId(arm.pattern), &sty);
             let guard = t.opt(arm.guard).map(|g| {
                 let e = self.check_expr(g, Some(&bool_ty));
                 let gspan = t.span(g);
-                self.unify_at(gspan, &e.ty, &bool_ty, "a guard");
+                self.unify_at(gspan, &e.ty, &bool_ty, "a guard is");
                 e
             });
             let body = self.check_expr(ExprId(arm.body), Some(&result));
+            if expected.is_none() && self.widens_to_template(&result, &body.ty) {
+                result = self.prim(Prim::Template);
+                checked = checked
+                    .into_iter()
+                    .map(|mut a| {
+                        a.body = self.coerce(a.body, Some(&result));
+                        a
+                    })
+                    .collect();
+            }
             let body_span = t.span(ExprId(arm.body));
-            self.unify_at(body_span, &body.ty, &result, "the other arms");
+            let what = match i {
+                _ if from_context || i == 0 => "the expected type is",
+                1 => "the arm above is",
+                _ => "each arm above is",
+            };
+            self.unify_at(body_span, &body.ty, &result, what);
             self.pop_scope(scope);
             checked.push(typed::Arm {
                 pattern: pat,

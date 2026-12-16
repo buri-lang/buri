@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> main.buri:38:34
+   |
+38 |     assert.equal(ts.map(alloc(), @ fn(t) => str.format(alloc(), t)), ["plain", "n=4"]);
+   |                                  ^
+   |
+   = fix: delete it

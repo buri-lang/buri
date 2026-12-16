@@ -208,7 +208,12 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     }
     let body_span = inf.t.block_span(body);
     let expr = inf.check_block(body, Some(&expected));
-    inf.unify_at(body_span, &expr.ty, &expected, "the declared return type");
+    inf.unify_at(
+        body_span,
+        &expr.ty,
+        &expected,
+        "the declared return type is",
+    );
     let mut hir_body = inf.finish(expr);
     let t = c.tree(module);
     hir_body.bounds_written = t
@@ -240,7 +245,7 @@ fn check_const_body(c: &mut Checker, cid: ConstId) {
     let ty = info.ty;
     let value_span = inf.t.span(info.value);
     let value = inf.check_expr(info.value, Some(&ty));
-    inf.unify_at(value_span, &value.ty, &ty, "the declared type");
+    inf.unify_at(value_span, &value.ty, &ty, "the declared type is");
     let body = inf.finish(value);
     c.const_values.insert(cid, body.expr);
     c.const_locals.insert(cid, body.locals);
@@ -1082,6 +1087,9 @@ impl<'a, 'b> Infer<'a, 'b> {
     }
 
     /// Unifies, reporting a mismatch at `span`. Answers whether they unified.
+    ///
+    /// `what` is the label up to the expected type, verb included — "the
+    /// annotation is", "each arm above is" — so it can agree with its subject.
     pub(crate) fn unify_at(&mut self, span: Span, actual: &Ty, expected: &Ty, what: &str) -> bool {
         let Err((a, b)) = self.subst.unify(&self.c.tables, actual, expected) else {
             return true;
@@ -1107,7 +1115,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 .with_bind("expected", wanted.clone())
                 .with_bind("found", found.clone())
                 .with_mismatch(wanted.clone(), found);
-            d = d.with_label(format!("{what} is {wanted}"));
+            d = d.with_label(format!("{what} {wanted}"));
             // There is no implicit promotion of any kind, and the most common
             // way to hit this is expecting one. The conversion is named
             // explicitly, because which one it is depends on whether the value
@@ -1261,7 +1269,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             .with_bind("found", found_shown.clone())
             .with_mismatch(wanted_shown.clone(), found_shown)
             .with_note(note);
-        d = d.with_label(format!("{what} is {wanted_shown}"));
+        d = d.with_label(format!("{what} {wanted_shown}"));
         self.c.diags.push(d);
     }
 

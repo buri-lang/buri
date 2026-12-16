@@ -970,7 +970,10 @@ pub fn check_entries(
             let mut d = Diagnostic::templated("unknown-entry", name.span)
                 .with_bind("entry", name.value.clone())
                 .with_bind("platform", platform)
-                .with_bind("entries", names.join(", "));
+                .with_bind("entries", {
+                    let all: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                    crate::diagnostics::names(&all)
+                });
             if let Some(n) = nearest(&name.value, names) {
                 d = d.with_fix(format!("did you mean `\"{n}\"`?"));
             }
