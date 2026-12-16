@@ -190,10 +190,13 @@ impl Sources {
         let mut hasher = crate::hash::FxHasher::default();
         match overlay.get(path) {
             Some(text) => hasher.write(text.as_bytes()),
-            None => match crate::diagnostics::SourceMap::read_bytes(path) {
-                Ok(bytes) => hasher.write(&bytes),
-                Err(_) => hasher.write_u8(0),
-            },
+            None => {
+                if crate::diagnostics::SourceMap::with_bytes(path, |bytes| hasher.write(bytes))
+                    .is_err()
+                {
+                    hasher.write_u8(0);
+                }
+            }
         }
         let hash = hasher.finish();
         self.reads.hashed = self.reads.hashed.saturating_add(1);

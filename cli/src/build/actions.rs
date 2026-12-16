@@ -1523,7 +1523,9 @@ fn contribute_platform(
         let disk = package.dir.join(rel);
         k.file(
             &workspace.rel_of(&disk),
-            crate::build::read_source(&disk).ok().as_deref(),
+            crate::build::read_source(&disk, <[u8]>::to_vec)
+                .ok()
+                .as_deref(),
         );
     }
     for member in members.into_iter().filter(|m| !closure.contains(m)) {
@@ -1583,10 +1585,10 @@ pub enum Content {
 
 /// A file's contents as [`Content::Program`] reads them: a `.buri` file's
 /// program text, any other file's bytes, tagged so the two readings never meet.
-pub fn read_as(rel: &str, bytes: Vec<u8>) -> Vec<u8> {
+pub fn read_as(rel: &str, bytes: &[u8]) -> Vec<u8> {
     if rel.ends_with(".buri") {
         let mut out = vec![b'p'];
-        if std::str::from_utf8(&bytes)
+        if std::str::from_utf8(bytes)
             .is_ok_and(|text| crate::parsing::lexer::program_text(text, &mut out))
         {
             crate::profile::work(crate::profile::Work::ProgramBytesKeyed, out.len());
@@ -1595,7 +1597,7 @@ pub fn read_as(rel: &str, bytes: Vec<u8>) -> Vec<u8> {
     }
     let mut out = Vec::with_capacity(bytes.len().saturating_add(1));
     out.push(b'b');
-    out.extend_from_slice(&bytes);
+    out.extend_from_slice(bytes);
     out
 }
 
@@ -1709,13 +1711,13 @@ fn digests(
     work: crate::profile::Work,
 ) -> Vec<Option<std::sync::Arc<str>>> {
     let read = |&(dir, rel): &(&std::path::Path, &str)| -> Option<std::sync::Arc<str>> {
-        let bytes = crate::build::read_source(&dir.join(rel)).ok()?;
+        let digest = crate::build::read_source(&dir.join(rel), |bytes| match content {
+            Content::Bytes => hash_bytes(bytes),
+            Content::Program => hash_bytes(&read_as(rel, bytes)),
+        })
+        .ok()?;
         crate::profile::work(work, 1);
-        let bytes = match content {
-            Content::Bytes => bytes,
-            Content::Program => read_as(rel, bytes),
-        };
-        Some(hash_bytes(&bytes).into())
+        Some(digest.into())
     };
     let path = |(dir, rel): &(&std::path::Path, &str)| (dir.join(rel), content);
     let mut digests: Vec<Option<Option<std::sync::Arc<str>>>> = {

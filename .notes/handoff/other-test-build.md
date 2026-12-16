@@ -68,8 +68,8 @@ Phase 1 (fd5aaa96d) read file types off the repository listing. Phase 2 cut lint
 
 ## Landed in phase 8 (2026-12-16)
 
-- A build or test without `--watch` keeps every file `SourceMap::read_bytes` reads, from `remember_reads` on, and serves it again from memory. `SourceMap::read`, generator inputs, proto imports and `Sources::content_hash` all go through it, so a source's key, its parse, lint's second `BUILD.buri` read and the closing hash share one open (~128k instructions each on this Mac). Guard: `profile::a_test_run_reads_each_source_off_the_disk_once` (count `source files read`). Both small items from phase 7's list (`encode_reads`' 195 re-reads, lint's second `BUILD.buri` read) are gone.
-- `other` 6,392 to 6,145 M (-3.9%), `lex+parse` 993 to 791 M, two pairs with probes. Main-process opens 4,482 to 3,943. Test results identical. Figures in ~/.buri-perf/other-test-build-8-2026-12-16.md.
+- A build or test without `--watch` keeps the bytes a key or a hash reads (`SourceMap::with_bytes`), from `remember_reads` on, and the next key or hash reads them from memory. A parse (`SourceMap::read`) takes them out instead of copying them; a copy for the parse raised the goals' `ci parse cost` 1.4% (callgrind charges the copy but not the kernel's). `--check-reproducible` keeps nothing, as its two builds must each read the tree afresh. Guard: `profile::a_test_run_reads_each_source_off_the_disk_once` (count `source files read`). E2E: `check_reproducible::a_target_edited_between_rounds_is_reported`. Lint's second `BUILD.buri` read and `encode_reads`' re-reads are gone.
+- Private test build, no probes, 2 runs each (M): `other` 6,358 to 6,257 (-1.6%), `lex+parse` 984 to 781, all phases 36,515 to 36,240. Keeping a copy for the parse too gave `other` ~6,176, since lint hashes some parsed sources after the parse; it's the variant the goals gate refused. Test results identical. Figures in ~/.buri-perf/other-test-build-8-2026-12-16.md.
 
 ## Left, by CPU saved
 
@@ -77,6 +77,7 @@ Phase 8 (2026-12-16) probe, M, beyond phase 7's list below:
 
 - **Goldens** 259 over 82.5 MB: hardware SHA-256 at ~1.5 instructions a byte, and chunked reads measured no faster than one buffer. Little left.
 - **`read_answer`** 146: texts with escapes fall back to `Parser::string`; unescaping in place might save 30-40.
+- **Lint hashing parsed sources** ~80: the files a parse took are opened again by lint's closure hash. Hashing from the `SourceFile` text, or hashing before the parse, would save it.
 - **Repeat opens left** ~10-15: ~69 `.buri`, 39 proto and ~30 `schema.json` files still opened twice, through readers that don't use `SourceMap::read`.
 - **`build_tools`' link** 266 may be mostly attribution of the linker child's wait; not split out.
 
