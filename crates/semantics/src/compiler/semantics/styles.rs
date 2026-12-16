@@ -2896,7 +2896,13 @@ impl Reach {
         self.found.resize(edges.count(), false);
         let mut work = Vec::new();
         let mut followed = 0usize;
-        for place in self.followed..edges.list.len() {
+        // Before the first round finds a node, no read comes from what it
+        // found.
+        let drawn = match self.found[0] {
+            true => self.followed,
+            false => edges.list.len(),
+        };
+        for place in drawn..edges.list.len() {
             let from = edges.list[place].0;
             if self.found.get(from as usize) == Some(&true) {
                 let to = edges.number(place) & !STOPPED;
