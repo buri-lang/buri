@@ -1113,12 +1113,11 @@ impl SourceMap {
         std::io::Read::read_to_end(&mut file, &mut bytes)?;
         crate::profile::work(crate::profile::Work::SourceFilesRead, 1);
         if keeping {
-            let mut kept = KEPT
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(kept) = kept.as_mut() {
-                kept.insert(abs_path.to_path_buf(), bytes.as_slice().into());
-            }
+            // `keep_reads` is never undone, so the map is still there.
+            KEPT.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(HashMap::new)
+                .insert(abs_path.to_path_buf(), bytes.as_slice().into());
         }
         Ok(bytes)
     }
