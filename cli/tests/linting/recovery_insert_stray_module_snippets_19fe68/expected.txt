@@ -4,7 +4,7 @@ error: a `let` declaration ends with `;` [missing-semicolon]
 2 | export let COUNT: Int = 1extra ;
   |                          ^
   |
-  = fix: write `;` here
+  = fix: write `;` where it ends, or delete what does not belong in it
 error: expected a declaration, found `extra` [unexpected-token]
  --> lib/recovery_insert_stray_module_snippets_19fe68/lib.buri:2:26
   |

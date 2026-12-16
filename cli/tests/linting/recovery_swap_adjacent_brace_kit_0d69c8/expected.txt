@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> lib/recovery_swap_adjacent_brace_kit_0d69c8/lib.buri:2:6
+  |
+2 |     a b +
+  |      ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it
 error: expected an expression, found `}` [unexpected-token]
  --> lib/recovery_swap_adjacent_brace_kit_0d69c8/lib.buri:3:1
   |
@@ -7,11 +14,3 @@ error: expected an expression, found `}` [unexpected-token]
   = expected: an expression
   = actual: `}`
   = fix: write a value here
-error: an expression statement is legal only in a test source [statement-outside-test]
- --> lib/recovery_swap_adjacent_brace_kit_0d69c8/lib.buri:2:5
-  |
-2 |     a b +
-  |     ^
-  |
-  = a block is `let`s followed by a result expression
-  = fix: bind it: `let value = ...;`, or make it the block's result expression

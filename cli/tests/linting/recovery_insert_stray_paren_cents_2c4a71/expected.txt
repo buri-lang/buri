@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> lib/recovery_insert_stray_paren_cents_2c4a71/lib.buri:2:28
+  |
+2 | export struct Cents(export @ I64);
+  |                            ^
+  |
+  = fix: delete it

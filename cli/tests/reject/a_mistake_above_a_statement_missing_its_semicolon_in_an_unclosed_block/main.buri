@@ -1,0 +1,10 @@
+// EXPECT: this function body is missing its closing `}`
+from "node" import { NodeHost };
+
+fn note(): () { () }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let y: Str = 1;
+  if (y == "a") { note() } else { note() }
+  let done = .Ok(());
+  done

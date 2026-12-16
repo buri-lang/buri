@@ -1,0 +1,16 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> lib/recovery_swap_adjacent_brace_cents_d3bd51/lib.buri:8:8
+  |
+8 |     c.0 100 /
+  |        ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it
+error: expected an expression, found `}` [unexpected-token]
+ --> lib/recovery_swap_adjacent_brace_cents_d3bd51/lib.buri:9:1
+  |
+9 | }
+  | ^
+  |
+  = expected: an expression
+  = actual: `}`
+  = fix: write a value here

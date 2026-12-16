@@ -1,0 +1,9 @@
+error: expected `{`, found `Point` [unexpected-token]
+  --> main.buri:10:12
+   |
+10 | impl Shape Point for {
+   |            ^^^^^
+   |
+   = expected: `{`
+   = actual: `Point`
+   = fix: write `{` here

@@ -1,0 +1,16 @@
+error: expected `:`, found `}` [unexpected-token]
+ --> main.buri:4:7
+  |
+4 | extra }
+  |       ^
+  |
+  = expected: `:`
+  = actual: `}`
+  = fix: write `:` here
+error: there is no type `Point` [unknown-type]
+  --> main.buri:10:16
+   |
+10 | impl Shape for Point {
+   |                ^^^^^
+   |
+   = fix: declare it, import it, or correct the spelling

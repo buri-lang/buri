@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> main.buri:6:1
+  |
+6 | @ trait Shape {
+  | ^
+  |
+  = fix: delete it

@@ -1,0 +1,28 @@
+error: this `trait` body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:6:14
+  |
+6 | trait Shape {
+  |              ^
+  |
+ --> main.buri:6:13
+  |
+6 | trait Shape {
+  |             ^ opened here
+  |
+  = fix: write `}` here
+error: `area` has no body [missing-body]
+ --> main.buri:7:19
+  |
+7 | fn area(self): Int;
+  |                   ^
+  |
+  = a function declaration outside a trait or effect needs a block
+  = fix: give it one: `{ ... }`. Only the bundled standard library declares a signature with no body, for an operation the runtime supplies
+error: `area` takes `self`, so it is a method [method-outside-impl]
+ --> main.buri:7:9
+  |
+7 | fn area(self): Int;
+  |         ^^^^
+  |
+  = a method is found through its receiver's type, so it is declared with that type
+  = fix: move it into an `impl` block for its type, as in `impl Square { fn area(self): Int { ... } }`

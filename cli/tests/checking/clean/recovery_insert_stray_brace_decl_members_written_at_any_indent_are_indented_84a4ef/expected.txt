@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> main.buri:7:14
+  |
+7 | fn area(self)@ : Int;
+  |              ^
+  |
+  = fix: delete it

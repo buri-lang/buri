@@ -4,19 +4,4 @@ error: a statement ends with `;` [missing-semicolon]
 127 |     let carriage = delivery + packing + extra handling;
     |                                              ^
     |
-    = fix: write `;` here
-error: there is nothing named `extra` in scope [unknown-name]
-   --> lib/recovery_insert_stray_brace_app_4dfb45/main.buri:127:41
-    |
-127 |     let carriage = delivery + packing + extra handling;
-    |                                         ^^^^^
-    |
-    = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
-error: an expression statement is legal only in a test source [statement-outside-test]
-   --> lib/recovery_insert_stray_brace_app_4dfb45/main.buri:127:47
-    |
-127 |     let carriage = delivery + packing + extra handling;
-    |                                               ^^^^^^^^^
-    |
-    = a block is `let`s followed by a result expression
-    = fix: bind it: `let value = ...;`, or make it the block's result expression
+    = fix: write `;` where it ends, or delete what does not belong in it

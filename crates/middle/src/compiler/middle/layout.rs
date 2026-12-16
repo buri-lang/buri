@@ -1629,7 +1629,7 @@ mod tests {
             generics: generics(generic_names),
             def: TyDef::Struct {
                 fields: fields(named),
-                form: types::StructForm::Record,
+                form: types::StructForm::Record { cut_short: false },
             },
             exported: true,
             span: Span::NONE,
@@ -2513,7 +2513,7 @@ mod tests {
         );
         t.tycon_mut(a).def = TyDef::Struct {
             fields: fields(&[("n", p(Prim::I64)), ("b", con(b))]),
-            form: types::StructForm::Record,
+            form: types::StructForm::Record { cut_short: false },
         };
         let mut l = Layouts::new(&t);
         let la = l.of(con(a));
@@ -2608,7 +2608,7 @@ mod tests {
         let node = add_struct(&mut t, "Node", &[], &[]);
         t.tycon_mut(node).def = TyDef::Struct {
             fields: fields(&[("next", con(node)), ("n", p(Prim::I64))]),
-            form: types::StructForm::Record,
+            form: types::StructForm::Record { cut_short: false },
         };
         let mut l = Layouts::new(&t);
         assert_eq!(l.of(con(node)).fields.as_slice(), vec![0, 8]);

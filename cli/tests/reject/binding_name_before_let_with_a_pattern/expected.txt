@@ -1,37 +1,16 @@
-error: an expression statement is legal only in a test source [statement-outside-test]
- --> cmd/binding_name_before_let_with_a_pattern/main.buri:6:3
+error: a statement ends with `;` [missing-semicolon]
+ --> cmd/binding_name_before_let_with_a_pattern/main.buri:6:6
   |
 6 |   sum let x = 1;
-  |   ^^^
+  |      ^
   |
-  = a block is `let`s followed by a result expression
-  = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
+  = fix: write `;` where it ends, or delete what does not belong in it
 
-    A test source is the one exception, which lets assert.equal(...) stand
-    alone: there any expression of type () may stand as a statement ending in ;,
-    including a match or an if whose branches all assert.
+    An editor's quick fix and buri lint --fix both write the ; for you, unless
+    the next statement starts on the same line. There a word may be out of place
+    rather than a ; missing, so the edit is yours to choose.
 
-    Outside a test, bind a statement's () with let () = ...;. A Result can't be
-    dropped, per result-discarded, so it needs .ignore() first:
-
-      export fn main(host: NativeHost): Result<(), Str> {
-          let ctx = context {
-              Allocator: host.alloc,
-              Stdout: host.stdout,
-          };
-          let () = io.println(ctx, "ready").ignore();
-          .Ok(())
-      }
-
-error: there is nothing named `sum` in scope [unknown-name]
- --> cmd/binding_name_before_let_with_a_pattern/main.buri:6:3
-  |
-6 |   sum let x = 1;
-  |   ^^^
-  |
-  = fix: declare `sum`, or import it — a name is in scope only from this module's own declarations and its imports
-
-    A module sees only what it declares, what its own imports name, and the
-    prelude, which is why the suggestion is trustworthy. buri docs
-    reference/standard-library lists what the prelude holds.
+    A declaration ends with ; unless its last token is a }. So let, type,
+    derive, an import and a tuple struct end with ;, while a fn, a struct with
+    fields, an enum, a trait and an impl end with }.
 

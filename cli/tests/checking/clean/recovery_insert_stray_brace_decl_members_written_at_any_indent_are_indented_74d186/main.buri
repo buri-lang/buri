@@ -1,0 +1,12 @@
+struct Point {
+  x: Int,
+      y: Int,
+}
+
+trait Shape {
+fn area? (self): Int;
+}
+
+impl Shape for Point {
+fn area(self): Int { self.x * self.y }
+}

@@ -1,0 +1,9 @@
+error: expected `trait`, found `Shape` [unexpected-token]
+ --> main.buri:6:1
+  |
+6 | Shape trait {
+  | ^^^^^
+  |
+  = expected: `trait`
+  = actual: `Shape`
+  = fix: write `trait` first: `trait Shape`

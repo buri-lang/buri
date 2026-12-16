@@ -1,0 +1,9 @@
+error: expected a type, found `)` [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_app_2f35d8/main.buri:10:30
+   |
+10 | export fn main(hostNodeHost :): Result<(), Str> {
+   |                              ^
+   |
+   = expected: a type
+   = actual: `)`
+   = fix: name a type here, as in `Int` or `[Str]`

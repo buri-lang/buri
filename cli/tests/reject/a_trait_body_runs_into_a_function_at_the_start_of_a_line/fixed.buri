@@ -1,0 +1,11 @@
+// EXPECT: this `trait` body is missing its closing `}`
+from "node" import { NodeHost };
+
+trait Named {
+  fn name(self): Str;}
+
+fn first(): Int { 1 }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (first() == 1) { .Ok(()) } else { .Err("no") }
+}

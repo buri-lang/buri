@@ -1,0 +1,2 @@
+// EXPECT: a statement ends with `;`
+export fn f(x: Int): Str { if (x > 0) { "yes" extra } else { "no" } }

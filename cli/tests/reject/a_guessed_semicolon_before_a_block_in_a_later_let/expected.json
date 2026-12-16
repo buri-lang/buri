@@ -1,0 +1,1 @@
+{"severity":"error","message":"a statement ends with `;`","code":"missing-semicolon","location":{"file":"cmd/a_guessed_semicolon_before_a_block_in_a_later_let/main.buri","line":3,"column":12,"endLine":3,"endColumn":12,"text":"  let a = 1 let b = 2;"},"fix":"write `;` where it ends, or delete what does not belong in it","notes":[],"related":[]}

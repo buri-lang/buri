@@ -262,6 +262,11 @@ fn formatting_build_files_is_a_fixed_point() {
 /// tool is where it is fixed, which is [`GENERATED_NOT_BLESSED`] below.
 const UNFORMATTED_BY_DESIGN: &[(&str, &str)] = &[
     (
+        "cli/tests/repositories/linting/a_struct_left_open_above_indented_code_is_the_whole_report/repo/lib/money",
+        "a `struct` whose `{` never closes, with what follows it indented as if inside it, \
+         which `build::repositories::lint_catalogue` checks is one finding",
+    ),
+    (
         "cli/tests/repositories/cli/format_keeps_list_comments/repo/lib/words",
         "a build file whose lists hold comments in every place, laid out wrongly on purpose \
          so `buri format` has to move them and keep each one",

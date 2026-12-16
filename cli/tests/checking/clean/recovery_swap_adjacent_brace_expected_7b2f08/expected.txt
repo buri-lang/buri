@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> main.buri:12:15
+   |
+12 |         self.x self *.y
+   |               ^
+   |
+   = fix: write `;` where it ends, or delete what does not belong in it

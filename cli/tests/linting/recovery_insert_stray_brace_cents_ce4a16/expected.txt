@@ -1,15 +1,7 @@
-error: an expression statement is legal only in a test source [statement-outside-test]
- --> lib/recovery_insert_stray_brace_cents_ce4a16/lib.buri:9:35
+error: a statement ends with `;` [missing-semicolon]
+ --> lib/recovery_insert_stray_brace_cents_ce4a16/lib.buri:9:41
   |
 9 |     if (n == 0) { "zero" } else { "some" extra }
-  |                                   ^^^^^^
+  |                                         ^
   |
-  = a block is `let`s followed by a result expression
-  = fix: bind it: `let value = ...;`, or make it the block's result expression
-error: there is nothing named `extra` in scope [unknown-name]
- --> lib/recovery_insert_stray_brace_cents_ce4a16/lib.buri:9:42
-  |
-9 |     if (n == 0) { "zero" } else { "some" extra }
-  |                                          ^^^^^
-  |
-  = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports
+  = fix: write `;` where it ends, or delete what does not belong in it

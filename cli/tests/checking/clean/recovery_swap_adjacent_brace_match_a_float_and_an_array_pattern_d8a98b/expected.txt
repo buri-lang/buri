@@ -1,0 +1,16 @@
+error: expected an expression, found `}` [unexpected-token]
+ --> main.buri:3:34
+  |
+3 |   match (xs) { [a, b] => a, _ => } 0
+  |                                  ^
+  |
+  = expected: an expression
+  = actual: `}`
+  = fix: write a value here
+error: a `match` used as a statement ends with `;` [missing-semicolon]
+ --> main.buri:3:35
+  |
+3 |   match (xs) { [a, b] => a, _ => } 0
+  |                                   ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it

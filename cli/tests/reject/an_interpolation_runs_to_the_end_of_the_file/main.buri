@@ -1,0 +1,12 @@
+// EXPECT: this interpolation is missing its closing `}`
+from "node" import { NodeHost };
+
+from "core/str" import * as str;
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let name = "a";
+  if (str.format(host.alloc, "hi ${name}") == "hi a") { .Ok(()) } else { .Err("no") }
+}
+
+fn greet(host: NodeHost, name: Str): Str {
+  str.format(host.alloc, "hi ${name

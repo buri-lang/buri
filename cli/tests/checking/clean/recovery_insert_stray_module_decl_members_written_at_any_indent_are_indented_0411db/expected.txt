@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+  --> main.buri:12:1
+   |
+12 | ? }
+   | ^
+   |
+   = fix: delete it

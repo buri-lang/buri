@@ -1,0 +1,9 @@
+struct Route {
+
+  from "//lib/money/cents.buri" import { Cents, toDollars };
+
+  fn route(n: I64): I64 {
+    let spare = 7;
+    let built = Route { id: toDollars(Cents(n)) };
+    built.id
+  }

@@ -1,0 +1,20 @@
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
+ --> main.buri:3:14
+  |
+3 |       y: Int,
+  |              ^
+  |
+ --> main.buri:1:14
+  |
+1 | struct Point {
+  |              ^ opened here
+  |
+  = fix: write `}` here
+error: `area` takes `self`, so it is a method [method-outside-impl]
+ --> main.buri:7:9
+  |
+7 | fn area(self): Int;
+  |         ^^^^
+  |
+  = a method is found through its receiver's type, so it is declared with that type
+  = fix: move it into an `impl` block for its type, as in `impl Square { fn area(self): Int { ... } }`

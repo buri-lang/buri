@@ -1791,16 +1791,19 @@ impl Unchecked {
             std::collections::BTreeMap::new();
         // The same, less the separators the parser wrote in for the author.
         // A body holding only those has every expression it was written with,
-        // so nothing under them is missing from the typed tree.
+        // so nothing under them is missing from the typed tree. One with no
+        // edit is a separator the parser could only guess at, and is not.
         let mut truncating: std::collections::BTreeMap<FileId, Vec<Span>> =
             std::collections::BTreeMap::new();
         for d in &analysis.diagnostics.items {
             if !d.span.is_none() {
                 errors.entry(d.span.file).or_default().push(d.span);
-                if !matches!(
-                    d.code.as_deref(),
-                    Some("missing-comma" | "missing-semicolon" | "missing-arrow")
-                ) {
+                if d.edits.is_empty()
+                    || !matches!(
+                        d.code.as_deref(),
+                        Some("missing-comma" | "missing-semicolon" | "missing-arrow")
+                    )
+                {
                     truncating.entry(d.span.file).or_default().push(d.span);
                 }
                 if matches!(
@@ -3073,7 +3076,7 @@ fn check_unused_declarations(
             // a reader writes, and the type is the finding.
             TyDef::Struct {
                 fields,
-                form: StructForm::Record,
+                form: StructForm::Record { .. },
             } => {
                 // A `derive` is a fold over one type definition, so a type
                 // that derives anything has every field of it read.
@@ -3434,6 +3437,7 @@ impl Census {
             ctx_read: false,
             bounds: None,
             nodes: 0,
+            gave_up: false,
         };
         for (fid, body) in analysis.bodies_of(mine) {
             let info = tables.fn_info(fid);
@@ -3632,6 +3636,10 @@ struct Walk<'a> {
     ctx_read: bool,
     bounds: Option<Bounds<'a>>,
     nodes: usize,
+    /// Whether the body holds an expression the checker gave up on. One with
+    /// no error in the body is a use of something a parse error elsewhere left
+    /// a guess, a struct cut short say, and the reads under it are lost.
+    gave_up: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -3645,6 +3653,7 @@ impl<'a> Walk<'a> {
         self.read.clear();
         self.read.resize(body.locals.len(), false);
         self.bound.clear();
+        self.gave_up = false;
         // An `impl`'s signature is its trait's, so neither context rule asks
         // about one.
         let param = (info.params.iter().zip(&body.params))
@@ -3666,6 +3675,7 @@ impl<'a> Walk<'a> {
             self.walked.nested.len(),
         );
         self.visit(&body.expr, 0, false);
+        let readable = readable && !self.gave_up;
         if !editable {
             self.walked.ignored.truncate(ignored);
             self.walked.nested.truncate(nested);
@@ -3774,6 +3784,7 @@ impl<'a> Walk<'a> {
             {
                 self.walked.discards.push(e.span);
             }
+            typed::ExprKind::Error => self.gave_up = true,
             _ => {}
         }
         if let Some(bounds) = &mut self.bounds {

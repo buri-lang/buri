@@ -167,18 +167,24 @@ impl<'a, 'b> Infer<'a, 'b> {
                         // A brace-ended statement missing its `;` is the same
                         // mistake: a `;` alone leaves a statement this source
                         // may not hold, so this one says the whole edit.
+                        // One the parser could only guess at writes nothing,
+                        // and its block reports nothing else, so it stays.
                         let end = Span::point(span.file, span.end as usize);
                         let is_it = |x: &Diagnostic| {
                             x.is_syntax()
                                 && x.code.as_deref() == Some("missing-semicolon")
                                 && x.span == end
+                                && !x.edits.is_empty()
                         };
                         // The parser's diagnostics sit below everything
-                        // the checker reports, so dropping one moves `at`.
+                        // the checker reports, this body's included, so
+                        // dropping one moves both `at` and where this body's
+                        // own diagnostics start.
                         let mut at = at;
                         if let Some(i) = self.c.diags.items.iter().position(is_it) {
                             self.c.diags.retract_from(i, is_it);
                             at = at.saturating_sub(1);
+                            self.mark = self.mark.saturating_sub(1);
                             if unit {
                                 d.edit(Span::point(span.file, span.start as usize), "let () = ");
                                 d.edit(end, ";");
@@ -2395,6 +2401,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         let shown = self.show_ty(ty);
         let mut near = None;
         if let TyKind::Con(con, _) = ty.kind() {
+            // See `build_struct_lit`: the struct's `}` is the one error.
+            if self.c.tables.tycon(*con).is_cut_short() {
+                return;
+            }
             let names: Vec<String> = self
                 .c
                 .tables
@@ -2743,6 +2753,12 @@ impl<'a, 'b> Infer<'a, 'b> {
         fields: &[InitData],
         span: Span,
     ) -> typed::Expr {
+        // Which fields a body cut short declares is the parser's guess, so a
+        // field named here is neither unknown nor missing: the `}` is the one
+        // error.
+        if self.c.tables.tycon(con).is_cut_short() {
+            return self.error_expr(span);
+        }
         let ty = Ty::con(con, targs.clone());
         let decl_fields = self.c.tables.tycon(con).fields().clone();
 

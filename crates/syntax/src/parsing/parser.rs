@@ -266,6 +266,8 @@ fn parse_inner(
         closed: Closed::Read,
         constructs: (pass == Pass::Recording).then(Vec::new),
         renamed: Vec::new(),
+        unclosed_braces: std::cell::OnceCell::new(),
+        guessed_at: None,
     };
     let mut module = p.module();
     if p.handed < doc_lines {
@@ -1430,6 +1432,12 @@ struct Parser<'a> {
     /// so `match(2, 2)` after `fn match(...)` is a call rather than a second
     /// error about a `match` with no arms.
     renamed: Vec<TokenKind>,
+    /// Whether the file opens more `{` than it closes: see
+    /// [`Parser::braces_unclosed`].
+    unclosed_braces: std::cell::OnceCell<bool>,
+    /// Where a `;` went missing in a place the parser could only guess at,
+    /// until the block holding it is built: see [`Parser::took_guess`].
+    guessed_at: Option<u32>,
 }
 
 /// How a construct's closing delimiter was come by.
@@ -1874,13 +1882,18 @@ impl<'a> Parser<'a> {
             )
     }
 
-    /// Whether the next token starts a declaration other than the kind a body
-    /// opened at `open` holds, `member`, back at the body's own indentation:
-    /// a body that reaches one was never closed. One indented further is a
+    /// Whether the next token starts a declaration the body opened at `open`
+    /// cannot hold, so that the body was never closed: one other than the kind
+    /// it holds, `member`, back at the body's own indentation or in a file
+    /// short of a `}`, or one of its own kind at the start of a line in such a
+    /// file. One indented further, in a file whose braces all close, is a
     /// mistake inside the body.
     #[inline]
     fn declaration_follows(&self, member: TokenKind, open: Span) -> bool {
-        self.peek() != member && self.declaration_next(member, open)
+        if self.peek() == member {
+            return member == TokenKind::KeywordFn && self.member_back_out();
+        }
+        self.declaration_next(member, open)
     }
 
     /// [`Parser::declaration_follows`] past a token that isn't a member's.
@@ -1894,7 +1907,35 @@ impl<'a> Parser<'a> {
         next != member
             && (matches!(next, TokenKind::KeywordFn | TokenKind::KeywordLet)
                 || starts_declaration(next))
-            && self.indent_at(self.span().start) <= self.indent_at(open.start)
+            && (self.indent_at(self.span().start) <= self.indent_at(open.start)
+                || self.braces_unclosed())
+    }
+
+    /// Whether the member under the cursor starts its line, as a declaration
+    /// does, in a file short of a `}`: the declaration after a body that was
+    /// never closed. A member is indented, so the one byte before it is
+    /// nearly always all this reads.
+    #[inline]
+    fn member_back_out(&self) -> bool {
+        let at = self.here.start as usize;
+        let before = self.src.as_bytes().get(..at).unwrap_or_default();
+        before.last() == Some(&b'\n') && self.braces_unclosed()
+    }
+
+    /// Whether the file opens more `{` than it closes. Read once, by the first
+    /// body that asks.
+    fn braces_unclosed(&self) -> bool {
+        *self.unclosed_braces.get_or_init(|| {
+            let mut depth = 0i64;
+            for t in 0..self.tokens.len() {
+                match self.kind_at(t) {
+                    TokenKind::LBrace => depth = depth.saturating_add(1),
+                    TokenKind::RBrace => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            depth > 0
+        })
     }
 
     /// How far the line holding offset `at` is indented.
@@ -2376,9 +2417,35 @@ impl<'a> Parser<'a> {
             return Err(Bail);
         }
         let prev = self.prev_span();
-        self.missing_token("missing-semicolon", prev, ";")
+        let guessed = self.trial == 0 && self.semicolon_guessed(prev);
+        if guessed {
+            self.guessed_at = Some(prev.end);
+        }
+        let d = self
+            .missing_token("missing-semicolon", prev, ";")
             .bind("construct", construct);
+        // After the bind, which renders the page's own fix over this one.
+        if guessed {
+            d.edits.clear();
+            d.fix("write `;` where it ends, or delete what does not belong in it");
+        }
         Ok(prev)
+    }
+
+    /// Whether where the `;` missing after `prev` goes is the parser's guess:
+    /// the next statement starts on the same line. In `let x = n.foo bar` a
+    /// word is as likely out of place as a `;` left out, and a `;` written
+    /// there can leave code that still does not read. So the block holding it
+    /// reports nothing more (see `read_block`), and the error says where a `;`
+    /// goes without writing one. A `}` or the end of the file is no statement.
+    fn semicolon_guessed(&self, prev: Span) -> bool {
+        !self.is(Punctuation::RBrace)
+            && !self.at_eof()
+            && !self
+                .src
+                .get(prev.end as usize..self.here.start as usize)
+                .unwrap_or("")
+                .contains('\n')
     }
 
     /// The `=>` between a match arm's pattern and its body.
@@ -3443,6 +3510,7 @@ impl<'a> Parser<'a> {
             exported,
             span,
             docs,
+            recovered: self.closed == Closed::Absent,
         })
     }
 
@@ -4200,6 +4268,7 @@ impl<'a> Parser<'a> {
         if tail == NONE {
             tail = broken;
         }
+        let broken = self.closed == Closed::Absent || self.took_guess(start);
         let (ss, sl) = self.tree.append(since(&self.scratch.stmts, base));
         self.scratch.stmts.truncate(base);
         let block = self.tree.push_block(BlockData {
@@ -4213,9 +4282,16 @@ impl<'a> Parser<'a> {
             // of the file with it. The formatter still lays them out, because
             // they are the tokens somebody wrote; the checker does not, because
             // they are not the program somebody wrote.
-            broken: self.closed == Closed::Absent,
+            broken,
         });
         Ok((block, read))
+    }
+
+    /// Whether a `;` the parser had to guess at (see `semicolon_guessed`) lies
+    /// in the block opened at `start`, the innermost one to ask taking it.
+    #[inline]
+    fn took_guess(&mut self, start: Span) -> bool {
+        self.guessed_at.is_some_and(|at| at >= start.start) && self.guessed_at.take().is_some()
     }
 
     /// One statement of a block, or the recovery from one, with the token it
@@ -4796,6 +4872,13 @@ impl<'a> Parser<'a> {
                 // it is the same mistake twice.
                 let span = self.tree.span_of(self.tree.block(then).span);
                 self.templated("missing-else", span);
+                // A file that stops here is short of the `else` and of every
+                // closer around it. No `}` makes it read, so the `else` is the
+                // one error: see `report_unclosed`.
+                if self.at_eof() && self.trial == 0 {
+                    let eof = self.span();
+                    self.reported.insert((eof.start, eof.end));
+                }
             }
             return Err(Bail);
         }
@@ -5094,10 +5177,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The missing `}` of the hole whose expression starts at token `at`.
+    /// The missing `}` of the hole whose expression starts at token `at`, with
+    /// the edit writing `written` straight after the hole's last token.
     #[cold]
     #[inline(never)]
-    fn hole_unclosed(&mut self, at: usize) {
+    fn hole_unclosed(&mut self, at: usize, written: &str) {
         // The `${` the hole opens with: the end of the text before it.
         let text = self.tokens.span(at.saturating_sub(1));
         let opened = Span::new(
@@ -5106,7 +5190,7 @@ impl<'a> Parser<'a> {
             text.end as usize,
         );
         let prev = self.prev_span();
-        self.missing_token("unclosed-delimiter", prev, "}")
+        self.missing_token("unclosed-delimiter", prev, written)
             .bind("construct", "interpolation")
             .bind("token", "`}`")
             .secondary_span(opened, "opened here");
@@ -5150,11 +5234,19 @@ impl<'a> Parser<'a> {
                     self.scratch.parts.truncate(base);
                     return Ok((self.error_expr(start.to(end)), read));
                 }
+                // `"${name` at the end of the file: the hole's `}` and the
+                // string's quote are both missing, and the one edit writes
+                // them ahead of every closer still open around it.
+                TokenKind::Eof if self.trial == 0 => {
+                    self.hole_unclosed(hole_at, "}\"");
+                    let end = self.prev_span();
+                    return Ok((self.template_node(base, start.to(end), at), read));
+                }
                 TokenKind::TemplateTail => {
                     // `"${name"`: the lexer ended the template at a quote that
                     // came where the hole's `}` belongs.
                     if self.src.as_bytes().get(self.span().start as usize) == Some(&b'"') {
-                        self.hole_unclosed(hole_at);
+                        self.hole_unclosed(hole_at, "}");
                     }
                     if !self.text_here().is_empty() {
                         let ix = self.text_into_tree();
@@ -5164,12 +5256,7 @@ impl<'a> Parser<'a> {
                         });
                     }
                     let end = self.bump();
-                    let (ps, pl) = self.tree.append(since(&self.scratch.parts, base));
-                    self.scratch.parts.truncate(base);
-                    let template =
-                        self.tree
-                            .push(Kind::Template, [ps, pl, 0, 0], start.to(end), at);
-                    return Ok((template, read));
+                    return Ok((self.template_node(base, start.to(end), at), read));
                 }
                 _ => {
                     let found = self.found();
@@ -5185,6 +5272,13 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+
+    /// The template whose parts are `scratch.parts` from `base` on.
+    fn template_node(&mut self, base: usize, span: Span, at: u32) -> ExprId {
+        let (ps, pl) = self.tree.append(since(&self.scratch.parts, base));
+        self.scratch.parts.truncate(base);
+        self.tree.push(Kind::Template, [ps, pl, 0, 0], span, at)
     }
 
     fn postfix_ops(&mut self, mut base: ExprId) -> PResult<ExprId> {

@@ -4,7 +4,7 @@ error: a `struct` declaration ends with `;` [missing-semicolon]
 2 | struct Pair(Int, Int)extra ;
   |                      ^
   |
-  = fix: write `;` here
+  = fix: write `;` where it ends, or delete what does not belong in it
 error: expected a declaration, found `extra` [unexpected-token]
  --> main.buri:2:22
   |

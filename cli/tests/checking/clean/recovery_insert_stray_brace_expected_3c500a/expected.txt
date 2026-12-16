@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:2:15
+  |
+2 |     (-n).extra abs()
+  |               ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it

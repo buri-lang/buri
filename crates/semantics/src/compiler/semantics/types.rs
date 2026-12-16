@@ -577,8 +577,10 @@ pub enum TyDef {
 /// Which of the two struct declarations a struct has.
 #[derive(Clone, Debug)]
 pub enum StructForm {
-    /// `struct S { a: T }`, built with a struct literal.
-    Record,
+    /// `struct S { a: T }`, built with a struct literal. `cut_short` when the
+    /// body's `}` is missing, so that which fields it has is the parser's
+    /// guess and a field it lacks is not reported.
+    Record { cut_short: bool },
     /// `struct S(T)`, whose name is its constructor.
     Tuple(TupleDecl),
 }
@@ -593,7 +595,7 @@ pub struct TupleDecl {
 
 impl StructForm {
     pub fn is_record(&self) -> bool {
-        matches!(self, StructForm::Record)
+        matches!(self, StructForm::Record { .. })
     }
 }
 
@@ -623,6 +625,18 @@ pub struct TyCon {
 impl TyCon {
     pub fn arity(&self) -> usize {
         self.generics.len()
+    }
+
+    /// Whether this is a struct whose body's `}` is missing: see
+    /// [`StructForm::Record`].
+    pub fn is_cut_short(&self) -> bool {
+        matches!(
+            self.def,
+            TyDef::Struct {
+                form: StructForm::Record { cut_short: true },
+                ..
+            }
+        )
     }
 
     pub fn variants(&self) -> &Variants {

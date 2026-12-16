@@ -1,0 +1,15 @@
+error: an expression statement is legal only in a test source [statement-outside-test]
+ --> lib/recovery_insert_stray_module_cents_39ff8b/lib.buri:8:5
+  |
+8 |     c.0 / 100
+  |     ^^^^^^^^^
+  |
+  = a block is `let`s followed by a result expression
+  = fix: bind it: `let value = ...;`, or make it the block's result expression
+error: there is nothing named `extra` in scope [unknown-name]
+ --> lib/recovery_insert_stray_module_cents_39ff8b/lib.buri:9:1
+  |
+9 | extra }
+  | ^^^^^
+  |
+  = fix: declare `extra`, or import it — a name is in scope only from this module's own declarations and its imports

@@ -1,0 +1,12 @@
+error: this parameter list is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:11:13
+   |
+11 | fn area(self: Int { self.x * self.y }
+   |             ^
+   |
+  --> main.buri:11:8
+   |
+11 | fn area(self: Int { self.x * self.y }
+   |        ^ opened here
+   |
+   = fix: write `)` here

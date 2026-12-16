@@ -1,0 +1,14 @@
+// EXPECT: this `impl` body is missing its closing `}`
+from "node" import { NodeHost };
+
+struct Point { x: Int }
+
+impl Point {
+      fn first(self): Int { self.x }}
+
+fn second(p: Point): Int { p.x }
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let p = Point { x: 1 };
+  if (p.first() == second(p)) { .Ok(()) } else { .Err("no") }
+}

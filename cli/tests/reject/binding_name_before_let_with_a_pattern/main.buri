@@ -1,4 +1,4 @@
-// EXPECT: there is nothing named `sum` in scope
+// EXPECT: a statement ends with `;`
 //
 // `sum let x` isn't an exchanged `let`: a pattern follows the keyword, so
 // `sum` is a stray statement in front of an ordinary binding.

@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:2:16
+  |
+2 |   let x = extra 1;
+  |                ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it

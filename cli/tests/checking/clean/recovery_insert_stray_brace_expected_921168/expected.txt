@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:8:10
+  |
+8 |     extra Point {
+  |          ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it

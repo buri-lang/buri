@@ -1,0 +1,9 @@
+error: expected a type, found `{` [unexpected-token]
+  --> main.buri:10:16
+   |
+10 | impl Shape for { Point
+   |                ^
+   |
+   = expected: a type
+   = actual: `{`
+   = fix: name a type here, as in `Int` or `[Str]`

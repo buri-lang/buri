@@ -601,7 +601,7 @@ pub struct Infer<'a, 'b> {
     pub(crate) broken: Vec<Span>,
     /// How many diagnostics had been reported before this body was looked at.
     /// The parser's own sit below it, so retracting counts from here.
-    mark: usize,
+    pub(crate) mark: usize,
 }
 
 /// The buffers inference fills and empties within one body, kept on the

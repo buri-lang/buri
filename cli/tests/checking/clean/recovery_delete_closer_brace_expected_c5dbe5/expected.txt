@@ -1,0 +1,12 @@
+error: this `impl` body is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:12:24
+   |
+12 |         self.x * self.y
+   |                        ^
+   |
+  --> main.buri:10:22
+   |
+10 | impl Shape for Point {
+   |                      ^ opened here
+   |
+   = fix: write `}` here

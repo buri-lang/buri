@@ -1,0 +1,16 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:2:15
+  |
+2 |     7 + 10 + 0 0x0F +
+  |               ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it
+error: expected an expression, found `}` [unexpected-token]
+ --> main.buri:3:1
+  |
+3 | }
+  | ^
+  |
+  = expected: an expression
+  = actual: `}`
+  = fix: write a value here

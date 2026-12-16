@@ -291,6 +291,9 @@ pub struct StructDecl {
     pub exported: bool,
     pub span: Span,
     pub docs: Docs,
+    /// Whether the body's closer is missing, so that where its fields end, and
+    /// so which fields it has, is the parser's guess.
+    pub recovered: bool,
 }
 
 #[derive(Clone, Debug)]

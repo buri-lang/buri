@@ -1,0 +1,16 @@
+error: expected `:`, found `)` [unexpected-token]
+ --> main.buri:7:23
+  |
+7 |     fn area(selfextra ): Int;
+  |                       ^
+  |
+  = expected: `:`
+  = actual: `)`
+  = fix: write `:` here
+error: `Shape` declares no method `area` [impl-unknown-method]
+  --> main.buri:11:8
+   |
+11 |     fn area(self): Int {
+   |        ^^^^
+   |
+   = fix: remove it, or move it into an inherent `impl` block for the type — `Shape` supplies only what it declares

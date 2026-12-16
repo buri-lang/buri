@@ -4,7 +4,7 @@ error: a type alias ends with `;` [missing-semicolon]
 17 | type Money = extra Tally;
    |                   ^
    |
-   = fix: write `;` here
+   = fix: write `;` where it ends, or delete what does not belong in it
 error: expected a declaration, found `Tally` [unexpected-token]
   --> lib/recovery_insert_stray_module_cents_135dc4/lib.buri:17:20
    |

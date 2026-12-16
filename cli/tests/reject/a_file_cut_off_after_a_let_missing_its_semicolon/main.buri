@@ -1,0 +1,3 @@
+// EXPECT: a statement ends with `;`
+export fn f(x: Int): Int {
+  let a = x let b = a

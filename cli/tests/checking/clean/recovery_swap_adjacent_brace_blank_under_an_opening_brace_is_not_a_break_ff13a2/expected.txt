@@ -1,0 +1,7 @@
+error: an `if` used as a statement ends with `;` [missing-semicolon]
+  --> main.buri:12:13
+   |
+12 |   } else { } 2
+   |             ^
+   |
+   = fix: write `;` where it ends, or delete what does not belong in it

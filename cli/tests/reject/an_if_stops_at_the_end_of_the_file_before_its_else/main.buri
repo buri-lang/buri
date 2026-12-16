@@ -1,0 +1,5 @@
+// EXPECT: `if` requires an `else` branch
+from "node" import { NodeHost };
+
+export fn main(host: NodeHost): Result<(), Str> {
+  if (1 == 1) { .Ok(()) }

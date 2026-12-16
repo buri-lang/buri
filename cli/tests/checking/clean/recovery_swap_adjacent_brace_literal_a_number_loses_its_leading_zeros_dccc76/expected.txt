@@ -1,0 +1,16 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:2:21
+  |
+2 | fn h(): Float { 00.5 007.25e003 + }
+  |                     ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it
+error: expected an expression, found `}` [unexpected-token]
+ --> main.buri:2:35
+  |
+2 | fn h(): Float { 00.5 007.25e003 + }
+  |                                   ^
+  |
+  = expected: an expression
+  = actual: `}`
+  = fix: write a value here

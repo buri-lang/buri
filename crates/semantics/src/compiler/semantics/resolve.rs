@@ -1989,7 +1989,9 @@ impl<'a> Checker<'a> {
                                         span: f.span,
                                     })
                                     .collect(),
-                                form: StructForm::Record,
+                                form: StructForm::Record {
+                                    cut_short: d.recovered,
+                                },
                             },
                             tree::StructBody::Tuple(fields) => TyDef::Struct {
                                 fields: t
@@ -4041,7 +4043,7 @@ impl<'a> Checker<'a> {
         let name = tycon.name.clone();
         let field = match &tycon.def {
             TyDef::Struct {
-                form: StructForm::Record,
+                form: StructForm::Record { .. },
                 fields,
             } if !fields.is_empty() => Err("its fields are named".to_string()),
             TyDef::Struct { fields, .. } => match fields.as_slice() {
@@ -4552,7 +4554,9 @@ fn bound_phrase(tables: &Tables, name: &str, bounds: &[TraitId]) -> String {
 /// Which form `d` is written in, with a tuple struct's generics and fields.
 fn struct_form(d: &tree::StructDecl) -> StructForm {
     match d.body {
-        tree::StructBody::Record(_) => StructForm::Record,
+        tree::StructBody::Record(_) => StructForm::Record {
+            cut_short: d.recovered,
+        },
         tree::StructBody::Tuple(fields) => StructForm::Tuple(TupleDecl {
             generics: d.generics,
             fields,

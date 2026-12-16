@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+ --> main.buri:1:46
+  |
+1 | export fn f(x: Int): Str { if (x > 0) { "yes" extra } else { "no" } }
+  |                                              ^
+  |
+  = fix: write `;` where it ends, or delete what does not belong in it

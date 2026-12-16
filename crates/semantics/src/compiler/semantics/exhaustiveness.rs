@@ -1157,7 +1157,7 @@ fn render(tables: &crate::compiler::semantics::types::Tables, w: &Witness) -> St
                         let record = matches!(
                             tables.tycon(*con).def,
                             TyDef::Struct {
-                                form: StructForm::Record,
+                                form: StructForm::Record { cut_short: false },
                                 ..
                             }
                         );

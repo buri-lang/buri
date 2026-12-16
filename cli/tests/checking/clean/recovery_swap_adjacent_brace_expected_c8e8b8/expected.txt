@@ -4,7 +4,7 @@ error: an import declaration ends with `;` [missing-semicolon]
 4 | from "core/list" import { } map;
   |                            ^
   |
-  = fix: write `;` here
+  = fix: write `;` where it ends, or delete what does not belong in it
 error: expected a declaration, found `map` [unexpected-token]
  --> main.buri:4:29
   |

@@ -1,0 +1,9 @@
+doc: "a `let` missing its `;` before a line that starts with `.` publishes that one diagnostic, and nothing about the tree the parser recovered"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

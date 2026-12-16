@@ -1,3 +1,10 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_insert_stray_brace_cents_de58b4/lib.buri:25:12
+   |
+25 |     e.extra cents + e.tax
+   |            ^
+   |
+   = fix: write `;` where it ends, or delete what does not belong in it
 warning: nothing reads `Entry.packer` [unused-field]
   --> lib/recovery_insert_stray_brace_cents_de58b4/lib.buri:16:5
    |
@@ -14,25 +21,3 @@ warning: nothing reads `Entry.note` [unused-field]
    |
    = filling a field in is not reading it, so a field every literal supplies and nothing ever consults is storage the program carries and never opens
    = fix: delete the field, or read it
-error: an expression statement is legal only in a test source [statement-outside-test]
-  --> lib/recovery_insert_stray_brace_cents_de58b4/lib.buri:25:5
-   |
-25 |     e.extra cents + e.tax
-   |     ^^^^^^^
-   |
-   = a block is `let`s followed by a result expression
-   = fix: bind its `()`: `let () = ...;`, or make it the block's result expression
-error: `Entry` has no field `extra` [unknown-field]
-  --> lib/recovery_insert_stray_brace_cents_de58b4/lib.buri:25:7
-   |
-25 |     e.extra cents + e.tax
-   |       ^^^^^
-   |
-   = fix: check the spelling, or name a field the type declares
-error: there is nothing named `cents` in scope [unknown-name]
-  --> lib/recovery_insert_stray_brace_cents_de58b4/lib.buri:25:13
-   |
-25 |     e.extra cents + e.tax
-   |             ^^^^^
-   |
-   = fix: declare `cents`, or import it — a name is in scope only from this module's own declarations and its imports

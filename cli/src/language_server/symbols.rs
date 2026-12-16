@@ -1847,7 +1847,7 @@ fn is_record(tables: &Tables, con: TyConId, variant: Option<VariantId>) -> bool 
         None => matches!(
             info.def,
             types::TyDef::Struct {
-                form: types::StructForm::Record,
+                form: types::StructForm::Record { .. },
                 ..
             }
         ),

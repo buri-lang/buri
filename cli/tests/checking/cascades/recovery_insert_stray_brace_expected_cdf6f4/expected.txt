@@ -1,0 +1,17 @@
+error: expected `:`, found `,` [unexpected-token]
+  --> main.buri:11:18
+   |
+11 |     fn area(self), : Int {
+   |                  ^
+   |
+   = expected: `:`
+   = actual: `,`
+   = fix: write `:` here
+error: `Point`'s `impl Shape` is missing `area` [impl-missing-method]
+  --> main.buri:10:1
+   |
+10 | impl Shape for Point {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = an `impl` supplies every method its trait declares
+   = fix: add `area` to the block, with the signature `Shape` declares
