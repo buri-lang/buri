@@ -8,7 +8,7 @@ use crate::shared::{heap_checked, ran_command};
 /// The loops. `scan` walks a grid of 81 squares as a sudoku search does,
 /// reading each square's row at `i / 9` and column at `i % 9` from lists
 /// kept in a struct. The others count up to 40 under each way of writing the
-/// guard. `big` multiplies until it overflows, and `zero` divides by `i - 3`,
+/// guard; `back` reads behind its count. `big` multiplies until it overflows, and `zero` divides by `i - 3`,
 /// which reaches `0`.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
@@ -53,6 +53,10 @@ fn le(xs: [Int], i: Int, acc: Int): Int {
     if (40 <= i) { acc } else { le(xs, i + 1, acc * 2 % 1000003 + xs.getOr(i * 2, 3)) }
 }
 
+fn back(xs: [Int], i: Int, acc: Int): Int {
+    if (i == 40) { acc } else { back(xs, i + 1, acc * 2 % 1000003 + xs.getOr(i - 1, 4)) }
+}
+
 fn big(xs: [Int], i: Int, acc: Int): Int {
     if (i == 40) { acc } else { big(xs, i + 1, acc * xs.getOr(i, 0) + i) }
 }
@@ -78,6 +82,7 @@ fn answer<C: Allocator>(ctx: C, mode: Str, n: Int, start: Int): Int {
         "ge" => ge(xs, start, 0),
         "gt" => gt(xs, start, 0),
         "le" => le(xs, start, 0),
+        "back" => back(xs, start, 0),
         "big" => big(xs, start, 1),
         "zero" => zero(xs, start, 0),
         _ => 0,
@@ -93,7 +98,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#;
 
 /// Every mode but `scans`, which the cost test runs.
-const MODES: [&str; 8] = ["scan", "ne", "lt", "ge", "gt", "le", "big", "zero"];
+const MODES: [&str; 9] = ["scan", "ne", "lt", "ge", "gt", "le", "back", "big", "zero"];
 
 /// How a run ends: its answer, or the abort it stops with.
 #[derive(Debug, PartialEq)]
@@ -144,6 +149,7 @@ fn expected(mode: &str, n: i64, start: i64) -> Ends {
             "ge" => acc * 2 % 1_000_003 + at(i % 7, 1) - i,
             "gt" => acc * 2 % 1_000_003 + at(i, 1) + at(39 - i, 2),
             "le" => acc * 2 % 1_000_003 + at(i * 2, 3),
+            "back" => acc * 2 % 1_000_003 + at(i - 1, 4),
             "big" => match acc.checked_mul(at(i, 0)).and_then(|v| v.checked_add(i)) {
                 Some(v) => v,
                 None => return Ends::Overflow,

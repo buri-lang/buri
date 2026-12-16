@@ -132,6 +132,8 @@ pub fn find(
     let mut incoming: Map<ir::ValueId, Vec<ir::ValueId>> = Map::default();
     // Each argument's parameters.
     let mut passed: Map<ir::ValueId, Vec<ir::ValueId>> = Map::default();
+    // Each parameter's block.
+    let mut home: Map<ir::ValueId, usize> = Map::default();
     for block in code.blocks() {
         for target in block.term.targets() {
             let params = &code.get(target.block).params;
@@ -139,6 +141,7 @@ pub fn find(
                 if is_list(*p) && !shared.contains(p) {
                     incoming.entry(*p).or_default().push(*a);
                     passed.entry(*a).or_default().push(*p);
+                    home.insert(*p, target.block.index());
                 }
             }
         }
@@ -159,7 +162,11 @@ pub fn find(
     let mut useful: Set<ir::ValueId> = flagged
         .iter()
         .copied()
-        .filter(|p| spliced.contains(p) && !walks(code, *p, &splices, &elements, &is_list))
+        .filter(|p| {
+            spliced.contains(p)
+                && !(home.get(p))
+                    .is_some_and(|h| walks(code, *p, *h, &splices, &elements, &is_list))
+        })
         .collect();
     let mut work: Vec<ir::ValueId> = useful.iter().copied().collect();
     while let Some(p) = work.pop() {
@@ -184,13 +191,11 @@ pub fn find(
 fn walks(
     code: &ir::Code,
     p: ir::ValueId,
+    header: usize,
     splices: &[(ir::ValueId, usize)],
     elements: &[(ir::ValueId, ir::ValueId)],
     is_list: impl Fn(ir::ValueId) -> bool,
 ) -> bool {
-    let Some(header) = code.blocks().iter().position(|b| b.params.contains(&p)) else {
-        return false;
-    };
     // The blocks that reach the header again: the loop and what enters it.
     let preds = code.preds();
     let mut back: Set<usize> = Set::default();
@@ -203,9 +208,10 @@ fn walks(
         }
     }
     // Values made from `p`'s elements, through instructions and jumps. A list
-    // made from them, as a replace of one is, is no element.
+    // made from them, as a replace of one is, is no element, nor is a list
+    // held in one.
     let mut read: Set<ir::ValueId> = (elements.iter())
-        .filter(|(list, _)| *list == p)
+        .filter(|(list, dest)| *list == p && !is_list(*dest))
         .map(|(_, dest)| *dest)
         .collect();
     if read.is_empty() {
@@ -225,7 +231,7 @@ fn walks(
             for t in block.term.targets() {
                 let params = &code.get(t.block).params;
                 for (param, a) in params.iter().zip(&t.args) {
-                    if read.contains(a) && !is_list(*param) {
+                    if read.contains(a) {
                         read.insert(*param);
                     }
                 }
@@ -236,8 +242,7 @@ fn walks(
         }
     }
     // The blocks from the header up to the first splice of `p`, and each
-    // test there that leaves the loop. A block that ends unreachable is no
-    // way out.
+    // test there that leaves the loop.
     let mut seen: Set<usize> = Set::default();
     let mut work = vec![header];
     seen.insert(header);
@@ -252,8 +257,7 @@ fn walks(
         };
         for t in term.targets() {
             let to = t.block.index();
-            let ends = matches!(code.get(t.block).term, ir::Term::Unreachable);
-            if tested && !back.contains(&to) && !ends {
+            if tested && !back.contains(&to) {
                 return true;
             }
             if seen.insert(to) {

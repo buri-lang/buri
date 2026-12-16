@@ -52,7 +52,7 @@
 
 use crate::compiler::middle::ir;
 use crate::compiler::semantics::typed::Magnitude;
-use crate::compiler::semantics::types::Prim;
+use crate::compiler::semantics::types::{FieldId, Prim};
 use crate::diagnostics::Invariant;
 use crate::hash::{Map, Set};
 
@@ -113,18 +113,22 @@ struct Plan {
 #[derive(Clone)]
 struct Entry {
     arg: ir::ValueId,
-    fields: Vec<ir::Inst>,
+    fields: Vec<Field>,
+}
+
+/// A field read on the way to a list: the record, the field and the value
+/// the loop's own read answers.
+#[derive(Clone)]
+struct Field {
+    ty: ir::RecTy,
+    field: FieldId,
+    dest: ir::ValueId,
 }
 
 impl Entry {
     /// What tells two entries apart.
     fn key(&self) -> (usize, Vec<usize>) {
-        let fields = (self.fields.iter())
-            .map(|f| match f {
-                ir::Inst::GetField { field, .. } => field.index(),
-                _ => usize::MAX,
-            })
-            .collect();
+        let fields = self.fields.iter().map(|f| f.field.index()).collect();
         (self.arg.index(), fields)
     }
 }
@@ -491,8 +495,18 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         }
         let mut fields = Vec::new();
         let mut at = xs;
-        while let Some(inst @ ir::Inst::GetField { agg, .. }) = self.inst(at) {
-            fields.push(inst.clone());
+        while let Some(ir::Inst::GetField {
+            dest,
+            agg,
+            ty,
+            field,
+        }) = self.inst(at)
+        {
+            fields.push(Field {
+                ty: *ty,
+                field: *field,
+                dest: *dest,
+            });
             at = *agg;
         }
         fields.reverse();
@@ -627,20 +641,15 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         let mut tests = vec![(ir::BinOp::Ge, plan.lo0, zero)];
         for (entry, end, strict) in &plan.lens {
             let mut xs = entry.arg;
-            for field in &entry.fields {
-                let ty = (field.results().first()).map(|r| self.code.ty_of(*r));
-                xs = emit(
-                    &mut code,
-                    &mut test,
-                    ty.or_ice("a field read has a result"),
-                    &|dest| {
-                        let mut read = field.clone();
-                        if let ir::Inst::GetField { dest: d, agg, .. } = &mut read {
-                            (*d, *agg) = (dest, xs);
-                        }
-                        read
-                    },
-                );
+            for f in &entry.fields {
+                xs = emit(&mut code, &mut test, self.code.ty_of(f.dest), &|dest| {
+                    ir::Inst::GetField {
+                        dest,
+                        agg: xs,
+                        ty: f.ty,
+                        field: f.field,
+                    }
+                });
             }
             let len = emit(&mut code, &mut test, ir::Type::I64, &|dest| {
                 ir::Inst::ArrayLen { dest, array: xs }
