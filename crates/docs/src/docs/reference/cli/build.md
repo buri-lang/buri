@@ -30,6 +30,16 @@ how long, the way [`buri test`](./test.md#while-it-runs) does.
 they build, their dependencies and test dependencies, and the tools those
 generators run. `buri build //...` runs every one.
 
+## Native release symbols
+
+A native `--release` artifact leaves out its local symbols, which saves about a
+fifth of a small program. A profiler needs them to name your functions, so keep
+them while you profile:
+
+```sh
+BURI_KEEP_SYMBOLS=1 buri build --release
+```
+
 ## Lint findings
 
 A build reports the lint catalogue too, where `REPO.buri` asks it to. Set

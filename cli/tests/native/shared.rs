@@ -86,6 +86,17 @@ pub fn buri_built(
     source: &str,
     flags: &[&str],
 ) -> (crate::sweep::Owned, PathBuf) {
+    buri_built_with(tree, name, source, flags, &[])
+}
+
+/// [`buri_built`] with `envs` set for the build.
+pub fn buri_built_with(
+    tree: &str,
+    name: &str,
+    source: &str,
+    flags: &[&str],
+    envs: &[(&str, &str)],
+) -> (crate::sweep::Owned, PathBuf) {
     let dir = crate::sweep::owned(tree, name);
     std::fs::write(dir.join("REPO.buri"), "").unwrap();
     std::fs::create_dir_all(dir.join("cmd/app")).unwrap();
@@ -97,6 +108,7 @@ pub fn buri_built(
     std::fs::write(dir.join("cmd/app/main.buri"), source).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
     cmd.current_dir(&dir)
+        .envs(envs.iter().copied())
         .arg("build")
         .args(flags)
         .arg("//cmd/app");
