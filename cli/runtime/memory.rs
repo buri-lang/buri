@@ -3275,7 +3275,7 @@ unsafe fn late_grew(t: *const ThreadHeap) {
     unsafe {
         let w = (*t).walks.get();
         if !(*w).late.is_null() {
-            (*w).late_grown += 1;
+            (*w).late_grown = (*w).late_grown.saturating_add(1);
             if (*w).late_grown >= LATE_GROWTH {
                 late_run(t);
             }
