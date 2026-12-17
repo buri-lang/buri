@@ -95,6 +95,20 @@ fn pastEnd(xs: [Int], i: Int, acc: Int): Int {
     } else if (acc > 50) { acc } else { pastEnd(xs, i + 1, acc + xs.get(i).withDefault(100)) }
 }
 
+fn toLast(xs: [Int], i: Int, acc: Int): Int {
+    if (i == xs.length() - 1) { acc } else { toLast(xs, i + 1, acc + xs.get(i).withDefault(100)) }
+}
+
+fn countTo(xs: [Int], i: Int, acc: Int): Int {
+    if (i == xs.length()) { acc } else { countTo(xs, i + 1, acc + 1) }
+}
+
+fn untilBig(xs: [Int], i: Int, acc: Int): Int {
+    if (i == xs.length()) { acc } else if (acc > 20) { acc } else {
+        untilBig(xs, i + 1, acc + xs.get(i).withDefault(100))
+    }
+}
+
 fn pastZero(xs: [Int], i: Int, acc: Int): Int {
     if (i == 0) {
         if (acc > 50) { acc } else { pastZero(xs, i - 1, acc + 20) }
@@ -116,7 +130,9 @@ from "platform/effect/testing" import { alloc };
 /// past the counter, a list that grows, and a guard that isn't `<`. Then
 /// loops beside other code: a sort inside the loop, a list made on each
 /// trip, and a sort before the guard. Last, loops that go on past their
-/// guard's value, whose index walks out of the list on the other side.
+/// guard's value, whose index walks out of the list on the other side, and
+/// loops counting up to the list's length less one, to it reading nothing,
+/// and to it with a second way out.
 const ANSWERS: &str = r#"
 fn answers<C: Allocator>(ctx: C): [Str] {
     let xs = [0, 1, 2, 3, 4, 5];
@@ -133,12 +149,13 @@ fn answers<C: Allocator>(ctx: C): [Str] {
         str.format(ctx, "${reversedText(ctx, words, 0, 2)} ${reversedText(ctx, words, 1, 3)} ${words}"),
         str.format(ctx, "${sortedAt(ctx, xs, 0, 3, 0)} ${sortedAt(ctx, xs, 4, 8, 0)} ${emptyAt(xs, 0, 6, 0)} ${emptyAt(xs, -1, 1, 0)} ${sortFirst(ctx, xs, 0, 2)}"),
         str.format(ctx, "${pastEnd(xs, 0, 0)} ${pastZero(xs, 2, 0)}"),
+        str.format(ctx, "${toLast(xs, 0, 0)} ${toLast(xs, 2, 0)} ${countTo(xs, 0, 0)} ${countTo(xs, 4, 0)} ${untilBig(xs, 0, 0)} ${untilBig(xs, -2, 0)}"),
     ]
 }
 "#;
 
 /// What [`ANSWERS`] answers, line by line.
-const WANT: [&str; 11] = [
+const WANT: [&str; 12] = [
     "[5, 4, 3, 2, 1, 0] [0, 0, 5, 4, 3, 2] [2, 1, 0, 0, 4, 5]",
     "[5, 4, 3, 2, 1, 0] [0, 1, 0, 0, 0, 5] [0, 0, 0, 3, 4, 5]",
     "[5, 1, 4, 3, 2, 0] [0, 1, 2, 0, 4, 5] [0, 0, 2, 3, 4, 5]",
@@ -150,6 +167,7 @@ const WANT: [&str; 11] = [
     "[\"u\", \"v6\", \"w6\"] [\"w6\", \"-\", \"u\"] [\"w6\", \"v6\", \"u\"]",
     "42 2291 21 102 [5, 4, 3, 2, 1, 0]",
     "132 123",
+    "10 9 6 2 15 100",
 ];
 
 /// **A loop whose indices stay inside its list answers as it would with

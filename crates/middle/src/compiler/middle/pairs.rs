@@ -147,9 +147,10 @@ fn join(code: &mut Code) {
     for a in 0..code.blocks().len() {
         while let Some(Term::Jump(t)) = code.blocks().get(a).map(|b| &b.term) {
             let b = t.block;
-            let joins = b.index() != a
-                && b != BlockId::ENTRY
-                && preds.get(b).len() == 1
+            // Every block is reachable here and only the entry has no way
+            // in, so a block whose one way in is a jump is neither the entry
+            // nor the jump's own block.
+            let joins = preds.get(b).len() == 1
                 && has(code.get(BlockId::at(a)), true)
                 && has(code.get(b), false);
             if !joins {

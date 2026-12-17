@@ -624,7 +624,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         else {
             return None;
         };
-        let (j, inside) = match self.inst(*cond)? {
+        let (j, inside) = Some(match self.inst(*cond)? {
             ir::Inst::Binary {
                 op,
                 prim: Prim::I64,
@@ -637,37 +637,30 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 _ => return None,
             },
             _ => return None,
-        };
-        if self.preds.get(ir::BlockId::at(inside)).len() != 1 {
-            return None;
-        }
+        })
+        // An `if`'s sides are each entered only from it.
+        .filter(|&(_, b)| self.preds.get(ir::BlockId::at(b)).len() == 1)?;
         let (ki, kj) = (self.param(h, i)?, self.param(h, j)?);
         let j0 = *args.get(kj)?;
         let up = [ir::BinOp::AddChecked, ir::BinOp::Add];
         let one = |v: ir::ValueId| self.constant(v) == Some(1);
-        // Whether `v` is worked out only past the guard ending `b`.
-        let under = |v: ir::ValueId, b: usize| {
-            (self.code.iter()).any(|(id, block)| {
-                self.dom.dominates(b, id.index())
-                    && block.insts.iter().any(|inst| inst.results().contains(&v))
-            })
-        };
+        // In the copy `i <= n` and `j <= n + 1`, so neither `+ 1` leaves
+        // `Int`.
         let mut plain = Map::default();
         for (at, latch) in self.latch_edges(h) {
-            let (Some(&i1), Some(&j1)) = (latch.get(ki), latch.get(kj)) else {
-                return None;
-            };
-            // Past `i != n`, `i + 1` stays inside `Int`.
+            let (i1, j1) = (*latch.get(ki)?, *latch.get(kj)?);
             let stepped = self.stepped(i1, i, up, one);
-            if stepped && under(i1, past) {
+            if stepped {
                 plain.insert(i1, ir::BinOp::Add);
             }
-            let from_i = |c| self.stepped(j1, i, up, |v| self.constant(v) == Some(c));
+            // `i + 2` stays inside the list only beside `i + 1`.
+            let past_i = |v| {
+                (self.constant(v))
+                    .is_some_and(|c| (1..=i128::from(stepped).saturating_add(1)).contains(&c))
+            };
             if self.stepped(j1, j, up, one) && self.dom.dominates(inside, at) {
-                if under(j1, inside) {
-                    plain.insert(j1, ir::BinOp::Add);
-                }
-            } else if !(j1 == j || from_i(1) || (stepped && from_i(2))) {
+                plain.insert(j1, ir::BinOp::Add);
+            } else if !(j1 == j || self.stepped(j1, i, up, past_i)) {
                 return None;
             }
         }

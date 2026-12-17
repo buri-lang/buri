@@ -9,7 +9,9 @@ use crate::shared::{heap_checked, ran_command};
 /// The loops. Each reads the bodies at `i` and `j` and writes both back.
 /// `pull` moves on to `(i + 1, i + 2)` as an n-body step does; `near` writes
 /// both guards with `!=` and moves on to `(i + 1, i + 1)`; `keep` moves on to
-/// `(i + 1, j)`, and `lag` to `(i + 1, i)`. `rounds` runs `pull` from
+/// `(i + 1, j)`, and `lag` to `(i + 1, i)`. `hop` steps `j` past the end
+/// and moves on to `(i + 1, i + 1)` three past it. `other` reads the body at
+/// `j`, and one at `i + 1`, from a list half as long. `rounds` runs `pull` from
 /// `(0, 1)` over and over. `walk` moves each body from `i` on, ending where
 /// a read finds none, and `walks` runs it from `0` over and over.
 const PROGRAM: &str = r#"
@@ -96,6 +98,42 @@ fn lag<C: Allocator>(ctx: C, bs: [Body], i: Int, j: Int): [Body] {
     }
 }
 
+fn hop<C: Allocator>(ctx: C, bs: [Body], i: Int, j: Int): [Body] {
+    let n = bs.length();
+    if (i == n) {
+        bs
+    } else if (j == n) {
+        hop(ctx, bs, i, j + 1)
+    } else if (j > n + 2) {
+        hop(ctx, bs, i + 1, i + 1)
+    } else {
+        let a = bs.getOr(i, NONE);
+        let b = bs.getOr(j, NONE);
+        let d = a.x - b.x + a.v;
+        let moved = bs
+            .replaceAt(ctx, i, Body { ..a, v: (a.v * 3 + d) % 1009 })
+            .replaceAt(ctx, j, Body { ..b, v: (b.v * 5 - d) % 1013 });
+        hop(ctx, moved, i, j + 1)
+    }
+}
+
+fn other<C: Allocator>(ctx: C, bs: [Body], ws: [Body], i: Int, j: Int): [Body] {
+    let n = bs.length();
+    if (i == n) {
+        bs
+    } else if (j == n) {
+        other(ctx, bs, ws, i + 1, i + 2)
+    } else {
+        let a = bs.getOr(i, NONE);
+        let b = ws.getOr(j, NONE);
+        let d = a.x - b.x + a.v + ws.getOr(i + 1, NONE).v;
+        let moved = bs
+            .replaceAt(ctx, i, Body { ..a, v: (a.v * 3 + d) % 1009 })
+            .replaceAt(ctx, j, Body { ..b, v: (b.v * 5 - d) % 1013 });
+        other(ctx, moved, ws, i, j + 1)
+    }
+}
+
 fn rounds<C: Allocator>(ctx: C, bs: [Body], r: Int): [Body] {
     if (r == 0) { bs } else { rounds(ctx, pull(ctx, bs, 0, 1), r - 1) }
 }
@@ -115,14 +153,20 @@ fn argAt(args: [Str], at: Int): Int { args.get(at).andThen(fn(s) => s.toInt()).w
 
 fn hash(bs: [Body]): Int { bs.fold(fn(h, b) => (h * 31 + b.x * 7 + b.v) % 1000003, 0) }
 
+fn bodies<C: Allocator>(ctx: C, len: Int): [Body] {
+    list.range(ctx, 0, len).map(ctx, fn(k) => Body { x: k * 7 % 11 - 5, v: k * 3 % 5 })
+}
+
 fn answer<C: Allocator>(ctx: C, mode: Str, args: [Str]): Int {
-    let bs = list.range(ctx, 0, argAt(args, 1)).map(ctx, fn(k) => Body { x: k * 7 % 11 - 5, v: k * 3 % 5 });
+    let bs = bodies(ctx, argAt(args, 1));
     let (i, j) = (argAt(args, 2), argAt(args, 3));
     match (mode) {
         "pull" => hash(pull(ctx, bs, i, j)),
         "near" => hash(near(ctx, bs, i, j)),
         "keep" => hash(keep(ctx, bs, i, j)),
         "lag" => hash(lag(ctx, bs, i, j)),
+        "hop" => hash(hop(ctx, bs, i, j)),
+        "other" => hash(other(ctx, bs, bodies(ctx, argAt(args, 1) / 2), i, j)),
         "shared" => hash(pull(ctx, bs, i, j)) * 1000003 + hash(bs),
         "rounds" => hash(rounds(ctx, bs, i)),
         "walk" => hash(walk(ctx, bs, i)),
@@ -153,21 +197,37 @@ fn hash(bs: &[(i64, i64)]) -> i64 {
 /// The bodies after `mode` runs over `len` of them from `(i, j)`.
 fn pulled(mode: &str, len: i64, mut i: i64, mut j: i64) -> Vec<(i64, i64)> {
     let mut bs = bodies(len);
+    let ws = bodies(len / 2);
     let n = bs.len();
     let at = move |k: i64| usize::try_from(k).ok().filter(|k| *k < n);
+    let get = |bs: &[(i64, i64)], k: i64| {
+        let k = usize::try_from(k).ok();
+        k.and_then(|k| bs.get(k).copied()).unwrap_or((0, 0))
+    };
     while i != len {
         if j == len {
             (i, j) = match mode {
                 "near" => (i + 1, i + 1),
                 "keep" => (i + 1, j),
                 "lag" => (i + 1, i),
+                "hop" => (i, j + 1),
                 _ => (i + 1, i + 2),
             };
             continue;
         }
-        let get = |bs: &[(i64, i64)], k: i64| at(k).map_or((0, 0), |k| bs[k]);
-        let (a, b) = (get(&bs, i), get(&bs, j));
-        let d = a.0 - b.0 + a.1;
+        if mode == "hop" && j > len + 2 {
+            (i, j) = (i + 1, i + 1);
+            continue;
+        }
+        let read = if mode == "other" { &ws } else { &bs };
+        let (a, b) = (get(&bs, i), get(read, j));
+        let d = a.0 - b.0
+            + a.1
+            + if mode == "other" {
+                get(&ws, i + 1).1
+            } else {
+                0
+            };
         if let Some(k) = at(i) {
             bs[k] = (a.0, (a.1 * 3 + d) % 1009);
         }
@@ -208,6 +268,8 @@ fn runs() -> Vec<(&'static str, i64, i64, i64)> {
         "near",
         "keep",
         "lag",
+        "hop",
+        "other",
         "shared",
         "walk",
         "walkShared",
