@@ -2417,6 +2417,13 @@ pub const STR_SCALAR_LEN: &str = "buri_rt_str_scalar_len";
 /// runtime keeps of the block's bytes is dropped (`cli/runtime/scalars.rs`).
 pub const STR_WRITTEN: &str = "buri_rt_str_written";
 
+/// `buri_rt_str_concat_grown(a_base, a_ptr, a_len, b_ptr, b_len) -> base` —
+/// the open-coded `str.concat`'s path 2, for a uniquely held left operand out
+/// of room. It answers the result's block: `a_base` where the block grew in
+/// place, the view still at `a_ptr`, or a fresh block the view starts at.
+/// The lengths are masked.
+pub const STR_CONCAT_GROWN: &str = "buri_rt_str_concat_grown";
+
 /// `uint8_t buri_rt_str_indexed` — nonzero once the runtime has kept any
 /// scalar index, and never cleared. A data symbol, not a function. The
 /// open-coded `str.concat` calls [`STR_WRITTEN`] only once it is set, so a

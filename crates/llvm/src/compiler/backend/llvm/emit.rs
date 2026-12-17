@@ -9832,8 +9832,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///     the room. Nothing is allocated and nothing is copied but the right
     ///     operand's bytes; the result is the same `base` and `ptr` with a
     ///     longer length, and keeps the count the caller handed over.
-    ///  2. **Grown** — uniquely owned but out of room: `max(n * 2,
-    ///     GROWTH_FLOOR)` bytes, so the next step of a chain takes path 1.
+    ///  2. **Grown** — uniquely owned but out of room: a call to
+    ///     `buri_rt_str_concat_grown`, which doubles the block, in place where
+    ///     it is a mapping with room, so the next step of a chain takes path 1.
     ///  3. **Exact** — shared, immortal or a literal: exactly `n` bytes, which
     ///     is what this emitted unconditionally before.
     ///
@@ -10020,11 +10021,55 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.br(join);
 
         b.to_end(fresh);
-        let doubled = b.add(total, total, "cat.x2");
-        let floor = word.const_int(layout::GROWTH_FLOOR, false);
-        let over = b.icmp(IntPredicate::UGT, doubled, floor, "cat.big");
-        let wanted = b.select(over, doubled, floor, "cat.want").into_int_value();
-        let mut size = b.select(unique, wanted, total, "cat.size").into_int_value();
+        // Path 2 is the runtime's, out of line: a doubling chain passes it
+        // O(log n) times, and a large block grows there in place.
+        let mut grown = None;
+        if rest.is_empty() {
+            let grow = self.ctx.append_basic_block(state.value, "cat.grow");
+            let exact = self.ctx.append_basic_block(state.value, "cat.exact");
+            b.cond_br(unique, grow, exact);
+            b.to_end(grow);
+            let ptr_ty = self.ptr_ty();
+            let regrow = self.declare_rt(
+                runtime::STR_CONCAT_GROWN,
+                &[
+                    ptr_ty.into(),
+                    ptr_ty.into(),
+                    word.into(),
+                    ptr_ty.into(),
+                    word.into(),
+                ],
+                Some(ptr_ty.as_basic_type_enum()),
+            );
+            state.observed.allocates = true;
+            let call = b.call_answering(
+                regrow,
+                &[
+                    a_base.into(),
+                    a_ptr.into(),
+                    a_len.into(),
+                    b_ptr.into(),
+                    b_len.into(),
+                ],
+                "cat.grown",
+            );
+            attrs::set_call_convention(call, attrs::C);
+            let block = b.pointer(call);
+            // Grown in place, the view stays where it started.
+            let moved = b.icmp(
+                IntPredicate::NE,
+                b.ptr_to_int(block, word, "cat.gat"),
+                base_at,
+                "cat.moved",
+            );
+            let start = b
+                .select(moved, block, a_ptr, "cat.gptr")
+                .into_pointer_value();
+            grown = Some((block, start, b.block()));
+            b.br(join);
+            b.to_end(exact);
+        }
+        let mut size = total;
         if !rest.is_empty() {
             size = total;
             for &part in rest {
@@ -10058,9 +10103,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let ptr_ty = self.ptr_ty();
         let base = b.phi(ptr_ty, "cat.rbase");
         base.add_incoming(&[(&a_base, from_inplace), (&block, from_fresh)]);
-        let base = base.as_basic_value().into_pointer_value();
         let start = b.phi(ptr_ty, "cat.rptr");
         start.add_incoming(&[(&a_ptr, from_inplace), (&block, from_fresh)]);
+        if let Some((block, at, from_grown)) = grown {
+            base.add_incoming(&[(&block, from_grown)]);
+            start.add_incoming(&[(&at, from_grown)]);
+        }
+        let base = base.as_basic_value().into_pointer_value();
         let start = start.as_basic_value().into_pointer_value();
 
         let both = b.and(a_raw, b_raw, "cat.both");

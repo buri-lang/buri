@@ -1238,6 +1238,8 @@ fn is_js_float_literal(t: &str) -> bool {
 ///  2. **Grown.** Uniquely owned but out of room: `max(n * 2, GROWTH_FLOOR)`
 ///     bytes rather than exactly `n`, so the next concatenation in a chain
 ///     takes path 1 and a fold that concatenates allocates O(log n) times.
+///     A large block grows in place where it can
+///     ([`buri_rt_str_concat_grown`]).
 ///  3. **Exact.** Shared, immortal, or a literal: exactly `n` bytes. A shared
 ///     string is not the one being built, so it gets no speculative capacity.
 ///
@@ -1414,7 +1416,20 @@ unsafe fn concat_slow(
     // Path 2 where the block was unique, and path 3 where it wasn't.
     let size = match (room, unique) {
         (Some(room), _) => room,
-        (None, Some(_)) => grown(n as u64),
+        (None, Some(_)) => {
+            // SAFETY: forwarded; the block is unique and out of room.
+            let block = unsafe { buri_rt_str_concat_grown(a_base, a_ptr, la, b_ptr, lb) };
+            let start = if block == a_base { a_ptr } else { block };
+            // SAFETY: the caller promises a writable, aligned destination.
+            unsafe {
+                out.write(BuriStr {
+                    base: block,
+                    ptr: start,
+                    len: n as u64 | ascii,
+                });
+            }
+            return;
+        }
         (None, None) => n as u64,
     };
     // A left operand in a block nobody else let go of is a shared string,
@@ -1437,6 +1452,67 @@ unsafe fn concat_slow(
         // The count the caller handed over, now that the bytes are copied.
         buri_rt_decref(a_base, None);
     }
+}
+
+/// `str.concat`'s path 2, for a uniquely held left operand whose block has
+/// no room for the result. It answers the block the result is in: `a_base`
+/// where it grew in place, with the view still at `a_ptr`, or a fresh block
+/// with the view copied to its start. Either way the right operand's bytes
+/// follow the left's, and the count the caller handed over is the result's.
+///
+/// The block grows to [`grown`]'s size past the view's start. A block large
+/// enough to be mapped grows over its mapping's reserve without moving
+/// (`memory.rs`'s `grow_in_place`). One that has to move is asked for as a
+/// growing block, so the next doubling can grow in place, and the block it
+/// left is given back rather than kept. A doubling chain then neither holds
+/// the old and the new block at once nor copies the string built so far.
+///
+/// `llvm/emit.rs`'s `concat` calls this where its own probe found the block
+/// unique and out of room, so both backends make the same blocks.
+///
+/// # Safety
+/// As [`buri_rt_str_concat`], with the lengths masked, `a_base` uniquely
+/// held and live, and `(a_ptr - a_base) + la + lb` past its capacity.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_str_concat_grown(
+    a_base: *mut u8,
+    a_ptr: *const u8,
+    la: usize,
+    b_ptr: *const u8,
+    lb: usize,
+) -> *mut u8 {
+    let n = la.saturating_add(lb);
+    let offset = (a_ptr as usize).saturating_sub(a_base as usize);
+    let size = grown(n as u64);
+    // SAFETY: the caller promises a unique, live block whose capacity is
+    // below `offset + n`, so below this.
+    if unsafe { crate::memory::grow_in_place(a_base, (offset as u64).saturating_add(size), false) }
+    {
+        // As path 1: the write can land on bytes a longer, dead view of this
+        // block was indexed over.
+        scalars::forget(a_base);
+        // SAFETY: the block now has room for `offset + n` bytes; the ranges
+        // may touch, which is what `move_small` allows.
+        unsafe { move_small(b_ptr, a_ptr.cast_mut().add(la), lb) };
+        return a_base;
+    }
+    let block = if crate::memory::may_be_mapped(size) {
+        // SAFETY: the caller promises a live block, which the string moves
+        // out of.
+        unsafe { crate::memory::outgrown(a_base) };
+        crate::memory::alloc_growing(size).0
+    } else {
+        buri_rt_alloc(size)
+    };
+    // SAFETY: a fresh block of at least `n` bytes, disjoint from both sources,
+    // and each source covers its own length. The left operand's count goes
+    // back once both are copied out, as the right one may be a view of it.
+    unsafe {
+        copy_small(a_ptr, block, la);
+        copy_small(b_ptr, block.add(la), lb);
+        buri_rt_decref(a_base, None);
+    }
+    block
 }
 
 /// Path 2's size: doubling with the growth floor.
@@ -1609,17 +1685,52 @@ pub unsafe extern "C" fn buri_rt_str_replace(
         unsafe { out.write(slice_of(base, ptr, len, 0, n)) };
         return;
     }
-    let mut built: Vec<u8> = Vec::with_capacity(s.len());
+    // The result is built in its own block, of exactly its size: where the
+    // replacement is as long as the needle that is the receiver's, and
+    // otherwise a first pass counts the needles. Built in a `Vec` and copied
+    // out, it held a second copy of the text at its peak.
+    let total = if replacement.len() == needle.len() {
+        s.len()
+    } else {
+        let mut found = 0usize;
+        let mut at = 0usize;
+        while let Some(skip) = find(s.get(at..).unwrap_or(&[]), needle) {
+            found += 1;
+            at = at.saturating_add(skip).saturating_add(needle.len());
+        }
+        s.len() - found * needle.len() + found * replacement.len()
+    };
+    if total == 0 {
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe { out.write(BuriStr::empty()) };
+        return;
+    }
+    let block = buri_rt_alloc(total as u64);
+    let mut to = 0usize;
+    let mut put = |bytes: &[u8]| {
+        // SAFETY: the pieces put add up to `total`, the block's size, and
+        // none of them is inside the fresh block.
+        unsafe { copy_small(bytes.as_ptr(), block.add(to), bytes.len()) };
+        to += bytes.len();
+    };
     let mut at = 0usize;
     while let Some(found) = find(s.get(at..).unwrap_or(&[]), needle) {
         let start = at.saturating_add(found);
-        built.extend_from_slice(s.get(at..start).unwrap_or(&[]));
-        built.extend_from_slice(replacement);
+        put(s.get(at..start).unwrap_or(&[]));
+        put(replacement);
         at = start.saturating_add(needle.len());
     }
-    built.extend_from_slice(s.get(at..).unwrap_or(&[]));
-    // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(BuriStr::copy_from(&built)) }
+    put(s.get(at..).unwrap_or(&[]));
+    // SAFETY: the block's `total` bytes are all written, and the caller
+    // promises a writable, aligned destination.
+    unsafe {
+        let built = std::slice::from_raw_parts(block, total);
+        out.write(BuriStr {
+            base: block,
+            ptr: block,
+            len: total as u64 | crate::value::ascii_flag(built),
+        });
+    }
 }
 
 /// `str.repeat(self, ctx, times) -> Str`. A non-positive count is zero copies,
@@ -2034,25 +2145,56 @@ pub unsafe extern "C" fn buri_rt_list_join(
 ) {
     // SAFETY: the caller promises the separator range.
     let sep = unsafe { view(sptr, slen) };
-    let stride = size_of::<BuriStr>();
-    let mut built: Vec<u8> = Vec::new();
-    for i in 0..count {
-        if xs.is_null() {
-            break;
-        }
-        if i > 0 {
-            built.extend_from_slice(sep);
-        }
+    let elements: &[BuriStr] = if xs.is_null() || count == 0 {
+        &[]
+    } else {
         // SAFETY: the caller promises `count` elements at `xs`.
-        let element = unsafe {
-            &*xs.add((i as usize).saturating_mul(stride))
-                .cast::<BuriStr>()
-        };
-        // SAFETY: an element of a live `[Str]` is a live view.
-        built.extend_from_slice(unsafe { element.bytes() });
+        unsafe { std::slice::from_raw_parts(xs.cast::<BuriStr>(), count as usize) }
+    };
+    // One block of exactly the result's size, rather than a `Vec` that
+    // doubles and is then copied out. The result is ASCII where every piece
+    // is, separators included.
+    let mut total = sep.len().saturating_mul(elements.len().saturating_sub(1));
+    let mut ascii = if elements.len() > 1 { slen } else { u64::MAX };
+    for element in elements {
+        total = total.saturating_add((element.len & BURI_RT_STR_LEN_MASK) as usize);
+        ascii &= element.len;
     }
+    if total == 0 {
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe { out.write(BuriStr::empty()) };
+        return;
+    }
+    let block = buri_rt_alloc(total as u64);
+    let mut to = 0usize;
+    for (i, element) in elements.iter().enumerate() {
+        // SAFETY: the pieces add up to `total`, the fresh block's size; an
+        // element of a live `[Str]` is a live view, outside the block.
+        unsafe {
+            if i > 0 {
+                copy_small(sep.as_ptr(), block.add(to), sep.len());
+                to += sep.len();
+            }
+            let bytes = element.bytes();
+            copy_small(bytes.as_ptr(), block.add(to), bytes.len());
+            to += bytes.len();
+        }
+    }
+    // A piece not marked ASCII may still be, so then the bytes are asked.
+    let ascii = if ascii & BURI_RT_STR_ASCII != 0 {
+        BURI_RT_STR_ASCII
+    } else {
+        // SAFETY: the block's `total` bytes are all written.
+        crate::value::ascii_flag(unsafe { std::slice::from_raw_parts(block, total) })
+    };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(BuriStr::copy_from(&built)) }
+    unsafe {
+        out.write(BuriStr {
+            base: block,
+            ptr: block,
+            len: total as u64 | ascii,
+        });
+    }
 }
 
 /// `str.hash(self) -> U64` — the seeded form.

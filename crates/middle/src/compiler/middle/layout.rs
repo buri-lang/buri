@@ -152,22 +152,6 @@ pub const CAP_MASK: u64 = !(CAP_SHARED_FLAG | CAP_ARENA_FLAG | CAP_SETTLED_FLAG)
 /// `incref` saturates, so `IMMORTAL` stays `IMMORTAL` without a branch.
 pub const IMMORTAL: u64 = u64::MAX;
 
-/// The smallest capacity a block a backend grows is given, in bytes.
-///
-/// The growth policy is **doubling with a floor**, and this is the floor: a
-/// block that is about to be appended to is allocated
-/// `max(needed * 2, GROWTH_FLOOR)` bytes, so that a chain of concatenations
-/// reallocates O(log n) times instead of once per step and the first few steps
-/// do not reallocate at all.
-///
-/// `cli/runtime/memory.rs`'s `BURI_RT_GROWTH_FLOOR` is the same number for the
-/// operations the runtime owns (`list.push`, `list.concat`). The two are
-/// deliberately separate constants rather than a shared one — the compiler and
-/// the runtime are two crates that never link against each other, which is the
-/// same reason `BURI_OK` is spelled twice — and a disagreement between them
-/// costs a reallocation, not an answer.
-pub const GROWTH_FLOOR: u64 = 64;
-
 /// Bit 63 of `Str::len`: set means every byte of the view is below `0x80`, so
 /// the scalar count is the byte count and `str.length()` is a mask.
 pub const STR_ASCII_FLAG: u64 = 1 << 63;
@@ -1819,7 +1803,7 @@ mod tests {
         // The three boundaries a reader has to survive: an empty block, the
         // largest capacity the low 63 bits can spell, and the same capacity
         // with the flag on.
-        for cap in [0u64, 1, GROWTH_FLOOR, CAP_MASK] {
+        for cap in [0u64, 1, 64, CAP_MASK] {
             assert_eq!(cap & CAP_MASK, cap);
             assert_eq!((cap | CAP_SHARED_FLAG) & CAP_MASK, cap);
             assert_eq!((cap | CAP_ARENA_FLAG) & CAP_MASK, cap);

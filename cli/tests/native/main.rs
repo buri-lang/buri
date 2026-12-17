@@ -406,6 +406,10 @@ mod indexset;
 // one holds, and the pages building them again faults in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod growing_blocks;
+// Strings grown large by concatenation, `replace` and `join`: what they
+// answer, and the peak memory building one holds.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod growing_strings;
 // A string, a list and an ordered map grown a step at a time, owned and
 // shared: what each answers, and what an owned step costs, counted.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
