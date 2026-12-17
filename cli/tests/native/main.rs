@@ -284,6 +284,9 @@ mod llvm;
 mod abort_sites;
 #[cfg(feature = "backend-llvm")]
 mod release;
+// How big a small release program is, and that it says the same.
+#[cfg(feature = "backend-llvm")]
+mod release_size;
 mod runtime;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod side_by_side;
