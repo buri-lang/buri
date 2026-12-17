@@ -700,6 +700,10 @@ mod narrowed_steps;
 // what it answers, and what a call costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod handed_lambdas;
+// Functions held as values in a list: what each answers when what it
+// captured is a few bytes wide or none.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod held_closures;
 // A value compared with a fieldless variant: what each way of writing it
 // answers, and what a step costs next to matching the tag by hand.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
