@@ -39,7 +39,7 @@ use crate::compiler::semantics::types::{FuncIdx, LocalId};
 use crate::hash::Map;
 
 /// `calls_value` is `closures::run`'s answer: a function it doesn't mark
-/// neither calls through a function value nor makes a closure, so there is
+/// neither calls through a function value nor lifts a lambda, so there is
 /// nothing here to make direct.
 pub fn run(program: &mut Program, calls_value: &[bool]) {
     // Where each `core/list` loop takes its step.
@@ -154,8 +154,12 @@ fn known_names(
         }
         ExprKind::CallValue { .. } => any = true,
         _ => {
-            any |= step_of(e, slots)
-                .is_some_and(|s| matches!(s.kind, ExprKind::Local(_) | ExprKind::Closure { .. }));
+            any |= step_of(e, slots).is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    ExprKind::Local(_) | ExprKind::Closure { .. } | ExprKind::FuncRef(_)
+                )
+            });
         }
     });
     if !any {
@@ -221,7 +225,9 @@ fn rewrite(
                 }
             };
         }
-        if let ExprKind::Closure { func, .. } = &step.kind {
+        // A lifted lambda is named once, where it was written, so a step
+        // that names one is its only reference. `unpack` keeps only those.
+        if let ExprKind::Closure { func, .. } | ExprKind::FuncRef(func) = &step.kind {
             out.push(*func);
         }
     }

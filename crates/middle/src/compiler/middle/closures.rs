@@ -53,7 +53,7 @@ use crate::hash::Map as HashMap;
 ///
 /// `mint` notes what each function minted, as in `fuse::run`. The answer says,
 /// for each function, whether its body may call through a function value or
-/// make a closure: a lifted function is marked when the body it came out of
+/// lift a lambda: a lifted function is marked when the body it came out of
 /// was, which is what lets `known_calls` skip the rest without walking them
 /// again.
 pub fn run(program: &mut Program, mint: &mut Minting) -> Vec<bool> {
@@ -227,8 +227,8 @@ fn convert(e: &mut Expr, parent: &mut Parent, funcs: &mut Dense<FuncIdx, Func>) 
         span: e.span,
     });
 
-    // A closure `known_calls` may make a loop's step.
-    parent.calls_value |= !captures.is_empty();
+    // A lambda `known_calls` may make a loop's step.
+    parent.calls_value = true;
     // Nothing captured means nothing to carry, which is the `FuncRef` a
     // top-level function already is.
     e.kind = if captures.is_empty() {
