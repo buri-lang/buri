@@ -231,20 +231,18 @@ impl Pass {
         }
 
         // Bind the builder's other arguments, in order, where the `let` was.
-        let Some(Stmt::Let { value, span, .. }) = stmts.get_mut(s) else {
-            return s.saturating_add(1);
-        };
-        let span = *span;
+        let (value, span) = let_mut(stmts.get_mut(s)).or_ice("the list's `let` is where it was");
         // A call the inliner pasted is a block of its arguments' `let`s and
         // the call, whose statements go first.
         let mut lets = match &mut value.kind {
             ExprKind::Block { stmts: inner, .. } => std::mem::take(inner),
             _ => Vec::new(),
         };
-        let Some(ExprKind::CallFunc { args, .. }) = call_of_mut(value).map(|c| &mut c.kind) else {
-            return s.saturating_add(1);
-        };
-        let args = std::mem::take(args);
+        let args = std::mem::take(
+            call_of_mut(value)
+                .and_then(args_mut)
+                .or_ice("the list's `let` is a call"),
+        );
         let locals = &mut program.funcs.get_mut(i).locals;
         let mut bound = Vec::new();
         for (k, a) in args.into_iter().enumerate() {
@@ -345,10 +343,10 @@ impl Pass {
     /// What a call of `func` with the list at `k` is, if one this pass
     /// rewrites.
     fn read(&mut self, program: &Program, func: FuncIdx, k: usize) -> Option<Read> {
-        match self.ops.get(func) {
-            Some(Op::Length | Op::Fold | Op::FoldCtx) if k == 0 => Some(Read::Walk),
-            Some(_) => None,
-            None => self.walked_only(program, func, k).then_some(Read::Handed),
+        match (self.ops.get(func), k) {
+            (Some(Op::Length | Op::Fold | Op::FoldCtx), 0) => Some(Read::Walk),
+            (Some(_), _) => None,
+            (None, _) => self.walked_only(program, func, k).then_some(Read::Handed),
         }
     }
 
@@ -424,18 +422,13 @@ impl Pass {
     /// but `p` or a jump back. One push, so the step is written out once.
     fn accumulates(&self, body: &Expr, g: FuncIdx, k: usize, p: LocalId) -> bool {
         let (mut all, mut answered, mut kept, mut pushed) = (0usize, 0usize, 0usize, 0usize);
-        let (mut again_total, mut again_tail) = (0usize, 0usize);
         let mut ok = true;
         tails(body, &mut |t| match &t.kind {
             ExprKind::Local(l) if *l == p => answered = answered.saturating_add(1),
-            ExprKind::Continue { .. } => again_tail = again_tail.saturating_add(1),
-            ExprKind::CallFunc { func, .. } if *func == g => {
-                again_tail = again_tail.saturating_add(1)
-            }
+            ExprKind::Continue { .. } => {}
             _ => ok = false,
         });
         let mut again = |args: &[Expr]| {
-            again_total = again_total.saturating_add(1);
             match args.get(k) {
                 Some(a) if local(a) == Some(p) => kept = kept.saturating_add(1),
                 Some(a) if self.push_onto(a, p).is_some() => pushed = pushed.saturating_add(1),
@@ -447,13 +440,11 @@ impl Pass {
             ExprKind::Local(l) if *l == p => all = all.saturating_add(1),
             ExprKind::Loop { entries } => ok &= entries.len() == 1,
             ExprKind::Continue { func, args, .. } => ok &= func.is_none() && again(args),
-            ExprKind::CallFunc { func, args } if *func == g => ok &= again(args),
+            ExprKind::CallFunc { func, .. } if *func == g => ok = false,
             ExprKind::Lambda { .. } => ok = false,
             _ => {}
         });
-        ok && pushed == 1
-            && again_total == again_tail
-            && all == answered.saturating_add(kept).saturating_add(pushed)
+        ok && pushed == 1 && all == answered.saturating_add(kept).saturating_add(pushed)
     }
 
     /// The element of `list.push(p, ctx, element)`, if `e` is that with a
@@ -551,9 +542,9 @@ impl Pass {
         };
         let (init, mut more) = extra;
         let (copy, captured) = self.copy(program, i, built.g, built.acc, step, init.ty);
-        if let Some(slot) = args.get_mut(built.acc) {
-            *slot = init;
-        }
+        *args
+            .get_mut(built.acc)
+            .or_ice("a builder's list is an argument") = init;
         args.append(&mut more);
         args.extend(
             captured
@@ -690,11 +681,8 @@ impl Pass {
         let mut body = f.take_body().or_ice("a builder has a body");
         let index = program.funcs.push(f);
         let site = Site {
-            g,
-            index,
             acc,
             p,
-            list_ty,
             acc_ty,
             extra,
             paste,
@@ -731,12 +719,9 @@ enum Paste {
 
 /// A builder's copy under construction.
 struct Site {
-    g: FuncIdx,
-    index: FuncIdx,
     acc: usize,
     /// The `acc` parameter.
     p: LocalId,
-    list_ty: Ty,
     acc_ty: Ty,
     /// The parameters the copy takes after `g`'s.
     extra: Vec<(LocalId, Ty)>,
@@ -749,8 +734,8 @@ impl Site {
         Expr::new(ExprKind::Local(l), ty, self.span)
     }
 
-    /// Each push becomes a step, and each jump back or call to `g` passes
-    /// the copy's own extra parameters on.
+    /// Each push becomes a step, and each jump back passes the copy's own
+    /// extra parameters on.
     fn rewrite(&self, e: &mut Expr) {
         typed::children_mut(e, &mut |c| self.rewrite(c));
         let extra = || self.extra.iter().map(|(l, t)| self.local(*l, *t));
@@ -759,14 +744,6 @@ impl Site {
                 self.step_at(args);
                 args.extend(extra());
             }
-            ExprKind::CallFunc { func, args } if *func == self.g => {
-                *func = self.index;
-                self.step_at(args);
-                args.extend(extra());
-                if e.ty == self.list_ty {
-                    e.ty = self.acc_ty;
-                }
-            }
             ExprKind::Local(l) if *l == self.p => e.ty = self.acc_ty,
             _ => {}
         }
@@ -774,9 +751,8 @@ impl Site {
 
     /// Makes the push at `args[acc]` a step.
     fn step_at(&self, args: &mut [Expr]) {
-        let Some(slot) = args.get_mut(self.acc) else {
-            return;
-        };
+        let slot = args.get_mut(self.acc).or_ice("a jump back passes the list");
+        // A jump back that passes the list on as is has no push.
         let ExprKind::CallFunc { args: push, .. } = &mut slot.kind else {
             return;
         };
@@ -910,6 +886,22 @@ fn call_of(value: &Expr) -> Option<&Expr> {
     }
 }
 
+/// The value and span of `st`, if it is a `let`.
+fn let_mut(st: Option<&mut Stmt>) -> Option<(&mut Expr, Span)> {
+    match st? {
+        Stmt::Let { value, span, .. } => Some((value, *span)),
+        Stmt::Expr(_) => None,
+    }
+}
+
+/// The arguments of `e`, if it is a call of a function.
+fn args_mut(e: &mut Expr) -> Option<&mut Vec<Expr>> {
+    match &mut e.kind {
+        ExprKind::CallFunc { args, .. } => Some(args),
+        _ => None,
+    }
+}
+
 fn call_of_mut(value: &mut Expr) -> Option<&mut Expr> {
     if matches!(value.kind, ExprKind::CallFunc { .. }) {
         return Some(value);
@@ -972,9 +964,7 @@ fn is_name(e: &Expr, names: &[LocalId]) -> bool {
 
 /// Whether `st` only gives one of `names` another of them.
 fn is_alias(st: &Stmt, names: &[LocalId]) -> bool {
-    matches!(st, Stmt::Let { pattern, value, .. }
-        if is_name(value, names)
-            && matches!(pattern.kind, PatKind::Bind { local, sub: None } if names.contains(&local)))
+    alias_of(st, names).is_some()
 }
 
 /// The local `st` binds to one of `names`, if it does that.

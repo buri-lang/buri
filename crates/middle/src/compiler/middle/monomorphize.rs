@@ -715,13 +715,16 @@ fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
             .map(|(id, c)| ConEffects {
                 implements: tables.con_carries_effect(id),
                 allocates: tables.con_carries_effect(id)
-                    && tables.traits_of_con(id).iter().all(|t| {
-                        let t = tables.trait_(*t);
-                        !t.is_effect
-                            || t.name == "Allocator"
+                    && tables
+                        .traits_of_con(id)
+                        .iter()
+                        .map(|t| tables.trait_(*t))
+                        .filter(|t| t.is_effect)
+                        .all(|t| {
+                            t.name == "Allocator"
                                 && module_paths.get(t.module.index()).map(String::as_str)
                                     == Some("platform/effect")
-                    }),
+                        }),
                 provides: (0..c.generics.len())
                     .map(|k| tables.provides(id, k))
                     .collect(),

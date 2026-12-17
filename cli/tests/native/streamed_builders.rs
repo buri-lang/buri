@@ -33,6 +33,47 @@ fn pairs<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
     }
 }
 
+fn evens<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
+    if (i >= n) {
+        acc
+    } else if (i % 2 == 0) {
+        evens(ctx, i + 1, n, acc.push(ctx, i))
+    } else {
+        evens(ctx, i + 1, n, acc)
+    }
+}
+
+fn forked<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
+    if (i >= n) {
+        acc
+    } else if (i % 3 == 0) {
+        forked(ctx, i + 1, n, acc.push(ctx, i))
+    } else {
+        forked(ctx, i + 1, n, acc.push(ctx, 0 - i))
+    }
+}
+
+fn offset(n: Int, xs: [Int]): Int {
+    xs.fold(fn(a, x) => a + x, n)
+}
+
+fn later(xs: [Int]): Int {
+    let f = fn(j: Int) => xs.length() + j;
+    xs.fold(fn(a, x) => a + 1, 0) + f(0)
+}
+
+fn shifted<C: Allocator>(ctx: C, n: Int, k: Int): Option<Int> {
+    let xs = squares(ctx, 0, n, k, []);
+    let m: Option<Int> = if (n > 0) { .Some(n) } else { .None };
+    .Some(offset(m?, xs))
+}
+
+fn summed<C: Allocator>(ctx: C, n: Int, k: Int): Option<Int> {
+    let xs = squares(ctx, 0, n, k, []);
+    let m: Option<Int> = if (n > 0) { .Some(n) } else { .None };
+    .Some(m? + xs.length())
+}
+
 fn total(xs: [Int]): Int {
     xs.fold(fn(a, x) => a + x, 0)
 }
@@ -103,15 +144,48 @@ fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
             let xs = squares(ctx, 0, n, k, []);
             str.format(ctx, "${xs.length()} ${xs.getOr(n - 1, -1)}")
         },
+        "renamed" => {
+            let xs = squares(ctx, 0, n, k, []);
+            let ys = xs;
+            str.format(ctx, "${ys.length()}")
+        },
+        "unread" => {
+            let unread = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${n}")
+        },
+        "evens" => {
+            let xs = evens(ctx, 0, n, []);
+            str.format(ctx, "${xs.fold(plus, 0)} ${xs.length()}")
+        },
+        "forked" => {
+            let xs = forked(ctx, 0, n, []);
+            str.format(ctx, "${xs.fold(plus, 0)}")
+        },
+        "offset" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${offset(xs.length(), xs)}")
+        },
+        "init" => {
+            let xs = squares(ctx, 0, n, k, []);
+            let ys = [k].fold(fn(a: [Int], x: Int) => a, xs);
+            str.format(ctx, "${ys.length()}")
+        },
+        "later" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${later(xs)}")
+        },
+        "shifted" => str.format(ctx, "${shifted(ctx, n, k).withDefault(-1)}"),
+        "summed" => str.format(ctx, "${summed(ctx, n, k).withDefault(-1)}"),
         _ => "0",
     }
 }
 "#;
 
 /// The lists [`LISTS`] names.
-const NAMES: [&str; 12] = [
+const NAMES: [&str; 21] = [
     "length", "fold", "foldCtx", "handed", "words", "named", "seeded", "captured", "twice",
-    "peeked", "tried", "kept",
+    "peeked", "tried", "kept", "renamed", "unread", "evens", "forked", "offset", "init", "later",
+    "shifted", "summed",
 ];
 
 /// What `answer(name, n, k)` says, for a small `n`.
@@ -119,7 +193,24 @@ fn expected(name: &str, n: i64, k: i64) -> String {
     let squares: Vec<i64> = (0..n).map(|i| i * i % 7 + k).collect();
     let texts: Vec<String> = (0..n).map(|i| (i % 13).to_string()).collect();
     match name {
-        "length" => n.max(0).to_string(),
+        "length" | "renamed" | "unread" | "init" => n.max(0).to_string(),
+        "evens" => {
+            let evens: Vec<i64> = (0..n).filter(|i| i % 2 == 0).collect();
+            format!("{} {}", evens.iter().sum::<i64>(), evens.len())
+        }
+        "forked" => (0..n)
+            .map(|i| if i % 3 == 0 { i } else { -i })
+            .sum::<i64>()
+            .to_string(),
+        "offset" => (n + squares.iter().sum::<i64>()).to_string(),
+        "later" => (2 * n).to_string(),
+        "shifted" => (if n > 0 {
+            n + squares.iter().sum::<i64>()
+        } else {
+            -1
+        })
+        .to_string(),
+        "summed" => (if n > 0 { 2 * n } else { -1 }).to_string(),
         "fold" => squares
             .iter()
             .fold(1i64, |a, x| a * 3 % 1_000_003 + x * k)
@@ -161,11 +252,16 @@ from "platform/effect/testing" import { alloc };
 
 /// The program: `<name> <n> <k>` prints what [`LISTS`]' `answer` says, and
 /// `effect <n> <k>` builds a list, prints `built`, then its length, and
-/// `maybe <n> <k>` builds one and reads it only past 100 elements.
+/// `maybe <n> <k>` builds one and reads it only past 100 elements, and
+/// `told <n> <k>` hands one to a function that can also print.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
 from "native" import { NativeHost };
+
+fn counted<C: Stdout>(ctx: C, xs: [Int]): Int {
+    xs.fold(fn(a, x) => a + 1, 0)
+}
 
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
@@ -177,6 +273,9 @@ export fn main(host: NativeHost): Result<(), Str> {
         let xs = squares(host.alloc, 0, n, k, []);
         let () = io.println(ctx, "built").mapErr(fn(_e) => "stdout")?;
         io.println(ctx, "${xs.length()}").mapErr(fn(_e) => "stdout")
+    } else if (name == "told") {
+        let xs = squares(host.alloc, 0, n, k, []);
+        io.println(ctx, "${counted(ctx, xs)}").mapErr(fn(_e) => "stdout")
     } else if (name == "maybe") {
         let xs = squares(host.alloc, 0, n, k, []);
         let m = if (n > 100) { xs.length() } else { 0 };
@@ -226,6 +325,15 @@ fn answers(backend: &str, binary: &std::path::Path) {
         );
     }
     let r = ran_command(heap_checked(
+        std::process::Command::new(binary).args(["told", "5", "1"]),
+    ));
+    assert_eq!(
+        (r.status, r.stdout.as_str()),
+        (0, "5\n"),
+        "{backend}: {}",
+        r.stderr
+    );
+    let r = ran_command(heap_checked(
         std::process::Command::new(binary).args(["effect", "5", "1"]),
     ));
     assert_eq!(
@@ -239,12 +347,14 @@ fn answers(backend: &str, binary: &std::path::Path) {
 /// **A list a recursive function builds answers the same to its folds**,
 /// natively, on every backend: its `length`, a `fold` whose step captures or
 /// is a named function, a `foldCtx` over strings, a function handed it that
-/// folds it, the words of a text counted by `map.frequencies`; and a list
-/// built from a non-empty one, read in a lambda, pushed onto twice a step,
-/// handed to a function that also indexes it, read after a `?`, or read by
-/// index. An
-/// overflow while building stops before a line printed after the list, and
-/// stops a program that might not read the list.
+/// folds it, the words of a text counted by `map.frequencies`, a list given
+/// another name, one a builder sometimes skips a push for, and one handed
+/// on with its own length. Also a list built from a non-empty one, read in a
+/// lambda, pushed onto twice a step or once in each branch, handed to a
+/// function that also indexes it or reads it in a lambda, read after a `?`,
+/// read by index, never read, used as a fold's start, or handed to a function
+/// that can print. An overflow while building stops before a line printed
+/// after the list, and stops a program that might not read the list.
 /// Under the heap check.
 #[test]
 fn a_list_only_folds_read_answers_as_a_built_one() {

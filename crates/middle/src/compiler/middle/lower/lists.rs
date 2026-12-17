@@ -158,8 +158,7 @@ pub(super) struct Named {
 /// What a step takes before its own arguments.
 #[derive(Clone)]
 enum Env {
-    /// Nothing, or the empty environment a lambda that captured nothing
-    /// still takes: [`FnLower::callee`] tells which.
+    /// Nothing: a function named by reference.
     None,
     /// The captured values of a lambda `middle::known_calls` unpacked, each
     /// with its type. This loop holds a count of each that counts.
@@ -308,13 +307,9 @@ impl FnLower<'_> {
     /// closure's value finds none and is skipped.
     fn captures(&mut self, closure: &Expr, env: &[Expr]) -> Vec<(ValueId, Ty)> {
         let node = self.sites.id_of(closure);
-        if let Some(n) = node {
-            self.rc(n, rc::Position::Before);
-        }
+        self.rc_at(node, rc::Position::Before);
         let captures = env.iter().map(|e| (self.expr(e), e.ty)).collect();
-        if let Some(n) = node {
-            self.rc(n, rc::Position::After);
-        }
+        self.rc_at(node, rc::Position::After);
         captures
     }
 
@@ -338,20 +333,20 @@ impl FnLower<'_> {
                 }
             }
             if Some(i) == at {
+                // `middle::known_calls` unpacked every lambda a step slot
+                // names, so this one takes its captures, not an env.
                 if let ExprKind::Closure { func, env } = &a.kind {
-                    if !self.program.funcs.get(*func).env {
-                        held = self.captures(a, env);
-                        // The loop calls the lambda directly, so nothing reads
-                        // the closure's place; `middle::closures` makes a
-                        // lambda that captured nothing a reference instead.
-                        let first = held.first().or_ice("a closure captures something").0;
-                        vals.push(first);
-                        step = Some(Named {
-                            func: *func,
-                            env: Env::Captures(held.clone()),
-                        });
-                        continue;
-                    }
+                    held = self.captures(a, env);
+                    // The loop calls the lambda directly, so nothing reads
+                    // the closure's place; `middle::closures` makes a
+                    // lambda that captured nothing a reference instead.
+                    let first = held.first().or_ice("a closure captures something").0;
+                    vals.push(first);
+                    step = Some(Named {
+                        func: *func,
+                        env: Env::Captures(held.clone()),
+                    });
+                    continue;
                 }
             }
             let v = self.expr(a);
@@ -367,8 +362,12 @@ impl FnLower<'_> {
             }
         }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty).collect();
-        let Some(v) = self.list_loop(key, &vals, &tys, step, ret, range) else {
-            return self.abort("a `core/list` call whose operands are not the types it declares");
+        let v = match self.list_loop(key, &vals, &tys, step, ret, range) {
+            Some(v) => v,
+            None => {
+                return self
+                    .abort("a `core/list` call whose operands are not the types it declares")
+            }
         };
         for (value, ty) in held {
             if self.counts.counted(&ty) {
@@ -537,11 +536,11 @@ impl FnLower<'_> {
             _ => return None,
         };
         let f = *vals.get(call.func)?;
-        let (arity, step_ret) = match (tys.get(call.func)?).kind() {
-            TyKind::Fn(params, step_ret) => Some((params.len(), *step_ret)),
+        let step_ret = match (tys.get(call.func)?).kind() {
+            TyKind::Fn(_, step_ret) => Some(*step_ret),
             _ => None,
         }?;
-        let callee = self.callee(f, step, arity);
+        let callee = self.callee(f, step);
         let ctx = match call.ctx {
             Some(c) => Some(Arg {
                 value: *vals.get(c)?,
@@ -1083,7 +1082,7 @@ impl FnLower<'_> {
         let elem_t = self.type_of(&elem);
         let ret_t = self.type_of(ret);
         let xs_l = self.list_of(elem);
-        let callee = self.callee(f, step, 2);
+        let callee = self.callee(f, step);
         let la = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
         let lb = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: ys });
         let exit = self.block(&[ret_t]);
@@ -1232,7 +1231,7 @@ impl FnLower<'_> {
         let (&h, &xs, &f) = (vals.first()?, vals.get(1)?, vals.get(2)?);
         let elem = elem_of(tys.get(1)?)?;
         let (elem_t, ret_t) = (self.type_of(&elem), self.type_of(ret));
-        let callee = self.callee(f, step, 2);
+        let callee = self.callee(f, step);
         let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
         let sized = self.call_intrinsic(ret_t, ret, "derivePrimHash.I64", Box::new([h, n]));
         let w = self.walk(n, &[sized]);
@@ -1278,7 +1277,7 @@ impl FnLower<'_> {
         let shown = Ty::array(*ret);
         let (elem_t, ret_t, shown_t) =
             (self.type_of(&elem), self.type_of(ret), self.type_of(&shown));
-        let callee = self.callee(f, step, 1);
+        let callee = self.callee(f, step);
         let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
         let out_l = self.list_of(*ret);
         let strs = self.emit(shown_t, |dest| Inst::ArrayAlloc {
@@ -1883,7 +1882,7 @@ impl FnLower<'_> {
 
     /// How the loop calls its step: directly where the call site names a
     /// function this lowering can call, through the thunk otherwise.
-    fn callee(&mut self, f: ValueId, step: Option<Named>, want: usize) -> Via {
+    fn callee(&mut self, f: ValueId, step: Option<Named>) -> Via {
         let thunk = Via::Thunk(f);
         let Some(Named { func, env }) = step else {
             return thunk;
@@ -1895,23 +1894,12 @@ impl FnLower<'_> {
         if !matches!(g.kind, FuncKind::Body(_)) {
             return thunk;
         }
-        // A function passed by name takes the step's own parameters. A lambda
-        // `middle::closures` lifted captured nothing, or it would be a closure
-        // rather than a reference, and still takes its environment first, as
-        // an empty tuple.
+        // A function passed by name takes the step's own parameters, and so
+        // does a lambda that captured nothing: `middle::known_calls` dropped
+        // the environment it took.
         let lead = match env {
             Env::Captures(captures) => captures,
-            Env::None if g.params.len() == want => Vec::new(),
-            Env::None => {
-                let env_t = self.type_of(&Ty::tuple([]));
-                let t = self.record_of(&Ty::tuple([]));
-                let record = self.emit(env_t, |dest| Inst::MakeStruct {
-                    dest,
-                    ty: t,
-                    fields: Vec::new(),
-                });
-                vec![(record, Ty::tuple([]))]
-            }
+            Env::None => Vec::new(),
         };
         // The column `lower::facts` copies onto the callee.
         let own = self.plan.func(func).params.clone();

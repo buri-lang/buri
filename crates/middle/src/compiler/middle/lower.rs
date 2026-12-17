@@ -1451,15 +1451,21 @@ impl FnLower<'_> {
     /// rather than a call at every arm of the match below.
     fn expr(&mut self, e: &Expr) -> ValueId {
         let node = self.sites.id_of(e);
-        if let Some(n) = node {
-            self.rc(n, rc::Position::Before);
-        }
+        self.rc_at(node, rc::Position::Before);
         let v = self.expr_inner(e);
         if let Some(n) = node {
             self.node_values.insert(n, v);
-            self.rc(n, rc::Position::After);
         }
+        self.rc_at(node, rc::Position::After);
         v
+    }
+
+    /// The reference-count operations `middle::rc` placed at `node`, if it
+    /// is a site, at `at`.
+    fn rc_at(&mut self, node: Option<rc::NodeId>, at: rc::Position) {
+        if let Some(n) = node {
+            self.rc(n, at);
+        }
     }
 
     /// Emits the reference operations at one node and position, in plan order.
