@@ -45,7 +45,8 @@ pub fn tails(program: &ir::Program) -> Dense<FuncIdx, bool> {
                 match inst {
                     ir::Inst::Call { func: g, .. } if cyclic => *barred.get_mut(*g) = true,
                     ir::Inst::Call { func: g, .. } => {
-                        *waiting.get_mut(*g) += 1;
+                        let w = waiting.get_mut(*g);
+                        *w = w.saturating_add(1);
                         calls.get_mut(f).push(*g);
                     }
                     ir::Inst::MakeClosure { func: g, .. } => *barred.get_mut(*g) = true,
@@ -57,11 +58,12 @@ pub fn tails(program: &ir::Program) -> Dense<FuncIdx, bool> {
     // Each entry is one call site just known late: at first, the entry
     // point's call of the root.
     let root = main.root.func();
-    *waiting.get_mut(root) += 1;
+    let w = waiting.get_mut(root);
+    *w = w.saturating_add(1);
     let mut settled = vec![root];
     while let Some(g) = settled.pop() {
         let left = waiting.get_mut(g);
-        *left -= 1;
+        *left = left.saturating_sub(1);
         if *left == 0 && !*barred.get(g) {
             *tail.get_mut(g) = true;
             settled.extend(std::mem::take(calls.get_mut(g)));

@@ -941,7 +941,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let cyclic = self.tails.get(idx).then(|| late::cyclic_blocks(code));
         for id in reverse_postorder(code) {
             let block = code.get(id);
-            self.late_block = cyclic.as_ref().is_some_and(|c| !c[id.index()]);
+            self.late_block = cyclic.as_ref().and_then(|c| c.get(id.index())) == Some(&false);
             b.to_end(state.block(id).start);
             let cancelled = self.cancelled_counts(&block.insts, &projections);
             state.sole = None;
