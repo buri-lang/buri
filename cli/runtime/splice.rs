@@ -1019,7 +1019,7 @@ unsafe fn claimed(ptr: *const u8, n: usize, s: usize, retain: Retain, release: R
 /// The block `sortBy` sorts in: the list itself where the call holds its only
 /// count, and otherwise a copy, with the count given back. `shape` is the
 /// sort's scan, and `2` says the list is strictly descending, so the block
-/// answers it reversed: in place, or as it is copied.
+/// answers it reversed, in place or after the copy.
 ///
 /// `middle::lower`'s sort calls this (`lower/lists.rs`), and no source names
 /// it. A sort of a list nothing else holds then allocates only its scratch.
@@ -1039,38 +1039,50 @@ pub unsafe extern "C" fn buri_rt_sort_claim(
     out: *mut BuriList,
 ) {
     let (n, s) = (len as usize, stride as usize);
-    let reversed = shape == 2;
+    let mut p = ptr.cast_mut();
+    if p.is_null() || s == 0 || n == 0 {
+        // SAFETY: the caller promises `out`.
+        return unsafe { out.write(BuriList { ptr: p, len }) };
+    }
     // SAFETY: a block with elements is live and the call owns a count of it.
-    let p = if ptr.is_null() || s == 0 || n == 0 {
-        ptr.cast_mut()
-    } else if unsafe { buri_rt_unique_cap(ptr) }.is_some() {
-        let p = ptr.cast_mut();
-        if reversed {
-            for i in 0..n / 2 {
-                // SAFETY: `i < n - 1 - i < n`, so the two elements are inside
-                // the block and disjoint.
-                unsafe { std::ptr::swap_nonoverlapping(p.add(i * s), p.add((n - 1 - i) * s), s) };
-            }
-        }
-        p
-    } else {
+    if unsafe { buri_rt_unique_cap(ptr) }.is_none() {
         let fresh = copied_block(n, s, n * s);
         // SAFETY: the fresh block covers `n` elements, disjoint from the
         // source.
         unsafe {
-            if reversed {
-                for i in 0..n {
-                    copy_retaining(fresh.ptr.add((n - 1 - i) * s), ptr.add(i * s), 1, s, retain);
-                }
-            } else {
-                copy_retaining(fresh.ptr, ptr, n, s, retain);
-            }
+            copy_retaining(fresh.ptr, ptr, n, s, retain);
             give_back(ptr, s, release);
         }
-        fresh.ptr
-    };
+        p = fresh.ptr;
+    }
+    if shape == 2 {
+        // SAFETY: `p` is a block of `n` elements of `s` bytes that nothing
+        // else holds.
+        unsafe { reverse_in_place(p, n, s) };
+    }
     // SAFETY: the caller promises `out`.
     unsafe { out.write(BuriList { ptr: p, len }) };
+}
+
+/// The `n` elements of `s` bytes at `p` in the opposite order. An 8-byte
+/// element (`Int`, a pointer) is reversed as a `[u64]`, which the standard
+/// library reverses several at a time, rather than swapped a byte count at a
+/// time.
+///
+/// # Safety
+/// `p` covers `n * s` bytes, is a payload (16-byte aligned), and nothing else
+/// reads it meanwhile.
+unsafe fn reverse_in_place(p: *mut u8, n: usize, s: usize) {
+    if s == 8 {
+        // SAFETY: a payload is 16-byte aligned and covers `n` words.
+        unsafe { std::slice::from_raw_parts_mut(p.cast::<u64>(), n) }.reverse();
+        return;
+    }
+    for i in 0..n / 2 {
+        // SAFETY: `i < n - 1 - i < n`, so the two elements are inside the
+        // block and disjoint.
+        unsafe { std::ptr::swap_nonoverlapping(p.add(i * s), p.add((n - 1 - i) * s), s) };
+    }
 }
 
 /// `core/map`'s `putAt(ctx, xs, at, x) -> [T]`: `x` written over the element
