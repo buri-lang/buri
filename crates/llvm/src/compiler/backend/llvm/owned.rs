@@ -164,6 +164,26 @@ pub fn find(
     if fresh.is_empty() {
         return Owned::default();
     }
+    // A push that writes in place leaves its block counted for the answer and
+    // the list it read, so a list spliced where an earlier splice of it may
+    // have run is shared by then. Only a path that doesn't define the list
+    // again counts: around a loop, a parameter names the next trip's list.
+    let mut defined: Map<ir::ValueId, usize> = Map::default();
+    for (at, block) in code.blocks().iter().enumerate() {
+        defined.extend(block.params.iter().map(|p| (*p, at)));
+        for inst in &block.insts {
+            defined.extend(inst.results().iter().map(|v| (*v, at)));
+        }
+    }
+    for (i, (list, at)) in splices.iter().enumerate() {
+        let home = defined.get(list).copied();
+        let again = splices.iter().skip(i).skip(1);
+        if again.filter(|(l, _)| l == list).any(|(_, other)| {
+            at == other || reaches(code, *at, *other, home) || reaches(code, *other, *at, home)
+        }) {
+            shared.insert(*list);
+        }
+    }
     // Each parameter's incoming arguments.
     let mut incoming: Map<ir::ValueId, Vec<ir::ValueId>> = Map::default();
     // Each argument's parameters.
@@ -318,6 +338,28 @@ fn walks(
             }
             if seen.insert(to) {
                 work.push(to);
+            }
+        }
+    }
+    false
+}
+
+/// Whether block `to` may run after block `from` has, on a path that doesn't
+/// run block `home` again.
+fn reaches(code: &ir::Code, from: usize, to: usize, home: Option<usize>) -> bool {
+    let mut seen: Set<usize> = Set::default();
+    let mut work = vec![from];
+    while let Some(b) = work.pop() {
+        for t in code.get(ir::BlockId::at(b)).term.targets() {
+            let next = t.block.index();
+            if Some(next) == home {
+                continue;
+            }
+            if next == to {
+                return true;
+            }
+            if seen.insert(next) {
+                work.push(next);
             }
         }
     }
