@@ -464,7 +464,33 @@ pub struct CDriver {
     /// `None` for a link with the cache off, `--check-reproducible`'s, which
     /// writes every file as it always did.
     store: Option<Cache>,
+    /// Whether the artifact leaves out local symbols ([`strips_locals`]).
+    strip_locals: bool,
 }
+
+/// Whether a link under `profile` leaves local symbols out of the artifact.
+///
+/// A release program's local symbols were about a quarter of its file, and
+/// nothing reads them when it runs: an abort names its place from a section
+/// of its own. A profiler does read them, to name the functions it samples,
+/// so `BURI_KEEP_SYMBOLS=1` keeps them. A debug link keeps them, and so does a
+/// `valgrind` toolchain, whose reports name every frame.
+fn strips_locals(profile: Profile) -> bool {
+    profile == Profile::Release
+        && !cfg!(feature = "valgrind")
+        && std::env::var_os(KEEP_SYMBOLS).is_none_or(|v| v.is_empty() || v == "0")
+}
+
+/// A Linux release link's way of leaving out local symbols: all of `.symtab`.
+///
+/// `--discard-all` drops only symbols local in the inputs. The runtime's and
+/// the program's hidden globals become local in the output and stay, about 300
+/// of them. A static executable exports nothing, so `.symtab` holds only local
+/// symbols, and `.dynsym`, which the loader reads, is kept.
+const STRIP_ALL: &str = "-Wl,--strip-all";
+
+/// The variable that keeps a release program's local symbols, for a profiler.
+pub const KEEP_SYMBOLS: &str = "BURI_KEEP_SYMBOLS";
 
 /// `<flavour>:<sha256 of the driver's and the linker's `--version`>`, probed on
 /// a thread of its own.
@@ -824,7 +850,7 @@ pub fn select(target: Target, profile: Profile) -> Result<CDriver, Refusal> {
     // cross link, and the flavour is fixed to `lld` because the recipe names the
     // crt objects itself and `-fuse-ld=lld` is the linker it was proven with.
     if !is_host_target(target) {
-        return select_cross(target, driver);
+        return select_cross(target, driver, profile);
     }
     // The libc question can replace the driver (the `musl-clang` tier), so it
     // is answered before the identity probe: the term in the `link` key has to
@@ -854,6 +880,7 @@ pub fn select(target: Target, profile: Profile) -> Result<CDriver, Refusal> {
         lld_dir,
         version,
         store: None,
+        strip_locals: strips_locals(profile),
     })
 }
 
@@ -890,7 +917,7 @@ pub fn reaches_cross_runtime(target: Target) -> bool {
 /// [`runtime_cross::resolve`]'s to build or serve from `~/.buri`, and its
 /// refusals (no `rust-std` for the triple, an unreachable dependency tree) are
 /// returned as they are.
-fn select_cross(target: Target, driver: PathBuf) -> Result<CDriver, Refusal> {
+fn select_cross(target: Target, driver: PathBuf, profile: Profile) -> Result<CDriver, Refusal> {
     let triple = crate::compiler::backend::linux_triple(target.arch);
     if !accepts_target(&driver, &triple) {
         return Err(Refusal::new(
@@ -953,6 +980,7 @@ fn select_cross(target: Target, driver: PathBuf) -> Result<CDriver, Refusal> {
         lld_dir,
         version,
         store: None,
+        strip_locals: strips_locals(profile),
     })
 }
 
@@ -2026,6 +2054,9 @@ impl CDriver {
                 // recorded name is `libburi_rt.a(...)`, which is a fact about
                 // the link rather than about the machine.
                 flags.push("-Wl,-oso_prefix,.".into());
+                if self.strip_locals {
+                    flags.push("-Wl,-x".into());
+                }
                 // `-platform_version` is deliberately *not* passed. The driver
                 // computes it from the selected SDK and passes its own, and a
                 // second one is an error rather than an override; pinning it
@@ -2049,6 +2080,9 @@ impl CDriver {
                 flags.push("musl/lib/crtendS.o".into());
                 flags.push("musl/lib/crtn.o".into());
                 flags.extend(STRIP_DEBUG.iter().map(|&flag| flag.into()));
+                if self.strip_locals {
+                    flags.push(STRIP_ALL.into());
+                }
             }
             _ => {
                 // A build id is a hash of content that is about to be compared
@@ -2063,6 +2097,9 @@ impl CDriver {
                 // 2.19 MB either way — which is why the test that polices this
                 // measures the stripped size.
                 flags.push("-Wl,--gc-sections".into());
+                if self.strip_locals {
+                    flags.push(STRIP_ALL.into());
+                }
                 flags.extend(self.libc_flags());
             }
         }

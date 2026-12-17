@@ -841,12 +841,16 @@ fn an_object_that_names_no_runtime_symbol_pays_nothing_for_the_archive() {
             ran.status.code()
         );
         assert_eq!(String::from_utf8_lossy(&ran.stdout), "answer=42\n");
-        // What the artifact took from the archive, read off its own bytes.
-        assert_eq!(
-            crate::shared::names_the_runtime(&std::fs::read(&out).unwrap()),
-            uses_the_runtime,
-            "the `{round}` artifact's runtime symbols do not match its objects'"
-        );
+        // What the artifact took from the archive, read off its own bytes. A
+        // release link leaves the symbols of what it took out, so only the
+        // program that took nothing can be read this way; the sizes below
+        // answer for the other.
+        if !uses_the_runtime {
+            assert!(
+                !crate::shared::names_the_runtime(&std::fs::read(&out).unwrap()),
+                "the `{round}` artifact names the runtime though its objects do not"
+            );
+        }
         sizes.push(std::fs::metadata(&out).unwrap().len());
     }
 

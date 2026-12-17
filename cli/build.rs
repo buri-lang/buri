@@ -656,6 +656,58 @@ fn musl_cc_env(command: &mut Command, target: &str, cc: &str) {
     command.env(format!("CFLAGS_{key}"), cflags);
 }
 
+/// Builds `std` into the archive from the toolchain's `rust-src`, without its
+/// backtrace symbolizer.
+///
+/// The prebuilt `std` is compiled with the `backtrace` feature. Its default
+/// panic hook prints a backtrace when `RUST_BACKTRACE` asks for one, so the
+/// hook reaches `gimli`, `addr2line`, `object` and `rustc_demangle`, and no
+/// link can drop them: the hook is chosen at run time, so it stays reachable
+/// even though `buri_rt_argv_init` replaces it. They were about half of every
+/// program's code.
+///
+/// Built from source with no `std` features, the hook prints the same message
+/// and no backtrace, and the symbolizer is gone. `panic_abort` is the panic
+/// runtime `panic = "abort"` links. `RUSTC_BOOTSTRAP` lets the pinned stable
+/// toolchain take the two `-Z` flags.
+///
+/// `std`'s panic locations name its sources by absolute path, under this
+/// toolchain's sysroot. They are remapped to `/rustc/<commit>/library`, the
+/// name the prebuilt `std` uses, so the archive is the same bytes wherever the
+/// toolchain is installed.
+///
+/// `None` on a toolchain without `rust-src`, which builds against the prebuilt
+/// `std` as before: the programs work and are larger.
+struct StdSource {
+    remap: std::ffi::OsString,
+}
+
+impl StdSource {
+    fn find(rustc: &str) -> Option<Self> {
+        let sysroot = tool_version(rustc, &["--print", "sysroot"])?;
+        let library = Path::new(sysroot.trim()).join("lib/rustlib/src/rust/library");
+        if !library.join("Cargo.lock").is_file() {
+            return None;
+        }
+        let version = tool_version(rustc, &["-vV"])?;
+        let commit = version
+            .lines()
+            .find_map(|line| line.strip_prefix("commit-hash: "))?;
+        let mut remap = std::ffi::OsString::from("--remap-path-prefix=");
+        remap.push(library.as_os_str());
+        remap.push(format!("=/rustc/{commit}/library"));
+        Some(Self { remap })
+    }
+
+    /// Adds the flags to a nested `cargo fetch` or `cargo rustc`.
+    fn apply(&self, command: &mut Command) {
+        command.arg("-Zbuild-std=std,panic_abort");
+        command.arg("-Zbuild-std-features=");
+        command.env("RUSTC_BOOTSTRAP", "1");
+        command.env("CARGO_ENCODED_RUSTFLAGS", &self.remap);
+    }
+}
+
 /// The three flags that reach `rustc` on the command line rather than through
 /// `cli/runtime/manifest.toml`, because Cargo has no profile key for any of
 /// them.
@@ -962,16 +1014,30 @@ fn nested(cargo: &str, rustc: &str) -> Command {
 ///
 /// `--locked` on both, because a lockfile the manifest has outgrown is not a
 /// thing to resolve around silently: the archive's contents would stop being a
-/// function of the tree. Regenerating it is `BURI_RUNTIME_RELOCK=1`.
-fn resolves(cargo: &str, rustc: &str, pkg: &Path, target: &str) -> Option<bool> {
+/// function of the tree. Regenerating it is `BURI_RUNTIME_RELOCK=1`, which
+/// passes `locked` false.
+///
+/// With `std`, the fetch also reaches `std`'s own dependencies, which
+/// `-Zbuild-std` resolves from `CARGO_HOME` like any other crate.
+fn resolves(
+    cargo: &str,
+    rustc: &str,
+    pkg: &Path,
+    target: &str,
+    locked: bool,
+    std: Option<&StdSource>,
+) -> Option<bool> {
     for offline in [true, false] {
         let mut command = nested(cargo, rustc);
-        command
-            .arg("fetch")
-            .arg("--locked")
-            .arg("--manifest-path")
-            .arg(pkg.join("Cargo.toml"));
+        command.arg("fetch");
+        if locked {
+            command.arg("--locked");
+        }
+        command.arg("--manifest-path").arg(pkg.join("Cargo.toml"));
         command.args(["--target", target]);
+        if let Some(std) = std {
+            std.apply(&mut command);
+        }
         if offline {
             command.arg("--offline");
         }
@@ -1593,6 +1659,34 @@ fn runtime_archive(manifest: &Path) {
     // host that stayed gnu, because the product triple is the host triple there
     // and `cc-rs` needs no help finding a compiler for the machine it is on.
     musl_cc_env(&mut command, &target, &cc);
+    // `std` from source when the toolchain has it and its dependencies can be
+    // fetched. Asked before the stamp, because the flags change the archive;
+    // the answer also says whether the runtime's own tree resolved, since the
+    // fetch covers both.
+    let std = match StdSource::find(&rustc) {
+        Some(std) => match resolves(&cargo, &rustc, &pkg, &target, !relock, Some(&std)) {
+            Some(offline) => Some((std, offline)),
+            None => {
+                println!(
+                    "cargo:warning=std's dependencies could not be fetched, so the runtime \
+                     archive keeps std's backtrace symbolizer and every program is about \
+                     150 KiB larger."
+                );
+                None
+            }
+        },
+        None => {
+            println!(
+                "cargo:warning=this toolchain has no rust-src, so the runtime archive keeps \
+                 std's backtrace symbolizer and every program is about 150 KiB larger. \
+                 `rustup component add rust-src` and rebuild to drop it."
+            );
+            None
+        }
+    };
+    if let Some((std, _)) = &std {
+        std.apply(&mut command);
+    }
 
     // Whether the nested build has anything to do. [`stamp_of`] is the whole
     // argument; these are the two conditions it is checked under, and they are
@@ -1654,10 +1748,11 @@ fn runtime_archive(manifest: &Path) {
     // hold `getrandom` - a hard failure where every other shape of this is a
     // degrade.
     let deps = net || crypto;
-    let offline = match (deps, relock) {
-        (false, _) => Some(true),
-        (true, true) => Some(false),
-        (true, false) => match resolves(&cargo, &rustc, &pkg, &target) {
+    let offline = match (deps, relock, &std) {
+        (_, _, Some((_, offline))) => Some(*offline),
+        (false, _, None) => Some(true),
+        (true, true, None) => Some(false),
+        (true, false, None) => match resolves(&cargo, &rustc, &pkg, &target, true, None) {
             Some(offline) => Some(offline),
             None => {
                 // The degradation the header's fifth bullet argues for. A

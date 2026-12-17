@@ -158,7 +158,11 @@
         # needs a nightly; nothing else builds with this one. The last 1.99
         # nightly, the closest one to `rust-toolchain.toml`'s release.
         coverageToolchain = pkgs.rust-bin.nightly."2026-08-15".minimal.override {
-          extensions = [ "llvm-tools-preview" ];
+          # `rust-src` for the runtime archive's `std`, as in `rust-toolchain.toml`.
+          extensions = [
+            "llvm-tools-preview"
+            "rust-src"
+          ];
           targets = [
             "x86_64-unknown-linux-musl"
             "aarch64-unknown-linux-musl"
@@ -354,8 +358,13 @@
           # because the alternative is a trap that springs on whoever adds the
           # first one and presents as an unresolvable tree rather than as an
           # error about vendoring.
+          #
+          # A third set: `std`'s own dependencies, which the runtime archive
+          # builds `std` with (`StdSource` in `cli/build.rs`). `rust-src`
+          # ships them already vendored, so they need no fetch of their own.
           declare -A seen
-          for crate in ${toolchainCrates}/*/ ${runtimeCrates}/*/; do
+          for crate in ${toolchainCrates}/*/ ${runtimeCrates}/*/ \
+            ${rustToolchain}/lib/rustlib/src/rust/library/vendor/*/; do
             crate=''${crate%/}
             name=$(basename "$crate")
             if [ -n "''${seen[crate:$name]:-}" ]; then continue; fi

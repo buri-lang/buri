@@ -1,0 +1,123 @@
+//! How big a small `buri build --release` program is, and that what makes it
+//! small leaves what it prints, how it aborts, and a profiler's view alone.
+//!
+//! Two things were most of every release program: `std`'s backtrace
+//! symbolizer, which the runtime archive no longer builds `std` with, and the
+//! local symbols, which a release link leaves out. `BURI_KEEP_SYMBOLS=1` keeps
+//! the symbols for a profiler.
+
+use crate::shared::{buri_built, buri_built_with, ran, ran_command};
+use std::process::Command;
+
+/// Sums by recursion, and aborts on an overflow when given an argument.
+const PROGRAM: &str = r#"from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn countdown(n: Int, sum: Int): Int {
+  match (n) {
+    0 => sum,
+    _ => countdown(n - 1, sum + n),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout, Environment: host.env };
+  let n = env.arguments(ctx).length();
+  let _ = io.println(ctx, "sum ${countdown(1000 - n, 0)}").ignore();
+  let _ = io.println(ctx, "${9223372036854775806 + n * 2}").ignore();
+  .Ok(())
+}
+"#;
+
+/// The most a release build of [`PROGRAM`] may take, in bytes, by host.
+///
+/// Measured once the archive built `std` without its symbolizer and the link
+/// left out local symbols, then rounded up to a 16 KiB step at least 8 KiB
+/// above it: 252 368 bytes on arm64 macOS, where it was 574 640, and 360 408
+/// on arm64 Linux, where it was 747 392. x86-64 Linux shares the arm64 bound.
+const BOUND: u64 = if cfg!(target_os = "macos") {
+    262_144
+} else {
+    376_832
+};
+
+/// What the program's `main` is called in a symbol table.
+const SYMBOL: &[u8] = b"main_buri$main";
+
+fn names_main(binary: &std::path::Path) -> bool {
+    let bytes = std::fs::read(binary).unwrap();
+    bytes.windows(SYMBOL.len()).any(|w| w == SYMBOL)
+}
+
+/// **A small release program stays under its bound**, prints what it did,
+/// and aborts with the same message and place.
+#[test]
+fn a_small_release_program_stays_small_and_says_the_same() {
+    if let Some(why) = crate::llvm::can_execute() {
+        crate::ci::missing("llvm", why);
+        return;
+    }
+    let (_dir, binary) = buri_built("release-size", "small", PROGRAM, &["--release"]);
+    let size = std::fs::metadata(&binary).unwrap().len();
+    println!("a small release program: {size} bytes");
+
+    let out = ran(&binary);
+    assert_eq!(
+        (out.status, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "sum 500500\n9223372036854775806\n", "")
+    );
+    let mut aborting = Command::new(&binary);
+    aborting.arg("x");
+    let out = ran_command(&mut aborting);
+    assert_eq!(
+        (out.status, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            70,
+            "sum 499500\n",
+            "abort: integer overflow\n  at cmd/app/main.buri:17:30\n"
+        )
+    );
+
+    if cfg!(feature = "valgrind") {
+        // A toolchain built for Valgrind keeps every symbol, so a report names
+        // each frame.
+        assert!(names_main(&binary), "a valgrind build dropped symbols");
+        return;
+    }
+    assert!(
+        size <= BOUND,
+        "a small release program is {size} bytes, over its bound of {BOUND}"
+    );
+    assert!(
+        !names_main(&binary),
+        "a release program kept its local symbols"
+    );
+}
+
+/// **`BURI_KEEP_SYMBOLS=1` keeps a release program's symbols**, so a
+/// profiler names its functions, and the program runs the same.
+#[test]
+fn a_release_program_keeps_its_symbols_for_a_profiler_when_asked() {
+    if let Some(why) = crate::llvm::can_execute() {
+        crate::ci::missing("llvm", why);
+        return;
+    }
+    let (_dir, binary) = buri_built_with(
+        "release-size",
+        "kept",
+        PROGRAM,
+        &["--release"],
+        &[("BURI_KEEP_SYMBOLS", "1")],
+    );
+    assert!(
+        names_main(&binary),
+        "BURI_KEEP_SYMBOLS=1 left out the program's symbols"
+    );
+    let out = ran(&binary);
+    assert_eq!(
+        (out.status, out.stdout.as_str()),
+        (0, "sum 500500\n9223372036854775806\n")
+    );
+}
