@@ -78,7 +78,7 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
     let program = image::read(objects)?;
     let names: Vec<String> = program.imported().collect();
     let mut link = runtime.reach(&names)?;
-    // The program's code goes on the first signed page past the runtime's
+    // The program's code goes right after the runtime's
     // `__TEXT`, and its constants and data after `__DATA`. The program is
     // laid out from the start of the page `page` that holds it, `lead` bytes
     // of the runtime's first.
@@ -228,9 +228,15 @@ const ADDEND: u32 = 10;
 // The executable.
 const TEXT_VM: u64 = 0x1_0000_0000;
 /// Where the first section starts: room for the load commands, the
-/// program's two segments' included.
-const ROOM: u64 = 0x1000;
+/// program's two segments' included. A whole signed page of room left about
+/// 2 KiB of it empty.
+const ROOM: u64 = 0x800;
+/// The most bytes of load commands `splice::splice` adds: two segments of two
+/// sections each.
+const PROGRAM_COMMANDS: u64 = 2 * (72 + 2 * 80);
 const STUB: u64 = 12;
+/// The alignment of the program's code, as a power of two.
+const CODE_ALIGN: u32 = 4;
 const MH_EXECUTE: u32 = 2;
 /// `MH_DYLDLINK | MH_PIE`, as lld's `-flat_namespace` writes: every import
 /// is a flat lookup (`splice::FLAT_LOOKUP`), so not `MH_TWOLEVEL`.
@@ -994,11 +1000,12 @@ impl<'r> Link<'r> {
         self.thread_start += by * u64::from(self.thread_start != 0);
     }
 
-    /// The page the program's code starts on, and how far into it: the
-    /// first signed page past the runtime's `__TEXT`. A whole page of its own
-    /// left the rest of the runtime's last one empty, 8 KiB a program.
+    /// The page the program's code starts on, and how far into it: right
+    /// after the runtime's `__TEXT`, as aligned as `__buri_text` is. A whole
+    /// page of its own left the rest of the runtime's last one empty, 8 KiB a
+    /// program, and the next signed page about 2 KiB.
     fn code_page(&self) -> (u64, u64) {
-        let at = self.text_end.next_multiple_of(SIGNED_PAGE as u64);
+        let at = self.text_end.next_multiple_of(1 << CODE_ALIGN);
         (at - at % PAGE, at % PAGE)
     }
 
@@ -1259,7 +1266,7 @@ impl<'r> Link<'r> {
                     b"__buri_text",
                     (self.code.0 + self.code_lead, self.code.0 + self.code.1),
                     CODE_ATTRIBUTES,
-                    4,
+                    CODE_ALIGN,
                 ),
             ),
         ];
@@ -1495,7 +1502,7 @@ impl<'r> Link<'r> {
             0,
         ];
         put_bytes(&mut head, 0, &words32(&header))?;
-        ((head.len() as u64) + 4 * 232 <= ROOM)
+        ((head.len() as u64) + PROGRAM_COMMANDS <= ROOM)
             .then_some(())
             .ok_or("the runtime's load commands leave no room")?;
         put_bytes(&mut bytes, 0, &head)?;
