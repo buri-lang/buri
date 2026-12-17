@@ -78,12 +78,15 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
     let program = image::read(objects)?;
     let names: Vec<String> = program.imported().collect();
     let mut link = runtime.reach(&names)?;
-    // The program's code goes where `__DATA` starts now, and its constants
-    // and data after `__DATA`.
-    let code_at = link.data_at;
+    // The program's code goes on the first signed page past the runtime's
+    // `__TEXT`, and its constants and data after `__DATA`. The program is
+    // laid out from the start of the page `page` that holds it, `lead` bytes
+    // of the runtime's first.
+    let (page, lead) = link.code_page();
     let gap = image::Gap {
         vm: link.data_vm(),
         file: link.data_file(),
+        lead,
     };
     let io = |e: std::io::Error| format!("cannot write {}: {e}", out.display());
     let _ = std::fs::remove_file(out);
@@ -96,22 +99,29 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
         .map_err(io)?;
     let write = || -> Result<(), String> {
         let mut laid = program.lay_out(Slots::Yes, gap, |len| {
-            file.set_len(code_at + len as u64).map_err(io)?;
-            Mapped::new(&file, code_at, len).map_err(io)
+            file.set_len(page + len as u64).map_err(io)?;
+            Mapped::new(&file, page, len).map_err(io)
         })?;
         let written = link.write(laid.text)?;
+        // The runtime's part of the page, which the signature hashes with
+        // the program's.
+        let runtime = written.bytes.get(page as usize..(page + lead) as usize);
+        laid.bytes
+            .get_mut(..lead as usize)
+            .ok_or("a program shorter than its first page's lead")?
+            .copy_from_slice(runtime.ok_or("a runtime shorter than its own code")?);
         laid.resolve(&written.symbols);
         let spliced = splice::splice(&written.host, laid)?;
         let head = spliced.head.len();
         file.write_all_at(&spliced.head, 0).map_err(io)?;
         // Around the program's code, which is already in the file.
         let data_at = written.host.linkedit_off - gap.file;
-        for (from, to) in [(head as u64, code_at), (data_at, written.host.linkedit_off)] {
+        for (from, to) in [(head as u64, page), (data_at, written.host.linkedit_off)] {
             let part = written.bytes.get(from as usize..to as usize);
             file.write_all_at(part.unwrap_or_default(), from)
                 .map_err(io)?;
         }
-        let after = code_at + spliced.program.len() as u64;
+        let after = page + spliced.program.len() as u64;
         file.write_all_at(&spliced.linkedit, after).map_err(io)
     };
     write().inspect_err(|_| {
@@ -671,6 +681,16 @@ impl Runtime {
         }
         link.walk()?;
         link.lay_out()?;
+        // A C library function the runtime calls too: the program calls the
+        // runtime's stub, as a linker gives both one slot, so dyld binds it
+        // once.
+        for name in names {
+            let import = link.import_of.get(name.as_bytes());
+            let stub = import.and_then(|&i| link.imports.get(i as usize)?.stub);
+            if let Some(stub) = stub.filter(|_| !self.globals.contains_key(name.as_bytes())) {
+                link.stubbed.push((stub, name.clone()));
+            }
+        }
         Ok(link)
     }
 }
@@ -706,8 +726,13 @@ struct Link<'r> {
     /// Each of the program's names the runtime defines: its atom, its offset
     /// in it and the name.
     roots: Vec<(u32, u64, String)>,
-    /// Where the program's code starts, and its size.
+    /// Each of the program's C library functions the runtime has a stub for:
+    /// the stub's offset from the Mach header and the name.
+    stubbed: Vec<(u64, String)>,
+    /// The page the program's code starts on, and its size from there.
     code: (u64, u64),
+    /// How far into that page the program's code starts.
+    code_lead: u64,
 }
 
 impl<'r> Link<'r> {
@@ -729,7 +754,9 @@ impl<'r> Link<'r> {
             data_end: 0,
             thread_start: 0,
             roots: Vec::new(),
+            stubbed: Vec::new(),
             code: (0, 0),
+            code_lead: 0,
         }
     }
 
@@ -866,10 +893,12 @@ impl<'r> Link<'r> {
                 .then_some(())
                 .ok_or("a runtime section asks for more than a page's alignment")?;
             align = align.max(section.align);
-            // As far into its alignment as it was in its object.
-            let unit = 1u64 << section.align;
-            let want = (atom.at - section.addr) % unit;
-            *cursor += (want + unit - *cursor % unit) % unit;
+            // Aligned as its offset in its section is, up to the section's
+            // alignment, as lld aligns a subsection. Keeping each atom's offset
+            // modulo a 64-byte section alignment padded the runtime's code by
+            // about 2%.
+            let off = (atom.at - section.addr).trailing_zeros();
+            *cursor = cursor.next_multiple_of(1u64 << section.align.min(off));
             *self.placed.get_mut(a).ok_or("a lost atom")? = *cursor;
             *cursor += atom.size;
         }
@@ -947,15 +976,30 @@ impl<'r> Link<'r> {
         self.thread_start += by * u64::from(self.thread_start != 0);
     }
 
-    /// Makes room for `code` bytes of the program's code after the runtime's,
-    /// and writes the runtime half.
+    /// The page the program's code starts on, and how far into it: the
+    /// first signed page past the runtime's `__TEXT`. A whole page of its own
+    /// left the rest of the runtime's last one empty, 8 KiB a program.
+    fn code_page(&self) -> (u64, u64) {
+        let at = self.text_end.next_multiple_of(SIGNED_PAGE as u64);
+        (at - at % PAGE, at % PAGE)
+    }
+
+    /// Makes room for the program's code, `code` bytes from the start of
+    /// [`Link::code_page`]'s page, and writes the runtime half.
     fn write(&mut self, code: u64) -> Result<Written, String> {
-        self.code = (self.data_at, code);
-        self.move_data(code.next_multiple_of(PAGE));
+        let (page, lead) = self.code_page();
+        self.code = (page, code);
+        self.code_lead = lead;
+        self.move_data(page + code.next_multiple_of(PAGE) - self.data_at);
         let mut symbols = crate::hash::Map::default();
         for (atom, offset, name) in std::mem::take(&mut self.roots) {
             symbols.insert(name, self.address(atom)? + offset);
         }
+        symbols.extend(
+            std::mem::take(&mut self.stubbed)
+                .into_iter()
+                .map(|(at, n)| (n, at)),
+        );
         let (bytes, host) = self.write_host()?;
         Ok(Written {
             bytes,
@@ -1195,7 +1239,7 @@ impl<'r> Link<'r> {
                 None,
                 plain(
                     b"__buri_text",
-                    (self.code.0, self.code.0 + self.code.1),
+                    (self.code.0 + self.code_lead, self.code.0 + self.code.1),
                     CODE_ATTRIBUTES,
                     4,
                 ),
