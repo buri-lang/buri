@@ -3296,7 +3296,9 @@ unsafe fn late_grew(t: *const ThreadHeap) {
     }
 }
 
-/// [`late_resume`] where the heap has to be found.
+/// [`late_resume`] where the heap has to be found. Not inlined: a task may
+/// call it and then move to another thread (see `running` in `rt.rs`).
+#[inline(never)]
 pub(crate) fn late_resume_here() {
     let _ = CACHE.try_with(|t| {
         // SAFETY: this thread's own heap, and the caller holds no reference
