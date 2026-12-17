@@ -2604,7 +2604,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     }
                     let blob_ty = repr::int_type(self.ctx, bytes);
                     let mut blob: IntValue<'ctx> = blob_ty.const_zero();
-                    for (within, _, slot, piece) in placed.filter(|p| inside(p.1)) {
+                    for (within, slot, piece) in placed {
                         let bits = repr::slot_to_bits(self.ctx, b, slot, piece);
                         let widened = b.zext(bits, blob_ty, "pay.w");
                         let shift = u64::from(within).saturating_mul(8);
@@ -8167,7 +8167,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// the allocator had it makes that test read garbage (buri-lang/buri#289,
     /// #291, #293–#295). A small integer followed by padding, which is a tag
     /// before its payload or a `Bool` before the next word, is stored widened
-    /// over it, so the common case costs no extra store.
+    /// over it, so the common case costs no extra store. Small integers right
+    /// after it, such as fields packed beside a tag, join that one store.
     fn store_slots(
         &mut self,
         b: At<'ctx>,
@@ -8189,27 +8190,64 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         pieces: &[BasicValueEnum<'ctx>],
         mut gaps: Vec<(u32, u32)>,
     ) {
-        for (slot, piece) in slots.iter().zip(pieces) {
+        let mut i = 0;
+        while let (Some(slot), Some(piece)) = (slots.get(i), pieces.get(i)) {
             let p = b.byte_offset(buf, i64::from(slot.offset), "in.p");
-            let end = slot.offset.saturating_add(slot.ty.size());
-            let after = gaps.iter_mut().find(|g| g.0 == end && g.1 > g.0);
-            if let (Some(gap), BasicValueEnum::IntValue(v)) = (after, *piece) {
+            if let BasicValueEnum::IntValue(v) = *piece {
                 // The widest of 8, 4 and 2 bytes the slot's offset is aligned
-                // to and the padding after it covers.
-                let wide = [8u32, 4, 2].into_iter().find(|w| {
-                    *w > slot.ty.size()
-                        && slot.offset.is_multiple_of(*w)
-                        && slot.offset.saturating_add(*w) <= gap.1
+                // to whose bytes are this slot, the small integers right
+                // after it (a tag and the fields packed beside it), and
+                // padding.
+                let wide = [8u32, 4, 2].into_iter().find_map(|w| {
+                    let to = slot.offset.saturating_add(w);
+                    if w <= slot.ty.size() || !slot.offset.is_multiple_of(w) {
+                        return None;
+                    }
+                    let mut at = slot.offset.saturating_add(slot.ty.size());
+                    let mut more = 1usize;
+                    loop {
+                        if let Some(&(_, end)) = gaps.iter().find(|g| g.0 <= at && at < g.1) {
+                            at = end;
+                        } else if let (Some(next), Some(BasicValueEnum::IntValue(_))) = (
+                            slots.get(i.saturating_add(more)).filter(|n| {
+                                (n.offset == at) & (n.offset.saturating_add(n.ty.size()) <= to)
+                            }),
+                            pieces.get(i.saturating_add(more)),
+                        ) {
+                            at = at.saturating_add(next.ty.size());
+                            more = more.saturating_add(1);
+                        } else {
+                            return None;
+                        }
+                        if at >= to {
+                            return Some((w, more));
+                        }
+                    }
                 });
-                if let Some(w) = wide {
+                if let Some((w, more)) = wide {
                     let t = repr::int_type(self.ctx, w);
-                    let v = b.zext(v, t, "in.wide");
-                    b.store(p, v, Align::of(within(align, slot.offset).min(w)));
-                    gap.0 = slot.offset.saturating_add(w);
+                    let mut word = b.zext(v, t, "in.wide");
+                    let joined = slots.iter().zip(pieces).skip(i.saturating_add(1));
+                    for (next, n) in joined.take(more.saturating_sub(1)) {
+                        let shift =
+                            u64::from(next.offset.saturating_sub(slot.offset)).saturating_mul(8);
+                        let n = b.zext(n.into_int_value(), t, "in.wide");
+                        let n = b.shl(n, t.const_int(shift, false), "in.sh");
+                        word = b.or(word, n, "in.or");
+                    }
+                    b.store(p, word, Align::of(within(align, slot.offset).min(w)));
+                    let to = slot.offset.saturating_add(w);
+                    for gap in &mut gaps {
+                        if gap.0 >= slot.offset && gap.0 < to {
+                            gap.0 = gap.1.min(to);
+                        }
+                    }
+                    i = i.saturating_add(more);
                     continue;
                 }
             }
             b.store(p, *piece, Align::of(repr::access_align(align, *slot)));
+            i = i.saturating_add(1);
         }
         for (start, end) in gaps {
             self.zero_bytes(b, buf, start, end, align);
