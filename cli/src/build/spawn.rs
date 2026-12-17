@@ -247,27 +247,118 @@ pub fn start(command: &mut Command) -> std::io::Result<Child> {
 /// input kept that tool from ever reaching the end, and the build waited for
 /// both forever. Pipes are made inside `Command::spawn`, and every other start
 /// holds [`FORKS`] at least shared. So while this one holds it alone, no pipe
-/// is half made, and the process it starts inherits only its own streams.
-/// Its own pipes are made under the lock too, so no other process inherits
-/// them.
+/// `buri` makes is half made, and the process it starts inherits only its own
+/// streams. Its own pipes are made under the lock too, so no other process
+/// inherits them.
 ///
-/// The lock can't see descriptors `buri` itself was started with: a shell's,
-/// or a pipe its parent was making at the time. So every descriptor past the
-/// three streams is marked close-on-exec here, under the lock, for the start
-/// alone, and then put back as it was. Marking them in the child instead
-/// would make the standard library fork this whole process rather than
-/// spawn, which costs a copy of its page tables per start. `buri` never
-/// closes a descriptor it was started with, so each one put back is the one
-/// that was marked.
+/// The lock can't see descriptors made by code that doesn't take it: those
+/// `buri` was started with (a shell's, or a pipe its parent was making at the
+/// time), or a pipe a test harness in this process is making. So every
+/// descriptor past the three streams is marked close-on-exec as well
+/// ([`marked_by_the_child`], [`marked_while_starting`]).
 pub fn start_alone(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "macos")]
+    return marked_by_the_child(command);
+    #[cfg(not(target_os = "macos"))]
+    return marked_while_starting(command);
+}
+
+/// `fcntl`'s calls and flags, for marking a descriptor close-on-exec.
+mod descriptors {
     unsafe extern "C" {
-        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        pub fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
+    pub const F_SETFD: i32 = 2;
+    pub const FD_CLOEXEC: i32 = 1;
+
+    /// Marks `fd` close-on-exec, the only flag a descriptor has. A closed
+    /// descriptor answers -1 and stays closed.
+    pub fn mark(fd: i32) {
+        // SAFETY: `fcntl` only sets descriptor flags, and is
+        // async-signal-safe.
+        unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
+    }
+}
+
+/// [`start_alone`] on macOS: the child marks every descriptor past the three
+/// streams close-on-exec, between its fork and its exec.
+///
+/// A pipe another thread makes without [`FORKS`] can be half made at any
+/// moment, and marking in the parent always leaves a moment between the
+/// marking and the fork. The child's table is a copy taken at the fork, so
+/// nothing changes it while the child marks. The cost is that the standard
+/// library forks rather than spawns, which copies this process's page tables
+/// once a start; a resident linker or a tool process is started once and kept.
+///
+/// The child lists its descriptors with `proc_pidinfo` into a buffer made
+/// here, since a child between fork and exec may not allocate. A list that
+/// fills the buffer may be cut short, and one that failed is empty, so then
+/// every descriptor the table can hold is marked as well. The child's code
+/// has no branches: a coverage counter it bumps is gone at its exec.
+#[cfg(target_os = "macos")]
+fn marked_by_the_child(command: &mut Command) -> std::io::Result<Child> {
+    use std::os::unix::process::CommandExt as _;
+    unsafe extern "C" {
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32;
+        fn getpid() -> i32;
+        fn getdtablesize() -> i32;
+    }
+    const PROC_PIDLISTFDS: i32 = 1;
+    /// `struct proc_fdinfo`: the descriptor, then its type.
+    type Listed = [i32; 2];
+    // SAFETY: a null buffer only asks for the size the list needs.
+    let needed = unsafe { proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let entries = usize::try_from(needed)
+        .unwrap_or(0)
+        .div_ceil(size_of::<Listed>())
+        .saturating_add(1024);
+    let mut listed: Vec<Listed> = vec![[0; 2]; entries];
+    let bytes = i32::try_from(entries.saturating_mul(size_of::<Listed>())).unwrap_or(i32::MAX);
+    // SAFETY: as `proc_pidinfo` below.
+    let table = unsafe { getdtablesize() };
+    // SAFETY: the closure calls only `getpid`, `proc_pidinfo`, which fills at
+    // most `bytes` of the buffer, and `fcntl`, and allocates nothing.
+    unsafe {
+        command.pre_exec(move || {
+            let filled = proc_pidinfo(
+                getpid(),
+                PROC_PIDLISTFDS,
+                0,
+                listed.as_mut_ptr().cast(),
+                bytes,
+            );
+            let count = usize::try_from(filled)
+                .unwrap_or(0)
+                .checked_div(size_of::<Listed>())
+                .unwrap_or(0);
+            // A stream, 0 to 2, is marked as 3 instead, which its own entry
+            // marks too when it is open.
+            listed
+                .iter()
+                .take(count)
+                .for_each(|&[fd, _]| descriptors::mark(fd.max(3)));
+            let cut_short = !(1..bytes).contains(&filled);
+            (3..table)
+                .take(usize::from(cut_short).saturating_mul(usize::MAX))
+                .for_each(descriptors::mark);
+            Ok(())
+        })
+    };
+    start_holding(command, true, Command::spawn)
+}
+
+/// [`start_alone`] where pipes are made close-on-exec in one call: every
+/// descriptor past the three streams is marked close-on-exec under the lock,
+/// for the start alone, and then put back as it was. A descriptor opened
+/// after the listing is close-on-exec already. Marking them in the child
+/// instead would make the standard library fork this whole process rather
+/// than spawn. `buri` never closes a descriptor it was started with, so each
+/// one put back is the one that was marked.
+#[cfg(not(target_os = "macos"))]
+fn marked_while_starting(command: &mut Command) -> std::io::Result<Child> {
+    use descriptors::{fcntl, F_SETFD};
     const F_GETFD: i32 = 1;
-    const F_SETFD: i32 = 2;
-    const FD_CLOEXEC: i32 = 1;
-    // Listed here, since listing allocates. A descriptor opened after this is
-    // close-on-exec already: every pipe is made under the lock.
+    // Listed here, since listing allocates.
     let highest = std::fs::read_dir("/dev/fd")
         .into_iter()
         .flatten()
@@ -276,16 +367,11 @@ pub fn start_alone(command: &mut Command) -> std::io::Result<Child> {
         .max()
         .unwrap_or(2);
     start_holding(command, true, |command| {
-        // SAFETY: `fcntl` only reads and sets descriptor flags, of which
-        // close-on-exec is the only one. A closed descriptor answers -1 to
-        // each call and stays closed.
+        // SAFETY: as [`descriptors::mark`].
         let flags: Vec<i32> = (3..=highest)
             .map(|fd| unsafe { fcntl(fd, F_GETFD) })
             .collect();
-        for (fd, &flag) in (3..).zip(&flags) {
-            // SAFETY: as above.
-            unsafe { fcntl(fd, F_SETFD, flag | FD_CLOEXEC) };
-        }
+        (3..=highest).for_each(descriptors::mark);
         let started = command.spawn();
         for (fd, &flag) in (3..).zip(&flags) {
             // SAFETY: as above.
@@ -483,5 +569,57 @@ mod tests {
         );
         assert!(vars.contains(&"TZ".to_string()));
         assert!(vars.contains(&"SOURCE_DATE_EPOCH".to_string()));
+    }
+
+    /// A process [`start_alone`] starts holds no pipe another thread of this
+    /// process was making as it started: closing the pipe's last other write
+    /// end reads as its end at once. The pipe is made not close-on-exec, as
+    /// the standard library's is on macOS until its second call, while the
+    /// start waits for [`FORKS`], and at a descriptor above every one open
+    /// before.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_started_alone_holds_no_pipe_made_beside_it() {
+        unsafe extern "C" {
+            fn pipe(fds: *mut i32) -> i32;
+            fn close(fd: i32) -> i32;
+            fn read(fd: i32, buf: *mut std::ffi::c_void, n: usize) -> isize;
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_DUPFD: i32 = 0;
+        const F_SETFL: i32 = 4;
+        const O_NONBLOCK: i32 = 4;
+        let (starter, ends) = beside(|| {
+            let starter = std::thread::spawn(|| {
+                let mut cat = Command::new("/bin/cat");
+                cat.stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                start_alone(&mut cat)
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            let mut ends = [0i32; 2];
+            // SAFETY: `pipe` writes two descriptors into `ends`.
+            assert_eq!(unsafe { pipe(ends.as_mut_ptr()) }, 0);
+            // SAFETY: `fcntl` duplicates a descriptor this test owns.
+            let high = unsafe { fcntl(ends[1], F_DUPFD, 4000) };
+            assert!(high >= 4000, "no descriptor from 4000 up");
+            // SAFETY: the original write end is this test's own.
+            unsafe { close(ends[1]) };
+            (starter, [ends[0], high])
+        });
+        let mut cat = starter.join().expect("the start").expect("/bin/cat starts");
+        // SAFETY: both ends are this test's own; the read is into one byte.
+        let answer = unsafe {
+            close(ends[1]);
+            fcntl(ends[0], F_SETFL, O_NONBLOCK);
+            let mut byte = 0u8;
+            read(ends[0], (&raw mut byte).cast(), 1)
+        };
+        drop(cat.stdin.take());
+        let _ = cat.wait();
+        // SAFETY: as above.
+        unsafe { close(ends[0]) };
+        assert_eq!(answer, 0, "the started process holds the pipe's write end");
     }
 }
