@@ -234,7 +234,15 @@ const BUSY_RETRIES: u32 = 9;
 
 /// Starts `command` under [`FORKS`], retrying `ETXTBSY` [`BUSY_RETRIES`] times.
 pub fn start(command: &mut Command) -> std::io::Result<Child> {
-    start_holding(command, GUARDS_FORKS, Command::spawn)
+    let started = retrying_busy(|| {
+        let _alone = GUARDS_FORKS.then(|| FORKS.write().unwrap_or_else(PoisonError::into_inner));
+        let _beside = (!GUARDS_FORKS).then(|| FORKS.read().unwrap_or_else(PoisonError::into_inner));
+        command.spawn()
+    });
+    if started.is_ok() {
+        crate::build::counted::started(command.get_program());
+    }
+    started
 }
 
 /// [`start`], with no other process starting at the same time on any
@@ -253,98 +261,310 @@ pub fn start(command: &mut Command) -> std::io::Result<Child> {
 ///
 /// The lock can't see descriptors made by code that doesn't take it: those
 /// `buri` was started with (a shell's, or a pipe its parent was making at the
-/// time), or a pipe a test harness in this process is making. So every
-/// descriptor past the three streams is marked close-on-exec as well
-/// ([`marked_by_the_child`], [`marked_while_starting`]).
-pub fn start_alone(command: &mut Command) -> std::io::Result<Child> {
-    #[cfg(target_os = "macos")]
-    return marked_by_the_child(command);
-    #[cfg(not(target_os = "macos"))]
-    return marked_while_starting(command);
-}
-
-/// `fcntl`'s calls and flags, for marking a descriptor close-on-exec.
-mod descriptors {
-    unsafe extern "C" {
-        pub fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-    }
-    pub const F_SETFD: i32 = 2;
-    pub const FD_CLOEXEC: i32 = 1;
-
-    /// Marks `fd` close-on-exec, the only flag a descriptor has. A closed
-    /// descriptor answers -1 and stays closed.
-    pub fn mark(fd: i32) {
-        // SAFETY: `fcntl` only sets descriptor flags, and is
-        // async-signal-safe.
-        unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
-    }
-}
-
-/// [`start_alone`] on macOS: the child marks every descriptor past the three
-/// streams close-on-exec, between its fork and its exec.
+/// time), or a pipe a test harness in this process is making. So the process
+/// gets none past its three streams ([`spawned_with_its_streams_alone`],
+/// [`marked_while_starting`]).
 ///
-/// A pipe another thread makes without [`FORKS`] can be half made at any
-/// moment, and marking in the parent always leaves a moment between the
-/// marking and the fork. The child's table is a copy taken at the fork, so
-/// nothing changes it while the child marks. The cost is that the standard
-/// library forks rather than spawns, which copies this process's page tables
-/// once a start; a resident linker or a tool process is started once and kept.
-///
-/// The child lists its descriptors with `proc_pidinfo` into a buffer made
-/// here, since a child between fork and exec may not allocate. A list that
-/// fills the buffer may be cut short, and one that failed is empty, so then
-/// every descriptor the table can hold is marked as well. The child's code
-/// has no branches: a coverage counter it bumps is gone at its exec.
-#[cfg(target_os = "macos")]
-fn marked_by_the_child(command: &mut Command) -> std::io::Result<Child> {
+/// The process reads `command`'s program, arguments, variables and
+/// directory, and `shape` for the rest: its input is always piped.
+pub fn start_alone(command: &mut Command, shape: Shape) -> std::io::Result<Alone> {
     use std::os::unix::process::CommandExt as _;
-    unsafe extern "C" {
-        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32;
-        fn getpid() -> i32;
-        fn getdtablesize() -> i32;
+    let piped = |on: bool| if on { Stdio::piped() } else { Stdio::null() };
+    command
+        .stdin(Stdio::piped())
+        .stdout(piped(shape.output))
+        .stderr(piped(shape.errors));
+    if let Some(group) = shape.group {
+        command.process_group(group);
     }
-    const PROC_PIDLISTFDS: i32 = 1;
-    /// `struct proc_fdinfo`: the descriptor, then its type.
-    type Listed = [i32; 2];
-    // SAFETY: a null buffer only asks for the size the list needs.
-    let needed = unsafe { proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
-    let entries = usize::try_from(needed)
-        .unwrap_or(0)
-        .div_ceil(size_of::<Listed>())
-        .saturating_add(1024);
-    let mut listed: Vec<Listed> = vec![[0; 2]; entries];
-    let bytes = i32::try_from(entries.saturating_mul(size_of::<Listed>())).unwrap_or(i32::MAX);
-    // SAFETY: as `proc_pidinfo` below.
-    let table = unsafe { getdtablesize() };
-    // SAFETY: the closure calls only `getpid`, `proc_pidinfo`, which fills at
-    // most `bytes` of the buffer, and `fcntl`, and allocates nothing.
-    unsafe {
-        command.pre_exec(move || {
-            let filled = proc_pidinfo(
-                getpid(),
-                PROC_PIDLISTFDS,
-                0,
-                listed.as_mut_ptr().cast(),
-                bytes,
-            );
-            let count = usize::try_from(filled)
-                .unwrap_or(0)
-                .checked_div(size_of::<Listed>())
-                .unwrap_or(0);
-            // A stream, 0 to 2, is marked as 3 instead, which its own entry
-            // marks too when it is open.
-            listed
-                .iter()
-                .take(count)
-                .for_each(|&[fd, _]| descriptors::mark(fd.max(3)));
-            let cut_short = !(1..bytes).contains(&filled);
-            (3..table)
-                .take(usize::from(cut_short).saturating_mul(usize::MAX))
-                .for_each(descriptors::mark);
-            Ok(())
-        })
+    if !shape.inherits_env {
+        // `env_clear` drops the variables set so far too.
+        let vars: Vec<_> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_os_string(), value?.to_os_string())))
+            .collect();
+        command.env_clear().envs(vars);
+    }
+    #[cfg(target_os = "macos")]
+    let started = spawned_with_its_streams_alone(command, shape);
+    #[cfg(not(target_os = "macos"))]
+    let started = marked_while_starting(command).map(Alone::from);
+    if started.is_ok() {
+        crate::build::counted::started(command.get_program());
+    }
+    started
+}
+
+/// What [`start_alone`] needs to know of a process that a `Command` doesn't
+/// say.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    /// Whether it gets `buri`'s environment beneath the command's variables,
+    /// or those alone.
+    pub inherits_env: bool,
+    /// Whether its standard output is piped, or `/dev/null`.
+    pub output: bool,
+    /// Whether its standard error is piped, or `/dev/null`.
+    pub errors: bool,
+    /// The process group it starts in, as `CommandExt::process_group` takes
+    /// it; `None` for `buri`'s.
+    pub group: Option<i32>,
+}
+
+/// A process [`start_alone`] started: what a [`Child`] holds, for a start
+/// the standard library doesn't make. [`Alone::wait`] takes it, so a process
+/// is reaped once and never signalled after.
+pub struct Alone {
+    pid: u32,
+    pub stdin: Option<std::process::ChildStdin>,
+    pub stdout: Option<std::process::ChildStdout>,
+    pub stderr: Option<std::process::ChildStderr>,
+}
+
+unsafe extern "C" {
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+impl Alone {
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// `Child::kill`, of a process not yet reaped.
+    pub fn kill(&mut self) -> std::io::Result<()> {
+        const SIGKILL: i32 = 9;
+        let pid = i32::try_from(self.pid).map_err(std::io::Error::other)?;
+        // SAFETY: a child this process started and hasn't reaped.
+        match unsafe { kill(pid, SIGKILL) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
+    /// `Child::wait`: closes the process's input, then reaps it.
+    ///
+    /// No retry on `EINTR`: `buri` installs its handlers with `signal`, which
+    /// restarts an interrupted `waitpid` on macOS and with glibc alike.
+    pub fn wait(mut self) -> std::io::Result<std::process::ExitStatus> {
+        use std::os::unix::process::ExitStatusExt as _;
+        drop(self.stdin.take());
+        let pid = i32::try_from(self.pid).map_err(std::io::Error::other)?;
+        let mut raw = 0;
+        // SAFETY: writes the status of a child this process started.
+        let reaped = unsafe { waitpid(pid, &mut raw, 0) };
+        (reaped == pid)
+            .then(|| std::process::ExitStatus::from_raw(raw))
+            .ok_or_else(std::io::Error::last_os_error)
+    }
+}
+
+impl From<Child> for Alone {
+    /// Takes over `child`, which the standard library leaves unreaped when
+    /// dropped.
+    fn from(mut child: Child) -> Alone {
+        Alone {
+            pid: child.id(),
+            stdin: child.stdin.take(),
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+        }
+    }
+}
+
+/// [`start_alone`] on macOS: `posix_spawn` with
+/// `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the process gets its three streams and
+/// no other descriptor, whatever another thread is making at the time.
+///
+/// Marking the descriptors in the parent leaves a moment between the marking
+/// and the start, and marking them in the child between `fork` and `exec`
+/// makes the start a `fork`: that copies this process's page tables, and
+/// every page `buri` writes afterwards faults once, about 50M instructions
+/// a start in a large build. The standard library has no way to ask for the
+/// flag, so the start is made here.
+#[cfg(target_os = "macos")]
+fn spawned_with_its_streams_alone(command: &Command, shape: Shape) -> std::io::Result<Alone> {
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    let text = |s: &OsStr| CString::new(s.as_bytes()).map_err(std::io::Error::other);
+    let program = text(command.get_program())?;
+    let argv = std::iter::once(Ok(program.clone()))
+        .chain(command.get_args().map(text))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut vars: std::collections::BTreeMap<_, _> = if shape.inherits_env {
+        std::env::vars_os().collect()
+    } else {
+        Default::default()
     };
-    start_holding(command, true, Command::spawn)
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => vars.insert(name.to_os_string(), value.to_os_string()),
+            None => vars.remove(name),
+        };
+    }
+    let envp = vars
+        .into_iter()
+        .map(|(mut var, value)| {
+            var.push("=");
+            var.push(value);
+            text(&var)
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let dir = command
+        .get_current_dir()
+        .map(|dir| text(dir.as_os_str()))
+        .transpose()?;
+    let _alone = FORKS.write().unwrap_or_else(PoisonError::into_inner);
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    let (input, ours) = std::io::pipe()?;
+    let piped = |on: bool| on.then(std::io::pipe).transpose();
+    let (output, errors) = (piped(shape.output)?, piped(shape.errors)?);
+    let child_end = |end: Option<&(std::io::PipeReader, std::io::PipeWriter)>| {
+        end.map_or(null.as_raw_fd(), |(_, theirs)| theirs.as_raw_fd())
+    };
+    let streams = [
+        input.as_raw_fd(),
+        child_end(output.as_ref()),
+        child_end(errors.as_ref()),
+    ];
+    let pid = posix::start(
+        &program,
+        &argv,
+        &envp,
+        streams,
+        &[],
+        shape.group,
+        dir.as_deref(),
+    )
+    .map_err(std::io::Error::from_raw_os_error)?;
+    let ours_of = |end: Option<(std::io::PipeReader, std::io::PipeWriter)>| {
+        end.map(|(reader, _)| OwnedFd::from(reader))
+    };
+    Ok(Alone {
+        pid,
+        stdin: Some(OwnedFd::from(ours).into()),
+        stdout: ours_of(output).map(Into::into),
+        stderr: ours_of(errors).map(Into::into),
+    })
+}
+
+/// `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`, for [`start_alone`] and
+/// the test launcher (`launcher.rs`).
+#[cfg(target_os = "macos")]
+pub mod posix {
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::os::fd::RawFd;
+
+    unsafe extern "C" {
+        fn posix_spawnattr_init(attr: *mut *mut c_void) -> i32;
+        fn posix_spawnattr_destroy(attr: *mut *mut c_void) -> i32;
+        fn posix_spawnattr_setflags(attr: *mut *mut c_void, flags: i16) -> i32;
+        fn posix_spawnattr_setpgroup(attr: *mut *mut c_void, group: i32) -> i32;
+        fn posix_spawnattr_setsigmask(attr: *mut *mut c_void, mask: *const u32) -> i32;
+        fn posix_spawnattr_setsigdefault(attr: *mut *mut c_void, set: *const u32) -> i32;
+        fn posix_spawn_file_actions_init(actions: *mut *mut c_void) -> i32;
+        fn posix_spawn_file_actions_destroy(actions: *mut *mut c_void) -> i32;
+        fn posix_spawn_file_actions_adddup2(actions: *mut *mut c_void, fd: i32, to: i32) -> i32;
+        fn posix_spawn_file_actions_addinherit_np(actions: *mut *mut c_void, fd: i32) -> i32;
+        fn posix_spawn_file_actions_addchdir_np(
+            actions: *mut *mut c_void,
+            path: *const c_char,
+        ) -> i32;
+        fn posix_spawn(
+            pid: *mut i32,
+            path: *const c_char,
+            actions: *const *mut c_void,
+            attr: *const *mut c_void,
+            argv: *const *const c_char,
+            envp: *const *const c_char,
+        ) -> i32;
+    }
+
+    const POSIX_SPAWN_SETPGROUP: i16 = 0x02;
+    const POSIX_SPAWN_SETSIGDEF: i16 = 0x04;
+    const POSIX_SPAWN_SETSIGMASK: i16 = 0x08;
+    /// Only the descriptors the file actions name reach the process.
+    const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000;
+    const SIGPIPE: u32 = 13;
+    const EINVAL: i32 = 22;
+
+    /// Starts `program` with `argv` (its first is the program) and exactly
+    /// the variables `envp`, `streams` as its descriptors 0 to 2, `kept`
+    /// inherited as they are, and no other descriptor: in process `group`
+    /// (`Some(0)` for one of its own) and directory `dir`, with an empty
+    /// signal mask and `SIGPIPE`'s default, as the standard library starts
+    /// one. Its pid, or the error number.
+    pub fn start(
+        program: &CStr,
+        argv: &[CString],
+        envp: &[CString],
+        streams: [RawFd; 3],
+        kept: &[RawFd],
+        group: Option<i32>,
+        dir: Option<&CStr>,
+    ) -> Result<u32, i32> {
+        let pointers = |all: &[CString]| -> Vec<*const c_char> {
+            all.iter()
+                .map(|a| a.as_ptr())
+                .chain(std::iter::once(std::ptr::null()))
+                .collect()
+        };
+        let (argv, envp) = (pointers(argv), pointers(envp));
+        let mut attr = std::ptr::null_mut();
+        let mut actions = std::ptr::null_mut();
+        let empty: u32 = 0;
+        let pipe: u32 = 1 << (SIGPIPE - 1);
+        let grouped = if group.is_some() {
+            POSIX_SPAWN_SETPGROUP
+        } else {
+            0
+        };
+        let mut pid = 0;
+        // SAFETY: each object is set up before use and torn down after; the
+        // strings and their arrays outlive the call.
+        let failed = unsafe {
+            posix_spawnattr_init(&mut attr);
+            posix_spawn_file_actions_init(&mut actions);
+            posix_spawnattr_setflags(
+                &mut attr,
+                grouped
+                    | POSIX_SPAWN_SETSIGDEF
+                    | POSIX_SPAWN_SETSIGMASK
+                    | POSIX_SPAWN_CLOEXEC_DEFAULT,
+            );
+            posix_spawnattr_setpgroup(&mut attr, group.unwrap_or(0));
+            posix_spawnattr_setsigmask(&mut attr, &empty);
+            posix_spawnattr_setsigdefault(&mut attr, &pipe);
+            for (to, fd) in (0..).zip(streams) {
+                posix_spawn_file_actions_adddup2(&mut actions, fd, to);
+            }
+            for &fd in kept {
+                posix_spawn_file_actions_addinherit_np(&mut actions, fd);
+            }
+            if let Some(dir) = dir {
+                posix_spawn_file_actions_addchdir_np(&mut actions, dir.as_ptr());
+            }
+            let failed = posix_spawn(
+                &mut pid,
+                program.as_ptr(),
+                &actions,
+                &attr,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
+            posix_spawn_file_actions_destroy(&mut actions);
+            posix_spawnattr_destroy(&mut attr);
+            failed
+        };
+        match failed {
+            0 => u32::try_from(pid).map_err(|_| EINVAL),
+            errno => Err(errno),
+        }
+    }
 }
 
 /// [`start_alone`] where pipes are made close-on-exec in one call: every
@@ -356,8 +576,12 @@ fn marked_by_the_child(command: &mut Command) -> std::io::Result<Child> {
 /// one put back is the one that was marked.
 #[cfg(not(target_os = "macos"))]
 fn marked_while_starting(command: &mut Command) -> std::io::Result<Child> {
-    use descriptors::{fcntl, F_SETFD};
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
     const F_GETFD: i32 = 1;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
     // Listed here, since listing allocates.
     let highest = std::fs::read_dir("/dev/fd")
         .into_iter()
@@ -366,12 +590,18 @@ fn marked_while_starting(command: &mut Command) -> std::io::Result<Child> {
         .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
         .max()
         .unwrap_or(2);
-    start_holding(command, true, |command| {
-        // SAFETY: as [`descriptors::mark`].
+    retrying_busy(|| {
+        let _alone = FORKS.write().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: `fcntl` only reads and sets descriptor flags, of which
+        // close-on-exec is the only one. A closed descriptor answers -1 to
+        // each call and stays closed.
         let flags: Vec<i32> = (3..=highest)
             .map(|fd| unsafe { fcntl(fd, F_GETFD) })
             .collect();
-        (3..=highest).for_each(descriptors::mark);
+        for fd in 3..=highest {
+            // SAFETY: as above.
+            unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
+        }
         let started = command.spawn();
         for (fd, &flag) in (3..).zip(&flags) {
             // SAFETY: as above.
@@ -405,18 +635,19 @@ const REAPER: &str = "while read -r _; do :; done; kill -s KILL 0";
 /// Only this process holds the shell's input, so the input ends with it. A
 /// signal handler would miss `SIGKILL`, and macOS has no parent-death signal.
 pub fn reaper() -> std::io::Result<i32> {
-    use std::os::unix::process::CommandExt as _;
     static STARTED: std::sync::OnceLock<Option<(i32, std::process::ChildStdin)>> =
         std::sync::OnceLock::new();
     let started = STARTED.get_or_init(|| {
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", REAPER]).process_group(0);
-        shell
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        shell.args(["-c", REAPER]);
+        let shape = Shape {
+            inherits_env: true,
+            output: false,
+            errors: false,
+            group: Some(0),
+        };
         // Alone, so no process started beside it inherits the write end.
-        let mut child = start_alone(&mut shell).ok()?;
+        let mut child = start_alone(&mut shell, shape).ok()?;
         Some((i32::try_from(child.id()).ok()?, child.stdin.take()?))
     });
     started
@@ -440,22 +671,6 @@ pub fn retrying_busy<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std:
             done => return done,
         }
     }
-}
-
-fn start_holding(
-    command: &mut Command,
-    alone: bool,
-    spawn: impl Fn(&mut Command) -> std::io::Result<Child>,
-) -> std::io::Result<Child> {
-    let started = retrying_busy(|| {
-        let _alone = alone.then(|| FORKS.write().unwrap_or_else(PoisonError::into_inner));
-        let _beside = (!alone).then(|| FORKS.read().unwrap_or_else(PoisonError::into_inner));
-        spawn(command)
-    });
-    if started.is_ok() {
-        crate::build::counted::started(command.get_program());
-    }
-    started
 }
 
 /// `Command::output` through [`start`]: empty stdin, both outputs captured.
@@ -583,26 +798,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_started_alone_holds_no_pipe_made_beside_it() {
-        const ALONE: &str = "BURI_SPAWN_TEST_ALONE";
-        if std::env::var_os(ALONE).is_none() {
-            let out = Command::new(std::env::current_exe().expect("this test binary"))
-                .args([
-                    "--exact",
-                    "build::spawn::tests::a_process_started_alone_holds_no_pipe_made_beside_it",
-                    "--test-threads=1",
-                    "--nocapture",
-                ])
-                .env(ALONE, "1")
-                .stdin(Stdio::null())
-                .output()
-                .expect("this test binary runs");
-            let said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(out.status.success(), "{said}");
-            assert!(said.contains("1 passed"), "the test did not run:\n{said}");
+        if !in_a_process_of_its_own("a_process_started_alone_holds_no_pipe_made_beside_it") {
             return;
         }
         unsafe extern "C" {
@@ -616,11 +812,13 @@ mod tests {
         const O_NONBLOCK: i32 = 4;
         let (starter, ends) = beside(|| {
             let starter = std::thread::spawn(|| {
-                let mut cat = Command::new("/bin/cat");
-                cat.stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                start_alone(&mut cat)
+                let shape = Shape {
+                    inherits_env: true,
+                    output: false,
+                    errors: false,
+                    group: None,
+                };
+                start_alone(&mut Command::new("/bin/cat"), shape)
             });
             std::thread::sleep(Duration::from_millis(200));
             let mut ends = [0i32; 2];
@@ -646,5 +844,70 @@ mod tests {
         // SAFETY: as above.
         unsafe { close(ends[0]) };
         assert_eq!(answer, 0, "the started process holds the pipe's write end");
+    }
+
+    /// Whether this is the copy of test `name` that [`in_a_process_of_its_own`]
+    /// started. Otherwise runs that copy, alone in a process of this test
+    /// binary, checks it passed, and answers `false`.
+    fn in_a_process_of_its_own(name: &str) -> bool {
+        const ALONE: &str = "BURI_SPAWN_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let out = Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                &format!("build::spawn::tests::{name}"),
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(ALONE, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("this test binary runs");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "the test did not run:\n{said}");
+        false
+    }
+
+    /// **Starting a process alone costs this process no fault per page it
+    /// holds.** A start through `fork` shares every page with the child until
+    /// its `exec`, and each page written afterwards faults once: in a build
+    /// holding a gigabyte, about 50M instructions a start. Here 64 MB written
+    /// before and after a start would fault at least 4,096 times again (one
+    /// per 16 KB page); a start that doesn't fork faults a few dozen times.
+    ///
+    /// In a process of its own, since every thread's faults count.
+    #[test]
+    fn a_process_started_alone_costs_no_fault_per_page_held() {
+        if !in_a_process_of_its_own("a_process_started_alone_costs_no_fault_per_page_held") {
+            return;
+        }
+        let mut held = vec![0u8; 64 << 20];
+        let write = |held: &mut [u8]| held.iter_mut().step_by(4096).for_each(|b| *b += 1);
+        write(&mut held);
+        let before = crate::profile::page_faults();
+        let shape = Shape {
+            inherits_env: false,
+            output: false,
+            errors: false,
+            group: None,
+        };
+        let started =
+            start_alone(&mut Command::new("/usr/bin/true"), shape).expect("/usr/bin/true starts");
+        let status = started.wait().expect("/usr/bin/true ends");
+        write(&mut held);
+        let faults = crate::profile::page_faults().saturating_sub(before);
+        assert!(status.success(), "/usr/bin/true {status}");
+        assert!(
+            faults < 1024,
+            "a start and a write of 64 MB took {faults} page faults"
+        );
+        assert_eq!(held[0], 2);
     }
 }

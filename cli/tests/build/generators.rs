@@ -620,6 +620,35 @@ fn one_tool_process_answers_both_entries_of_a_rule() {
     );
 }
 
+/// **A build that starts tool processes says how many page faults it took.**
+/// A tool process used to be started by a `fork` of `buri`, after which every
+/// page `buri` wrote faulted once more: in a large build, about 50M
+/// instructions a start. `BURI_PROFILE` counts the faults, and both entries'
+/// modules still reach the program.
+#[test]
+fn a_build_starting_a_tool_process_counts_its_page_faults() {
+    let scratch = two_entries("generators-page-faults");
+    let built = scratch.run_with_env(
+        &["build", "//cmd/app"],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    built.ok();
+    assert_eq!(counted(&built, "tool processes"), 1);
+    assert!(
+        counted(&built, "page faults") > 0,
+        "the build took no page faults:\n{}",
+        indent(&built.all())
+    );
+    let run = scratch.run(&["run", "//cmd/app"]);
+    run.ok();
+    assert_eq!(
+        run.stdout.trim(),
+        "150",
+        "the two generated modules did not hold 100 and 50:\n{}",
+        indent(&run.all())
+    );
+}
+
 /// **A request that stops a kept process is reported as if it had a process of
 /// its own.** The second entry divides by zero after the first was answered by
 /// the same process: the note is the tool's exit and what it said on standard

@@ -769,6 +769,11 @@ pub fn thread_instructions() -> u64 {
     os::thread_instructions()
 }
 
+/// The page faults this process has taken so far, as the kernel counts them.
+pub fn page_faults() -> u64 {
+    os::page_faults()
+}
+
 /// The instructions and CPU nanoseconds child `pid` spent, once it exits:
 /// `None` off macOS or where the kernel won't say. Waits like [`reaped`], and
 /// leaves reaping to the caller.
@@ -957,6 +962,7 @@ pub fn report(started: Instant) -> Option<String> {
         "source: {} lines of code lexed, each file once\n",
         SOURCE_LINES.load(Relaxed)
     ));
+    out.push_str(&format!("page faults {}\n", page_faults()));
     if let Some(p) = os::process() {
         out.push_str(&format!(
             "process: {} instructions, {} cpu, {} runnable but not running, peak {} MB\n\
@@ -1205,6 +1211,29 @@ mod os {
         Some((at(31), ns(at(2) + at(3))))
     }
 
+    /// The page faults this process has taken: each first touch of a page,
+    /// and each write to one shared with a process started by a `fork`.
+    pub fn page_faults() -> u64 {
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn task_info(task: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+        }
+        const TASK_EVENTS_INFO: i32 = 2;
+        // `task_events_info`: faults, then seven more counters.
+        let mut info = [0i32; 8];
+        let mut count = 8u32;
+        // SAFETY: fills at most `count` integers of `info`.
+        unsafe {
+            task_info(
+                mach_task_self_,
+                TASK_EVENTS_INFO,
+                info.as_mut_ptr(),
+                &mut count,
+            )
+        };
+        u64::try_from(info[0]).unwrap_or(0)
+    }
+
     pub(super) fn process() -> Option<super::Process> {
         // SAFETY: no arguments, no memory.
         let (info, ns) = rusage(unsafe { getpid() })?;
@@ -1241,6 +1270,20 @@ mod os {
 
     pub fn exited_child(_pid: u32) -> Option<(u64, u64)> {
         None
+    }
+
+    /// The page faults this process has taken: each first touch of a page,
+    /// and each write to one shared with a process started by a `fork`.
+    pub fn page_faults() -> u64 {
+        unsafe extern "C" {
+            fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
+        }
+        const RUSAGE_SELF: i32 = 0;
+        let mut usage = [0i64; 18];
+        // SAFETY: `struct rusage` is two `timeval`s, then 14 `long`s.
+        unsafe { getrusage(RUSAGE_SELF, &mut usage) };
+        let [.., minor, major, _, _, _, _, _, _, _, _] = usage;
+        u64::try_from(minor + major).unwrap_or(0)
     }
 
     pub(super) fn process() -> Option<super::Process> {

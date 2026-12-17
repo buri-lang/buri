@@ -813,7 +813,7 @@ struct Kept {
 
 struct KeptProcess {
     artifact: PathBuf,
-    child: std::process::Child,
+    child: crate::build::spawn::Alone,
     stdin: std::process::ChildStdin,
     stdout: std::io::BufReader<std::process::ChildStdout>,
 }
@@ -822,9 +822,7 @@ impl KeptProcess {
     /// Ends the tool the way a one-off run does: its input closes, and it
     /// exits once it reads the end.
     fn finish(self) {
-        let KeptProcess {
-            mut child, stdin, ..
-        } = self;
+        let KeptProcess { child, stdin, .. } = self;
         drop(stdin);
         reaped(child.id());
         let _ = child.wait();
@@ -884,7 +882,6 @@ impl Drop for Keep {
 /// would keep [`KeptProcess::finish`] waiting forever.
 fn ask_kept(artifact: &std::path::Path, request: &str) -> Option<String> {
     use std::io::{BufRead as _, Write as _};
-    use std::process::Stdio;
 
     let found = {
         let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -897,13 +894,7 @@ fn ask_kept(artifact: &std::path::Path, request: &str) -> Option<String> {
     let mut process = match found {
         Some(process) => process,
         None => {
-            let mut child = start(
-                tool_command(artifact)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null()),
-            )
-            .ok()?;
+            let mut child = start(&mut tool_command(artifact), false).ok()?;
             let (stdin, stdout) = child.stdin.take().zip(child.stdout.take())?;
             KeptProcess {
                 artifact: artifact.to_path_buf(),
@@ -949,9 +940,20 @@ fn reaped(pid: u32) {
     crate::profile::reaped(pid);
 }
 
-/// Starts a tool process, counted for `BURI_PROFILE`.
-fn start(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    let child = crate::build::spawn::start_alone(command)?;
+/// Starts a tool process, counted for `BURI_PROFILE`: its input and output
+/// piped, and its errors too when `errors`, else dropped. Its environment is
+/// [`tool_command`]'s alone.
+fn start(
+    command: &mut std::process::Command,
+    errors: bool,
+) -> std::io::Result<crate::build::spawn::Alone> {
+    let shape = crate::build::spawn::Shape {
+        inherits_env: false,
+        output: true,
+        errors,
+        group: None,
+    };
+    let child = crate::build::spawn::start_alone(command, shape)?;
     crate::build::counted::add(crate::build::counted::Count::ToolProcesses);
     Ok(child)
 }
@@ -960,15 +962,9 @@ fn start(command: &mut std::process::Command) -> std::io::Result<std::process::C
 /// input.
 fn run_once(artifact: &std::path::Path, request: &str) -> Result<String, String> {
     use std::io::{Read as _, Write as _};
-    use std::process::Stdio;
 
-    let mut child = start(
-        tool_command(artifact)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )
-    .map_err(|e| format!("{}: {e}", artifact.display()))?;
+    let mut child = start(&mut tool_command(artifact), true)
+        .map_err(|e| format!("{}: {e}", artifact.display()))?;
     // Each pipe on a thread of its own, and none of them read after the wait.
     // A pipe holds a page or two: a generator writing more than that — a schema
     // of any size produces far more — blocks on the write, and this process

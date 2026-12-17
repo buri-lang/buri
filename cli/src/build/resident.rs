@@ -21,7 +21,9 @@
 use std::io::{Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+
+use crate::build::spawn::Alone;
 use std::sync::{Mutex, PoisonError};
 
 use crate::build::counted::{self, Count};
@@ -29,7 +31,7 @@ use crate::build::counted::{self, Count};
 /// A resident linker waiting for a link.
 struct Resident {
     linker: PathBuf,
-    child: Child,
+    child: Alone,
 }
 
 /// The resident linkers no link is using.
@@ -80,13 +82,15 @@ fn start(linker: &Path, pin: impl Fn(&mut Command)) -> Option<Resident> {
     let mut command = Command::new(&program);
     pin(&mut command);
     // Each link names its own directory, and this one may be gone by then.
-    command
-        .current_dir("/")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.current_dir("/");
+    let shape = crate::build::spawn::Shape {
+        inherits_env: true,
+        output: true,
+        errors: false,
+        group: None,
+    };
     // Alone, so that it holds no other process's pipes for as long as it runs.
-    let child = crate::build::spawn::start_alone(&mut command).ok()?;
+    let child = crate::build::spawn::start_alone(&mut command, shape).ok()?;
     counted::add(Count::LinkProcesses);
     Some(Resident {
         linker: linker.to_path_buf(),

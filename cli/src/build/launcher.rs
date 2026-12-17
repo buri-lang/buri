@@ -147,9 +147,9 @@ fn start_launcher() -> std::io::Result<Launcher> {
         .stderr(Stdio::null());
     // Made and handed over with no other process starting, so the launcher's
     // end reaches the launcher alone, and `buri`'s end no process at all: the
-    // socket ends only when `buri` does. Not `spawn::start_alone`, which marks
-    // every descriptor close-on-exec: the launcher keeps those `buri` was
-    // started with, for the runners.
+    // socket ends only when `buri` does. Not `spawn::start_alone`, which hands
+    // a process no descriptor past its streams: the launcher keeps those
+    // `buri` was started with, for the runners.
     let (ours, process) = crate::build::spawn::alone(|| {
         let (ours, theirs) = UnixStream::pair()?;
         command.stdin(Stdio::from(OwnedFd::from(theirs)));
@@ -591,42 +591,15 @@ mod server {
     #[cfg(target_os = "macos")]
     mod os {
         use super::*;
-        use std::ffi::{c_char, c_void, CString};
+        use std::ffi::CString;
 
-        unsafe extern "C" {
-            fn posix_spawnattr_init(attr: *mut *mut c_void) -> i32;
-            fn posix_spawnattr_destroy(attr: *mut *mut c_void) -> i32;
-            fn posix_spawnattr_setflags(attr: *mut *mut c_void, flags: i16) -> i32;
-            fn posix_spawnattr_setpgroup(attr: *mut *mut c_void, group: i32) -> i32;
-            fn posix_spawnattr_setsigmask(attr: *mut *mut c_void, mask: *const u32) -> i32;
-            fn posix_spawnattr_setsigdefault(attr: *mut *mut c_void, set: *const u32) -> i32;
-            fn posix_spawn_file_actions_init(actions: *mut *mut c_void) -> i32;
-            fn posix_spawn_file_actions_destroy(actions: *mut *mut c_void) -> i32;
-            fn posix_spawn_file_actions_adddup2(actions: *mut *mut c_void, fd: i32, to: i32)
-                -> i32;
-            fn posix_spawn_file_actions_addinherit_np(actions: *mut *mut c_void, fd: i32) -> i32;
-            fn posix_spawn(
-                pid: *mut i32,
-                path: *const c_char,
-                actions: *const *mut c_void,
-                attr: *const *mut c_void,
-                argv: *const *const c_char,
-                envp: *const *const c_char,
-            ) -> i32;
-        }
-
-        const POSIX_SPAWN_SETPGROUP: i16 = 0x02;
-        const POSIX_SPAWN_SETSIGDEF: i16 = 0x04;
-        const POSIX_SPAWN_SETSIGMASK: i16 = 0x08;
-        /// Only the descriptors the file actions name reach the runner. A
-        /// descriptor received for another runner isn't close-on-exec, and
-        /// macOS has no way to receive one that already is.
-        const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000;
-        const SIGPIPE: u32 = 13;
         const EINVAL: i32 = 22;
 
         /// Starts `asked` in process group `group`: its pid, or the error
-        /// number.
+        /// number. Only the descriptors named reach the runner
+        /// (`spawn::posix`): a descriptor received for another runner isn't
+        /// close-on-exec, and macOS has no way to receive one that already
+        /// is.
         pub fn start(asked: Asked, kept: &[RawFd], group: i32) -> Result<u32, i32> {
             let text = |s: &OsStr| CString::new(s.as_bytes()).map_err(|_| EINVAL);
             let program = text(&asked.program)?;
@@ -638,55 +611,16 @@ mod server {
                 .iter()
                 .map(|var| text(var))
                 .collect::<Result<Vec<_>, _>>()?;
-            let pointers = |all: &[CString]| -> Vec<*const c_char> {
-                all.iter()
-                    .map(|a| a.as_ptr())
-                    .chain(std::iter::once(std::ptr::null()))
-                    .collect()
-            };
-            let (argv, envp) = (pointers(&argv), pointers(&envp));
-            let mut attr = std::ptr::null_mut();
-            let mut actions = std::ptr::null_mut();
-            let empty: u32 = 0;
-            let pipe: u32 = 1 << (SIGPIPE - 1);
-            let mut pid = 0;
-            // SAFETY: each object is set up before use and torn down after;
-            // the strings and their arrays outlive the call.
-            let failed = unsafe {
-                posix_spawnattr_init(&mut attr);
-                posix_spawn_file_actions_init(&mut actions);
-                posix_spawnattr_setflags(
-                    &mut attr,
-                    POSIX_SPAWN_SETPGROUP
-                        | POSIX_SPAWN_SETSIGDEF
-                        | POSIX_SPAWN_SETSIGMASK
-                        | POSIX_SPAWN_CLOEXEC_DEFAULT,
-                );
-                posix_spawnattr_setpgroup(&mut attr, group);
-                posix_spawnattr_setsigmask(&mut attr, &empty);
-                posix_spawnattr_setsigdefault(&mut attr, &pipe);
-                for (to, fd) in (0..).zip(&asked.streams) {
-                    posix_spawn_file_actions_adddup2(&mut actions, fd.as_raw_fd(), to);
-                }
-                for &fd in kept {
-                    posix_spawn_file_actions_addinherit_np(&mut actions, fd);
-                }
-                let failed = posix_spawn(
-                    &mut pid,
-                    program.as_ptr(),
-                    &actions,
-                    &attr,
-                    argv.as_ptr(),
-                    envp.as_ptr(),
-                );
-                posix_spawn_file_actions_destroy(&mut actions);
-                posix_spawnattr_destroy(&mut attr);
-                failed
-            };
-            match failed {
-                0 => u32::try_from(pid).map_err(|_| EINVAL),
-                errno => Err(errno),
-            }
+            let streams = asked.streams.each_ref().map(|fd| fd.as_raw_fd());
+            crate::build::spawn::posix::start(
+                &program,
+                &argv,
+                &envp,
+                streams,
+                kept,
+                Some(group),
+                None,
+            )
         }
     }
 
