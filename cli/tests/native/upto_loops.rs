@@ -57,7 +57,7 @@ fn back(a: [Int], b: [Int], n: Int, i: Int, j: Int, k: Int, acc: Int): Int {
     if (k == n) {
         acc
     } else {
-        back(a, b, n, i, j, k + 1, acc * 3 % 1000003 + a.getOr((k - 1) * i, 4) * b.getOr(i, 5))
+        back(a, b, n, i, j, k + 1, acc * 3 % 1000003 + a.getOr((k - 1) * i, 4) * b.getOr(i, 5) + a.getOr(j * (k % 3 - 1), 6))
     }
 }
 
@@ -178,7 +178,10 @@ fn expected(mode: &str, len: i64, n: i64, i: i64, j: i64, k0: i64) -> Option<i64
                 let y = at(&a, ((k + 1) % 5).checked_add(ij)?, 3);
                 acc * 3 % 1_000_003 + x + y + at(&b, n.checked_sub(k)? / 2, 2)
             }
-            "back" => acc * 3 % 1_000_003 + at(&a, (k - 1).checked_mul(i)?, 4) * at(&b, i, 5),
+            "back" => {
+                let x = at(&a, (k - 1).checked_mul(i)?, 4) * at(&b, i, 5);
+                acc * 3 % 1_000_003 + x + at(&a, j.checked_mul(k % 3 - 1)?, 6)
+            }
             "two" => acc * 3 % 1_000_003 + at(&a, k, 1) + at(&b, n, 2),
             "own" => acc * 3 % 1_000_003 + at(&a, k, 1),
             "neg" => acc
