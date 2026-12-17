@@ -33,9 +33,10 @@ pub fn tails(program: &ir::Program) -> Dense<FuncIdx, bool> {
     let mut barred: Dense<FuncIdx, bool> = program.funcs.map(|_| false);
     // The calls each block makes from a block that reaches no cycle.
     let mut calls: Dense<FuncIdx, Vec<FuncIdx>> = program.funcs.map(|_| Vec::new());
-    for f in program.cell_equal.values() {
-        *barred.get_mut(*f) = true;
-    }
+    program
+        .cell_equal
+        .values()
+        .for_each(|f| *barred.get_mut(*f) = true);
     for (f, func) in program.funcs.entries() {
         let Some(code) = func.code() else { continue };
         let cyclic = cyclic_blocks(code);
@@ -53,20 +54,17 @@ pub fn tails(program: &ir::Program) -> Dense<FuncIdx, bool> {
             }
         }
     }
+    // Each entry is one call site just known late: at first, the entry
+    // point's call of the root.
     let root = main.root.func();
-    if *barred.get(root) || *waiting.get(root) > 0 {
-        return tail;
-    }
-    let mut work = vec![root];
-    *tail.get_mut(root) = true;
-    while let Some(f) = work.pop() {
-        for g in std::mem::take(calls.get_mut(f)) {
-            let left = waiting.get_mut(g);
-            *left -= 1;
-            if *left == 0 && !*barred.get(g) && !*tail.get(g) {
-                *tail.get_mut(g) = true;
-                work.push(g);
-            }
+    *waiting.get_mut(root) += 1;
+    let mut settled = vec![root];
+    while let Some(g) = settled.pop() {
+        let left = waiting.get_mut(g);
+        *left -= 1;
+        if *left == 0 && !*barred.get(g) {
+            *tail.get_mut(g) = true;
+            settled.extend(std::mem::take(calls.get_mut(g)));
         }
     }
     tail
