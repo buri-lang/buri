@@ -5,10 +5,10 @@
 
 toolchain aarch64 rustc 1.99.0 (b940084d7 2026-09-28); LLVM 21.1.7; clang version 21.1.7; valgrind-3.26.0; glibc 2.40
 aarch64 kernel-dev/concat                      301447019
-aarch64 kernel-dev/concat:allocations                 20
+aarch64 kernel-dev/concat:allocations                 15
 aarch64 kernel-dev/concat:copies                       0
 aarch64 kernel-dev/concat_int                  230281706
-aarch64 kernel-dev/concat_int:allocations         990020
+aarch64 kernel-dev/concat_int:allocations         990015
 aarch64 kernel-dev/concat_int:copies                   0
 aarch64 kernel-dev/matmul                     1184633747
 aarch64 kernel-dev/matmul:allocations                  3
@@ -23,10 +23,10 @@ aarch64 kernel-dev/queens                     2742849304
 aarch64 kernel-dev/queens:allocations             428709
 aarch64 kernel-dev/queens:copies                  428707
 aarch64 kernel/concat                           67446369
-aarch64 kernel/concat:allocations                     20
+aarch64 kernel/concat:allocations                     15
 aarch64 kernel/concat:copies                           0
 aarch64 kernel/concat_int                      167328571
-aarch64 kernel/concat_int:allocations             990020
+aarch64 kernel/concat_int:allocations             990015
 aarch64 kernel/concat_int:copies                       0
 aarch64 kernel/matmul                          214946064
 aarch64 kernel/matmul:allocations                      3
@@ -47,10 +47,10 @@ x86_64 build/mixed-10k                        284883795
 x86_64 build/programs                          82686693
 x86_64 build/programs-written                 191374355
 x86_64 kernel-dev/concat                      481170604
-x86_64 kernel-dev/concat:allocations                 20
+x86_64 kernel-dev/concat:allocations                 15
 x86_64 kernel-dev/concat:copies                       0
 x86_64 kernel-dev/concat_int                  302093612
-x86_64 kernel-dev/concat_int:allocations         990020
+x86_64 kernel-dev/concat_int:allocations         990015
 x86_64 kernel-dev/concat_int:copies                   0
 x86_64 kernel-dev/matmul                     2387205662
 x86_64 kernel-dev/matmul:allocations                  3
@@ -65,10 +65,10 @@ x86_64 kernel-dev/queens                     5686839410
 x86_64 kernel-dev/queens:allocations             428709
 x86_64 kernel-dev/queens:copies                  428707
 x86_64 kernel/concat                          124169719
-x86_64 kernel/concat:allocations                     20
+x86_64 kernel/concat:allocations                     15
 x86_64 kernel/concat:copies                           0
 x86_64 kernel/concat_int                      215785228
-x86_64 kernel/concat_int:allocations             990020
+x86_64 kernel/concat_int:allocations             990015
 x86_64 kernel/concat_int:copies                       0
 x86_64 kernel/matmul                          249998080
 x86_64 kernel/matmul:allocations                      3
