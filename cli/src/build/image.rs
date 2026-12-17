@@ -435,11 +435,13 @@ pub(crate) struct Laid<'a, B> {
 }
 
 /// What goes between the code and the constants, in whole pages: another
-/// image's data, as long in memory as `vm` and in the file as `file`.
+/// image's data, as long in memory as `vm` and in the file as `file`. And
+/// what goes before the code: `lead` bytes of another image's on its page.
 #[derive(Clone, Copy)]
 pub(crate) struct Gap {
     pub vm: u64,
     pub file: u64,
+    pub lead: u64,
 }
 
 impl<B> Laid<'_, B> {
@@ -472,8 +474,15 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         .as_bytes()
         .try_into()
         .map_err(|_| "a test host's key isn't a digest")?;
-    let mut laid =
-        read(objects)?.lay_out(Slots::No, Gap { vm: 0, file: 0 }, |len| Ok(vec![0u8; len]))?;
+    let mut laid = read(objects)?.lay_out(
+        Slots::No,
+        Gap {
+            vm: 0,
+            file: 0,
+            lead: 0,
+        },
+        |len| Ok(vec![0u8; len]),
+    )?;
     laid.resolve(host);
     let Laid {
         bytes,
@@ -614,7 +623,7 @@ impl<'a> Program<'a> {
         } = self;
         // Layout: code and the stubs, then constants, then data and the stack,
         // each starting on a page.
-        let mut cursor = 0u64;
+        let mut cursor = gap.lead;
         place(&mut files, Area::Text, &mut cursor)?;
         let stubs = cursor.next_multiple_of(STUB_BYTES);
         let text = stubs + STUB_BYTES * imports.len() as u64;
