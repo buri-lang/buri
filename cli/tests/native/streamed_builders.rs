@@ -172,7 +172,7 @@ fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
         },
         "later" => {
             let xs = squares(ctx, 0, n, k, []);
-            str.format(ctx, "${later(xs)}")
+            str.format(ctx, "${later(xs) + later(xs)}")
         },
         "shifted" => str.format(ctx, "${shifted(ctx, n, k).withDefault(-1)}"),
         "summed" => str.format(ctx, "${summed(ctx, n, k).withDefault(-1)}"),
@@ -203,7 +203,7 @@ fn expected(name: &str, n: i64, k: i64) -> String {
             .sum::<i64>()
             .to_string(),
         "offset" => (n + squares.iter().sum::<i64>()).to_string(),
-        "later" => (2 * n).to_string(),
+        "later" => (4 * n).to_string(),
         "shifted" => (if n > 0 {
             n + squares.iter().sum::<i64>()
         } else {
@@ -253,14 +253,15 @@ from "platform/effect/testing" import { alloc };
 /// The program: `<name> <n> <k>` prints what [`LISTS`]' `answer` says, and
 /// `effect <n> <k>` builds a list, prints `built`, then its length, and
 /// `maybe <n> <k>` builds one and reads it only past 100 elements, and
-/// `told <n> <k>` hands one to a function that can also print.
+/// `told <n> <k>` hands one, twice, to a function that also prints.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
 from "native" import { NativeHost };
 
-fn counted<C: Stdout>(ctx: C, xs: [Int]): Int {
-    xs.fold(fn(a, x) => a + 1, 0)
+fn totalled<C: Stdout>(ctx: C, xs: [Int]): Result<Int, Str> {
+    let () = io.println(ctx, "totalled").mapErr(fn(_e) => "stdout")?;
+    .Ok(xs.fold(fn(a, x) => a + x, 0))
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
@@ -275,7 +276,9 @@ export fn main(host: NativeHost): Result<(), Str> {
         io.println(ctx, "${xs.length()}").mapErr(fn(_e) => "stdout")
     } else if (name == "told") {
         let xs = squares(host.alloc, 0, n, k, []);
-        io.println(ctx, "${counted(ctx, xs)}").mapErr(fn(_e) => "stdout")
+        let a = totalled(ctx, xs)?;
+        let b = totalled(ctx, xs)?;
+        io.println(ctx, "${a + b}").mapErr(fn(_e) => "stdout")
     } else if (name == "maybe") {
         let xs = squares(host.alloc, 0, n, k, []);
         let m = if (n > 100) { xs.length() } else { 0 };
@@ -327,12 +330,11 @@ fn answers(backend: &str, binary: &std::path::Path) {
     let r = ran_command(heap_checked(
         std::process::Command::new(binary).args(["told", "5", "1"]),
     ));
-    assert_eq!(
-        (r.status, r.stdout.as_str()),
-        (0, "5\n"),
-        "{backend}: {}",
-        r.stderr
+    let told = format!(
+        "totalled\ntotalled\n{}\n",
+        2 * expected("named", 5, 1).parse::<i64>().unwrap()
     );
+    assert_eq!((r.status, r.stdout), (0, told), "{backend}: {}", r.stderr);
     let r = ran_command(heap_checked(
         std::process::Command::new(binary).args(["effect", "5", "1"]),
     ));
