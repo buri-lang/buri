@@ -82,6 +82,7 @@ pub mod read_first;
 pub mod slices;
 pub mod split;
 pub mod steps;
+pub mod streams;
 pub mod tail_calls;
 pub mod unboxes;
 pub mod vacate;
@@ -183,6 +184,9 @@ pub fn derive(program: &mut Program, release: bool) {
     // After `tail_calls`, whose loops a copy keeps, and before `fuse`, which
     // fuses each chain the copy's ranges are the lists of.
     ranges::run(program);
+    // After `ranges`, for its reason, and before `fuse` and `closures`, so a
+    // fold's step is still a lambda to write out in each copy.
+    streams::run(program);
     // After `ranges`, whose copies pass a function on like any other body,
     // and before `closures`, after which `known_calls` makes the calls
     // through a copy's function direct.

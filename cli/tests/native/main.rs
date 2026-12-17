@@ -778,3 +778,7 @@ mod counted_ranges;
 // builds no range.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod streamed_lists;
+// Lists a recursive function builds and only folds read: what they answer,
+// that an effect in between keeps its place, and that none is built.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod streamed_builders;

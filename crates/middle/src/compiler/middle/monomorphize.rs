@@ -616,6 +616,9 @@ pub struct ConEffects {
     /// *as an ordinary argument*, and so the one this question is asked
     /// about most.
     pub implements: bool,
+    /// The only effect the constructor implements is `platform/effect`'s
+    /// `Allocator`, whose use nobody sees but by running out of memory.
+    pub allocates: bool,
     /// Per type argument: whether holding the constructor can hand that
     /// argument back — `Tables::provides`. A `Node<C>` whose `C` appears only
     /// as a handler's parameter provides nothing, which is why a user
@@ -631,23 +634,35 @@ impl Effects {
     /// generic has been substituted away, and an unexpected one answers
     /// `true` rather than guessing.
     pub fn carries(&self, ty: &Ty) -> bool {
+        self.hands_over(ty, false)
+    }
+
+    /// Whether a value of this type can hand over an effect other than an
+    /// allocator: one whose use a program's output can show.
+    pub fn carries_more_than_memory(&self, ty: &Ty) -> bool {
+        self.hands_over(ty, true)
+    }
+
+    /// [`Effects::carries`], not counting an allocator where `memory` says.
+    fn hands_over(&self, ty: &Ty, memory: bool) -> bool {
         match ty.kind() {
             TyKind::Ctx(..) => true,
             TyKind::Con(id, args) => match self.cons.get(id.index()) {
                 Some(row) => {
-                    row.implements
+                    row.implements && !(memory && row.allocates)
                         || args.iter().enumerate().any(|(k, a)| {
-                            row.provides.get(k).copied().unwrap_or(true) && self.carries(a)
+                            row.provides.get(k).copied().unwrap_or(true)
+                                && self.hands_over(a, memory)
                         })
                 }
                 None => true,
             },
-            TyKind::Array(e) => self.carries(e),
-            TyKind::Tuple(es) => es.iter().any(|e| self.carries(e)),
+            TyKind::Array(e) => self.hands_over(e, memory),
+            TyKind::Tuple(es) => es.iter().any(|e| self.hands_over(e, memory)),
             // Only the result counts. A function that *accepts* a context is
             // not one that carries one — `fn(C, A) => B` is exactly the shape
             // `list.mapCtx` takes, and SPEC 10.6 mandates it.
-            TyKind::Fn(_, r) => self.carries(r),
+            TyKind::Fn(_, r) => self.hands_over(r, memory),
             TyKind::Unit => false,
             // Nothing monomorphization emits, so the answer that cannot be
             // wrong.
@@ -673,7 +688,7 @@ impl Effects {
 /// than only the reached ones: a shape is two clones of a field list, the
 /// question is asked at types no body names, and a table with a hole in it is
 /// the defect this exists to close.
-fn shapes_of(tables: &Tables) -> Shapes {
+fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
     let cons = tables
         .tycons
         .iter()
@@ -699,6 +714,14 @@ fn shapes_of(tables: &Tables) -> Shapes {
             .entries()
             .map(|(id, c)| ConEffects {
                 implements: tables.con_carries_effect(id),
+                allocates: tables.con_carries_effect(id)
+                    && tables.traits_of_con(id).iter().all(|t| {
+                        let t = tables.trait_(*t);
+                        !t.is_effect
+                            || t.name == "Allocator"
+                                && module_paths.get(t.module.index()).map(String::as_str)
+                                    == Some("platform/effect")
+                    }),
                 provides: (0..c.generics.len())
                     .map(|k| tables.provides(id, k))
                     .collect(),
@@ -1067,7 +1090,7 @@ pub fn run_unfinished<'a>(
     let shapes = Shapes {
         option: checked.known_types.get("Option").copied(),
         node: checked.node_con,
-        ..shapes_of(&checked.tables)
+        ..shapes_of(&checked.tables, &m.module_paths)
     };
     let mut keys: Vec<(FuncIdx, Key)> =
         m.index.into_iter().map(|(key, slot)| (slot, key)).collect();
