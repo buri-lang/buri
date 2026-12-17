@@ -5,6 +5,7 @@
 //! freed.
 
 use crate::collection_costs::measured;
+use crate::hang::Capped;
 use crate::shared::{heap_checked, leaked_blocks, ran_command};
 
 /// `tree d` sums a tree of depth `d` and drops it as `main` ends. `rounds d n`
@@ -226,16 +227,29 @@ fn peak(stderr: &str) -> u64 {
 /// **A tree that died stops holding its memory once the program builds
 /// again**: a program that builds a second tree of 2^20 nodes after the
 /// first died needs little more memory than one that builds one.
+///
+/// The peak is the program's own, so it runs as shipped even when
+/// `BURI_MEMCHECK` asks for Valgrind: under Valgrind, `getrusage` reports the
+/// tool's memory, which grows by half for a C program that frees its first
+/// tree before building the second. [`RUNS`] runs `twice` under the tool.
 #[test]
 fn a_dead_tree_gives_its_memory_to_the_next() {
     for (backend, build) in crate::e2e::probed_builds(PEAK) {
         let binary = build("exit-frees-peak", PROGRAM);
         let mut peaks = Vec::new();
         for args in [&["tree", "20", "0"][..], &["twice", "20", "0"]] {
-            let r = ran_command(std::process::Command::new(&binary).args(args));
-            assert_eq!(r.status, 0, "{backend} {args:?}: {}", r.stderr);
-            assert_eq!(r.stdout, expected(args), "{backend} {args:?}");
-            peaks.push(peak(&r.stderr));
+            let out = std::process::Command::new(&binary)
+                .args(args)
+                .capped_output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{backend} {args:?}: {stderr}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                expected(args),
+                "{backend} {args:?}"
+            );
+            peaks.push(peak(&stderr));
         }
         let (one, two) = (peaks[0], peaks[1]);
         eprintln!("{backend}: peak {one} for one tree, {two} for two");
