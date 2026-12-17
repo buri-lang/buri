@@ -565,7 +565,12 @@ pub fn describe(analyzed: &Analyzed, symbol: &Symbol) -> (String, Vec<String>) {
 pub fn instantiation(analyzed: &Analyzed, file: FileId, offset: u32, id: FnId) -> Option<String> {
     let tables = &analyzed.analysis.checked.tables;
     let mut calls: Vec<(Span, &[Ty])> = Vec::new();
-    for body in analyzed.analysis.checked.bodies.values() {
+    for body in analyzed
+        .analysis
+        .checked
+        .bodies_as_written()
+        .map(|(_, body)| body)
+    {
         if body.expr.span.file != file || !within(body.expr.span, offset) {
             continue;
         }
@@ -835,7 +840,7 @@ pub fn references(analyzed: &Analyzed, symbol: &Symbol) -> Vec<Span> {
         qualifier_names(analyzed, module, &mut take);
     }
     let checked = &analyzed.analysis.checked;
-    for body in checked.bodies.values() {
+    for body in checked.bodies_as_written().map(|(_, body)| body) {
         body_names(analyzed, tables, &body.locals, &body.expr, &mut take);
     }
     for (_, expr, locals) in consts(checked) {
@@ -862,8 +867,7 @@ pub(super) fn consts(
     checked: &Checked,
 ) -> impl Iterator<Item = (ConstId, &typed::Expr, &typed::Locals)> {
     checked
-        .consts
-        .iter()
+        .consts_as_written()
         .filter_map(|(id, expr)| Some((id, expr, checked.const_locals.get(&id)?)))
 }
 
@@ -1439,7 +1443,7 @@ pub(super) fn test_title(analyzed: &Analyzed, id: FnId) -> Option<(String, Span)
 /// something the cursor is not on.
 fn in_a_body(analyzed: &Analyzed, file: FileId, text: &str, offset: u32) -> Option<Found> {
     let checked = &analyzed.analysis.checked;
-    for (fid, body) in &checked.bodies {
+    for (fid, body) in checked.bodies_as_written() {
         if checked.tables.fn_info(fid).span.file != file {
             continue;
         }

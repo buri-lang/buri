@@ -1,0 +1,3 @@
+lint {
+    check_during_build: true
+}

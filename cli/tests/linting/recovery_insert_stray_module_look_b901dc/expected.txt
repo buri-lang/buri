@@ -1,0 +1,16 @@
+error: expected a function body, found `,` [unexpected-token]
+  --> lib/recovery_insert_stray_module_look_b901dc/lib.buri:11:29
+   |
+11 | fn shade(dark: Bool): Color , {
+   |                             ^
+   |
+   = expected: a function body
+   = actual: `,`
+   = fix: write `{ ... }` after the return type
+error: there is nothing named `shade` in scope [unknown-name]
+  --> lib/recovery_insert_stray_module_look_b901dc/lib.buri:19:16
+   |
+19 |     let tint = shade(false);
+   |                ^^^^^
+   |
+   = fix: declare `shade`, or import it — a name is in scope only from this module's own declarations and its imports

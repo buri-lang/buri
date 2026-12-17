@@ -98,7 +98,7 @@ pub fn hover(
     // Otherwise the innermost expression whose span contains the offset. It is
     // innermost because a smaller span is always the more specific answer.
     let mut walked = Vec::new();
-    for (fid, body) in &analyzed.analysis.checked.bodies {
+    for (fid, body) in analyzed.analysis.checked.bodies_as_written() {
         if analyzed.analysis.checked.tables.fn_info(fid).span.file != file {
             continue;
         }

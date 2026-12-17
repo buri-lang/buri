@@ -1,0 +1,25 @@
+error: expected `=`, found `Spacing` [unexpected-token]
+ --> lib/recovery_swap_adjacent_module_look_d07340/lib.buri:9:22
+  |
+9 | let spacing: Spacing Spacing = { inner: 3 };
+  |                      ^^^^^^^
+  |
+  = expected: `=`
+  = actual: `Spacing`
+  = fix: write `=` here
+error: expected a declaration, found `;` [unexpected-token]
+ --> lib/recovery_swap_adjacent_module_look_d07340/lib.buri:9:44
+  |
+9 | let spacing: Spacing Spacing = { inner: 3 };
+  |                                            ^
+  |
+  = expected: a declaration
+  = actual: `;`
+  = fix: start it with one of `from` `export` `fn` `struct` `enum` `type` `let` `trait` `effect` `impl` `derive` `context` `test` — a module is a list of declarations, with no statements between them
+error: there is nothing named `spacing` in scope [unknown-name]
+  --> lib/recovery_swap_adjacent_module_look_d07340/lib.buri:21:50
+   |
+21 |         styles: [.Background(tint), .Padding(.Px(spacing.inner))],
+   |                                                  ^^^^^^^
+   |
+   = fix: declare `spacing`, or import it — a name is in scope only from this module's own declarations and its imports

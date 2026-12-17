@@ -245,6 +245,8 @@ pub struct Checked {
     /// What style extraction started from, where the checker was
     /// [`restylable`](Checker::restylable).
     unstyled: Option<Unstyled>,
+    /// What this compilation's style extraction rewrote, as it was written.
+    written: crate::compiler::semantics::styles::Written,
 }
 
 /// Whether each program a compilation is checked for is to be
@@ -304,6 +306,46 @@ pub struct Extracted<'a> {
 }
 
 impl Checked {
+    /// `f`'s body as it was written, before style extraction rewrote a
+    /// style in it: what a question about the code a person wrote reads.
+    pub fn body_as_written(&self, f: FnId) -> Option<&std::sync::Arc<typed::Body>> {
+        (self.written.bodies.get(&f).and_then(Option::as_ref)).or_else(|| self.bodies.get(&f))
+    }
+
+    /// Every body, each [as it was written](Checked::body_as_written).
+    pub fn bodies_as_written(&self) -> impl Iterator<Item = (FnId, &std::sync::Arc<typed::Body>)> {
+        (self.bodies.iter()).map(|(f, body)| {
+            (
+                f,
+                self.written
+                    .bodies
+                    .get(&f)
+                    .and_then(Option::as_ref)
+                    .unwrap_or(body),
+            )
+        })
+    }
+
+    /// Every constant's value as it was written, before style extraction
+    /// rewrote a style in it.
+    pub fn consts_as_written(&self) -> impl Iterator<Item = (ConstId, &typed::Expr)> {
+        (self.consts.iter()).map(|(id, init)| {
+            (
+                id,
+                self.written
+                    .consts
+                    .get(&id)
+                    .and_then(Option::as_ref)
+                    .unwrap_or(init),
+            )
+        })
+    }
+
+    /// One constant's value [as it was written](Checked::consts_as_written).
+    pub fn const_as_written(&self, id: ConstId) -> Option<&typed::Expr> {
+        (self.written.consts.get(&id).and_then(Option::as_ref)).or_else(|| self.consts.get(&id))
+    }
+
     /// This compilation's own [`Extracted`].
     pub fn extracted(&self) -> Extracted<'_> {
         Extracted {
@@ -354,7 +396,7 @@ impl Checked {
             (&mut bodies, &mut consts),
             diags,
             &walked,
-            (unstyled.base.as_deref(), memory, None),
+            (unstyled.base.as_deref(), memory, None, None),
         );
         drop(remembered);
         if unstyled.relayed {
@@ -396,10 +438,11 @@ fn extract(
     (bodies, consts): (&mut BodyMap, &mut ConstMap),
     diags: &mut Diagnostics,
     walked: &Walked,
-    (base, memory, also): (
+    (base, memory, also, written): (
         Option<&crate::compiler::semantics::styles::Styled>,
         crate::compiler::semantics::styles::Memory<'_>,
         Option<crate::compiler::semantics::styles::Also<'_>>,
+        Option<&mut crate::compiler::semantics::styles::Written>,
     ),
 ) -> (
     Vec<crate::compiler::semantics::styles::StyleRule>,
@@ -413,7 +456,7 @@ fn extract(
         (bodies, consts),
         diags,
         walked,
-        (memory, also),
+        (memory, also, written),
     );
     let (styles, sources) = match base {
         Some(base) => found.after(base, bodies, consts),
@@ -955,6 +998,7 @@ impl<'a> Checker<'a> {
                     check
                         .as_ref()
                         .map(|c| c as crate::compiler::semantics::styles::Also),
+                    None,
                 ),
             );
             self.diags
@@ -1083,6 +1127,7 @@ impl<'a> Checker<'a> {
                 literals.check(e, tables, bodies, consts, &mut found.borrow_mut());
             }
         });
+        let mut written = crate::compiler::semantics::styles::Written::default();
         let (styles, style_sources, style_con) = extract(
             self.loaded,
             &self.tables,
@@ -1096,6 +1141,7 @@ impl<'a> Checker<'a> {
                 check
                     .as_ref()
                     .map(|c| c as crate::compiler::semantics::styles::Also),
+                Some(&mut written),
             ),
         );
         // Where the pass that walked them on its own reported them: before
@@ -1137,6 +1183,7 @@ impl<'a> Checker<'a> {
             surfaces: self.surfaces,
             ctx_rebindings: self.ctx_rebindings,
             unstyled,
+            written,
         }
     }
 

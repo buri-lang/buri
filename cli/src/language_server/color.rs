@@ -70,14 +70,14 @@ fn swatches(analyzed: &Analyzed, path: &Path) -> Option<Vec<(Span, Rgba)>> {
             found.push((e.span, rgba));
         }
     };
-    for (id, body) in &analyzed.analysis.checked.bodies {
+    for (id, body) in analyzed.analysis.checked.bodies_as_written() {
         if tables.fn_info(id).span.file == file {
             typed::walk(&body.expr, &mut visit);
         }
     }
     // A module-level `let` is a const rather than a body, and a palette is
     // exactly the kind of thing written as one.
-    for (id, expr) in &analyzed.analysis.checked.consts {
+    for (id, expr) in analyzed.analysis.checked.consts_as_written() {
         if tables.const_(id).span.file == file {
             typed::walk(expr, &mut visit);
         }

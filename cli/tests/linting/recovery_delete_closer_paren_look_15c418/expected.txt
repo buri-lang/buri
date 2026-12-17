@@ -1,0 +1,12 @@
+error: this struct literal is missing its closing `}` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_paren_look_15c418/lib.buri:22:27
+   |
+22 |         children: children,
+   |                           ^
+   |
+  --> lib/recovery_delete_closer_paren_look_15c418/lib.buri:20:14
+   |
+20 |     ui.stack({
+   |              ^ opened here
+   |
+   = fix: write `}` here

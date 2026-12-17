@@ -1,0 +1,12 @@
+error: this parameter list is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_module_look_7c9b86/lib.buri:18:38
+   |
+18 | export fn card<C>(children: [Node<C>]: Node<C> {
+   |                                      ^
+   |
+  --> lib/recovery_delete_closer_module_look_7c9b86/lib.buri:18:18
+   |
+18 | export fn card<C>(children: [Node<C>]: Node<C> {
+   |                  ^ opened here
+   |
+   = fix: write `)` here

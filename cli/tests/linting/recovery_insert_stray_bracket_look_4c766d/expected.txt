@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_bracket_look_4c766d/lib.buri:21:18
+   |
+21 |         styles: [@ .Background(tint), .Padding(.Px(spacing.inner))],
+   |                  ^
+   |
+   = fix: delete it

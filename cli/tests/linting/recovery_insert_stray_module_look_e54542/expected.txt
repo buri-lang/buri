@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+ --> lib/recovery_insert_stray_module_look_e54542/lib.buri:2:31
+  |
+2 | from "ui/node" import { Node }? ;
+  |                               ^
+  |
+  = fix: delete it

@@ -1,0 +1,9 @@
+doc: "a local, a field, a call and a colour written inside a style the compiler extracts are where the source has them: references, hover, highlights, call hierarchy, definition and document colours all find them"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

@@ -1,0 +1,9 @@
+error: expected an identifier, found `,` [unexpected-token]
+  --> lib/recovery_swap_adjacent_bracket_look_2cc1b6/lib.buri:21:37
+   |
+21 |         styles: [.Background(tint). ,Padding(.Px(spacing.inner))],
+   |                                     ^
+   |
+   = expected: an identifier
+   = actual: `,`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

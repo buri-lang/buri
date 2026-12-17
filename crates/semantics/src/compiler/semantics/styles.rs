@@ -683,7 +683,7 @@ pub fn run(
     (bodies, consts): (&mut BodyMap, &mut ConstMap),
     diags: &mut Diagnostics,
     walked: &Walked,
-    (memory, also): (Memory<'_>, Option<Also<'_>>),
+    (memory, also, written): (Memory<'_>, Option<Also<'_>>, Option<&mut Written>),
 ) -> (Styled, Option<TyConId>) {
     // `ui/style` declares all three, so a program has all or none.
     let (Some(style_con), Some(classes_con), Some(extracted)) = (
@@ -806,6 +806,16 @@ pub fn run(
         sources: ex.sources,
         ..Styled::default()
     };
+    if let Some(written) = written {
+        let was = |id: &ConstId| (*id, consts.get(id).cloned());
+        written
+            .consts
+            .extend(new_consts.iter().map(|(id, _)| was(id)));
+        let was = |id: &FnId| (*id, bodies.get(id).cloned());
+        written
+            .bodies
+            .extend(new_bodies.iter().map(|(id, _)| was(id)));
+    }
     for (id, init) in new_consts {
         consts.insert(id, init);
     }
@@ -813,6 +823,13 @@ pub fn run(
         bodies.insert(id, body);
     }
     (styled, Some(style_con))
+}
+
+/// The declarations [`run`] rewrote, as they were written.
+#[derive(Default)]
+pub struct Written {
+    pub bodies: HashMap<FnId, Option<std::sync::Arc<typed::Body>>>,
+    pub consts: HashMap<ConstId, Option<typed::Expr>>,
 }
 
 /// What [`run`] also does at each struct literal and update it walks first,

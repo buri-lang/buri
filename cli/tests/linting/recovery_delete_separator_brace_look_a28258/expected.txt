@@ -1,0 +1,7 @@
+error: a match arm ends with `,` [missing-comma]
+  --> lib/recovery_delete_separator_brace_look_a28258/lib.buri:13:33
+   |
+13 |         true => .Rgb(24, 24, 27)
+   |                                 ^
+   |
+   = fix: write `,` here

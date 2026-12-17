@@ -1,0 +1,9 @@
+error: expected `let`, found `tint` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_look_309cea/lib.buri:19:5
+   |
+19 |     tint let = shade(false);
+   |     ^^^^
+   |
+   = expected: `let`
+   = actual: `tint`
+   = fix: write `let` first: `let tint`

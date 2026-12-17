@@ -1,0 +1,7 @@
+error: a statement ends with `;` [missing-semicolon]
+  --> lib/recovery_delete_separator_brace_look_b3d7e8/lib.buri:19:28
+   |
+19 |     let tint = shade(false)
+   |                            ^
+   |
+   = fix: write `;` here

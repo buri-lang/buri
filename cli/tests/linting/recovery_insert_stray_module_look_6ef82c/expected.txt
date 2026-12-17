@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+  --> lib/recovery_insert_stray_module_look_6ef82c/lib.buri:18:46
+   |
+18 | export fn card<C>(children: [Node<C>]): Node<? C> {
+   |                                              ^
+   |
+   = fix: delete it

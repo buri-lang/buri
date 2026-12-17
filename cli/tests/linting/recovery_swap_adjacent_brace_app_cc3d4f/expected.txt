@@ -1,9 +1,0 @@
-error: expected `let`, found `juice` [unexpected-token]
-   --> lib/recovery_swap_adjacent_brace_app_cc3d4f/main.buri:117:5
-    |
-117 |     juice let = coffee + 2;
-    |     ^^^^^
-    |
-    = expected: `let`
-    = actual: `juice`
-    = fix: write `let` first: `let juice`

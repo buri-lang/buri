@@ -1,0 +1,22 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a local and a field read only inside a style the compiler extracts are read: neither `unused-variable` nor `unused-field` reports them, whether `buri lint` asks or a build that lints asks beside the interface that uses them"
+
+run {
+  args: ["lint", "//..."]
+  exit: 0
+  golden: "lint.txt"
+}
+
+run {
+  args: ["lint", "//lib/look"]
+  exit: 0
+  golden: "lint.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 0
+  golden: "build.txt"
+}

@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> lib/recovery_insert_stray_module_look_d455c8/lib.buri:2:30
+  |
+2 | from "ui/node" import { Node @ };
+  |                              ^
+  |
+  = fix: delete it

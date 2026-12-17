@@ -379,7 +379,12 @@ fn in_a_type(module: &ModuleData, cursor: u32) -> bool {
 /// this request has.
 fn locals_at(analyzed: &Analyzed, file: FileId, cursor: u32) -> Vec<(String, Symbol)> {
     let mut out = Vec::new();
-    for body in analyzed.analysis.checked.bodies.values() {
+    for body in analyzed
+        .analysis
+        .checked
+        .bodies_as_written()
+        .map(|(_, body)| body)
+    {
         if body.expr.span.file != file || !covers(body.expr.span, cursor) {
             continue;
         }
@@ -538,7 +543,12 @@ fn checked_enum(analyzed: &Analyzed, path: &Path, cursor: u32) -> Option<TyConId
         .find(&analyzed.session.workspace.rel_of(path))?;
     let tables = &analyzed.analysis.checked.tables;
     let mut offered: Vec<(Span, Ty)> = Vec::new();
-    for body in analyzed.analysis.checked.bodies.values() {
+    for body in analyzed
+        .analysis
+        .checked
+        .bodies_as_written()
+        .map(|(_, body)| body)
+    {
         if body.expr.span.file != file || !covers(body.expr.span, cursor) {
             continue;
         }

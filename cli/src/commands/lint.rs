@@ -577,7 +577,7 @@ impl Index {
             let mut by_package: std::collections::BTreeMap<PackageId, Vec<ConstId>> =
                 std::collections::BTreeMap::new();
             let tables = &analysis.checked.tables;
-            for (id, value) in &analysis.checked.consts {
+            for (id, value) in analysis.checked.consts_as_written() {
                 let mut census = Census::default();
                 census.walk(value);
                 let packages: BTreeSet<PackageId> = census
@@ -638,7 +638,7 @@ impl<'a> Part<'a> {
             .collect();
         fids.sort_unstable();
         fids.into_iter()
-            .filter_map(|f| whole.checked.bodies.get(&f).map(|b| (f, b)))
+            .filter_map(|f| whole.checked.body_as_written(f).map(|b| (f, b)))
             .collect()
     }
 
@@ -1837,7 +1837,7 @@ impl Unchecked {
         // A function's whole declaration, from its name to the end of its
         // body: an error on a parameter's type is as much a reason not to read
         // the body as one inside it.
-        for (fid, body) in &analysis.checked.bodies {
+        for (fid, body) in analysis.checked.bodies_as_written() {
             let info = analysis.checked.tables.fn_info(fid);
             let Some(in_file) = truncating.get(&info.span.file) else {
                 continue;
@@ -3457,10 +3457,13 @@ impl Census {
         } = walk;
         census.owner = None;
         census.mentioned.next_body();
-        let consts = &analysis.checked.consts;
+        let checked = &analysis.checked;
         // The index lists only constants that have values.
         let about = analysis.index.consts_about(analysis.whole, own);
-        for (id, value) in about.iter().filter_map(|id| Some((*id, consts.get(id)?))) {
+        for (id, value) in about
+            .iter()
+            .filter_map(|id| Some((*id, checked.const_as_written(*id)?)))
+        {
             // Only this target's: a dependent's constant may build one of this
             // package's types, and the dependent is not this target's code.
             if analysis.holds(tables.const_(id).module) {
@@ -5255,7 +5258,7 @@ fn check_tests_assert(
                 while !found {
                     if let Some(f) = next.take() {
                         let start = pending.len();
-                        let body = match (unchecked.body(f), analysis.checked.bodies.get(&f)) {
+                        let body = match (unchecked.body(f), analysis.checked.body_as_written(f)) {
                             (false, Some(body)) => body,
                             (lost, _) => {
                                 stack.push((f, start, true));
@@ -5499,7 +5502,7 @@ mod tests {
             }
         };
         let mut failing: BTreeSet<FnId> = checked.tables.fns.ids().filter(|&f| door(f)).collect();
-        let mut callers: Vec<(FnId, Vec<FnId>)> = (checked.bodies.iter())
+        let mut callers: Vec<(FnId, Vec<FnId>)> = (checked.bodies_as_written())
             .map(|(f, body)| {
                 let mut called = Vec::new();
                 crate::compiler::semantics::typed::walk(&body.expr, &mut |e| {

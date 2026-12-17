@@ -1,0 +1,9 @@
+error: expected a struct literal's type, found `{` [unexpected-token]
+ --> lib/recovery_swap_adjacent_module_look_2268e0/lib.buri:9:24
+  |
+9 | let spacing: Spacing = { Spacing inner: 3 };
+  |                        ^
+  |
+  = expected: a struct literal's type
+  = actual: `{`
+  = fix: write the type before the brace: `Spacing {`

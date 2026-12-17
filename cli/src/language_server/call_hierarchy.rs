@@ -42,7 +42,7 @@ pub fn prepare(analyzed: &Analyzed, path: &Path, text: &str, position: Position)
 pub fn incoming(analyzed: &Analyzed, symbol: &Symbol) -> Value {
     let checked = &analyzed.analysis.checked;
     let mut callers: Vec<(Symbol, Vec<Span>)> = Vec::new();
-    for (id, body) in &checked.bodies {
+    for (id, body) in checked.bodies_as_written() {
         let mut sites = Vec::new();
         symbols::call_names(analyzed, &body.locals, &body.expr, &mut |span, called| {
             if symbols::same(&called, symbol) {
@@ -84,7 +84,7 @@ pub fn outgoing(analyzed: &Analyzed, symbol: &Symbol) -> Value {
     };
     match symbol {
         Symbol::Function(id) => {
-            if let Some(body) = checked.bodies.get(id) {
+            if let Some(body) = checked.body_as_written(*id) {
                 symbols::call_names(analyzed, &body.locals, &body.expr, &mut take);
             }
         }

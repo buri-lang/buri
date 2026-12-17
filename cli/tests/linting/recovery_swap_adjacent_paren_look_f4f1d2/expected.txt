@@ -1,0 +1,9 @@
+error: expected `:`, found `[` [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_look_f4f1d2/lib.buri:18:27
+   |
+18 | export fn card<C>(children[ :Node<C>]): Node<C> {
+   |                           ^
+   |
+   = expected: `:`
+   = actual: `[`
+   = fix: write `:` here

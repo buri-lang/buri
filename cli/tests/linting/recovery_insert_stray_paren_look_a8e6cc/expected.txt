@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+  --> lib/recovery_insert_stray_paren_look_a8e6cc/lib.buri:21:46
+   |
+21 |         styles: [.Background(tint), .Padding(? .Px(spacing.inner))],
+   |                                              ^
+   |
+   = fix: delete it

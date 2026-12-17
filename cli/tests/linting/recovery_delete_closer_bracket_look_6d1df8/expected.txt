@@ -1,0 +1,28 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_bracket_look_6d1df8/lib.buri:21:64
+   |
+21 |         styles: [.Background(tint, .Padding(.Px(spacing.inner))],
+   |                                                                ^
+   |
+  --> lib/recovery_delete_closer_bracket_look_6d1df8/lib.buri:21:29
+   |
+21 |         styles: [.Background(tint, .Padding(.Px(spacing.inner))],
+   |                             ^ opened here
+   |
+   = fix: write `)` here
+error: `Background` holds 1 value, but 2 were given [payload-count]
+  --> lib/recovery_delete_closer_bracket_look_6d1df8/lib.buri:21:18
+   |
+21 |         styles: [.Background(tint, .Padding(.Px(spacing.inner))],
+   |                  ^^^^^^^^^^^
+   |
+   = expected: 1
+   = actual: 2
+   = fix: pass `Background` the following values: Background(Color)
+error: `.Padding` needs a known expected type [untyped-variant]
+  --> lib/recovery_delete_closer_bracket_look_6d1df8/lib.buri:21:36
+   |
+21 |         styles: [.Background(tint, .Padding(.Px(spacing.inner))],
+   |                                    ^^^^^^^^
+   |
+   = fix: write the qualified form, as in `Option.Padding(...)`, or annotate what this value is being used as

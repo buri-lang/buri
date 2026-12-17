@@ -1,0 +1,14 @@
+from "platform/effect" import { Allocator, Stdout, Ui, Watch };
+from "ui/node" import * as ui;
+from "web" import { WebHost };
+from "//lib/look" import * as look;
+
+export fn main(host: WebHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+        Ui: host.ui,
+        Watch: host.watch,
+    };
+    ui.mount(ctx, look.card([]), [])
+}

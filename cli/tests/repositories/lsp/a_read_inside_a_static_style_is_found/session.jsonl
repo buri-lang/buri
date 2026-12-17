@@ -1,0 +1,12 @@
+{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>"}}
+{"jsonrpc": "2.0", "method": "initialized", "params": {}}
+{"jsonrpc": "2.0", "id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}, "position": {"line": 18, "character": 9}, "context": {"includeDeclaration": true}}}
+{"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}, "position": {"line": 21, "character": 25}}}
+{"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}, "position": {"line": 5, "character": 5}, "context": {"includeDeclaration": true}}}
+{"jsonrpc": "2.0", "id": 5, "method": "textDocument/prepareCallHierarchy", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}, "position": {"line": 10, "character": 4}}}
+{"jsonrpc": "2.0", "id": 6, "method": "textDocument/documentColor", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}}}
+{"jsonrpc": "2.0", "id": 7, "method": "textDocument/documentHighlight", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}, "position": {"line": 18, "character": 9}}}
+{"jsonrpc": "2.0", "id": 8, "method": "callHierarchy/incomingCalls", "params": {"item": {"data": {"position": {"character": 3, "line": 10}, "uri": "file://<scratch>/lib/look/lib.buri"}, "detail": "//lib/look/lib.buri", "kind": 12, "name": "shade", "range": {"end": {"character": 1, "line": 15}, "start": {"character": 0, "line": 10}}, "selectionRange": {"end": {"character": 8, "line": 10}, "start": {"character": 3, "line": 10}}, "uri": "file://<scratch>/lib/look/lib.buri"}}}
+{"jsonrpc": "2.0", "id": 9, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file://<scratch>/lib/look/lib.buri"}, "position": {"line": 24, "character": 34}}}
+{"jsonrpc": "2.0", "id": 10, "method": "shutdown"}
+{"jsonrpc": "2.0", "method": "exit"}

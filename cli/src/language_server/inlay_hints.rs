@@ -74,7 +74,7 @@ pub fn hints(analyzed: &Analyzed, path: &Path, text: &str, from: u32, to: u32) -
     let tables = &analyzed.analysis.checked.tables;
     let checked = &analyzed.analysis.checked;
     let mut found: Vec<Hint> = Vec::new();
-    for (fid, body) in &checked.bodies {
+    for (fid, body) in checked.bodies_as_written() {
         if tables.fn_info(fid).span.file != file {
             continue;
         }

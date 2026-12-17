@@ -1,0 +1,7 @@
+error: a `let` declaration ends with `;` [missing-semicolon]
+ --> lib/recovery_delete_separator_module_look_eb3e65/lib.buri:9:44
+  |
+9 | let spacing: Spacing = Spacing { inner: 3 }
+  |                                            ^
+  |
+  = fix: write `;` here

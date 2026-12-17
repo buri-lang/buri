@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_look_ef978d/lib.buri:20:14
+   |
+20 |     ui.stack({
+   |              ^
+   |
+  --> lib/recovery_delete_closer_brace_look_ef978d/lib.buri:20:13
+   |
+20 |     ui.stack({
+   |             ^ opened here
+   |
+   = fix: write `)` here

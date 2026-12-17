@@ -1,0 +1,12 @@
+error: this array type is missing its closing `]` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_paren_look_2f6451/lib.buri:18:37
+   |
+18 | export fn card<C>(children: [Node<C>): Node<C> {
+   |                                     ^
+   |
+  --> lib/recovery_delete_closer_paren_look_2f6451/lib.buri:18:29
+   |
+18 | export fn card<C>(children: [Node<C>): Node<C> {
+   |                             ^ opened here
+   |
+   = fix: write `]` here

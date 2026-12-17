@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_bracket_look_c93fdd/lib.buri:21:64
+   |
+21 |         styles: [.Background(tint), .Padding(.Px(spacing.inner)],
+   |                                                                ^
+   |
+  --> lib/recovery_delete_closer_bracket_look_c93fdd/lib.buri:21:45
+   |
+21 |         styles: [.Background(tint), .Padding(.Px(spacing.inner)],
+   |                                             ^ opened here
+   |
+   = fix: write `)` here

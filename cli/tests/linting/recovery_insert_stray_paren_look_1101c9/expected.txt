@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_paren_look_1101c9/lib.buri:13:28
+   |
+13 |         true => .Rgb(24, 24@ , 27),
+   |                            ^
+   |
+   = fix: delete it

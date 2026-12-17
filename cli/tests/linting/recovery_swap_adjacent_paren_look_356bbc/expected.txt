@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> lib/recovery_swap_adjacent_paren_look_356bbc/lib.buri:13:28
+   |
+13 |         true => .Rgb(2424 ,, 27),
+   |                            ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here

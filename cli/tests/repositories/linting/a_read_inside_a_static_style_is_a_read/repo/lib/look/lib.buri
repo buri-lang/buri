@@ -1,0 +1,24 @@
+from "ui/node" import * as ui;
+from "ui/node" import { Node };
+from "ui/style" import { Color };
+
+struct Spacing {
+    inner: Int,
+}
+
+let spacing: Spacing = Spacing { inner: 3 };
+
+fn shade(dark: Bool): Color {
+    match (dark) {
+        true => .Rgb(24, 24, 27),
+        false => .Rgb(240, 240, 245),
+    }
+}
+
+export fn card<C>(children: [Node<C>]): Node<C> {
+    let tint = shade(false);
+    ui.stack({
+        styles: [.Background(tint), .Padding(.Px(spacing.inner))],
+        children: children,
+    })
+}

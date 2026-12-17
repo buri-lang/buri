@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_brace_look_0e144c/lib.buri:15:5
+   |
+15 |     @ }
+   |     ^
+   |
+   = fix: delete it

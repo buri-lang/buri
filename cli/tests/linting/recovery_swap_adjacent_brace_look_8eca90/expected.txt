@@ -1,0 +1,16 @@
+error: a match arm is `pattern => expression` [missing-arrow]
+  --> lib/recovery_swap_adjacent_brace_look_8eca90/lib.buri:14:14
+   |
+14 |         false . =>Rgb(240, 240, 245),
+   |              ^
+   |
+   = fix: write `=>` here
+error: expected an identifier, found `=>` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_look_8eca90/lib.buri:14:17
+   |
+14 |         false . =>Rgb(240, 240, 245),
+   |                 ^^
+   |
+   = expected: an identifier
+   = actual: `=>`
+   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type

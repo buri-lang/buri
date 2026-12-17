@@ -1,0 +1,12 @@
+error: this struct literal is missing its closing `}` [unclosed-delimiter]
+ --> lib/recovery_delete_closer_module_look_abbf0c/lib.buri:9:42
+  |
+9 | let spacing: Spacing = Spacing { inner: 3 ;
+  |                                          ^
+  |
+ --> lib/recovery_delete_closer_module_look_abbf0c/lib.buri:9:32
+  |
+9 | let spacing: Spacing = Spacing { inner: 3 ;
+  |                                ^ opened here
+  |
+  = fix: write `}` here

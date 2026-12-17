@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_paren_look_7744d6/lib.buri:21:50
+   |
+21 |         styles: [.Background(tint), .Padding(.Px(@ spacing.inner))],
+   |                                                  ^
+   |
+   = fix: delete it

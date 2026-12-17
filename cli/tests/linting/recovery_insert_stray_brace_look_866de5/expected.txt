@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+  --> lib/recovery_insert_stray_brace_look_866de5/lib.buri:20:5
+   |
+20 |     @ ui.stack({
+   |     ^
+   |
+   = fix: delete it

@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> lib/recovery_delete_closer_brace_look_84a459/lib.buri:14:36
+   |
+14 |         false => .Rgb(240, 240, 245,
+   |                                    ^
+   |
+  --> lib/recovery_delete_closer_brace_look_84a459/lib.buri:14:22
+   |
+14 |         false => .Rgb(240, 240, 245,
+   |                      ^ opened here
+   |
+   = fix: write `)` here

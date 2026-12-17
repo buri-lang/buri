@@ -1,0 +1,12 @@
+error: this `struct` body is missing its closing `}` [unclosed-delimiter]
+ --> lib/recovery_delete_closer_module_look_9b6161/lib.buri:6:16
+  |
+6 |     inner: Int,
+  |                ^
+  |
+ --> lib/recovery_delete_closer_module_look_9b6161/lib.buri:5:16
+  |
+5 | struct Spacing {
+  |                ^ opened here
+  |
+  = fix: write `}` here
