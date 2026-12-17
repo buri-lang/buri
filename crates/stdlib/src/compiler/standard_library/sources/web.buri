@@ -63,10 +63,11 @@
 //! "link" — which a `button` calling `navigate` throws away.
 //!
 //! The document half is JavaScript's. A native artifact has nothing to render
-//! into, so a native build that reaches `render`, `shell`, `resume`, `resumeIn`,
-//! `state` or `title` stops at code generation naming the operation. `path`, `route`,
-//! `navigate`, `replace`, `back`, `scrollTo`, `scrollOffset` and `routeLink` are
-//! ordinary Buri over the graph, and run wherever a `Location` does.
+//! into, so a native build that reaches `render`, `shell`, `resume`,
+//! `resumeIn`, `state` or `title` stops at code generation naming the
+//! operation. `path`, `route`, `navigate`, `replace`, `back`, `scrollTo`,
+//! `scrollOffset`, `baseUrl` and `routeLink` are ordinary Buri over the graph,
+//! and run wherever a `Location` does.
 
 from "core/json" import * as json;
 from "core/json" import { Json };
@@ -455,6 +456,34 @@ export fn scrollOffset<C: Location>(ctx: C): Prop<ScrollOffset> {
         let at: (Float, Float) = scope.read(id);
         ScrollOffset { x: at.0, y: at.1 }
     })
+}
+
+/// The absolute URL a relative link on this page resolves against.
+///
+/// It's the document's `<base href>` if the page has one, and the page's own
+/// address if not, read when asked. Give it to `Url.resolve`, and the same
+/// binary links right at any origin and port:
+///
+/// ```buri role=std
+/// # from "core/net/url" import * as url;
+/// # from "platform/effect" import { Allocator, Location };
+/// # from "ui/web" import * as web;
+///
+/// export fn absolute<C: Allocator + Location>(ctx: C, link: Str): Str {
+///     let base = url.parse(ctx, web.baseUrl(ctx)).withDefault(url.EMPTY);
+///     match (base.resolve(ctx, link)) {
+///         .Ok(to) => to.text(ctx),
+///         .Err(_) => link,
+///     }
+/// }
+/// ```
+///
+/// At `https://example.org:8443/docs/page`, `absolute(ctx, "./guide")` is
+/// `https://example.org:8443/docs/guide`, or `https://example.org:8443/v2/guide`
+/// under `<base href="/v2/">`. A headless `Location` answers its path on
+/// `http://localhost`.
+export fn baseUrl<C: Location>(ctx: C): Str {
+    ctx.baseUrl()
 }
 
 /// A link that navigates without loading a document.

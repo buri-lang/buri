@@ -915,6 +915,8 @@ const PACKAGES: &[Case] = &[
     // `web/clipboard/testing`'s clipboard is ordinary Buri, so a native test
     // of a copy button runs it as a page's does.
     included("web/clipboard.buri"),
+    // So is `web/timezone/testing`'s zone.
+    included("web/timezone.buri"),
     excluded(
         "web_unstyled/document.buri",
         "`ui/web`'s `shell` around a body written by hand, for `web/document.buri`'s \

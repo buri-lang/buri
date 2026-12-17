@@ -219,3 +219,14 @@ test "a scroll offset can also be given fixed or held in a signal" {
     let _ = held.set(ctx, ScrollOffset { x: 0.0, y: 300.0 });
     assert.equal(log.recorded(), ["650.0 0.0", "650.0 300.0"]);
 }
+
+test "the base URL is the address, on localhost" {
+    let ctx = context {
+        Ui: headless(),
+        Watch: observer(),
+        Location: address(headless(), "/docs/page"),
+    };
+    assert.equal(web.baseUrl(ctx), "http://localhost/docs/page");
+    web.navigate(ctx, "/v2/");
+    assert.equal(web.baseUrl(ctx), "http://localhost/v2/");
+}

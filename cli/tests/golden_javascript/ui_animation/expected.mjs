@@ -20,7 +20,7 @@ const $k18=[$k17];
 const $k19=[5,$k18];
 const $k20=[$k19];
 const $k21=[$k20,[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
-const $k22=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k22=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k23=[0,false];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-spin{to{rotate:360deg}}\n.lay-row{display:flex;flex-direction:row}\n.gap-8{gap:8px}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-spin{animation:buri-spin 1s linear infinite}}\n@media (prefers-reduced-motion:no-preference){.hover_anim-spin:hover{animation:buri-spin 1s linear infinite}}\n@media (min-width:48rem){\n@media (prefers-reduced-motion:no-preference){.md_anim-spin{animation:buri-spin 1s linear infinite}}\n}\n';
 function __cmd_x_main_buri$main$withHost(host_0){
@@ -93,7 +93,7 @@ const $buri$program={main:async ()=>{
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
 const $buri$platform = await (async () => {
-$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard });
+$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
 // `location` and `history`, `IndexedDb`, under `HostStorage`, over
@@ -171,6 +171,7 @@ const HostLocation = {
     }
     return offset;
   },
+  baseUrl: (self) => globalThis.document?.baseURI ?? "http://localhost/",
 };
 
 // `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
@@ -185,6 +186,12 @@ const SystemClipboard = {
       throw new Error("denied");
     }
   },
+};
+
+// `LocalClock`, behind `HostTimeZone`: minutes ahead of UTC at an instant,
+// by the browser's own time zone rules.
+const LocalClock = {
+  offsetMinutes: (self, millis) => BigInt(-new Date(Number(millis)).getTimezoneOffset()),
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in
@@ -256,5 +263,5 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "IndexedDb": IndexedDb };
+return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

@@ -17,7 +17,7 @@ const $k15=[$k14];
 const $k16=[$k15];
 const $k17=[5,$k16];
 const $k18=[$k17];
-const $k19=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k19=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k20=[0,false];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.grow-var{flex-grow:var(--buri-grow)}\n.w-var{width:var(--buri-w)}\n.bg-16a34a{background-color:rgb(22,163,74)}\n.bg-dc2626{background-color:rgb(220,38,38)}\n';
 $tree_declare_hook=$tree_declare;
@@ -81,7 +81,7 @@ const $buri$program={main:async ()=>{
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
 const $buri$platform = await (async () => {
-$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard });
+$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
 // `location` and `history`, `IndexedDb`, under `HostStorage`, over
@@ -159,6 +159,7 @@ const HostLocation = {
     }
     return offset;
   },
+  baseUrl: (self) => globalThis.document?.baseURI ?? "http://localhost/",
 };
 
 // `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
@@ -173,6 +174,12 @@ const SystemClipboard = {
       throw new Error("denied");
     }
   },
+};
+
+// `LocalClock`, behind `HostTimeZone`: minutes ahead of UTC at an instant,
+// by the browser's own time zone rules.
+const LocalClock = {
+  offsetMinutes: (self, millis) => BigInt(-new Date(Number(millis)).getTimezoneOffset()),
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in
@@ -244,5 +251,5 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "IndexedDb": IndexedDb };
+return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

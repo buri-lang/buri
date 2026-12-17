@@ -1,0 +1,44 @@
+//! web/timezone/testing — a `TimeZone` whose offsets a test picks.
+//!
+//! ```buri role=test
+//! from "core/testing/assert" import * as assert;
+//! from "core/time" import { Instant };
+//! from "web/timezone" import * as timezone;
+//! from "web/timezone" import { TimeZone };
+//! from "web/timezone/testing" import * as testing;
+//!
+//! test "New York moves its clocks on 2026-03-08" {
+//!     let ctx = context {
+//!         TimeZone: testing.zone(fn(at) => {
+//!             if (at < Instant(1_772_953_200_000)) { -300 } else { -240 }
+//!         }),
+//!     };
+//!     assert.equal(timezone.offsetAt(ctx, Instant(1_768_478_400_000)), -300);
+//!     assert.equal(timezone.offsetAt(ctx, Instant(1_784_116_800_000)), -240);
+//! }
+//! ```
+
+from "core/time" import { Instant };
+from "web/timezone" import { TimeZone };
+
+/// A time zone that answers whatever offset its rule gives.
+export struct TestTimeZone {
+    rule: fn(Instant) => Int,
+}
+
+impl TimeZone for TestTimeZone {
+    fn offsetMinutes(self, at: Instant): Int {
+        let rule = self.rule;
+        rule(at)
+    }
+}
+
+/// A zone that is `offsetMinutes` ahead of UTC at every instant.
+export fn fixed(offsetMinutes: Int): TestTimeZone {
+    zone(fn(_at) => offsetMinutes)
+}
+
+/// A zone whose offset at each instant is `rule`'s answer.
+export fn zone(rule: fn(Instant) => Int): TestTimeZone {
+    TestTimeZone { rule: rule }
+}

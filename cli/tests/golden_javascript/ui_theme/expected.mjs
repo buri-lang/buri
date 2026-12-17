@@ -1,4 +1,4 @@
-const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k1=[1200n,'lay-col'];
 const $k2=[6200n,'bg-t_app_bg'];
 const $k3=[6400n,'fg-t_app_fg'];
@@ -242,7 +242,7 @@ const $buri$program={main:async ()=>{
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
 const $buri$platform = await (async () => {
-$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard });
+$buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
 // `location` and `history`, `IndexedDb`, under `HostStorage`, over
@@ -320,6 +320,7 @@ const HostLocation = {
     }
     return offset;
   },
+  baseUrl: (self) => globalThis.document?.baseURI ?? "http://localhost/",
 };
 
 // `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
@@ -334,6 +335,12 @@ const SystemClipboard = {
       throw new Error("denied");
     }
   },
+};
+
+// `LocalClock`, behind `HostTimeZone`: minutes ahead of UTC at an instant,
+// by the browser's own time zone rules.
+const LocalClock = {
+  offsetMinutes: (self, millis) => BigInt(-new Date(Number(millis)).getTimezoneOffset()),
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in
@@ -405,5 +412,5 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "IndexedDb": IndexedDb };
+return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

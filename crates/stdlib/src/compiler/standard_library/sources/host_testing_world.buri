@@ -1400,7 +1400,9 @@ export fn observer(): Observer;
 /// further back, which it wouldn't if the first had pushed. With nothing
 /// behind, `back` does nothing. There is no window, so the scroll offset is a
 /// cell too: it starts at `(0.0, 0.0)` and `web.scrollTo` writes it, so a test
-/// scrolls the page by calling it.
+/// scrolls the page by calling it. The base URL is the path on
+/// `http://localhost`, so `web.baseUrl` answers `http://localhost/docs` at
+/// `/docs`.
 export struct Address {
     cell: Int,
     behind: Int,
@@ -1442,6 +1444,11 @@ impl Location for Address {
 
     fn scrollOffset(self): Int {
         self.scroll
+    }
+
+    fn baseUrl(self): Str {
+        let path: Str = headless().read(self.cell);
+        "http://localhost".concat(alloc(), path)
     }
 }
 

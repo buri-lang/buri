@@ -324,6 +324,18 @@ pub const MODULES: &[StdModule] = &[
             include_str!("sources/web_clipboard_testing.buri"),
         )
     },
+    // `WebHost.timeZone`, for the same reasons.
+    StdModule {
+        platform: true,
+        ..m("web/timezone", include_str!("sources/web_timezone.buri"))
+    },
+    StdModule {
+        platform: true,
+        ..m(
+            "web/timezone/testing",
+            include_str!("sources/web_timezone_testing.buri"),
+        )
+    },
     // Not a platform module, deliberately. It *implements* `Allocator` rather than
     // declaring it, and `Allocator` is the one effect whose implementation carries
     // no authority — a `Region` is a number, so a library that builds its own
@@ -1093,6 +1105,7 @@ pub const WRAPPERS: &[Wrapper] = &[
         "ui/web",
         "web.scrollOffset(ctx)",
     ),
+    w("Location", "baseUrl", "ui/web", "web.baseUrl(ctx)"),
     // `web`'s own store.
     w("Storage", "get", "web/storage", "storage.get(ctx, key)"),
     w(
@@ -1119,6 +1132,13 @@ pub const WRAPPERS: &[Wrapper] = &[
         "writeText",
         "web/clipboard",
         "clipboard.writeText(ctx, text)",
+    ),
+    // `web`'s own time zone.
+    w(
+        "TimeZone",
+        "offsetMinutes",
+        "web/timezone",
+        "timezone.offsetAt(ctx, at)",
     ),
 ];
 
@@ -1235,6 +1255,7 @@ mod tests {
             "core/process",
             "web/storage",
             "web/clipboard",
+            "web/timezone",
         ] {
             let src = source(path).expect("a platform module");
             let mut effect: Option<String> = None;

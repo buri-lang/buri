@@ -2326,6 +2326,7 @@ const CORPUS_COMPILES: &[&str] = &[
     "web/clipboard.buri",
     "web/follow.buri",
     "web/routing.buri",
+    "web/timezone.buri",
 ];
 
 // -----------------------------------------------------------------------

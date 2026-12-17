@@ -1,0 +1,40 @@
+//! web/timezone — an instant, read in the reader's own time zone.
+//!
+//! ```buri
+//! from "core/date" import * as date;
+//! from "core/time" import { Instant };
+//! from "platform/effect" import { Allocator };
+//! from "web/timezone" import * as timezone;
+//! from "web/timezone" import { TimeZone };
+//!
+//! /// `2026-01-15T07:00:00.000-05:00` for 2026-01-15T12:00Z in New York.
+//! fn localStamp<C: Allocator + TimeZone>(ctx: C, at: Instant): Str {
+//!     date.formatZoned(ctx, timezone.local(ctx, at))
+//! }
+//! ```
+//!
+//! `core/date` ships no time zone rules, so one fixed offset is right for only
+//! part of a year where the clocks move. The browser has the rules: only `web`
+//! offers `TimeZone`, and `WebHost.timeZone` asks the browser's `Date` for the
+//! offset at each instant. A test binds `web/timezone/testing`'s zone instead.
+
+from "core/date" import * as date;
+from "core/date" import { Zoned };
+from "core/time" import { Instant };
+
+/// The reader's time zone, as the browser keeps it.
+export effect TimeZone {
+    /// How many minutes local time is ahead of UTC at `at`: `-300` in New
+    /// York in January, `-240` in July.
+    fn offsetMinutes(self, at: Instant): Int;
+}
+
+/// How many minutes local time is ahead of UTC at `at`.
+export fn offsetAt<C: TimeZone>(ctx: C, at: Instant): Int {
+    ctx.offsetMinutes(at)
+}
+
+/// The local date and time at `at`, with the offset it was read at.
+export fn local<C: TimeZone>(ctx: C, at: Instant): Zoned {
+    date.zoned(at, ctx.offsetMinutes(at))
+}

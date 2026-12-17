@@ -1341,7 +1341,9 @@ at its top, and Back and Forward return to where the reader had scrolled.
 `web.scrollOffset(ctx)` is how far it's scrolled, as a `Prop<ScrollOffset>`
 that starts where the window is and changes on every scroll. Both need only
 `Location`. Under `address` the offset starts at the top and `scrollTo` moves
-it.
+it. `web.baseUrl(ctx)` is the absolute URL a relative link resolves against,
+the document's `baseURI`, which honours `<base href>`. Under `address` it's
+the path on `http://localhost`.
 
 `web.routeLink({ dest, styles, children, isCurrent, onFollow })` is that
 navigation as a link: it takes `ui.link`'s config and fills an `onFollow` left
@@ -1380,6 +1382,8 @@ export fn main(host: NodeHost): Result<(), Str> {
 | [`web/storage/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_storage_testing.buri) | `TestStorage`, an in-memory `Storage` that can reload, fill up or refuse | A test source |
 | [`web/clipboard`](../../../../stdlib/src/compiler/standard_library/sources/web_clipboard.buri) | `web`'s own `Clipboard`, a plain-text write over `navigator.clipboard`, and its `writeText` | Anyone; only `WebHost` implements it |
 | [`web/clipboard/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_clipboard_testing.buri) | `TestClipboard`, a `Clipboard` a test reads back or makes refuse | A test source |
+| [`web/timezone`](../../../../stdlib/src/compiler/standard_library/sources/web_timezone.buri) | `web`'s own `TimeZone`, the browser's UTC offset at an instant, and its `offsetAt` and `local` | Anyone; only `WebHost` implements it |
+| [`web/timezone/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_timezone_testing.buri) | `TestTimeZone`, a `TimeZone` at a `fixed` offset or at whatever a `zone` rule picks | A test source |
 
 [`core/fs`](../../../../stdlib/src/compiler/standard_library/sources/fs.buri) declares the
 filesystem's two effects, and `core/process` declares `Spawn`.

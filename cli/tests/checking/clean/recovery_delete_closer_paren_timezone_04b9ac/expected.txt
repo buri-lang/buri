@@ -1,0 +1,12 @@
+error: this block is missing its closing `}` [unclosed-delimiter]
+  --> main.buri:35:68
+   |
+35 |         if (at < Instant(1_772_953_200_000)) { -300 } else { -240 }
+   |                                                                    ^
+   |
+  --> main.buri:34:42
+   |
+34 |     let newYork = testing.zone(fn(at) => {
+   |                                          ^ opened here
+   |
+   = fix: write `}` here

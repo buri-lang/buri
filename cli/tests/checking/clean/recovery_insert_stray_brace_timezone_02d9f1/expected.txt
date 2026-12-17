@@ -1,0 +1,9 @@
+error: expected `:`, found `,` [unexpected-token]
+  --> main.buri:38:18
+   |
+38 |         Allocator, : alloc(),
+   |                  ^
+   |
+   = expected: `:`
+   = actual: `,`
+   = fix: write `:` here

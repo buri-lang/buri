@@ -1,0 +1,9 @@
+error: expected `{`, found `-` [unexpected-token]
+  --> main.buri:35:60
+   |
+35 |         if (at < Instant(1_772_953_200_000)) { -300 } else - {240 }
+   |                                                            ^
+   |
+   = expected: `{`
+   = actual: `-`
+   = fix: write `{` here

@@ -1283,4 +1283,7 @@ export effect Location {
     /// and the runtime writes it on every scroll, a position the browser
     /// restores included.
     fn scrollOffset(self): Int;
+    /// The absolute URL a relative link on the page resolves against: the
+    /// document's `<base href>` if it has one, and its address if not.
+    fn baseUrl(self): Str;
 }

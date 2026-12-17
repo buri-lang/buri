@@ -1,0 +1,7 @@
+error: unexpected `?` [stray-token]
+  --> main.buri:13:13
+   |
+13 |     Instant(? 1_768_478_400_000)
+   |             ^
+   |
+   = fix: delete it

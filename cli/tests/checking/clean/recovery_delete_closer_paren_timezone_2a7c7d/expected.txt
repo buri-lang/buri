@@ -1,0 +1,12 @@
+error: this call is missing its closing `)` [unclosed-delimiter]
+  --> main.buri:48:6
+   |
+48 |     );
+   |      ^
+   |
+  --> main.buri:45:17
+   |
+45 |     assert.equal(
+   |                 ^ opened here
+   |
+   = fix: write `)` here

@@ -2,8 +2,8 @@
 //!
 //! `main` is handed a `WebHost`: the effects a page has. A page has a
 //! document, so it has `ui` and `watch`, which the backend implements, and
-//! `location`, `storage` and `clipboard`, which this platform implements
-//! itself in `main.mjs`. It has no filesystem, no standard input, no
+//! `location`, `storage`, `clipboard` and `timeZone`, which this platform
+//! implements itself in `main.mjs`. It has no filesystem, no standard input, no
 //! environment, no process and no port of its own.
 //!
 //! Every output gets `main.mjs`, the page's module, and `index.html`, the
@@ -26,6 +26,7 @@
 //! # }
 //! ```
 
+from "core/time" import { Instant };
 from "platform/effect" import { Location };
 from "platform/host" import {
     HostAllocator, HostClock, HostEntropy, HostNetwork, HostRandom, HostSockets,
@@ -33,6 +34,7 @@ from "platform/host" import {
 };
 from "web/clipboard" import { Clipboard, ClipboardError };
 from "web/storage" import { Storage, StorageError };
+from "web/timezone" import { TimeZone };
 
 /// What a `web` entry is handed.
 export struct WebHost {
@@ -51,6 +53,7 @@ export struct WebHost {
     export location: HostLocation,
     export storage: HostStorage,
     export clipboard: HostClipboard,
+    export timeZone: HostTimeZone,
 }
 
 /// The address bar, over the browser's own `location` and `history`. A page
@@ -62,7 +65,7 @@ export struct WebHost {
 /// `history.pushState`, `history.replaceState` and `history.back`, and
 /// `scrollTo` is the window's. `scrollOffset` is a signal holding `scrollX`
 /// and `scrollY`, written again on every `scroll`. `push` also scrolls the
-/// window to the top.
+/// window to the top. `baseUrl` is `document.baseURI`.
 export struct HostLocation {}
 
 impl Location for HostLocation {
@@ -77,6 +80,8 @@ impl Location for HostLocation {
     fn scrollTo(self, x: Float, y: Float): ();
 
     fn scrollOffset(self): Int;
+
+    fn baseUrl(self): Str;
 }
 
 /// The page's store, over the browser's IndexedDB: one object store in a
@@ -145,6 +150,26 @@ struct SystemClipboard {}
 
 impl SystemClipboard {
     fn writeText(self, text: Str): Result<(), Str>;
+}
+
+/// The reader's time zone, over the browser's `Date`.
+///
+/// `main.mjs` implements `LocalClock`, which this wraps: the offset at an
+/// instant is `-new Date(at).getTimezoneOffset()`, so the browser's own rules
+/// say when the clocks move.
+export struct HostTimeZone {}
+
+impl TimeZone for HostTimeZone {
+    fn offsetMinutes(self, at: Instant): Int {
+        LocalClock {}.offsetMinutes(at.0)
+    }
+}
+
+// main.mjs implements it.
+struct LocalClock {}
+
+impl LocalClock {
+    fn offsetMinutes(self, millis: Int): Int;
 }
 
 /// The page. It runs once, when the page loads; `.Err(msg)` prints `msg` to

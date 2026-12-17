@@ -75,6 +75,7 @@ export const HostLocation = {
     }
     return offset;
   },
+  baseUrl: (self) => globalThis.document?.baseURI ?? "http://localhost/",
 };
 
 // `SystemClipboard`, behind `HostClipboard`. `writeText` is called before
@@ -89,6 +90,12 @@ export const SystemClipboard = {
       throw new Error("denied");
     }
   },
+};
+
+// `LocalClock`, behind `HostTimeZone`: minutes ahead of UTC at an instant,
+// by the browser's own time zone rules.
+export const LocalClock = {
+  offsetMinutes: (self, millis) => BigInt(-new Date(Number(millis)).getTimezoneOffset()),
 };
 
 // `IndexedDb`, the store behind `HostStorage`: one object store, `values`, in

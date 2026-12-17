@@ -9,7 +9,8 @@
 //! megabytes that change several times a year, and this toolchain ships no data
 //! files. `Zoned` is here instead: a civil date-time and a fixed offset in
 //! minutes. That covers UTC, a stored offset, and arithmetic within one offset.
-//! It does not cover "America/New_York".
+//! It does not cover "America/New_York". A page asks the browser instead:
+//! `web/timezone`'s `local` reads an instant at the reader's own offset.
 //!
 //! The conversion between a date and a day number is Howard Hinnant's
 //! `days_from_civil`, which is exact for the proleptic Gregorian calendar over

@@ -7,6 +7,7 @@ library {
             "test/document.buri",
             "test/follow.buri",
             "test/routing.buri",
+            "test/timezone.buri",
         ]
 
         # JS only, for `lib/ui`'s reason and one more. The document a tree

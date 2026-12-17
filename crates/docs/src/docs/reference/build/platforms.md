@@ -157,6 +157,10 @@ shows it in use.
 `clipboard` is the same: `Clipboard` from `web/clipboard`, which `HostClipboard`
 implements over a `SystemClipboard` struct in `main.mjs`.
 
+`timeZone` is too: `TimeZone` from `web/timezone`, which `HostTimeZone`
+implements over a `LocalClock` struct in `main.mjs`, asking the browser's
+`Date` for the offset.
+
 ## The crossing table
 
 What an entry with a `js` file takes and answers, and what a method the file

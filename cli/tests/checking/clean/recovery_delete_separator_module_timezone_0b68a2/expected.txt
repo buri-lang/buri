@@ -1,0 +1,7 @@
+error: an import declaration ends with `;` [missing-semicolon]
+  --> main.buri:10:48
+   |
+10 | from "web/timezone/testing" import * as testing
+   |                                                ^
+   |
+   = fix: write `;` here

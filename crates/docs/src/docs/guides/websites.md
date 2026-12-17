@@ -715,6 +715,75 @@ test "copying puts the text on the clipboard" {
 }
 ```
 
+## Resolve a relative link
+
+`web.baseUrl(ctx)` is the absolute URL the page's relative links resolve
+against. Hand it to `Url.resolve`, and the same binary links right at any
+origin and port:
+
+```buri
+# from "core/net/url" import * as url;
+# from "platform/effect" import { Allocator, Location };
+# from "ui/web" import * as web;
+
+fn absolute<C: Allocator + Location>(ctx: C, link: Str): Str {
+    let base = url.parse(ctx, web.baseUrl(ctx)).withDefault(url.EMPTY);
+    match (base.resolve(ctx, link)) {
+        .Ok(to) => to.text(ctx),
+        .Err(_) => link,
+    }
+}
+```
+
+At `https://example.org:8443/docs/page`, `absolute(ctx, "./guide?q=1#part")` is
+`https://example.org:8443/docs/guide?q=1#part`. Under `<base href="/v2/">` it's
+`https://example.org:8443/v2/guide?q=1#part`, because the base is the
+document's `baseURI`. In a test, `address(ctx, "/docs/page")` answers
+`http://localhost/docs/page`.
+
+## Show the reader's local time
+
+`timezone.local(ctx, at)` reads an instant in the reader's own time zone, by
+the browser's rules:
+
+```buri
+from "core/date" import * as date;
+from "core/time" import { Instant };
+from "platform/effect" import { Allocator };
+from "web/timezone" import * as timezone;
+from "web/timezone" import { TimeZone };
+
+fn stamp<C: Allocator + TimeZone>(ctx: C, at: Instant): Str {
+    date.formatZoned(ctx, timezone.local(ctx, at))
+}
+```
+
+In New York, 2026-01-15T12:00Z is `2026-01-15T07:00:00.000-05:00` and
+2026-07-15T12:00Z is `2026-07-15T08:00:00.000-04:00`. A fixed offset gets one
+of the two wrong. `timezone.offsetAt(ctx, at)` is the offset alone, in minutes.
+Bind `host.timeZone` in `main`; only `web` offers `TimeZone`.
+
+In a test, `web/timezone/testing`'s `fixed(-300)` is one offset all year, and
+`zone` takes a rule:
+
+```buri role=test
+from "core/testing/assert" import * as assert;
+from "core/time" import { Instant };
+from "web/timezone" import * as timezone;
+from "web/timezone" import { TimeZone };
+from "web/timezone/testing" import * as testing;
+
+test "New York moves its clocks on 2026-03-08" {
+    let ctx = context {
+        TimeZone: testing.zone(fn(at) => {
+            if (at < Instant(1_772_953_200_000)) { -300 } else { -240 }
+        }),
+    };
+    assert.equal(timezone.offsetAt(ctx, Instant(1_768_478_400_000)), -300);
+    assert.equal(timezone.offsetAt(ctx, Instant(1_784_116_800_000)), -240);
+}
+```
+
 ## Look at it locally
 
 `buri run` builds the page and serves it, so there is nothing to write and

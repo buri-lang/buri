@@ -1,0 +1,9 @@
+error: expected an expression, found `,` [unexpected-token]
+  --> main.buri:25:48
+   |
+25 |     assert.equal(timezone.offsetAt(ctx, winter(, )), -300);
+   |                                                ^
+   |
+   = expected: an expression
+   = actual: `,`
+   = fix: write a value here
