@@ -76,6 +76,7 @@ use inkwell::values::{
 use inkwell::{FloatPredicate, IntPredicate};
 
 use super::deferred;
+use super::late;
 use super::owned;
 use super::reserve;
 use super::route::{self, Route};
@@ -210,6 +211,11 @@ pub struct Unit<'ctx, 'a> {
     /// A glue body is being defined: a block that dies in it goes through
     /// `buri_rt_drop` ([`Unit::decref_pointer`]).
     in_glue: bool,
+    /// [`late::tails`] over the same program.
+    tails: &'a Dense<FuncIdx, bool>,
+    /// The block being defined is late ([`late`]): a block with glue that
+    /// dies in it goes through `buri_rt_drop_late`.
+    late_block: bool,
 }
 
 /// One function's spare box blocks, by size.
@@ -252,6 +258,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         tables: &'a Tables,
         name: &str,
         observed: &'a Dense<FuncIdx, Observed>,
+        tails: &'a Dense<FuncIdx, bool>,
         shares: bool,
         cycles: std::sync::Arc<layout::Cycles>,
         rc: std::rc::Rc<std::cell::RefCell<rc::Syntactic>>,
@@ -285,6 +292,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             rc,
             reuse: None,
             in_glue: false,
+            tails,
+            late_block: false,
         }
     }
 
@@ -502,6 +511,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     fn rt_drop(&mut self) -> FunctionValue<'ctx> {
         let p = self.ptr_ty();
         self.declare_rt(runtime::DROP, &[p.into(), p.into()], None)
+    }
+
+    fn rt_drop_late(&mut self) -> FunctionValue<'ctx> {
+        let p = self.ptr_ty();
+        self.declare_rt(runtime::DROP_LATE, &[p.into(), p.into()], None)
     }
 
     // === G2 begin: the two shared arms =====================================
@@ -924,8 +938,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.br(state.block(ir::BlockId::ENTRY).start);
 
         let projections = projections(code);
+        let cyclic = self.tails.get(idx).then(|| late::cyclic_blocks(code));
         for id in reverse_postorder(code) {
             let block = code.get(id);
+            self.late_block = cyclic.as_ref().is_some_and(|c| !c[id.index()]);
             b.to_end(state.block(id).start);
             let cancelled = self.cancelled_counts(&block.insts, &projections);
             state.sole = None;
@@ -952,6 +968,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             state.block(id).end.set(b.block());
             self.terminator(&mut state, code, id.index(), &block.term);
         }
+        self.late_block = false;
 
         self.fill_phis(&mut state, code);
         self.reuse = None;
@@ -6078,6 +6095,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         match glue {
             Some(glue) if self.in_glue => {
                 let drop = self.rt_drop();
+                self.call_cold(b, drop, &[p.into(), glue.into()]);
+            }
+            // A block dying on the program's way out may be left to its end.
+            Some(glue) if self.late_block => {
+                let drop = self.rt_drop_late();
                 self.call_cold(b, drop, &[p.into(), glue.into()]);
             }
             Some(glue) => {
@@ -11520,7 +11542,7 @@ fn key(o: Observed) -> (bool, bool, bool, bool, bool, bool, bool, bool) {
 /// the same edge twice would need two peels and the second never comes. A
 /// successor this graph has no node for is dropped, and both callers say why
 /// that is their conservative direction.
-fn reaches_a_cycle_in(successors: &[Vec<usize>]) -> Vec<bool> {
+pub(super) fn reaches_a_cycle_in(successors: &[Vec<usize>]) -> Vec<bool> {
     // The graph's own ids, so that every table below is read by one it minted.
     let nodes: Dense<Node, &Vec<usize>> = successors.iter().collect();
     let ids: Vec<Node> = nodes.ids().collect();

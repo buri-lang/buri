@@ -1398,8 +1398,12 @@ impl Drop for CacheDrain {
         // finds the cache closed.
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         heap_slot::set(std::ptr::null());
-        // Blocks a glue walk put off go back with the rest.
+        // Blocks a glue walk put off go back with the rest, and so do the
+        // ones left to the end of a thread other than the program's.
         walks_resume_here();
+        if !MAIN_RETURNED.load(Ordering::Relaxed) {
+            late_resume_here();
+        }
         let _ = CACHE.try_with(|c| {
             // SAFETY: this thread's own cell, on the way out; nothing else can
             // hold a reference derived from it.
@@ -1477,6 +1481,8 @@ thread_local! {
                 held: false,
                 running: false,
                 floorless: false,
+                late: std::ptr::null_mut(),
+                late_grown: 0,
             }),
         }
     };
@@ -1842,6 +1848,8 @@ fn fresh_rest<const ZEROED: bool>(payload: u64, t: &ThreadHeap) -> *mut u8 {
     if !t.heap.get().started() {
         mirror_heap(t);
     }
+    // SAFETY: this thread's heap, and no reference into its cache is live.
+    unsafe { late_grew(t) };
     fresh_from(None, payload, ZEROED)
 }
 
@@ -1849,6 +1857,8 @@ fn fresh_rest<const ZEROED: bool>(payload: u64, t: &ThreadHeap) -> *mut u8 {
 /// from the platform allocator.
 #[inline(never)]
 fn fresh_big<const ZEROED: bool>(payload: u64, t: &ThreadHeap) -> *mut u8 {
+    // SAFETY: this thread's heap, and no reference into its cache is live.
+    unsafe { late_resume(t) };
     // SAFETY: `t` is this thread's, and no other reference to its big blocks
     // is live.
     let kept = unsafe { &mut *t.big.get() }.take(payload);
@@ -2224,7 +2234,10 @@ unsafe fn tick_freed(t: &ThreadHeap) {
         let cache = &mut *t.cache.get();
         match cache.until_sweep {
             0 => walks_resume_freed(t),
-            1 => cache.sweep(),
+            1 => {
+                cache.sweep();
+                late_grew(t);
+            }
             n => cache.until_sweep = n - 1,
         }
     }
@@ -2731,6 +2744,10 @@ struct Walks {
     /// This stack's floor was asked for and there is none: the walks count
     /// their depth instead.
     floorless: bool,
+    /// The blocks [`buri_rt_drop_late`] left, null while there are none.
+    late: *mut Vec<Pending>,
+    /// How many sweeps and growths since a block was left there.
+    late_grown: u32,
 }
 
 /// This thread's stack pointer.
@@ -3183,6 +3200,118 @@ unsafe fn walks_run(t: *const ThreadHeap) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Blocks left to the process's end
+// ---------------------------------------------------------------------------
+//
+// A C program leaves what it still holds at exit to the system, and so does a
+// release build. A block that dies on the program's way out of `main` (the
+// release backend's `late` module says which) goes to [`buri_rt_drop_late`],
+// which puts it on this thread's late list rather than walking it. The list
+// runs once the program went on for [`LATE_GROWTH`] sweeps of the cache or
+// times it took more memory, or took a large block; before it waits; when a
+// probe asks what is live; and when a thread other than the program's ends. A
+// process that ends first never runs it.
+//
+// The heap check, a scope, the work counts, a scalar index and Valgrind each
+// walk the block at once, so that each sees every block freed.
+
+/// How many sweeps of the cache, and times the program takes more memory,
+/// with blocks left on the list before it runs the list: a dead tree stops
+/// holding its memory once the program builds or frees much again.
+const LATE_GROWTH: u32 = 16;
+
+/// `main` returned on the process's own thread: the blocks still left go with
+/// the process.
+static MAIN_RETURNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`buri_rt_drop`] for a block that died on the program's way out: left on
+/// this thread's late list in a shipped program, walked at once otherwise.
+///
+/// # Safety
+/// As [`buri_rt_drop`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_drop_late(p: *mut u8, drop_glue: extern "C" fn(*mut u8)) {
+    let t = heap_fast();
+    if t.is_null() || GATE.load(Ordering::Relaxed) != 0 || valgrind::reroutes() {
+        // SAFETY: forwarded.
+        return unsafe { walk_block(p, drop_glue, true) };
+    }
+    // SAFETY: this thread's own walks.
+    unsafe {
+        let w = (*t).walks.get();
+        if (*w).late.is_null() {
+            (*w).late = Box::into_raw(Box::new(Vec::new()));
+            (*w).late_grown = 0;
+        }
+        (*(*w).late).push(Pending {
+            p,
+            glue: drop_glue,
+            free: true,
+        });
+    }
+}
+
+/// Run this thread's late list, if it has one.
+///
+/// # Safety
+/// `t` is this thread's heap, and no reference into its cache is live.
+#[inline(always)]
+unsafe fn late_resume(t: *const ThreadHeap) {
+    // SAFETY: the caller's promise.
+    if unsafe { !(*(*t).walks.get()).late.is_null() } {
+        // SAFETY: as above.
+        unsafe { late_run(t) }
+    }
+}
+
+/// [`late_resume`] once the program swept or grew [`LATE_GROWTH`] times.
+///
+/// # Safety
+/// As [`late_resume`].
+#[inline(always)]
+unsafe fn late_grew(t: *const ThreadHeap) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let w = (*t).walks.get();
+        if !(*w).late.is_null() {
+            (*w).late_grown += 1;
+            if (*w).late_grown >= LATE_GROWTH {
+                late_run(t);
+            }
+        }
+    }
+}
+
+/// [`late_resume`] where the heap has to be found.
+pub(crate) fn late_resume_here() {
+    let _ = CACHE.try_with(|t| {
+        // SAFETY: this thread's own heap, and the caller holds no reference
+        // into it.
+        unsafe { late_resume(t) }
+    });
+}
+
+/// Walk and free every block on this thread's late list, and give the list
+/// back. It is taken off first, so a free the walks make finds none.
+///
+/// # Safety
+/// As [`late_resume`].
+#[cold]
+#[inline(never)]
+unsafe fn late_run(t: *const ThreadHeap) {
+    // SAFETY: this thread's own walks; no reference to them lives across a
+    // walk.
+    unsafe {
+        let w = (*t).walks.get();
+        let list = Box::from_raw((*w).late);
+        (*w).late = std::ptr::null_mut();
+        for e in list.iter() {
+            walk_block(e.p, e.glue, e.free);
+        }
+    }
+}
+
 /// [`free_cached`] where the cache's fast path must not run: the block is an
 /// arena's or indexed, or the cache can't be read without a call.
 ///
@@ -3504,6 +3633,8 @@ pub unsafe extern "C" fn buri_rt_cap(p: *mut u8) -> u64 {
 /// `out` must be non-null and aligned for [`BuriHeapStats`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_heap_stats(out: *mut BuriHeapStats) {
+    // What a probe asks is what the program still holds.
+    late_resume_here();
     let [live_blocks, live_bytes, total_blocks, total_bytes, _] = tallied();
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe {
@@ -3543,6 +3674,7 @@ pub extern "C" fn buri_rt_pages_reused() -> u64 {
 /// Blocks allocated and not yet freed. A test asserts it is zero at exit.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_live_blocks() -> u64 {
+    late_resume_here();
     tallied()[0]
 }
 
@@ -6332,6 +6464,7 @@ pub unsafe extern "C" fn buri_rt_main_on_stack(program: extern "C" fn() -> i32) 
 extern "C" fn main_on_task_stack(program: extern "C" fn() -> i32, base: *mut u8) -> i32 {
     let walks = walks_enter_task_stack(base);
     let answer = program();
+    MAIN_RETURNED.store(true, Ordering::Relaxed);
     walks_leave(walks);
     answer
 }

@@ -2240,6 +2240,9 @@ pub const ALLOC: &str = "buri_rt_alloc";
 pub const FREE: &str = "buri_rt_free";
 /// `buri_rt_drop(p, glue)` — `glue(p)`, then [`FREE`].
 pub const DROP: &str = "buri_rt_drop";
+/// `buri_rt_drop_late(p, glue)` — [`DROP`] for a block that dies on a program's
+/// way out: the runtime may leave it to the process's end.
+pub const DROP_LATE: &str = "buri_rt_drop_late";
 /// `buri_rt_incref(p)` — the **shared** arm of `incref`.
 ///
 /// The unshared arm is open-coded and always will be; this is reached only from
