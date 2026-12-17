@@ -1526,6 +1526,8 @@ const TAKEN_BY: &[(&str, usize)] = &[
 ///    hands its count over rather than lending it and releasing it after.
 ///  * **`take` and `drop`'s receiver.** A list held once is cut in place
 ///    (`buri_rt_list_take`), so a caller done with it hands its count over.
+///  * **`sortBy`'s receiver.** A list held once is sorted in place
+///    (`buri_rt_sort_claim`), for the same reason.
 ///  * **The folds' seed and `str.show`'s receiver**, as [`TAKEN_BY`] says.
 ///  * **`str.concat`'s receiver.** The join answers it grown in place when it
 ///    holds the only count, and releases it after copying otherwise. Lent, a
@@ -1533,6 +1535,7 @@ const TAKEN_BY: &[(&str, usize)] = &[
 ///    for the answer: a pair on every step of a loop that builds a string.
 const TAKEN_NATIVELY: &[(&str, usize)] = &[
     ("list.take", 0),
+    ("list.sortBy", 0),
     ("list.drop", 0),
     ("map.insertAt", 1),
     ("map.insertAt", 3),

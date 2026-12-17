@@ -706,6 +706,14 @@ pub const ENTRIES: &[Entry] = &[
     // each element and then calls this. No element descriptor: the block is a
     // `[Str]` at every instantiation. No source names the key.
     e("show.list", &[List], Ret::Out),
+    // `claim(xs, shape)`: the block `sortBy`'s loop sorts in, which owns the
+    // list, as `take` does, and is the list itself where nothing else holds
+    // it. `middle::lower` builds the call, and no source names the key.
+    e(
+        "sort.claim",
+        &[Elems, Scalar, Stride, Retain, Release, Equal],
+        Ret::Out,
+    ),
     // -- core/map -----------------------------------------------------------
     //
     // An entry written over or pushed, an entry taken out of the table with
