@@ -65,8 +65,8 @@ use super::FnLower;
 use crate::compiler::backend::intrinsic_keys::{self, Handoff, Step, Tasks};
 use crate::compiler::backend::runtime_table;
 use crate::compiler::middle::ir::{
-    Agg, BinOp, BlockId, Code, Const, EnumTy, Handover, Inst, Kept, Ownership, Parallel, Site,
-    Target, Term, Type, UnOp, ValueId,
+    BinOp, BlockId, Code, Const, EnumTy, Handover, Inst, Kept, Ownership, Parallel, Site, Target,
+    Term, Type, UnOp, ValueId,
 };
 use crate::compiler::middle::monomorphize::{FuncKind, Program};
 use crate::compiler::middle::read_first::{self, ReadFirst};
@@ -109,7 +109,7 @@ fn derive_map(key: &str) -> Option<intrinsic_keys::ListCall> {
 
 /// Where `key`'s step is among its operands. `middle::derives` builds the
 /// `deriveArray*` calls as `(xs, ys, step)`, `(h, xs, step)` and `(xs, step)`.
-fn step_at(key: &str) -> Option<usize> {
+pub(crate) fn step_at(key: &str) -> Option<usize> {
     match key {
         "deriveArrayEq" | "deriveArrayCompare" | "deriveArrayHash" => Some(2),
         "deriveArrayShow" => Some(1),
@@ -147,12 +147,23 @@ impl<'p> Counts<'p> {
     }
 }
 
-/// The function a call site names as the step, and the environment record a
-/// closure holds, with its type.
-#[derive(Clone, Copy)]
+/// The function a call site names as the step, and what it takes before the
+/// step's own arguments.
+#[derive(Clone)]
 pub(super) struct Named {
     func: FuncIdx,
-    env: Option<(ValueId, Ty)>,
+    env: Env,
+}
+
+/// What a step takes before its own arguments.
+#[derive(Clone)]
+enum Env {
+    /// Nothing, or the empty environment a lambda that captured nothing
+    /// still takes: [`FnLower::callee`] tells which.
+    None,
+    /// The captured values of a lambda `middle::known_calls` unpacked, each
+    /// with its type. This loop holds a count of each that counts.
+    Captures(Vec<(ValueId, Ty)>),
 }
 
 /// The step, resolved once before the loop.
@@ -161,14 +172,12 @@ enum Via {
     /// direct call.
     Direct {
         func: FuncIdx,
-        /// The environment a lifted lambda takes first: a closure's record,
-        /// or the empty one a lambda that captured nothing still takes.
-        env: Option<ValueId>,
-        /// A closure's record where it carries counts and the callee owns
-        /// it: retained before each call, because the record's counts are
-        /// the closure's, as a thunk retains it.
-        retain_env: Option<ValueId>,
-        /// The callee's ownership of each value parameter.
+        /// What the callee takes first: a lambda's captures, or the empty
+        /// record a lambda that captured nothing still takes. Each is the loop's, so the callee's own convention says
+        /// whether a call retains it.
+        lead: Vec<(ValueId, Ty)>,
+        /// The callee's ownership of each value parameter, its leading ones
+        /// included.
         own: Vec<Ownership>,
     },
     /// Anything else: a call through the closure's thunk, which owns every
@@ -179,11 +188,6 @@ enum Via {
 /// How many elements `sortBy` sorts by insertion before it merges: a power of
 /// two, so a run starts where an index's low bits are zero.
 const SORT_RUN: usize = 4;
-
-/// The most expressions [`FnLower::straight`] reads of a step's body: well
-/// under the instructions `steps::inline` copies, as each expression lowers
-/// to one or two of them and a read of a capture is one more.
-const STRAIGHT: usize = 12;
 
 /// The longest `list.range` a loop that builds a list from it counts:
 /// 2^47 elements. Its own block would take 2^50 bytes, which no allocator
@@ -297,54 +301,21 @@ pub(crate) fn lend_gets(program: &mut Program, counted: &mut dyn rc::Counted) {
 }
 
 impl FnLower<'_> {
-    /// Whether a closure's captures `env` make a record of one word: one
-    /// capture, a scalar of at most a word or a list.
-    fn one_word(&mut self, env: &[Expr]) -> bool {
-        let [only] = env else { return false };
-        !matches!(
-            self.type_of(&only.ty),
-            Type::I128 | Type::Unit | Type::Agg(Agg::Record(_) | Agg::Enum(_) | Agg::Fn(_))
-        )
-    }
-
-    /// Whether the lifted lambda `func`'s body is a few reads, operations and
-    /// records with no branch, which `steps::inline` writes out in its loop
-    /// whatever its environment. A wider environment called directly costs
-    /// LLVM a move of each word a call, where the thunk loaded them in pairs,
-    /// so only a step that is no call once written out takes one.
-    fn straight(&self, func: FuncIdx) -> bool {
-        fn walk(e: &Expr, left: &mut usize) -> bool {
-            let Some(l) = left.checked_sub(1) else {
-                return false;
-            };
-            *left = l;
-            let leaf = match &e.kind {
-                ExprKind::Int(..)
-                | ExprKind::Float(_)
-                | ExprKind::Bool(_)
-                | ExprKind::Char(_)
-                | ExprKind::Unit
-                | ExprKind::Local(_)
-                | ExprKind::Field { .. }
-                | ExprKind::TupleIndex { .. }
-                | ExprKind::StructLit { .. }
-                | ExprKind::Tuple(_)
-                | ExprKind::Unary { .. }
-                | ExprKind::Block { .. } => true,
-                // Either may abort, which is a branch.
-                ExprKind::Prim { op, .. } => !matches!(op, typed::PrimOp::Div | typed::PrimOp::Rem),
-                _ => false,
-            };
-            let mut ok = leaf;
-            typed::children(e, &mut |c| ok = ok && walk(c, left));
-            ok
+    /// The captures of a step lambda `middle::known_calls` unpacked, written
+    /// where `closure` was: each is this loop's count, as it was the record's,
+    /// and [`FnLower::list_call`] releases the ones that count after the loop.
+    /// No record or closure is built, so a site `rc` placed against the
+    /// closure's value finds none and is skipped.
+    fn captures(&mut self, closure: &Expr, env: &[Expr]) -> Vec<(ValueId, Ty)> {
+        let node = self.sites.id_of(closure);
+        if let Some(n) = node {
+            self.rc(n, rc::Position::Before);
         }
-        let mut left = STRAIGHT;
-        self.program
-            .funcs
-            .get(func)
-            .body()
-            .is_some_and(|b| walk(b, &mut left))
+        let captures = env.iter().map(|e| (self.expr(e), e.ty)).collect();
+        if let Some(n) = node {
+            self.rc(n, rc::Position::After);
+        }
+        captures
     }
 
     /// A call of `key`, lowered as its loop.
@@ -356,8 +327,8 @@ impl FnLower<'_> {
         let mut step = None;
         let mut vals = Vec::with_capacity(args.len());
         let mut range = None;
+        let mut held = Vec::new();
         for (i, a) in args.iter().enumerate() {
-            self.last_closure = None;
             if i == 0 {
                 if let Some([lo, hi]) = self.counted_range(key, a) {
                     let (lo, hi) = (self.expr(lo), self.expr(hi));
@@ -366,32 +337,45 @@ impl FnLower<'_> {
                     continue;
                 }
             }
+            if Some(i) == at {
+                if let ExprKind::Closure { func, env } = &a.kind {
+                    if !self.program.funcs.get(*func).env {
+                        held = self.captures(a, env);
+                        // The loop calls the lambda directly, so nothing reads
+                        // the closure's place; `middle::closures` makes a
+                        // lambda that captured nothing a reference instead.
+                        let first = held.first().or_ice("a closure captures something").0;
+                        vals.push(first);
+                        step = Some(Named {
+                            func: *func,
+                            env: Env::Captures(held.clone()),
+                        });
+                        continue;
+                    }
+                }
+            }
             let v = self.expr(a);
             vals.push(v);
             if Some(i) != at {
                 continue;
             }
-            step = match &a.kind {
-                ExprKind::FuncRef(f) => Some(Named {
+            if let ExprKind::FuncRef(f) = &a.kind {
+                step = Some(Named {
                     func: *f,
-                    env: None,
-                }),
-                ExprKind::Closure { func, env } if self.one_word(env) || self.straight(*func) => {
-                    self.last_closure
-                        .filter(|(closure, _)| *closure == v)
-                        .map(|(_, record)| Named {
-                            func: *func,
-                            env: Some((record, Ty::tuple(env.iter().map(|e| e.ty)))),
-                        })
-                }
-                _ => None,
-            };
+                    env: Env::None,
+                });
+            }
         }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty).collect();
-        match self.list_loop(key, &vals, &tys, step, ret, range) {
-            Some(v) => v,
-            None => self.abort("a `core/list` call whose operands are not the types it declares"),
+        let Some(v) = self.list_loop(key, &vals, &tys, step, ret, range) else {
+            return self.abort("a `core/list` call whose operands are not the types it declares");
+        };
+        for (value, ty) in held {
+            if self.counts.counted(&ty) {
+                self.push(Inst::DecRef { value });
+            }
         }
+        v
     }
 
     /// The intrinsic function's own body: the loop over its parameters.
@@ -1901,12 +1885,13 @@ impl FnLower<'_> {
     /// function this lowering can call, through the thunk otherwise.
     fn callee(&mut self, f: ValueId, step: Option<Named>, want: usize) -> Via {
         let thunk = Via::Thunk(f);
-        let Some(Named { func, env: record }) = step else {
+        let Some(Named { func, env }) = step else {
             return thunk;
         };
         let g = self.program.funcs.get(func);
         // An intrinsic has no body to call. A step named by reference is never
         // a merged tail-call group, which only its members' forwarders call.
+        // An unpacked lambda always has one.
         if !matches!(g.kind, FuncKind::Body(_)) {
             return thunk;
         }
@@ -1914,69 +1899,56 @@ impl FnLower<'_> {
         // `middle::closures` lifted captured nothing, or it would be a closure
         // rather than a reference, and still takes its environment first, as
         // an empty tuple.
-        let plan = &self.plan.func(func).params;
-        let mut retain_env = None;
-        let env = if let Some((record, ty)) = record {
-            if plan.first() == Some(&Ownership::Own) && self.counts.counted(&ty) {
-                retain_env = Some(record);
+        let lead = match env {
+            Env::Captures(captures) => captures,
+            Env::None if g.params.len() == want => Vec::new(),
+            Env::None => {
+                let env_t = self.type_of(&Ty::tuple([]));
+                let t = self.record_of(&Ty::tuple([]));
+                let record = self.emit(env_t, |dest| Inst::MakeStruct {
+                    dest,
+                    ty: t,
+                    fields: Vec::new(),
+                });
+                vec![(record, Ty::tuple([]))]
             }
-            Some(record)
-        } else if g.params.len() == want {
-            None
-        } else {
-            let env_t = self.type_of(&Ty::tuple([]));
-            let t = self.record_of(&Ty::tuple([]));
-            Some(self.emit(env_t, |dest| Inst::MakeStruct {
-                dest,
-                ty: t,
-                fields: Vec::new(),
-            }))
         };
         // The column `lower::facts` copies onto the callee.
         let own = self.plan.func(func).params.clone();
-        let own = own.into_iter().skip(usize::from(env.is_some())).collect();
-        Via::Direct {
-            func,
-            env,
-            retain_env,
-            own,
-        }
+        Via::Direct { func, lead, own }
     }
 
     /// One call of the step, with the counts its convention needs on each side.
-    fn step(&mut self, callee: &Via, args: Vec<Arg>, ret: Type) -> ValueId {
-        let owns = |i: usize| match callee {
-            Via::Direct { own, .. } => own.get(i).copied().unwrap_or(Ownership::Own),
-            Via::Thunk(_) => Ownership::Own,
+    fn step(&mut self, callee: &Via, mut args: Vec<Arg>, ret: Type) -> ValueId {
+        let (owns, lead): (&[Ownership], &[(ValueId, Ty)]) = match callee {
+            Via::Direct { own, lead, .. } => (own, lead),
+            Via::Thunk(_) => (&[], &[]),
         };
+        let lead = lead.iter().map(|&(value, ty)| Arg {
+            value,
+            ty,
+            owned: false,
+        });
+        args.splice(0..0, lead);
         let mut release = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if !self.counts.counted(&a.ty) {
                 continue;
             }
-            match (owns(i), a.owned) {
+            match (owns.get(i).copied().unwrap_or(Ownership::Own), a.owned) {
                 (Ownership::Own, false) => self.push(Inst::IncRef { value: a.value }),
                 (Ownership::Borrow, true) => release.push(a.value),
                 _ => {}
             }
         }
-        if let Via::Direct {
-            retain_env: Some(value),
-            ..
-        } = callee
-        {
-            self.push(Inst::IncRef { value: *value });
-        }
         let values: Vec<ValueId> = args.iter().map(|a| a.value).collect();
         let r = match callee {
-            Via::Direct { func, env, .. } => {
-                let mut all: Vec<ValueId> = env.iter().copied().collect();
-                all.extend(values);
+            Via::Direct { func, .. } => {
                 let func = *func;
                 let v = self.emit(ret, |dest| Inst::Call {
                     dest,
                     func,
-                    args: all,
+                    args: values,
                 });
                 self.steps.push(v);
                 v

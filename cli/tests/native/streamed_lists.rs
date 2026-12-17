@@ -332,8 +332,10 @@ fn a_generated_list_builds_no_range() {
             &want,
         );
         eprintln!("{backend}: {blocks} blocks for {ROUNDS} rounds");
-        // The first board is a range a function keeps, so it is built.
-        if blocks > 2 * ROUNDS + 1 {
+        // Each round builds its board and nothing else: the step is called
+        // directly with what it captured. The first board is a range a
+        // function keeps, so it is built.
+        if blocks > ROUNDS + 1 {
             failures.push(format!("{backend}: {blocks} blocks for {ROUNDS} rounds"));
         }
     }

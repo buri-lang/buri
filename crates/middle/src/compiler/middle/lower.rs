@@ -99,6 +99,8 @@ use crate::hash::Map as HashMap;
 
 mod lists;
 
+pub(crate) use lists::step_at;
+
 pub(crate) use lists::lend_gets;
 
 /// The most parts a template joins by a chain of `str.concat`s. One with more
@@ -352,7 +354,6 @@ fn lower_one(
                 sites: Sites::of(fplan, body),
                 node_values: HashMap::default(),
                 literals: Vec::new(),
-                last_closure: None,
                 boxing: false,
                 steps: &mut steps,
                 unit_of,
@@ -1029,10 +1030,6 @@ struct FnLower<'a> {
     /// rest own nothing, so [`FnLower::push`] drops a reference operation on
     /// one.
     literals: Vec<ValueId>,
-    /// The closure lowered last and the environment record it holds, for a
-    /// `core/list` loop that calls a closure's function directly
-    /// (`lists.rs`, `FnLower::callee`).
-    last_closure: Option<(ValueId, ValueId)>,
     /// The answer of each direct call a `core/list` loop made to its step,
     /// for [`steps::inline`] to write out once the step is lowered too.
     steps: &'a mut Vec<ValueId>,
@@ -1933,16 +1930,14 @@ impl FnLower<'_> {
                     ty: rec,
                     fields,
                 });
-                let closure = self.emit(ty, |dest| Inst::MakeClosure {
+                self.emit(ty, |dest| Inst::MakeClosure {
                     dest,
                     func,
                     env: Some(ir::Env {
                         value: env,
                         ty: rec,
                     }),
-                });
-                self.last_closure = Some((closure, env));
-                closure
+                })
             }
             // A lambda `middle::closures` did not lift. Lifting it here would
             // be closure conversion written a second time, in the file that

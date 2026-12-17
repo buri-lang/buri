@@ -20,18 +20,33 @@
 //! parameter's. A capture the lambda only reads is then borrowed, and the call
 //! builds nothing.
 //!
+//! A lambda a `core/list` loop calls as its step is unpacked the same way.
+//! `xs.map(ctx, fn(x) => x + k)` hands the loop a closure, and the loop
+//! calls it once an element. Written into the step's place — where a name
+//! bound to it was the only read — the closure tells lowering which function
+//! the loop calls, so the loop calls it directly with the captures, and builds
+//! neither the closure nor its environment (`lower/lists.rs`).
+//!
 //! **The native branch only**, right after `closures`, which is what makes a
 //! lambda a function a call can name. JavaScript calls a lambda directly
 //! already.
 
-use crate::compiler::middle::monomorphize::Program;
+use crate::compiler::middle::lower;
+use crate::compiler::middle::monomorphize::{FuncKind, Program};
+use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
 use crate::compiler::semantics::types::{FuncIdx, LocalId};
 use crate::hash::Map;
 
-/// `calls_value` is `closures::run`'s answer: a function it doesn't mark calls
-/// through no function value, so there is nothing here to make direct.
+/// `calls_value` is `closures::run`'s answer: a function it doesn't mark
+/// neither calls through a function value nor makes a closure, so there is
+/// nothing here to make direct.
 pub fn run(program: &mut Program, calls_value: &[bool]) {
+    // Where each `core/list` loop takes its step.
+    let slots: Dense<FuncIdx, Option<usize>> = program.funcs.map(|f| match &f.kind {
+        FuncKind::Intrinsic(key) => lower::step_at(key),
+        _ => None,
+    });
     // Every closure and reference can be called directly: `closures` names
     // each lifted lambda exactly once, where it was written, and its prologue
     // binds every capture in order. So a lifted lambda whose one reference
@@ -45,10 +60,10 @@ pub fn run(program: &mut Program, calls_value: &[bool]) {
         .filter_map(|(f, _)| f.body_mut());
     for body in bodies {
         crate::profile::work(crate::profile::Work::BodiesWalkedForKnownCalls, 1);
-        let Some(known) = known_names(body) else {
+        let Some(known) = known_names(body, &slots) else {
             continue;
         };
-        rewrite(body, &known, &mut unpack);
+        rewrite(body, &known, &slots, &mut unpack);
     }
     unpack.retain(|g| program.funcs.get(*g).env);
     unpack.sort_unstable();
@@ -108,9 +123,23 @@ fn known_value(value: &Expr) -> Option<(FuncIdx, Vec<Expr>)> {
     }
 }
 
+/// The step of a call of a `core/list` loop, if `e` is one. A `deriveArray*`
+/// call `middle::derives` wrote is an `Intrinsic` handed a function by name,
+/// which lowering calls directly already.
+fn step_of<'e>(e: &'e Expr, slots: &Dense<FuncIdx, Option<usize>>) -> Option<&'e Expr> {
+    match &e.kind {
+        ExprKind::CallFunc { func, args } => args.get((*slots.get(*func))?),
+        _ => None,
+    }
+}
+
 /// Every name in `body` bound to a closure or reference and read only as a
-/// callee, or `None` when the body calls through no function value at all.
-fn known_names(body: &Expr) -> Option<Map<LocalId, (FuncIdx, Vec<Expr>)>> {
+/// callee or a list loop's step, or `None` when the body calls through no
+/// function value and hands no loop a step it could call directly.
+fn known_names(
+    body: &Expr,
+    slots: &Dense<FuncIdx, Option<usize>>,
+) -> Option<Map<LocalId, (FuncIdx, Vec<Expr>)>> {
     let mut known: Map<LocalId, (FuncIdx, Vec<Expr>)> = Map::default();
     let mut any = false;
     typed::walk(body, &mut |e| match &e.kind {
@@ -124,7 +153,10 @@ fn known_names(body: &Expr) -> Option<Map<LocalId, (FuncIdx, Vec<Expr>)>> {
             }
         }
         ExprKind::CallValue { .. } => any = true,
-        _ => {}
+        _ => {
+            any |= step_of(e, slots)
+                .is_some_and(|s| matches!(s.kind, ExprKind::Local(_) | ExprKind::Closure { .. }));
+        }
     });
     if !any {
         return None;
@@ -148,16 +180,51 @@ fn known_names(body: &Expr) -> Option<Map<LocalId, (FuncIdx, Vec<Expr>)>> {
                 }
             }
         }
-        _ => {}
+        _ => {
+            if let Some(ExprKind::Local(l)) = step_of(e, slots).map(|s| &s.kind) {
+                if known.contains_key(l) {
+                    let r = reads.entry(*l).or_default();
+                    r.1 = r.1.saturating_add(1);
+                }
+            }
+        }
     });
     known.retain(|l, _| reads.get(l).is_some_and(|(all, calls)| all == calls));
     Some(known)
 }
 
-/// Makes every call of a known function direct, and drops the `let`s that
-/// named one.
-fn rewrite(e: &mut Expr, known: &Map<LocalId, (FuncIdx, Vec<Expr>)>, out: &mut Vec<FuncIdx>) {
-    typed::children_mut(e, &mut |c| rewrite(c, known, out));
+/// Makes every call of a known function direct, writes each known step into
+/// its loop's call, and drops the `let`s that named one.
+fn rewrite(
+    e: &mut Expr,
+    known: &Map<LocalId, (FuncIdx, Vec<Expr>)>,
+    slots: &Dense<FuncIdx, Option<usize>>,
+    out: &mut Vec<FuncIdx>,
+) {
+    typed::children_mut(e, &mut |c| rewrite(c, known, slots, out));
+    let step = match &mut e.kind {
+        ExprKind::CallFunc { func, args } => slots.get(*func).and_then(|s| args.get_mut(s)),
+        _ => None,
+    };
+    if let Some(step) = step {
+        let known = match &step.kind {
+            ExprKind::Local(l) => known.get(l),
+            _ => None,
+        };
+        if let Some((func, env)) = known {
+            step.kind = if env.is_empty() {
+                ExprKind::FuncRef(*func)
+            } else {
+                ExprKind::Closure {
+                    func: *func,
+                    env: env.clone(),
+                }
+            };
+        }
+        if let ExprKind::Closure { func, .. } = &step.kind {
+            out.push(*func);
+        }
+    }
     match &mut e.kind {
         ExprKind::CallValue { callee, args } => {
             let target = match &callee.kind {
