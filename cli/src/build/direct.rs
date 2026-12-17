@@ -677,7 +677,7 @@ impl Runtime {
 
     /// Walks and lays out the runtime atoms `names` reach, `__DATA` right
     /// after `__TEXT`.
-    fn reach<'a>(&'a self, names: &'a [String]) -> Result<Link<'a>, String> {
+    fn reach(&self, names: &[String]) -> Result<Link<'_>, String> {
         let mut link = Link::new(self);
         for name in names {
             if let Some(&(atom, offset)) = self.globals.get(name.as_bytes()) {
@@ -686,24 +686,19 @@ impl Runtime {
             }
         }
         link.walk()?;
-        // Each C library function the program calls gets a stub, the one the
-        // runtime calls through where it calls it too, as a linker gives both
-        // one slot, so dyld binds it once.
+        // Each C library function the program calls gets the stub the
+        // runtime calls it through, as a linker gives both one slot, so dyld
+        // binds it once. The program calls only what the runtime calls too:
+        // `memcpy`.
         let calls = names
             .iter()
             .filter(|name| !self.globals.contains_key(name.as_bytes()));
         for name in calls.clone() {
-            let next = link.imports.len() as u32;
-            let i = *link.import_of.entry(name.as_bytes()).or_insert(next);
-            if i == next {
-                link.imports.push(Import {
-                    name: name.as_bytes(),
-                    weak: false,
-                    stub: None,
-                    slot: None,
-                });
-            }
-            let import = link.imports.get_mut(i as usize).ok_or("a lost import")?;
+            let i = link
+                .import_of
+                .get(name.as_bytes())
+                .ok_or_else(|| format!("{name}, which the runtime doesn't call"))?;
+            let import = link.imports.get_mut(*i as usize).ok_or("a lost import")?;
             import.weak = false;
             import.stub = Some(0);
             import.slot = Some(0);
@@ -721,8 +716,8 @@ impl Runtime {
 
 /// One import from libSystem: its name, whether it may be missing, and
 /// where its stub and slot are, when it has them.
-struct Import<'r> {
-    name: &'r [u8],
+struct Import {
+    name: &'static [u8],
     weak: bool,
     stub: Option<u64>,
     slot: Option<u64>,
@@ -736,8 +731,8 @@ struct Link<'r> {
     loaded: Vec<bool>,
     /// Each live atom's offset from the Mach header.
     placed: Vec<u64>,
-    imports: Vec<Import<'r>>,
-    import_of: crate::hash::Map<&'r [u8], u32>,
+    imports: Vec<Import>,
+    import_of: crate::hash::Map<&'static [u8], u32>,
     /// Each part of the executable: where it goes, where it starts and ends.
     parts: Vec<(Out, u64, u64, u32)>,
     stubs: (u64, u64),
