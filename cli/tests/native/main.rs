@@ -402,6 +402,10 @@ mod flags;
 // the instructions `has` and the set operations take against its size.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod indexset;
+// Lists grown large by pushing: what they answer, the peak memory building
+// one holds, and the pages building them again faults in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod growing_blocks;
 // A string, a list and an ordered map grown a step at a time, owned and
 // shared: what each answers, and what an owned step costs, counted.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

@@ -419,19 +419,70 @@ unsafe fn append_grown(
     retain: Retain,
 ) -> BuriList {
     let needed = total.saturating_mul(stride) as u64;
+    let capacity = regrown_capacity(needed, cap);
+    if crate::memory::may_be_mapped(capacity) {
+        // SAFETY: forwarded.
+        return unsafe { append_mapped(ptr, n, total, stride, cap, capacity, retain) };
+    }
     // SAFETY: the caller claimed it and wrote nothing through it.
     unsafe { buri_rt_unclaim(ptr) };
     // SAFETY: forwarded.
+    unsafe { roomy_copy(ptr, n, total, stride, capacity, retain, false) }
+}
+
+/// [`append_grown`] to a `capacity` large enough to be mapped. Where the
+/// claimed block is mapped and every slot past its end is spare, it grows in
+/// place over its reserve, and the claim is the result's. Otherwise the
+/// prefix moves to a block asked for as a growing one, and the block it left
+/// is [outgrown](crate::memory::outgrown).
+///
+/// # Safety
+/// As [`append_grown`], with `capacity` its grown capacity.
+#[inline(never)]
+unsafe fn append_mapped(
+    ptr: *const u8,
+    n: usize,
+    total: usize,
+    stride: usize,
+    cap: u64,
+    capacity: u64,
+    retain: Retain,
+) -> BuriList {
+    let used = n.saturating_mul(stride);
+    let mapped = crate::memory::may_be_mapped(cap);
+    // SAFETY: the caller claimed it, so this is its only reference; the
+    // slots `spare` reads are inside the block.
+    if mapped
+        && (retain.is_none()
+            || unsafe { spare(ptr.add(used), (cap as usize).saturating_sub(used)) })
+        && unsafe { crate::memory::grow_in_place(ptr.cast_mut(), capacity, retain.is_some()) }
+    {
+        return BuriList {
+            ptr: ptr.cast_mut(),
+            len: total as u64,
+        };
+    }
+    // SAFETY: the caller claimed it and wrote nothing through it; a block of
+    // `cap` bytes or more is a live one.
     unsafe {
-        roomy_copy(
-            ptr,
-            n,
-            total,
-            stride,
-            regrown_capacity(needed, cap),
-            retain,
-            false,
-        )
+        buri_rt_unclaim(ptr);
+        if mapped {
+            crate::memory::outgrown(ptr.cast_mut());
+        }
+    }
+    let (fresh, zeros_from) = crate::memory::alloc_growing(capacity);
+    // SAFETY: as [`roomy_copy`]'s. The zeroing stops where the block already
+    // reads as zeros.
+    unsafe {
+        copy_retaining(fresh, ptr, n, stride, retain);
+        if retain.is_some() {
+            let dirty = (buri_rt_cap(fresh) as usize).min(zeros_from);
+            zero_small(fresh.add(used), dirty.saturating_sub(used));
+        }
+    }
+    BuriList {
+        ptr: fresh,
+        len: total as u64,
     }
 }
 
