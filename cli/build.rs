@@ -676,14 +676,20 @@ fn musl_cc_env(command: &mut Command, target: &str, cc: &str) {
 /// name the prebuilt `std` uses, so the archive is the same bytes wherever the
 /// toolchain is installed.
 ///
+/// On aarch64 Linux, atomics are inline instructions rather than calls to the
+/// `__aarch64_*` helpers. From source, `compiler_builtins` defines those
+/// helpers weak, so mold takes a C compiler's `libgcc` copies over them, and
+/// `libgcc`'s need glibc's `__getauxval`, which a musl link has none of. The
+/// prebuilt `std`'s helpers are compiler-rt's, which are strong.
+///
 /// `None` on a toolchain without `rust-src`, which builds against the prebuilt
 /// `std` as before: the programs work and are larger.
 struct StdSource {
-    remap: std::ffi::OsString,
+    flags: std::ffi::OsString,
 }
 
 impl StdSource {
-    fn find(rustc: &str) -> Option<Self> {
+    fn find(rustc: &str, target: &str) -> Option<Self> {
         let sysroot = tool_version(rustc, &["--print", "sysroot"])?;
         let library = Path::new(sysroot.trim()).join("lib/rustlib/src/rust/library");
         if !library.join("Cargo.lock").is_file() {
@@ -696,7 +702,10 @@ impl StdSource {
         let mut remap = std::ffi::OsString::from("--remap-path-prefix=");
         remap.push(library.as_os_str());
         remap.push(format!("=/rustc/{commit}/library"));
-        Some(Self { remap })
+        if target.starts_with("aarch64-") && target.contains("-linux-") {
+            remap.push("\x1f-Ctarget-feature=-outline-atomics");
+        }
+        Some(Self { flags: remap })
     }
 
     /// Adds the flags to a nested `cargo fetch` or `cargo rustc`.
@@ -704,7 +713,7 @@ impl StdSource {
         command.arg("-Zbuild-std=std,panic_abort");
         command.arg("-Zbuild-std-features=");
         command.env("RUSTC_BOOTSTRAP", "1");
-        command.env("CARGO_ENCODED_RUSTFLAGS", &self.remap);
+        command.env("CARGO_ENCODED_RUSTFLAGS", &self.flags);
     }
 }
 
@@ -1663,7 +1672,7 @@ fn runtime_archive(manifest: &Path) {
     // fetched. Asked before the stamp, because the flags change the archive;
     // the answer also says whether the runtime's own tree resolved, since the
     // fetch covers both.
-    let std = match StdSource::find(&rustc) {
+    let std = match StdSource::find(&rustc, &target) {
         Some(std) => match resolves(&cargo, &rustc, &pkg, &target, !relock, Some(&std)) {
             Some(offline) => Some((std, offline)),
             None => {

@@ -1473,7 +1473,9 @@ impl<'a> Link<'a> {
                     let relaxed = relaxes(self.machine, code, &r, next, to);
                     // A relaxed pair is `adrp xN, s` and then, in place of
                     // the load, `add xN, xN, :lo12:s`.
-                    let kind = [r.kind, R_AARCH64_ADR_PREL_PG_HI21][usize::from(relaxed)];
+                    let kind = relaxed
+                        .then_some(R_AARCH64_ADR_PREL_PG_HI21)
+                        .unwrap_or(r.kind);
                     relas
                         .next_if(|_| relaxed)
                         .map(|_| -> Result<bool, String> {
