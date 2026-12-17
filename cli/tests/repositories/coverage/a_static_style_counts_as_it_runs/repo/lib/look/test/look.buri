@@ -1,0 +1,7 @@
+from "core/testing/assert" import * as assert;
+from "//lib/look" import { card, wide };
+
+test "a card" {
+    let made = card([]);
+    assert.equal(wide(5), false);
+}

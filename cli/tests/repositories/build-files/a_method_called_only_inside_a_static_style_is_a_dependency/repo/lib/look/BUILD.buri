@@ -1,0 +1,4 @@
+library {
+    dependencies: ["//lib/palette"]
+    visibility: ["//visibility:public"]
+}

@@ -1,0 +1,5 @@
+from "//lib/palette" import { Theme };
+
+export fn theme(): Theme {
+    Theme { dark: false }
+}

@@ -1,0 +1,45 @@
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "a method called only inside a style the compiler extracts is still a use of its library: the build and lint report missing-dependency at the call, and gen writes the library into dependencies"
+
+run {
+  args: ["build", "//cmd/app"]
+  exit: 1
+  golden: "build.txt"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 1
+  golden: "build.txt"
+}
+
+run {
+  args: ["lint", "//cmd/app"]
+  exit: 1
+  golden: "build.txt"
+}
+
+run {
+  args: ["gen", "//cmd/app"]
+  exit: 0
+  golden: "gen.txt"
+}
+
+file {
+  path: "cmd/app/BUILD.buri"
+  golden: "regenerated.buri"
+}
+
+run {
+  args: ["build", "//..."]
+  exit: 0
+  golden: "built.txt"
+}
+
+run {
+  args: ["lint", "//..."]
+  exit: 0
+  golden: "clean.txt"
+}

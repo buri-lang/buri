@@ -296,12 +296,13 @@ fn undeclared_uses(ws: &Workspace, loaded: &Loaded, checked: &Checked, out: &mut
         })
     };
     // Only what this analysis checked: the base's are the standard library's.
+    // Each as written, since a call inside a style extraction rewrote is a use.
     let mut bodies: Vec<_> = checked
         .bodies
         .written()
-        .filter_map(|(f, body)| {
+        .filter_map(|(f, _)| {
             let id = checked.tables.fn_info(f).module;
-            Some((target_of(id)?, f, id, body))
+            Some((target_of(id)?, f, id, checked.body_as_written(f)?))
         })
         .collect();
     bodies.sort_by_key(|(_, f, _, _)| *f);

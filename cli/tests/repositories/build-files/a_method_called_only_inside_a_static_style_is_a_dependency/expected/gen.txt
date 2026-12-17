@@ -1,0 +1,2 @@
+updated cmd/app/BUILD.buri
+  + dependencies: //lib/palette

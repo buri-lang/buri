@@ -1,0 +1,23 @@
+from "ui/node" import * as ui;
+from "ui/node" import { Node };
+
+struct Spacing {
+    inner: Int,
+}
+
+let spacing: Spacing = Spacing { inner: 3 };
+
+export fn card<C>(children: [Node<C>]): Node<C> {
+    let dark = false;
+    ui.stack({
+        styles: [
+            .Background(if (dark) { .Rgb(24, 24, 27) } else { .Rgb(240, 240, 245) }),
+            .Padding(.Px(spacing.inner)),
+        ],
+        children: children,
+    })
+}
+
+export fn wide(n: Int): Bool {
+    n > 100
+}

@@ -609,8 +609,9 @@ impl Batch {
                 by_package.entry(pkg).or_default().push(m.id);
             }
         }
+        // As written: a call inside a style extraction rewrote is a use too.
         let mut bodies = analysis.loaded.modules.per_module(Vec::new());
-        for (fid, body) in &analysis.checked.bodies {
+        for (fid, body) in analysis.checked.bodies_as_written() {
             bodies
                 .get_mut(analysis.checked.tables.fn_info(fid).module)
                 .push(std::sync::Arc::clone(body));

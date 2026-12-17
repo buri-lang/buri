@@ -1,0 +1,14 @@
+from "ui/style" import { Color };
+
+export struct Theme {
+    export dark: Bool,
+}
+
+impl Theme {
+    export fn accent(self): Color {
+        match (self.dark) {
+            true => .Rgb(24, 24, 27),
+            false => .Rgb(240, 240, 245),
+        }
+    }
+}
