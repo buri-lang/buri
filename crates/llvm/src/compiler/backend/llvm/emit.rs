@@ -5001,7 +5001,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// it can't tell the decrement doesn't reach zero.
     ///
     /// A `GetPayload` is only emitted where the variant is known (`ir.rs`), so
-    /// `x` being a payload of variant `k` says `w` is variant `k` too.
+    /// `x` being a payload of variant `k` says `w` is variant `k` too, and
+    /// every payload of `w` in one run is of the same variant.
     fn cancelled_counts(
         &mut self,
         insts: &[ir::Inst],
@@ -5016,15 +5017,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             if cancelled.contains(&i) {
                 continue;
             }
-            // The `incref`s up to the first instruction that may count.
+            // The `incref`s up to the first instruction that may count. A pair
+            // already cancelled is gone, so it counts nothing.
             run.clear();
             run.push((i, *x));
             let mut end = None;
-            for (j, next) in insts.iter().enumerate().skip(i.saturating_add(1)) {
+            let rest = insts.iter().enumerate().skip(i.saturating_add(1));
+            for (j, next) in rest.filter(|(j, _)| !cancelled.contains(j)) {
                 match next {
-                    ir::Inst::IncRef { value } if !cancelled.contains(&j) => run.push((j, *value)),
+                    ir::Inst::IncRef { value } => run.push((j, *value)),
                     _ if cannot_count(next) => {}
-                    ir::Inst::DecRef { value, .. } if !cancelled.contains(&j) => {
+                    ir::Inst::DecRef { value, .. } => {
                         end = Some((j, *value));
                         break;
                     }
@@ -5066,7 +5069,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             };
             let index = match (first, m) {
                 (Member::Field(_, _), Member::Field(_, index)) => index,
-                (Member::Payload(_, v, _), Member::Payload(_, u, index)) if u == v => index,
+                (Member::Payload(..), Member::Payload(_, _, index)) => index,
                 _ => return None,
             };
             if taken.iter().all(|(f, _)| *f != index) {
