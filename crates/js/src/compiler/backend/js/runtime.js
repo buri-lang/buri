@@ -8944,14 +8944,16 @@ function $ui_theme_write(text) {
 // whenever a switching theme's condition changes. The stylesheet is never
 // touched and no element's classes are re-applied — which is the whole claim
 // dark mode rests on.
-function $ui_theme_install(themes) {
+//
+// `mountIn` passes a `write` of its own, which lands the blocks on its target.
+function $ui_theme_install(themes, write = $ui_theme_write) {
   if ($ui_theme_static(themes)) {
-    $ui_theme_write($ui_theme_render(themes, null));
+    write($ui_theme_render(themes, null));
     return;
   }
   $ui_run(
     $ui_cell(2, undefined, (scope) => {
-      $ui_theme_write($ui_theme_render(themes, scope));
+      write($ui_theme_render(themes, scope));
       return 0;
     }),
   );
@@ -9055,6 +9057,84 @@ function $ui_inject(sheet) {
   element.id = "buri-styles";
   element.textContent = sheet;
   (document.head || document.body).appendChild(element);
+}
+
+// The element whose `id` is `name`, or null. A host with no document has no
+// element to find.
+function $dom_named(name) {
+  if (typeof document === "undefined" || !document.getElementById) return null;
+  return document.getElementById(name);
+}
+
+// The targets `mountIn` and `resumeIn` put a tree in, which the sheet is
+// scoped to.
+const $ui_targets = [];
+
+// `:where([id="a"],[id="b"])`: the targets, weighing nothing in the cascade, so
+// every class still beats a reset scoped under them.
+function $ui_scope(names) {
+  return ":where(" + names.map((n) => "[id=" + JSON.stringify(n) + "]").join(",") + ")";
+}
+
+// The sheet for a tree in `name`, held to the inside of every target so far.
+// The compiler writes one rule a line, and a line that starts with anything
+// but a class or an at-rule reaches elements by what they are: the reset. Each
+// of its selectors gets the targets in front. A whole-page mount's sheet
+// already reaches every target, and one that comes later goes beside this.
+function $ui_inject_in(name) {
+  if ($ui_sheet === "" || $dom_named("buri-styles") !== null) return;
+  if (!$ui_targets.includes(name)) $ui_targets.push(name);
+  const at = $ui_scope($ui_targets) + " ";
+  const lines = $ui_sheet.split("\n").map((line) => {
+    const open = line.indexOf("{");
+    if (open < 0 || line[0] === "." || line[0] === "@") return line;
+    let out = at;
+    let depth = 0;
+    for (let i = 0; i < open; i++) {
+      const c = line[i];
+      if (c === "(") depth++;
+      else if (c === ")") depth--;
+      out += c === "," && depth === 0 ? "," + at : c;
+    }
+    return out + line.slice(open);
+  });
+  let element = $dom_named("buri-styles-in");
+  if (element === null) {
+    element = document.createElement("style");
+    element.id = "buri-styles-in";
+    (document.head || document.body).appendChild(element);
+  }
+  element.textContent = lines.join("\n");
+}
+
+// Writes a theme's blocks onto the target named `name` rather than onto the
+// document, in a `<style>` of the target's own, made once there is text.
+function $ui_theme_writer(name) {
+  const at = $ui_scope([name]);
+  let element = null;
+  return (text) => {
+    if (element === null) {
+      if (text === "") return;
+      element = document.createElement("style");
+      (document.head || document.body).appendChild(element);
+    }
+    element.textContent = text
+      .split("\n")
+      .map((line) => (line.startsWith(":root{") ? at + line.slice(5) : line.startsWith("body{") ? at + line.slice(4) : line))
+      .join("\n");
+  };
+}
+
+// `mount`, into the element named `name`. Nothing is touched before the target
+// is found, so a missing one leaves the document as it was.
+function $ui_node_mountIn(ctx, name, root, themes) {
+  const target = $dom_named(name);
+  if (target === null) return $err('nothing on this page has the id "' + name + '" to mount in');
+  $ui_inject_in(name);
+  if ($ui_theme_hook !== null) $ui_theme_hook(themes, $ui_theme_writer(name));
+  $tree_render(ctx, root, target, null);
+  $dom_settle_page();
+  return $ok(0);
 }
 
 function $ui_node_mount(ctx, root, themes) {
@@ -12751,6 +12831,22 @@ function $ui_web_sent_path() {
 function $ui_web_resume(ctx, root) {
   const body = $dom_body();
   if (!body) return $err("there is nowhere to resume: this platform has no document");
+  return $ui_web_adopt(ctx, root, body, body);
+}
+
+// `resume`, inside the element named `name`. Everything the target holds came
+// out of the tree, so nothing in it is exempt from the leftovers check.
+function $ui_web_resumeIn(ctx, name, root) {
+  const target = $dom_named(name);
+  if (target === null) return $err('nothing on this page has the id "' + name + '" to resume in');
+  const resumed = $ui_web_adopt(ctx, root, target, null);
+  if (resumed[0] === 0) $ui_inject_in(name);
+  return resumed;
+}
+
+// Takes over what `into` holds with `root`. `exempt` is the one parent whose
+// leftovers are the server's own furniture rather than a disagreement.
+function $ui_web_adopt(ctx, root, into, exempt) {
   // Where before what. Two routes that render the same shape adopt each other's
   // markup happily, and the reader is then looking at one page with another
   // page's handlers on it — which the walk below cannot see, because as far as
@@ -12773,8 +12869,9 @@ function $ui_web_resume(ctx, root) {
   $adopt.ops = { claim: $adopt_claim, at: $adopt_at, text: $adopt_text };
   $adopt.at = new Map();
   try {
-    $tree_render(ctx, root, body, null);
-    const over = $adopt_leftovers(body);
+    $adopt_at(into);
+    $tree_render(ctx, root, into, null);
+    const over = $adopt_leftovers(exempt);
     if (over !== null) return $err(over);
     $dom_settle_page();
     const shut = $adopt.shut;

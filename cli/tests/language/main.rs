@@ -78,6 +78,7 @@ mod page_pin_containing_box;
 mod page_pointer_capture;
 mod page_served_contexts;
 mod page_table_children;
+mod page_targets;
 mod page_texts;
 mod page_window_scroll;
 mod pages;

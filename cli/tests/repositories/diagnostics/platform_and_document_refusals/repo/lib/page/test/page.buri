@@ -15,4 +15,6 @@ test "a page needs a document" {
     assert.isTrue(web.state(ctx).isNone());
     assert.isTrue(web.resume(ctx, root).isOk());
     assert.isTrue(ui.mount(ctx, root, []).isOk());
+    assert.isTrue(web.resumeIn(ctx, "here", root).isOk());
+    assert.isTrue(ui.mountIn(ctx, "here", root, []).isOk());
 }

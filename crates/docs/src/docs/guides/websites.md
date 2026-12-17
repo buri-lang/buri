@@ -539,6 +539,41 @@ only `Ui` makes one — which a worker does not have. Render the shell of a form
 on the server and build the fields on the page, or make the whole form a page
 that mounts rather than resumes.
 
+## Resume one part of a page
+
+A page your server builds some other way can still hold a Buri tree. Render the
+tree into an element of the page, then hand `resumeIn` that element's `id`:
+
+```buri
+# from "core/net/http" import * as http;
+# from "core/net/http" import { Response };
+# from "platform/effect" import { Allocator, Ui };
+# from "ui/node" import * as ui;
+# from "ui/node" import { Node };
+# from "ui/web" import * as web;
+#
+fn counter<C>(): Node<C> {
+    ui.text({ content: .Const("0") })
+}
+
+// The worker.
+fn post<C: Allocator>(ctx: C): Response {
+    let tree = web.render(ctx, counter());
+    let page = ["<article><p>First</p><div id=\"counter\">", tree, "</div></article>"];
+    http.html(ctx, page.join(ctx, ""))
+}
+
+// The page.
+fn takeOver<C: Ui>(ctx: C): Result<(), Str> {
+    web.resumeIn(ctx, "counter", counter())
+}
+```
+
+`resumeIn` checks what the target holds the way `resume` checks a body, and
+touches nothing around it. Its default styles reach only inside the target, so
+the article keeps its layout. A page with no element of that `id` gets an
+`.Err`, and nothing on it changes.
+
 ## Location is the page's alone
 
 A worker has no address bar. It's handed a request and reads the path off

@@ -526,15 +526,14 @@ fn no_supplier(operations: &[String], span: Span) -> Diagnostic {
 /// [`no_document`] names, and the rest.
 ///
 /// The document half of `ui` is JavaScript's: `ui/web`, and `ui/node`'s
-/// `mount`. A native artifact has nothing to render into, and a native test
-/// renders through `platform/effect/testing` instead. Matched on the family,
-/// and only among the keys a backend already has no body for, so a body added
-/// for one of them takes it out of this list with no edit here.
+/// `mount` and `mountIn`. A native artifact has nothing to render into, and a
+/// native test renders through `platform/effect/testing` instead. Matched on
+/// the family, and only among the keys a backend already has no body for, so a
+/// body added for one of them takes it out of this list with no edit here.
 fn split_document(missing: &[String]) -> (Vec<String>, Vec<String>) {
-    missing
-        .iter()
-        .cloned()
-        .partition(|key| key.starts_with("ui_web.") || key == "ui_node.mount")
+    missing.iter().cloned().partition(|key| {
+        key.starts_with("ui_web.") || key == "ui_node.mount" || key == "ui_node.mountIn"
+    })
 }
 
 /// The refusal for operations that need a document on a native build.

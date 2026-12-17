@@ -5,7 +5,7 @@ error: a native build has no document for `ui_node.mount` [document-unavailable]
 31 |     assert.equal(ui.mount(ctx, ui.text({ content: .Const("x") }), []), .Ok(()));
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = the document half of `ui` is JavaScript's, which is `ui/web` and `ui/node`'s `mount`
+   = the document half of `ui` is JavaScript's, which is `ui/web` and `ui/node`'s `mount` and `mountIn`
    = fix: build this for the `web` platform or give the suite `backends: [JS]`, and render a tree in a native test with `platform/effect/testing`'s `render`
 
      A native artifact has nothing to render into. A test that checks what a

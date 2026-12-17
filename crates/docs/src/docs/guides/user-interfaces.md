@@ -1659,6 +1659,50 @@ Three of the opening rules are about the page rather than about one element:
   band of the browser's white. Nothing a program writes could reach it: this
   vocabulary has no margin at all.
 
+## Mount inside a page you don't own
+
+`mountIn` puts a tree inside the element with a given `id` and leaves the rest
+of the page alone:
+
+```html
+<article>
+  <p>First paragraph</p>
+  <div id="counter"></div>
+  <p>Last paragraph</p>
+</article>
+```
+
+```buri
+from "core/str" import * as str;
+from "platform/effect" import { Allocator, Ui };
+from "ui/node" import * as ui;
+from "ui/signal" import { signal };
+from "web" import { WebHost };
+
+export fn main(host: WebHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Ui: host.ui,
+    };
+    let count = signal(ctx, 0);
+    ui.mountIn(
+        ctx,
+        "counter",
+        ui.button({
+            label: .Computed(fn(s) => str.format(s, "Pressed ${count.get(s)}")),
+            styles: [],
+            onPress: .Some(fn(c) => count.update(c, fn(n) => n + 1)),
+        }),
+        [],
+    )
+}
+```
+
+The opening rules above reach only inside the target, so the article keeps its
+own layout. Themes land on the target too, not on `<body>`. Two trees in two
+targets update on their own. A page with no element of that `id` gets an
+`.Err`, and nothing on it changes.
+
 **A designed focus ring replaces the platform's.** A browser paints its own
 `outline` over anything you put on the focused element, so the sheet takes it
 away from exactly the elements that draw a ring of their own — an

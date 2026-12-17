@@ -4135,6 +4135,8 @@ const GENERIC_INTRINSICS: &[&str] = &[
     // is: its `C` is dropped, occurring only inside the `Node<C>` it walks and
     // the walk closure it drives.
     "ui_node.mount",
+    // `mountIn` is `mount` inside a named element, generic the same way.
+    "ui_node.mountIn",
     // The region rebuild's walk is `renderInto` once more, so its `C` is dropped
     // for the same reason `mount`'s is — it occurs only inside the `Node<C>` it
     // re-walks and the walk closure it drives.
@@ -4166,11 +4168,12 @@ const GENERIC_INTRINSICS: &[&str] = &[
     // dropped exactly as a walk's is, occurring only inside the handler the
     // runtime fires, never in a value that crosses.
     "ui_node.registerPress",
-    // `ui/web`, and all three are generic in the *context* alone. Each takes
+    // `ui/web`, and all four are generic in the *context* alone. Each takes
     // the page's context, which the runtime hands to the tree's row builders
     // as `mount` does, and nothing else of `C` reaches the runtime.
     "ui_web.render",
     "ui_web.resume",
+    "ui_web.resumeIn",
     "ui_web.state",
 ];
 
@@ -4574,11 +4577,11 @@ mod tests {
         tasks.scopeOpen tasks.scopePush tasks.scopeRan tasks.scopeRound \
         tasks.scopeSpare tasks.scopeTaskAt tasks.timerStart tasks.timerStop \
         testing_assert.failExpected testing_assert.report \
-        ui_node.mount ui_node.rebuildRegion \
+        ui_node.mount ui_node.mountIn ui_node.rebuildRegion \
         ui_node.reconcile ui_node.registerEdge ui_node.registerFollow ui_node.registerKey \
         ui_node.registerOutside \
         ui_node.registerPick ui_node.registerPointer ui_node.registerPress \
-        ui_web.render ui_web.resume ui_web.state";
+        ui_web.render ui_web.resume ui_web.resumeIn ui_web.state";
 
     #[test]
     fn the_generic_intrinsics_are_exactly_these() {

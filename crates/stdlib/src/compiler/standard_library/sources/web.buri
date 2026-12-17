@@ -63,8 +63,8 @@
 //! "link" — which a `button` calling `navigate` throws away.
 //!
 //! The document half is JavaScript's. A native artifact has nothing to render
-//! into, so a native build that reaches `render`, `shell`, `resume`, `state` or
-//! `title` stops at code generation naming the operation. `path`, `route`,
+//! into, so a native build that reaches `render`, `shell`, `resume`, `resumeIn`,
+//! `state` or `title` stops at code generation naming the operation. `path`, `route`,
 //! `navigate`, `replace`, `back`, `scrollTo`, `scrollOffset` and `routeLink` are
 //! ordinary Buri over the graph, and run wherever a `Location` does.
 
@@ -252,6 +252,22 @@ fn stylesheet(): Str;
 /// page at an address the server did not render, and a tree that is not what the
 /// markup says.
 export fn resume<C: Ui>(ctx: C, root: Node<C>): Result<(), Str>;
+
+/// `resume`, for a tree a server rendered into the element whose `id` is
+/// `target` on a page the program doesn't own.
+///
+/// The server writes `render`'s HTML inside that element, and the rest of the
+/// page is whatever the server's own page is. This takes over what the target
+/// holds the way `resume` takes over a body, and touches nothing around it.
+/// The default styles a tree brings reach only inside the target, so the page
+/// around it keeps its layout, and two trees resumed in two targets update on
+/// their own.
+///
+/// What the target holds is checked as `resume` checks a body, and so is the
+/// address when `shell` wrote the page. `.Err` when the page has no element
+/// with that `id`, and the document is left unchanged; and `.Err` as `resume`
+/// answers it otherwise.
+export fn resumeIn<C: Ui>(ctx: C, target: Str, root: Node<C>): Result<(), Str>;
 
 /// The state the server embedded, as the JSON text `shell` was given.
 ///

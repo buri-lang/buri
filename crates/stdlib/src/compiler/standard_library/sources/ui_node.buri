@@ -2331,6 +2331,25 @@ export fn rebuild<C, K: Show>(on: Prop<K>, build: fn(C, K) => Node<C>): Node<C> 
 /// `platform/effect/testing` lists what a substitute cannot answer.
 export fn mount<C: Ui>(ctx: C, root: Node<C>, themes: [Theme]): Result<(), Str>;
 
+/// `mount`, inside the element whose `id` is `target` on a page the program
+/// doesn't own, after whatever that element already holds.
+///
+/// Everything around the target stays as it was. The default styles a tree
+/// brings, such as a container being a column and a button losing a
+/// browser's bevel, reach only inside the target, and `themes` land on the
+/// target rather than on the document, so the page around it keeps its own
+/// layout and colours. Two trees mounted in two targets update on their own.
+///
+/// `.Err` when the page has no element with that `id`, and the document is
+/// left unchanged. A host with no document has no element to find, so it
+/// answers the same.
+export fn mountIn<C: Ui>(
+    ctx: C,
+    target: Str,
+    root: Node<C>,
+    themes: [Theme],
+): Result<(), Str>;
+
 // --- The scene document ------------------------------------------------------
 //
 // `describe` writes down what a tree would look like instead of putting it on a
