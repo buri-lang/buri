@@ -39,7 +39,8 @@
 //! Past the `decref`, nothing changes: the value had only the `incref`'s
 //! count there before, and it has only the struct's now.
 
-use crate::compiler::middle::ir::{Block, Code, Inst, PerValue, ValueId};
+use crate::compiler::middle::ir::{Block, BlockId, Code, Inst, PerValue, Term, ValueId};
+use crate::hash::Map;
 
 /// One step of a path from a value to what it was read out of.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,6 +80,7 @@ impl Path {
 /// Deletes every `incref`/`decref` pair in `code` that [the module
 /// docs](self) license.
 pub fn cancel(code: &mut Code) {
+    join(code);
     // Most functions have no block with an `incref` before a `decref`, and
     // for those there is nothing to build.
     if !code.blocks().iter().any(pairable) {
@@ -122,6 +124,74 @@ pub fn cancel(code: &mut Code) {
             });
         }
     }
+}
+
+/// Moves each block into the block before it, where a jump is its only way
+/// in, the jump's block has an `incref` and it has a `decref`: so a count
+/// taken on the way to a join that releases it pairs. A loop's `None` arm
+/// that answers the list a `match` read is such an `incref` and `decref`.
+fn join(code: &mut Code) {
+    let has = |b: &Block, inc: bool| {
+        (b.insts.iter()).any(|i| {
+            matches!(
+                (i, inc),
+                (Inst::IncRef { .. }, true) | (Inst::DecRef { .. }, false)
+            )
+        })
+    };
+    if !(code.blocks().iter()).any(|b| matches!(b.term, Term::Jump(_)) && has(b, true)) {
+        return;
+    }
+    let preds = code.preds();
+    let mut renamed: Map<ValueId, ValueId> = Map::default();
+    for a in 0..code.blocks().len() {
+        while let Some(Term::Jump(t)) = code.blocks().get(a).map(|b| &b.term) {
+            let b = t.block;
+            let joins = b.index() != a
+                && b != BlockId::ENTRY
+                && preds.get(b).len() == 1
+                && has(code.get(BlockId::at(a)), true)
+                && has(code.get(b), false);
+            if !joins {
+                break;
+            }
+            let args = t.args.clone();
+            let moved = std::mem::replace(
+                code.get_mut(b),
+                Block {
+                    params: Vec::new(),
+                    insts: Vec::new(),
+                    term: Term::Unreachable,
+                },
+            );
+            renamed.extend(moved.params.iter().copied().zip(args));
+            let into = code.get_mut(BlockId::at(a));
+            into.insts.extend(moved.insts);
+            into.term = moved.term;
+        }
+    }
+    if renamed.is_empty() {
+        return;
+    }
+    // A parameter passed its own block's parameter reads through both.
+    let to = |v: &mut ValueId| {
+        while let Some(r) = renamed.get(&*v) {
+            *v = *r;
+        }
+    };
+    for block in code.blocks_mut() {
+        for inst in &mut block.insts {
+            inst.operands_mut(to);
+        }
+        match &mut block.term {
+            Term::Branch { cond: v, .. } | Term::Switch { on: v, .. } | Term::Return(v) => to(v),
+            Term::Jump(_) | Term::Unreachable => {}
+        }
+        for t in block.term.targets_mut() {
+            t.args.iter_mut().for_each(to);
+        }
+    }
+    code.retain_reachable();
 }
 
 /// Whether a block has an `incref` with a `decref` after it.

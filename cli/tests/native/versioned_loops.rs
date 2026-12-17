@@ -88,6 +88,18 @@ fn sortFirst<C: Allocator>(ctx: C, xs: [Int], i: Int, n: Int): [Int] {
     let down = xs.sortBy(ctx, fn(p, q) => q.compare(p));
     if (i >= n) { down } else { sortFirst(ctx, down, i + 1, n) }
 }
+
+fn pastEnd(xs: [Int], i: Int, acc: Int): Int {
+    if (i == 3) {
+        if (acc > 50) { acc } else { pastEnd(xs, i + 1, acc + 20) }
+    } else if (acc > 50) { acc } else { pastEnd(xs, i + 1, acc + xs.get(i).withDefault(100)) }
+}
+
+fn pastZero(xs: [Int], i: Int, acc: Int): Int {
+    if (i == 0) {
+        if (acc > 50) { acc } else { pastZero(xs, i - 1, acc + 20) }
+    } else if (acc > 50) { acc } else { pastZero(xs, i - 1, acc + xs.get(i).withDefault(100)) }
+}
 "#;
 
 /// What the `buri test` source imports.
@@ -103,7 +115,8 @@ from "platform/effect/testing" import { alloc };
 /// can't be shown in bounds too: a step that isn't a constant, an index one
 /// past the counter, a list that grows, and a guard that isn't `<`. Then
 /// loops beside other code: a sort inside the loop, a list made on each
-/// trip, and a sort before the guard.
+/// trip, and a sort before the guard. Last, loops that go on past their
+/// guard's value, whose index walks out of the list on the other side.
 const ANSWERS: &str = r#"
 fn answers<C: Allocator>(ctx: C): [Str] {
     let xs = [0, 1, 2, 3, 4, 5];
@@ -119,12 +132,13 @@ fn answers<C: Allocator>(ctx: C): [Str] {
         str.format(ctx, "${growing(ctx, xs, 4, 8)} ${xs}"),
         str.format(ctx, "${reversedText(ctx, words, 0, 2)} ${reversedText(ctx, words, 1, 3)} ${words}"),
         str.format(ctx, "${sortedAt(ctx, xs, 0, 3, 0)} ${sortedAt(ctx, xs, 4, 8, 0)} ${emptyAt(xs, 0, 6, 0)} ${emptyAt(xs, -1, 1, 0)} ${sortFirst(ctx, xs, 0, 2)}"),
+        str.format(ctx, "${pastEnd(xs, 0, 0)} ${pastZero(xs, 2, 0)}"),
     ]
 }
 "#;
 
 /// What [`ANSWERS`] answers, line by line.
-const WANT: [&str; 10] = [
+const WANT: [&str; 11] = [
     "[5, 4, 3, 2, 1, 0] [0, 0, 5, 4, 3, 2] [2, 1, 0, 0, 4, 5]",
     "[5, 4, 3, 2, 1, 0] [0, 1, 0, 0, 0, 5] [0, 0, 0, 3, 4, 5]",
     "[5, 1, 4, 3, 2, 0] [0, 1, 2, 0, 4, 5] [0, 0, 2, 3, 4, 5]",
@@ -135,6 +149,7 @@ const WANT: [&str; 10] = [
     "[0, 1, 2, 3, 4, 5, 4, 5, 4, 5] [0, 1, 2, 3, 4, 5]",
     "[\"u\", \"v6\", \"w6\"] [\"w6\", \"-\", \"u\"] [\"w6\", \"v6\", \"u\"]",
     "42 2291 21 102 [5, 4, 3, 2, 1, 0]",
+    "132 123",
 ];
 
 /// **A loop whose indices stay inside its list answers as it would with

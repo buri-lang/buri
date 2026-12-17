@@ -61,6 +61,12 @@
 //! is highest at `k = n0 - 1`, and the test works that out: `i0 * n0 + n0 - 1`
 //! must stay below `a`'s length.
 //!
+//! A loop over every pair `i < j` of a list's indices, as an n-body step's
+//! is, counts both up to the list's own length ([`Loops::pairs`]).
+//!
+//! Every way back must pass the guard: one on its other side could carry an
+//! index past the end, where the guard never stops it again.
+//!
 //! Only the LLVM backend asks, so only release builds carry the copy.
 
 use crate::compiler::middle::ir;
@@ -218,6 +224,11 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
 
     /// The arguments each edge into `h` from inside the loop passes.
     fn latches(&self, h: usize) -> impl Iterator<Item = &'c [ir::ValueId]> + '_ {
+        self.latch_edges(h).map(|(_, args)| args)
+    }
+
+    /// Each edge into `h` from inside the loop: its block and arguments.
+    fn latch_edges(&self, h: usize) -> impl Iterator<Item = (usize, &'c [ir::ValueId])> + '_ {
         let header = ir::BlockId::at(h);
         self.preds
             .get(header)
@@ -229,7 +240,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                     .term
                     .targets()
                     .filter(move |t| t.block == header)
-                    .map(|t| &t.args[..])
+                    .map(|t| (p.index(), &t.args[..]))
             })
     }
 
@@ -280,6 +291,53 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
     }
 
     /// `v`'s value, where it is an integer constant.
+    /// Whether a way back to `h` is reached from `from` without passing
+    /// `h`. A jump passing a constant to a block that does nothing but branch
+    /// on it goes only the way it decides: the `false` side of `a && b` jumps
+    /// to a join that branches on the answer, and never takes the way back
+    /// beyond it.
+    fn comes_back(&self, h: usize, from: ir::BlockId) -> bool {
+        let latches: Vec<usize> = self.latch_edges(h).map(|(at, _)| at).collect();
+        let mut seen: Set<ir::BlockId> = Set::default();
+        let mut todo = vec![from];
+        while let Some(b) = todo.pop() {
+            let at = b.index();
+            if at == h || !seen.insert(b) {
+                continue;
+            }
+            if latches.contains(&at) {
+                return true;
+            }
+            let term = &self.code.get(b).term;
+            match (term, self.decided(term)) {
+                (_, Some(t)) => todo.push(t),
+                (term, None) => todo.extend(term.targets().map(|t| t.block)),
+            }
+        }
+        false
+    }
+
+    /// Where a jump goes on from a block that does nothing but branch on a
+    /// constant the jump passes it.
+    fn decided(&self, term: &ir::Term) -> Option<ir::BlockId> {
+        let ir::Term::Jump(t) = term else { return None };
+        let to = self.code.get(t.block);
+        let ir::Term::Branch { cond, then, else_ } = &to.term else {
+            return None;
+        };
+        let at = to.params.iter().position(|p| p == cond)?;
+        let taken = match self.inst(*t.args.get(at)?)? {
+            ir::Inst::Const {
+                value: ir::Const::Bool(v),
+                ..
+            } => *v,
+            _ => return None,
+        };
+        to.insts
+            .is_empty()
+            .then_some(if taken { then.block } else { else_.block })
+    }
+
     fn constant(&self, v: ir::ValueId) -> Option<i128> {
         match self.inst(v)? {
             ir::Inst::Const {
@@ -396,8 +454,18 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             Shape::Pair(lo, hi) if counts_up(lo, hi) => Shape::Up(lo, hi),
             shape => shape,
         };
+        let other = if past.block == then.block {
+            else_
+        } else {
+            then
+        };
         let past = past.block.index();
         if self.preds.get(ir::BlockId::at(past)).len() != 1 {
+            return None;
+        }
+        // A way back on the guard's other side could carry an index past
+        // its end, where the guard no longer stops it.
+        if self.comes_back(h, other.block) {
             return None;
         }
         // What the test asks, the facts a counted index gives past the guard,
@@ -454,7 +522,9 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                         (top, false)
                     }
                     None => {
-                        let n0 = self.invariant(h, &into.args, end)?;
+                        let Some(n0) = self.invariant(h, &into.args, end) else {
+                            return self.pairs(h, entry.index(), &into.args, (i, i0), end, past);
+                        };
                         upto = Some(i);
                         asks.push((ir::BinOp::Le, Hi::Arg(i0), Hi::Arg(n0)));
                         asks.push(below(n0, i128::from(COUNT_LIMIT)));
@@ -481,34 +551,15 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         };
         let mut checks = Vec::new();
         let mut lens: Vec<(Entry, Hi, bool)> = Vec::new();
-        for (id, block) in self.code.iter() {
-            let ir::Term::Branch { cond, .. } = &block.term else {
+        for (id, index, array) in self.bounds_checks(past) {
+            let Some((end, strict)) = ends(index) else {
                 continue;
             };
-            let Some(ir::Inst::Binary {
-                op: ir::BinOp::Ge,
-                prim: Prim::U64,
-                lhs: index,
-                rhs: len,
-                ..
-            }) = self.inst(*cond)
-            else {
+            let Some(entry) = self.entry_list(h, &into.args, array) else {
                 continue;
             };
-            let Some(ir::Inst::ArrayLen { array, .. }) = self.inst(*len) else {
-                continue;
-            };
-            let Some((end, strict)) = ends(*index) else {
-                continue;
-            };
-            if !self.dom.dominates(past, id.index()) {
-                continue;
-            }
-            let Some(entry) = self.entry_list(h, &into.args, *array) else {
-                continue;
-            };
-            checks.push(id.index());
-            upto = upto.filter(|i| i == index);
+            checks.push(id);
+            upto = upto.filter(|i| *i == index);
             let known = lens.iter_mut().find(|(e, at, _)| {
                 e.key() == entry.key()
                     && match (at, &end) {
@@ -540,6 +591,142 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             lens,
             counts,
         })
+    }
+
+    /// The versioning of a loop over every pair `i < j` of a list's indices,
+    /// as an n-body step's is:
+    ///
+    /// ```text
+    /// loop(xs, i, j): n = len(xs); if i == n { done } else if j == n { loop(xs, i + 1, i + 2) }
+    ///                 else { xs[i] ... xs[j] ...; loop(replaced xs, i, j + 1) }
+    /// ```
+    ///
+    /// Each trip keeps `0 <= i <= n`, and `j <= n` whenever `i < n`: a trip
+    /// past `i != n` passes `i` or `i + 1`, and for `j` either `j` itself,
+    /// `j + 1` past `j != n`, `i + 1`, or `i + 2` beside `i + 1`. Past both
+    /// guards `0 <= i < n` and `0 <= j < n`, so the test asks only
+    /// `0 <= i0 <= n0` and `0 <= j0 <= n0`.
+    fn pairs(
+        &self,
+        h: usize,
+        entry: usize,
+        args: &[ir::ValueId],
+        (i, i0): (ir::ValueId, ir::ValueId),
+        n: ir::ValueId,
+        past: usize,
+    ) -> Option<Plan> {
+        let Some(ir::Inst::ArrayLen { array, .. }) = self.inst(n) else {
+            return None;
+        };
+        let list = self.entry_list(h, args, *array)?;
+        // The second guard, `j == n`, ends the block past the first.
+        let ir::Term::Branch { cond, then, else_ } = &self.code.get(ir::BlockId::at(past)).term
+        else {
+            return None;
+        };
+        let (j, inside) = match self.inst(*cond)? {
+            ir::Inst::Binary {
+                op,
+                prim: Prim::I64,
+                lhs,
+                rhs,
+                ..
+            } if *rhs == n => match op {
+                ir::BinOp::Eq => (*lhs, else_.block.index()),
+                ir::BinOp::Ne => (*lhs, then.block.index()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if self.preds.get(ir::BlockId::at(inside)).len() != 1 {
+            return None;
+        }
+        let (ki, kj) = (self.param(h, i)?, self.param(h, j)?);
+        let j0 = *args.get(kj)?;
+        let up = [ir::BinOp::AddChecked, ir::BinOp::Add];
+        let one = |v: ir::ValueId| self.constant(v) == Some(1);
+        // Whether `v` is worked out only past the guard ending `b`.
+        let under = |v: ir::ValueId, b: usize| {
+            (self.code.iter()).any(|(id, block)| {
+                self.dom.dominates(b, id.index())
+                    && block.insts.iter().any(|inst| inst.results().contains(&v))
+            })
+        };
+        let mut plain = Map::default();
+        for (at, latch) in self.latch_edges(h) {
+            let (Some(&i1), Some(&j1)) = (latch.get(ki), latch.get(kj)) else {
+                return None;
+            };
+            // Past `i != n`, `i + 1` stays inside `Int`.
+            let stepped = self.stepped(i1, i, up, one);
+            if stepped && under(i1, past) {
+                plain.insert(i1, ir::BinOp::Add);
+            }
+            let from_i = |c| self.stepped(j1, i, up, |v| self.constant(v) == Some(c));
+            if self.stepped(j1, j, up, one) && self.dom.dominates(inside, at) {
+                if under(j1, inside) {
+                    plain.insert(j1, ir::BinOp::Add);
+                }
+            } else if !(j1 == j || from_i(1) || (stepped && from_i(2))) {
+                return None;
+            }
+        }
+        let checks: Vec<usize> = (self.bounds_checks(inside))
+            .filter(|(_, index, array)| {
+                [i, j].contains(index)
+                    && self
+                        .entry_list(h, args, *array)
+                        .is_some_and(|e| e.key() == list.key())
+            })
+            .map(|(id, ..)| id)
+            .collect();
+        let at_least_zero = |v| (ir::BinOp::Ge, Hi::Arg(v), Hi::Const(0));
+        (!checks.is_empty()).then(|| Plan {
+            header: h,
+            entry,
+            args: args.to_vec(),
+            checks,
+            asks: vec![at_least_zero(i0), at_least_zero(j0)],
+            lens: vec![
+                (list.clone(), Hi::Arg(i0), false),
+                (list, Hi::Arg(j0), false),
+            ],
+            counts: Some(Counts {
+                plain,
+                divisors: Set::default(),
+                ranges: Map::default(),
+                assumed: Set::default(),
+            }),
+        })
+    }
+
+    /// Each block `past` dominates that ends in a bounds check: the block,
+    /// the index, and the list whose length it reads.
+    fn bounds_checks(
+        &self,
+        past: usize,
+    ) -> impl Iterator<Item = (usize, ir::ValueId, ir::ValueId)> + '_ {
+        (self.code.iter())
+            .filter(move |(id, _)| self.dom.dominates(past, id.index()))
+            .filter_map(|(id, block)| {
+                let ir::Term::Branch { cond, .. } = &block.term else {
+                    return None;
+                };
+                let Some(ir::Inst::Binary {
+                    op: ir::BinOp::Ge,
+                    prim: Prim::U64,
+                    lhs,
+                    rhs,
+                    ..
+                }) = self.inst(*cond)
+                else {
+                    return None;
+                };
+                match self.inst(*rhs)? {
+                    ir::Inst::ArrayLen { array, .. } => Some((id.index(), *lhs, *array)),
+                    _ => None,
+                }
+            })
     }
 
     /// The list `xs` inside the loop `h` heads, at the loop's entry, where

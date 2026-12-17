@@ -1643,6 +1643,11 @@ impl FnLower<'_> {
                     if lists::handles(key) {
                         return self.list_call(key, args, &e.ty);
                     }
+                    // A length is a read, as an index's bounds check reads it.
+                    if let ("list.length", [xs]) = (key.as_str(), &args[..]) {
+                        let xs = self.expr(xs);
+                        return self.emit(ty, |dest| Inst::ArrayLen { dest, array: xs });
+                    }
                 }
                 let args = self.exprs(args);
                 self.emit(ty, |dest| Inst::Call {

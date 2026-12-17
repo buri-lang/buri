@@ -10,8 +10,10 @@ use crate::shared::{heap_checked, ran_command};
 /// and `ge` write the guard the other ways and read at other places. `back`
 /// reads behind its count, `two` counts by two, and `own` reads only at its
 /// count. `dbl` and `neg` double their sum each trip, so they overflow when
-/// their count never meets its end, which for `neg` is below `0`. `matmul`
-/// sums every `dot` of an `n` by `n` product.
+/// their count never meets its end, which for `neg` is below `0`. `same`
+/// stops at `n` or where its two reads differ, whichever comes first, as a
+/// compressor's match does. `matmul` sums every `dot` of an `n` by `n`
+/// product, and `matches` sums `same` over `a` against a copy, `i` times.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -93,6 +95,18 @@ fn dbl(a: [Int], b: [Int], n: Int, i: Int, j: Int, k: Int, acc: Int): Int {
     }
 }
 
+fn same(a: [Int], b: [Int], n: Int, i: Int, j: Int, k: Int, acc: Int): Int {
+    if (k < n && a.getOr(i + k, 0) == b.getOr(j + k, 0)) {
+        same(a, b, n, i, j, k + 1, acc + 1)
+    } else {
+        acc
+    }
+}
+
+fn matches(a: [Int], c: [Int], n: Int, r: Int, acc: Int): Int {
+    if (r == 0) { acc } else { matches(a, c, n, r - 1, acc + same(a, c, n, 0, 0, 0, 0)) }
+}
+
 fn total(a: [Int], b: [Int], n: Int, at: Int, acc: Int): Int {
     if (at == n * n) {
         acc
@@ -118,7 +132,9 @@ fn answer<C: Allocator>(ctx: C, mode: Str, args: [Str]): Int {
         "own" => own(a, b, n, i, j, k, 0),
         "neg" => neg(a, b, n, i, j, k, 0),
         "dbl" => dbl(a, b, n, i, j, k, 0),
+        "same" => same(a, b, n, i, j, k, 0),
         "matmul" => total(a, b, n, 0, 0),
+        "matches" => matches(a, list.range(ctx, 0, len).map(ctx, fn(x) => x % 97 - 40), n, i, 0),
         _ => 0,
     }
 }
@@ -150,6 +166,7 @@ fn expected(mode: &str, len: i64, n: i64, i: i64, j: i64, k0: i64) -> Option<i64
             .unwrap_or(or)
     };
     let stops = |k: i64| match mode {
+        "same" => k >= n || at(&a, i.wrapping_add(k), 0) != at(&b, j.wrapping_add(k), 0),
         "lt" | "ge" | "two" => k >= n,
         "neg" => k == -2,
         _ => k == n,
@@ -183,6 +200,7 @@ fn expected(mode: &str, len: i64, n: i64, i: i64, j: i64, k0: i64) -> Option<i64
                 acc * 3 % 1_000_003 + x + at(&a, j.checked_mul(k % 3 - 1)?, 6)
             }
             "two" => acc * 3 % 1_000_003 + at(&a, k, 1) + at(&b, n, 2),
+            "same" => acc + 1,
             "own" => acc * 3 % 1_000_003 + at(&a, k, 1),
             "neg" => acc
                 .checked_mul(2)?
@@ -209,7 +227,7 @@ type Run = (&'static str, i64, i64, i64, i64, i64);
 fn runs() -> Vec<Run> {
     const EDGE: i64 = 1 << 31;
     let mut all = Vec::new();
-    for mode in ["dot", "ne", "lt", "ge", "back", "two", "own", "dbl"] {
+    for mode in ["dot", "ne", "lt", "ge", "back", "two", "own", "dbl", "same"] {
         for len in [0, 20, 25, 40] {
             for (i, j) in [(0, 0), (4, 4), (-1, 1), (1, -2)] {
                 for k in [-3, 0, 2, 5] {
@@ -327,3 +345,36 @@ fn a_dot_product_trip_costs_few_instructions() {
 
 /// [`a_dot_product_trip_costs_few_instructions`]'s bound.
 const BOUND: u64 = 15;
+
+/// **A trip of a loop that stops at its end or where two reads differ costs
+/// few instructions**, as a compressor's match does, counted rather than
+/// timed.
+///
+/// In instructions a trip, on LLVM on arm64, it measured 11 while each read
+/// checked its index, because the `&&`'s `false` side joins the block that
+/// takes the way back, and 7 once that side was seen to leave the loop.
+#[test]
+fn a_matching_trip_costs_few_instructions() {
+    const N: i64 = 1000;
+    const ROUNDS: i64 = 2000;
+    let want = format!("{}\n", N * ROUNDS);
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("upto-matching-costs", PROGRAM);
+        let trips = u64::try_from(N * ROUNDS).unwrap_or(0);
+        let args = [N, N, ROUNDS].map(|v| v.to_string());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (per, _) = per_op(backend, &binary, "matches", &args, trips, &want);
+        eprintln!("{backend}: {per:?} instructions a trip");
+        let bounded = backend == "llvm" && cfg!(target_arch = "aarch64");
+        if let Some(per) = per.filter(|&p| bounded && p > MATCHING_BOUND) {
+            failures.push(format!(
+                "{backend}: {per} instructions a trip, over {MATCHING_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`a_matching_trip_costs_few_instructions`]'s bound.
+const MATCHING_BOUND: u64 = 9;
