@@ -577,9 +577,34 @@ mod tests {
     /// the standard library's is on macOS until its second call, while the
     /// start waits for [`FORKS`], and at a descriptor above every one open
     /// before.
+    ///
+    /// In a process of its own, since any other test starting a process
+    /// while the pipe is half made would hold it too.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_started_alone_holds_no_pipe_made_beside_it() {
+        const ALONE: &str = "BURI_SPAWN_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let out = Command::new(std::env::current_exe().expect("this test binary"))
+                .args([
+                    "--exact",
+                    "build::spawn::tests::a_process_started_alone_holds_no_pipe_made_beside_it",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .stdin(Stdio::null())
+                .output()
+                .expect("this test binary runs");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "the test did not run:\n{said}");
+            return;
+        }
         unsafe extern "C" {
             fn pipe(fds: *mut i32) -> i32;
             fn close(fd: i32) -> i32;
