@@ -191,11 +191,8 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     let code_len = laid.text.next_multiple_of(PAGE);
     let mut app = laid.bytes;
 
-    // The program's segments, each a whole number of pages.
-    // The slots alone keep it from being empty.
-    (laid.data_at > laid.const_at)
-        .then_some(())
-        .ok_or("a program with no constants")?;
+    // The program's segments, each a whole number of pages. A program with
+    // no constants has no `__BURI_CONST`.
     let mut segments = vec![NewSegment {
         name: b"__BURI_CONST",
         at: laid.const_at,
@@ -221,6 +218,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
         })
         .collect(),
     }];
+    segments.retain(|seg| seg.vmsize > 0);
     segments.push(NewSegment {
         name: b"__BURI_DATA",
         at: laid.data_at,
