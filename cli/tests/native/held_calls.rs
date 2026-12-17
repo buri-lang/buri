@@ -15,7 +15,9 @@ use crate::shared::{heap_checked, ran_command};
 /// - `kept` also adds up each permutation after its flips, which hold it
 ///   too;
 /// - `twice` reverses each permutation's front and then its back, the
-///   second time on the first's answer, and adds up the result.
+///   second time on the first's answer, and adds up the result;
+/// - `grown` pushes 1, 2 and 3 onto each permutation in a loop of its own,
+///   then pushes 4 and 5 each onto the answer, and adds up both.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -42,6 +44,10 @@ fn twice<C: Allocator>(ctx: C, xs: [Int], n: Int): [Int] {
     reversed(ctx, reversed(ctx, xs, 0, n / 2), n / 2, n - 1)
 }
 
+fn grown<C: Allocator>(ctx: C, xs: [Int], i: Int): [Int] {
+    if (i == 4) { xs } else { grown(ctx, xs.push(ctx, i), i + 1) }
+}
+
 fn sum(xs: [Int]): Int { xs.fold(fn(a, x) => a * 31 % 1000003 + x, 0) }
 
 fn permutation<C: Allocator>(ctx: C, n: Int, r: Int): [Int] {
@@ -59,6 +65,11 @@ fn rounds<C: Allocator>(ctx: C, mode: Str, n: Int, r: Int, k: Int, acc: Int): In
             "flips" => flips(ctx, xs, 0),
             "kept" => flips(ctx, xs, 0) * 1000 + sum(xs),
             "twice" => sum(twice(ctx, xs, n)),
+            "grown" => {
+                let g = grown(ctx, xs, 1);
+                let (a, b) = (g.push(ctx, 4), g.push(ctx, 5));
+                sum(a) + sum(b) * 3
+            },
             _ => 0,
         };
         rounds(ctx, mode, n, r + 1, k, (acc * 7 + step) % 1000000007)
@@ -109,6 +120,10 @@ fn expected(mode: &str, n: i64, k: i64) -> (i64, u64) {
         let step = match mode {
             "flips" => count,
             "kept" => count * 1000 + sum(&xs),
+            "grown" => {
+                let pushed = |last| sum(&[xs.as_slice(), &[1, 2, 3, last]].concat());
+                pushed(4) + pushed(5) * 3
+            }
             _ => {
                 let mut ys = xs;
                 let half = usize::try_from(n / 2).unwrap();
@@ -126,7 +141,7 @@ fn expected(mode: &str, n: i64, k: i64) -> (i64, u64) {
 /// the heap check.
 fn check(name: &str, binary: &std::path::Path) {
     let mut failures = Vec::new();
-    for mode in ["flips", "kept", "twice"] {
+    for mode in ["flips", "kept", "twice", "grown"] {
         for (n, k) in [(2, 1), (5, 20), (7, 42), (11, 110)] {
             let args = [mode.to_string(), n.to_string(), k.to_string()];
             let r = ran_command(heap_checked(std::process::Command::new(binary).args(&args)));
@@ -144,7 +159,7 @@ fn check(name: &str, binary: &std::path::Path) {
 
 /// **A list handed to a function that reverses it in a loop answers as
 /// written**, flip after flip, and a list held elsewhere keeps the elements
-/// it had.
+/// it had, as does a list a function answers that is pushed onto twice.
 #[test]
 fn flips_answer_as_written() {
     for (backend, build) in crate::e2e::probed_backends() {
