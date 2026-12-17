@@ -473,12 +473,22 @@ pub struct CDriver {
 /// A release program's local symbols were about a quarter of its file, and
 /// nothing reads them when it runs: an abort names its place from a section
 /// of its own. A profiler does read them, to name the functions it samples,
-/// so `BURI_KEEP_SYMBOLS=1` keeps them. A debug link keeps them, and so does a
-/// `valgrind` toolchain, whose reports name every frame.
+/// so setting `BURI_KEEP_SYMBOLS` keeps them. A debug link keeps them, and so
+/// does a `valgrind` toolchain ([`keeps_symbols`]).
 fn strips_locals(profile: Profile) -> bool {
-    profile == Profile::Release
-        && !cfg!(feature = "valgrind")
-        && std::env::var_os(KEEP_SYMBOLS).is_none_or(|v| v.is_empty() || v == "0")
+    profile == Profile::Release && !keeps_symbols()
+}
+
+/// Whether a release link keeps local symbols: with `BURI_KEEP_SYMBOLS` set.
+#[cfg(not(feature = "valgrind"))]
+fn keeps_symbols() -> bool {
+    std::env::var_os(KEEP_SYMBOLS).is_some()
+}
+
+/// A `valgrind` toolchain keeps every symbol, so its reports name each frame.
+#[cfg(feature = "valgrind")]
+fn keeps_symbols() -> bool {
+    true
 }
 
 /// A Linux release link's way of leaving out local symbols: all of `.symtab`.
@@ -2080,9 +2090,7 @@ impl CDriver {
                 flags.push("musl/lib/crtendS.o".into());
                 flags.push("musl/lib/crtn.o".into());
                 flags.extend(STRIP_DEBUG.iter().map(|&flag| flag.into()));
-                if self.strip_locals {
-                    flags.push(STRIP_ALL.into());
-                }
+                flags.extend(self.strip_locals.then_some(STRIP_ALL.into()));
             }
             _ => {
                 // A build id is a hash of content that is about to be compared
@@ -2097,9 +2105,7 @@ impl CDriver {
                 // 2.19 MB either way — which is why the test that polices this
                 // measures the stripped size.
                 flags.push("-Wl,--gc-sections".into());
-                if self.strip_locals {
-                    flags.push(STRIP_ALL.into());
-                }
+                flags.extend(self.strip_locals.then_some(STRIP_ALL.into()));
                 flags.extend(self.libc_flags());
             }
         }

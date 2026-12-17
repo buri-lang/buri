@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! __TEXT                  __DATA  | __BURI_CONST     __BURI_DATA | __LINKEDIT
-//! host's | code, stubs    host's  | constants, a     data,       | fixups + the program's,
-//!                                 | slot per import  zeros       | symbols + the program's,
+//! host's | code          host's  | constants        data,       | fixups + the program's,
+//!                                 |                  zeros       | symbols + the program's,
 //!                                                                  a new signature
 //! ```
 //!
@@ -16,7 +16,7 @@
 //! `build/image.rs` lays the objects out and patches what's inside them. Here
 //! the rest is patched: calls into the runtime by the host's symbol offsets,
 //! absolute words as rebases and binds in the host's chained fixups, and C
-//! library calls through a stub and a slot dyld binds. `LC_MAIN` points at the
+//! library calls through the host's own stubs, so dyld binds each function once. `LC_MAIN` points at the
 //! program's `main`, `LC_UUID` is a digest of what was added, and the ad-hoc
 //! signature reuses the host's hash of every page that didn't change.
 //!
@@ -281,65 +281,23 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     ([u32_at(chained, 0)?, imports_format, u32_at(chained, 24)?] == [0, IMPORT, 0])
         .then_some(())
         .ok_or("the host's chained fixups aren't in the plain format")?;
-    let mut host_imports: crate::hash::Map<&[u8], u32> = crate::hash::Map::default();
-    let pool = chained.get(symbols_off..).unwrap_or_default();
-    for i in 0..imports_count {
-        let word = u32_at(chained, imports_off + 4 * i)?;
-        let name = pool.get((word >> 9) as usize..).unwrap_or_default();
-        let name = name.split(|&c| c == 0).next().unwrap_or_default();
-        host_imports.entry(name).or_insert(i as u32);
-    }
     let host_segs = u32_at(chained, starts_off)? as usize;
-    let mut new_imports: Vec<Vec<u8>> = Vec::new();
-    let mut ordinals: Vec<Option<u32>> = Vec::with_capacity(laid.imports.len());
+    // The program calls the C library through the host's stubs
+    // (`build/direct.rs`), so dyld binds each function once.
     for import in &laid.imports {
-        if import.host.is_some() {
-            ordinals.push(None);
-            continue;
-        }
-        let mut name = b"_".to_vec();
-        name.extend_from_slice(import.name.as_bytes());
-        let ordinal = match host_imports.get(name.as_slice()) {
-            Some(&o) => o,
-            None => {
-                let o = (imports_count + new_imports.len()) as u32;
-                new_imports.push(name);
-                o
-            }
-        };
-        ordinals.push(Some(ordinal));
-    }
-    // The stubs: `adrp x16, slot; ldr x16, [x16, slot]; br x16`.
-    for (i, ordinal) in ordinals.iter().enumerate() {
-        if ordinal.is_none() {
-            continue;
-        }
-        let (stub, slot) = (laid.stubs + 16 * i as u64, laid.slots + 8 * i as u64);
-        for (k, w) in stub_words(stub, slot).iter().enumerate() {
-            put(&mut app, (stub + 4 * k as u64) as usize, &w.to_le_bytes())?;
-        }
+        import
+            .host
+            .ok_or_else(|| format!("a call to {} the host has no stub for", import.name))?;
     }
 
-    // Every word a fixup leaves: the slots, then the objects' own.
+    // Every word a fixup leaves: the objects' own.
     let mut words: Vec<(u64, u64)> = Vec::new();
-    let bind = |ordinal: u32, addend: i64| -> Result<u64, String> {
-        let addend = u8::try_from(addend).map_err(|_| "a C library address's addend is too big")?;
-        (ordinal < 1 << 24)
-            .then_some(())
-            .ok_or("too many imports")?;
-        Ok((1 << 63) | (u64::from(addend) << 24) | u64::from(ordinal))
-    };
     let rebase = |target: u64| -> Result<u64, String> {
         let target = target.wrapping_sub(host.text_vm);
         (target < 1 << 36)
             .then_some(target)
             .ok_or_else(|| "an address past what a rebase holds".to_string())
     };
-    for (i, ordinal) in ordinals.iter().enumerate() {
-        if let Some(o) = ordinal {
-            words.push((laid.slots + 8 * i as u64, bind(*o, 0)?));
-        }
-    }
     for f in &laid.fixups {
         let import = laid.imports.get(f.import as usize);
         match f.kind {
@@ -355,10 +313,10 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
                 words.push((f.at, word));
             }
             _ => {
-                let target = match import.and_then(|i| i.host) {
-                    Some(offset) => host.text_vm + offset,
-                    None => base + laid.stubs + 16 * u64::from(f.import),
-                };
+                let target = host.text_vm
+                    + import
+                        .and_then(|i| i.host)
+                        .ok_or("a call to a lost import")?;
                 let place = base + f.at;
                 let delta = target
                     .wrapping_add_signed(f.addend)
@@ -426,27 +384,13 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     let host_pool = chained
         .get(symbols_off..)
         .ok_or("a cut-short symbol pool")?;
-    let mut pool_len = host_pool.len();
-    for name in &new_imports {
-        let word = (u32::try_from(pool_len).map_err(|_| "too many names")? << 9) | FLAT_LOOKUP;
-        fixups.extend_from_slice(&word.to_le_bytes());
-        pool_len += name.len() + 1;
-    }
     let new_symbols_off = fixups.len();
     fixups.extend_from_slice(host_pool);
-    for name in &new_imports {
-        fixups.extend_from_slice(name);
-        fixups.push(0);
-    }
     fixups.resize(fixups.len().next_multiple_of(8), 0);
     put(&mut fixups, 4, &(image_at as u32).to_le_bytes())?;
     put(&mut fixups, 8, &(new_imports_off as u32).to_le_bytes())?;
     put(&mut fixups, 12, &(new_symbols_off as u32).to_le_bytes())?;
-    put(
-        &mut fixups,
-        16,
-        &((imports_count + new_imports.len()) as u32).to_le_bytes(),
-    )?;
+    put(&mut fixups, 16, &(imports_count as u32).to_le_bytes())?;
     put(&mut fixups, 20, &IMPORT.to_le_bytes())?;
 
     // The symbol table: the host's locals, the program's symbols as locals,

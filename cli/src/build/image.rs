@@ -139,7 +139,7 @@ enum Area {
     Text,
     Const,
     /// `__DATA_CONST,__buri_sites`: the places aborts name, after the other
-    /// constants and the slots, so an executable can give them a section.
+    /// constants, so an executable can give them a section.
     Sites,
     Data,
     Zero,
@@ -422,14 +422,11 @@ pub(crate) struct Laid<'a, B> {
     pub total: u64,
     pub entry: u64,
     pub stubs: u64,
-    /// With [`Slots::Yes`], each import's eight-byte slot, after the
-    /// objects' constants.
-    pub slots: u64,
     /// Where the places aborts name start: they run to the constants' end.
     pub sites_at: u64,
     pub imports: Vec<Import>,
     pub fixups: Vec<Fixup>,
-    /// With [`Slots::Yes`], every symbol the objects define: its name, offset
+    /// With [`Executable::Yes`], every symbol the objects define: its name, offset
     /// and whether it's in code, constants, data or zero-filled data.
     pub symbols: Vec<(&'a [u8], u64, u8)>,
 }
@@ -453,9 +450,11 @@ impl<B> Laid<'_, B> {
     }
 }
 
-/// Whether to lay out a slot per import, as an executable does.
+/// Whether the layout is an executable's. An executable lists the objects'
+/// symbols, and has no stubs of its own: it calls the C library through the
+/// host's (`build/direct.rs`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Slots {
+pub(crate) enum Executable {
     No,
     Yes,
 }
@@ -475,7 +474,7 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         .try_into()
         .map_err(|_| "a test host's key isn't a digest")?;
     let mut laid = read(objects)?.lay_out(
-        Slots::No,
+        Executable::No,
         Gap {
             vm: 0,
             file: 0,
@@ -610,7 +609,7 @@ impl<'a> Program<'a> {
     /// which imports a host answers.
     pub(crate) fn lay_out<B: std::ops::DerefMut<Target = [u8]>>(
         self,
-        slots: Slots,
+        executable: Executable,
         gap: Gap,
         buffer: impl FnOnce(usize) -> Result<B, String>,
     ) -> Result<Laid<'a, B>, String> {
@@ -626,14 +625,11 @@ impl<'a> Program<'a> {
         let mut cursor = gap.lead;
         place(&mut files, Area::Text, &mut cursor)?;
         let stubs = cursor.next_multiple_of(STUB_BYTES);
-        let text = stubs + STUB_BYTES * imports.len() as u64;
+        let own_stubs = imports.len() as u64 * u64::from(executable == Executable::No);
+        let text = stubs + STUB_BYTES * own_stubs;
         let const_at = text.next_multiple_of(PAGE) + gap.vm;
         cursor = const_at;
         place(&mut files, Area::Const, &mut cursor)?;
-        let slot_at = cursor.next_multiple_of(8);
-        if slots == Slots::Yes {
-            cursor = slot_at + 8 * imports.len() as u64;
-        }
         // Eight-aligned, as each object's records are, so they run on unbroken.
         let sites_at = cursor.next_multiple_of(8);
         cursor = sites_at;
@@ -807,7 +803,7 @@ impl<'a> Program<'a> {
             .ok_or("the objects define no main")?;
 
         let mut symbols = Vec::new();
-        if slots == Slots::Yes {
+        if executable == Executable::Yes {
             for (o, file) in files.iter().enumerate() {
                 for (i, sym) in file.symbols.iter().enumerate() {
                     let gone = replaced
@@ -845,7 +841,6 @@ impl<'a> Program<'a> {
             total,
             entry,
             stubs,
-            slots: slot_at,
             sites_at,
             imports,
             fixups,

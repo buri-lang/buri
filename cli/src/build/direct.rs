@@ -39,7 +39,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::build::image::{self, HostSymbols, Slots};
+use crate::build::image::{self, Executable, HostSymbols};
 use crate::build::splice::{
     self, NewSection, NewSegment, Parsed, CODE_ATTRIBUTES, FLAT_LOOKUP, IMPORT, LC_BUILD_VERSION,
     LC_CODE_SIGNATURE, LC_DATA_IN_CODE, LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_DYSYMTAB,
@@ -98,7 +98,7 @@ pub fn link(objects: &[&[u8]], out: &Path) -> Result<(), String> {
         .open(out)
         .map_err(io)?;
     let write = || -> Result<(), String> {
-        let mut laid = program.lay_out(Slots::Yes, gap, |len| {
+        let mut laid = program.lay_out(Executable::Yes, gap, |len| {
             file.set_len(page + len as u64).map_err(io)?;
             Mapped::new(&file, page, len).map_err(io)
         })?;
